@@ -21,7 +21,13 @@ import { TOUR_COPY } from './tour-copy.js';
  * practicing                     null, or the user's own scene set aside in memory while the hands-on tour's practice stage shows: enterPractice, leavePractice
  * snapPool, snapById, snapLive   the take and picture copies the undo steps refer to, and how many are in use: snapRef, pruneSnapPool
  *                                (the mode, state.still, changes only through setStill or a project swapped in; restore and loadScene keep it)
- * picLive                        the live set's content key and the edit count it was worked out at: liveInPicture
+ * picLive                        the live set's content key and the edit count it was worked out at: liveInPicture (migrateGround forgets it)
+ * picSwap                        while withPic shows a picture's scene: the photos and models prepPic made ready (BUILD.model/image attach them at once)
+ * lockedRun                      whileLocked's own work is running (withPic may run under its page lock): whileLocked
+ * picAssetRev                    rises when photos and models arrive (boot restore, an Open, leaving practice): the small pictures are drawn again
+ * picFlash, picFlashTimer,       the tile just taken (highlighted for a moment) and its timer, and the tile to scroll into view: takePicture, renderStrip;
+ *   picScrollTo, stripPress,     a press or drag on a tile: wireStrip; the strip's picture ids when the prepared files were last pruned: renderStrip
+ *   stripIds                     (the small pictures and their prepared photos and models live in consts: picThumbs, picPlates, picImages, picModels)
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
@@ -502,6 +508,7 @@ function parseStep(s) {
   const deref = x => { if (typeof x.snap === 'string' && x.snap[0] === '@') { const text = snapById[+x.snap.slice(1)]; x.snap = typeof text === 'string' ? text : null; } };
   if (st.takes) st.takes = st.takes.filter(t => { deref(t); return t.id === st.takeId || t.snap; });
   if (st.frames) { st.frames = st.frames.filter(f => { deref(f); return typeof f.snap === 'string'; }); if (!st.frames.length) delete st.frames; }
+  if (st.fromFrame && !(st.frames || []).some(f => f.id === st.fromFrame)) delete st.fromFrame; /* "from picture N" goes with a picture dropped here */
   return st;
 }
 function pushHistory() {
@@ -1031,7 +1038,9 @@ const BUILD = {
     const g = new THREE.Group();
     const a = assets[o.asset]; const asp = o.opts.aspect || 1.5, H = 2;
     const mat = o.opts.unlit ? new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true }) : new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.9, transparent: true });
-    if (a) {
+    const ready = a && picSwap ? picSwap.images.get(o.asset) : null; /* a picture being drawn: the image prepPic decoded, attached at once */
+    if (ready) { const tex = new THREE.CanvasTexture(ready); tex.colorSpace = THREE.SRGBColorSpace; mat.map = tex; }
+    else if (a && !picSwap) {
       const img = new Image();
       const tex = new THREE.Texture(img); tex.colorSpace = THREE.SRGBColorSpace;
       img.onload = () => { tex.needsUpdate = true; requestRender(); };
@@ -1045,27 +1054,37 @@ const BUILD = {
   },
   model: o => {
     const g = new THREE.Group();
+    const ready = picSwap ? picSwap.models.get(o.asset) : null; /* a picture being drawn: the model prepPic parsed, attached at once */
+    if (ready) return { root: g, aimY: fitModel(g, ready) * 0.6 };
     const ph = mk(BOX(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, wireframe: true }), 0, 0.5, 0);
     g.add(ph);
+    if (picSwap) return { root: g }; /* nothing loads or speaks up while a picture is drawn */
     const res = { root: g, async: true };
     loadModel(o.asset).then(src => {
       if (!src) return;
-      const inner = src.clone(true);
-      const wrap = new THREE.Group(); wrap.add(inner);
-      const bb = new THREE.Box3().setFromObject(inner); const size = bb.getSize(new THREE.Vector3());
-      const mx = Math.max(size.x, size.y, size.z) || 1;
-      const k = (mx > 60 || mx < 0.02) ? 2 / mx : 1;
-      inner.scale.multiplyScalar(k);
-      const bb2 = new THREE.Box3().setFromObject(inner); const ctr = bb2.getCenter(new THREE.Vector3());
-      inner.position.sub(new THREE.Vector3(ctr.x, bb2.min.y, ctr.z));
-      inner.traverse(m => { if (m.isMesh) { m.castShadow = m.receiveShadow = true; m.userData.shared = true; } });
-      g.remove(ph); ph.geometry.dispose(); g.add(wrap);
-      const v = views.get(o.id); if (v) { v.aimY = (bb2.max.y - bb2.min.y) * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; } /* real bounds now: rest it (a new import) */
+      g.remove(ph); ph.geometry.dispose();
+      const hgt = fitModel(g, src);
+      const v = views.get(o.id); if (v) { v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; } /* real bounds now: rest it (a new import) */
       editRev++; requestRender();
     }).catch(err => { console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
     return res;
   },
 };
+/* a parsed model put in g: scaled to a sensible size if it is tiny or huge, centred and standing on the floor. Its meshes share the
+   parsed geometry and materials (never disposed with the view). Returns its height. */
+function fitModel(g, src) {
+  const inner = src.clone(true);
+  const wrap = new THREE.Group(); wrap.add(inner);
+  const bb = new THREE.Box3().setFromObject(inner); const size = bb.getSize(new THREE.Vector3());
+  const mx = Math.max(size.x, size.y, size.z) || 1;
+  const k = (mx > 60 || mx < 0.02) ? 2 / mx : 1;
+  inner.scale.multiplyScalar(k);
+  const bb2 = new THREE.Box3().setFromObject(inner); const ctr = bb2.getCenter(new THREE.Vector3());
+  inner.position.sub(new THREE.Vector3(ctr.x, bb2.min.y, ctr.z));
+  inner.traverse(m => { if (m.isMesh) { m.castShadow = m.receiveShadow = true; m.userData.shared = true; } });
+  g.add(wrap);
+  return bb2.max.y - bb2.min.y;
+}
 
 /* ---- GLB loading: embedded textures are decoded straight from bytes (no blob: URLs, which sandboxes can block) ---- */
 const GL_FILTER = { 9728: THREE.NearestFilter, 9729: THREE.LinearFilter, 9984: THREE.NearestMipmapNearestFilter, 9985: THREE.LinearMipmapNearestFilter, 9986: THREE.NearestMipmapLinearFilter, 9987: THREE.LinearMipmapLinearFilter };
@@ -1134,12 +1153,13 @@ function dropModel(id) {
   modelCache.delete(id);
   pr.then(src => { if (src) disposeModel(src); }, () => { });
 }
-/* drop parsed models that no object in the scene uses (undo parses them again from the stored file) */
+/* drop parsed models that no object in the scene and no picture on the strip uses (undo parses them again from the stored file) */
 function pruneModelCache() {
   for (const id of [...urlCache.keys()]) if (!assets[id]) urlCache.delete(id); /* data: URLs of files no longer kept (M6) */
   if (!modelCache.size) return;
   const used = new Set();
   for (const o of state.objects) if (o.type === 'model') { const id = o.asset || (o.opts && o.opts.asset); if (id) used.add(id); }
+  for (const f of state.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) used.add(id); /* a picture's models stay parsed for its small picture (prepPic) */
   for (const id of [...modelCache.keys()]) if (!used.has(id)) dropModel(id);
 }
 function loadModel(id) {
@@ -1364,6 +1384,7 @@ function posePerson(P, o, t, info, camPos) {
 
 /* ============================== scene sync ============================== */
 const views = new Map();
+let picSwap = null; /* while withPic shows a picture's scene: { models, images, plate } that prepPic made ready */
 function disposeTree(root) {
   root.traverse(m => {
     if (!m.isMesh || m.userData.shared) return;
@@ -1992,10 +2013,11 @@ function frame(now) {
     renderer.shadowMap.needsUpdate = true;
     draw();
   }
-  if (uiDirty) { uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); }
+  if (uiDirty) { uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); renderStrip(); }
   if (propsDirty) { propsDirty = false; renderProps(); }
   if (go) tickUI();
   peekTick(now); /* the move preview draws after the main view, offscreen */
+  picTick(); /* Still mode: the film strip's small pictures, a few per frame */
 }
 
 /* ============================== camera moves ============================== */
@@ -3271,6 +3293,9 @@ function tickUI() {
   const ov = state.plate && plateURL ? (state.plate.overlay || 0) : 0;
   $$('.plateImg').forEach(i => { putStyle(i, 'opacity', String(ov)); putStyle(i, 'display', ov > 0 ? 'block' : 'none'); });
   const camUI = view === 'camera' || splitOn();
+  { /* Take picture sits above the picture when a pane shows the camera, else on the strip (a strip scrolled to its end stays there) */
+    const st = $('#strip'), tl = $('#stripTiles');
+    if (st.classList.contains('camup') !== camUI) { const end = tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 2; st.classList.toggle('camup', camUI); if (end) tl.scrollLeft = tl.scrollWidth; } }
   if (camUI) { const en = camEnds(); $('#cbStart').classList.toggle('on', en.s); $('#cbEnd').classList.toggle('on', en.e); putText($('#cbStart'), (en.s ? '✓ ' : '') + 'Set start'); putText($('#cbEnd'), (en.e ? '✓ ' : '') + 'Set end'); $('#cbRec').classList.toggle('on', !!rec); }
   const L = lastT(), W = laneW();
   putStyle($('#tlHead'), 'left', (168 + T / L * W) + 'px');
@@ -3982,7 +4007,7 @@ function migrateGround() {
     groundMigrate.delete(id);
     if ((o.keys.length ? o.keys : [o.base]).some(k => Math.abs(groundYFor(o, v, k) - k.p[1]) > 2e-3)) { o.opts.free = true; n++; }
   }
-  if (n) { hist[hi] = snapshot(); autosave(); uiDirty = true; propsDirty = true; if (!floatQuiet) toast(n === 1 ? 'A raised item was set to "Can float", so it stays where it is.' : n + ' raised items were set to "Can float", so they stay where they are.', 4500); }
+  if (n) { hist[hi] = snapshot(); autosave(); uiDirty = true; propsDirty = true; picLive.rev = -1; /* the scene changed without an edit count: the live set's content key is worked out again */ if (!floatQuiet) toast(n === 1 ? 'A raised item was set to "Can float", so it stays where it is.' : n + ' raised items were set to "Can float", so they stay where they are.', 4500); }
   if (!groundMigrate.size) floatQuiet = false; /* the starter's own items are settled: later migrations (a take switch, an older file) may speak */
 }
 function settleGround() {
@@ -4377,7 +4402,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), doc: platform.getDoc(), hi };
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
-    assets = { ...assets, ...newAssets };
+    assets = { ...assets, ...newAssets }; picAssetRev++;
     recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon();
@@ -4962,9 +4987,10 @@ function zipStore(files) {
 /* the page is locked (as during a video export) while frames are being made, and always unlocked afterwards */
 async function whileLocked(fn) {
   if (practicing) return endPracticeFirst(() => whileLocked(fn));
-  exporting = true; setExportLock(true);
-  try { return await fn(); } finally { exporting = false; setExportLock(false); requestRender(); }
+  exporting = true; lockedRun = true; setExportLock(true);
+  try { return await fn(); } finally { exporting = false; lockedRun = false; setExportLock(false); requestRender(); }
 }
+let lockedRun = false; /* whileLocked's own work is running: withPic may show a picture under its lock */
 /* the first, middle and last frame as PNG plus the prompt, in one zip */
 async function exportFramePack() {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
@@ -5078,8 +5104,10 @@ function takeReadable(t) {
   }
   return r;
 }
+/* what a copy never owns: the project's takes, name, strip and mode (a copy written by 1.8.0 may still carry them) */
+const PIC_NOT_OWN = ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame'];
 /* the live scene as the text kept in a take or a picture (everything except the takes themselves, the project name, the film strip and the mode) */
-function takeSceneJSON() { syncShot(); const { takes, takeId, meta, frames, still, fromFrame, ...scene } = state; return JSON.stringify(scene); }
+function takeSceneJSON() { syncShot(); const scene = { ...state }; for (const k of PIC_NOT_OWN) delete scene[k]; return JSON.stringify(scene); }
 /* a take's copy read back through the one loader (copies made by the claude.ai version get the same repairs as an opened file) */
 function takeState(text) { return normalizeProject({ app: 'ShotRef', state: JSON.parse(text) }, projectDefaults()).state; }
 /* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step.
@@ -5262,6 +5290,7 @@ function syncMode() {
   /* the step pills say what the step is for in this mode */
   const tips = on ? { frame: 'Frame the shot (2)', export: 'Pictures to save (3)' } : { frame: 'Frame the shot and set the camera move (2)', export: 'Video, frames and images to export (3)' };
   $$('#stepSeg button').forEach(b => { const t = tips[b.dataset.step]; if (t && b.dataset.tip !== t) b.setAttribute('title', t); });
+  putText($('#cbCopy'), on ? 'Copy picture' : 'Copy frame');
   pathRev = -1; selBarKey = null; /* the camera and walk paths drawn in the 3D view and the selection toolbar are rebuilt */
 }
 /* switches the mode. No undo step and no unsaved mark; the autosave records it. */
@@ -5281,8 +5310,6 @@ const pics = () => state.frames || [];
 const picIndex = id => pics().findIndex(f => f.id === id);
 /* settings that are output choices, not part of a picture: every picture is drawn with the current ones */
 const PIC_OUTPUT = ['size', 'style', 'exportGrid', 'guides', 'depthAuto', 'depthNear', 'depthFar'];
-/* what a copy never owns: the project's takes, name, strip and mode (a copy written by 1.8.0 may still carry them) */
-const PIC_NOT_OWN = ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame'];
 /* a picture's scene read through the one loader, with the live output choices written over its own; null when its copy can't be read */
 function picState(f) {
   let ns;
@@ -5294,12 +5321,15 @@ function picState(f) {
 /* "Is the live set in a picture?" compares content, never an edit counter, so undo, delete and replace need no special cases.
    A copy's key is its scene read back through the one loader, without the output choices, written with its object keys sorted. */
 const sortedKeys = v => Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortedKeys(v[k])])) : v;
-const picKeyCache = new Map(); /* copy text -> its key (null when the copy can't be read) */
+function sceneKey(text) {
+  try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const x of PIC_OUTPUT) delete st.settings[x]; return JSON.stringify(sortedKeys(st)); }
+  catch (e) { return null; }
+}
+const picKeyCache = new Map(); /* a picture's copy text -> its key (null when the copy can't be read); the live set's key is never kept here */
 function picKey(text) {
   let k = picKeyCache.get(text);
   if (k === undefined) {
-    try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const x of PIC_OUTPUT) delete st.settings[x]; k = JSON.stringify(sortedKeys(st)); }
-    catch (e) { k = null; }
+    k = sceneKey(text);
     if (picKeyCache.size > 400) picKeyCache.clear();
     picKeyCache.set(text, k);
   }
@@ -5309,7 +5339,7 @@ let picLive = { rev: -1, key: null }; /* the live set's key, worked out once per
 function liveInPicture() {
   const list = pics();
   if (!list.length) return -1;
-  if (picLive.rev !== editRev) picLive = { rev: editRev, key: picKey(takeSceneJSON()) };
+  if (picLive.rev !== editRev) picLive = { rev: editRev, key: sceneKey(takeSceneJSON()) };
   const live = picLive.key;
   return live === null ? -1 : list.findIndex(f => Math.abs(f.t - T) < 1e-6 && picKey(f.snap) === live);
 }
@@ -5321,6 +5351,8 @@ function takePicture() {
   if (!state.frames) state.frames = [];
   state.frames.push(f); delete state.fromFrame;
   takeChanged();
+  picFlash = picScrollTo = f.id; clearTimeout(picFlashTimer); /* the new tile is highlighted for a moment and scrolled into view */
+  picFlashTimer = setTimeout(() => { picFlash = null; renderStrip(); }, 1200);
   toast('Picture ' + state.frames.length + ' taken', null, 'ok');
   return f;
 }
@@ -5364,6 +5396,233 @@ function loadPicture(id) {
   pushHistory(); syncTopUI();
   toast('Back to picture ' + (i + 1) + "'s setup");
   return true;
+}
+
+/* ---- drawing a picture's scene ----
+   withPic(f, fn) shows the picture's scene to the export renderer for the length of fn() and puts the live one back, the way the Start
+   window draws its starter pictures: the live views are hidden and set aside, the picture's are built, drawn and disposed. It never
+   yields while the picture is in place, so no input, autosave or undo step can land on it. Photos and models load asynchronously, so
+   prepPic(f) decodes and parses what the picture needs ahead, into caches keyed by asset id (picPlates, picImages, picModels); inside
+   the swap BUILD.model and BUILD.image attach those at once (picSwap) and the picture's photo stands in for plateTex. The live
+   photo texture, its parsed models and its views are never disposed or reloaded by this. */
+const picPlates = new Map(), picImages = new Map(); /* asset id -> { b64, wait, c: the decoded canvas (null if it failed), tex: a photo's own texture } */
+const picModels = new Map(); /* asset id -> { pr: the modelCache entry it came from, wait, src: the parsed model (null if it failed) } */
+let picAssetRev = 0; /* rises when photos and models arrive, so small pictures drawn without them are drawn again */
+const picReadable = f => !!f && typeof f.snap === 'string' && picKey(f.snap) !== null;
+/* the photo, image cards and models a copy uses (read once per copy) */
+const picNeedCache = new Map();
+function picNeeds(text) {
+  let n = picNeedCache.get(text);
+  if (n === undefined) {
+    n = null;
+    try {
+      const st = JSON.parse(text), objs = Array.isArray(st.objects) ? st.objects.filter(o => o && typeof o === 'object' && typeof o.asset === 'string') : [];
+      const ids = type => [...new Set(objs.filter(o => o.type === type).map(o => o.asset))];
+      n = { plate: st.plate && typeof st.plate.asset === 'string' ? st.plate.asset : null, models: ids('model'), images: ids('image') };
+    } catch (e) { }
+    if (picNeedCache.size > 400) picNeedCache.clear();
+    picNeedCache.set(text, n);
+  }
+  return n;
+}
+/* decodes a photo or an image card's picture once per file (no object URLs); a photo also gets its own texture. The live photo's
+   decoded picture is shared when it is the same file (its texture never is). */
+function picDecode(map, id, side, photo) {
+  const a = assets[id]; let e = map.get(id);
+  if (e && e.b64 === a.b64) return e.wait;
+  if (e && e.tex) e.tex.dispose();
+  e = { b64: a.b64, c: undefined, tex: null }; map.set(id, e);
+  const live = photo && plateKey === id && plateTex && plateTex.image && plateTex.image.width ? plateTex.image : null;
+  e.wait = Promise.resolve().then(() => live || decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }), side)).then(c => c, () => null).then(c => { /* a file that can't be read is left out */
+    if (map.get(id) !== e) return c; /* replaced or dropped meanwhile */
+    e.c = c;
+    if (c && photo) { e.tex = new THREE.CanvasTexture(c); e.tex.colorSpace = THREE.SRGBColorSpace; }
+    return c;
+  });
+  return e.wait;
+}
+/* a picture's model comes from the same parse the live scene uses (modelCache keeps it while a picture uses it) */
+function picModel(id) {
+  const pr = loadModel(id); let e = picModels.get(id);
+  if (e && e.pr === pr) return e.wait;
+  e = { pr, src: undefined }; picModels.set(id, e);
+  e.wait = pr.then(s => s || null, () => null).then(s => { e.src = s; return s; });
+  return e.wait;
+}
+/* resolves once the photos and models the picture needs are decoded and parsed (false when its copy can't be read) */
+async function prepPic(f) {
+  if (!picReadable(f)) return false;
+  const n = picNeeds(f.snap); if (!n) return false;
+  const jobs = [];
+  if (n.plate && assets[n.plate]) jobs.push(picDecode(picPlates, n.plate, 2560, true));
+  for (const id of n.images) if (assets[id]) jobs.push(picDecode(picImages, id, 2048, false));
+  for (const id of n.models) if (assets[id]) jobs.push(picModel(id));
+  await Promise.all(jobs);
+  return true;
+}
+/* what withPic attaches, or null while something the picture needs is not prepared (a file that failed counts as prepared: it is left out) */
+function picReady(n) {
+  const out = { models: new Map(), images: new Map(), plate: null };
+  const decoded = (map, id) => { const e = map.get(id); return e && e.b64 === assets[id].b64 && e.c !== undefined ? e : null; };
+  if (n.plate && assets[n.plate]) { const e = decoded(picPlates, n.plate); if (!e) return null; out.plate = e.tex; }
+  for (const id of n.images) if (assets[id]) { const e = decoded(picImages, id); if (!e) return null; if (e.c) out.images.set(id, e.c); }
+  for (const id of n.models) if (assets[id]) { const e = picModels.get(id); if (!e || e.pr !== modelCache.get(id) || e.src === undefined) return null; if (e.src) out.models.set(id, e.src); }
+  return out;
+}
+/* forget prepared files no picture uses any more */
+function prunePicCaches() {
+  const used = new Set();
+  for (const f of pics()) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) used.add(id);
+  for (const [id, e] of [...picPlates]) if (!used.has(id) || !assets[id]) { if (e.tex) e.tex.dispose(); picPlates.delete(id); }
+  for (const id of [...picImages.keys()]) if (!used.has(id) || !assets[id]) picImages.delete(id);
+  for (const [id, e] of [...picModels]) if (!used.has(id) || e.pr !== modelCache.get(id)) picModels.delete(id);
+}
+/* Synchronous: shows the picture's scene (at its own time, with the live output choices) to the export renderer, runs fn() and puts the
+   live scene back exactly: state, views, the playhead, the photo texture, the depth range and the shot camera. Returns fn's result, or
+   null when it can't run now (an export, Compare takes, another swap, practice, a recording or the camera being steered), when the
+   copy can't be read or its photos and models are not prepared (prepPic), or when fn fails. */
+function withPic(f, fn) {
+  if ((exporting && !lockedRun) || cmpBusy || swapping || practicing || rec || pilotActive || !picReadable(f)) return null;
+  const n = picNeeds(f.snap), ready = n && picReady(n), ns = ready && picState(f);
+  if (!ns) return null;
+  const keep = { state, T, plateTex, depthCache }, mine = new Map(views), shown = new Map([...views].map(([id, v]) => [id, v.group.visible]));
+  let out = null;
+  swapping = true;
+  try {
+    for (const v of mine.values()) v.group.visible = false;
+    views.clear();
+    picSwap = ready; plateTex = ready.plate; depthCache = { v: -1, near: 0.5, far: 25 };
+    state = ns; T = f.t;
+    syncScene(false); applyEnv();
+    out = fn();
+  } catch (e) { console.error('ShotRef: could not draw the picture', e); out = null; }
+  finally {
+    for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); }
+    views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
+    picSwap = null; state = keep.state; T = keep.T; plateTex = keep.plateTex; depthCache = keep.depthCache; swapping = false;
+    applyAll(T); prepRenderCam(T); applyEnv();
+  }
+  return out;
+}
+
+/* ---- small pictures: 240 px wide JPEG data: URLs in the picture's own shape, kept for the session (never saved), drawn a few at a
+   time (picTick) and drawn again when the copy, its time, an output choice that shows in the picture, or the files it uses change ---- */
+const PIC_THUMB_W = 240;
+const picThumbs = new Map(); /* copy text -> Map(output key -> data: URL, '' when drawing failed) */
+const picPrepping = new Set(); /* copy texts whose files are being prepared */
+const picOutKey = f => { const s = state.settings; return [f.t, s.style, !!s.exportGrid, !!s.depthAuto, s.depthNear, s.depthFar, picAssetRev].join('|'); };
+function picThumbAt(f) { const m = picThumbs.get(f.snap); return m ? m.get(picOutKey(f)) : undefined; }
+/* the cached small picture, null while it is not drawn yet (or could not be drawn) */
+const picThumb = f => (f && typeof f.snap === 'string' && picThumbAt(f)) || null;
+const picThumbsLeft = () => pics().filter(f => picThumbAt(f) === undefined && picReadable(f)).length;
+function picDraw(f) {
+  const w = PIC_THUMB_W, hh = Math.max(2, Math.round(w / arOf(state.settings.aspect) / 2) * 2), r = getExportRenderer(w, hh);
+  renderExportFrame(r, f.t, w, hh);
+  return r.domElement.toDataURL('image/jpeg', 0.8);
+}
+/* once per animation frame in Still mode: at most 2 small pictures (the second only if the first was quick), never while playing,
+   exporting, dragging, steering the camera or while a pointer is down in the 3D view or on the strip */
+function picTick() {
+  if (!isStill() || exporting || playing || dragActive || vpDown || swapping || cmpBusy || practicing || rec || pilotActive || flyKeys.size || gizmo.dragging || stripPress) return;
+  const t0 = performance.now(); let drawn = 0, started = 0;
+  for (const f of pics()) {
+    if (picThumbAt(f) !== undefined || !picReadable(f)) continue;
+    const n = picNeeds(f.snap), ready = n && picReady(n);
+    if (!ready) {
+      if (n && !picPrepping.has(f.snap) && started < 4) { started++; picPrepping.add(f.snap); prepPic(f).finally(() => picPrepping.delete(f.snap)); }
+      continue;
+    }
+    if (drawn >= 2 || (drawn && performance.now() - t0 > 12)) break;
+    const url = withPic(f, () => picDraw(f));
+    let m = picThumbs.get(f.snap);
+    if (!m) { m = new Map(); picThumbs.set(f.snap, m); if (picThumbs.size > 150) picThumbs.delete(picThumbs.keys().next().value); }
+    m.set(picOutKey(f), url || '');
+    drawn++;
+  }
+  if (drawn) renderStrip();
+}
+
+/* ---- the film strip: #strip in the footer, shown only in Still mode. #stripTake (only while no pane shows the camera; #cbTake above the
+   picture otherwise), #stripTiles and #stripEmpty. A tile is the picture's number and small picture, with a menu button that comes
+   forward on hover and focus; drag a tile along the strip to reorder (under 5 px is a click). ---- */
+let picFlash = null, picFlashTimer = 0, picScrollTo = null, stripPress = null, stripIds = '';
+const MORE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>';
+function picMenu(id) {
+  const f = pics()[picIndex(id)]; if (!f) return [];
+  const del = { id: 'picdel', label: 'Delete', danger: true, fn: () => deletePicture(id) };
+  if (!picReadable(f)) return [del];
+  return [{ id: 'picback', label: 'Go back to this setup', fn: () => loadPicture(id) },
+    { id: 'picsave', label: 'Save picture', fn: () => { } }, /* saving a picture comes with the Export step */
+    '-', del];
+}
+const picTile = id => h('div', { class: 'ftile', 'data-id': id, role: 'listitem' },
+  h('button', { class: 'pick' }, h('span', { class: 'num' }), h('img', { alt: '', draggable: 'false' }), h('span', { class: 'na' }, "Can't be opened")),
+  h('button', { class: 'more', html: MORE_SVG }));
+function renderStrip() {
+  if (!isStill() || (stripPress && stripPress.moved)) return; /* Video mode hides it; a tile being dragged keeps its place */
+  const box = $('#stripTiles'), list = pics();
+  $('#strip').classList.toggle('empty', !list.length);
+  const have = new Map([...box.children].map(el => [el.dataset.id, el]));
+  list.forEach((f, i) => {
+    let el = have.get(f.id); have.delete(f.id);
+    if (!el) el = picTile(f.id);
+    const good = picReadable(f), url = good ? picThumb(f) : null, n = String(i + 1), img = $('img', el), pick = $('.pick', el), more = $('.more', el);
+    putText($('.num', el), n);
+    el.classList.toggle('bad', !good); el.classList.toggle('new', f.id === picFlash);
+    if (url) { if (img.getAttribute('src') !== url) img.setAttribute('src', url); } else if (img.hasAttribute('src')) img.removeAttribute('src');
+    const label = good ? 'Picture ' + n : 'Picture ' + n + ", can't be opened", tip = good ? 'Go back, save or delete' : 'Delete it';
+    if (pick.getAttribute('aria-label') !== label) pick.setAttribute('aria-label', label);
+    if (more.dataset.tip !== tip) more.setAttribute('title', tip);
+    if (more.getAttribute('aria-label') !== label + ': more') more.setAttribute('aria-label', label + ': more');
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+  });
+  for (const el of have.values()) el.remove();
+  if (picScrollTo) {
+    const el = [...box.children].find(x => x.dataset.id === picScrollTo); picScrollTo = null;
+    if (el) { const l = el.offsetLeft, r = l + el.offsetWidth; if (r > box.scrollLeft + box.clientWidth) box.scrollLeft = r - box.clientWidth + 4; else if (l < box.scrollLeft) box.scrollLeft = Math.max(0, l - 4); }
+  }
+  const ids = list.map(f => f.id).join();
+  if (ids !== stripIds) { stripIds = ids; if (!practicing) prunePicCaches(); }
+}
+function wireStrip() {
+  const box = $('#stripTiles'), take = () => { if (isStill()) takePicture(); };
+  $('#cbTake').onclick = take; $('#stripTake').onclick = take;
+  box.addEventListener('pointerdown', e => {
+    const el = e.target.closest('.ftile');
+    if (e.button !== 0 || !el || e.target.closest('.more')) return;
+    stripPress = { id: el.dataset.id, el, x0: e.clientX, pid: e.pointerId, moved: false };
+  });
+  box.addEventListener('pointermove', e => {
+    const s = stripPress; if (!s || e.pointerId !== s.pid) return;
+    if (!s.moved) {
+      if (Math.abs(e.clientX - s.x0) < 5) return;
+      s.moved = true; s.el.classList.add('lift'); hideMenu();
+      try { box.setPointerCapture(e.pointerId); } catch (_) { } /* on the strip, so moving the tile in the list keeps the drag */
+    }
+    const at = [...box.children].find(x => { if (x === s.el) return false; const r = x.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; }) || null;
+    if (s.el.nextElementSibling !== at) box.insertBefore(s.el, at);
+    const r = box.getBoundingClientRect(); /* near an end: the strip scrolls */
+    if (e.clientX < r.left + 28) box.scrollLeft -= 14; else if (e.clientX > r.right - 28) box.scrollLeft += 14;
+  });
+  const end = (e, drop) => {
+    const s = stripPress; if (!s || e.pointerId !== s.pid) return;
+    stripPress = null; if (!s.moved) return;
+    s.el.classList.remove('lift');
+    if (!drop || !movePicture(s.id, [...box.children].indexOf(s.el))) renderStrip(); /* not moved after all: the tiles go back in strip order */
+  };
+  box.addEventListener('pointerup', e => end(e, true));
+  box.addEventListener('pointercancel', e => end(e, false));
+  box.addEventListener('contextmenu', e => {
+    const el = e.target.closest('.ftile'); if (!el) return;
+    e.preventDefault(); showMenu(e.clientX, e.clientY, picMenu(el.dataset.id), $('.pick', el));
+  });
+  box.addEventListener('click', e => {
+    const more = e.target.closest('.more'); if (!more) return; /* a click on the picture itself does nothing yet */
+    if (menuBtn === more && performance.now() - menuClosedAt < 250) { menuBtn = null; return; }
+    const r = more.getBoundingClientRect();
+    showMenu(r.left, r.top, picMenu(more.closest('.ftile').dataset.id), more);
+    const m = $('#ctxMenu'); m.style.top = Math.max(4, r.top - m.offsetHeight - 4) + 'px'; /* the strip sits at the bottom: the menu opens above the button */
+  });
 }
 
 /* ============================== export ============================== */
@@ -5642,7 +5901,7 @@ function leavePractice() {
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
   focusPick = false; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
-  state = p.state; assets = p.assets; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; shotEditId = p.shotEditId; setTime(p.T);
+  state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; shotEditId = p.shotEditId; setTime(p.T);
   hist = p.hist; histDoc = p.histDoc; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
   edCam.position.copy(p.ed.p); edControls.target.copy(p.ed.tg);
@@ -6212,7 +6471,7 @@ function wire() {
     $('#bMenu').setAttribute('aria-label', 'Settings and Advanced mode'); $('#bMenu').setAttribute('title', 'Settings and Advanced mode');
   }
   $$('[data-where]').forEach(e => { e.textContent = whereSaved(); });
-  menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes();
+  menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes(); wireStrip();
   $('#bTracks').onclick = () => { tracksMode = tracksOpen() ? 'closed' : 'open'; syncTracks(); uiDirty = true; requestRender(); };
   const pn = $('#projName');
   pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = (state.meta && state.meta.name) || ''; pn.blur(); } });
@@ -6703,7 +6962,7 @@ function boot() {
       /* a hands-on tour may be running: the files belong to the real scene it set aside, not to the practice stage */
       if (practicing) practicing.assets = { ...practicing.assets, ...got };
       else {
-        assets = { ...assets, ...got };
+        assets = { ...assets, ...got }; picAssetRev++;
         try { syncScene(); } catch (e) { console.error('ShotRef: could not rebuild the restored photos and models', e); }
         editRev++; uiDirty = true; propsDirty = true; requestRender();
       }
@@ -6729,7 +6988,8 @@ function boot() {
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
     /* still mode and the film strip */
-    still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture },
+    still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture,
+      thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },

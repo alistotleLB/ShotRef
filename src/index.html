@@ -204,7 +204,32 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #app.still .kd{display:none} /* the key counts in the Items list */
 #app.still #viewGrp{grid-column:2}
 #app.still #tl{min-height:0}
-#app.still #strip{display:block;flex:none;height:92px}
+#app.still #strip{display:flex;align-items:center;gap:10px;flex:none;height:86px;padding:0 10px}
+/* the film strip: Take picture at the left end while no pane shows the camera (#cbTake above the picture otherwise), then the tiles */
+#cbTake{display:none}
+#app.still #cbTake{display:inline-block}
+#camBar button.primary{background:var(--acc);border-color:var(--acc);color:#1b1206}
+#camBar button.primary:hover{background:var(--acc2)}
+#strip.camup #stripTake{display:none}
+#stripTake{flex:none}
+#stripTiles{position:relative;flex:1;align-self:stretch;display:flex;align-items:flex-start;gap:6px;overflow-x:auto;overflow-y:hidden;padding:9px 2px 0} /* the tiles keep their place when the scroll bar comes */
+#strip.empty #stripTiles{display:none}
+#stripEmpty{flex:1;margin:0}
+#strip:not(.empty) #stripEmpty{display:none}
+.ftile{position:relative;flex:none;width:116px;height:67px;border-radius:7px;background:var(--field);box-shadow:inset 0 0 0 1px var(--line2);user-select:none;transition:box-shadow .5s}
+.ftile:hover{box-shadow:inset 0 0 0 1px var(--sel2)}
+.ftile.new{box-shadow:inset 0 0 0 2px var(--ok);transition:none}
+.ftile.lift{z-index:1;opacity:.85;box-shadow:inset 0 0 0 1px var(--ink),0 6px 18px rgba(0,0,0,.5);cursor:grabbing}
+.ftile .pick{display:block;width:100%;height:100%;padding:2px;border:0;border-radius:7px;background:transparent}
+.ftile img{display:block;width:112px;height:63px;object-fit:contain;border-radius:5px;background:#0b0c0e;pointer-events:none}
+.ftile img:not([src]){visibility:hidden}
+.ftile .num{position:absolute;left:6px;top:6px;z-index:1;min-width:18px;padding:0 5px;border-radius:4px;background:rgba(14,15,18,.82);color:var(--ink);font-size:12px;font-weight:600;line-height:17px;text-align:center}
+.ftile .na{display:none;position:absolute;left:0;right:0;bottom:8px;font-size:12px;color:var(--mute);text-align:center}
+.ftile.bad .na{display:block}
+.ftile .more{position:absolute;right:5px;top:5px;width:24px;height:20px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:5px;background:rgba(14,15,18,.82);opacity:0;transition:opacity .12s,background .12s}
+.ftile .more svg{width:16px;height:16px;fill:currentColor;stroke:none}
+.ftile:hover .more,.ftile:focus-within .more{opacity:1}
+.ftile .more:hover{background:var(--ctlh)}
 #shotBar .lbl{color:var(--mute);font-size:12px;font-weight:600;margin-right:4px;width:auto}
 #shotBar input{width:130px;padding:2px 6px;font-size:13px}
 .shotchip{display:flex;align-items:center;gap:6px;padding:3px 10px;border-radius:14px;font-size:13px;background:var(--panel2);white-space:nowrap}
@@ -558,6 +583,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <button id="bCamHere" class="ib" data-tip="Put the shot camera where you are looking now" aria-label="Put the shot camera where you are looking now"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="12" height="9" rx="2"/><path d="M15 11l5-3v9l-5-3M7 4l2 3 2-3"/></svg></button>
     </div>
     <div id="camBar" class="ov">
+      <button id="cbTake" class="primary" title="Keep this setup as a picture on the film strip">Take picture</button>
       <button id="cbStart" title="Save this framing as the first frame">Set start</button>
       <button id="cbEnd" title="Save this framing as the last frame">Set end</button>
       <button id="cbRec" class="recbtn" title="Operate the camera live while the shot plays">● Record</button>
@@ -598,7 +624,11 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       </div>
       <div id="shotSide"></div>
     </div>
-    <div id="strip"></div>
+    <div id="strip" class="empty" role="group" aria-label="Film strip">
+      <button id="stripTake" class="primary" title="Keep this setup as a picture on the film strip">Take picture</button>
+      <div id="stripTiles" role="list"></div>
+      <p id="stripEmpty" class="note">Pictures you take appear here.</p>
+    </div>
     <div id="tlBar">
       <div class="tlc">
       <div class="tp">
