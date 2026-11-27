@@ -168,6 +168,19 @@ export function normalizeProject(raw, defaults = {}) {
   /* the active take is the live scene: a copy kept in its snap (the artifact leaves a stale one) is dropped */
   if (st.takes) for (const x of st.takes) if (x.id === st.takeId) x.snap = null;
 
+  /* Still mode and the film strip: only repaired when present. still is true or absent; frames[] = { id, snap, t } with snap a JSON
+     string of the scene (kept exactly as written, even when it can't be read, like a take's copy); fromFrame names a frame or is absent */
+  if ('still' in src && src.still !== true) delete st.still;
+  if ('frames' in src) {
+    const fid = new Set();
+    const frames = (Array.isArray(src.frames) ? src.frames : []).filter(x => isObj(x) && typeof x.snap === 'string').map(x => {
+      let id = str(x.id, uid()); while (fid.has(id)) id = uid(); fid.add(id);
+      return { ...x, id, t: num(x.t, 0) };
+    });
+    if (frames.length) st.frames = frames; else delete st.frames;
+  }
+  if ('fromFrame' in src && !(st.frames && st.frames.some(x => x.id === src.fromFrame))) delete st.fromFrame;
+
   /* sun and shadows */
   const ss = st.settings;
   if ('shadows' in ss && typeof ss.shadows !== 'boolean') delete ss.shadows;
@@ -192,6 +205,16 @@ export function describeChange(beforeJSON, afterJSON) {
   let a, b;
   try { a = JSON.parse(beforeJSON); b = JSON.parse(afterJSON); } catch (e) { return ''; }
   if (!a || !b) return '';
+  /* pictures on the film strip: taken, deleted, reordered, replaced, or one's setup loaded (a picture's copy is a reference in the step, so this comes first) */
+  const FR = s => (Array.isArray(s.frames) ? s.frames : []).filter(x => x && typeof x === 'object');
+  const fa = FR(a), fb = FR(b);
+  if (fa.length !== fb.length) return fb.length > fa.length ? 'take picture' : 'delete picture';
+  const ida = fa.map(x => x.id), idb = fb.map(x => x.id);
+  if (ida.join() !== idb.join()) return ida.slice().sort().join() === idb.slice().sort().join() ? 'reorder pictures' : 'scene change';
+  const ri = fb.findIndex((x, i) => x.snap !== fa[i].snap || x.t !== fa[i].t);
+  if (ri >= 0) return 'replace picture ' + (ri + 1);
+  const gi = a.fromFrame !== b.fromFrame ? idb.indexOf(b.fromFrame) : -1;
+  if (gi >= 0) return 'go back to picture ' + (gi + 1) + "'s setup";
   /* takes: made, deleted, switched to or renamed (a take's scene is not in the step, so this comes before the scene is compared) */
   const TK = s => (Array.isArray(s.takes) ? s.takes : []).filter(x => x && typeof x === 'object');
   const ta = TK(a), tb = TK(b);

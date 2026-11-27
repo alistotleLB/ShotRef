@@ -19,7 +19,9 @@ import { TOUR_COPY } from './tour-copy.js';
  * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
  * practicing                     null, or the user's own scene set aside in memory while the hands-on tour's practice stage shows: enterPractice, leavePractice
- * snapPool, snapById, snapLive   the take copies the undo steps refer to, and how many are in use: snapRef, pruneSnapPool
+ * snapPool, snapById, snapLive   the take and picture copies the undo steps refer to, and how many are in use: snapRef, pruneSnapPool
+ *                                (the mode, state.still, changes only through setStill or a project swapped in; restore and loadScene keep it)
+ * picLive                        the live set's content key and the edit count it was worked out at: liveInPicture
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
@@ -484,32 +486,51 @@ function pruneSnapPool() {
   snapById.forEach((text, i) => { if (text !== null && !used.has(i)) { snapPool.delete(text); snapById[i] = null; snapLive--; snapPruned++; } });
   snapPruneAt = Math.max(12, snapLive * 2);
 }
-/* the undo step for the current project: the live scene in full, other takes by reference */
+/* the undo step for the current project: the live scene in full, other takes and the film strip's pictures by reference.
+   The mode (state.still) belongs to the screen, so it is left out; in Still mode the step carries the playhead as _t instead. */
 function snapshot() {
-  if (!state.takes) return JSON.stringify(state);
-  return JSON.stringify({ ...state, takes: state.takes.map(t => ({ ...t, snap: t.id !== state.takeId && typeof t.snap === 'string' ? snapRef(t.snap) : null })) });
+  const { still, ...st } = state;
+  if (st.takes) st.takes = st.takes.map(t => ({ ...t, snap: t.id !== state.takeId && typeof t.snap === 'string' ? snapRef(t.snap) : null }));
+  if (st.frames) st.frames = st.frames.map(f => ({ ...f, snap: typeof f.snap === 'string' ? snapRef(f.snap) : null }));
+  if (still === true) st._t = T;
+  return JSON.stringify(st);
 }
-/* read a step back: references become the take copies again. A reference that can't be found drops that take (never a wrong one). */
+/* read a step back: references become the take and picture copies again. A reference that can't be found drops that take or
+   picture (never a wrong one). */
 function parseStep(s) {
   const st = JSON.parse(s);
-  if (st.takes) st.takes = st.takes.filter(t => { if (typeof t.snap === 'string' && t.snap[0] === '@') t.snap = snapById[+t.snap.slice(1)] || null; return t.id === st.takeId || t.snap; });
+  const deref = x => { if (typeof x.snap === 'string' && x.snap[0] === '@') { const text = snapById[+x.snap.slice(1)]; x.snap = typeof text === 'string' ? text : null; } };
+  if (st.takes) st.takes = st.takes.filter(t => { deref(t); return t.id === st.takeId || t.snap; });
+  if (st.frames) { st.frames = st.frames.filter(f => { deref(f); return typeof f.snap === 'string'; }); if (!st.frames.length) delete st.frames; }
   return st;
 }
 function pushHistory() {
   const s = snapshot();
   if (hist[hi] === s) return;
+  const cut = hist.length > hi + 1; /* a new edit after undo drops the redo steps: the copies only they used can go */
   hist = hist.slice(0, hi + 1); hist.push(s);
   histDoc = histDoc.slice(0, hi + 1); histDoc.push(platform.getDoc());
   if (hist.length > 100) { hist.shift(); histDoc.shift(); }
   hi = hist.length - 1;
-  if (snapLive > snapPruneAt) pruneSnapPool();
+  if (snapLive > snapPruneAt || (cut && snapLive > 0)) pruneSnapPool();
   platform.setDirty(true);
   autosave();
 }
 function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
+/* the mode the screen shows is kept (undo never changes it); in Still mode the step's playhead comes back too */
 function restore(s) {
-  state = parseStep(s);
+  const still = !!state && state.still === true;
+  const st = parseStep(s), t = st._t;
+  delete st._t;
+  if (still) st.still = true; else delete st.still;
+  state = st;
+  if (still && typeof t === 'number' && Number.isFinite(t)) setTime(t);
   showState();
+}
+/* in Still mode the current undo step learns the playhead as it is now, so undoing the next step (going back to a picture's setup) returns this moment */
+function stampStepTime() {
+  if (!isStill() || hi < 0 || !hist[hi]) return;
+  const st = JSON.parse(hist[hi]); st._t = T; hist[hi] = JSON.stringify(st);
 }
 /* show the scene in `state` (the scene helpers read it) */
 function showState() {
@@ -553,7 +574,7 @@ function takeAssetIds(text) {
   if (!r) {
     r = [];
     try { const st = JSON.parse(text); r = [...usedAssetIds({ plate: st.plate, objects: st.objects })]; } catch (e) { }
-    if (takeAssetCache.size > 40) takeAssetCache.clear();
+    if (takeAssetCache.size > 400) takeAssetCache.clear(); /* room for every take and picture copy of a big strip */
     takeAssetCache.set(text, r);
   }
   return r;
@@ -563,6 +584,7 @@ function usedAssetIds(st) {
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
   for (const o of st.objects || []) { const id = o.asset || (o.opts && o.opts.asset); if (id) ids.add(id); }
   for (const t of st.takes || []) if (t.id !== st.takeId && typeof t.snap === 'string') for (const id of takeAssetIds(t.snap)) ids.add(id); /* a photo only an inactive take uses is still part of the project */
+  for (const f of st.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) ids.add(id); /* and so is one only a picture on the strip uses */
   return ids;
 }
 /* noPrune: set when boot dropped a broken autosave, so its photos and models stay in IndexedDB this session.
@@ -5049,14 +5071,19 @@ function takeReadable(t) {
   }
   return r;
 }
-/* the live scene as the text kept in a take (everything except the takes themselves and the project name) */
-function takeSceneJSON() { syncShot(); const { takes, takeId, meta, ...scene } = state; return JSON.stringify(scene); }
+/* the live scene as the text kept in a take or a picture (everything except the takes themselves, the project name, the film strip and the mode) */
+function takeSceneJSON() { syncShot(); const { takes, takeId, meta, frames, still, fromFrame, ...scene } = state; return JSON.stringify(scene); }
 /* a take's copy read back through the one loader (copies made by the claude.ai version get the same repairs as an opened file) */
 function takeState(text) { return normalizeProject({ app: 'ShotRef', state: JSON.parse(text) }, projectDefaults()).state; }
-/* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step. */
-function loadScene(ns) {
+/* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step.
+   The takes, the project name, the film strip and the mode stay the project's own (a copy written by 1.8.0 may carry a strip or a mode:
+   they are ignored). `from` is the picture the scene was loaded from ("from picture 2"), null for anything else. */
+function loadScene(ns, from = null) {
   setPlaying(false);
   ns.takes = state.takes; ns.takeId = state.takeId; if (state.meta) ns.meta = state.meta; else delete ns.meta;
+  if (state.frames) ns.frames = state.frames; else delete ns.frames;
+  if (state.still === true) ns.still = true; else delete ns.still;
+  if (from != null) ns.fromFrame = from; else delete ns.fromFrame;
   state = ns; selected = null; selIds = []; promptEdit = null; shotEditId = null; shotBarKey = '';
   migrateAll(); restore(snapshot());
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
@@ -5210,6 +5237,122 @@ function wireTakes() {
   $('#cmpPlay').onclick = () => { if (cmp) { cmp.playing = !cmp.playing; cmp.last = performance.now(); showCompareFrame(); } };
   $('#cmpScrub').addEventListener('input', e => { if (cmp) { cmp.u = +e.target.value; cmp.playing = false; showCompareFrame(); } });
   $('#cmpUseB').onclick = () => { if (!cmp || exporting) return; const id = cmp.idB; closeModal($('#cmpUseB')); switchTake(id); };
+}
+
+/* ============================== still mode and the film strip ============================== */
+/* Still mode (state.still === true, absent in Video mode) belongs to the screen, not to the scene: it is saved with the project and the
+   autosave, but switching is not an undo step and does not mark the project unsaved, and undo, a take switch or going back to a picture
+   never change it (restore, loadScene). Switching only hides and shows.
+   The film strip, state.frames[] = { id, snap, t }, holds the pictures: each a full copy of the live scene made like a take's copy
+   (takeSceneJSON: no takes, project name, strip or mode) plus the playhead time. Undo steps hold the copies by reference (snapshot).
+   state.fromFrame is the picture the live set was loaded from. A project that never took a picture has no state.frames. */
+const isStill = () => state.still === true;
+/* applies the mode to the page: the class on #app and the switch's pressed state */
+function syncMode() {
+  const on = isStill();
+  $('#app').classList.toggle('still', on);
+  $$('#modeSeg button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.mode === 'still') === on)));
+}
+/* switches the mode. No undo step and no unsaved mark; the autosave records it. */
+function setStill(on) {
+  on = !!on;
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
+  if (on !== isStill()) {
+    setPlaying(false); if (pathMode) cancelPath();
+    if (on) state.still = true; else delete state.still;
+    uiDirty = true; propsDirty = true; requestRender(); autosave();
+  }
+  syncMode();
+  return true;
+}
+const pics = () => state.frames || [];
+const picIndex = id => pics().findIndex(f => f.id === id);
+/* settings that are output choices, not part of a picture: every picture is drawn with the current ones */
+const PIC_OUTPUT = ['size', 'style', 'exportGrid', 'guides', 'depthAuto', 'depthNear', 'depthFar'];
+/* what a copy never owns: the project's takes, name, strip and mode (a copy written by 1.8.0 may still carry them) */
+const PIC_NOT_OWN = ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame'];
+/* a picture's scene read through the one loader, with the live output choices written over its own; null when its copy can't be read */
+function picState(f) {
+  let ns;
+  try { ns = takeState(f.snap); } catch (e) { return null; }
+  for (const k of PIC_NOT_OWN) delete ns[k];
+  for (const k of PIC_OUTPUT) { if (k in state.settings) ns.settings[k] = state.settings[k]; else delete ns.settings[k]; }
+  return ns;
+}
+/* "Is the live set in a picture?" compares content, never an edit counter, so undo, delete and replace need no special cases.
+   A copy's key is its scene read back through the one loader, without the output choices, written with its object keys sorted. */
+const sortedKeys = v => Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortedKeys(v[k])])) : v;
+const picKeyCache = new Map(); /* copy text -> its key (null when the copy can't be read) */
+function picKey(text) {
+  let k = picKeyCache.get(text);
+  if (k === undefined) {
+    try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const x of PIC_OUTPUT) delete st.settings[x]; k = JSON.stringify(sortedKeys(st)); }
+    catch (e) { k = null; }
+    if (picKeyCache.size > 400) picKeyCache.clear();
+    picKeyCache.set(text, k);
+  }
+  return k;
+}
+let picLive = { rev: -1, key: null }; /* the live set's key, worked out once per edit */
+function liveInPicture() {
+  const list = pics();
+  if (!list.length) return -1;
+  if (picLive.rev !== editRev) picLive = { rev: editRev, key: picKey(takeSceneJSON()) };
+  const live = picLive.key;
+  return live === null ? -1 : list.findIndex(f => Math.abs(f.t - T) < 1e-6 && picKey(f.snap) === live);
+}
+/* the strip edits: one undo step each, nothing to settle or move */
+function takePicture() {
+  if (exporting || practicing) return null;
+  let id; do id = uid(); while (picIndex(id) >= 0);
+  const f = { id, snap: takeSceneJSON(), t: T };
+  if (!state.frames) state.frames = [];
+  state.frames.push(f); delete state.fromFrame;
+  takeChanged();
+  toast('Picture ' + state.frames.length + ' taken', null, 'ok');
+  return f;
+}
+function replacePicture(id) {
+  if (exporting || practicing) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  state.frames[i] = { ...state.frames[i], snap: takeSceneJSON(), t: T }; delete state.fromFrame;
+  takeChanged();
+  toast('Picture ' + (i + 1) + ' replaced', null, 'ok');
+  return true;
+}
+function deletePicture(id) {
+  if (exporting || practicing) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  state.frames = state.frames.filter(f => f.id !== id);
+  if (!state.frames.length) delete state.frames;
+  if (state.fromFrame === id) delete state.fromFrame;
+  takeChanged();
+  toast('Picture ' + (i + 1) + ' deleted. Ctrl+Z brings it back.');
+  return true;
+}
+function movePicture(id, toIndex) {
+  if (exporting || practicing) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  const j = clamp(Math.round(+toIndex) || 0, 0, state.frames.length - 1);
+  if (i === j) return false;
+  const list = state.frames.slice(), [f] = list.splice(i, 1);
+  list.splice(j, 0, f); state.frames = list;
+  takeChanged();
+  return true;
+}
+/* makes the picture's copy the live scene, at its time, without asking (the question is the caller's). An undo step: in Still mode
+   the step before it learns the playhead first, so undo returns the moment the user left. The output choices stay as they are. */
+function loadPicture(id) {
+  if (exporting || practicing || rec) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  const f = state.frames[i], ns = picState(f);
+  if (!ns) { toast("That picture couldn't be opened.", null, 'bad'); return false; }
+  stampStepTime();
+  loadScene(ns, f.id); setTime(f.t);
+  pushHistory(); syncTopUI();
+  toast('Back to picture ' + (i + 1) + "'s setup");
+  return true;
 }
 
 /* ============================== export ============================== */
@@ -6037,6 +6180,7 @@ function syncTopUI() {
   $('#bGrid').classList.toggle('on', !!state.settings.gridOn);
   $('#bPip').classList.toggle('on', pipOn);
   $('#bSnapGrid').classList.toggle('on', snapOn);
+  syncMode();
   drawGuides();
 }
 function wire() {
@@ -6570,6 +6714,8 @@ function boot() {
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
+    /* still mode and the film strip */
+    still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },

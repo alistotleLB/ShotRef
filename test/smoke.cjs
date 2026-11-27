@@ -7841,3 +7841,314 @@ check('final wave: gear wording on the web, one Copy prompt wording, "✓ Start"
   ok(a.strip === 'group' && !!a.stripLabel, 'the strip role: ' + JSON.stringify(a));
   noErrors(p);
 });
+
+/* ---- still mode: the data (mode field, pictures, undo by reference, used assets) ---- */
+const stillMode = p => p.evaluate(() => { const S = window.__shotref; return { on: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), field: 'still' in S.state }; });
+const picList = p => p.evaluate(() => (window.__shotref.state.frames || []).map(f => ({ id: f.id, snap: f.snap, t: f.t })));
+const keyZ = async (p, redo) => { await blurAll(p); await p.keyboard.press(redo ? 'Control+y' : 'Control+z'); await p.waitForTimeout(80); };
+const histAt = p => p.evaluate(() => { const S = window.__shotref; return { at: S.history.at, n: S.history.length, dirty: S.docInfo().dirty }; });
+const nudgeCam = p => p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f += 5; S.changed(true, true); });
+check('still: the mode is saved with the project and is never an undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 900);
+  const h0 = await histAt(p);
+  ok(!h0.dirty, 'setup: a fresh project is marked unsaved');
+  ok(await p.evaluate(() => window.__shotref.still.set(true)) === true, 'set(true) was refused');
+  const h1 = await histAt(p);
+  ok(h1.at === h0.at && h1.n === h0.n && !h1.dirty, 'switching made an undo step or an unsaved mark: ' + JSON.stringify([h0, h1]));
+  let m = await stillMode(p);
+  ok(m.on && m.cls && m.field, 'not in Still mode: ' + JSON.stringify(m));
+  ok(await p.evaluate(() => window.__shotref.stateForSave().still === true), 'the mode is not in the saved project');
+  await addBoxes(p, 1); await keyZ(p);
+  m = await stillMode(p); ok(m.on && m.cls, 'undo changed the mode: ' + JSON.stringify(m));
+  await keyZ(p, true);
+  m = await stillMode(p); ok(m.on && m.cls, 'redo changed the mode: ' + JSON.stringify(m));
+  await settle(p, 900);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500);
+  m = await stillMode(p); ok(m.on && m.cls, 'the autosave did not bring Still mode back: ' + JSON.stringify(m));
+  ok(await p.evaluate(() => window.__shotref.still.set(false)) === true, 'set(false) was refused');
+  m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'Video mode keeps the field: ' + JSON.stringify(m));
+  await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.loadStarter('dialogue'); }); await settle(p, 400);
+  m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'a starter set opened in Still mode: ' + JSON.stringify(m));
+  await p.evaluate(() => window.__shotref.still.set(true));
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind="empty"]');
+  await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length === 0), 'setup: File > New did not open the empty stage');
+  m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'File > New opened in Still mode: ' + JSON.stringify(m));
+  noErrors(p);
+});
+check('still: switching modes changes nothing in the project besides the mode field', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.newShot(); S.setT(1.5); S.still.take(); }); await settle(p, 300);
+  const text = () => p.evaluate(() => { const { still, ...rest } = window.__shotref.stateForSave(); return JSON.stringify(rest); });
+  const before = await text(), h0 = await histAt(p);
+  ok(await p.evaluate(() => window.__shotref.state.takes.length === 2 && window.__shotref.state.shots.length === 2 && window.__shotref.state.frames.length === 1), 'setup: no second take, shot or picture');
+  await p.click('#bPlay'); await settle(p, 150);
+  ok(await p.evaluate(() => window.__shotref.playing), 'setup: playback did not start');
+  ok(await p.evaluate(() => window.__shotref.still.set(true)), 'set(true) was refused');
+  ok(!(await p.evaluate(() => window.__shotref.playing)), 'switching did not stop playback');
+  await settle(p, 300);
+  ok(await text() === before, 'Still mode changed the project');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  ok(await text() === before, 'switching back changed the project');
+  const h1 = await histAt(p);
+  ok(h1.at === h0.at && h1.n === h0.n, 'switching made undo steps: ' + JSON.stringify([h0, h1]));
+  noErrors(p);
+});
+check('still: the switch is refused during an export and during a recording', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 640; s.duration = 1; window.__shotref.changed(true); });
+  const r = await p.evaluate(() => { const S = window.__shotref; S.exportVideo(); const ok = S.still.set(true); const t = document.querySelector('#toast'); return { ok, text: t.textContent, bad: t.classList.contains('bad'), on: S.still.on() }; });
+  ok(r.ok === false && !r.on, 'switched during an export: ' + JSON.stringify(r));
+  ok(r.text === 'Wait for the export to finish.' && r.bad, 'export message: ' + JSON.stringify(r));
+  await p.waitForFunction(() => window.__shotref.still.set(true), null, { timeout: 50000, polling: 300 });
+  ok(await p.evaluate(() => window.__shotref.still.on() && window.__shotref.still.set(false)), 'the switch did not work after the export');
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300);
+  const q = await p.evaluate(() => { const S = window.__shotref; document.querySelector('#cbRec').click(); const ok = S.still.set(true); const t = document.querySelector('#toast'); return { ok, text: t.textContent, bad: t.classList.contains('bad'), on: S.still.on() }; });
+  ok(q.ok === false && !q.on, 'switched during a recording: ' + JSON.stringify(q));
+  ok(q.text === 'Finish the recording first.' && q.bad, 'recording message: ' + JSON.stringify(q));
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  noErrors(p);
+}, { timeout: 80000 });
+check('still: take, replace, delete and reorder are undo steps and undo, redo return each exactly', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const steps = [{ frames: await picList(p), label: null, from: null }];
+  const step = async (fn, label) => {
+    const at0 = (await histAt(p)).at;
+    await p.evaluate(fn); await settle(p, 120);
+    ok((await histAt(p)).at === at0 + 1, (label || 'edit') + ' is not one undo step');
+    steps.push({ frames: await picList(p), label, from: await p.evaluate(() => window.__shotref.state.fromFrame || null) });
+  };
+  const moveBox = () => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'box'); o.base.p = [o.base.p[0] + 0.7, o.base.p[1], o.base.p[2]]; S.changed(true, true); };
+  await step(() => window.__shotref.still.take(), 'take picture');
+  await step(moveBox, null);
+  await step(() => { window.__shotref.setT(0.5); window.__shotref.still.take(); }, 'take picture');
+  await step(moveBox, null);
+  await step(() => window.__shotref.still.replace(window.__shotref.state.frames[1].id), 'replace picture 2');
+  await step(() => window.__shotref.still.take(), 'take picture');
+  await step(() => { const f = window.__shotref.state.frames; window.__shotref.still.move(f[2].id, 0); }, 'reorder pictures');
+  await step(() => window.__shotref.still.del(window.__shotref.state.frames[1].id), 'delete picture');
+  await step(() => window.__shotref.still.load(window.__shotref.state.frames[1].id), "go back to picture 2's setup");
+  const fin = steps[steps.length - 1];
+  ok(fin.frames.length === 2 && fin.from === fin.frames[1].id, 'setup: ' + JSON.stringify(fin.frames.map(f => f.id)) + ' from ' + fin.from);
+  ok(steps[5].frames[1].snap !== steps[4].frames[1].snap && steps[5].frames[1].id === steps[4].frames[1].id, 'replace did not change the copy');
+  ok(steps[7].frames.map(f => f.id).join() === [steps[6].frames[2], steps[6].frames[0], steps[6].frames[1]].map(f => f.id).join(), 'reorder: wrong order');
+  for (let i = steps.length - 1; i > 0; i--) {
+    await keyZ(p);
+    ok(canon(await picList(p)) === canon(steps[i - 1].frames), 'undo of step ' + i + ' (' + steps[i].label + ') gives other pictures');
+    ok((await p.evaluate(() => window.__shotref.state.fromFrame || null)) === steps[i - 1].from, 'undo of step ' + i + ': wrong "from picture"');
+    if (steps[i].label) { const t = await toastText(p); ok(t === 'Undo: ' + steps[i].label, 'undo toast: ' + t + ', want ' + steps[i].label); }
+  }
+  for (let i = 1; i < steps.length; i++) {
+    await keyZ(p, true);
+    ok(canon(await picList(p)) === canon(steps[i].frames), 'redo of step ' + i + ' (' + steps[i].label + ') gives other pictures');
+    if (steps[i].label) { const t = await toastText(p); ok(t === 'Redo: ' + steps[i].label, 'redo toast: ' + t + ', want ' + steps[i].label); }
+  }
+  ok((await p.evaluate(() => window.__shotref.state.fromFrame)) === fin.from, 'redo lost "from picture"');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: an undo step holds picture copies by reference (60 pictures of a 50-object scene stay small)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the 50 boxes come in one step (a file), so the history has room for 60 more */
+  const boxes = Array.from({ length: 50 }, (_, i) => ({ id: 'b' + i, type: 'box', name: 'Box ' + (i + 1), color: '#888888', opts: {}, base: { p: [i * 0.5, 0, i * 0.3], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true }));
+  await openFile(p, 'boxes.shotref', projectText({ objects: boxes }));
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 50);
+  await settle(p, 200);
+  const at0 = (await histAt(p)).at;
+  /* every picture differs (one box moved a little each time), so the pool holds 60 copies */
+  await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 60; i++) { S.state.objects[3].base.p[0] = 10 + i * 0.01; S.still.take(); } });
+  const m = await p.evaluate(() => { const S = window.__shotref; return { step: S.history.bytes, full: JSON.stringify(S.state).length, live: JSON.stringify({ ...S.state, frames: undefined }).length, n: S.state.frames.length, pool: S.snapPoolSize() }; });
+  ok(m.n === 60 && m.full > 20 * m.live && m.pool >= 60, 'setup: ' + JSON.stringify(m));
+  ok(m.step < 1.5 * m.live, 'an undo step holds the picture copies: ' + JSON.stringify(m));
+  const at1 = (await histAt(p)).at;
+  ok(at1 === at0 + 60, 'not one step per picture: ' + (at1 - at0));
+  for (let i = 0; i < 60; i++) await keyZ(p);
+  ok(await p.evaluate(() => !window.__shotref.state.frames), 'undoing all 60 left pictures');
+  const pruned0 = await p.evaluate(() => window.__shotref.snapPruned());
+  await addBoxes(p, 1);
+  const pruned1 = await p.evaluate(() => window.__shotref.snapPruned());
+  ok(pruned1 > pruned0, 'the cut-off pictures stay in the undo pool: ' + pruned0 + ' -> ' + pruned1);
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: loading a picture\'s setup keeps the strip, the takes, the project name and the mode; nothing moves', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.fill('#projName', 'Chase'); await blurAll(p); await settle(p, 100);
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.still.set(true); S.setT(1); });
+  const poseAll = () => p.evaluate(() => { const S = window.__shotref; return { T: S.T, objs: Object.fromEntries(S.state.objects.map(o => [o.id, S.evalObj(o, S.T)])), cam: S.evalCam(S.T) }; });
+  const shot = await poseAll();
+  const id = await p.evaluate(() => window.__shotref.still.take().id);
+  await p.evaluate(() => { const S = window.__shotref; S.still.take(); S.state.objects[0].base.p[0] += 2; S.state.objects.pop(); S.addObject('box'); S.changed(true, true); S.setT(2.5); });
+  await settle(p, 300);
+  const before = await stateOf(p);
+  ok(await p.evaluate(i => window.__shotref.still.load(i), id), 'load refused');
+  await settle(p, 300);
+  const after = await stateOf(p), now = await poseAll();
+  ok(Math.abs(now.T - 1) < 1e-9, 'the playhead is not at the picture\'s time: ' + now.T);
+  ok(Object.keys(now.objs).sort().join() === Object.keys(shot.objs).sort().join(), 'other items than in the picture');
+  for (const [k, v] of Object.entries(shot.objs)) ok(canon(now.objs[k]) === canon(v), 'item ' + k + ' moved: ' + JSON.stringify([v.p, now.objs[k].p]));
+  ok(canon(now.cam) === canon(shot.cam), 'the camera moved');
+  ok(canon(after.frames) === canon(before.frames), 'the strip changed');
+  ok(canon(after.takes) === canon(before.takes) && after.takeId === before.takeId, 'the takes changed');
+  ok(after.meta && after.meta.name === 'Chase' && canon(after.meta) === canon(before.meta), 'the project name changed: ' + JSON.stringify(after.meta));
+  ok(after.still === true && (await stillMode(p)).cls, 'the mode changed');
+  ok(after.fromFrame === id, 'fromFrame: ' + after.fromFrame);
+  ok(await p.evaluate(() => window.__shotref.selection.length === 0 && !window.__shotref.selected), 'the selection was kept');
+  noErrors(p);
+});
+check('still: the live set is "in a picture" by content, not by an edit counter', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const inPic = () => p.evaluate(() => window.__shotref.still.inPicture());
+  for (const kind of ['dialogue', 'walktalk', 'room', 'cafe', 'street', 'marks', 'empty']) {
+    await p.evaluate(k => window.__shotref.loadStarter(k), kind); await settle(p, 300);
+    ok(await inPic() === -1, kind + ': in a picture with no pictures');
+    const a = await p.evaluate(() => window.__shotref.still.take().id);
+    ok(await inPic() === 0, kind + ': not in the picture just taken');
+    await nudgeCam(p); await settle(p, 100);
+    ok(await inPic() === -1, kind + ': still in a picture after an edit');
+    await keyZ(p); await settle(p, 100);
+    ok(await inPic() === 0, kind + ': undo did not bring the picture back');
+    await nudgeCam(p); await p.evaluate(() => window.__shotref.setT(0.25));
+    const b = await p.evaluate(() => window.__shotref.still.take().id);
+    ok(await inPic() === 1, kind + ': not in the second picture');
+    await p.evaluate(() => window.__shotref.setT(0.5));
+    ok(await inPic() === -1, kind + ': in a picture at another time');
+    await p.evaluate(i => window.__shotref.still.load(i), a); await settle(p, 200);
+    ok(await inPic() === 0, kind + ': after going back to picture 1: ' + await inPic());
+    await p.evaluate(i => window.__shotref.still.load(i), b); await settle(p, 200);
+    ok(await inPic() === 1, kind + ': after going back to picture 2: ' + await inPic());
+  }
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.size = s.size === 1280 ? 1920 : 1280; s.style = 'clay'; s.guides = 'center'; s.exportGrid = !s.exportGrid; S.changed(true, true); S.still.set(true); });
+  ok(await inPic() === 1, 'output settings or the mode count as a change');
+  await p.evaluate(() => window.__shotref.still.set(false));
+  ok(await inPic() === 1, 'the mode counts as a change');
+  await p.evaluate(() => window.__shotref.still.del(window.__shotref.state.frames[1].id));
+  ok(await inPic() === -1, 'still in a deleted picture');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: in Still mode undo also returns the playhead a setup was loaded from', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const at = () => p.evaluate(() => window.__shotref.T);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  const id = await p.evaluate(() => { const S = window.__shotref; S.setT(1); return S.still.take().id; });
+  await p.evaluate(() => window.__shotref.setT(3));
+  await p.evaluate(() => window.__shotref.still.set(true));
+  await p.evaluate(i => window.__shotref.still.load(i), id); await settle(p, 150);
+  ok(Math.abs(await at() - 1) < 1e-9, 'going back did not move the playhead to 1: ' + await at());
+  await keyZ(p);
+  ok(Math.abs(await at() - 3) < 1e-9, 'undo did not return the playhead to 3: ' + await at());
+  await keyZ(p, true);
+  ok(Math.abs(await at() - 1) < 1e-9, 'redo did not return the playhead to 1: ' + await at());
+  ok(await p.evaluate(() => !('_t' in window.__shotref.state)), 'the playhead is left in the state');
+  /* Video mode: undo never moves the playhead, as before */
+  await p.evaluate(() => window.__shotref.still.set(false));
+  await p.evaluate(() => window.__shotref.setT(2)); await nudgeCam(p);
+  await p.evaluate(() => window.__shotref.setT(0.5));
+  await keyZ(p);
+  ok(Math.abs(await at() - 0.5) < 1e-9, 'undo moved the playhead in Video mode: ' + await at());
+  await keyZ(p);
+  ok(Math.abs(await at() - 0.5) < 1e-9, 'undo of a Still mode step moved the playhead in Video mode: ' + await at());
+  noErrors(p);
+});
+check('still: switching takes and undo never change the strip\'s owner or the mode', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.still.take(); S.setT(0.5); S.still.take(); S.still.set(true); return S.state.frames.map(f => f.id); });
+  const strip0 = await picList(p);
+  await p.evaluate(i => window.__shotref.still.load(i), ids[0]);
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'setup: no "from picture"');
+  await p.evaluate(() => window.__shotref.newTake(true)); await settle(p, 200);
+  await addBoxes(p, 2);
+  let s = await stateOf(p);
+  ok(canon(await picList(p)) === canon(strip0) && s.still === true, 'a new take changed the strip or the mode');
+  await p.evaluate(id => window.__shotref.switchTake(id), s.takes[0].id); await settle(p, 200);
+  s = await stateOf(p);
+  ok(canon(await picList(p)) === canon(strip0) && s.still === true && (await stillMode(p)).cls, 'a take switch changed the strip or the mode');
+  ok(!('fromFrame' in s), 'a take switch kept "from picture"');
+  for (const t of s.takes) if (typeof t.snap === 'string') { const c = JSON.parse(t.snap); ok(!('frames' in c) && !('still' in c) && !('fromFrame' in c), 'a take copy holds ' + Object.keys(c).filter(k => ['frames', 'still', 'fromFrame'].includes(k)).join()); }
+  for (const f of strip0) { const c = JSON.parse(f.snap); ok(!('frames' in c) && !('still' in c) && !('fromFrame' in c) && !('takes' in c) && !('meta' in c), 'a picture copy holds more than the scene'); }
+  for (let i = 0; i < 5; i++) {
+    await keyZ(p);
+    ok(canon(await picList(p)) === canon(strip0) && (await stillMode(p)).on && (await stillMode(p)).cls, 'undo ' + (i + 1) + ' changed the strip or the mode');
+  }
+  noErrors(p);
+});
+check('still: save then open keeps every picture exactly', async ({ open, freshContext, downloads }) => {
+  const a = await open(); await settle(a, 300);
+  await a.evaluate(() => { const S = window.__shotref; S.still.take(); S.setT(0.75); S.state.camera.base.f = 50; S.changed(true, true); S.still.take(); S.setT(1.25); S.still.take(); const f = S.state.frames; S.still.move(f[2].id, 0); S.still.load(S.state.frames[1].id); S.still.set(true); });
+  await settle(a, 200);
+  const before = await stateOf(a);
+  ok(before.frames.length === 3 && before.fromFrame && before.still === true, 'setup: ' + JSON.stringify([before.frames.length, before.fromFrame, before.still]));
+  await fileCmd(a, 'save');
+  const file = await downloads(a).wait('.shotref');
+  const fc = await freshContext(); const b = await fc.open(); await settle(b, 300);
+  await openFile(b, file.name, file.text());
+  await b.waitForFunction(() => window.__shotref.state.frames && window.__shotref.state.frames.length === 3);
+  const after = await stateOf(b);
+  ok(canon(after.frames) === canon(before.frames), 'the pictures changed: ' + JSON.stringify(after.frames.map(f => [f.id, f.t])));
+  ok(after.fromFrame === before.fromFrame, 'fromFrame lost');
+  ok(after.still === true && (await stillMode(b)).cls, 'the mode was not opened');
+  ok(canon(after) === canon(before), 'saved and reopened project differs');
+  noErrors(b);
+});
+check('still: a photo or model only a picture uses is saved with the project and kept in the autosave', async ({ open, downloads, fixtures }) => {
+  const p = await open(); await settle(p, 900);
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
+  await p.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset);
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+  const ids = await p.evaluate(png => { const S = window.__shotref; S.assets.photo1 = { kind: 'image', name: 'a.png', b64: png, mime: 'image/png' }; S.addObject('image', { asset: 'photo1' }); S.changed(true, true); return [S.state.plate.asset, 'photo1']; }, PNG);
+  await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.still.take(); S.state.plate = null; S.state.objects = S.state.objects.filter(o => !(o.opts && o.opts.asset === 'photo1') && o.asset !== 'photo1'); S.changed(true, true); });
+  ok(await p.evaluate(() => !window.__shotref.state.plate && !window.__shotref.state.objects.some(o => o.type === 'image')), 'setup: the live set still uses them');
+  await fileCmd(p, 'save');
+  const f = JSON.parse((await downloads(p).wait('.shotref')).text());
+  for (const id of ids) ok(f.assets[id], 'the file lost ' + id + ': ' + Object.keys(f.assets));
+  await settle(p, 900);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForFunction(ids => ids.every(id => window.__shotref.assets[id]), ids, { timeout: 8000 }).catch(() => { throw new Error('the autosave did not keep them: ' + ids.join()); });
+  noErrors(p);
+});
+check('still: damaged or foreign frame data is repaired on load', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, N = st => S.normalize({ app: 'ShotRef', state: { camera: { base: JSON.parse(CB), keys: [] }, objects: [], ...st } }).state;
+    const good = { id: 'f1', snap: '{"objects":[]}', t: 1 };
+    return {
+      notList: N({ frames: 'x' }),
+      mixed: N({ frames: [1, null, 'x', [], good, { id: 'f2', snap: 5, t: 0 }, { id: 'f1', snap: 'not json', t: 'soon' }, { snap: '{}', t: NaN }, { id: 'f3', snap: '{}', t: Infinity }] }),
+      stillYes: N({ still: 'yes' }), stillOn: N({ still: true }), stillOff: N({ still: false }),
+      badFrom: N({ frames: [good], fromFrame: 'nope' }), goodFrom: N({ frames: [good], fromFrame: 'f1' }), fromNoFrames: N({ fromFrame: 'f1' }),
+      empty: N({ frames: [] }), plain: N({}),
+    };
+  }, CAM_BASE);
+  ok(!('frames' in r.notList), 'frames: "x" kept');
+  const m = r.mixed.frames;
+  ok(Array.isArray(m) && m.length === 4, 'mixed entries: ' + JSON.stringify(m));
+  ok(new Set(m.map(f => f.id)).size === 4 && m.every(f => typeof f.id === 'string' && f.id), 'ids not unique: ' + JSON.stringify(m.map(f => f.id)));
+  ok(m[0].id === 'f1' && m[0].snap === '{"objects":[]}' && m[0].t === 1, 'a good entry changed: ' + JSON.stringify(m[0]));
+  ok(m[1].snap === 'not json' && m[1].id !== 'f1' && m[1].t === 0, 'unreadable copy: ' + JSON.stringify(m[1]));
+  ok(m[2].t === 0 && m[3].t === 0 && m[3].id === 'f3', 'bad times: ' + JSON.stringify(m.slice(2)));
+  ok(!('still' in r.stillYes) && r.stillOn.still === true && !('still' in r.stillOff), 'still: ' + JSON.stringify([r.stillYes.still, r.stillOn.still, r.stillOff.still]));
+  ok(!('fromFrame' in r.badFrom) && r.goodFrom.fromFrame === 'f1' && !('fromFrame' in r.fromNoFrames), 'fromFrame: ' + JSON.stringify([r.badFrom.fromFrame, r.goodFrom.fromFrame, r.fromNoFrames.fromFrame]));
+  ok(!('frames' in r.empty), 'an empty strip is kept as a field');
+  ok(!['still', 'frames', 'fromFrame'].some(k => k in r.plain), 'a plain file gained fields: ' + Object.keys(r.plain).join());
+  noErrors(p);
+});
+check('still: a take or picture copy written by 1.8.0 that carries frames inside is read without them', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const cam = { base: JSON.parse(CAM_BASE), keys: [], feel: 'gentle', shake: 0, lookAtId: null, follow: false, dof: { on: false, fstop: 2.8, auto: true } };
+  const scene = n => ({ settings: {}, camera: cam, objects: Array.from({ length: n }, (_, i) => ({ id: 'o' + n + i, type: 'box', name: 'Box ' + i, color: '#888888', opts: {}, base: { p: [i, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true })), plate: null });
+  const foreign = n => JSON.stringify({ ...scene(n), frames: [{ id: 'z1', snap: JSON.stringify(scene(1)), t: 0 }, { id: 'z2', snap: JSON.stringify(scene(2)), t: 0 }], still: true, fromFrame: 'z1' });
+  const file = { app: 'ShotRef', version: 2, state: { ...scene(2), v: 2, frames: [{ id: 'p1', snap: foreign(3), t: 0 }], takes: [{ id: 'ta', name: 'Hero', snap: null }, { id: 'tb', name: 'Alt', snap: foreign(4) }], takeId: 'ta' }, assets: {} };
+  await openFile(p, 'old.shotref', JSON.stringify(file));
+  const own = () => p.evaluate(() => { const S = window.__shotref, st = S.state; return { ids: (st.frames || []).map(f => f.id).join(), still: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), from: st.fromFrame || null, n: st.objects.length }; });
+  let s = await own();
+  ok(s.ids === 'p1' && !s.still && s.n === 2, 'setup: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => window.__shotref.switchTake('tb')), 'the take did not open');
+  s = await own();
+  ok(s.n === 4 && s.ids === 'p1' && !s.still && !s.cls && s.from === null, 'a take copy brought its own strip or mode: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => window.__shotref.still.load('p1')), 'the picture did not open');
+  s = await own();
+  ok(s.n === 3 && s.ids === 'p1' && !s.still && !s.cls && s.from === 'p1', 'a picture copy brought its own strip or mode: ' + JSON.stringify(s));
+  noErrors(p);
+});
