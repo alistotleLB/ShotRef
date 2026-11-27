@@ -168,6 +168,17 @@ What this changes:
 - The work is done on its own branch, `feature/street-chase`, in its own folder, apart from Still mode. Merging and releasing stay Ali's call.
 - Not done without asking: changes to how the app draws light and shadow (for example shadows that reach further in wide shots). If the pictures need that, Ali is asked first.
 
+## Changes made while building (2026-11-27)
+
+- **Sun.** It sits low and just west of north (ahead of the chase), not in the east. With the sun across the avenue, the whole street lay in the buildings' shadow. Now the chase is backlit on the way up the avenue, the woman is lit from the front against a dark sky, and the cross avenue is side-lit.
+- **Police passing the camera.** Both pass on the camera's left, close to the lens. One each side would have put the camera across the lane the police drive in.
+- **The junction.** The camera does not cut the inside of the corner. It takes the outside, brakes, lets the cars turn across in front of it, then follows: the van, the swerve and the crates all happen ahead of the lens. The camera then climbs behind the cars; there is no turn-around at the end.
+- **The passenger** looks at the driver. The app turns a head about 85 degrees at most, so she cannot look back at the police.
+- **Stormy cloud look** added to the app (design addition 1 allowed it): the three existing looks gave a pleasant dusk, not a storm sky.
+- **A fourth new pose, Walk on phone:** the Phone pose has no walking legs, so the woman would have slid along the pavement.
+- **The convertible is rebuilt with a real cockpit.** Ali, on a door-height frame of the two riders: "did you notice whats wrong here ?" The built-in convertible was a slab with the seats on its top deck, so riders sat on the car, not in it. On the fix: "Yes, rebuild it". Riders in projects saved before the change are moved down with the seats, once, when the project is opened. Cameras are left where they are.
+- **The scene is written shifted** (80 m west, 110 m south of where the generator works it out), so the street sits in the middle of the app's ground and the ground's edge stays in the haze.
+
 ## Known limits (accepted)
 
 - People are mannequins with the app's poses; riders start in the car.

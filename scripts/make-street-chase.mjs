@@ -165,7 +165,7 @@ const objects = [], groups = {};
 const grp = (id, name) => { groups[id] = { name }; return id; };
 const G = { bld: grp('g-bld', 'Buildings'), road: grp('g-road', 'Road'), lamp: grp('g-lamp', 'Street lamps'), tree: grp('g-tree', 'Trees'), parked: grp('g-parked', 'Parked cars'), works: grp('g-works', 'Road works'), crates: grp('g-crates', 'Crates'), cafe: grp('g-cafe', 'Café table') };
 function add(id, type, name, color, p, o = {}) {
-  const obj = { id, type, name, color, opts: o.opts || {}, base: { p: p.map(r3), r: (o.r || [0, 0, 0]).map(r3), s: (o.s || [1, 1, 1]).map(r3) }, keys: o.keys || [], visible: true };
+  const obj = { id, type, name, color, opts: type === 'car' ? { cockpit: 1, ...(o.opts || {}) } : o.opts || {}, base: { p: p.map(r3), r: (o.r || [0, 0, 0]).map(r3), s: (o.s || [1, 1, 1]).map(r3) }, keys: o.keys || [], visible: true };
   if (o.grp) obj.grp = o.grp; if (o.locked) obj.locked = true; if (o.parent) obj.parent = o.parent; if (o.acts) obj.acts = o.acts;
   objects.push(obj); return obj;
 }
@@ -228,6 +228,7 @@ add('barrier1', 'barrier', 'Road barrier 1', '#d8362f', [-3.7, 0, 84], { grp: G.
 add('works-pile', 'box', 'Sand pile', '#b9a57e', [-2.9, 0, 90.5], { s: [2.6, 0.7, 3.4], grp: G.works });
 
 /* ---------------- people ---------------- */
+const SEAT_TOP = 0.7; /* the height of a convertible's seat in the app (CAR_SEATS in src/main.js): a rider's origin is this minus 0.21 of their height */
 const BODY = { man: { height: 1.78, pants: '#2d3340', hair: '#2a1d14', skin: '#c98e6b' }, woman: { height: 1.66, pants: '#3e5f8f', hair: '#3a2418', skin: '#d2a07c' }, child: { height: 1.2, pants: '#3b6ea5', hair: '#5a3a22', skin: '#d8a882' } };
 function person(id, name, body, shirt, p, o = {}) {
   return add(id, 'person', name, shirt, p, { ...o, r: [0, o.yaw || 0, 0], opts: { pose: o.pose || 'stand', speed: 1, faceTravel: o.faceTravel !== false, body, ...BODY[body], ...(o.opts || {}) } });
@@ -243,8 +244,8 @@ person('woman', 'Woman on the phone', 'woman', '#c4566c', [W_X, 0, womanZ(0)], {
   acts: [{ t: r3(W_T_STOP), pose: 'phone' }, { t: 6.9, pose: 'stand' }, { t: r3(T_PASS - 0.45), pose: 'duck' }, { t: r3(T_PASS + 1.0), pose: 'stand' }] });
 
 /* the two in the getaway car (the wheel is on the -X seat) */
-person('driver', 'Driver', 'man', '#2f3a4a', [-0.4, r3(1.1 - 0.21 * 1.78), -0.28], { parent: 'hero', faceTravel: false, pose: 'drive', opts: { seated: 'hero' } });
-person('passenger', 'Passenger', 'woman', '#e0c14a', [0.4, r3(1.1 - 0.21 * 1.66), -0.28], { parent: 'hero', faceTravel: false, pose: 'sit', opts: { seated: 'hero', lookAt: 'driver' } }); /* she looks at the driver: the app only turns a head about 85 degrees, so she cannot look back at the police */
+person('driver', 'Driver', 'man', '#2f3a4a', [-0.4, r3(SEAT_TOP - 0.21 * 1.78), -0.28], { parent: 'hero', faceTravel: false, pose: 'drive', opts: { seated: 'hero' } });
+person('passenger', 'Passenger', 'woman', '#e0c14a', [0.4, r3(SEAT_TOP - 0.21 * 1.66), -0.28], { parent: 'hero', faceTravel: false, pose: 'sit', opts: { seated: 'hero', lookAt: 'driver' } }); /* she looks at the driver: the app only turns a head about 85 degrees, so she cannot look back at the police */
 
 /* a man who starts to cross, sees the car and runs back */
 const T_SEE = T_PASS - 1.35;
