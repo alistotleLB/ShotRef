@@ -3070,7 +3070,7 @@ check('mount: the Camera panel has Mount on; the object menu can mount the camer
   await p.selectOption('#props select[data-role="mount"]', car); await settle(p, 300);
   ok((await stateOf(p)).camera.mount === car, 'Mount on Taxi');
   await p.evaluate(i => { const S = window.__shotref; S.setMount(null); S.select(i); S.setView('editor'); }, car); await settle(p, 300);
-  const xy = await proj3(p, 0, 0.9, 0);
+  const xy = await proj3(p, 0, 0.6, 1.3); /* on the bonnet: the windows are see-through now, and a click on one reaches whoever is behind it (here the starter scene's man, who stands where the car was put) */
   await rightClick(p, ...xy); await settle(p, 200);
   const labels = await menuLabels(p);
   ok(labels && labels.some(l => /^Mount camera on this/.test(l)), 'menu: ' + JSON.stringify(labels));
