@@ -7841,3 +7841,64 @@ check('final wave: gear wording on the web, one Copy prompt wording, "✓ Start"
   ok(a.strip === 'group' && !!a.stripLabel, 'the strip role: ' + JSON.stringify(a));
   noErrors(p);
 });
+
+/* ---------------- street props: van, traffic light, cone, barrier, road ---------------- */
+check('new props: van, traffic light, cone, barrier and road can be added, saved and reopened', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  const want = [['van', 'Van', 2.5, 0.05], ['trafficlight', 'Traffic light', 3.6, 0.6], ['tcone', 'Traffic cone', 0.7, 0.05], ['barrier', 'Road barrier', 1.0, 0.05], ['road', 'Road', 0.016, 0.05]];
+  const ids = [];
+  for (let i = 0; i < want.length; i++) ids.push(await mkObj(p, want[i][0], [i * 8, 0, 0]));
+  await settle(p, 400);
+  for (let i = 0; i < want.length; i++) {
+    const [type, label, h, tol] = want[i], v = await viewOf(p, ids[i]), o = await objOf(p, ids[i]);
+    ok(o.name === label + ' 1', type + ' is named "' + o.name + '", want "' + label + ' 1"');
+    if (type === 'road') ok(v.size[1] < 0.05 && v.size[0] > 7.9 && v.size[2] > 19.9, 'road is a flat strip 8 x 20: ' + JSON.stringify(v.size));
+    else if (type === 'trafficlight') ok(v.size[1] >= h && v.size[1] < h + tol, 'traffic light is ' + v.size[1] + ' m high');
+    else ok(Math.abs(v.size[1] - h) < tol, type + ' is ' + v.size[1] + ' m high, want ' + h);
+  }
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'street.shotref.json', text);
+  const got = JSON.stringify((await stateOf(p)).objects.map(o => [o.type, o.name])), exp = JSON.stringify(want.map(w => [w[0], w[1] + ' 1']));
+  ok(got === exp, 'the five props did not survive: ' + got);
+  noErrors(p);
+});
+
+check('a van rolls its wheels and turns along its path', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const van = await mkObj(p, 'van', [0, 0, 0]);
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i); c.opts.faceTravel = true;
+    c.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [0, 0, 20], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, van);
+  const v0 = await viewOf(p, van, 0), v1 = await viewOf(p, van, 2);
+  ok(v0.wheels && v0.wheels.length === 4 && v0.wheels.filter(w => w.front).length === 2, 'four wheels, two of them front');
+  const rad = 0.42; /* the van's wheel radius */
+  ok(Math.abs(v1.wheels[0].spin - 20 / rad) < 20 / rad * 0.02, 'rolled 20 m: ' + v1.wheels[0].spin + ', want ' + 20 / rad);
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i);
+    c.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1, p: [0, 0, 10], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [10, 0, 20], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [30, 0, 22], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, van);
+  const a = await viewOf(p, van, 0.5), b = await viewOf(p, van, 2.8);
+  ok(Math.abs(a.yaw) < 15 && b.yaw > 50, 'the yaw follows the curve: ' + a.yaw + ' then ' + b.yaw);
+  noErrors(p);
+});
+
+check('people walk on a road at its height, stretched or not', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await mkObj(p, 'road', [0, 0, 0], { base: { s: [1.25, 1, 4] } });
+  const girl = await mkObj(p, 'person', [0, 0, -50]);
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i);
+    c.keys = [{ t: 0, p: [0, 0, -50], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [4, 0, 30], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [20, 0, 60], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, girl);
+  await settle(p, 800);
+  const ys = (await objOf(p, girl)).keys.map(k => k.p[1]);
+  ok(ys[0] === 0 && ys[3] === 0, 'off the road they stand on the floor: ' + JSON.stringify(ys));
+  ok(ys[1] >= 0.012 && ys[1] <= 0.02 && ys[2] >= 0.012 && ys[2] <= 0.02, 'on the road (even stretched) they stand at its height: ' + JSON.stringify(ys));
+  noErrors(p);
+});
+
+check('new props render in clay, depth and normal styles', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const t of ['van', 'trafficlight', 'tcone', 'barrier', 'road']) await mkObj(p, t, [0, 0, 0]);
+  const r = await p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; const a = S.shotPixels(0, 240); let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== a[0] || a[i + 1] !== a[1] || a[i + 2] !== a[2]) n++; out[st] = n; } return out; });
+  ok(Object.values(r).every(n => n > 200), 'a style drew a blank picture: ' + JSON.stringify(r));
+  noErrors(p);
+});

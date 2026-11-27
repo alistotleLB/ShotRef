@@ -245,6 +245,11 @@ const IC = {
   sofa: '<path d="M3 11v7h18v-7M3 11a2 2 0 014 0v3h10v-3a2 2 0 014 0M6 11V7h12v4M5 18v2M19 18v2"/>',
   bed: '<path d="M3 6v14M3 14h18v6M21 14v-3a2 2 0 00-2-2h-9v5M5 11.5h3"/>',
   car: '<path d="M3 15v-3l2-5h11l3 5h2v3z"/><circle cx="7.5" cy="16" r="2"/><circle cx="16.5" cy="16" r="2"/>',
+  van: '<path d="M2 17V7h12v10M14 10h4l4 4v3M2 17h20"/><circle cx="7" cy="17.5" r="2"/><circle cx="18" cy="17.5" r="2"/><path d="M15.5 11.5h2.2l1.5 2.5h-3.7z"/>',
+  trafficlight: '<rect x="8" y="2.5" width="8" height="14" rx="2"/><circle cx="12" cy="6.2" r="1.3"/><circle cx="12" cy="9.5" r="1.3"/><circle cx="12" cy="12.8" r="1.3"/><path d="M12 16.5V21.5M9 21.5h6"/>',
+  tcone: '<path d="M12 3l-4.5 14h9z"/><path d="M9.6 10h4.8M4 17h16v3.5H4z"/>',
+  barrier: '<path d="M3 6h18v4H3zM3 12h18v4H3zM6 16v5M18 16v5M4 21h4M16 21h4M7 6l-2 4M12 6l-2 4M17 6l-2 4M7 12l-2 4M12 12l-2 4M17 12l-2 4"/>',
+  road: '<path d="M8 3L3 21M16 3l5 18M12 4v3M12 10v3M12 16v4"/>',
   tree: '<path d="M12 21v-5M12 3l6 9h-3l4 4H5l4-4H6z"/>',
   cactus: '<path d="M12 21V4a2 2 0 014 0v17M12 13H8a2 2 0 01-2-2V8M16 15h2a2 2 0 002-2v-2M8 21h12"/>',
   house: '<path d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-5h4v5"/>',
@@ -281,7 +286,8 @@ const BODY_SHAPE = {
   woman: { sh: 0.106, tsx: 1.18, hip: 0.066, pel: 1.12, head: 1.02, hairLong: true },
   child: { sh: 0.112, tsx: 1.28, hip: 0.06, pel: 1, head: 1.32, hairLong: false },
 };
-const bodyOf = o => BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
+const isVehicle = o => o.type === 'car' || o.type === 'van'; /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
+const bodyOf = o =>BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
 const CATALOG = {
   person: { label: 'Person', cat: 'People', color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
   box: { label: 'Box', cat: 'Shapes', color: '#d6d0c4' },
@@ -298,6 +304,11 @@ const CATALOG = {
   sofa: { label: 'Sofa', cat: 'Props', color: '#5c6f88' },
   bed: { label: 'Bed', cat: 'Props', color: '#7a6a5a' },
   car: { label: 'Car', cat: 'Props', color: '#b3262b' },
+  van: { label: 'Van', cat: 'Props', color: '#e9e6df' },
+  trafficlight: { label: 'Traffic light', cat: 'Props', color: '#2f3237', opts: { light: 'red' } },
+  tcone: { label: 'Traffic cone', cat: 'Props', color: '#f26a1b' },
+  barrier: { label: 'Road barrier', cat: 'Props', color: '#d8362f' },
+  road: { label: 'Road', cat: 'Props', color: '#3a3d42' },
   tree: { label: 'Tree', cat: 'Props', color: '#4c8a3f' },
   cactus: { label: 'Cactus', cat: 'Props', color: '#6f8a52' },
   house: { label: 'House', cat: 'Props', color: '#e8dcc6' },
@@ -886,6 +897,25 @@ function shotPass(rd, pxW, pxH) {
 function M(color, o = {}) { return new THREE.MeshStandardMaterial({ color, roughness: o.r ?? 0.72, metalness: o.m ?? 0, flatShading: !!o.flat, emissive: o.e || 0x000000, emissiveIntensity: o.ei ?? 1 }); }
 function mk(geo, mat, x = 0, y = 0, z = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); return m; }
 const BOX = (w, hh, d) => new THREE.BoxGeometry(w, hh, d);
+/* wheels for a vehicle: a pivot (front ones steer) holding a spinning tyre, rim and hub; updateWheels turns them. xs and zs are the axle positions, r the tyre radius (the rim and hub scale with it) */
+function addWheels(g, xs, zs, r) {
+  const tyre = M('#151515', { r: 0.8 }), rim = M('#a7abb2', { r: 0.4, m: 0.6 }), k = r / 0.36, kw = Math.min(k, 1.1), tg = new THREE.CylinderGeometry(r, r, 0.26 * kw, 28), rg = new THREE.CylinderGeometry(0.2 * k, 0.2 * k, 0.275 * kw, 20), hub = BOX(0.28 * kw, 0.52 * k, 0.07), list = [];
+  for (const x of xs) for (const z of zs) {
+    const piv = new THREE.Group(); piv.position.set(x, r, z);
+    const spin = new THREE.Group(); piv.add(spin);
+    const w = mk(tg, tyre); w.rotation.z = Math.PI / 2;
+    const rm = mk(rg, rim); rm.rotation.z = Math.PI / 2;
+    spin.add(w, rm, mk(hub, rim)); g.add(piv); list.push({ piv, spin, front: z > 0 });
+  }
+  return list;
+}
+/* flat rectangles [x0, z0, x1, z1] lying at height y, as one mesh geometry (road paint) */
+function flatQuads(rects, y) {
+  const pos = [], idx = [];
+  for (const [x0, z0, x1, z1] of rects) { const n = pos.length / 3; pos.push(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1); idx.push(n, n + 3, n + 2, n, n + 2, n + 1); }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3)); geo.setIndex(idx);
+  return geo;
+}
 
 const BUILD = {
   mark: o => {
@@ -952,17 +982,59 @@ const BUILD = {
       g.add(mk(BOX(1.64, 0.16, 0.55), seat, 0, 1, -1.25));
       g.add(mk(new THREE.TorusGeometry(0.17, 0.025, 8, 24), dark, -0.4, 1.12, 0.3));
     } else g.add(mk(BOX(1.62, 0.56, 2.2), M('#27313d', { r: 0.15, m: 0.4 }), 0, 1.2, -0.25));
-    /* wheels: a pivot (front ones steer) holding a spinning tyre, rim and hub; updateWheels turns them */
-    const tyre = M('#151515', { r: 0.8 }), rim = M('#a7abb2', { r: 0.4, m: 0.6 }), tg = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 28), rg = new THREE.CylinderGeometry(0.2, 0.2, 0.275, 20), hub = BOX(0.28, 0.52, 0.07), list = [];
-    for (const x of [-0.84, 0.84]) for (const z of [-1.35, 1.35]) {
-      const piv = new THREE.Group(); piv.position.set(x, 0.36, z);
-      const spin = new THREE.Group(); piv.add(spin);
-      const w = mk(tg, tyre); w.rotation.z = Math.PI / 2;
-      const r = mk(rg, rim); r.rotation.z = Math.PI / 2;
-      spin.add(w, r, mk(hub, rim)); g.add(piv); list.push({ piv, spin, front: z > 0 });
-    }
+    const list = addWheels(g, [-0.84, 0.84], [-1.35, 1.35], 0.36);
     for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78, -2.16)); }
     return { root: g, wheels: { list, r: 0.36 } };
+  },
+  van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights */
+    const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 });
+    g.add(mk(BOX(1.8, 0.4, 5.4), dark, 0, 0.45, 0)); /* the dark underside the wheels sit in */
+    g.add(mk(BOX(2.0, 1.85, 3.4), body, 0, 1.575, -1.1)); /* cargo box */
+    g.add(mk(BOX(2.0, 0.8, 2.1), body, 0, 1.05, 1.65)); /* cab and bonnet */
+    const sh = new THREE.Shape(); sh.moveTo(0.6, 1.45); sh.lineTo(2.2, 1.45); sh.lineTo(1.5, 2.35); sh.lineTo(0.6, 2.35); sh.lineTo(0.6, 1.45);
+    const cg = new THREE.ExtrudeGeometry(sh, { depth: 1.94, bevelEnabled: false }); cg.translate(0, 0, -0.97); cg.rotateY(-Math.PI / 2); /* the cab roof line, seen from the side */
+    g.add(mk(cg, body));
+    const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35) */
+    for (const x of [-0.975, 0.975]) { g.add(mk(BOX(0.03, 0.62, 0.8), glass, x, 1.92, 1.1)); g.add(mk(BOX(0.12, 0.3, 0.08), dark, x * 1.14, 1.8, 2.0)); } /* side windows and mirrors */
+    g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, 2.74)); g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, -2.74)); /* bumpers */
+    g.add(mk(BOX(1.0, 0.28, 0.03), dark, 0, 1.0, 2.71)); /* grille */
+    for (const x of [-0.72, 0.72]) { g.add(mk(BOX(0.4, 0.2, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 1.12, 2.72)); g.add(mk(BOX(0.16, 0.5, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x * 1.22, 1.0, -2.8)); }
+    g.add(mk(BOX(0.03, 1.7, 0.02), dark, 0, 1.55, -2.805)); /* rear door seam */
+    return { root: g, wheels: { list: addWheels(g, [-0.9, 0.9], [-1.7, 1.7], 0.42), r: 0.42 } };
+  },
+  trafficlight: o => { /* pole and a three-lamp head facing +Z; opts.light is the lamp that glows */
+    const g = new THREE.Group(), m = M(o.color, { r: 0.5, m: 0.5 }), lit = ['red', 'amber', 'green'].includes(o.opts.light) ? o.opts.light : 'red';
+    g.add(mk(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 20), m, 0, 0.04, 0)); g.add(mk(new THREE.CylinderGeometry(0.06, 0.08, 3.65, 14), m, 0, 1.825, 0));
+    g.add(mk(BOX(0.4, 1.1, 0.28), M('#1d1f23', { r: 0.6, m: 0.2 }), 0, 3.0, 0.22)); /* the housing */
+    const hood = M('#1d1f23', { r: 0.6, m: 0.2 }); hood.side = THREE.DoubleSide;
+    [['red', 3.3, 0xff1208, '#ff2a22', '#3d1b19'], ['amber', 3.0, 0xffa31a, '#ffb52e', '#3d3115'], ['green', 2.7, 0x22e06a, '#2fe27a', '#153b26']].forEach(([k, y, em, on, off]) => {
+      const lamp = mk(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 24), k === lit ? M(on, { r: 0.3, e: em, ei: 1.3 }) : M(off, { r: 0.4 }), 0, y, 0.375); lamp.rotation.x = Math.PI / 2; g.add(lamp);
+      const v = mk(new THREE.CylinderGeometry(0.15, 0.15, 0.17, 20, 1, true, Math.PI / 2, Math.PI), hood, 0, y, 0.45); v.rotation.x = Math.PI / 2; g.add(v); /* visor hood: the top half of a tube */
+    });
+    return { root: g };
+  },
+  tcone: o => { /* orange, a dark square foot and one white reflective band */
+    const g = new THREE.Group();
+    g.add(mk(BOX(0.4, 0.04, 0.4), M('#26282b', { r: 0.9 }), 0, 0.02, 0));
+    g.add(mk(new THREE.CylinderGeometry(0.04, 0.17, 0.66, 24), M(o.color, { r: 0.6 }), 0, 0.37, 0));
+    g.add(mk(new THREE.CylinderGeometry(0.103, 0.131, 0.14, 24), M('#f2f2ee', { r: 0.35, e: 0x444444, ei: 0.4 }), 0, 0.33, 0));
+    return { root: g };
+  },
+  barrier: o => { /* two striped rails on two white posts with dark feet */
+    const g = new THREE.Group(), c = document.createElement('canvas'); c.width = 512; c.height = 64;
+    const x = c.getContext('2d'); x.fillStyle = '#f4f2ee'; x.fillRect(0, 0, 512, 64); x.fillStyle = o.color;
+    for (let i = -2; i < 18; i++) { x.beginPath(); x.moveTo(i * 32, 64); x.lineTo(i * 32 + 16, 64); x.lineTo(i * 32 + 48, 0); x.lineTo(i * 32 + 32, 0); x.closePath(); x.fill(); }
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const rail = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55 }), post = M('#ecebe6', { r: 0.6 }), foot = M('#2a2c30', { r: 0.8 });
+    g.add(mk(BOX(2.0, 0.3, 0.05), rail, 0, 0.85, 0)); g.add(mk(BOX(2.0, 0.3, 0.05), rail, 0, 0.5, 0));
+    for (const px of [-0.82, 0.82]) { g.add(mk(BOX(0.07, 0.72, 0.07), post, px, 0.36, -0.06)); g.add(mk(BOX(0.07, 0.05, 0.7), foot, px, 0.025, -0.06)); }
+    return { root: g };
+  },
+  road: o => { /* an asphalt strip, 8 across and 20 long, a dashed centre line and solid edge lines; stretch it with scale */
+    const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, 20), M(o.color, { r: 0.95 }), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
+    const paint = [[-3.82, -10, -3.68, 10], [3.68, -10, 3.82, 10]]; for (let z = -9; z < 10; z += 4) paint.push([-0.07, z, 0.07, z + 2]);
+    const lines = mk(flatQuads(paint, 0.016), M('#ecece6', { r: 0.7 })); lines.renderOrder = 1; g.add(lines);
+    return { root: g };
   },
   cactus: o => {
     const g = new THREE.Group(), m = M(o.color, { r: 0.85 });
@@ -1360,7 +1432,7 @@ function syncScene(prune = true) {
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
     let v = views.get(o.id);
-    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible]);
+    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.light]);
     if (!v) { const g = new THREE.Group(); g.userData.objId = o.id; g.rotation.order = 'YXZ'; scene.add(g); v = { group: g, sig: null }; views.set(o.id, v); }
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
@@ -1623,7 +1695,7 @@ function selBarButtons(list) {
         if (s) sitPerson(q, freeSeat(s.o, q)); else toast('No seat within ' + SIT_REACH + ' m of ' + o.name + '. Move them closer, or right-click a seat and choose Sit here.', 4000, 'bad');
       }));
     }
-    else if (o.type !== 'mark') out.push(btn('path', o.type === 'car' ? 'Draw drive path' : 'Draw path', () => startPath(o.id)), btn('target', 'Aim camera at this', () => keepCameraOn(o)));
+    else if (o.type !== 'mark') out.push(btn('path', isVehicle(o) ? 'Draw drive path' : 'Draw path', () => startPath(o.id)), btn('target', 'Aim camera at this', () => keepCameraOn(o)));
     out.push(sep());
   }
   out.push(btn('dup', 'Duplicate (Ctrl D)', duplicateSel), btn(locked ? 'unlock' : 'lock', locked ? 'Unlock (Ctrl L)' : 'Lock: stop accidental moves (Ctrl L)', () => { const l = selObjs(); lockObjs(l, !l.every(o => o.locked)); }, locked ? 'on' : ''), btn('trash', 'Delete (Del)', deleteSel, 'danger'));
@@ -2394,8 +2466,8 @@ function buildAddPanel() {
   ));
 }
 /* the Items list sorts objects under these headings, in this order (empty ones are not shown) */
-const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Furniture', 'Nature', 'Shapes', 'Floor marks', 'Imported'];
-const OL_TYPE = { person: 'People', car: 'Vehicles', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
+const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Floor marks', 'Imported'];
+const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
 const olCat = o => OL_TYPE[o.type] || 'Shapes';
 function iconFor(o) { return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : o.type); }
 /* Shift/Ctrl-click toggles a row in the selection; Alt-click picks one inside a group */
@@ -2584,7 +2656,7 @@ function keySection(kind) {
 /* rare sections start folded; opening one is remembered (false) and wins over this default */
 const SECS_FOLDED = ['Animation', 'Attach', 'Save as set', 'Mount'];
 /* things that do not move by themselves: their "Move & face" section starts folded unless they already have a move (sec.dataset.fold) */
-const STILL_TYPES = ['tree', 'building', 'house', 'rock', 'wall', 'stairs', 'plane', 'lamp', 'cactus'];
+const STILL_TYPES = ['tree', 'building', 'house', 'rock', 'wall', 'stairs', 'plane', 'road', 'lamp', 'cactus', 'trafficlight', 'tcone', 'barrier'];
 function decorateSections(root) {
   const closed = getPref('closedSecs', {}) || {};
   for (const sc of root.querySelectorAll('.sec')) {
@@ -2968,7 +3040,7 @@ function propsObject(p, o) {
   const who = o.type === 'person' ? 'walk ' : '';
   const moveKids = [
     h('div', { class: 'btns' }, h('button', { class: o.type === 'person' ? 'primary' : '', onclick: () => startPath(o.id), title: 'Click points on the floor; ' + (o.type === 'person' ? 'they walk' : 'it moves') + ' through them' }, h('span', { html: svgI('path'), class: 'bi' }), 'Draw ' + who + 'path')),
-    slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: o.type === 'car' ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
+    slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
     check('Fit path to shot length', () => pathFit, v => { pathFit = v; }, 'Ignore the speed: arrive exactly on the last frame'),
     h('p', { class: 'note' }, 'Starts at the playhead (' + snapT(T).toFixed(2) + ' s). Walking ≈ ' + pref('walkSpeed') + ' m/s, jogging ≈ 3 m/s.'),
   ];
@@ -2984,10 +3056,10 @@ function propsObject(p, o) {
   const fsel = h('select', { class: 'grow' }, h('option', { value: '' }, 'Face…'), others.map(x => h('option', { value: x.id }, x.name)));
   fsel.onchange = () => { const t = getObj(fsel.value); if (t) faceToward(o, evalObj(t, T).p, t.name); };
   moveKids.push(h('div', { class: 'row' }, h('button', { onclick: () => faceToward(o, camState.p, 'the camera') }, 'Face camera'), fsel));
-  if (o.keys.length > 1 || o.type === 'person' || o.type === 'car') moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
-  if (o.type === 'car') moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
+  if (o.keys.length > 1 || o.type === 'person' || isVehicle(o)) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
+  if (isVehicle(o)) moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
   if (o.type === 'person') moveKids.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'frame-cam', title: 'Opens the shot camera, ready to frame ' + o.name, onclick: () => frameWithCamera(o) }, 'Frame with camera…')));
-  const moveSec = sec('Move & face', ...moveKids), staticProp = o.type !== 'person' && o.type !== 'car';
+  const moveSec = sec('Move & face', ...moveKids), staticProp = o.type !== 'person' && !isVehicle(o);
   if (STILL_TYPES.includes(o.type)) { moveSec.dataset.fold = '1'; if (o.keys.length) moveSec.dataset.inuse = '1'; }
   if (!staticProp) p.append(moveSec);
   if (o.type === 'person') {
@@ -3011,6 +3083,7 @@ function propsObject(p, o) {
     p.append(sec('Image card', check('Unlit (no shading, like a backdrop)', () => o.opts.unlit, v => { o.opts.unlit = v; rebuild(); })));
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
+      o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
       o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { o.opts.convertible = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
@@ -3691,7 +3764,7 @@ function wireTileDrag() {
 function pathSpeedOf(o) {
   if (o.opts.pathSpeed) return o.opts.pathSpeed;
   if (o.type === 'person') return o.opts.pose === 'run' ? 3.5 : pref('walkSpeed');
-  if (o.type === 'car') return 8;
+  if (isVehicle(o)) return 8;
   return 1.5;
 }
 function startPath(id) {
@@ -3908,7 +3981,7 @@ function restOffset(v, r, s) {
 /* the height of the first surface facing up below (x, z), starting fromY. People only walk on floor tiles and stairs. */
 function surfaceUnder(x, z, fromY, skip, floorsOnly) {
   let list = restTargets(skip);
-  if (floorsOnly) list = list.filter(g => { const q = getObj(g.userData.objId); return q && (q.type === 'plane' || q.type === 'stairs'); });
+  if (floorsOnly) list = list.filter(g => { const q = getObj(g.userData.objId); return q && (q.type === 'plane' || q.type === 'road' || q.type === 'stairs'); });
   _gr.set(new THREE.Vector3(x, fromY, z), _down);
   const hit = firstUpFace(_gr.intersectObjects(list, true));
   return hit ? Math.max(0, hit.y) : 0;
@@ -4748,6 +4821,7 @@ function describeObj(o) {
     return /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? e : `${o.name} (${e})`;
   }
   if (o.type === 'car') return `a ${colorName(o.color)} ${o.opts.convertible ? 'convertible' : 'car'}`;
+  if (o.type === 'van') return `a ${colorName(o.color)} van`;
   return 'the ' + kindLabel(o);
 }
 const theOf = s => s.replace(/^an? /, 'the ');
@@ -4807,13 +4881,13 @@ function writePrompt() {
   out.push(line + '.');
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   for (const o of state.objects) {
-    if (o.visible === false || (o.type !== 'person' && o.type !== 'car')) continue;
+    if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
     const a = frameOf(bodyPoint(o, 0), 0), b = frameOf(bodyPoint(o, end), end);
     if (!a.inFrame && !b.inFrame && !(o.keys.length > 1) && !(o.acts && o.acts.length)) continue;
     const d = describeObj(o), par = parentOf(o);
     let s = d[0].toUpperCase() + d.slice(1);
     const moves = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
-    if (o.type === 'car') s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
+    if (isVehicle(o)) s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else {
       const pose = o.opts.pose || 'stand';
       if (par) s += ` rides in ${theOf(describeObj(par))}`;
@@ -4836,7 +4910,7 @@ function writePrompt() {
   }
   const counts = {};
   for (const o of state.objects) {
-    if (o.visible === false || ['person', 'car', 'mark', 'plane', 'image', 'model'].includes(o.type) || (!frameOf(bodyPoint(o, 0), 0).inFrame && !frameOf(bodyPoint(o, end), end).inFrame)) continue;
+    if (o.visible === false || ['person', 'car', 'van', 'mark', 'plane', 'road', 'image', 'model'].includes(o.type) || (!frameOf(bodyPoint(o, 0), 0).inFrame && !frameOf(bodyPoint(o, end), end).inFrame)) continue;
     const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
   }
   const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
