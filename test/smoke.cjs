@@ -9456,7 +9456,7 @@ const tourStillSetup = async p => { /* Still mode with two different pictures */
   });
   await waitThumbs(p); await settle(p, 200);
 };
-const tourStillInfo = p => p.evaluate(() => { const S = window.__shotref; return { still: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), pressed: document.querySelector('#modeSeg [data-mode=still]').getAttribute('aria-pressed'), n: S.still.pics().length, frames: (t => t.length + ':' + [...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7))(JSON.stringify(S.state.frames || null)), tiles: [...document.querySelectorAll('#stripTiles .ftile')].filter(t => t.getClientRects().length).length }; });
+const tourStillInfo = p => p.evaluate(() => { const S = window.__shotref; return { still: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), pressed: document.querySelector('#modeSeg [data-mode=still]').getAttribute('aria-pressed'), n: S.still.pics().length, frames: (t => t.length + ':' + [...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7))(JSON.stringify(S.state.frames || null)), tiles: [...document.querySelectorAll('#stripTiles .ftile')].filter(t => t.getClientRects().length).length, hist: S.history.length + ':' + S.history.at, dirty: S.docInfo().dirty, T: S.T }; });
 check('still: the quick tour started in Still mode runs on the Video screen and returns to Still when it ends', async ({ open }) => {
   const p = await open(); await settle(p, 500);
   await tourStillSetup(p);
@@ -9466,12 +9466,14 @@ check('still: the quick tour started in Still mode runs on the Video screen and 
     ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), how + ': the tour did not start'); await settle(p, 400);
     let i = await tourStillInfo(p);
     ok(!i.still && !i.cls && i.pressed === 'false' && i.frames === before.frames, how + ': during the tour: ' + JSON.stringify(i));
+    ok(i.hist === before.hist && i.dirty === before.dirty && i.T === before.T, how + ': history, unsaved mark or playhead changed during the tour: ' + JSON.stringify([before.hist, before.dirty, before.T, i.hist, i.dirty, i.T]));
     if (how === 'finish') { for (let n = 0; n < 12 && await p.evaluate(() => window.__shotref.tour.active()); n++) { await p.click('#tourNext'); await settle(p, 60); } }
     else await p.keyboard.press('Escape');
     await settle(p, 400);
     ok(await noTour(p), how + ': the tour is still on screen');
     i = await tourStillInfo(p);
     ok(i.still && i.cls && i.pressed === 'true' && i.frames === before.frames && i.tiles === 2, how + ': after the tour: ' + JSON.stringify(i));
+    ok(i.hist === before.hist && i.dirty === before.dirty && i.T === before.T, how + ': history, unsaved mark or playhead differ after the tour: ' + JSON.stringify([before.hist, before.dirty, before.T, i.hist, i.dirty, i.T]));
   }
   /* another project opened during the tour: it keeps its own mode, the tour does not put Still back */
   ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the tour did not start'); await settle(p, 400);
@@ -9551,3 +9553,24 @@ check('still: in Still mode the mark note, the turn ring message and the Eyeline
   ok(t.msg === 1 && t.ft === false, 'Video mode: ' + JSON.stringify(t));
   noErrors(p);
 });
+check('still: the quick tour switch to Video is never written: autosave, Save, Recent and a reload mid-tour all keep Still', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await tourStillSetup(p); await settle(p, 800);
+  const stored = () => p.evaluate(() => { const r = JSON.parse(localStorage.getItem('shotref.autosave') || 'null'); return r && r.state ? { still: r.state.still === true, n: (r.state.frames || []).length } : null; });
+  ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the tour did not start'); await settle(p, 900); /* longer than the autosave timer */
+  const d = await p.evaluate(() => { const S = window.__shotref; S.flushAutosave && S.flushAutosave(); return { live: S.state.still === true, save: S.stateForSave().still === true, text: JSON.parse(S.projectText()).state.still === true }; });
+  ok(!d.live && d.save && d.text, 'during the tour: ' + JSON.stringify(d));
+  const a = await stored();
+  ok(a && a.still && a.n === 2, 'the autosave during the tour: ' + JSON.stringify(a));
+  ok(await p.evaluate(() => window.__shotref.state.still !== true), 'a writer changed the live state');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1200);
+  const r = await tourStillInfo(p);
+  ok(r.still && r.cls && r.n === 2 && r.tiles === 2, 'after a reload mid-tour: ' + JSON.stringify(r));
+  /* a normal end keeps Still in the autosave too, and the flag is gone */
+  ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the second tour did not start'); await settle(p, 400);
+  await p.keyboard.press('Escape'); await settle(p, 900);
+  const b = await stored();
+  ok(b && b.still, 'the autosave after the tour: ' + JSON.stringify(b));
+  ok(await p.evaluate(() => { const S = window.__shotref; S.state.still = undefined; const x = S.stateForSave().still; S.state.still = true; return x !== true; }), 'the tour flag is still set after the tour');
+  noErrors(p);
+}, { timeout: 90000 });

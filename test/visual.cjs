@@ -22,21 +22,30 @@ function browserPath() {
   return found;
 }
 
-/* Still mode: four pictures of the starter scene with visibly different setups (people moved, camera closer, from the side, from above),
-   every small picture drawn before the screenshot. Returns the four picture ids. */
+/* Still mode: four pictures of the starter scene (one person, a tree, a box) that differ clearly at tile size. Each picture is the starter
+   person and camera changed by its own numbers, in this order: 1 from above, 2 from the left with the person moved and in a red shirt,
+   3 a close-up of the person turned away, 4 the starter's own clear front view, so the live set left on screen is the readable one.
+   Every small picture is drawn before the screenshot. Returns the four picture ids. */
 async function stillFour(p) {
+  await p.evaluate(() => { const S = window.__shotref, q = S.state.objects.find(o => o.type === 'person'); window.__v0 = { id: q.id, base: JSON.parse(JSON.stringify(q.base)), color: q.color, cam: JSON.parse(JSON.stringify(S.state.camera.base)) }; });
   const shots = [
-    () => {},
-    S => { const q = S.state.objects.filter(o => o.type === 'person'); if (q[0]) q[0].base.p = [q[0].base.p[0] + 1.6, 0, q[0].base.p[2] + 0.8]; const c = S.state.camera.base; c.p = [2.6, 1.5, c.p[2] - 0.6]; c.tg = [0, 1.2, 0]; },
-    S => { const q = S.state.objects.filter(o => o.type === 'person'); if (q[1]) q[1].base.r = [0, 160, 0]; const c = S.state.camera.base; c.p = [-4.5, 1.7, 3.5]; c.tg = [0, 1.2, 0]; },
-    S => { const c = S.state.camera.base; c.p = [0.5, 4.5, 4.5]; c.tg = [0, 0.8, 0]; c.f = 28; },
+    { cam: { p: [0.5, 4.5, 4.5], tg: [0, 0.8, 0], f: 28 } },
+    { cam: { p: [-4.5, 1.7, 3.5], tg: [0, 1.2, 0], f: 35 }, dx: 1.8, dz: 0.6, color: '#d03030' },
+    { cam: { p: [0.3, 1.6, 2.4], tg: [0, 1.4, 0], f: 50 }, ry: 180 },
+    { cam: null },
   ];
   const ids = [];
-  for (const edit of shots) {
-    ids.push(await p.evaluate(src => {
-      const S = window.__shotref; S.state.camera.keys = []; (0, eval)('(' + src + ')')(S); S.changed(true, true); S.setT(0);
+  for (const sh of shots) {
+    ids.push(await p.evaluate(sh => {
+      const S = window.__shotref, v = window.__v0, q = S.state.objects.find(o => o.id === v.id);
+      S.state.camera.keys = []; q.base = JSON.parse(JSON.stringify(v.base)); q.color = v.color;
+      if (sh.dx) { q.base.p[0] += sh.dx; q.base.p[2] += sh.dz; }
+      if (sh.ry) q.base.r[1] += sh.ry;
+      if (sh.color) q.color = sh.color;
+      S.state.camera.base = sh.cam ? { ...v.cam, ...sh.cam, fd: Math.hypot(sh.cam.p[0] - sh.cam.tg[0], sh.cam.p[1] - sh.cam.tg[1], sh.cam.p[2] - sh.cam.tg[2]) } : JSON.parse(JSON.stringify(v.cam));
+      S.changed(true, true); S.setT(0);
       return S.still.take().id;
-    }, edit.toString()));
+    }, sh));
     await p.waitForFunction(() => window.__shotref.still.thumbsLeft() === 0, null, { timeout: 20000 });
   }
   await p.waitForFunction(() => [...document.querySelectorAll('#stripTiles .ftile img')].every(i => (i.getAttribute('src') || '').startsWith('data:image/')), null, { timeout: 20000 });
