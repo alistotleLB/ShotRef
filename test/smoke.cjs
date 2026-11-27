@@ -8012,6 +8012,9 @@ check('drive pose: a seated rider stays seated and keeps riding in the car', asy
   ok(o.opts.seated === car && o.parent === car && o.acts[0].at, 'the action at 2 s lost the seat: ' + JSON.stringify([o.opts.seated, o.parent, o.acts[0].at]));
   const later = await jointsOf(p, man, 3);
   ok(Math.abs(later.pelvis[1] - sat.pelvis[1]) < 0.03 && Math.hypot(later.pelvis[0] - sat.pelvis[0], later.pelvis[2] - sat.pelvis[2]) < 0.03, 'at 3 s the driver left the seat: ' + later.pelvis);
+  /* the note under Stand up follows the pose at the playhead: Sitting at 0 s, Driving from 2 s */
+  const note = async t => { await p.evaluate(a => { const S = window.__shotref; S.setT(a[0]); S.select(a[1]); }, [t, man]); await settle(p, 300); /* select: the panel is rebuilt at the new playhead */ return p.locator('#props .btns:has(button:has-text("Stand up")) .note').innerText(); };
+  ok(/^Sitting on /.test(await note(0)) && /^Driving /.test(await note(3)), 'the seat note does not follow the playhead: ' + JSON.stringify([await note(0), await note(3)]));
   noErrors(p);
 });
 
@@ -8101,6 +8104,10 @@ check('sky: the Stormy look is a chip, changes the sky, saves and reopens, and h
   ok(diff > 400, 'the stormy sky looks like the fluffy one: only ' + diff + ' pixels differ');
   ok(bad === 0, bad + ' pixels of the stormy sky are not solid');
   ok(/Dark storm clouds/.test(await p.evaluate(() => __shotref.promptText())), 'the prompt does not name the storm clouds');
+  /* a clear sky stays clear: with no cloud, Stormy and Fluffy draw the same sky */
+  const clearSky = await p.evaluate(() => { const out = []; for (const look of ['storm', 'fluffy']) { __shotref.setClouds({ cover: 0, look }); out.push(Array.from(__shotref.shotPixels(1, 160))); } __shotref.setClouds({ cover: 0.7, look: 'storm' }); return out; });
+  let clearDiff = 0; for (let i = 0; i < clearSky[0].length; i++) if (clearSky[0][i] !== clearSky[1][i]) clearDiff++;
+  ok(clearDiff === 0, 'at cover 0 the Stormy look still darkens the sky: ' + clearDiff + ' values differ from Fluffy');
   /* the same frame shows the same storm, and a file keeps the look */
   const again = await p.evaluate(() => { __shotref.setT(5); __shotref.setT(0); return Array.from(__shotref.shotPixels(1, 160)); });
   ok(again.every((v, i) => v === storm[i]), 'the same frame drew a different storm sky');
@@ -8156,6 +8163,10 @@ check('convertible: riders sit inside the car, hips below the door line and head
     ok(top > 1.3 && top < 1.75, o.name + ': the head top is not between 1.3 and 1.75 m: ' + top.toFixed(3));
     ok(feet > 0.33 - 0.03, o.name + ': the feet go through the cockpit floor: ' + feet.toFixed(3));
   }
+  /* a very tall rider (2.3 m) still sits on the car seat; the chair rule (feet on the floor) is not for cars */
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(o => o.id === i); S.standPerson(m); m.opts.height = 2.3; S.changed(true, true); S.sitPerson(m, S.nearestSeat(0.4, -0.28, null, 0.3)); }, woman); await settle(p, 300);
+  const tall = await jointsOf(p, woman, 0), tallO = await objOf(p, woman);
+  ok(tallO.opts.seated === car && tall.pelvis[1] > 0.6 && tall.pelvis[1] < 1.0, 'a 2.3 m rider sank through the cockpit floor: hips at ' + tall.pelvis[1].toFixed(3) + ', base ' + tallO.base.p);
   noErrors(p);
 });
 
@@ -8163,12 +8174,18 @@ check('convertible: a project saved before the cockpit moves its riders down, on
   const p = await open(); await settle(p, 300);
   const O = (id, type, pp, extra = {}) => ({ id, type, name: id, color: '#cccccc', base: { p: pp, r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true, ...extra });
   const rider = O('r', 'person', [0.4, 0.726, -0.28], { parent: 'cv', opts: { pose: 'sit', seated: 'cv' }, keys: [{ t: 0, p: [0.4, 0.726, -0.28], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [0.4, 0.726, -0.28], r: [0, 0, 0], s: [1, 1, 1] }] });
-  const file = cockpit => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [
-    O('cv', 'car', [0, 0, 0], { opts: cockpit ? { convertible: true, cockpit: 1 } : { convertible: true } }), O('cc', 'car', [6, 0, 0]), rider,
+  const sitter = O('a', 'person', [-0.4, 0.726, -0.28], { parent: 'cv', opts: { pose: 'sit', seated: 'cv' }, acts: [{ t: 1, pose: 'sit', at: { p: [-0.4, 0.726, -0.28], yaw: 0 } }] });
+  const camera = { base: JSON.parse(CAM_BASE), keys: [{ t: 0, p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, { t: 3, p: [2, 1.4, 5], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 }], mount: 'cv' };
+  const file = cockpit => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera, objects: [
+    O('cv', 'car', [0, 0, 0], { opts: cockpit === undefined ? { convertible: true } : { convertible: true, cockpit } }), O('cc', 'car', [6, 0, 0]), rider, sitter,
     O('b', 'person', [1.6, 0, 0], { opts: { pose: 'stand' } }), O('s', 'person', [0.8, 0.5, 0], { opts: { pose: 'sit', seated: 'cv' } })] }, assets: {} });
-  const res = await p.evaluate(a => { const S = window.__shotref, one = S.normalize(a[0]).state, two = S.normalize({ app: 'ShotRef', version: 2, state: one, assets: {} }).state, flagged = S.normalize(a[1]).state; return { one, two, flagged }; }, [file(false), file(true)]);
+  const res = await p.evaluate(a => { const S = window.__shotref, one = S.normalize(a[0]).state, two = S.normalize({ app: 'ShotRef', version: 2, state: one, assets: {} }).state, flagged = S.normalize(a[1]).state, odd = S.normalize(a[2]).state; return { one, two, flagged, odd }; }, [file(), file(1), file(true)]);
   const by = (st, id) => st.objects.find(o => o.id === id), r = by(res.one, 'r');
   ok(Math.abs(r.base.p[1] - 0.326) < 1e-9 && r.keys.length === 2 && r.keys.every(k => Math.abs(k.p[1] - 0.326) < 1e-9), 'the rider did not come down 0.4 m: ' + JSON.stringify([r.base.p, r.keys.map(k => k.p)]));
+  const a = by(res.one, 'a');
+  ok(a.acts && a.acts.length === 1 && Math.abs(a.acts[0].at.p[1] - 0.326) < 1e-9 && Math.abs(a.base.p[1] - 0.326) < 1e-9, 'a seat taken by a Sit action did not come down 0.4 m: ' + JSON.stringify([a.base.p, a.acts]));
+  ok(res.one.camera.mount === 'cv' && JSON.stringify(res.one.camera.base.p) === JSON.stringify(camera.base.p) && JSON.stringify(res.one.camera.keys.map(k => [k.p, k.tg])) === JSON.stringify(camera.keys.map(k => [k.p, k.tg])), 'a camera mounted on the convertible was moved: ' + JSON.stringify(res.one.camera));
+  ok(by(res.odd, 'cv').opts.cockpit === 1 && Math.abs(by(res.odd, 'r').base.p[1] - 0.326) < 1e-9, 'cockpit: true is not the flag (riders moved, flag 1): ' + JSON.stringify([by(res.odd, 'cv').opts, by(res.odd, 'r').base.p]));
   ok(by(res.one, 'cv').opts.cockpit === 1 && by(res.one, 'cc').opts.cockpit === 1, 'both cars should carry cockpit: 1');
   ok(JSON.stringify(by(res.one, 'b').base.p) === '[1.6,0,0]' && JSON.stringify(by(res.one, 's').base.p) === '[0.8,0.5,0]', 'people not riding in the car were moved');
   ok(JSON.stringify(res.two.objects) === JSON.stringify(res.one.objects), 'a second pass changed the objects again');
@@ -8214,5 +8231,53 @@ check('convertible: the windscreen is see-through and the styles still render', 
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); }); await settle(p, 300);
   const empty = await styles();
   for (const st of Object.keys(full)) ok(diff(full[st], empty[st]) > 300, st + ': the car and riders changed only ' + diff(full[st], empty[st]) + ' pixels');
+  noErrors(p);
+});
+
+/* ---- final fix round: the prompt's words for the new poses, and the windscreen does not get in the way ---- */
+check('prompt: the new poses read as plain words, never as ids', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { man } = await sitDriver(p);
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.opts.pose = 'drive'; S.state.camera.base = { p: [0, 1.6, 12], tg: [0, 1, 0], f: 24, roll: 0, fd: 12 }; S.changed(true, true); }, man);
+  const walker = await mkObj(p, 'person', [-3, 0, 0], { opts: { pose: 'walkphone' } });
+  const ducker = await mkObj(p, 'person', [-1, 0, 1]), filmer = await mkObj(p, 'person', [1, 0, 1]), still = await mkObj(p, 'person', [-2, 0, 2], { opts: { pose: 'film' } });
+  await p.evaluate(a => {
+    const S = window.__shotref, by = i => S.state.objects.find(x => x.id === i);
+    by(a[0]).keys = [{ t: 0, p: [-3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, { t: 3, p: [3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }]; by(a[3]).keys = [];
+    S.changed(true, true); S.setPoseAt(by(a[1]), 'duck', 2); S.setPoseAt(by(a[2]), 'film', 2);
+  }, [walker, ducker, filmer, still]);
+  await settle(p, 300);
+  const t = await p.evaluate(() => window.__shotref.promptText());
+  ok(!/walkphone|then at [\d.]+ s (duck|film|drive)\b/.test(t), 'the prompt prints a pose id: ' + t);
+  ok(/drives the red convertible/.test(t), 'the driver does not drive the convertible: ' + t);
+  ok(/walks [^.]*, on the phone/.test(t), 'the walker is not on the phone: ' + t);
+  ok(/then at 2\.0 s ducks/.test(t) && /then at 2\.0 s films with a phone/.test(t), 'the pose changes have no words: ' + t);
+  ok(/films with a phone in /.test(t), 'a person standing still in Film reads as something else: ' + t);
+  /* the street chase sample's prompt has no ids either */
+  const q = await open(); await openFile(q, 'street-chase.shotref', fs.readFileSync(path.join(ROOT, 'samples', 'street-chase.shotref'), 'utf8')); await settle(q, 1500);
+  const s = await q.evaluate(() => window.__shotref.promptText());
+  ok(!/\b(walkphone|then at [\d.]+ s (duck|film|drive))\b/.test(s), 'the sample prompt prints a pose id: ' + s);
+  noErrors(p); noErrors(q);
+}, { timeout: 120000 });
+
+check('convertible: clicking and focusing through the windscreen reach the rider behind it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  /* a camera on the bonnet, low, looking back at the driver's face through the glass */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [2.6, 0.97, 4.2], tg: [2.6, 1.3, 2.7], f: 24, roll: 0, fd: 3 }; S.state.camera.lookAtId = null; S.changed(true, true); S.setView('camera'); });
+  await settle(p, 400);
+  const j = await jointsOf(p, man, 0), xy = await p.evaluate(h => window.__shotref.project(h[0], h[1], h[2]), j.head);
+  ok(await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), xy) === man, 'a click on the face through the windscreen does not pick the driver');
+  const want = await p.evaluate(h => { const c = window.__shotref.evalCam(0), f = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], n = Math.hypot(...f); return ((h[0] - c.p[0]) * f[0] + (h[1] - c.p[1]) * f[1] + (h[2] - c.p[2]) * f[2]) / n; }, j.head);
+  await p.mouse.dblclick(xy[0], xy[1]); await settle(p, 300);
+  const fd = await p.evaluate(() => window.__shotref.state.camera.base.fd);
+  ok(Math.abs(fd - want) < 0.15, 'focus through the windscreen landed at ' + fd.toFixed(2) + ' m, the face is at ' + want.toFixed(2) + ' m');
+  /* a small box dropped over the windscreen rests on the dashboard (top 0.93), not on the glass */
+  const box = await mkObj(p, 'box', [3, 0, 3.4], { base: { p: [3, 1.6, 3.4], r: [0, 0, 0], s: [0.2, 0.2, 0.2] } }); await settle(p, 400);
+  const y = (await objOf(p, box)).base.p[1];
+  ok(Math.abs(y - 0.93) < 0.03, 'the box rests at ' + y + ', not on the dashboard (0.93)');
+  /* the car's own parts behind the glass still pick the car: the steering wheel's hub */
+  const hub = await p.evaluate(i => { const S = window.__shotref, c = S.viewOf(i).steer.c; return S.project(c[0], c[1], c[2]); }, car);
+  ok(await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), hub) === car, 'the steering wheel behind the glass no longer picks the car');
   noErrors(p);
 });

@@ -101,8 +101,8 @@ void main() {
   vec3 col = el < 6.0 ? mix(uHor, uMid, smoothstep(0.0, 6.0, el)) : mix(uMid, uTop, smoothstep(6.0, 35.0, el));
   float alpha = 0.0, storm = uLook > 2.5 ? 1.0 : 0.0;
   vec2 sunXZ = normalize(uSunDir.xz + vec2(1e-4));
-  if (storm > 0.5 && uNight < 0.5) {
-    /* storm light: the open sky is darker overhead, and the low sun burns a warm band along the horizon, strongest on its own side */
+  if (storm > 0.5 && uNight < 0.5 && uCover > 0.0) {
+    /* storm light (only with some cloud: a clear sky stays clear, as the panel and the prompt say): the open sky is darker overhead, and the low sun burns a warm band along the horizon, strongest on its own side */
     float side = 0.35 + 0.65 * pow(max(dot(normalize(d.xz + vec2(1e-5)), sunXZ), 0.0), 2.0);
     col *= mix(1.0, 0.62, smoothstep(4.0, 40.0, el));
     col = mix(col, uSunCol, side * 0.62 * (1.0 - smoothstep(0.0, 13.0, el)) * smoothstep(-2.0, 0.5, el));

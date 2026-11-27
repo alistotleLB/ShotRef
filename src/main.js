@@ -923,6 +923,9 @@ function flatQuads(rects, y) {
 const CAR_SCREEN = { z: 0.55, h: 0.52, rake: 0.6, top() { return { y: 0.93 + this.h * Math.cos(this.rake) + 0.02, z: this.z - this.h * Math.sin(this.rake) }; } };
 const CAR_WHEEL = { x: -0.4, y: 1.07, z: 0.22, r: 0.17, tilt: 0.4 };
 const GLASS_OPACITY = 0.3; /* the windscreen: the riders' faces show through it */
+/* see-through glass is there to frame riders through: every ray goes straight through it (clicks, hover, double-click and
+   menu focus, Attach to, and the ground rule's resting), so what is behind it is what gets picked, focused on or rested on */
+const seeThrough = m => { m.userData.seeThrough = true; m.raycast = () => {}; return m; };
 const BUILD = {
   mark: o => {
     const g = new THREE.Group(), c = document.createElement('canvas'); c.width = c.height = 128;
@@ -992,7 +995,7 @@ const BUILD = {
       for (const s of [-1, 1]) g.add(mk(BOX(0.14, 0.09, 0.05), trim, s * 0.96, 1.0, 0.36)); /* door mirrors */
       const ws = new THREE.Group(); ws.position.set(0, 0.93, CAR_SCREEN.z); ws.rotation.x = -CAR_SCREEN.rake; /* the windscreen: a see-through pane in a thin dark frame, raked back from its bottom edge on the bonnet */
       const H = CAR_SCREEN.h, gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false;
-      glass = mk(BOX(1.5, H, 0.012), gm, 0, H / 2, 0); glass.userData.noShadow = true; ws.add(glass);
+      glass = mk(BOX(1.5, H, 0.012), gm, 0, H / 2, 0); glass.userData.noShadow = true; seeThrough(glass); ws.add(glass);
       ws.add(mk(BOX(1.58, 0.04, 0.04), trim, 0, H, 0), mk(BOX(1.58, 0.035, 0.04), trim, 0, 0.0175, 0));
       for (const s of [-1, 1]) ws.add(mk(BOX(0.04, H, 0.04), trim, s * 0.77, H / 2, 0));
       g.add(ws);
@@ -3071,7 +3074,7 @@ function propsObject(p, o) {
       def.anim && !(def.loco && o.keys.length > 1) ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
       h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
       def.loco ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
-      isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (o.opts.pose === 'drive' ? 'Driving ' : 'Sitting on ') + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
+      isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (cur === 'drive' && (getObj(o.opts.seated) || {}).type === 'car' ? 'Driving ' : 'Sitting on ') + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
     if (o.acts) {
       const rows = o.acts.map(a => {
         const s = h('select', null, Object.entries(POSES).map(([k, d]) => h('option', { value: k }, d.label)));
@@ -3912,7 +3915,8 @@ function freeSeat(item, person) {
   return all.find(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3)) || all[0];
 }
 /* feet stay on the floor unless the seat is high (a bed's edge is still low enough to sit with feet down) */
-const seatY = (o, seat) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * evalObj(o, T).s[1]; return y < 0.25 ? 0 : y; };
+const seatHeight = (o, seat, sy) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * sy; return y < 0.25 && seat.o.type !== 'car' ? 0 : y; }; /* a car seat is always sat on: a tall rider does not drop to the car's floor */
+const seatY = (o, seat) => seatHeight(o, seat, evalObj(o, T).s[1]);
 function sitPerson(o, seat) {
   o = getObj(o.id); if (!o || !seat) return;
   const cur = clone(evalObj(o, T));
@@ -3953,7 +3957,7 @@ function setPoseAt(o, pose, t = T) {
   if (sitPose(pose)) { /* sitting as an action goes to the nearest seat */
     const tr = shownObj(o, t), seat = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t);
     if (seat) { /* stored in the parent's own frame, like the item's keys (the same as the world when it has no parent) */
-      const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * tr.s[1], l = toLocalPose(o, { p: [seat.w.x, y < 0.25 ? 0 : y, seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
+      const l = toLocalPose(o, { p: [seat.w.x, seatHeight(o, seat, tr.s[1]), seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
       act.at = { p: l.p.map(r4), yaw: r4(l.r[1]) };
     }
   }
@@ -4863,19 +4867,20 @@ function colorName(hex) {
   for (const [name, v] of COLOR_NAMES) { const o = new THREE.Color(v), d = (c.r - o.r) ** 2 + (c.g - o.g) ** 2 + (c.b - o.b) ** 2; if (d < bd) { bd = d; best = name; } }
   return best;
 }
+const aOr = w => (/^[aeiou]/.test(w) ? 'an ' : 'a ') + w; /* "an orange top", "a red car" */
 const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
 function describeObj(o) {
   if (o.type === 'person') {
-    const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in a ${colorName(o.color)} top`;
+    const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in ${aOr(colorName(o.color))} top`;
     return /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? e : `${o.name} (${e})`;
   }
-  if (o.type === 'car') return o.opts.police ? `a police ${o.opts.convertible ? 'convertible' : 'car'}` : `a ${colorName(o.color)} ${o.opts.convertible ? 'convertible' : 'car'}`;
-  if (o.type === 'van') return `a ${colorName(o.color)} van`;
+  if (o.type === 'car') return o.opts.police ? `a police ${o.opts.convertible ? 'convertible' : 'car'}` : `${aOr(colorName(o.color))} ${o.opts.convertible ? 'convertible' : 'car'}`;
+  if (o.type === 'van') return `${aOr(colorName(o.color))} van`;
   return 'the ' + kindLabel(o);
 }
 const theOf = s => s.replace(/^an? /, 'the ');
-const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around' };
-const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around' };
+const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone' };
+const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone' };
 const MOVE_WORDS = { 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'subtle move': 'drifts subtly' };
 /* where a world point lands in the frame at time t: x and y from -1 to 1, in front of the lens or not, and whether it is in shot */
 function frameOf(pt, t) {
@@ -4939,13 +4944,13 @@ function writePrompt() {
     if (isVehicle(o)) s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else {
       const pose = o.opts.pose || 'stand';
-      if (par) s += ` rides in ${theOf(describeObj(par))}`;
+      if (par) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
-        const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t;
-        s += ` ${DOES[poseAt(o, (L + G) / 2)] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}`;
+        const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
+        s += ` ${DOES[mid] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${mid === 'walkphone' ? ', on the phone' : ''}`;
         if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
       } else s += ` ${DOES[pose] || 'stands'}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
-      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || act.pose}`;
+      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()}`;
       if (o.opts.lookAt) {
         const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
         s += o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
