@@ -5,6 +5,9 @@
  *   node scripts/check-street-chase.cjs --frames   save dist/chase/sheet.jpg (one frame a second) and six full frames
  *   node scripts/check-street-chase.cjs --at 12.5,16 --w 1280   save single frames at those times
  *   node scripts/check-street-chase.cjs --video    export the MP4 once and report its size (S9)
+ * Written for this one sample, and it knows it: S6 allows police car 1 and the crates by their ids; S7 assumes a 16:9 picture and
+ * ignores the camera's roll; a moving item that is not a car, a van or a person and is turned off a right angle at 0 s is measured
+ * as a 1 m box. Change the sample's cast or shape, and check these still hold.
  * Needs `npm run build` first. Browser: SHOTREF_BROWSER, else Edge, else Chrome (as test/smoke.cjs).
  * Design: docs/superpowers/specs/2026-11-27-street-chase-sample-design.md
  */

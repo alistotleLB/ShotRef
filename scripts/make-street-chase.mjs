@@ -251,11 +251,11 @@ person('passenger', 'Passenger', 'woman', '#e0c14a', [0.4, r3(SEAT_TOP - 0.21 * 
 const T_SEE = T_PASS - 1.35;
 person('crosser', 'Man crossing', 'man', '#3d6fd8', [5.6, 0, -13.5], { pose: 'walk', keys: [pk(T_SEE - 2.1, 5.6, -13.5), pk(T_SEE - 1, 4.1, -13.5), pk(T_SEE, 2.7, -13.6), pk(T_SEE + 0.45, 3.3, -13.9), pk(T_SEE + 1.25, 6.7, -14.2)], acts: [{ t: r3(T_SEE + 0.1), pose: 'run' }, { t: r3(T_SEE + 1.3), pose: 'stand' }] });
 
-/* a café table on the west pavement: two seated, one gets up to film */
+/* a café table on the west pavement: two seated, both turn to watch */
 add('cafe-table', 'table', 'Café table', '#6b4a32', [7.3, 0, -22], { s: [0.6, 1, 1], grp: G.cafe });
 add('cafe-chair1', 'chair', 'Chair 1', '#6f4b31', [7.3, 0, -22.62], { grp: G.cafe }); add('cafe-chair2', 'chair', 'Chair 2', '#6f4b31', [7.3, 0, -21.38], { r: [0, 180, 0], grp: G.cafe });
 person('cafe1', 'Man at the café', 'man', '#5a7d4f', [7.3, 0, -22.6], { faceTravel: false, pose: 'sit', opts: { seated: 'cafe-chair1', lookAt: 'hero' } });
-person('cafe2', 'Woman at the café', 'woman', '#8a5fb0', [7.3, 0, -21.4], { yaw: 180, faceTravel: false, pose: 'sit', opts: { seated: 'cafe-chair2', lookAt: 'hero' }, acts: [{ t: r3(T_PASS - 0.9), pose: 'film' }] });
+person('cafe2', 'Woman at the café', 'woman', '#8a5fb0', [7.3, 0, -21.4], { yaw: 180, faceTravel: false, pose: 'sit', opts: { seated: 'cafe-chair2', lookAt: 'hero' } });
 
 /* a bystander further up who films the cars going by */
 person('bystander', 'Bystander filming', 'man', '#b5683c', [6.6, 0, 41], { yaw: -100, faceTravel: false, pose: 'phone', opts: { lookAt: 'hero' }, acts: [{ t: r3(T_PASS + 0.4), pose: 'film' }] });
