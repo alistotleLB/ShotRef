@@ -286,8 +286,8 @@ const BODY_SHAPE = {
   woman: { sh: 0.106, tsx: 1.18, hip: 0.066, pel: 1.12, head: 1.02, hairLong: true },
   child: { sh: 0.112, tsx: 1.28, hip: 0.06, pel: 1, head: 1.32, hairLong: false },
 };
+const bodyOf = o => BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
 const isVehicle = o => o.type === 'car' || o.type === 'van'; /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
-const bodyOf = o =>BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
 const CATALOG = {
   person: { label: 'Person', cat: 'People', color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
   box: { label: 'Box', cat: 'Shapes', color: '#d6d0c4' },
@@ -1032,8 +1032,9 @@ const BUILD = {
   },
   road: o => { /* an asphalt strip, 8 across and 20 long, a dashed centre line and solid edge lines; stretch it with scale */
     const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, 20), M(o.color, { r: 0.95 }), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
+    const paintMat = M('#ecece6', { r: 0.7 }); paintMat.polygonOffset = true; paintMat.polygonOffsetFactor = -2; paintMat.polygonOffsetUnits = -4; /* wins the depth test against the asphalt, even from far away */
     const paint = [[-3.82, -10, -3.68, 10], [3.68, -10, 3.82, 10]]; for (let z = -9; z < 10; z += 4) paint.push([-0.07, z, 0.07, z + 2]);
-    const lines = mk(flatQuads(paint, 0.016), M('#ecece6', { r: 0.7 })); lines.renderOrder = 1; g.add(lines);
+    const lines = mk(flatQuads(paint, 0.016), paintMat); lines.renderOrder = 1; g.add(lines);
     return { root: g };
   },
   cactus: o => {

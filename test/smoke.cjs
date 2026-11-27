@@ -7897,8 +7897,16 @@ check('people walk on a road at its height, stretched or not', async ({ open }) 
 
 check('new props render in clay, depth and normal styles', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  for (const t of ['van', 'trafficlight', 'tcone', 'barrier', 'road']) await mkObj(p, t, [0, 0, 0]);
-  const r = await p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; const a = S.shotPixels(0, 240); let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== a[0] || a[i + 1] !== a[1] || a[i + 2] !== a[2]) n++; out[st] = n; } return out; });
-  ok(Object.values(r).every(n => n > 200), 'a style drew a blank picture: ' + JSON.stringify(r));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.base = { p: [0, 3, 18], tg: [0, 1, 0], f: 28, roll: 0, fd: 18 }; S.changed(true, true); });
+  const count = () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0); out[st] = Array.from(S.shotPixels(0, 240)); } return out; });
+  const empty = await count();
+  const at = [['van', -7.5], ['trafficlight', -3.5], ['tcone', 0], ['barrier', 2.5], ['road', 7]];
+  for (const [t, x] of at) await mkObj(p, t, [x, 0, 0]);
+  await settle(p, 300);
+  const full = await count();
+  for (const st of Object.keys(full)) {
+    let n = 0; for (let i = 0; i < full[st].length; i += 4) if (full[st][i] !== empty[st][i] || full[st][i + 1] !== empty[st][i + 1] || full[st][i + 2] !== empty[st][i + 2]) n++;
+    ok(n > 200, st + ': the props changed only ' + n + ' pixels');
+  }
   noErrors(p);
 });
