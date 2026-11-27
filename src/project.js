@@ -124,7 +124,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('body' in op && !BODIES.includes(op.body)) delete op.body;
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
-    for (const k of ['free', 'convertible']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
+    for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
   }
   /* a ride-with parent chain must not loop: cut the link that closes a loop */
   const byId = new Map(st.objects.map(o => [o.id, o]));

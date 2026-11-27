@@ -7910,3 +7910,65 @@ check('new props render in clay, depth and normal styles', async ({ open }) => {
   }
   noErrors(p);
 });
+
+/* ---------------- police lights on a car ---------------- */
+const lampsAt = (p, id, t) => p.evaluate(a => { const S = window.__shotref; S.setT(a[1]); S.applyAll(S.T); return S.viewOf(a[0]).lights; }, [id, t]);
+check('police lights: a roof bar that flashes with shot time, the same at the same time', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const car = await mkObj(p, 'car', [0, 0, 0]);
+  ok(await p.evaluate(i => window.__shotref.viewOf(i).lights, car) === null, 'a car has no lights bar until asked');
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  ok(/Police lights/.test(await p.textContent('#props')), 'the car panel offers Police lights');
+  await p.click('#props label:has-text("Police lights")'); await settle(p, 300);
+  ok((await objOf(p, car)).opts.police === true, 'police on');
+  const a = await lampsAt(p, car, 0.1), b = await lampsAt(p, car, 0.3);
+  ok(a && a.length === 2 && a[0] > 2 && a[1] < 0.5, 'at 0.1 s the left (red) lamp is lit: ' + JSON.stringify(a));
+  ok(b && b.length === 2 && b[1] > 2 && b[0] < 0.5, 'at 0.3 s the right (blue) lamp is lit: ' + JSON.stringify(b));
+  const px = () => p.evaluate(() => { const S = window.__shotref; S.setT(0.1); S.applyAll(0.1); return Array.from(S.shotPixels(0.1, 240)).join(','); });
+  const before = await px(); await lampsAt(p, car, 5); const again = await px();
+  ok(before === again, 'the picture at 0.1 s changed after seeking away and back');
+  ok((await lampsAt(p, car, 0.1))[0] === a[0], 'the same time gave a different lamp state');
+  noErrors(p);
+});
+
+check('police lights survive save and reopen, and undo removes the bar', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const car = await mkObj(p, 'car', [0, 0, 0], { opts: { police: true, convertible: true } });
+  await p.evaluate(() => window.__shotref.syncScene()); await settle(p, 300);
+  ok((await lampsAt(p, car, 0.1)).length === 2, 'the bar is built on a convertible');
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'police.shotref.json', text); await settle(p, 400);
+  const id = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  ok((await objOf(p, id)).opts.police === true, 'police did not survive reopening');
+  ok((await lampsAt(p, id, 0.1)).length === 2, 'the bar is gone after reopening');
+  const bad = text.replace('"police":true', '"police":"yes"');
+  ok(bad !== text, 'test setup: the saved file has no "police":true');
+  await openFile(p, 'police2.shotref.json', bad); await settle(p, 400);
+  const id2 = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  ok(!('police' in (await objOf(p, id2)).opts), 'a non-boolean police was kept');
+  await openFile(p, 'police3.shotref.json', text); await settle(p, 400);
+  const id3 = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  await p.evaluate(i => window.__shotref.select(i), id3); await settle(p, 300);
+  await p.click('#props label:has-text("Police lights")'); await settle(p, 300);
+  ok((await objOf(p, id3)).opts.police === false && await p.evaluate(i => window.__shotref.viewOf(i).lights, id3) === null, 'switching off did not remove the bar');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 400);
+  ok((await objOf(p, id3)).opts.police === true && (await lampsAt(p, id3, 0.1)).length === 2, 'undo did not bring the bar back');
+  noErrors(p);
+});
+
+check('police lights render in clay, depth and normal styles', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.base = { p: [0, 3, 9], tg: [0, 1.2, 0], f: 40, roll: 0, fd: 9 }; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0]); await settle(p, 300);
+  const all = () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0.1); out[st] = Array.from(S.shotPixels(0.1, 240)); } return out; });
+  const plain = await all();
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).opts.police = true; S.syncScene(); S.changed(true, true); }, car); await settle(p, 300);
+  const lit = await all();
+  for (const st of Object.keys(lit)) {
+    let n = 0; for (let i = 0; i < lit[st].length; i += 4) if (lit[st][i] !== plain[st][i] || lit[st][i + 1] !== plain[st][i + 1] || lit[st][i + 2] !== plain[st][i + 2]) n++;
+    ok(n > 30, st + ': the light bar changed only ' + n + ' pixels');
+  }
+  noErrors(p);
+});
