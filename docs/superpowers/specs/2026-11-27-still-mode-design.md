@@ -1,6 +1,6 @@
 # Still mode and the film strip: design
 
-Date: 2026-11-27. Owner: Ali. Status: waiting for Ali's approval.
+Date: 2026-11-27. Owner: Ali. Status: approved by Ali on 2026-11-27 ("design approved").
 Base: `main` after the UI audit merge (89a3469 or later). Ships after 1.8.0, as its own version.
 
 ## Intent and why
