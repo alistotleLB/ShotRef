@@ -2999,7 +2999,7 @@ function propsObject(p, o) {
     letter.addEventListener('change', () => { const L = letter.value.trim().toUpperCase() || 'A'; o.opts.letter = L; o.name = 'Mark ' + L; rebuild(); propsDirty = true; });
     p.append(sec('Floor mark', h('div', { class: 'row' }, h('label', null, 'Letter'), letter),
       colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
-      h('p', { class: 'note' }, 'Marks show in the editor and top view only, never in the shot. Select a person to send them to a mark.'),
+      h('p', { class: 'note' }, 'Marks show in the editor and top view only, never in the shot.' + (still ? '' : ' Select a person to send them to a mark.')),
       h('div', { class: 'btns' }, h('button', { onclick: duplicateSel }, 'Duplicate'), h('button', { class: 'danger', onclick: deleteSel }, 'Delete'))));
     return;
   }
@@ -3054,7 +3054,7 @@ function propsObject(p, o) {
   if (o.type === 'person') {
     const targets = [...state.objects.filter(x => x !== o && x.type === 'person'), ...state.objects.filter(x => x !== o && x.type !== 'person' && x.type !== 'mark')];
     p.append(sec('Eyeline', selectRow('Look at', [['', 'Ahead'], ['camera', 'Camera'], ...targets.map(x => [x.id, x.name])], () => o.opts.lookAt || '', v => setLookAt(o, v || null)),
-      h('p', { class: 'note' }, 'The head and upper body turn to keep looking, even while either of them moves.')));
+      h('p', { class: 'note' }, 'The head and upper body turn to keep looking' + (still ? '.' : ', even while either of them moves.'))));
   }
   // ---- look
   if (o.type === 'person') {
@@ -3106,7 +3106,7 @@ function propsObject(p, o) {
     ride.querySelector('select').dataset.role = 'ride';
     const asec = sec('Attach', ride,
       under ? h('div', { class: 'btns' }, h('button', { onclick: () => attachObj(o, under.id) }, 'Attach to ' + under.name + ' (underneath)')) : null,
-      h('p', { class: 'note' }, par ? o.name + ' moves and turns with ' + par.name + '. Its own moves happen relative to it.' : 'Attach it to something so it moves along: people riding in a car, a cup on a table, a bag on a cart.'));
+      h('p', { class: 'note' }, par ? o.name + ' moves and turns with ' + par.name + (still ? '.' : '. Its own moves happen relative to it.') : 'Attach it to something so it moves along: people riding in a car, a cup on a table, a bag on a cart.'));
     if (o.parent) asec.dataset.inuse = '1';
     p.append(asec);
   }
@@ -5352,7 +5352,7 @@ const isStill = () => state.still === true;
 function syncMode() {
   const on = isStill();
   $('#app').classList.toggle('still', on);
-  $$('#modeSeg button').forEach(b => { const chosen = (b.dataset.mode === 'still') === on; b.setAttribute('aria-pressed', String(chosen)); b.classList.toggle('on', chosen); });
+  $$('#modeSeg button').forEach(b => { const chosen = (b.dataset.mode === 'still') === on; b.setAttribute('aria-pressed', String(chosen)); b.classList.toggle('on', chosen); b.disabled = !!practicing; });
   /* the step pills say what the step is for in this mode */
   const tips = on ? { frame: 'Frame the shot (2)', export: 'Pictures to save (3)' } : { frame: 'Frame the shot and set the camera move (2)', export: 'Video, frames and images to export (3)' };
   $$('#stepSeg button').forEach(b => { const t = tips[b.dataset.step]; if (t && b.dataset.tip !== t) b.setAttribute('title', t); });
@@ -5363,6 +5363,7 @@ function syncMode() {
 /* switches the mode. No undo step and no unsaved mark; the autosave records it. */
 function setStill(on) {
   on = !!on;
+  if (practicing) return false; /* the practice stage is always the Video screen: a switch made there would be lost when it ends */
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
   if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
   if (on !== isStill()) {
@@ -6387,6 +6388,9 @@ function startTour(kind, opts = {}) {
   stopLooking(); /* a tour shows the live screen */
   /* a tour is already running: leave it exactly as it is */
   if (tourActive() || practicing) { toast(TOUR_COPY.ui.busy, null, 'bad'); if (firstRun) openStarters(true); return null; }
+  /* the quick tour describes the Video screen: in Still mode it runs there and puts Still back when it ends (not after Open, New...: that project has its own mode) */
+  const wasStill = kind !== 'hands' && isStill();
+  if (wasStill && !setStill(false)) { if (firstRun) openStarters(true); return null; }
   if (kind === 'hands') {
     if (!enterPractice()) { toast(tourRefusal(), null, 'bad'); if (firstRun) openStarters(true); return null; }
     const tab = getPref('leftTab', undefined); /* the tour's Add and Scene steps save the remembered tab: put it back */
@@ -6407,6 +6411,7 @@ function startTour(kind, opts = {}) {
   const handle = runStops(basicStops(), {
     ui: TOUR_COPY.ui,
     onEnd: reason => {
+      if (wasStill && reason !== 'external') setStill(true);
       setLeftTab(tab, false);
       if (reason !== 'external' || foldNavs === navsWas) { leftFold = foldWas; syncFold(); } /* an outside action that navigated decides the fold itself */
       setPref('tourBasicDone', true);
@@ -6415,7 +6420,7 @@ function startTour(kind, opts = {}) {
     },
   });
   /* refused (a dialog is open, an export runs): a first run must still get its picker */
-  if (!handle && firstRun) openStarters(true);
+  if (!handle) { if (wasStill) setStill(true); if (firstRun) openStarters(true); }
   return handle;
 }
 /* the first-run question and the buttons that start a tour from a dialog: close the dialog first, since a tour will not start over one */
@@ -6993,7 +6998,7 @@ function wire() {
       drag = { kind: 'rot', id: selected, multi: isMulti(), items: dragItems(), py: y, cx: ringGrp.position.x, cz: ringGrp.position.z, a0: Math.atan2(g.x - ringGrp.position.x, g.z - ringGrp.position.z), yaw0: v.group.rotation.y * R2D };
       let off = 0;
       for (const it of drag.items) { const q = getObj(it.id); if (q.opts.faceTravel && q.keys.length > 1) { q.opts.faceTravel = false; off++; } }
-      if (off) toast('Turning by hand, so "face the way they travel" is now off');
+      if (off && !isStill()) toast('Turning by hand, so "face the way they travel" is now off');
     } else if (hit.id === 'lift') {
       /* the green arrow raises what floats: a vertical plane facing the camera through the item turns mouse height into metres */
       const o = getObj(selected); if (!o) return;

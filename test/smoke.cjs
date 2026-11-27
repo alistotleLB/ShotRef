@@ -9448,3 +9448,106 @@ check('still: a failure while making the zip or the sheet gives a plain message,
   ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after the sheet');
   noPageErrors(p);
 }, { timeout: 90000 });
+/* ---- still mode, task 6: the tours, the practice stage, the claude.ai policy, wording that points at hidden things ---- */
+const tourStillSetup = async p => { /* Still mode with two different pictures */
+  await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); S.still.take();
+    const o = S.state.objects.find(q => q.type === 'person'); o.base.p = [1.5, 0, 0.5]; S.changed(true, true); S.still.take();
+  });
+  await waitThumbs(p); await settle(p, 200);
+};
+const tourStillInfo = p => p.evaluate(() => { const S = window.__shotref; return { still: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), pressed: document.querySelector('#modeSeg [data-mode=still]').getAttribute('aria-pressed'), n: S.still.pics().length, frames: (t => t.length + ':' + [...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7))(JSON.stringify(S.state.frames || null)), tiles: [...document.querySelectorAll('#stripTiles .ftile')].filter(t => t.getClientRects().length).length }; });
+check('still: the quick tour started in Still mode runs on the Video screen and returns to Still when it ends', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await tourStillSetup(p);
+  const before = await tourStillInfo(p);
+  ok(before.still && before.cls && before.n === 2, 'set-up: ' + JSON.stringify(before));
+  for (const how of ['finish', 'esc']) {
+    ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), how + ': the tour did not start'); await settle(p, 400);
+    let i = await tourStillInfo(p);
+    ok(!i.still && !i.cls && i.pressed === 'false' && i.frames === before.frames, how + ': during the tour: ' + JSON.stringify(i));
+    if (how === 'finish') { for (let n = 0; n < 12 && await p.evaluate(() => window.__shotref.tour.active()); n++) { await p.click('#tourNext'); await settle(p, 60); } }
+    else await p.keyboard.press('Escape');
+    await settle(p, 400);
+    ok(await noTour(p), how + ': the tour is still on screen');
+    i = await tourStillInfo(p);
+    ok(i.still && i.cls && i.pressed === 'true' && i.frames === before.frames && i.tiles === 2, how + ': after the tour: ' + JSON.stringify(i));
+  }
+  /* another project opened during the tour: it keeps its own mode, the tour does not put Still back */
+  ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the tour did not start'); await settle(p, 400);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  ok(await noTour(p), 'the tour is still on screen after a project was opened');
+  const e = await tourStillInfo(p);
+  ok(!e.still && !e.cls && e.n === 0, 'a project opened during the tour was changed to Still: ' + JSON.stringify(e));
+  noErrors(p);
+}, { timeout: 90000 });
+check("still: the practice stage is always the Video screen and the real project's mode and strip come back exactly", async ({ open }) => {
+  const p = await open(); await settle(p, 800);
+  await p.evaluate(() => window.__shotref.setHandsTour(true));
+  await tourStillSetup(p); await settle(p, 1000);
+  const before = await tourStillInfo(p), saved = await p.evaluate(() => JSON.stringify(window.__shotref.stateForSave()));
+  ok(await p.evaluate(() => !!window.__shotref.startTour('hands')), 'the hands-on tour did not start'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.practicing()), 'not practising');
+  const r = await p.evaluate(() => { const S = window.__shotref, off = [...document.querySelectorAll('#modeSeg button')].map(b => b.disabled); const set = S.still.set(true); return { off, set, on: S.still.on(), cls: document.querySelector('#app').classList.contains('still') }; });
+  ok(r.off.length === 2 && r.off.every(Boolean), 'the switch is not disabled on the practice stage: ' + JSON.stringify(r.off));
+  ok(r.set === false && !r.on && !r.cls, 'the switch worked on the practice stage: ' + JSON.stringify(r));
+  const d = await tourStillInfo(p);
+  ok(!d.still && !d.cls && d.n === 0 && d.tiles === 0, 'during practice: ' + JSON.stringify(d));
+  await p.keyboard.press('Escape'); await settle(p, 500);
+  ok(await noTour(p) && !(await p.evaluate(() => window.__shotref.practicing())), 'practice did not end');
+  const after = await tourStillInfo(p);
+  ok(JSON.stringify(after) === JSON.stringify(before), 'the real mode and strip differ: ' + JSON.stringify(before) + ' vs ' + JSON.stringify(after));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.stateForSave())) === saved, 'the saved state changed');
+  ok(await p.evaluate(() => [...document.querySelectorAll('#modeSeg button')].every(b => !b.disabled)), 'the switch stays disabled');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the page under the claude.ai policy takes, looks at and saves a picture with no blocked request', async ({ open }) => {
+  const p = await open('app.html'); await settle(p, 300);
+  /* the claude.ai way of saving: the page asks window.claude for the downloads capability (a blob: link is not allowed there) */
+  await p.addInitScript(() => { window.claude = { use: async () => ({ save: async ({ filename, data }) => { window.__saved = { filename, size: data.size }; } }) }; });
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 600);
+  const bad = []; p.on('requestfailed', r => bad.push(r.url().slice(0, 80)));
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.state.settings.size = 1280; S.changed(true, true); S.still.set(true); });
+  const id = await p.evaluate(() => window.__shotref.still.take().id);
+  await waitThumbs(p); await settle(p, 200);
+  await p.evaluate(i => window.__shotref.still.look(i), id); await waitBig(p, id);
+  await p.evaluate(i => window.__shotref.still.save(i), id);
+  await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }).catch(() => { throw new Error('the picture was not handed to the downloads capability'); });
+  const f = await p.evaluate(() => window.__saved);
+  ok(/^shotref-picture-.*\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
+  ok(bad.length === 0, 'blocked requests: ' + bad.join(' | '));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: in Still mode the mark note, the turn ring message and the Eyeline and Attach notes do not point at hidden things', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); const m = S.addObject('mark'); const o = S.addObject('person', null, false, [0, 0, 0]); o.opts.faceTravel = true; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [2, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); window.__m = m.id; window.__o = o.id; });
+  await p.evaluate(TOAST_LOG);
+  const notes = id => p.evaluate(i => { window.__shotref.select(i); return new Promise(r => setTimeout(() => r([...document.querySelectorAll('#props p.note, #props .qtip')].map(n => n.dataset.q || n.textContent).join(' | ')), 300)); }, id);
+  const ids = await p.evaluate(() => ({ m: window.__m, o: window.__o }));
+  ok(/Select a person to send them to a mark/.test(await notes(ids.m)), 'Video mark note changed');
+  const vt = await notes(ids.o);
+  ok(/even while either of them moves/.test(vt), 'Video Eyeline note changed: ' + vt);
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300);
+  const mt = await notes(ids.m);
+  ok(/never in the shot\./.test(mt) && !/send them to a mark/.test(mt), 'Still mark note: ' + mt);
+  const st = await notes(ids.o);
+  ok(!/even while/.test(st) && /keep looking/.test(st), 'Still Eyeline note: ' + st);
+  const at = await p.evaluate(() => { const S = window.__shotref, c = S.addObject('box', null, false, [3, 0, 0]); S.attachTo(window.__o, c.id); S.select(window.__o); return new Promise(r => setTimeout(() => r([...document.querySelectorAll('#props p.note, #props .qtip')].map(n => n.dataset.q || n.textContent).join(' | ')), 300)); });
+  ok(/moves and turns with/.test(at) && !/Its own moves/.test(at), 'Still Attach note: ' + at);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.select(window.__o); }); await settle(p, 300);
+  ok(/Its own moves happen relative to it\./.test(await p.evaluate(() => [...document.querySelectorAll('#props p.note, #props .qtip')].map(n => n.dataset.q || n.textContent).join(' | '))), 'Video Attach note changed');
+  /* the turn ring: no message in Still mode, the option still switches off; Video mode says it as before */
+  const turn = async still => {
+    await p.evaluate(([s, id]) => { const S = window.__shotref; S.state.objects.find(o => o.id === id).opts.faceTravel = true; S.still.set(s); S.setView('editor'); S.select(id); window.__toasts.length = 0; }, [still, ids.o]);
+    await settle(p, 400);
+    const k = await p.evaluate(() => { const k = window.__shotref.ringKnob(); return k ? window.__shotref.project(k[0], k[1], k[2]) : null; });
+    ok(k, 'no turn ring knob (still=' + still + ')');
+    await p.mouse.move(...k); await p.mouse.down(); await p.mouse.move(k[0] + 5, k[1] + 30, { steps: 5 }); await p.mouse.move(k[0] - 70, k[1] + 70, { steps: 8 }); await p.mouse.up(); await settle(p, 300);
+    return p.evaluate(id => ({ msg: window.__toasts.filter(t => /Turning by hand/.test(t)).length, ft: window.__shotref.state.objects.find(o => o.id === id).opts.faceTravel }), ids.o);
+  };
+  let t = await turn(true);
+  ok(t.msg === 0 && t.ft === false, 'Still mode: ' + JSON.stringify(t));
+  t = await turn(false);
+  ok(t.msg === 1 && t.ft === false, 'Video mode: ' + JSON.stringify(t));
+  noErrors(p);
+});

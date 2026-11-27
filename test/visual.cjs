@@ -22,6 +22,30 @@ function browserPath() {
   return found;
 }
 
+/* Still mode: four pictures of the starter scene with visibly different setups (people moved, camera closer, from the side, from above),
+   every small picture drawn before the screenshot. Returns the four picture ids. */
+async function stillFour(p) {
+  const shots = [
+    () => {},
+    S => { const q = S.state.objects.filter(o => o.type === 'person'); if (q[0]) q[0].base.p = [q[0].base.p[0] + 1.6, 0, q[0].base.p[2] + 0.8]; const c = S.state.camera.base; c.p = [2.6, 1.5, c.p[2] - 0.6]; c.tg = [0, 1.2, 0]; },
+    S => { const q = S.state.objects.filter(o => o.type === 'person'); if (q[1]) q[1].base.r = [0, 160, 0]; const c = S.state.camera.base; c.p = [-4.5, 1.7, 3.5]; c.tg = [0, 1.2, 0]; },
+    S => { const c = S.state.camera.base; c.p = [0.5, 4.5, 4.5]; c.tg = [0, 0.8, 0]; c.f = 28; },
+  ];
+  const ids = [];
+  for (const edit of shots) {
+    ids.push(await p.evaluate(src => {
+      const S = window.__shotref; S.state.camera.keys = []; (0, eval)('(' + src + ')')(S); S.changed(true, true); S.setT(0);
+      return S.still.take().id;
+    }, edit.toString()));
+    await p.waitForFunction(() => window.__shotref.still.thumbsLeft() === 0, null, { timeout: 20000 });
+  }
+  await p.waitForFunction(() => [...document.querySelectorAll('#stripTiles .ftile img')].every(i => (i.getAttribute('src') || '').startsWith('data:image/')), null, { timeout: 20000 });
+  /* the "Picture 4 taken" message and the new tile's highlight fade by themselves: wait for both so the picture is the same every run */
+  await p.waitForFunction(() => !document.querySelector('#toast').classList.contains('show') && !document.querySelector('#stripTiles .ftile.new'), null, { timeout: 15000 });
+  return ids;
+}
+const stillOn = p => p.evaluate(() => { const s = window.__shotref; s.select(null); s.still.set(true); s.setView('camera'); });
+
 /* Each screen: name, viewport, and what to do on a fresh starter scene before the picture. */
 const S = fn => p => p.evaluate(fn);
 const SCREENS = [
@@ -63,6 +87,14 @@ const SCREENS = [
     await p.click('#bExport'); await p.waitForTimeout(300); await p.click('#xoVideo');
     await p.waitForSelector('#exDone:not([hidden])', { timeout: 60000 });
   } },
+  { name: '14-still-empty', note: 'Still mode, camera view, empty strip', run: stillOn },
+  { name: '15-still-strip', note: 'Still mode, camera view, four pictures with different setups on the strip', run: async p => { await stillOn(p); await stillFour(p); } },
+  { name: '16-still-looking', note: 'Still mode, looking at picture 2 (large, with its three buttons)', run: async p => {
+    await stillOn(p); const ids = await stillFour(p);
+    await p.evaluate(id => window.__shotref.still.look(id), ids[1]);
+    await p.waitForFunction(id => { const im = document.querySelector('#lookImg'); return window.__shotref.still.looking() === id && !!im && im.dataset.full === '1' && im.complete && im.naturalWidth > 300; }, ids[1], { timeout: 20000 });
+  } },
+  { name: '17-still-narrow', note: 'small window 1100 x 700, Still mode, camera view, four pictures', viewport: { width: 1100, height: 700 }, run: async p => { await stillOn(p); await stillFour(p); } },
 ];
 
 async function main() {
