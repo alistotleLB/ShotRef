@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/* Street chase: open samples/street-chase.shotref in the built page and measure it against the design's targets.
+ *   node scripts/check-street-chase.cjs            measure S1 to S8, exit 1 if a target fails
+ *   node scripts/check-street-chase.cjs --bake     save the file back as the app itself writes it (items settled on road and pavement)
+ *   node scripts/check-street-chase.cjs --frames   save dist/chase/sheet.jpg (one frame a second) and six full frames
+ *   node scripts/check-street-chase.cjs --at 12.5,16 --w 1280   save single frames at those times
+ *   node scripts/check-street-chase.cjs --video    export the MP4 once and report its size (S9)
+ * Needs `npm run build` first. Browser: SHOTREF_BROWSER, else Edge, else Chrome (as test/smoke.cjs).
+ * Design: docs/superpowers/specs/2026-11-27-street-chase-sample-design.md
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright-core');
+
+const ROOT = path.resolve(__dirname, '..'), DIST = path.join(ROOT, 'dist'), OUT = path.join(DIST, 'chase'), SAMPLE = path.join(ROOT, 'samples', 'street-chase.shotref');
+const has = k => process.argv.includes(k), arg = k => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
+const R2D = 180 / Math.PI;
+
+function browserPath() {
+  const list = [process.env.SHOTREF_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
+  const found = list.find(p => fs.existsSync(p)); if (!found) throw new Error('No browser found. Set SHOTREF_BROWSER'); return found;
+}
+function serve() {
+  const srv = http.createServer((req, res) => { fs.readFile(path.join(DIST, 'ShotRef.html'), (e, buf) => { if (e) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(buf); }); });
+  return new Promise(r => srv.listen(0, '127.0.0.1', () => r(srv)));
+}
+const DL = `(() => { window.__dl = []; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (!this.hasAttribute('download')) return orig.call(this); const name = this.getAttribute('download'); fetch(this.href).then(r => r.blob()).then(b => window.__dl.push({ name, size: b.size })); }; })();`;
+
+/* ---- maths on plain arrays ---- */
+const sub = (a, b) => a.map((v, i) => v - b[i]), len = a => Math.hypot(...a), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+/* how far a point is from a box turned by yaw (degrees) about Y: c = centre, h = half sizes */
+function distToBox(p, c, h, yaw) {
+  const a = -yaw / R2D, dx = p[0] - c[0], dz = p[2] - c[2], lx = dx * Math.cos(a) + dz * Math.sin(a), lz = -dx * Math.sin(a) + dz * Math.cos(a), ly = p[1] - c[1];
+  return Math.hypot(Math.max(0, Math.abs(lx) - h[0]), Math.max(0, Math.abs(ly) - h[1]), Math.max(0, Math.abs(lz) - h[2]));
+}
+/* do two turned boxes overlap (flat on the ground: separating axes in XZ, plus their heights)? */
+function boxesOverlap(A, B) {
+  if (Math.abs(A.c[1] - B.c[1]) >= A.h[1] + B.h[1]) return false;
+  const ax = b => { const a = b.yaw / R2D; return [[Math.cos(a), -Math.sin(a)], [Math.sin(a), Math.cos(a)]]; }; /* local X and Z as (x, z) */
+  const axes = [...ax(A), ...ax(B)], d = [B.c[0] - A.c[0], B.c[2] - A.c[2]];
+  const reach = (b, n) => { const [u, w] = ax(b); return Math.abs(u[0] * n[0] + u[1] * n[1]) * b.h[0] + Math.abs(w[0] * n[0] + w[1] * n[1]) * b.h[2]; };
+  return axes.every(n => Math.abs(d[0] * n[0] + d[1] * n[1]) < reach(A, n) + reach(B, n) - 0.02);
+}
+
+(async () => {
+  if (!fs.existsSync(path.join(DIST, 'ShotRef.html'))) { console.error('dist/ShotRef.html is missing. Run: npm run build'); process.exit(2); }
+  const fileText = fs.readFileSync(SAMPLE, 'utf8'), file = JSON.parse(fileText);
+  fs.mkdirSync(OUT, { recursive: true });
+  const srv = await serve(), base = 'http://127.0.0.1:' + srv.address().port + '/';
+  const browser = await chromium.launch({ executablePath: browserPath(), headless: true, args: ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(DL); await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
+  const page = await ctx.newPage(), errors = []; page.setDefaultTimeout(30000);
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message)); page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  await page.goto(base + 'ShotRef.html'); await page.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await page.setInputFiles('#fOpen', { name: 'street-chase.shotref', mimeType: 'application/json', buffer: Buffer.from(fileText) });
+  await page.waitForTimeout(500);
+  if (await page.evaluate(() => { const m = document.querySelector('#mConfirm'); return !!m && !m.classList.contains('hidden'); })) await page.click('#cfOk');
+  await page.waitForFunction(() => window.__shotref.state.meta && window.__shotref.state.meta.name === 'Street chase');
+  await page.waitForTimeout(1500); /* the ground rule settles items after a load */
+  /* --set '{"sunEl":20}' tries settings on top of the file's (for looking at frames only; never written back) */
+  if (arg('--set')) await page.evaluate(patch => { const S = window.__shotref, { clouds, ...rest } = patch; Object.assign(S.state.settings, rest); S.setClouds(clouds || {}); }, JSON.parse(arg('--set')));
+  let failed = 0; const line = (id, ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + id + '  ' + msg); if (!ok) failed++; };
+  const done = async () => { await browser.close(); srv.close(); process.exit(failed ? 1 : 0); };
+
+  if (has('--bake')) {
+    const state = await page.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.stateForSave())));
+    const moved = state.objects.filter((o, i) => JSON.stringify(o) !== JSON.stringify(file.state.objects[i])).length;
+    fs.writeFileSync(SAMPLE, JSON.stringify({ app: 'ShotRef', version: 2, state, assets: {} }));
+    console.log(`baked: ${state.objects.length} items (${moved} settled by the app), ${fs.statSync(SAMPLE).size} bytes, ${errors.length} page errors`); errors.forEach(e => console.log('  ' + e));
+    return done();
+  }
+
+  /* one frame of the shot as a JPEG data URL, rendered by the app's own export renderer */
+  const frame = (t, w) => page.evaluate(([t, w]) => { const S = window.__shotref; S.shotPixels(t, w); return S._exportCanvas().toDataURL('image/jpeg', 0.9); }, [t, w]);
+  const save = (name, url) => fs.writeFileSync(path.join(OUT, name), Buffer.from(url.split(',')[1], 'base64'));
+  if (has('--at')) {
+    const w = Number(arg('--w')) || 1280;
+    const tag = arg('--name') ? arg('--name') + '-' : 'at-';
+    for (const t of arg('--at').split(',').map(Number)) { save(`${tag}${t.toFixed(2)}.jpg`, await frame(t, w)); console.log(`saved dist/chase/${tag}${t.toFixed(2)}.jpg`); }
+    errors.forEach(e => console.log('  ' + e)); return done();
+  }
+  if (has('--frames')) {
+    const from = Number(arg('--from')) || 0, step = Number(arg('--step')) || 1, cols = 6, rows = 5, fw = 480, fh = 270;
+    const url = await page.evaluate(async ([from, step, cols, rows, fw, fh]) => {
+      const S = window.__shotref, c = document.createElement('canvas'); c.width = cols * fw; c.height = rows * fh; const g = c.getContext('2d'); g.font = 'bold 18px sans-serif';
+      for (let i = 0; i < cols * rows; i++) {
+        const t = Math.min(S.state.settings.duration - 0.02, from + i * step); S.shotPixels(t, fw);
+        const x = (i % cols) * fw, y = Math.floor(i / cols) * fh; g.drawImage(S._exportCanvas(), x, y, fw, fh);
+        g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x, y, 62, 24); g.fillStyle = '#fff'; g.fillText(t.toFixed(1) + ' s', x + 6, y + 18);
+      }
+      return c.toDataURL('image/jpeg', 0.85);
+    }, [from, step, cols, rows, fw, fh]);
+    const name = arg('--name') || 'sheet'; save(name + '.jpg', url); console.log('saved dist/chase/' + name + '.jpg');
+    if (!has('--sheet-only')) for (const t of [2, 9, 12, 16, 22, 29]) save(`full-${String(t).padStart(2, '0')}.jpg`, await frame(t, 1280));
+    errors.forEach(e => console.log('  ' + e)); return done();
+  }
+  if (has('--video')) {
+    const t0 = Date.now(); await page.evaluate(() => { window.__dl.length = 0; window.__shotref.exportVideo(); });
+    let got = null; while (!got && Date.now() - t0 < 900000) { got = (await page.evaluate(() => window.__dl)).find(d => /\.(mp4|webm)$/.test(d.name)); if (!got) await page.waitForTimeout(1000); }
+    line('S9', !!got && got.size > 500000, got ? `exported ${got.name}, ${(got.size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s` : 'no video within 15 minutes'); errors.forEach(e => console.log('  ' + e));
+    return done();
+  }
+
+  /* ---------------- S1: opens with no repairs ---------------- */
+  const live = await page.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.stateForSave())));
+  const diffs = []; (function walk(a, b, at) { if (diffs.length > 6) return; if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) { diffs.push(at); return; } if (a && typeof a === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at + '.' + k); } else if (typeof a === 'number' ? Math.abs(a - b) > 1e-6 : a !== b) diffs.push(at + ` (${JSON.stringify(a)} -> ${JSON.stringify(b)})`); })(file.state, live, 'state');
+  line('S1', !diffs.length && !errors.length && live.settings.duration === 30 && live.settings.fps === 24, diffs.length ? 'the app changed the file on load: ' + diffs.slice(0, 5).join('; ') : `no repairs, ${errors.length} page errors, ${live.settings.duration} s at ${live.settings.fps} fps`);
+  errors.forEach(e => console.log('  ' + e));
+
+  /* ---------------- the flight, 48 samples a second ---------------- */
+  const HZ = 48, N = 30 * HZ, T_PASS = 9;
+  const camS = await page.evaluate(([N, HZ]) => { const S = window.__shotref, out = []; for (let i = 0; i <= N; i++) { const c = S.evalCam(i / HZ); out.push([c.p, c.tg, c.f, c.roll]); } return out; }, [N, HZ]);
+  const P = camS.map(c => c[0]), D = camS.map(c => { const d = sub(c[1], c[0]), l = len(d); return d.map(v => v / l); }), dt = 1 / HZ;
+  const m = { speed: 0, accel: 0, accelAt: 0, turn: 0, turnAt: 0, whip: 0, whipFor: 0, roll: 0, lens: 0 };
+  for (let i = 1; i < N; i++) {
+    const t = i * dt, v = len(sub(P[i + 1], P[i - 1])) / (2 * dt), a = len(P[i].map((_, k) => (P[i + 1][k] - 2 * P[i][k] + P[i - 1][k]) / (dt * dt)));
+    const turn = Math.acos(Math.min(1, Math.max(-1, dot(D[i + 1], D[i - 1])))) * R2D / (2 * dt), whip = Math.abs(t - T_PASS) < 1.2;
+    m.speed = Math.max(m.speed, v); if (a > m.accel) { m.accel = a; m.accelAt = t; } m.roll = Math.max(m.roll, Math.abs(camS[i][3])); m.lens = Math.max(m.lens, Math.abs(camS[i + 1][2] - camS[i - 1][2]) / (2 * dt));
+    if (whip) { m.whip = Math.max(m.whip, turn); if (turn > 90) m.whipFor += dt; } else if (turn > m.turn) { m.turn = turn; m.turnAt = t; }
+  }
+  line('S2', m.accel <= 9 && m.speed <= 28, `acceleration ${m.accel.toFixed(1)} m/s2 at ${m.accelAt.toFixed(1)} s (9 at most), speed ${m.speed.toFixed(1)} m/s (28 at most)`);
+  line('S3', m.turn <= 90 && m.whip <= 240 && m.whipFor <= 0.8, `turning ${m.turn.toFixed(0)} deg/s at ${m.turnAt.toFixed(1)} s (90 at most); the whip ${m.whip.toFixed(0)} deg/s, over 90 for ${m.whipFor.toFixed(2)} s (240 and 0.8 at most)`);
+  line('S4', m.roll <= 12 && m.lens <= 12, `roll ${m.roll.toFixed(1)} deg (12 at most), lens ${m.lens.toFixed(1)} mm/s (12 at most)`);
+
+  /* ---------------- boxes: every item, 24 times a second for the ones that move ---------------- */
+  const boxes = await page.evaluate(() => {
+    const S = window.__shotref, O = S.state.objects, byId = new Map(O.map(o => [o.id, o]));
+    const moves = o => { for (let q = o, n = 0; q && n < 9; q = q.parent ? byId.get(q.parent) : null, n++) if (q.keys.length) return true; return false; };
+    const movers = O.filter(moves), still = O.filter(o => !moves(o));
+    /* a mover's own size, measured once with its turn taken off: half sizes and how high its middle is above its origin */
+    const dims = {}; S.applyAll(0);
+    for (const o of movers) { const tr = S.shownObj(o.id, 0), v = S.viewOf(o.id); if (!v) continue; const a = Math.abs((tr.r[1] % 90 + 90) % 90) < 1 || Math.abs((tr.r[1] % 90 + 90) % 90 - 90) < 1, sw = Math.round(tr.r[1] / 90) % 2 !== 0; dims[o.id] = { size: a ? (sw ? [v.size[2], v.size[1], v.size[0]] : v.size) : null, type: o.type }; }
+    const fixed = still.filter(o => o.visible !== false && !['plane', 'road', 'mark'].includes(o.type)).map(o => { const v = S.viewOf(o.id), tr = S.shownObj(o.id, 0); return v ? { id: o.id, type: o.type, c: [tr.p[0], tr.p[1] + v.size[1] / 2, tr.p[2]], h: v.size.map(x => x / 2), yaw: 0, name: o.name } : null; }).filter(Boolean);
+    const frames = []; for (let i = 0; i <= 720; i++) { const t = i / 24, f = {}; for (const o of movers) { const tr = S.shownObj(o.id, t); f[o.id] = [tr.p[0], tr.p[1], tr.p[2], tr.r[1]]; } frames.push(f); }
+    return { dims, fixed, frames, movers: movers.map(o => ({ id: o.id, type: o.type, name: o.name, parent: o.parent || null, s: o.base.s, height: o.opts.height || 0, seated: o.opts.seated || null })) };
+  });
+  const SIZE = { car: [1.9, 1.62, 4.36], van: [2.05, 2.5, 5.6] };
+  const halfOf = q => { const d = boxes.dims[q.id], s = q.type === 'person' ? [0.5, q.height || 1.75, 0.5] : SIZE[q.type] || (d && d.size) || [1, 1, 1]; return s.map(v => v / 2); };
+  const boxAt = (q, f) => { const h = halfOf(q), a = f[q.id]; return { c: [a[0], a[1] + h[1], a[2]], h, yaw: a[3], id: q.id }; };
+  /* S5: the camera's distance from the ground and from every item */
+  let low = 99, near = { d: 99 };
+  for (let i = 0; i <= 720; i++) {
+    const p = P[i * 2], f = boxes.frames[i]; low = Math.min(low, p[1]);
+    for (const b of boxes.fixed) { const d = distToBox(p, b.c, b.h, 0); if (d < near.d) near = { d, id: b.id, t: i / 24 }; }
+    for (const q of boxes.movers) { const b = boxAt(q, f), d = distToBox(p, b.c, b.h, b.yaw); if (d < near.d) near = { d, id: q.id, t: i / 24 }; }
+  }
+  line('S5', low >= 0.4 && near.d >= 0.6, `lowest ${low.toFixed(2)} m above the road (0.4 at least); nearest thing ${near.d.toFixed(2)} m, ${near.id} at ${near.t.toFixed(2)} s (0.6 at least)`);
+  /* S6: movers against everything else. Allowed: people riding or sitting, police car 1 and the crates, crates on crates */
+  const hits = new Map(), isCrate = id => /^crate/.test(id), ok = (a, b) => (isCrate(a) && (isCrate(b) || b === 'police1')) || (isCrate(b) && a === 'police1');
+  const rides = q => q.parent || q.seated;
+  for (let i = 0; i <= 720; i++) {
+    const f = boxes.frames[i], M = boxes.movers.filter(q => !rides(q)).map(q => boxAt(q, f));
+    for (let a = 0; a < M.length; a++) {
+      for (let b = a + 1; b < M.length; b++) if (!ok(M[a].id, M[b].id) && boxesOverlap(M[a], M[b])) { const k = M[a].id + ' x ' + M[b].id; if (!hits.has(k)) hits.set(k, i / 24); }
+      for (const s of boxes.fixed) if (!(isCrate(M[a].id) && isCrate(s.id)) && !ok(M[a].id, s.id) && boxesOverlap(M[a], s)) { const k = M[a].id + ' x ' + s.id; if (!hits.has(k)) hits.set(k, i / 24); }
+    }
+  }
+  line('S6', !hits.size, hits.size ? [...hits].slice(0, 8).map(([k, t]) => `${k} at ${t.toFixed(2)} s`).join('; ') + (hits.size > 8 ? ` (+${hits.size - 8} more)` : '') : 'no moving car or person overlaps anything (police car 1 and the crates aside)');
+
+  /* ---------------- S7: each beat's subject stays inside the middle 80% of the picture ---------------- */
+  const beats = [['woman', 4.8, 8], ['hero', 8, 24], ['hero', 24, 30]], shares = [];
+  for (const [id, a, b] of beats) {
+    let inside = 0, n = 0;
+    for (let i = Math.round(a * 24); i <= Math.round(b * 24); i++) {
+      const c = camS[i * 2], q = boxes.frames[i][id], aim = [q[0], q[1] + (id === 'woman' ? 1.4 : 0.9), q[2]], fwd = D[i * 2], rel = sub(aim, c[0]);
+      const right = [-fwd[2], 0, fwd[0]].map(v => v / Math.hypot(fwd[2], fwd[0])), up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]];
+      const z = dot(rel, fwd), ty = 10.125 / c[2], tx = ty * 16 / 9, nx = dot(rel, right) / (z * tx), ny = dot(rel, up) / (z * ty);
+      n++; if (z > 0 && Math.abs(nx) <= 0.8 && Math.abs(ny) <= 0.8) inside++;
+    }
+    shares.push([id, a, b, inside / n]);
+  }
+  line('S7', shares.every(s => s[3] >= 0.95), shares.map(s => `${s[0]} ${s[1]} to ${s[2]} s: ${(s[3] * 100).toFixed(0)}%`).join(', ') + ' (95% at least)');
+
+  /* ---------------- S8: size and playback speed ---------------- */
+  const gl = await page.evaluate(() => { const c = document.createElement('canvas').getContext('webgl2'), e = c && c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown'; });
+  const fps = await page.evaluate(async () => {
+    const S = window.__shotref; S.setView('camera'); S.setT(0); await new Promise(r => setTimeout(r, 400));
+    document.querySelector('#bPlay').click(); let n = 0, on = true; const tick = () => { if (on) { n++; requestAnimationFrame(tick); } }; requestAnimationFrame(tick);
+    const t0 = S.T, w0 = performance.now(); await new Promise(r => setTimeout(r, 5000)); on = false; const shot = S.T - t0, wall = (performance.now() - w0) / 1000; if (S.playing) document.querySelector('#bPlay').click();
+    return { fps: n / wall, shot, wall, calls: S.renderStats().calls };
+  });
+  const bytes = fs.statSync(SAMPLE).size, soft = /swiftshader|software|llvmpipe|basic render/i.test(gl);
+  line('S8', live.objects.length <= 160 && bytes <= 300000 && (soft || fps.fps >= 30), `${live.objects.length} items (160 at most), ${(bytes / 1000).toFixed(0)} KB (300 at most), playback ${fps.fps.toFixed(0)} frames a second, ${fps.shot.toFixed(1)} s of shot in ${fps.wall.toFixed(1)} s, ${fps.calls} draw calls, on "${gl}"` + (soft ? ' (software drawing: the 30 frames a second target is NOT measured here)' : ''));
+  await done();
+})().catch(e => { console.error(e); process.exit(2); });

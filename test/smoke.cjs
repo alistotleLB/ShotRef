@@ -8078,3 +8078,47 @@ check('walk on phone pose: walks like Walk with the phone held at the ear', asyn
   ok(await poseBtnL(p, 'Walk on phone').count() === 1, 'no "Walk on phone" button in the pose list');
   noErrors(p);
 });
+
+/* ---------------- Stormy cloud look and the street chase sample ---------------- */
+check('sky: the Stormy look is a chip, changes the sky, saves and reopens, and has its own words', async ({ open }) => {
+  const p = await open();
+  const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
+  await sky.getByRole('button', { name: 'Scattered', exact: true }).click(); await p.evaluate(() => __shotref.setClouds({ cover: 0.7 }));
+  const fluffy = await p.evaluate(() => { __shotref.setClouds({ look: 'fluffy', seed: 3 }); return Array.from(__shotref.shotPixels(1, 160)); });
+  await sky.getByRole('button', { name: 'Stormy', exact: true }).click();
+  ok((await p.evaluate(() => __shotref.state.settings.clouds.look)) === 'storm', 'the Stormy chip did not set the look');
+  ok(/Storm clouds/.test(await sky.innerText()), 'the sky note does not say Storm clouds: ' + await sky.innerText());
+  const storm = await p.evaluate(() => Array.from(__shotref.shotPixels(1, 160)));
+  let diff = 0, bad = 0; for (let i = 0; i < storm.length; i += 4) { if (Math.abs(storm[i] - fluffy[i]) + Math.abs(storm[i + 1] - fluffy[i + 1]) + Math.abs(storm[i + 2] - fluffy[i + 2]) > 30) diff++; if (storm[i + 3] !== 255) bad++; }
+  ok(diff > 400, 'the stormy sky looks like the fluffy one: only ' + diff + ' pixels differ');
+  ok(bad === 0, bad + ' pixels of the stormy sky are not solid');
+  ok(/Dark storm clouds/.test(await p.evaluate(() => __shotref.promptText())), 'the prompt does not name the storm clouds');
+  /* the same frame shows the same storm, and a file keeps the look */
+  const again = await p.evaluate(() => { __shotref.setT(5); __shotref.setT(0); return Array.from(__shotref.shotPixels(1, 160)); });
+  ok(again.every((v, i) => v === storm[i]), 'the same frame drew a different storm sky');
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: __shotref.stateForSave(), assets: {} }));
+  const q = await open(); await openFile(q, 'storm.shotref', text);
+  ok((await q.evaluate(() => __shotref.state.settings.clouds.look)) === 'storm', 'the look did not survive save and reopen');
+  /* a look this build does not know falls back to Fluffy, as an older build does with Stormy */
+  ok((await q.evaluate(() => __shotref.normalize({ app: 'ShotRef', state: { camera: { base: { p: [0, 1, 5], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [], settings: { clouds: { cover: 0.5, look: 'tornado' } } } }).state.settings.clouds.look)) === 'fluffy', 'an unknown look was kept');
+  noErrors(p); noErrors(q);
+});
+
+check('street chase sample opens cleanly: 30 s, camera keyed, no repairs', async ({ open }) => {
+  const file = path.join(ROOT, 'samples', 'street-chase.shotref'), text = fs.readFileSync(file, 'utf8'), want = JSON.parse(text).state;
+  const p = await open(); await openFile(p, 'street-chase.shotref', text); await settle(p, 1500);
+  const got = await p.evaluate(() => JSON.parse(JSON.stringify(__shotref.stateForSave())));
+  ok(got.meta.name === 'Street chase', 'the sample did not open: ' + JSON.stringify(got.meta));
+  ok(got.settings.duration === 30 && got.settings.fps === 24, 'not 30 s at 24 fps: ' + got.settings.duration + ' s, ' + got.settings.fps);
+  ok(got.camera.keys.length >= 20, 'only ' + got.camera.keys.length + ' camera keys');
+  ok(got.objects.length <= 160 && got.objects.length === want.objects.length, got.objects.length + ' items (160 at most, ' + want.objects.length + ' in the file)');
+  /* the app changes nothing on load: the file is already what the app would save */
+  const diffs = []; (function walk(a, b, at) { if (diffs.length > 4) return; if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) { diffs.push(at); return; } if (a && typeof a === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at + '.' + k); } else if (typeof a === 'number' ? Math.abs(a - b) > 1e-6 : a !== b) diffs.push(at); })(want, got, 'state');
+  ok(!diffs.length, 'the app changed the sample on load (run scripts/check-street-chase.cjs --bake): ' + diffs.join(', '));
+  /* every item is a kind this build draws itself, and the shot renders */
+  const kinds = await p.evaluate(() => __shotref.state.objects.filter(o => !__shotref.viewOf(o.id)).map(o => o.id));
+  ok(!kinds.length, 'items with no view: ' + kinds.slice(0, 5).join(', '));
+  const px = await p.evaluate(() => Array.from(__shotref.shotPixels(12, 160))); let lit = 0; for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 60) lit++;
+  ok(lit > 3000, 'the shot at 12 s is almost black: ' + lit + ' lit pixels');
+  noErrors(p);
+}, { timeout: 120000 });

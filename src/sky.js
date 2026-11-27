@@ -1,6 +1,6 @@
 /* ShotRef sky: cloud settings. Pure and import-free, so project.js can use cleanClouds. */
 export const COVER = [['clear', 0, 'Clear'], ['few', 0.2, 'Few'], ['scattered', 0.42, 'Scattered'], ['mostly', 0.68, 'Mostly cloudy'], ['overcast', 1, 'Overcast']];
-export const LOOKS = [['fluffy', 'Fluffy'], ['wispy', 'Wispy'], ['flat', 'Flat layer']];
+export const LOOKS = [['fluffy', 'Fluffy'], ['wispy', 'Wispy'], ['flat', 'Flat layer'], ['storm', 'Stormy']];
 export const DRIFTS = [['still', 'Still'], ['slow', 'Slow'], ['breezy', 'Breezy'], ['fast', 'Fast']];
 export const CLOUDS_NEW = { cover: 0.2, look: 'fluffy', drift: 'slow', dir: 90, soft: 0.5, seed: 1 };
 export const CLOUDS_NONE = { ...CLOUDS_NEW, cover: 0 };
@@ -42,7 +42,8 @@ export function skyWording(clouds, settings) {
   const sun = typeof settings.sunInt === 'number' ? settings.sunInt : 1;
   let sky = { clear: 'Clear sky', few: 'A few clouds', scattered: 'Partly cloudy', mostly: 'Mostly cloudy', overcast: 'Overcast' }[key];
   if (key !== 'clear') {
-    if (c.look === 'wispy') sky = key === 'overcast' ? 'Thin cloud everywhere' : 'Wispy high clouds';
+    if (c.look === 'storm') sky = key === 'overcast' ? 'Storm clouds everywhere' : 'Storm clouds';
+    else if (c.look === 'wispy') sky = key === 'overcast' ? 'Thin cloud everywhere' : 'Wispy high clouds';
     else if (c.look === 'flat' && key !== 'overcast') sky = 'A flat layer of cloud';
   }
   const shadows = settings.shadows === false ? 'shadows off'
@@ -57,7 +58,7 @@ export function skyWording(clouds, settings) {
    Clouds sit on a plane above the camera: a view direction d meets it at d.xz / d.y. */
 /* how far the cloud plane slides per second of shot time, in cloud-plane units (one unit = the cloud height) */
 const DRIFT_SPEED = { still: 0, slow: 0.012, breezy: 0.045, fast: 0.13 };
-const LOOK_ID = { fluffy: 0, wispy: 1, flat: 2 };
+const LOOK_ID = { fluffy: 0, wispy: 1, flat: 2, storm: 3 };
 
 const SKY_VERT = `
 varying vec3 vDir;
@@ -89,6 +90,8 @@ float density(vec2 q, int n) {
   if (uLook > 0.5 && uLook < 1.5) { vec2 side = vec2(-uWind.y, uWind.x); q = vec2(dot(q, uWind) * 0.25, dot(q, side) * 1.4); } /* wispy: long streaks along the wind */
   return clamp((fbm(q, n) - 0.5) * 2.3 + 0.5, 0.0, 1.0);
 }
+/* stormy: the same cloud with much bigger masses laid over it, so it gathers into heavy banks with ragged edges */
+float stormDensity(vec2 q, int n) { return clamp(density(q, n) * 0.5 + density(q * 0.42 + 7.3, 4) * 0.8 - 0.13, 0.0, 1.0); }
 
 void main() {
   vec3 d = normalize(vDir);
@@ -96,12 +99,24 @@ void main() {
      (horizon to mid by 6, mid to top by 35) and that frame still reads light at the horizon, darker toward the top */
   float el = degrees(asin(clamp(d.y, -1.0, 1.0)));
   vec3 col = el < 6.0 ? mix(uHor, uMid, smoothstep(0.0, 6.0, el)) : mix(uMid, uTop, smoothstep(6.0, 35.0, el));
-  float alpha = 0.0;
+  float alpha = 0.0, storm = uLook > 2.5 ? 1.0 : 0.0;
+  vec2 sunXZ = normalize(uSunDir.xz + vec2(1e-4));
+  if (storm > 0.5 && uNight < 0.5) {
+    /* storm light: the open sky is darker overhead, and the low sun burns a warm band along the horizon, strongest on its own side */
+    float side = 0.35 + 0.65 * pow(max(dot(normalize(d.xz + vec2(1e-5)), sunXZ), 0.0), 2.0);
+    col *= mix(1.0, 0.62, smoothstep(4.0, 40.0, el));
+    col = mix(col, uSunCol, side * 0.62 * (1.0 - smoothstep(0.0, 13.0, el)) * smoothstep(-2.0, 0.5, el));
+  }
   if (uCover > 0.0 && d.y > 0.0) {
     vec2 plane = d.xz / (d.y + 0.08) - uDrift;
     vec2 q = plane * 0.75 + uSeed;
     float dn = density(q, 5), a, thick;
-    if (uLook > 1.5) { /* flat layer: a near-continuous sheet, thicker as cover grows */
+    if (storm > 0.5) { /* stormy: big heavy masses with ragged edges */
+      dn = stormDensity(q, 5);
+      float s = 0.02 + uSoft * 0.16, th = mix(1.0 + s, -s, uCover);
+      a = smoothstep(th - s, th + s, dn);
+      thick = smoothstep(th, th + 0.3, dn);
+    } else if (uLook > 1.5) { /* flat layer: a near-continuous sheet, thicker as cover grows */
       a = mix(0.82, 1.0, dn) * smoothstep(0.0, 0.15, uCover) * mix(0.45, 1.0, uCover);
       thick = 0.35 + 0.45 * uCover * dn;
     } else {
@@ -112,9 +127,15 @@ void main() {
     }
     /* light: denser toward the sun means this side is in the cloud's own shade */
     vec2 toSun = normalize(uSunDir.xz + vec2(1e-4));
-    float lit = clamp(0.62 + (dn - density(q + toSun * 0.12, 3)) * 3.2, 0.0, 1.0);
+    float lit = storm > 0.5 ? clamp(0.5 + (dn - stormDensity(q + toSun * 0.16, 3)) * 4.2, 0.0, 1.0) : clamp(0.62 + (dn - density(q + toSun * 0.12, 3)) * 3.2, 0.0, 1.0);
     vec3 cc = mix(uShade, uLit, lit);
     cc = mix(cc, uShade, thick * 0.55);
+    if (storm > 0.5) { /* near-black bases; only the thin edges catch the sun, and they catch its colour, more so low down on the sun's side */
+      float low = 1.0 - smoothstep(0.02, 0.5, d.y), toward = pow(max(dot(normalize(d.xz + vec2(1e-5)), sunXZ), 0.0), 1.5);
+      vec3 fire = mix(vec3(1.0), uSunCol, uNight > 0.5 ? 0.0 : 0.82) * (uNight > 0.5 ? 0.45 : 1.08);
+      float rim = pow(lit, 1.7) * (1.0 - thick * 0.85) + (uNight > 0.5 ? 0.0 : 0.45 * low * (0.35 + 0.65 * toward) * (1.0 - thick * 0.5));
+      cc = mix(uShade * 0.42, fire, clamp(rim, 0.0, 1.0));
+    }
     alpha = a * smoothstep(0.0, 0.07, d.y);
     col = mix(col, cc, alpha);
   }
@@ -178,7 +199,8 @@ export function makeSkyDome(THREE) {
 export function skyPhrase(clouds) {
   const c = cleanClouds(clouds), key = nearestCover(c.cover);
   if (key === 'clear') return '';
-  let s = key === 'overcast' ? 'Overcast grey sky'
+  let s = c.look === 'storm' ? 'Dark storm clouds'
+    : key === 'overcast' ? 'Overcast grey sky'
     : c.look === 'wispy' ? 'Wispy high clouds'
     : c.look === 'flat' ? 'A thin grey cloud layer'
     : key === 'few' ? 'A few clouds' : key === 'scattered' ? 'Partly cloudy sky' : 'Mostly cloudy sky';
