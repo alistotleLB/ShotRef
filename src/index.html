@@ -236,6 +236,9 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #app.still.rep #cbReplace{display:inline-block}
 #app.still.rep #strip:not(.camup) #stripReplace{display:inline-block}
 #stripReplace{flex:none}
+#stripAll{flex:none}
+/* while a picture is looked at, Take picture and Replace beside "Looking at picture 3" give way */
+#app.looking #stripTake,#app.looking #stripReplace{display:none!important}
 /* the info pill: "Live set · from picture 2" stays whole, the shot description shortens if the pane is narrow */
 #app.still #hud>span:first-child{flex:none}
 #app.still #hud .shotdesc{overflow:hidden;text-overflow:ellipsis}
@@ -631,7 +634,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
         <button id="lookSave" title="Save this picture">Save picture</button>
         <button id="lookLive" title="Back to the set on stage (Esc)">Back to live set</button>
       </div>
-      <img id="lookImg" alt="">
+      <img id="lookImg" alt="" draggable="false">
     </div>
     <div id="drop" class="drop">Drop a .glb model, an image (in Camera view: a location photo), or a ShotRef project</div>
   </main>
@@ -657,6 +660,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <button id="stripReplace" title="Put this setup in place of picture 1">Replace picture 1</button>
       <div id="stripTiles" role="list"></div>
       <p id="stripEmpty" class="note">Pictures you take appear here.</p>
+      <button id="stripAll" title="Every picture as a PNG, plus the prompts, in one zip" hidden>Save all</button>
     </div>
     <div id="tlBar">
       <div class="tlc">
@@ -765,7 +769,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <div id="mSheet" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSheetT"><div class="dlg" style="width:min(900px,96vw)">
   <button class="x" data-close aria-label="Close">×</button>
   <h2 id="mSheetT">Contact sheet</h2>
-  <p class="note" style="font-size:13px">The first and last frame of every shot.</p>
+  <p id="sheetNote" class="note" style="font-size:13px">The first and last frame of every shot.</p>
   <img id="sheetImg" alt="Contact sheet" style="width:100%;border-radius:8px;border:1px solid var(--line2);display:block;margin-top:8px">
   <div class="btns" style="margin-top:12px"><button data-close>Close</button><button id="sheetSave" class="primary">Save as PNG</button></div>
 </div></div>

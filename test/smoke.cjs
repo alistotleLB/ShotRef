@@ -8521,6 +8521,7 @@ check('still: dragging a tile reorders the strip (an undo step); the tile\'s men
   /* under 5 px is a click: nothing moves */
   await p.mouse.move(t[0].x, t[0].y); await p.mouse.down(); await p.mouse.move(t[0].x + 3, t[0].y); await p.mouse.up(); await settle(p, 200);
   ok(await order() === ids.join() && (await histAt(p)).at === h0.at, 'a 3 px drag moved a picture');
+  await p.keyboard.press('Escape'); await settle(p, 250); t = await tilesOf(p); /* that click looked at picture 1: Take picture gives way to the label meanwhile, so the tiles moved */
   await p.mouse.move(t[0].x, t[0].y); await p.mouse.down();
   for (let i = 1; i <= 12; i++) { await p.mouse.move(t[0].x + (t[2].r + 12 - t[0].x) * i / 12, t[0].y); await p.waitForTimeout(16); }
   await p.mouse.up(); await settle(p, 300);
@@ -8540,9 +8541,9 @@ check('still: dragging a tile reorders the strip (an undo step); the tile\'s men
   ok(await more.evaluate(b => getComputedStyle(b).opacity) === '1', 'the menu button does not come forward on hover');
   await more.click(); await settle(p, 150);
   ok(JSON.stringify(await menuItems(p)) === WANT, 'menu button: ' + JSON.stringify(await menuItems(p)));
-  const s0 = await stateOf(p), toast0 = await toastText(p), h1 = await histAt(p);
+  const s0 = await stateOf(p), h1 = await histAt(p);
   await p.click('#ctxMenu [data-cmd="picsave"]'); await settle(p, 200);
-  ok(canon(await stateOf(p)) === canon(s0) && await toastText(p) === toast0 && (await histAt(p)).at === h1.at, 'Save picture did something');
+  ok(canon(await stateOf(p)) === canon(s0) && (await histAt(p)).at === h1.at, 'Save picture changed the project or made an undo step'); /* it saves a PNG (the Export step's checks read it) */
   await p.mouse.click(t[2].x, t[2].y, { button: 'right' }); await settle(p, 150);
   await p.click('#ctxMenu [data-cmd="picback"]'); await settle(p, 300);
   ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'Go back to this setup did not load picture 3');
@@ -8954,3 +8955,367 @@ check('still: take, replace, delete, reorder and load do nothing while an export
   ok(await liveText(p) === real0 && (await histAt(p)).at === h0.at, 'the real scene or its undo changed');
   noErrors(p);
 }, { timeout: 90000 });
+/* ---- still mode, task 5: the Export step ---- */
+const exProps = p => p.evaluate(() => {
+  const R = document.querySelector('#props');
+  const shown = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  return { text: R.innerText, heads: [...R.querySelectorAll('.sec > h3')].map(h => h.firstChild.textContent.trim()), btns: [...R.querySelectorAll('button')].filter(shown).map(b => b.textContent.trim()),
+    primary: [...R.querySelectorAll('.primary')].map(b => b.id || b.textContent.trim()), box: (R.querySelector('textarea.promptbox') || {}).value, ids: [...R.querySelectorAll('[id]')].map(e => e.id).join() };
+});
+const exStep = async p => { await p.click('#bExport'); await settle(p, 300); };
+/* a saved PNG as a data: URL for pixelOf */
+const pngUrl = buf => 'data:image/png;base64,' + buf.toString('base64');
+const dlClear = p => p.evaluate(() => { window.__dl.length = 0; });
+/* writes into window.__clip (data: URLs) instead of the system clipboard */
+const stubClipboard = p => p.evaluate(() => { window.__clip = []; navigator.clipboard.write = async items => { const b = await items[0].getType('image/png'); window.__clip.push(await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); })); }; });
+const isOrange = c => c[0] > 180 && c[1] > 70 && c[1] < 190 && c[2] < 90;
+/* the live person in a colour, views rebuilt as the Colour button does it (lookSetup recolours the state only) */
+const paintLive = (p, id, c) => p.evaluate(([i, col]) => { const S = window.__shotref; S.state.objects.find(o => o.id === i).color = col; S.syncScene(); S.changed(true, true); }, [id, c]);
+check('still: the Export step shows only picture actions', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await exStep(p);
+  const video0 = await exProps(p);
+  ok(video0.btns.includes('Export video (MP4)') && video0.heads.includes('Frame pack'), 'setup: the Video panel is not the Video panel: ' + video0.heads.join());
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  const s = await exProps(p);
+  for (const id of ['xoVideo', 'xoOptions', 'xoPack', 'xoPng', 'xoAll', 'xoCopy']) ok(!(await p.evaluate(i => !!document.getElementById(i), id)), '#' + id + ' is in the Still panel');
+  ok(!/video|fps|\d s\b|Frame pack|Every shot/i.test(s.text), 'a Video word in the Still panel: ' + (s.text.match(/video|fps|\d s\b|Frame pack|Every shot/i) || [])[0]);
+  ok(await p.evaluate(() => !!document.getElementById('xoSummary') && !!document.getElementById('xoChange') && document.getElementById('xoChange').textContent === 'Change'), 'no summary line or Change');
+  ok(/^1920×1080 · 16:9 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
+  ok(JSON.stringify(s.heads) === '["Export","Pictures","Prompt for the AI model"]', 'sections: ' + s.heads.join());
+  ok(JSON.stringify(s.btns) === '["Change","Save picture","Copy picture","Copy prompt"]', 'buttons: ' + JSON.stringify(s.btns));
+  ok(s.box && s.box.length > 20, 'the prompt box is empty');
+  /* back in Video: the panel is exactly what it was */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 400);
+  const back = await exProps(p);
+  ok(back.text === video0.text && back.ids === video0.ids && back.box === video0.box, 'the Video panel changed after a visit to Still');
+  noErrors(p);
+});
+check('still: with 0 or 1 picture Save picture is the main button; with 2 or more Save all pictures (zip) is, and appears', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await lookSetup(p, 'editor');
+  await p.evaluate(() => { const S = window.__shotref; for (const f of [...S.state.frames]) S.still.del(f.id); }); await settle(p, 200);
+  await p.keyboard.press('3'); await settle(p, 300);
+  const seen = async () => {
+    const s = await exProps(p), all = await shownEl(p, '#xsAll'), sheet = await shownEl(p, '#xsSheet'), strip = await shownEl(p, '#stripAll');
+    return { primary: s.primary.join(), all, sheet, strip, btns: s.btns };
+  };
+  let r = await seen();
+  ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '0 pictures: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.still.take()); await settle(p, 300);
+  r = await seen();
+  ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '1 picture: ' + JSON.stringify(r));
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 60; S.changed(true, true); S.still.take(); }); await settle(p, 300);
+  r = await seen();
+  ok(r.primary === 'xsAll' && r.all && r.sheet && r.strip, '2 pictures: ' + JSON.stringify(r));
+  ok(r.btns.includes('Save all pictures (zip)') && r.btns.includes('Contact sheet') && r.btns.includes('Save picture') && r.btns.includes('Copy picture'), 'buttons: ' + JSON.stringify(r.btns));
+  ok(await p.evaluate(() => document.querySelector('#stripAll').textContent.trim() === 'Save all' && !document.querySelector('#stripAll').classList.contains('primary')), '#stripAll is not a quiet "Save all"');
+  /* an untaken set adds a line and a button, never a second orange one */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 90; S.changed(true, true); }); await settle(p, 400);
+  r = await seen();
+  ok(r.primary === 'xsAll' && await shownEl(p, '#xsTake'), 'untaken set: ' + JSON.stringify(r));
+  await p.evaluate(i => window.__shotref.still.del(i), (await picList(p))[0].id); await settle(p, 400);
+  r = await seen();
+  ok(r.primary === 'xsSave' && !r.all && !r.strip, 'one picture again: ' + JSON.stringify(r));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: Save picture, Copy picture and the prompt act on the picture on screen', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await paintLive(p, ids.o, '#20ff20');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); }); await settle(p, 200);
+  await p.keyboard.press('3'); await settle(p, 400);
+  /* nothing looked at: the live set (green), at the export size */
+  await p.click('#xsSave');
+  let f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'live file name: ' + f.name);
+  let s = pngSize(f.bytes); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, 'live picture size ' + JSON.stringify(s));
+  ok(isGreen(await pixelOf(p, pngUrl(f.bytes))), 'the live picture is not green: ' + await pixelOf(p, pngUrl(f.bytes)));
+  const liveBox = (await exProps(p)).box;
+  /* the live set now differs from every picture */
+  await paintLive(p, ids.o, '#ff8000'); await settle(p, 400);
+  const orangeBox = (await exProps(p)).box;
+  ok(/orange top/.test(orangeBox) && !/orange top/.test(liveBox), 'the prompt does not follow the live set: ' + orangeBox);
+  await p.evaluate(i => window.__shotref.still.look(i), ids.b); await waitBig(p, ids.b); await settle(p, 300);
+  const look = await exProps(p);
+  ok(/blue top/.test(look.box) && !/orange/.test(look.box), 'the prompt is not picture 2\'s: ' + look.box);
+  ok(look.box === await p.evaluate(i => window.__shotref.still.prompt(i), ids.b), 'the box is not stillPrompt(picture 2)');
+  await dlClear(p);
+  await p.click('#xsSave');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-picture-02-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
+  s = pngSize(f.bytes); ok(s.w === 1280 && s.h === 720, 'picture 2 size ' + JSON.stringify(s));
+  ok(isBlue(await pixelOf(p, pngUrl(f.bytes))), 'picture 2 is not blue: ' + await pixelOf(p, pngUrl(f.bytes)));
+  ok((await lookInfo(p)).looking === ids.b, 'saving ended looking');
+  /* the button above the large picture, and the tile's menu, save the picture they belong to */
+  await dlClear(p); await p.click('#lookSave');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/-picture-02-shaded-/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await dlClear(p);
+  const t = await tilesOf(p); await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
+  await p.click('#ctxMenu [data-cmd="picsave"]');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/-picture-01-shaded-/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
+  /* Copy picture and Ctrl+C: the live set, then the picture being looked at */
+  await stubClipboard(p);
+  await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 1, null, { timeout: 8000 });
+  let clip = await p.evaluate(() => window.__clip[0]);
+  ok(isOrange(await pixelOf(p, clip)), 'Copy picture did not copy the live set (orange): ' + await pixelOf(p, clip));
+  ok(await toastText(p) === 'Picture copied (1280×720, Shaded). Paste it anywhere with Ctrl+V.', 'copy toast: ' + await toastText(p));
+  await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a); await settle(p, 200);
+  await blurAll(p); await p.keyboard.press('Control+c');
+  await p.waitForFunction(() => window.__clip.length === 2, null, { timeout: 8000 });
+  clip = await p.evaluate(() => window.__clip[1]);
+  ok(isRed(await pixelOf(p, clip)), 'Ctrl+C while looking did not copy picture 1 (red): ' + await pixelOf(p, clip));
+  await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 3, null, { timeout: 8000 });
+  ok(isRed(await pixelOf(p, await p.evaluate(() => window.__clip[2]))), 'Copy picture while looking did not copy picture 1');
+  /* an edit in the box lasts until the picture on screen changes */
+  await p.fill('#props textarea.promptbox', 'My own words.');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'clay'; S.changed(true, true); }); await settle(p, 400);
+  ok((await exProps(p)).box === 'My own words.', 'an output change lost the edit');
+  await p.keyboard.press('ArrowRight'); await settle(p, 400);
+  const next = (await exProps(p)).box; ok(next !== 'My own words.' && /blue top/.test(next), 'the next picture shows ' + next);
+  await p.keyboard.press('Escape'); await settle(p, 400);
+  ok((await exProps(p)).box === orangeBox, 'back on the live set the prompt is ' + (await exProps(p)).box);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the Export step says when the live set is in no picture, with a Take picture button', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.keyboard.press('3'); await settle(p, 400);
+  const note = () => p.evaluate(() => { const n = document.querySelector('#xsNote'); return n && n.getClientRects().length ? n.textContent : null; });
+  ok(await note() === null && !(await shownEl(p, '#xsTake')), 'the line shows although the live set is picture 3');
+  await paintLive(p, ids.o, '#ff8000'); await settle(p, 500);
+  ok(await note() === 'The set on stage is not in a picture yet.', 'the line: ' + await note());
+  ok(await p.evaluate(() => { const b = document.querySelector('#xsTake'); return b.textContent === 'Take picture' && !b.classList.contains('primary'); }), '#xsTake is not a quiet "Take picture"');
+  await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a); await settle(p, 300);
+  ok(await note() === null, 'the line shows while looking at a picture');
+  await p.click('#lookLive'); await settle(p, 400);
+  ok(await note() !== null, 'the line did not come back after looking');
+  const n0 = (await picList(p)).length;
+  await p.click('#xsTake'); await settle(p, 400);
+  ok((await picList(p)).length === n0 + 1, 'Take picture did not take one');
+  ok(await note() === null && !(await shownEl(p, '#xsTake')), 'the line stays after taking');
+  /* undo brings it back; an empty strip never shows it */
+  await keyZ(p); await settle(p, 400);
+  ok(await note() !== null, 'the line is not back after undoing the picture');
+  await p.evaluate(() => { const S = window.__shotref; for (const f of [...S.state.frames]) S.still.del(f.id); }); await settle(p, 400);
+  ok(await note() === null, 'the line shows with an empty strip');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: Save all makes a zip of numbered PNGs in strip order plus one prompt file', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); }); await settle(p, 200);
+  await p.keyboard.press('3'); await settle(p, 300);
+  await p.fill('#props textarea.promptbox', 'Hand written words, not for the zip.');
+  await p.evaluate(i => window.__shotref.still.look(i), ids.b); await waitBig(p, ids.b);
+  await p.evaluate(() => { window.__locks = []; const o = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function () { window.__locks.push([...document.body.children].some(e => e.inert)); return o.apply(this, arguments); }; });
+  await p.click('#xsAll');
+  const z = await downloads(p).wait('.zip', 40000);
+  ok(/^shotref-pictures-\d{8}-\d{4}\.zip$/.test(z.name), 'zip name ' + z.name);
+  const files = readZip(z.bytes), names = files.map(f => f.name);
+  ok(names.join() === 'picture-01.png,picture-02.png,picture-03.png,prompts.txt', 'files: ' + names.join());
+  for (const [i, w] of [isRed, isBlue, isGreen].entries()) {
+    const d = files[i].data, sz = pngSize(d);
+    ok(sz.sig === '89504e47' && sz.w === 1280 && sz.h === 720, files[i].name + ' ' + JSON.stringify(sz));
+    ok(w(await pixelOf(p, pngUrl(d))), files[i].name + ' has the wrong frame: ' + await pixelOf(p, pngUrl(d)));
+  }
+  const txt = files[3].data.toString('utf8');
+  ok(!/Hand written/.test(txt), 'an edit went into prompts.txt');
+  const heads = [...txt.matchAll(/^Picture (\d)$/gm)].map(m => m[1]).join();
+  ok(heads === '1,2,3', 'headings: ' + heads);
+  for (const [i, id] of [ids.a, ids.b, ids.c].entries()) {
+    const written = await p.evaluate(x => window.__shotref.still.prompt(x), id);
+    ok(txt.includes('Picture ' + (i + 1) + '\n' + written + '\n'), 'prompt ' + (i + 1) + ' is not in the file: ' + txt.slice(0, 200));
+  }
+  const lk = await p.evaluate(() => window.__locks);
+  ok(lk.length >= 3 && lk.every(Boolean), 'the page was not locked while the pictures were made: ' + JSON.stringify(lk));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked');
+  ok((await lookInfo(p)).looking === ids.b, 'the page lock ended looking');
+  /* the current style, even for pictures taken earlier */
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'clay'; S.changed(true, true); }); await settle(p, 400);
+  await dlClear(p); await p.click('#xsAll');
+  const f2 = readZip((await downloads(p).wait('.zip', 40000)).bytes);
+  for (const f of f2.filter(x => x.name.endsWith('.png'))) { const c = await pixelOf(p, pngUrl(f.data)); ok(Math.abs(c[0] - c[2]) < 30 && Math.abs(c[0] - c[1]) < 30, f.name + ' is not clay: ' + c); }
+  /* a reorder changes the numbering */
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'shaded'; S.changed(true, true); }); await settle(p, 300);
+  await p.evaluate(i => window.__shotref.still.move(i, 0), ids.c); await settle(p, 400);
+  await dlClear(p); await p.click('#xsAll');
+  const z3 = readZip((await downloads(p).wait('.zip', 40000)).bytes);
+  ok(z3.map(f => f.name).join() === 'picture-01.png,picture-02.png,picture-03.png,prompts.txt', 'after the reorder: ' + z3.map(f => f.name).join());
+  const reorder = [await pixelOf(p, pngUrl(z3[0].data)), await pixelOf(p, pngUrl(z3[1].data)), await pixelOf(p, pngUrl(z3[2].data))];
+  ok(isGreen(reorder[0]) && isRed(reorder[1]) && isBlue(reorder[2]), 'after the reorder the pictures are not green, red, blue: ' + JSON.stringify(reorder));
+  const t3 = z3.find(f => f.name === 'prompts.txt').data.toString('utf8');
+  ok(t3.indexOf('Picture 1\n' + await p.evaluate(x => window.__shotref.still.prompt(x), ids.c)) === 0, 'prompts.txt does not follow the reorder');
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: Save all skips a picture that fails and says so; nothing is saved when none can be made; the page unlocks', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await lookSetup(p, 'editor');
+  await p.evaluate(TOAST_LOG);
+  await p.keyboard.press('3'); await settle(p, 300);
+  /* the second picture's PNG fails */
+  await p.evaluate(() => { window.__n = 0; const o = HTMLCanvasElement.prototype.toBlob; window.__tb = o; HTMLCanvasElement.prototype.toBlob = function (cb) { if (++window.__n === 2) { cb(null); return; } return o.apply(this, arguments); }; });
+  await p.click('#xsAll');
+  const z = await downloads(p).wait('.zip', 40000);
+  const files = readZip(z.bytes), names = files.map(f => f.name);
+  ok(names.join() === 'picture-01.png,picture-03.png,prompts.txt', 'files: ' + names.join());
+  const txt = files[2].data.toString('utf8');
+  ok(/Picture 1\n/.test(txt) && /Picture 3\n/.test(txt) && !/Picture 2\n/.test(txt), 'prompts.txt: ' + txt.slice(0, 120));
+  await settle(p, 400);
+  const bad = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, bad: document.querySelector('#toast').classList.contains('bad'), all: window.__toasts.filter(t => /picture 2/i.test(t)).length }));
+  ok(bad.bad && /picture 2/i.test(bad.text) && bad.all === 1, 'the red toast: ' + JSON.stringify(bad));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after a failed picture');
+  /* every picture fails: no zip */
+  await dlClear(p);
+  await p.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (cb) { cb(null); }; });
+  await p.click('#xsAll'); await settle(p, 1500);
+  ok(await p.evaluate(() => window.__dl.length) === 0, 'a zip was saved although no picture could be made');
+  ok(await p.evaluate(() => document.querySelector('#toast').classList.contains('bad')), 'no red message when every picture failed');
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after every picture failed');
+  noPageErrors(p);
+}, { timeout: 90000 });
+/* the picture blocks of a contact sheet along its busiest row: [{ x0, x1 }], the vertical extent of the last one, and the ink under each cell */
+const sheetBlocks = (p, url) => p.evaluate(async src => {
+  const im = new Image(); im.src = src; await im.decode();
+  const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+  const W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data, bi = ((H - 3) * W + 3) * 4, bg = [d[bi], d[bi + 1], d[bi + 2]];
+  const off = (x, y) => Math.abs(d[(y * W + x) * 4] - bg[0]) + Math.abs(d[(y * W + x) * 4 + 1] - bg[1]) + Math.abs(d[(y * W + x) * 4 + 2] - bg[2]) > 24;
+  const runs = y => { const out = []; let s = -1; for (let x = 0; x <= W; x++) { const on = x < W && off(x, y); if (on && s < 0) s = x; else if (!on && s >= 0) { if (x - s >= 24) out.push({ x0: s, x1: x }); s = -1; } } return out; };
+  let top = 36; while (top < H - 3 && !runs(top).length) top++; /* the first row with a picture in it */
+  const best = { n: runs(top + 2).length, y: top + 2, r: runs(top + 2) };
+  const last = best.r[best.r.length - 1];
+  const rowIn = y => { let n = 0; for (let x = last.x0; x < last.x1; x++) if (off(x, y)) n++; return n > (last.x1 - last.x0) * 0.4; }; /* a picture row is mostly not the sheet's colour; the gap and the number under it are not */
+  let y0 = best.y, y1 = best.y; while (y0 > 0 && rowIn(y0 - 1)) y0--; while (y1 < H - 1 && rowIn(y1 + 1)) y1++;
+  const first = best.r[0], cw = first.x1 - first.x0, pad = best.r.length > 1 ? best.r[1].x0 - first.x1 : 16;
+  const ink = best.r.map((r, i) => { const cx0 = first.x0 + i * (cw + pad); let n = 0; for (let y = y1 + 2; y < Math.min(H, y1 + 34); y++) for (let x = cx0; x < Math.min(W, cx0 + cw); x++) if (off(x, y)) n++; return n; });
+  return { W, H, n: best.n, blocks: best.r, vert: [y0, y1], ink, bg };
+}, url);
+check('still: the contact sheet has every picture with its number and fits frames of different shapes', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.still.set(true); S.setView('editor');
+    S.still.take(); S.state.camera.base.f = 60; S.changed(true, true); S.still.take();
+    S.state.settings.aspect = '9:16'; S.changed(true, true); S.still.take(); S.state.settings.aspect = '16:9'; S.changed(true, true);
+  });
+  await waitThumbs(p); await p.keyboard.press('3'); await settle(p, 400);
+  await p.click('#xsSheet');
+  await p.waitForFunction(() => !document.querySelector('#mSheet').classList.contains('hidden') && (document.querySelector('#sheetImg').getAttribute('src') || '').startsWith('data:image/png') && document.querySelector('#sheetImg').naturalWidth > 100, null, { timeout: 30000 });
+  const note = await p.evaluate(() => document.querySelector('#mSheet .note').textContent);
+  ok(!/shot/i.test(note), 'the sheet window talks about shots: ' + note);
+  await p.click('#sheetSave');
+  const f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-contact-sheet-\d{8}-\d{4}\.png$/.test(f.name), 'sheet file name: ' + f.name);
+  const r = await sheetBlocks(p, pngUrl(f.bytes));
+  ok(r.n === 3, 'the sheet does not show three pictures side by side: ' + JSON.stringify([r.n, r.blocks]));
+  const [A, B, C] = r.blocks.map(b => b.x1 - b.x0), hC = r.vert[1] - r.vert[0] + 1;
+  ok(Math.abs(A - B) <= 3 && C < A * 0.6, 'the vertical picture is not fitted in its cell: widths ' + [A, B, C]);
+  ok(Math.abs(C / hC - 9 / 16) < 0.04, 'the vertical picture is stretched: ' + C + ' x ' + hC);
+  ok(Math.abs(hC - A * 9 / 16) < 5, 'the cells are not as tall as a 16:9 picture: ' + [A, hC]);
+  ok(r.ink.every(n => n > 25), 'a picture has no number under it: ' + JSON.stringify(r.ink));
+  ok(r.bg[0] < 40 && r.bg[1] < 40 && r.bg[2] < 40, 'the bars are not the sheet background: ' + r.bg);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the still prompt has no move or duration words', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  const v1 = await p.evaluate(() => window.__shotref.promptText());
+  ok(/seconds\.$/.test(v1) && /camera/.test(v1), 'setup: the Video prompt lost its move and length: ' + v1);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setT(2); }); await settle(p, 300);
+  const t = await p.evaluate(() => window.__shotref.still.prompt(null));
+  const bad = /\b(seconds?|slowly|quickly|constant speed|eas(e|ing)|then at|pushes|pulls|pans|tilts|tracks|dollies|trucks|orbits|handheld|static camera|the camera (moves|is static))\b/i.exec(t) || /\d\s?s\b/.exec(t);
+  ok(!bad, 'a move or duration word in the still prompt: "' + (bad && bad[0]) + '": ' + t);
+  ok(/\b(shot|close-up|wide)\b/i.test(t) && /\d+mm/.test(t) && /\b(man|woman)\b/.test(t) && /\b(light|sun|overcast|daylight)\b/i.test(t), 'the still prompt misses the shot size, lens, people or light: ' + t);
+  ok(/16:9\.$/.test(t), 'the still prompt does not end with the aspect ratio: ' + t.slice(-40));
+  ok(/\bwalks\b/.test(t), 'the walkers are not described: ' + t);
+  /* Video mode keeps its own prompt */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.promptText()) === v1, 'the Video prompt changed after a visit to Still');
+  /* an empty stage */
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); S.still.set(true); }); await settle(p, 300);
+  const e = await p.evaluate(() => window.__shotref.still.prompt(null));
+  ok(/^[A-Z]/.test(e) && /16:9\.$/.test(e) && !/seconds/.test(e), 'the empty stage prompt: ' + e);
+  /* a picture's prompt is written at the picture's own time */
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true);
+    const o = S.state.objects.find(q => q.type === 'person'), tr = x => ({ p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+    S.setKey(o.keys, 0, tr(-2.5)); S.setKey(o.keys, 4, tr(2.5)); S.state.settings.duration = 5; S.changed(true, true);
+    S.setT(0); const a = S.still.take().id; S.setT(4); const b = S.still.take().id;
+    S.setT(0); const live0 = S.still.prompt(null); S.setT(4); const live4 = S.still.prompt(null);
+    return { pa: S.still.prompt(a), pb: S.still.prompt(b), live0, live4 };
+  });
+  ok(r.pa === r.live0 && r.pb === r.live4 && r.pa !== r.pb, 'a picture\'s prompt does not use its own time: ' + JSON.stringify(r));
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: a press-drag across the large picture starts no native drag, shows no drop hint and changes nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  ok(await p.evaluate(() => document.querySelector('#lookImg').getAttribute('draggable') === 'false' && document.querySelector('#lookImg').draggable === false), '#lookImg can be dragged');
+  const s0 = await liveText(p), h0 = await histAt(p), n0 = await p.evaluate(() => Object.keys(window.__shotref.assets).length);
+  const b = await p.locator('#lookImg').boundingBox();
+  await p.evaluate(() => { window.__hint = 0; new MutationObserver(() => { if (getComputedStyle(document.querySelector('#drop')).display !== 'none') window.__hint++; }).observe(document.querySelector('#drop'), { attributes: true, attributeFilter: ['style'] }); });
+  await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await p.mouse.down();
+  for (let i = 1; i <= 8; i++) { await p.mouse.move(b.x + b.width / 2 + i * 25, b.y + b.height / 2 + i * 6); await p.waitForTimeout(25); }
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector('#drop')).display === 'none'), 'the drop hint shows during a drag across the large picture');
+  await p.mouse.up(); await settle(p, 300);
+  ok(await p.evaluate(() => window.__hint) === 0 && await p.evaluate(() => getComputedStyle(document.querySelector('#drop')).display === 'none'), 'the drop hint appeared');
+  ok(await liveText(p) === s0 && (await histAt(p)).at === h0.at && await p.evaluate(() => Object.keys(window.__shotref.assets).length) === n0, 'the drag changed the project');
+  ok((await lookInfo(p)).looking === ids.b, 'the drag ended looking');
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: after three failed draws, looking at the picture again draws it', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(() => { const o = HTMLCanvasElement.prototype.toDataURL; window.__tdu = o; HTMLCanvasElement.prototype.toDataURL = function () { if (this.width > 300) throw new Error('no big pictures today'); return o.apply(this, arguments); }; });
+  await clickTile(p, 1); await settle(p, 1200);
+  const i = await lookInfo(p);
+  ok(i.looking === ids.b && !i.full, 'setup: the large picture was drawn although every draw fails: ' + JSON.stringify([i.looking, i.full]));
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => { HTMLCanvasElement.prototype.toDataURL = window.__tdu; });
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  noPageErrors(p);
+}, { timeout: 60000 });
+check('still: while looking, Take picture and Replace beside the label are hidden, and come back after', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(i => { window.__shotref.still.goBack(i); }, ids.a); await settle(p, 400);
+  ok(await p.evaluate(() => document.querySelector('#app').classList.contains('rep')), 'setup: no Replace button');
+  for (const v of ['editor', 'top']) {
+    await p.evaluate(x => window.__shotref.setView(x), v); await settle(p, 300);
+    ok(await shownEl(p, '#stripTake') && await shownEl(p, '#stripReplace'), v + ': setup: the strip buttons are not on screen');
+    await p.evaluate(i => window.__shotref.still.look(i), ids.b); await settle(p, 300);
+    ok(!(await shownEl(p, '#stripTake')) && !(await shownEl(p, '#stripReplace')), v + ': Take picture or Replace is on screen while looking');
+    await p.evaluate(() => window.__shotref.still.stopLooking()); await settle(p, 300);
+    ok(await shownEl(p, '#stripTake') && await shownEl(p, '#stripReplace'), v + ': the strip buttons did not come back');
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: while looking, the Aspect row is disabled and shows the picture\'s shape; Size and style stay live', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 300);
+  const id = await p.evaluate(() => {
+    const S = window.__shotref; S.still.set(true); S.setView('editor');
+    S.state.settings.aspect = '9:16'; S.changed(true, true); const a = S.still.take().id; S.state.settings.aspect = '16:9'; S.changed(true, true);
+    return a;
+  });
+  await waitThumbs(p); await p.keyboard.press('3'); await settle(p, 300);
+  await p.click('#xoChange'); await settle(p, 100);
+  const aspect = () => p.evaluate(() => { const s = [...document.querySelectorAll('#xoFormat .row')].find(r => r.textContent.startsWith('Aspect')).querySelector('select'); return { v: s.value, dis: s.disabled }; });
+  let a = await aspect(); ok(a.v === '16:9' && !a.dis, 'the live Aspect row: ' + JSON.stringify(a));
+  await p.evaluate(i => window.__shotref.still.look(i), id); await waitBig(p, id); await settle(p, 300);
+  a = await aspect(); ok(a.v === '9:16' && a.dis, 'the Aspect row while looking: ' + JSON.stringify(a));
+  ok(/^1080×1920 · 9:16 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary while looking: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
+  ok(await p.evaluate(() => [...document.querySelectorAll('#xoFormat select, #xoFormat input, #xoFormat .stylechips button')].filter(e => e.disabled).length) === 1, 'something besides Aspect is disabled');
+  const big0 = (await lookInfo(p)).src;
+  await p.evaluate(() => [...document.querySelectorAll('#xoFormat .stylechips button')].find(b => /Clay/.test(b.textContent)).click());
+  await p.waitForFunction(b => { const im = document.querySelector('#lookImg'); return im.dataset.full === '1' && (im.getAttribute('src') || '') !== b; }, big0, { timeout: 10000 }).catch(() => { throw new Error('the large picture was not drawn again in the new style'); });
+  const c = await pixelOf(p, (await lookInfo(p)).src); ok(Math.abs(c[0] - c[2]) < 30, 'the large picture is not clay: ' + c);
+  ok(await p.evaluate(() => document.getElementById('xoSummary').textContent.endsWith('Clay')), 'the summary does not say Clay');
+  await p.evaluate(() => window.__shotref.still.stopLooking()); await settle(p, 300);
+  a = await aspect(); ok(a.v === '16:9' && !a.dis, 'the Aspect row after looking: ' + JSON.stringify(a));
+  noErrors(p);
+}, { timeout: 60000 });

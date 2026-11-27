@@ -31,6 +31,8 @@ import { TOUR_COPY } from './tour-copy.js';
  * stripClickAt                   a tile drag just ended (the click that follows it is not a look): wireStrip
  * looking, lookShown, lookTry    the picture shown large (an id, or null; never saved, never in undo): lookAt, stopLooking (and every guard that
  *                                calls stopLooking); what #lookImg holds and how often drawing it failed: lookTick
+ * exStillKey                     what the Still Export panel was built for (its "not in a picture yet" line, Save all): propsExportStill, frame
+ *                                (the written prompts of pictures are kept in the const stillPromptCache)
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
@@ -66,7 +68,7 @@ import { TOUR_COPY } from './tour-copy.js';
  * recentSession, recentTimer       id of a project without meta.id (renewed by replaceProject), recent-list save timer: markRecentDirty / recentTick
  * focusPick, lastWorkView        picking focus in the view: start/finishFocusPick; last non-camera view: setView
  * exRenderer                     offscreen export renderer: getExportRenderer (dropped on context loss)
- * copyBlob                       last copied frame: copyFrame
+ * copyBlob, copyName               last copied frame or picture, and the file name Save as PNG gives it (null: a frame's own): copyImage
  * exCancel, exporting            export cancel request and export running: exportVideo, #exCancel
  * exFrom, exSaved                where a video export started ('panel' or 'options') and the files it saved: exportVideo (shown by exEnd, showExDone)
  * leftFold, vpDown              the left panel should be folded (null until boot decides): foldForStep (goStep, navView), openLeft, foldLeft;
@@ -2016,7 +2018,10 @@ function frame(now) {
     renderer.shadowMap.needsUpdate = true;
     draw();
   }
-  if (uiDirty) { uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); renderStrip(); }
+  if (uiDirty) {
+    uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); renderStrip();
+    if (selected === 'export' && isStill() && !(dragActive || vpDown || gizmo.dragging || pilotActive) && stillExportKey() !== exStillKey) propsDirty = true; /* "not in a picture yet", Save all */
+  }
   if (propsDirty) { propsDirty = false; renderProps(); }
   if (go) tickUI();
   peekTick(now); /* the move preview draws after the main view, offscreen */
@@ -4823,9 +4828,9 @@ function frameOf(pt, t) {
   const v = new THREE.Vector3().fromArray(pt).project(cam);
   return { x: v.x, y: v.y, inFront: v.z < 1, inFrame: v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.1 };
 }
-/* the middle of a person or thing, for "is it in shot" */
-function bodyPoint(o, t) {
-  const tr = shownObj(o, t), v = views.get(o.id), k = o.type === 'person' ? (o.opts.height || 1.75) * 0.55 : v && v.aimY != null ? v.aimY : 0.5;
+/* the middle of a person or thing, for "is it in shot" (frac: a point at that share of a person's height instead) */
+function bodyPoint(o, t, frac = 0.55) {
+  const tr = shownObj(o, t), v = views.get(o.id), k = o.type === 'person' ? (o.opts.height || 1.75) * frac : v && v.aimY != null ? v.aimY : 0.5;
   return [tr.p[0], tr.p[1] + k * tr.s[1], tr.p[2]];
 }
 const placeWord = x => x < -0.35 ? 'the left of frame' : x > 0.35 ? 'the right of frame' : 'the centre of frame';
@@ -4847,13 +4852,37 @@ const pluralWord = (label, n) => {
   const words = ['', 'a', 'two', 'three', 'four', 'five', 'six'];
   return (words[n] || n) + ' ' + (label === 'cactus' ? 'cacti' : label.endsWith('s') ? label : label.replace(/y$/, 'ie') + 's');
 };
-function writePrompt() {
-  const st = state.settings, cam = state.camera, end = lastT(), out = [];
-  const first = atTime(0, describeShot).split(' · '), c0 = evalCam(0), mm = Math.round(c0.f);
+/* the sentence that opens a prompt, worked out at time t: shot size, who it is of, lens, angle. Also the camera at t, the subject and the size word. */
+function shotLead(t) {
+  const first = atTime(t, describeShot).split(' · '), c0 = evalCam(t), mm = Math.round(c0.f);
   const lens = mm < 20 ? 'ultra-wide' : mm < 40 ? 'wide' : mm < 70 ? 'normal' : 'telephoto';
   const sizes = first.filter(x => /shot|close|wide/i.test(x)).map(x => x.toLowerCase());
   const angle = first.find(x => /angle|overhead|eye level/.test(x)) || 'eye level', subj = subject();
-  out.push(`${sizes[0] ? sizes[0][0].toUpperCase() + sizes[0].slice(1) : 'Shot'}${subj ? ' of ' + theOf(describeObj(subj)) : ''}, ${mm}mm ${lens} lens, ${angle}${Math.abs(c0.roll || 0) > 3 ? ', dutch angle' : ''}.`);
+  return { c0, subj, size: sizes[0], text: `${sizes[0] ? sizes[0][0].toUpperCase() + sizes[0].slice(1) : 'Shot'}${subj ? ' of ' + theOf(describeObj(subj)) : ''}, ${mm}mm ${lens} lens, ${angle}${Math.abs(c0.roll || 0) > 3 ? ', dutch angle' : ''}.` };
+}
+/* "In the scene: a tree, a wall." for what is in shot at any of the times, or '' */
+function sceneLine(times) {
+  const counts = {};
+  for (const o of state.objects) {
+    if (o.visible === false || ['person', 'car', 'mark', 'plane', 'image', 'model'].includes(o.type) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
+    const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
+  }
+  const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
+  return props.length ? 'In the scene: ' + props.join(', ') + '.' : '';
+}
+/* the sky and light sentence, for the camera c0 */
+function lightLine(c0) {
+  const st = state.settings;
+  const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
+  const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
+  const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
+  const sky = skyPhrase(st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
+  return `${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}.`;
+}
+function writePrompt() {
+  const st = state.settings, cam = state.camera, end = lastT(), out = [];
+  const lead = shotLead(0), { c0, subj } = lead;
+  out.push(lead.text);
   const mv = atTime(0, detectMove);
   let line = 'The camera ' + mv.title.split(' + ').map(part => { const x = part.toLowerCase(); return x.startsWith('tracking ') && subj ? 'tracks with ' + theOf(describeObj(subj)) : MOVE_WORDS[x] || x; }).join(' and ');
   if (mv.title !== 'Static camera' && cam.keys.length > 1) {
@@ -4861,7 +4890,7 @@ function writePrompt() {
     line += speed < 0.35 ? ' slowly' : speed > 2 ? ' quickly' : '';
     line += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
     const endSize = atTime(end, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
-    if (endSize && sizes[0] && endSize.toLowerCase() !== sizes[0]) line += `, ending on a ${endSize.toLowerCase()}`;
+    if (endSize && lead.size && endSize.toLowerCase() !== lead.size) line += `, ending on a ${endSize.toLowerCase()}`;
   }
   if (mountObj()) line += `, mounted on ${theOf(describeObj(mountObj()))}`;
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
@@ -4895,20 +4924,44 @@ function writePrompt() {
     }
     out.push(s + '.');
   }
-  const counts = {};
-  for (const o of state.objects) {
-    if (o.visible === false || ['person', 'car', 'mark', 'plane', 'image', 'model'].includes(o.type) || (!frameOf(bodyPoint(o, 0), 0).inFrame && !frameOf(bodyPoint(o, end), end).inFrame)) continue;
-    const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
-  }
-  const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
-  if (props.length) out.push('In the scene: ' + props.join(', ') + '.');
+  const scene = sceneLine([0, end]); if (scene) out.push(scene);
   if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
-  const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
-  const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
-  const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
-  const sky = skyPhrase(st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
-  out.push(`${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}.`);
+  out.push(lightLine(c0));
   out.push(`${st.aspect}, ${st.duration % 1 ? st.duration.toFixed(1) : st.duration} seconds.`);
+  return out.join(' ');
+}
+/* The prompt for a still: what the picture shows at time t, with no camera move, no travel and no length. People and cars are described
+   where they are, and doing what, at t. Runs inside withPic for a picture, or on the live set at the playhead. */
+function writeStillPrompt(t) {
+  const st = state.settings, out = [], lead = shotLead(t);
+  out.push(lead.text);
+  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
+  for (const o of state.objects) {
+    if (o.visible === false || (o.type !== 'person' && o.type !== 'car')) continue;
+    const a = frameOf(bodyPoint(o, t), t);
+    if (!a.inFrame && !(o.type === 'person' && [0.08, 0.2, 0.35, 0.7, 0.85, 0.97].some(k => frameOf(bodyPoint(o, t, k), t).inFrame))) continue; /* a still shows only what is in shot: a tight crop of a chest or a face has no middle point in it, but is still the person */
+    const d = describeObj(o), par = parentOf(o);
+    let s = d[0].toUpperCase() + d.slice(1);
+    if (o.type === 'car') s += (o.keys.length > 1 ? ' is' : ' is parked') + ' in ' + placeWord(a.x);
+    else {
+      const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
+      if (par) s += ` rides in ${theOf(describeObj(par))}`;
+      else s += ' ' + (walking ? (pose === 'run' ? 'runs' : 'walks') : DOES[pose] || 'stands') + ' in ' + placeWord(a.x);
+      if (o.opts.lookAt) {
+        const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
+        s += o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
+      } else if (!walking && !par) {
+        const me = shownObj(o, t), yaw = me.r[1];
+        const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, t).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
+        if (near) s += `, facing ${theOf(describeObj(near.q))}`;
+      }
+    }
+    out.push(s + '.');
+  }
+  const scene = sceneLine([t]); if (scene) out.push(scene);
+  if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
+  out.push(lightLine(lead.c0));
+  out.push(st.aspect + '.');
   return out.join(' ');
 }
 /* the written prompt is worked out again only after an edit */
@@ -4933,20 +4986,27 @@ async function copyPromptText(text, box) {
 
 /* ============================== export panel ============================== */
 let exportFmtOpen = false; /* the Export panel's format settings: folded behind the summary line until Change is pressed */
-function propsExport(p) {
-  const s = state.settings, { w, h: hh } = exportSize(), sn = shotName();
-  const asp = (ASPECTS.find(a => a[0] === s.aspect) || ASPECTS[0])[0], sty = (STYLES.find(x => x[0] === s.style) || STYLES[0])[1];
+/* the summary line with Change, and the settings it opens. `aspect` set: that shape is shown and the Aspect row is disabled (a picture keeps its own shape). */
+function exportChange(aspect = null) {
+  const s = state.settings, a = aspect || s.aspect, { w, h: hh } = exportSize(a);
+  const asp = (ASPECTS.find(x => x[0] === a) || ASPECTS[0])[0], sty = (STYLES.find(x => x[0] === s.style) || STYLES[0])[1];
+  const aspRow = selectRow('Aspect', ASPECTS.map(x => [x[0], x[2]]), () => a, v => { s.aspect = v; changed(true, true); syncTopUI(); });
+  if (aspect) { const sel = $('select', aspRow); sel.disabled = true; sel.title = 'A picture keeps the shape it was framed in.'; }
   const fmt = h('div', { class: 'xofmt' + (exportFmtOpen ? '' : ' hidden'), id: 'xoFormat' },
-    selectRow('Aspect', ASPECTS.map(a => [a[0], a[2]]), () => s.aspect, v => { s.aspect = v; changed(true, true); syncTopUI(); }),
+    aspRow,
     selectRow('Size', SIZES.map(([v, l]) => [String(v), l]), () => String(s.size), v => { s.size = +v; changed(true, true); }),
     h('div', { class: 'lbl', style: 'width:auto;margin:8px 0 5px' }, 'Render style'),
     h('div', { class: 'stylechips' }, STYLES.map(([k, l, d, bg]) => h('button', { class: s.style === k ? 'on' : '', title: d, onclick: () => { s.style = k; changed(true, true); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), l))),
     check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
-  p.append(sec('Export',
-    h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}`), tog),
+  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}`), tog), fmt };
+}
+function propsExport(p) {
+  if (isStill()) return propsExportStill(p);
+  const s = state.settings, sn = shotName(), ch = exportChange();
+  p.append(sec('Export', ch.row,
     h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
-    fmt));
+    ch.fmt));
   p.append(sec('Export video', h('div', { class: 'expgrid' },
     h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)'), /* opens the small "Exporting video…" window by itself */
     h('button', { id: 'xoOptions', onclick: () => openModal('mExport') }, 'Video options…'))));
@@ -5027,7 +5087,7 @@ let sheetBlob = null;
 async function makeContactSheet() {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   const url = await whileLocked(buildContactSheet);
-  if (url) { $('#toast').classList.remove('show'); $('#sheetImg').src = url; openModal('mSheet'); }
+  if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
 }
 async function buildContactSheet() {
   setPlaying(false);
@@ -5307,7 +5367,7 @@ function setStill(on) {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
   if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
   if (on !== isStill()) {
-    setPlaying(false); if (pathMode) cancelPath(); stopLooking();
+    setPlaying(false); if (pathMode) cancelPath(); stopLooking(); promptEdit = null; /* the prompt box is written for the other mode */
     if (on) state.still = true; else delete state.still;
     uiDirty = true; propsDirty = true; requestRender(); autosave();
   }
@@ -5413,7 +5473,7 @@ const PIC_UNREAD = "That picture's setup couldn't be opened.";
 function goBack(id) {
   if (exporting || practicing || rec) return false;
   const i = picIndex(id); if (i < 0) return false;
-  if (!picReadable(state.frames[i])) { toast(PIC_UNREAD, null, 'bad'); return false; }
+  if (!picReadable(state.frames[i]) || !picState(state.frames[i])) { toast(PIC_UNREAD, null, 'bad'); return false; } /* read once here, so "Take picture first" never adds a picture and then fails to load */
   const load = () => { if (picIndex(id) < 0 || !loadPicture(id)) return false; stopLooking(); return true; };
   if (liveInPicture() >= 0) return load();
   confirmBox('You changed the set since your last picture.', 'Going back to picture ' + (i + 1) + ' replaces the set on stage.',
@@ -5433,13 +5493,14 @@ function lookAt(id) {
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
   if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
-  if (looking !== id) { looking = id; picScrollTo = id; }
+  if (looking !== id) { looking = id; picScrollTo = id; promptEdit = null; propsDirty = true; }
+  lookTry.key = ''; /* a draw that failed three times is tried again */
   syncLook(); uiDirty = true; requestRender();
   return true;
 }
 function stopLooking() {
   if (looking === null) return;
-  looking = null; lookShown = null;
+  looking = null; lookShown = null; promptEdit = null; propsDirty = true; /* the Export step's prompt is the live set's again */
   const im = $('#lookImg'), ae = document.activeElement, inLook = !!(ae && ae.closest && ae.closest('#lookView'));
   im.removeAttribute('src'); delete im.dataset.pic; delete im.dataset.full;
   for (const el of $$('#stripTiles .ftile.on')) el.classList.remove('on'); /* now: the strip is not rebuilt in Video mode */
@@ -5456,6 +5517,7 @@ function syncLook() {
   if (looking !== null) { const f = pics()[picIndex(looking)]; if (!isStill() || practicing || !f || !picReadable(f)) { stopLooking(); return; } }
   const on = looking !== null, rOff = on && selected !== 'export', L = $('#left'), R = $('#right'), lv = $('#lookView');
   if (lv.hidden === on) lv.hidden = !on;
+  if ($('#app').classList.contains('looking') !== on) $('#app').classList.toggle('looking', on); /* Take picture and Replace beside the label give way */
   if (L.inert !== on) { L.inert = on; L.classList.toggle('dim', on); }
   if (R.inert !== rOff) { R.inert = rOff; R.classList.toggle('dim', rOff); }
   if (on) putText($('#lookLabel'), 'Looking at picture ' + (picIndex(looking) + 1));
@@ -5678,7 +5740,7 @@ function picMenu(id) {
   const del = { id: 'picdel', label: 'Delete', danger: true, fn: () => deletePicture(id) };
   if (!picReadable(f)) return [del];
   return [{ id: 'picback', label: 'Go back to this setup', fn: () => goBack(id) },
-    { id: 'picsave', label: 'Save picture', fn: () => { } }, /* saving a picture comes with the Export step */
+    { id: 'picsave', label: 'Save picture', fn: () => savePicture(id) },
     '-', del];
 }
 const picTile = id => h('div', { class: 'ftile', 'data-id': id, role: 'listitem' },
@@ -5692,6 +5754,7 @@ function renderStrip() {
   if (!isStill() || (stripPress && stripPress.moved)) return; /* Video mode hides it; a tile being dragged keeps its place */
   const box = $('#stripTiles');
   $('#strip').classList.toggle('empty', !list.length);
+  $('#stripAll').hidden = list.length < 2; /* Save all: two or more pictures */
   const have = new Map([...box.children].map(el => [el.dataset.id, el]));
   list.forEach((f, i) => {
     let el = have.get(f.id); have.delete(f.id);
@@ -5719,7 +5782,8 @@ function wireStrip() {
   $('#cbTake').onclick = take; $('#stripTake').onclick = take;
   $('#cbReplace').onclick = rep; $('#stripReplace').onclick = rep;
   $('#lookBack').onclick = () => { if (looking !== null) goBack(looking); };
-  $('#lookSave').onclick = () => { }; /* saving a picture comes with the Export step */
+  $('#lookSave').onclick = () => { if (looking !== null) savePicture(looking); };
+  $('#stripAll').onclick = saveAllPictures;
   $('#lookLive').onclick = stopLooking;
   box.addEventListener('pointerdown', e => {
     const el = e.target.closest('.ftile');
@@ -5775,9 +5839,161 @@ function wireStrip() {
   });
 }
 
+/* ============================== still mode: the Export step ============================== */
+/* Save picture, Copy picture and the prompt act on the picture on screen: the one being looked at, otherwise the live set. */
+const picOnScreen = () => looking;
+const PIC_FAIL = 'Could not make that picture. Try a smaller export size.';
+const picNo = i => String(i + 1).padStart(2, '0');
+const picFileName = id => nameFrom([id == null ? 'picture' : 'picture-' + picNo(picIndex(id)), state.settings.style]) + '.png';
+/* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
+const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
+let exStillKey = null;
+const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + (pics().length > 1 ? 'a' : '-') + (looking || '') : null;
+
+/* the written prompt of a picture (its id) or of the live set (null); null when that picture can't be drawn right now (its files are still loading) */
+const stillPromptCache = new Map(), stillPrepped = new Set();
+function stillPrompt(id = null) {
+  const f = id == null ? null : pics()[picIndex(id)];
+  if (id != null && !f) return null;
+  const key = f ? f.snap + '|' + f.t + '|' + picAssetRev : 'live|' + editRev + '|' + T;
+  let text = stillPromptCache.get(key);
+  if (text === undefined) {
+    text = f ? withPic(f, () => writeStillPrompt(f.t)) : writeStillPrompt(T);
+    if (text == null) return null;
+    if (stillPromptCache.size > 60) stillPromptCache.clear();
+    stillPromptCache.set(key, text);
+  }
+  return text;
+}
+/* what the prompt box shows: the person's edit, else the picture on screen's written prompt (empty for a moment while its files load) */
+function stillBoxText() {
+  if (promptEdit != null) return promptEdit;
+  const id = picOnScreen(), text = stillPrompt(id);
+  if (text == null && id) {
+    const f = pics()[picIndex(id)];
+    if (f && !stillPrepped.has(f.snap)) { if (stillPrepped.size > 100) stillPrepped.clear(); stillPrepped.add(f.snap); prepPic(f).then(() => { if (looking === id) { propsDirty = true; requestRender(); } }); }
+  }
+  return text == null ? '' : text;
+}
+function propsExportStill(p) {
+  const id = picOnScreen(), f = id ? pics()[picIndex(id)] : null, own = f && picState(f), many = pics().length > 1;
+  const ch = exportChange(own ? own.settings.aspect : null); /* a picture keeps its own shape */
+  p.append(sec('Export', ch.row, ch.fmt));
+  exStillKey = stillExportKey();
+  const due = exNoteDue() ? h('div', { class: 'row', style: 'gap:6px 8px;flex-wrap:wrap;margin:0 0 8px' }, h('span', { id: 'xsNote', class: 'note grow', style: 'margin:0' }, 'The set on stage is not in a picture yet.'), h('button', { id: 'xsTake', style: 'flex:none', onclick: () => takePicture() }, 'Take picture')) : null;
+  p.append(sec('Pictures', due, h('div', { class: 'expgrid' },
+    many ? h('button', { id: 'xsAll', class: 'primary wide', onclick: saveAllPictures, title: 'Every picture as a PNG, plus the prompts, in one zip' }, 'Save all pictures (zip)') : null,
+    h('button', { id: 'xsSave', class: many ? '' : 'primary', onclick: () => savePicture(picOnScreen()) }, 'Save picture'),
+    h('button', { id: 'xsCopy', onclick: copyPicture }, 'Copy picture'),
+    many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
+  const box = h('textarea', { class: 'promptbox', spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
+  box.value = stillBoxText();
+  box.addEventListener('input', () => { promptEdit = box.value; });
+  box.addEventListener('keydown', e => e.stopPropagation());
+  p.append(sec('Prompt for the AI model', box,
+    h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt')),
+    h('p', { class: 'note' }, 'Written from the picture: framing, lens, who is where, and the light. Edit it freely; your edits stay until the picture changes.')));
+}
+/* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
+async function picRender(f) {
+  if (!(await prepPic(f))) return null;
+  const r = withPic(f, () => { const { w, h: hh } = exportSize(), rr = getExportRenderer(w, hh); renderExportFrame(rr, f.t, w, hh); return { w, h: hh, blobP: canvasBlob(rr.domElement) }; });
+  if (!r) return null;
+  const blob = await r.blobP;
+  return blob ? { blob, w: r.w, h: r.h } : null;
+}
+/* Save picture: the live set (id null) or that picture, as a PNG */
+async function savePicture(id = null) {
+  if (practicing) return endPracticeFirst(() => savePicture(id));
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  let blob = null;
+  if (id == null) { try { blob = await renderFrameBlob(T); } catch (e) { console.error(e); } }
+  else {
+    const f = pics()[picIndex(id)]; if (!f) return false;
+    if (!picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
+    const r = await picRender(f); blob = r && r.blob;
+  }
+  if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return false; }
+  await saveFile(picFileName(id), blob);
+  return true;
+}
+/* Copy picture: the picture on screen (Ctrl+C and the Copy button of the picture) */
+function copyPicture() {
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  const id = picOnScreen(); let size = exportSize(), blobP;
+  if (id == null) { try { blobP = renderFrameBlob(T); } catch (e) { toast('Could not render the picture', null, 'bad'); return; } }
+  else {
+    const f = pics()[picIndex(id)]; if (!f) return;
+    blobP = picRender(f).then(r => { if (r) size = { w: r.w, h: r.h }; return r && r.blob; });
+  }
+  copyImage(blobP, 'Picture', () => size, picFileName(id));
+}
+/* Save all pictures (zip): the strip in order as picture-01.png, picture-02.png… plus prompts.txt (the written prompts, never an edit) */
+async function saveAllPictures() {
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  if (!pics().length) return false;
+  const r = await whileLocked(buildPictureZip);
+  if (!r) return false;
+  const res = await saveFile(nameFrom(['pictures']) + '.zip', r.blob);
+  if (res && res.ok && r.skipped.length) toast(skippedWords(r.skipped, 'zip'), null, 'bad');
+  return true;
+}
+const skippedWords = (s, where) => s.length === 1 ? `Picture ${s[0]} could not be made, so it is not in the ${where}.` : `Pictures ${s.slice(0, -1).join(', ')} and ${s[s.length - 1]} could not be made, so they are not in the ${where}.`;
+async function buildPictureZip() {
+  toast('Rendering the pictures…', 8000);
+  const list = pics().slice(), files = [], texts = [], skipped = [];
+  for (const [i, f] of list.entries()) {
+    let r = null, prompt = null;
+    try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; } catch (e) { console.error(e); }
+    if (!r || prompt == null) { skipped.push(i + 1); continue; }
+    files.push({ name: 'picture-' + picNo(i) + '.png', data: new Uint8Array(await r.blob.arrayBuffer()) });
+    texts.push(`Picture ${i + 1}\n${prompt}\n`);
+  }
+  if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
+  files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
+  return { blob: zipStore(files), skipped };
+}
+/* the contact sheet: every picture in its own shape, fitted in a cell, with its number and shot size */
+async function makeStillSheet() {
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (!pics().length) return;
+  const r = await whileLocked(buildStillSheet);
+  if (!r) return;
+  $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'Every picture, in strip order.'; $('#sheetImg').src = r.url; openModal('mSheet');
+  if (r.skipped.length) toast(skippedWords(r.skipped, 'sheet'), null, 'bad');
+}
+async function buildStillSheet() {
+  const list = pics().slice(), cw = 360, ch = 203, pad = 16, top = 34, cap = 28, cols = Math.min(list.length, 3), rows = Math.ceil(list.length / cols), skipped = [];
+  toast('Building the contact sheet…', 8000);
+  await new Promise(r => setTimeout(r, 30));
+  const W = pad * (cols + 1) + cols * cw, H = top + pad + rows * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
+  g.fillText(((state.meta && state.meta.name) || 'Scene') + (state.takes && state.takes.length > 1 ? ' · ' + activeTakeName() : '') + ' · contact sheet', pad, 24);
+  for (const [i, f] of list.entries()) {
+    const x = pad + (i % cols) * (cw + pad), y = top + pad + Math.floor(i / cols) * (ch + cap + pad);
+    let info = null;
+    try {
+      if (await prepPic(f)) info = withPic(f, () => { /* inside the picture: its own shape, fitted whole in the cell */
+        const ar = arOf(state.settings.aspect), w = Math.max(2, Math.round(Math.min(cw, ch * ar))), hh = Math.max(2, Math.round(w / ar)), rr = getExportRenderer(w, hh);
+        renderExportFrame(rr, f.t, w, hh);
+        g.drawImage(rr.domElement, x + Math.round((cw - w) / 2), y + Math.round((ch - hh) / 2), w, hh);
+        return atTime(f.t, describeShot).split(' · ').slice(0, 2).join(' · ');
+      });
+    } catch (e) { console.error(e); }
+    g.fillStyle = '#e7e9ec'; g.font = '600 16px Segoe UI, Arial, sans-serif'; g.fillText(String(i + 1), x, y + ch + 19);
+    if (info == null) { skipped.push(i + 1); g.fillStyle = '#8f959e'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText("Can't be made", x + 28, y + ch + 19); }
+    else { g.fillStyle = '#c9cdd3'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText(info, x + 28, y + ch + 19); }
+    await new Promise(res => setTimeout(res, 0));
+  }
+  if (skipped.length === list.length) { toast('None of the pictures could be made. Try a smaller export size.', null, 'bad'); return null; }
+  sheetBlob = await canvasBlob(c);
+  return { url: c.toDataURL('image/png'), skipped };
+}
+
 /* ============================== export ============================== */
-function exportSize() {
-  const ar = arOf(state.settings.aspect), L = state.settings.size;
+function exportSize(aspect = state.settings.aspect) {
+  const ar = arOf(aspect), L = state.settings.size;
   let w, hh; if (ar >= 1) { w = L; hh = L / ar; } else { hh = L; w = L * ar; }
   const ev = x => Math.max(2, Math.round(x / 2) * 2);
   return { w: ev(w), h: ev(hh) };
@@ -5835,6 +6051,11 @@ function copyFrame() {
   setPlaying(false);
   let blobP;
   try { blobP = renderFrameBlob(T); } catch (e) { toast('Could not render the frame', null, 'bad'); return; }
+  copyImage(blobP, 'Frame', exportSize, null);
+}
+/* the clipboard part of Copy frame and Copy picture: blobP resolves to the PNG, size() gives its width and height for the message, saveName
+   is the file name "Save as PNG instead" uses (null: a frame's own). word: 'Frame' or 'Picture'. */
+function copyImage(blobP, word, size, saveName) {
   // ClipboardItem is created synchronously inside the click so the browser keeps the user gesture
   let writeP;
   try {
@@ -5842,15 +6063,16 @@ function copyFrame() {
     writeP = navigator.clipboard.write([new ClipboardItem({ 'image/png': blobP })]);
   } catch (e) { writeP = Promise.reject(e); }
   writeP.then(() => {
-    const { w, h: hh } = exportSize();
-    toast(`Frame copied (${w}×${hh}, ${(STYLES.find(x => x[0] === state.settings.style) || STYLES[0])[1]}). Paste it anywhere with Ctrl+V.`, 3500, 'ok');
+    const { w, h: hh } = size();
+    toast(`${word} copied (${w}×${hh}, ${(STYLES.find(x => x[0] === state.settings.style) || STYLES[0])[1]}). Paste it anywhere with Ctrl+V.`, 3500, 'ok');
   }).catch(async () => {
-    const blob = await blobP; if (!blob) { toast('Could not copy the frame', null, 'bad'); return; }
+    const blob = await blobP; if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
     const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-    $('#copyImg').src = url; copyBlob = blob; openModal('mCopy');
+    $('#copyImg').src = url; copyBlob = blob; copyName = saveName; $('#mCopyT').textContent = 'Copy this ' + word.toLowerCase(); openModal('mCopy');
   });
 }
-let copyBlob = null;
+let copyBlob = null, copyName = null;
+const copyOnScreen = () => isStill() ? copyPicture() : copyFrame(); /* Ctrl+C and the Copy button above the picture */
 let exCancel = false, exporting = false;
 async function pickCodec(w, hh, fps) {
   if (typeof VideoEncoder === 'undefined') return null;
@@ -6640,8 +6862,8 @@ function wire() {
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
   $('#stHelp').onclick = () => { closeModal($('#stHelp')); openModal('mHelp'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
-  $('#cbCopy').onclick = copyFrame; $('#exCopy').onclick = copyFrame;
-  $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
+  $('#cbCopy').onclick = copyOnScreen; $('#exCopy').onclick = copyFrame;
+  $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(copyName || outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
   $('#bFocus').onclick = focusSel;
@@ -7021,7 +7243,7 @@ function wire() {
       else if (k === 'a') { e.preventDefault(); selectAll(); }
       else if (k === 'g') { e.preventDefault(); if (e.shiftKey) ungroupSel(); else groupSel(); }
       else if (k === 'l') { e.preventDefault(); const l = targetObjs(); if (l.length) lockObjs(l, !l.every(o => o.locked)); }
-      else if (k === 'c' && !e.shiftKey && !(window.getSelection && String(window.getSelection()))) { e.preventDefault(); copyFrame(); }
+      else if (k === 'c' && !e.shiftKey && !(window.getSelection && String(window.getSelection()))) { e.preventDefault(); copyOnScreen(); }
       return;
     }
     if (camPane() && 'wasdqe'.includes(k) && k.length === 1) { flyKeys.add(k); if (e.shiftKey) flyKeys.add('shift'); e.preventDefault(); return; }
@@ -7144,13 +7366,14 @@ function boot() {
   });
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
-  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null }; }, ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null }; }, ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
     /* still mode and the film strip */
     still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture,
-      thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft, look: lookAt, looking: () => looking, stopLooking, goBack },
+      thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft, look: lookAt, looking: () => looking, stopLooking, goBack,
+      prompt: stillPrompt, save: savePicture, saveAll: saveAllPictures, copy: copyPicture, sheet: makeStillSheet, onScreen: picOnScreen },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },
