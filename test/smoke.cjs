@@ -8053,6 +8053,14 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   const id = (await stateOf(p)).objects.find(o => o.type === 'person').id;
   ok((await objOf(p, id)).opts.pose === 'duck', 'the Duck pose did not survive reopening');
   ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id)))) < 0.02, 'after reopening the feet are off the floor');
+  await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
+  await poseBtnL(p, 'Film').click(); await settle(p, 300);
+  const text2 = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'film.shotref.json', text2); await settle(p, 400);
+  const id2 = (await stateOf(p)).objects.find(o => o.type === 'person').id;
+  ok((await objOf(p, id2)).opts.pose === 'film', 'the Film pose did not survive reopening');
+  ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id2)))) < 0.02, 'Film: after reopening the feet are off the floor');
   noErrors(p);
 });
 
