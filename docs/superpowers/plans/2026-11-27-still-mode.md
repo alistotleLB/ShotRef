@@ -222,9 +222,42 @@ Model: Sonnet 5.5, medium effort.
 - [ ] **Step 4: `CLAUDE.md`**: Architecture gets `state.still`, `state.frames`, `state.fromFrame`, `withPic`/`prepPic`, the strip, looking, the Still Export panel, and the rule "mode switch only hides and shows"; the test count line is updated with the real number.
 - [ ] **Step 5: `npm run visual`, read all 17 pictures; full run; `npm run test:desktop`; commit** `still mode: tour, fixed screenshots, CLAUDE.md`.
 
+### Task 7 (extra, separate from Still mode): select several keys on the timeline and delete them together
+
+Added 2026-11-27 on Ali's word ("how can I delete multiple keyframes at once?", then "Add it."). Done LAST, after the Still mode tasks, their reviews and the whole-branch review, in its own commits, so it can be dropped without touching Still mode. Video mode only.
+
+Model: Sonnet 5.5, high effort. Review: Opus 5.5.
+
+**Files:** `src/main.js` (`renderTimeline()`, `keyDrag()`, `scrubOn()`, `removeKey()`, the main key handler), `src/index.html` (CSS for `.dia.ksel` and `#keyBox`), `src/project.js` (`describeChange()`), `test/smoke.cjs`, `test/visual.cjs`.
+
+**Produces:** `keySel` (module-level `let`, a list of `{ id, t }` where `id` is an object id or `'camera'`; interface state, never saved, never in an undo step), `keySelHas(id, t)`, `toggleKeySel(id, t)`, `clearKeySel()`, `removeSelectedKeys()`; hook `window.__shotref.keySel()` returning the list.
+
+Decisions:
+
+- **Shift is the key-selection modifier.** Shift-click a diamond adds it to or removes it from the selection (no retime drag starts). Shift-drag on empty track space draws a box (`#keyBox`) and selects every diamond it touches, across rows and the camera row, added to what is already selected. Without Shift everything is as today: a plain click or drag on a lane moves the playhead and scrubs, a plain drag on a diamond retimes it, a right-click on an unselected diamond deletes that one key.
+- A plain click on empty track space (the lane press that moves the playhead) and Esc clear the key selection. So do: a retime drag of any key, undo, redo, a take or shot switch, a length change, opening a project, entering practice, and switching to Still mode. A selected key that no longer exists (compare by holder id and time within 1e-6) is dropped whenever the timeline is rebuilt.
+- Delete and Backspace: while `keySel` is not empty they remove the selected keys and do nothing else (the selected item is NOT deleted by that press). With no key selected they do what they do today. In Still mode the selection is always empty, and `removeSelectedKeys()` also returns at once when `isStill()`.
+- Right-click on a selected diamond opens the usual menu (`showMenu`) with one item: `Delete 3 keys` (the real count; `Delete 1 key` for one).
+- Removal: one `changed(true, true)` for all of it, so one undo step. Per holder the rule is the existing one in `removeKey()`: record the pose at the playhead before removing, and if no key is left, that pose becomes the base. Extract that rule into one helper used by both `removeKey()` and `removeSelectedKeys()`; do not write it twice. Toast, ok kind: `3 keys removed` (`1 key removed` for one).
+- `describeChange()`: when the total number of keys (all objects plus the camera) went down by 2 or more and no object was added or removed, the step is named `remove 3 keys`. A single removed key keeps today's name. Check the existing checks that assert undo names for Clear and Clear move and keep them passing; if one of them now reads `remove N keys`, report it instead of changing the check.
+- Look: a selected diamond gets class `ksel`: a 2 px white outline with a 1 px dark gap (`outline: 2px solid #fff; outline-offset: 1px`), fill unchanged. White outline is not used for anything else on the timeline; the keyboard focus ring is on focusable elements only and diamonds are not focusable. Not orange, not the grey "chosen" ring. `#keyBox` uses the same look as the 3D view's box select (`#boxSel`). Check it at 1100 x 700.
+- Left out on purpose: dragging several selected keys together to retime them. Pose tags (`.act`) are not part of the selection.
+
+- [ ] **Step 1: failing checks** (names start `keys: `):
+  - `keys: Shift-click adds a key to the selection and Shift-click again removes it; a plain click and a plain drag still retime and scrub as before` (two objects with keys plus camera keys; `keySel()` contents; the diamond has class `ksel`; a plain lane click moves the playhead and clears the selection; a plain diamond drag still retimes one key).
+  - `keys: Shift-drag over the tracks selects the diamonds inside the box, across rows` (real mouse; keys outside the box stay unselected; the playhead does not move during a Shift-drag).
+  - `keys: Delete removes the selected keys in one undo step and never the selected item` (an item is selected and has keys; after Delete the item is still there, the keys are gone, the toast reads `3 keys removed`, `history.length` grew by exactly 1, Ctrl+Z brings all three back and the undo toast says `Undo: remove 3 keys`; Backspace does the same).
+  - `keys: removing every key of an item leaves it where it was at the playhead` (same pose as the existing single-key rule gives).
+  - `keys: right-clicking a selected key offers "Delete 3 keys"; right-clicking an unselected key deletes just that one as before`.
+  - `keys: Esc clears the key selection; so do undo, a take switch and a retime drag`.
+  - `keys: with no key selected, Delete still deletes the selected item`.
+  - `keys: a key selection never acts in Still mode` (select keys, switch to Still: `keySel()` is empty; Delete with an item selected deletes the item as usual and no hidden key is removed).
+- [ ] **Step 2: see them fail. Step 3: implement. Step 4:** add screen `18-keys-selected` to `test/visual.cjs` (walktalk starter, tracks open, three keys selected, 1100 x 700) and look at it. **Step 5:** targeted green, the full run, `npm run test:desktop`, commit `timeline: select several keys and delete them together`.
+
 ## After the tasks (orchestrator)
 
 1. Whole-branch review by Opus 5.5 (high effort) against the spec, the anti-goals and the review focus; one fix wave; re-review of the fixes.
 2. Full `npm run build && npm test`, `npm run test:desktop`, `npm run visual`, the `visual-check` skill on the new screens.
 3. By hand on the built page: Ali's four jobs, an animated project to Still and back, and a file with pictures opened in a 1.8.0 build and saved back.
-4. `PROJECT.md` and Ali's checklist.
+4. Task 7 (extra), its own review, then the full runs again.
+5. `PROJECT.md` and Ali's checklist (Task 7 under its own heading).
