@@ -114,6 +114,7 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 | N-022 | 2026-11-27 | "Ok, all look good, I tested the list above." | done 2026-11-27 (C7 passed) |
 | N-023 | 2026-11-27 | On releasing: "not yet." then, later the same day, "Also, release 1.8"; on the What's new lines "Ship these words"; on the push "Yes, send it"; on the release "Publish 1.8.0" | done 2026-11-27 (1.8.0 released) |
 | N-024 | 2026-11-27 | Still mode, in his words: "Sometimes I only want to work on static frames." ... "think of it as a photographer on set" ... "every time I capture a frame, it is stored on a film strip instead of a timeline" (full quotes at the top of the design doc). On the sketch: "Looks good!" On the design: "design approved". On where to build: asked "Should we build this is a separate session, or here?" | building in a separate session since 2026-11-27 |
+| N-025 | 2026-11-27 | "how can I delete multiple keyframes at once?" Told there is no way to pick several; offered to add "select several diamonds on the timeline, then Delete" to the list of changes: "Add it." | open: queued, not built (guessed: he meant the list, as offered; asked whether to build now) |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - 2026-11-22 "Approve all": every item in the review checklist, including adding playwright-core as a dev-only test tool.
