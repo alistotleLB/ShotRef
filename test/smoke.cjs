@@ -3085,7 +3085,8 @@ check('cars: a convertible has two seats and an open top; sitting in it makes th
   const car = await mkObj(p, 'car', [3, 0, 3], { name: 'Roadster' });
   await p.evaluate(i => { const S = window.__shotref; S.select(i); }, car); await settle(p, 300);
   ok(/Convertible \(open top\)/.test(await p.textContent('#props')), 'the car panel offers Convertible (open top)');
-  ok(await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1)) === null, 'a closed car has no seats');
+  const closedSeat = await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1));
+  ok(closedSeat && Math.abs(closedSeat.w.top - 0.48) < 0.01, 'a closed car has its own lower seats (0.48): ' + JSON.stringify(closedSeat && closedSeat.w));
   await p.click('#props label:has-text("Convertible")'); await settle(p, 300);
   ok((await objOf(p, car)).opts.convertible === true, 'convertible on');
   const seat = await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1));
@@ -3105,13 +3106,13 @@ check('cars: a convertible has two seats and an open top; sitting in it makes th
   noErrors(p);
 });
 
-check('cars: the right-click menu offers "Sit <person> here" on a convertible but not on a closed car', async ({ open }) => {
+check('cars: the right-click menu offers "Sit <person> here" on a convertible and on a closed car', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const car = await mkObj(p, 'car', [3, 0, 3]);
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
   const xy = await proj3(p, 3, 0.6, 3);
   await rightClick(p, ...xy); await settle(p, 200);
-  ok(!(await menuLabels(p)).some(l => /^Sit /.test(l)), 'a closed car has no Sit item');
+  ok((await menuLabels(p)).some(l => /^Sit /.test(l)), 'a closed car has no Sit item');
   await p.keyboard.press('Escape');
   await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(x => x.id === i).opts.convertible = true; S.changed(true, true); }, car); await settle(p, 300);
   await rightClick(p, ...xy); await settle(p, 200);
@@ -8279,5 +8280,118 @@ check('convertible: clicking and focusing through the windscreen reach the rider
   /* the car's own parts behind the glass still pick the car: the steering wheel's hub */
   const hub = await p.evaluate(i => { const S = window.__shotref, c = S.viewOf(i).steer.c; return S.project(c[0], c[1], c[2]); }, car);
   ok(await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), hub) === car, 'the steering wheel behind the glass no longer picks the car');
+  noErrors(p);
+});
+
+/* ---- the closed car's cabin: see in, sit in, fly through ---- */
+const CLOSED = { cushion: 0.48, lining: 1.51, floor: 0.10, rearZ: -1.22, screenZ: 0.36 }; /* car space: the front seat cushion top, the roof lining's underside, the cabin floor top, and where the centre line at y 1.3 crosses the rear window and the windscreen */
+const rideClosed = async (p, opts = {}) => { /* a closed car at the origin: a 1.78 m man driving (x -0.4) and a 1.66 m woman sitting beside him (x 0.4) */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.mount = null; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0], { opts });
+  const man = await mkObj(p, 'person', [-1.5, 0, 2], { opts: { height: 1.78 } }), woman = await mkObj(p, 'person', [1.5, 0, 2], { opts: { body: 'woman', height: 1.66 } });
+  await p.evaluate(a => { const S = window.__shotref; for (const [id, x] of [[a[0], -0.4], [a[1], 0.4]]) { const m = S.state.objects.find(o => o.id === id); m.keys = []; S.sitPerson(m, S.nearestSeat(x, -0.28, null, 0.3)); } S.state.objects.find(o => o.id === a[0]).opts.pose = 'drive'; S.changed(true, true); S.syncScene(); }, [man, woman]);
+  await settle(p, 300);
+  return { car, man, woman };
+};
+check('closed car: a driver and a passenger sit inside, under the roof', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const seat = await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); S.addObject('car', null, false, [0, 0, 0]); S.changed(true, true); return S.nearestSeat(-0.4, -0.28, null, 0.3); });
+  ok(seat && Math.abs(seat.w.top - CLOSED.cushion) < 0.01, 'the closed car has no driver\'s seat at cushion height ' + CLOSED.cushion + ': ' + JSON.stringify(seat && seat.w));
+  const { car, man, woman } = await rideClosed(p);
+  const w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car);
+  ok(w && Math.abs(w.c[0] + 0.4) < 0.01, 'the closed car has no steering wheel on the driver\'s side: ' + JSON.stringify(w));
+  for (const id of [man, woman]) {
+    const o = await objOf(p, id), j = await jointsOf(p, id, 0);
+    const soles = await p.evaluate(i => window.__shotref.soles(i), id), feet = Math.min(...soles.map(s => s[1])), top = j.head[1] + 0.08 * j.H;
+    ok(o.parent === car && o.opts.seated === car, o.name + ' does not ride in the car: ' + JSON.stringify([o.parent, o.opts.seated]));
+    ok(top <= CLOSED.lining - 0.03 && top > 1.2, o.name + ': the head top (' + top.toFixed(3) + ') is not between 1.2 and 0.03 under the roof lining (' + CLOSED.lining + ')');
+    const sx = id === man ? -0.4 : 0.4;
+    ok(j.pelvis[1] - CLOSED.cushion > 0.08 && j.pelvis[1] - CLOSED.cushion < 0.18 && Math.hypot(j.pelvis[0] - sx, j.pelvis[2] + 0.28) < 0.06, o.name + ': the hips are not on the cushion: ' + j.pelvis.map(v => v.toFixed(3)));
+    ok(feet >= CLOSED.floor - 0.01, o.name + ': the feet go through the cabin floor: ' + feet.toFixed(3));
+  }
+  ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: the man is not driving');
+  const j = await jointsOf(p, man, 0);
+  for (const h of [j.lHand, j.rHand]) ok(rimGap(h, w) < 0.03, 'a hand is not on the rim: ' + h.map(v => v.toFixed(3)) + ' (' + rimGap(h, w).toFixed(3) + ' m off)');
+  const sh = [0, 1, 2].map(i => (j.lSh[i] + j.rSh[i]) / 2), up = [sh[0] - j.pelvis[0], sh[1] - j.pelvis[1], sh[2] - j.pelvis[2]];
+  const lean = Math.acos(up[1] / Math.hypot(...up)) * 180 / Math.PI;
+  ok(lean <= 8, 'the driver leans ' + lean.toFixed(1) + ' degrees (8 at most)');
+  /* the riders go with the car, and stand up out of it */
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i); c.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [6, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, car);
+  const w0 = await worldP(p, woman, 0), w3 = await worldP(p, woman, 3);
+  ok(near(w3, [w0[0] + 6, w0[1], w0[2]], 0.05), 'the passenger does not ride along: ' + w0 + ' -> ' + w3);
+  await p.evaluate(i => { const S = window.__shotref; S.setT(3); S.standPerson(S.state.objects.find(x => x.id === i)); }, woman);
+  const o = await objOf(p, woman);
+  ok(!o.parent && !o.opts.seated && o.opts.pose === 'stand', 'standing up did not leave the car: ' + JSON.stringify([o.parent, o.opts.seated, o.opts.pose]));
+  noErrors(p);
+});
+
+check('closed car: the way through the middle is clear, rear window to windscreen', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man, woman } = await rideClosed(p, { police: true });
+  const ids = [car, man, woman];
+  const hit = (a, b) => p.evaluate(q => { const S = window.__shotref; S.applyAll(0); return S.clearLine(q[0], q[1], q[2]); }, [a, b, ids]);
+  /* the test can see: a line through the seats and the dashboard hits the car, one through the driver's head hits him */
+  const low = await hit([0, 0.7, CLOSED.rearZ - 0.5], [0, 0.7, CLOSED.screenZ + 0.5]);
+  ok(low && low.id === car, 'a line at seat height should hit the car: ' + JSON.stringify(low));
+  const head = await p.evaluate(i => window.__shotref.joints(i).head, man);
+  const face = await hit([head[0], head[1], CLOSED.rearZ - 0.5], [head[0], head[1], CLOSED.screenZ + 0.5]);
+  ok(face && face.id === man, 'a line through the driver\'s head should hit him: ' + JSON.stringify(face));
+  /* the corridor: |x| <= 0.24, y 1.16 to 1.40, from 0.5 m behind the rear glass to 0.5 m in front of the windscreen, glass ignored */
+  const blocked = [];
+  for (const x of [-0.24, -0.12, 0, 0.12, 0.24]) for (const y of [1.16, 1.22, 1.28, 1.34, 1.40]) {
+    const h = await hit([x, y, CLOSED.rearZ - 0.5], [x, y, CLOSED.screenZ + 0.5]);
+    if (h) blocked.push([x, y, h.id === car ? 'car' : h.id === man ? 'driver' : 'passenger', h.point.map(v => +v.toFixed(2))]);
+  }
+  ok(!blocked.length, 'the way through the middle is blocked: ' + JSON.stringify(blocked));
+  noErrors(p);
+});
+
+check('closed car: seen from inside, every direction has a surface or a window', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.mount = null; S.state.camera.dof.on = false; S.state.settings.style = 'shaded'; S.state.settings.shadows = false; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0]); await settle(p, 300);
+  await p.evaluate(i => window.__shotref.setGlass(i, 1), car);
+  const look = { forward: [0, 1.27, 2], back: [0, 1.27, -3], left: [2, 1.27, -0.38], right: [-2, 1.27, -0.38], up: [0, 3, -0.34], down: [0, -1, -0.36] };
+  const shot = tg => p.evaluate(q => { const S = window.__shotref; S.state.camera.base = { p: [0, 1.27, -0.38], tg: q, f: 18, roll: 0, fd: 1 }; S.changed(true, true); S.applyAll(0); return Array.from(S.shotPixels(0, 240)); }, tg);
+  const inside = {}; for (const k of Object.keys(look)) inside[k] = await shot(look[k]);
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).visible = false; S.changed(true, true); S.syncScene(); }, car); await settle(p, 200);
+  const holes = [];
+  for (const k of Object.keys(look)) {
+    const a = inside[k], b = await shot(look[k]); let n = 0;
+    for (let i = 0; i < a.length; i += 4) if (a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2]) n++;
+    if (n > 6) holes.push(k + ': ' + n + ' pixels');
+  }
+  ok(!holes.length, 'from inside the car the sky or the road shows through: ' + holes.join(', '));
+  noErrors(p);
+});
+
+check('closed car: the right-click menu offers Sit here, and the styles still render', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car } = await rideClosed(p, { police: true });
+  ok(await p.evaluate(i => window.__shotref.viewOf(i).glass, car) >= 1, 'the closed car has no see-through glass');
+  const meshes = await p.evaluate(i => window.__shotref.viewOf(i).meshes, car);
+  ok(meshes <= 45, 'a police car is ' + meshes + ' meshes (45 at most: a street draws many cars)');
+  const lone = await mkObj(p, 'person', [3, 0, 3]);
+  await p.evaluate(i => window.__shotref.select(i), lone); await settle(p, 300);
+  const xy = await proj3(p, 0, 0.6, 1.4);
+  await rightClick(p, ...xy); await settle(p, 200);
+  ok((await menuLabels(p) || []).some(l => /^Sit /.test(l)), 'a closed car has no Sit item: ' + JSON.stringify(await menuLabels(p)));
+  await p.keyboard.press('Escape');
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects = S.state.objects.filter(o => o.id !== i); S.changed(true, true); }, lone); await settle(p, 200);
+  /* the riders show through the glass, and the glass goes back to see-through */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [2.6, 1.4, 4.2], tg: [0, 1.15, -0.3], f: 35, roll: 0, fd: 4.8 }; S.state.camera.dof.on = false; S.state.settings.style = 'shaded'; S.changed(true, true); });
+  const shot = () => p.evaluate(() => { const S = window.__shotref; S.applyAll(0); return Array.from(S.shotPixels(0, 240)); });
+  const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n; };
+  const clear = await shot();
+  await p.evaluate(i => window.__shotref.setGlass(i, 1), car);
+  const opaque = await shot();
+  await p.evaluate(i => window.__shotref.setGlass(i, null), car);
+  ok(diff(clear, opaque) > 150, 'the riders do not show through the windows: ' + diff(clear, opaque) + ' pixels differ from opaque glass');
+  ok(diff(clear, await shot()) === 0, 'the glass did not go back to see-through');
+  const styles = async () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0); out[st] = Array.from(S.shotPixels(0, 240)); } S.state.settings.style = 'shaded'; return out; });
+  const full = await styles();
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); }); await settle(p, 300);
+  const empty = await styles();
+  for (const st of Object.keys(full)) ok(diff(full[st], empty[st]) > 300, st + ': the car and riders changed only ' + diff(full[st], empty[st]) + ' pixels');
   noErrors(p);
 });

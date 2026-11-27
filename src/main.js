@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { normalizeProject, FORMAT_VERSION, describeChange } from './project.js';
 import * as K from './keys.js';
@@ -923,6 +924,12 @@ function flatQuads(rects, y) {
 const CAR_SCREEN = { z: 0.55, h: 0.52, rake: 0.6, top() { return { y: 0.93 + this.h * Math.cos(this.rake) + 0.02, z: this.z - this.h * Math.sin(this.rake) }; } };
 const CAR_WHEEL = { x: -0.4, y: 1.07, z: 0.22, r: 0.17, tilt: 0.4 };
 const GLASS_OPACITY = 0.3; /* the windscreen: the riders' faces show through it */
+/* the closed car's cabin, in car space: its glass runs up from the belt line (y belt: on the bonnet at z front, on the boot at z back,
+   on the doors at x ±beltX) to the roof (the lining's underside at y roof, x ±roofX, from z roofBack to roofFront); the roof panel's
+   top is roofTop. Its seats are lower than the convertible's (cushion top seat) so a driver's head clears the lining, and the middle
+   (|x| <= 0.24, y 1.16 to 1.40) is kept clear from the rear window to the windscreen, for a camera to fly through */
+const CAR_CABIN = { belt: 0.93, front: 0.9, back: -1.6, beltX: 0.8, roof: 1.51, roofTop: 1.54, roofFront: 0.05, roofBack: -1.0, roofX: 0.74, seat: 0.48 };
+const CLOSED_WHEEL = { ...CAR_WHEEL, y: CAR_WHEEL.y - (0.7 - CAR_CABIN.seat) }; /* where the convertible's is, seen from the driver's hips */
 /* see-through glass is there to frame riders through: every ray goes straight through it (clicks, hover, double-click and
    menu focus, Attach to, and the ground rule's resting), so what is behind it is what gets picked, focused on or rested on */
 const seeThrough = m => { m.userData.seeThrough = true; m.raycast = () => {}; return m; };
@@ -982,35 +989,78 @@ const BUILD = {
   },
   car: o => {
     const g = new THREE.Group(), body = M(o.color, { r: 0.35, m: 0.3 }), conv = !!o.opts.convertible;
-    let steer = null, glass = null;
-    if (conv) { /* open top: the body is cut down to a cockpit between bonnet and boot (door line y 0.93), with a floor, a dashboard, two seats, a raked windscreen and a steering wheel */
-      const seat = M('#e6dfcd', { r: 0.8 }), dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 });
-      g.add(mk(BOX(1.8, 0.62, 1.7), body, 0, 0.62, 1.3), mk(BOX(1.8, 0.62, 1.15), body, 0, 0.62, -1.575)); /* bonnet (z 0.45 to 2.15) and boot (z -2.15 to -1.0) */
-      for (const s of [-1, 1]) g.add(mk(BOX(0.14, 0.62, 1.45), body, s * 0.83, 0.62, -0.275)); /* doors */
-      g.add(mk(BOX(1.52, 0.04, 1.45), dark, 0, 0.33, -0.275)); /* cockpit floor (top 0.35) */
-      g.add(mk(BOX(1.52, 0.26, 0.24), dark, 0, 0.8, 0.33)); /* dashboard, its top on the door line */
-      g.add(mk(BOX(0.42, 0.1, 0.2), dark, CAR_WHEEL.x, 0.97, 0.36)); /* the instrument hood the steering column comes out of */
-      for (const x of [-0.4, 0.4]) { g.add(mk(BOX(0.5, 0.16, 0.5), seat, x, 0.62, -0.3)); const back = mk(BOX(0.5, 0.62, 0.12), seat, x, 0.92, -0.52); back.rotation.x = -0.14; g.add(back); } /* cushions (top 0.70) and backs leaned back a little */
-      g.add(mk(BOX(1.52, 0.04, 0.38), dark, 0, 0.9, -0.8), mk(BOX(1.6, 0.06, 0.12), body, 0, 0.96, -1.0)); /* a shelf behind the seats and the rear deck lip */
-      for (const s of [-1, 1]) g.add(mk(BOX(0.14, 0.09, 0.05), trim, s * 0.96, 1.0, 0.36)); /* door mirrors */
-      const ws = new THREE.Group(); ws.position.set(0, 0.93, CAR_SCREEN.z); ws.rotation.x = -CAR_SCREEN.rake; /* the windscreen: a see-through pane in a thin dark frame, raked back from its bottom edge on the bonnet */
+    /* one body for both: bonnet and boot (door line y 0.93) with a cabin between them (doors, a dashboard, two front seats, a steering
+       wheel, door mirrors); the convertible is open on top behind a raked windscreen, the closed car has a roof on pillars, glass all
+       round, a rear bench and a cabin sealed underneath (a camera inside sees a surface or a window in every direction). A closed car
+       is drawn many times in a street, so its parts are merged into one mesh per material */
+    const dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), seat = conv ? M('#e6dfcd', { r: 0.8 }) : M('#9b958a', { r: 0.85 });
+    const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : -1.38, top = conv ? 0.7 : CAR_CABIN.seat, wheel = conv ? CAR_WHEEL : CLOSED_WHEEL;
+    const merge = new Map(); /* closed: material -> geometries, baked into one mesh each at the end */
+    let glass = null;
+    const put = (geo, mat, x, y, z, rx = 0) => {
+      if (conv) { const m = mk(geo, mat, x, y, z); m.rotation.x = rx; g.add(m); return; }
+      if (rx) geo.rotateX(rx);
+      geo.translate(x, y, z); if (!merge.has(mat)) merge.set(mat, []); merge.get(mat).push(geo);
+    };
+    put(BOX(1.8, 0.62, 2.15 - front), body, 0, 0.62, (2.15 + front) / 2); put(BOX(1.8, 0.62, back + 2.15), body, 0, 0.62, (back - 2.15) / 2); /* bonnet and boot */
+    for (const s of [-1, 1]) put(BOX(0.14, 0.62, front - back), body, s * 0.83, 0.62, (front + back) / 2); /* doors (their inner faces at x ±0.76) */
+    for (const s of [-1, 1]) put(BOX(0.14, 0.09, 0.05), trim, s * 0.96, 1.0, conv ? 0.36 : 0.76); /* door mirrors */
+    for (const x of [-0.4, 0.4]) { /* front seats: cushions (top: the seat height) and backs leaned back a little */
+      if (conv) put(BOX(0.5, 0.16, 0.5), seat, x, 0.62, -0.3); else put(BOX(0.46, top - 0.1, 0.5), seat, x, (top + 0.1) / 2, -0.3); /* closed: down to the floor */
+      put(BOX(conv ? 0.5 : 0.46, 0.62, 0.12), seat, x, top + (conv ? 0.22 : 0.31), -0.52, -0.14);
+    }
+    if (conv) { /* open top: a floor at 0.35 (top), a dashboard on the door line, a shelf behind the seats and the rear deck lip */
+      put(BOX(1.52, 0.04, 1.45), dark, 0, 0.33, -0.275); put(BOX(1.52, 0.26, 0.24), dark, 0, 0.8, 0.33); put(BOX(0.42, 0.1, 0.2), dark, wheel.x, 0.97, 0.36); /* ... and the instrument hood the steering column comes out of */
+      put(BOX(1.52, 0.04, 0.38), dark, 0, 0.9, -0.8); put(BOX(1.6, 0.06, 0.12), body, 0, 0.96, -1.0);
+    } else { /* closed: the cabin floor is low (top 0.10) so a driver's feet reach it; its sides, the footwell's front and the rear wheel arches close it off from the road */
+      put(BOX(1.52, 0.04, 2.2), dark, 0, 0.08, -0.48); /* floor (z -1.58 to 0.62), under the rear bench too */
+      for (const s of [-1, 1]) { put(BOX(0.14, 0.17, 1.9), body, s * 0.83, 0.225, 0); put(BOX(0.04, 0.1, 1.57), dark, s * 0.75, 0.1, -0.165); } /* the doors' sills (bottom 0.14, between the wheels) and a dark strip under them down to the floor */
+      put(BOX(1.52, 0.56, 0.04), dark, 0, 0.34, 0.62); /* the footwell's front wall */
+      put(BOX(1.52, 0.34, 0.48), dark, 0, 0.79, 0.54); put(BOX(0.42, 0.07, 0.18), dark, wheel.x, 0.985, 0.4); /* dashboard (top 0.96, z 0.30 to 0.78) and instrument hood */
+      for (const s of [-1, 1]) { put(BOX(0.14, 0.47, 0.82), dark, s * 0.69, 0.545, -1.34); put(BOX(0.14, 0.27, 0.02), dark, s * 0.69, 0.195, -0.94); put(BOX(0.02, 0.6, front - back), dark, s * 0.755, 0.62, (front + back) / 2); } /* rear wheel arches (their tops are armrests by the bench; a plate closes them below) and door panels */
+      put(BOX(1.52, 0.02, 0.19), dark, 0, 0.94, -1.475); /* the parcel shelf under the rear window */
+      for (const x of [-0.4, 0.4]) put(BOX(0.26, 0.2, 0.1), seat, x, 1.21, -0.57); /* headrests: inner edges at |x| 0.27, clear of the middle */
+      put(BOX(1.24, 0.21, 0.33), dark, 0, 0.205, -1.085); put(BOX(1.24, 0.17, 0.33), seat, 0, 0.395, -1.085); put(BOX(1.52, 0.74, 0.13), seat, 0, 0.68, -1.315); /* the rear bench on a dark base (cushion top 0.48) and its back (top 1.05) */
+      const C = CAR_CABIN, b = [[-C.beltX, C.belt, C.front], [C.beltX, C.belt, C.front], [C.beltX, C.belt, C.back], [-C.beltX, C.belt, C.back]], t = [[-C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofBack], [-C.roofX, C.roof, C.roofBack]];
+      const pillar = (a, c, w, d) => { /* a bar from a up to c, w wide across the car and d deep; a sloping bar is cut short so its top corner stays inside the roof panel */
+        const A = new THREE.Vector3(...a), dir = new THREE.Vector3(...c).sub(A), cos = dir.y / dir.length(), sin = Math.sqrt(1 - cos * cos);
+        dir.setLength(dir.length() - Math.max(0, (d / 2 * sin - 0.02) / cos));
+        const geo = BOX(w, dir.length(), d);
+        geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize()));
+        put(geo, body, A.x + dir.x / 2, A.y + dir.y / 2, A.z + dir.z / 2);
+      };
+      for (const i of [0, 1]) pillar(b[i], t[i], 0.07, 0.06); /* A pillars */
+      for (const i of [2, 3]) pillar(b[i], t[i], 0.07, 0.1); /* C pillars */
+      for (const s of [-1, 1]) pillar([s * C.beltX, C.belt, -0.55], [s * C.roofX, C.roof, -0.55], 0.06, 0.08); /* B pillars, behind the front seats */
+      put(BOX(2 * C.roofX + 0.04, C.roofTop - C.roof - 0.01, C.roofFront - C.roofBack + 0.04), body, 0, (C.roofTop + C.roof + 0.01) / 2, (C.roofFront + C.roofBack) / 2); /* the roof panel */
+      put(BOX(2 * C.roofX + 0.01, 0.01, C.roofFront - C.roofBack + 0.02), M('#cfcac0', { r: 0.95 }), 0, C.roof + 0.005, (C.roofFront + C.roofBack) / 2); /* the roof lining: its underside is C.roof */
+      /* the glass: windscreen, side windows and rear window as one see-through band of four panes from the belt line to the roof */
+      const pos = [], quad = (p0, p1, p2, p3) => pos.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3), lo = v => [v[0], v[1] - 0.005, v[2]];
+      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; quad(lo(b[i]), lo(b[j]), t[j], t[i]); }
+      const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); gg.computeVertexNormals();
+      const gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false; gm.side = THREE.DoubleSide;
+      glass = new THREE.Mesh(gg, gm); glass.userData.noShadow = true; seeThrough(glass); g.add(glass);
+    }
+    if (conv) { /* the windscreen: a see-through pane in a thin dark frame, raked back from its bottom edge on the bonnet */
+      const ws = new THREE.Group(); ws.position.set(0, 0.93, CAR_SCREEN.z); ws.rotation.x = -CAR_SCREEN.rake;
       const H = CAR_SCREEN.h, gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false;
       glass = mk(BOX(1.5, H, 0.012), gm, 0, H / 2, 0); glass.userData.noShadow = true; seeThrough(glass); ws.add(glass);
       ws.add(mk(BOX(1.58, 0.04, 0.04), trim, 0, H, 0), mk(BOX(1.58, 0.035, 0.04), trim, 0, 0.0175, 0));
       for (const s of [-1, 1]) ws.add(mk(BOX(0.04, H, 0.04), trim, s * 0.77, H / 2, 0));
       g.add(ws);
-      const sw = new THREE.Group(); sw.position.set(CAR_WHEEL.x, CAR_WHEEL.y, CAR_WHEEL.z); sw.rotation.x = CAR_WHEEL.tilt; /* the steering wheel faces the driver, its top tipped forward; its column runs down into the instrument hood */
-      steer = mk(new THREE.TorusGeometry(CAR_WHEEL.r, 0.022, 10, 32), dark); sw.add(steer);
-      sw.add(mk(BOX(2 * CAR_WHEEL.r, 0.03, 0.015), dark), mk(BOX(0.03, CAR_WHEEL.r, 0.015), dark, 0, -CAR_WHEEL.r / 2, 0));
-      const col = mk(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 10), dark, 0, 0, 0.08); col.rotation.x = Math.PI / 2; sw.add(col);
-      g.add(sw);
-    } else { g.add(mk(BOX(1.8, 0.62, 4.3), body, 0, 0.62, 0)); g.add(mk(BOX(1.62, 0.56, 2.2), M('#27313d', { r: 0.15, m: 0.4 }), 0, 1.2, -0.25)); }
+    }
+    for (const [mat, geos] of merge) g.add(new THREE.Mesh(mergeGeometries(geos), mat));
+    const sw = new THREE.Group(); sw.position.set(wheel.x, wheel.y, wheel.z); sw.rotation.x = wheel.tilt; /* the steering wheel faces the driver, its top tipped forward; its column runs down into the instrument hood */
+    const steer = mk(new THREE.TorusGeometry(wheel.r, 0.022, 10, 32), dark); sw.add(steer);
+    sw.add(mk(BOX(2 * wheel.r, 0.03, 0.015), dark), mk(BOX(0.03, wheel.r, 0.015), dark, 0, -wheel.r / 2, 0));
+    const col = mk(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 10), dark, 0, 0, 0.08); col.rotation.x = Math.PI / 2; sw.add(col);
+    g.add(sw);
     const list = addWheels(g, [-0.84, 0.84], [-1.35, 1.35], 0.36);
     for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78, -2.16)); }
     let lights = null;
     if (o.opts.police) { /* a slim roof light bar: a dark base and two lamp halves with a small gap, red on the left and blue on the right */
-      const bar = new THREE.Group(), dk = '#15171a', top = CAR_SCREEN.top();
-      bar.position.set(0, conv ? top.y + 0.07 : 1.50, conv ? top.z : -0.25); /* closed: the base sits on the roof (top 1.48); convertible: on two short posts on the windscreen frame's top edge */
+      const bar = new THREE.Group(), dk = '#15171a', frame = CAR_SCREEN.top();
+      bar.position.set(0, conv ? frame.y + 0.07 : CAR_CABIN.roofTop + 0.02, conv ? frame.z : -0.4); /* closed: the base sits on the roof panel; convertible: on two short posts on the windscreen frame's top edge */
       if (conv) for (const x of [-0.45, 0.45]) bar.add(mk(BOX(0.04, 0.05, 0.05), M(dk, { r: 0.5, m: 0.3 }), x, -0.045, 0));
       bar.add(mk(BOX(1.15, 0.04, 0.3), M(dk, { r: 0.5, m: 0.4 }), 0, 0, 0)); bar.add(mk(BOX(0.08, 0.13, 0.28), M(dk, { r: 0.5, m: 0.3 }), 0, 0.04, 0)); /* base and a centre block between the lamps */
       lights = [[-1, '#ff1010', '#200404'], [1, '#1040ff', '#04081f']].map(([s, c, d]) => { const lamp = mk(BOX(0.535, 0.11, 0.26), M(d, { r: 0.4, e: c, ei: POLICE_OFF }), s * 0.3075, 0.075, 0); bar.add(lamp); return lamp; }); /* near-black lens, pure glow: it stays saturated after tone mapping */
@@ -3891,9 +3941,10 @@ const SEATS = {
   sofa: [{ x: -0.55, z: 0.06, top: 0.52, yaw: 0 }, { x: 0, z: 0.06, top: 0.52, yaw: 0 }, { x: 0.55, z: 0.06, top: 0.52, yaw: 0 }],
   bed: [{ x: 0.7, z: 0.3, top: 0.57, yaw: 90 }, { x: -0.7, z: 0.3, top: 0.57, yaw: -90 }],
 };
-/* a convertible car has two seats; a closed one has none */
+/* a car has two front seats: the convertible's, and the closed car's lower ones (under its roof) */
 const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 0.7, yaw: 0 }, { x: -0.4, z: -0.28, top: 0.7, yaw: 0 }]; /* down in the cockpit (they were 1.1 on the old flat deck: COCKPIT_DROP in project.js) */
-const seatsOf = o => o.type === 'car' ? (o.opts.convertible ? CAR_SEATS : []) : SEATS[o.type] || [];
+const CLOSED_SEATS = CAR_SEATS.map(s => ({ ...s, top: CAR_CABIN.seat }));
+const seatsOf = o => o.type === 'car' ? (o.opts.convertible ? CAR_SEATS : CLOSED_SEATS) : SEATS[o.type] || [];
 /* a seat in the world at time t, as the seat is drawn (turning with its path, riding on a parent): where a sitter's hips go and which way they face */
 function seatSpot(o, s, t = T) {
   const tr = shownObj(o, t), yaw = tr.r[1] * D2R, sx = s.x * tr.s[0], sz = s.z * tr.s[2];
@@ -6696,7 +6747,12 @@ function boot() {
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
   /* test hooks. syncScene is only for tests that set opts directly (a normal edit goes through changed()) */
-  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+    clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
+      const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
+      for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
+      return best;
+    },
     setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, syncScene, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
