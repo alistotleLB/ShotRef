@@ -8353,6 +8353,8 @@ check('still: Take picture sits above the picture when a pane shows the camera, 
         const where = w + 'x' + h + ' ' + (mode ? 'Still' : 'Video') + ' ' + v + (split ? ' split' : '') + ': ';
         const cb = await shownEl(p, '#cbTake'), st = await shownEl(p, '#stripTake'), copy = await p.evaluate(() => document.querySelector('#cbCopy').textContent.trim());
         ok(copy === (mode ? 'Copy picture' : 'Copy frame'), where + 'the copy button reads ' + copy);
+        const copyTip = await p.evaluate(() => document.querySelector('#cbCopy').dataset.tip);
+        ok(copyTip === 'Copy this ' + (mode ? 'picture' : 'frame') + ' to the clipboard (Ctrl+C)', where + 'the copy button\'s tip: ' + copyTip);
         if (!mode) { ok(!cb && !st, where + 'Take picture is on screen in Video mode: ' + JSON.stringify({ cb, st })); continue; }
         ok(cb === cam && st === !cam, where + 'want ' + (cam ? '#cbTake' : '#stripTake') + ', got ' + JSON.stringify({ cb, st }));
         const r = await p.evaluate(() => {
@@ -8500,6 +8502,11 @@ check('still: twenty pictures scroll sideways and the page stays responsive', as
   const s = await p.evaluate(() => { const b = document.querySelector('#stripTiles'), last = b.lastElementChild.getBoundingClientRect(), box = b.getBoundingClientRect(); return { sw: b.scrollWidth, cw: b.clientWidth, l: last.left, r: last.right, bl: box.left, br: box.right, n: b.children.length }; });
   ok(s.n === 20 && s.sw > s.cw, 'the strip does not scroll: ' + JSON.stringify(s));
   ok(s.l >= s.bl - 1 && s.r <= s.br + 1, 'the newest tile is not in view: ' + JSON.stringify(s));
+  /* a mouse wheel over the strip scrolls it sideways */
+  const sl0 = await p.evaluate(() => document.querySelector('#stripTiles').scrollLeft);
+  await p.mouse.move(s.bl + (s.br - s.bl) / 2, (await p.locator('#stripTiles').boundingBox()).y + 30); await p.mouse.wheel(0, -300); await settle(p, 200);
+  const sl1 = await p.evaluate(() => document.querySelector('#stripTiles').scrollLeft);
+  ok(sl1 < sl0 - 100, 'the wheel does not scroll the strip: ' + sl0 + ' -> ' + sl1);
   ok(await p.evaluate(() => { const b = document.querySelector('#strip').getBoundingClientRect(), t = document.querySelector('#tl').getBoundingClientRect(); return b.bottom <= t.bottom + 0.5 && document.querySelector('#strip').scrollHeight <= document.querySelector('#strip').clientHeight + 1; }), 'the strip grew out of its row');
   noErrors(p);
 }, { timeout: 120000 });
@@ -8571,4 +8578,31 @@ check('still: undoing an Open between projects with different picture counts is 
     return { open: D(JSON.stringify(A), JSON.stringify({ meta: { id: 'm2', name: 'B' }, objects: [] })), same: D(JSON.stringify(A), JSON.stringify({ ...A, frames: [] })) };
   });
   ok(!/picture/.test(r.open) && r.same === 'delete picture', JSON.stringify(r));
+});
+check('still: a press on a tile that leaves the strip and ends elsewhere leaves nothing behind', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); return [0, 1, 2].map(i => { S.setT(i); return S.still.take().id; }); });
+  await waitThumbs(p); await settle(p, 300);
+  const order = async () => (await picList(p)).map(f => f.id).join();
+  let t = await tilesOf(p);
+  const h0 = await histAt(p), vp = await p.locator('#c').boundingBox();
+  /* press on picture 1, leave the strip straight up (under 5 px sideways) and let go over the 3D view */
+  await p.mouse.move(t[0].x, t[0].y); await p.mouse.down();
+  for (let i = 1; i <= 8; i++) { await p.mouse.move(t[0].x + (i % 2), t[0].y - (t[0].y - (vp.y + vp.height / 2)) * i / 8); await p.waitForTimeout(16); }
+  await p.mouse.up(); await settle(p, 200);
+  /* a new picture still gets its small picture */
+  const id4 = await p.evaluate(() => { const S = window.__shotref; S.setT(2.5); return S.still.take().id; });
+  await p.waitForFunction(i => !!window.__shotref.still.thumb(i), id4, { timeout: 5000 }).catch(() => { throw new Error('small pictures stopped after the press ended outside the strip'); });
+  /* the mouse passes over the strip with no button held: nothing is lifted or moved */
+  await settle(p, 1500); t = await tilesOf(p);
+  for (let i = 0; i <= 10; i++) { await p.mouse.move(t[0].x + (t[2].x - t[0].x) * i / 10, t[0].y); await p.waitForTimeout(16); }
+  ok(!(await p.evaluate(() => !!document.querySelector('#stripTiles .ftile.lift'))), 'a tile follows the mouse with no button held');
+  const h1 = await histAt(p);
+  await p.evaluate(() => { window.__tileClicks = 0; document.querySelector('#stripTiles').addEventListener('click', e => { if (e.target.closest('.ftile .pick')) window.__tileClicks++; }); });
+  await p.mouse.click(t[1].x, t[1].y); await settle(p, 300);
+  ok(await p.evaluate(() => window.__tileClicks) === 1, 'a plain click does not arrive on the tile as a click');
+  ok(await order() === [...ids, id4].join(), 'a plain click reordered the strip: ' + await order());
+  ok((await histAt(p)).at === h1.at && h1.at === h0.at + 1, 'an undo step was made: ' + JSON.stringify([h0, h1, await histAt(p)]));
+  noErrors(p);
 });

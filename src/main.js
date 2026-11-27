@@ -26,8 +26,8 @@ import { TOUR_COPY } from './tour-copy.js';
  * lockedRun                      whileLocked's own work is running (withPic may run under its page lock): whileLocked
  * picAssetRev                    rises when photos and models arrive (boot restore, an Open, leaving practice): the small pictures are drawn again
  * picFlash, picFlashTimer,       the tile just taken (highlighted for a moment) and its timer, and the tile to scroll into view: takePicture, renderStrip;
- *   picScrollTo, stripPress,     a press or drag on a tile: wireStrip; the strip's picture ids when the prepared files were last pruned: renderStrip
- *   stripIds                     (the small pictures and their prepared photos and models live in consts: picThumbs, picPlates, picImages, picModels)
+ *   picScrollTo, stripPress,     a press or drag on a tile: wireStrip; the strip's copy texts when the prepared files were last pruned: renderStrip
+ *   stripSnaps                   (the small pictures and their prepared photos and models live in consts: picThumbs, picPlates, picImages, picModels)
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
@@ -5291,6 +5291,7 @@ function syncMode() {
   const tips = on ? { frame: 'Frame the shot (2)', export: 'Pictures to save (3)' } : { frame: 'Frame the shot and set the camera move (2)', export: 'Video, frames and images to export (3)' };
   $$('#stepSeg button').forEach(b => { const t = tips[b.dataset.step]; if (t && b.dataset.tip !== t) b.setAttribute('title', t); });
   putText($('#cbCopy'), on ? 'Copy picture' : 'Copy frame');
+  { const t = on ? 'Copy this picture to the clipboard (Ctrl+C)' : 'Copy this frame to the clipboard (Ctrl+C)'; if ($('#cbCopy').dataset.tip !== t) $('#cbCopy').setAttribute('title', t); }
   pathRev = -1; selBarKey = null; /* the camera and walk paths drawn in the 3D view and the selection toolbar are rebuilt */
 }
 /* switches the mode. No undo step and no unsaved mark; the autosave records it. */
@@ -5508,10 +5509,20 @@ function withPic(f, fn) {
 /* ---- small pictures: 240 px wide JPEG data: URLs in the picture's own shape, kept for the session (never saved), drawn a few at a
    time (picTick) and drawn again when the copy, its time, an output choice that shows in the picture, or the files it uses change ---- */
 const PIC_THUMB_W = 240;
-const picThumbs = new Map(); /* copy text -> Map(output key -> data: URL, '' when drawing failed) */
+/* copy text -> Map(time -> { key: the output it was drawn for, url: data: URL ('' when drawing failed), fails, rb: the list rebuild it
+   failed at }). Only the latest output is kept per picture; past 150 copies the least recently used goes first. */
+const picThumbs = new Map();
 const picPrepping = new Set(); /* copy texts whose files are being prepared */
-const picOutKey = f => { const s = state.settings; return [f.t, s.style, !!s.exportGrid, !!s.depthAuto, s.depthNear, s.depthFar, picAssetRev].join('|'); };
-function picThumbAt(f) { const m = picThumbs.get(f.snap); return m ? m.get(picOutKey(f)) : undefined; }
+const picOutKey = () => { const s = state.settings; return [s.style, !!s.exportGrid, !!s.depthAuto, s.depthNear, s.depthFar, picAssetRev].join('|'); };
+/* the drawn picture for this output, '' when it failed for good, undefined while it is to be drawn (a failure is tried again on a later
+   list rebuild, at most 3 times in all) */
+function picThumbAt(f) {
+  const m = picThumbs.get(f.snap), e = m && m.get(f.t);
+  if (!e || e.key !== picOutKey()) return undefined;
+  if (!e.url && e.fails < 3 && e.rb !== rebuilds) return undefined;
+  picThumbs.delete(f.snap); picThumbs.set(f.snap, m); /* most recently used last */
+  return e.url;
+}
 /* the cached small picture, null while it is not drawn yet (or could not be drawn) */
 const picThumb = f => (f && typeof f.snap === 'string' && picThumbAt(f)) || null;
 const picThumbsLeft = () => pics().filter(f => picThumbAt(f) === undefined && picReadable(f)).length;
@@ -5533,10 +5544,11 @@ function picTick() {
       continue;
     }
     if (drawn >= 2 || (drawn && performance.now() - t0 > 12)) break;
-    const url = withPic(f, () => picDraw(f));
-    let m = picThumbs.get(f.snap);
-    if (!m) { m = new Map(); picThumbs.set(f.snap, m); if (picThumbs.size > 150) picThumbs.delete(picThumbs.keys().next().value); }
-    m.set(picOutKey(f), url || '');
+    const url = withPic(f, () => picDraw(f)) || '', key = picOutKey(), m = picThumbs.get(f.snap) || new Map(), old = m.get(f.t);
+    const fails = url ? 0 : (old && old.key === key && !old.url ? old.fails : 0) + 1;
+    m.set(f.t, { key, url, fails, rb: rebuilds });
+    picThumbs.delete(f.snap); picThumbs.set(f.snap, m);
+    if (picThumbs.size > 150) picThumbs.delete(picThumbs.keys().next().value);
     drawn++;
   }
   if (drawn) renderStrip();
@@ -5545,7 +5557,7 @@ function picTick() {
 /* ---- the film strip: #strip in the footer, shown only in Still mode. #stripTake (only while no pane shows the camera; #cbTake above the
    picture otherwise), #stripTiles and #stripEmpty. A tile is the picture's number and small picture, with a menu button that comes
    forward on hover and focus; drag a tile along the strip to reorder (under 5 px is a click). ---- */
-let picFlash = null, picFlashTimer = 0, picScrollTo = null, stripPress = null, stripIds = '';
+let picFlash = null, picFlashTimer = 0, picScrollTo = null, stripPress = null, stripSnaps = [];
 const MORE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>';
 function picMenu(id) {
   const f = pics()[picIndex(id)]; if (!f) return [];
@@ -5559,8 +5571,12 @@ const picTile = id => h('div', { class: 'ftile', 'data-id': id, role: 'listitem'
   h('button', { class: 'pick' }, h('span', { class: 'num' }), h('img', { alt: '', draggable: 'false' }), h('span', { class: 'na' }, "Can't be opened")),
   h('button', { class: 'more', html: MORE_SVG }));
 function renderStrip() {
+  const list = pics();
+  if (list.length !== stripSnaps.length || list.some((f, i) => f.snap !== stripSnaps[i])) { /* a picture came, went or was replaced: forget files no picture uses */
+    stripSnaps = list.map(f => f.snap); if (!practicing) prunePicCaches();
+  }
   if (!isStill() || (stripPress && stripPress.moved)) return; /* Video mode hides it; a tile being dragged keeps its place */
-  const box = $('#stripTiles'), list = pics();
+  const box = $('#stripTiles');
   $('#strip').classList.toggle('empty', !list.length);
   const have = new Map([...box.children].map(el => [el.dataset.id, el]));
   list.forEach((f, i) => {
@@ -5581,8 +5597,6 @@ function renderStrip() {
     const el = [...box.children].find(x => x.dataset.id === picScrollTo); picScrollTo = null;
     if (el) { const l = el.offsetLeft, r = l + el.offsetWidth; if (r > box.scrollLeft + box.clientWidth) box.scrollLeft = r - box.clientWidth + 4; else if (l < box.scrollLeft) box.scrollLeft = Math.max(0, l - 4); }
   }
-  const ids = list.map(f => f.id).join();
-  if (ids !== stripIds) { stripIds = ids; if (!practicing) prunePicCaches(); }
 }
 function wireStrip() {
   const box = $('#stripTiles'), take = () => { if (isStill()) takePicture(); };
@@ -5594,6 +5608,7 @@ function wireStrip() {
   });
   box.addEventListener('pointermove', e => {
     const s = stripPress; if (!s || e.pointerId !== s.pid) return;
+    if (!(e.buttons & 1)) { stripEnd(s, false); return; } /* the button was let go somewhere this strip did not hear */
     if (!s.moved) {
       if (Math.abs(e.clientX - s.x0) < 5) return;
       s.moved = true; s.el.classList.add('lift'); hideMenu();
@@ -5604,16 +5619,25 @@ function wireStrip() {
     const r = box.getBoundingClientRect(); /* near an end: the strip scrolls */
     if (e.clientX < r.left + 28) box.scrollLeft -= 14; else if (e.clientX > r.right - 28) box.scrollLeft += 14;
   });
-  const end = (e, drop) => {
-    const s = stripPress; if (!s || e.pointerId !== s.pid) return;
+  const stripEnd = (s, drop) => {
+    if (stripPress !== s) return;
     stripPress = null; if (!s.moved) return;
     s.el.classList.remove('lift');
     if (!drop || !movePicture(s.id, [...box.children].indexOf(s.el))) renderStrip(); /* not moved after all: the tiles go back in strip order */
   };
+  const end = (e, drop) => { const s = stripPress; if (s && e.pointerId === s.pid) stripEnd(s, drop); };
   box.addEventListener('pointerup', e => end(e, true));
   box.addEventListener('pointercancel', e => end(e, false));
+  box.addEventListener('lostpointercapture', e => end(e, false));
+  /* a press that never became a drag may end anywhere on the page: it is forgotten there (a drag holds the pointer, so its own end comes here) */
+  for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => { const s = stripPress; if (s && !s.moved && e.pointerId === s.pid) stripPress = null; }, true);
+  box.addEventListener('wheel', e => { /* a mouse wheel scrolls the strip sideways when it holds more than it shows */
+    if (e.shiftKey || box.scrollWidth <= box.clientWidth + 1 || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault(); box.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? box.clientWidth : 1);
+  }, { passive: false });
   box.addEventListener('contextmenu', e => {
     const el = e.target.closest('.ftile'); if (!el) return;
+    if (stripPress && stripPress.moved) { e.preventDefault(); return; } /* not while a tile is being dragged */
     e.preventDefault(); showMenu(e.clientX, e.clientY, picMenu(el.dataset.id), $('.pick', el));
   });
   box.addEventListener('click', e => {
