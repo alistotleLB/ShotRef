@@ -31,6 +31,8 @@ import { TOUR_COPY } from './tour-copy.js';
  * stripClickAt                   a tile drag just ended (the click that follows it is not a look): wireStrip
  * looking, lookShown, lookTry    the picture shown large (an id, or null; never saved, never in undo): lookAt, stopLooking (and every guard that
  *                                calls stopLooking); what #lookImg holds and how often drawing it failed: lookTick
+ * stillEdit                      the person's own words in the Still Export prompt box (the Video box has promptEdit): cleared by lookAt, stopLooking, loadScene,
+ *                                replaceProject, enterPractice; kept across the mode switch
  * exStillKey                     what the Still Export panel was built for (its "not in a picture yet" line, Save all): propsExportStill, frame
  *                                (the written prompts of pictures are kept in the const stillPromptCache)
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
@@ -4415,7 +4417,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0); migrateAll();
+    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon();
     snapHold = false; if (snapLive > snapPruneAt) pruneSnapPool();
@@ -4871,13 +4873,24 @@ function sceneLine(times) {
   return props.length ? 'In the scene: ' + props.join(', ') + '.' : '';
 }
 /* the sky and light sentence, for the camera c0 */
-function lightLine(c0) {
+function lightLine(c0, still = false) { /* still: no "clouds drifting" (a drift is a motion) */
   const st = state.settings;
   const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
   const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
   const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
-  const sky = skyPhrase(st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
+  const sky = skyPhrase(still ? { ...st.clouds, drift: 'slow' } : st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
   return `${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}.`;
+}
+/* ", looking into the camera", ", looking at the man in a red top", or (facing: no eyeline set) ", facing the man in a red top" for a person at time t */
+function faceWords(o, t, facing) {
+  if (o.opts.lookAt) {
+    const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
+    return o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
+  }
+  if (!facing) return '';
+  const me = shownObj(o, t), yaw = me.r[1];
+  const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, t).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
+  return near ? `, facing ${theOf(describeObj(near.q))}` : '';
 }
 function writePrompt() {
   const st = state.settings, cam = state.camera, end = lastT(), out = [];
@@ -4913,14 +4926,7 @@ function writePrompt() {
         if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
       } else s += ` ${DOES[pose] || 'stands'}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
       for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || act.pose}`;
-      if (o.opts.lookAt) {
-        const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
-        s += o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
-      } else if (!moves && !par) {
-        const me = shownObj(o, 0), yaw = me.r[1];
-        const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, 0).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
-        if (near) s += `, facing ${theOf(describeObj(near.q))}`;
-      }
+      s += faceWords(o, 0, !moves && !par);
     }
     out.push(s + '.');
   }
@@ -4945,27 +4951,20 @@ function writeStillPrompt(t) {
     if (o.type === 'car') s += (o.keys.length > 1 ? ' is' : ' is parked') + ' in ' + placeWord(a.x);
     else {
       const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
-      if (par) s += ` rides in ${theOf(describeObj(par))}`;
+      if (par) s += ` sits in ${theOf(describeObj(par))}`;
       else s += ' ' + (walking ? (pose === 'run' ? 'runs' : 'walks') : DOES[pose] || 'stands') + ' in ' + placeWord(a.x);
-      if (o.opts.lookAt) {
-        const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
-        s += o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
-      } else if (!walking && !par) {
-        const me = shownObj(o, t), yaw = me.r[1];
-        const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, t).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
-        if (near) s += `, facing ${theOf(describeObj(near.q))}`;
-      }
+      s += faceWords(o, t, !walking && !par);
     }
     out.push(s + '.');
   }
   const scene = sceneLine([t]); if (scene) out.push(scene);
   if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
-  out.push(lightLine(lead.c0));
+  out.push(lightLine(lead.c0, true));
   out.push(st.aspect + '.');
   return out.join(' ');
 }
 /* the written prompt is worked out again only after an edit */
-let promptEdit = null, promptCache = { rev: -1, text: '' };
+let promptEdit = null, stillEdit = null, promptCache = { rev: -1, text: '' };
 function promptText() {
   if (promptCache.rev !== editRev) promptCache = { rev: editRev, text: writePrompt() };
   return promptCache.text;
@@ -5186,7 +5185,7 @@ function loadScene(ns, from = null) {
   if (state.frames) ns.frames = state.frames; else delete ns.frames;
   if (state.still === true) ns.still = true; else delete ns.still;
   if (from != null) ns.fromFrame = from; else delete ns.fromFrame;
-  state = ns; selected = null; selIds = []; promptEdit = null; shotEditId = null; shotBarKey = '';
+  state = ns; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; shotBarKey = '';
   migrateAll(); restore(snapshot());
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
   pathRev = -1; requestRender();
@@ -5367,7 +5366,7 @@ function setStill(on) {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
   if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
   if (on !== isStill()) {
-    setPlaying(false); if (pathMode) cancelPath(); stopLooking(); promptEdit = null; /* the prompt box is written for the other mode */
+    setPlaying(false); if (pathMode) cancelPath(); stopLooking();
     if (on) state.still = true; else delete state.still;
     uiDirty = true; propsDirty = true; requestRender(); autosave();
   }
@@ -5493,14 +5492,14 @@ function lookAt(id) {
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
   if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
-  if (looking !== id) { looking = id; picScrollTo = id; promptEdit = null; propsDirty = true; }
+  if (looking !== id) { looking = id; picScrollTo = id; stillEdit = null; propsDirty = true; }
   lookTry.key = ''; /* a draw that failed three times is tried again */
   syncLook(); uiDirty = true; requestRender();
   return true;
 }
 function stopLooking() {
   if (looking === null) return;
-  looking = null; lookShown = null; promptEdit = null; propsDirty = true; /* the Export step's prompt is the live set's again */
+  looking = null; lookShown = null; stillEdit = null; propsDirty = true; /* the Export step's prompt is the live set's again */
   const im = $('#lookImg'), ae = document.activeElement, inLook = !!(ae && ae.closest && ae.closest('#lookView'));
   im.removeAttribute('src'); delete im.dataset.pic; delete im.dataset.full;
   for (const el of $$('#stripTiles .ftile.on')) el.classList.remove('on'); /* now: the strip is not rebuilt in Video mode */
@@ -5867,7 +5866,7 @@ function stillPrompt(id = null) {
 }
 /* what the prompt box shows: the person's edit, else the picture on screen's written prompt (empty for a moment while its files load) */
 function stillBoxText() {
-  if (promptEdit != null) return promptEdit;
+  if (stillEdit != null) return stillEdit;
   const id = picOnScreen(), text = stillPrompt(id);
   if (text == null && id) {
     const f = pics()[picIndex(id)];
@@ -5888,11 +5887,12 @@ function propsExportStill(p) {
     many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
   const box = h('textarea', { class: 'promptbox', spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = stillBoxText();
-  box.addEventListener('input', () => { promptEdit = box.value; });
+  box.addEventListener('input', () => { stillEdit = box.value; });
   box.addEventListener('keydown', e => e.stopPropagation());
   p.append(sec('Prompt for the AI model', box,
-    h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt')),
-    h('p', { class: 'note' }, 'Written from the picture: framing, lens, who is where, and the light. Edit it freely; your edits stay until the picture changes.')));
+    h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
+      h('button', { id: 'xoRewrite', onclick: () => { stillEdit = null; box.value = stillBoxText(); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
+    h('p', { class: 'note' }, 'Written from the picture: framing, lens, who is where, and the light. Edit it freely; your edits stay until the picture changes or you press Rewrite.')));
 }
 /* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
 async function picRender(f) {
@@ -5932,10 +5932,12 @@ function copyPicture() {
 async function saveAllPictures() {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
   if (!pics().length) return false;
+  const liveOut = liveInPicture() < 0; /* asked at the press: the newest setup is not in the zip */
   const r = await whileLocked(buildPictureZip);
   if (!r) return false;
-  const res = await saveFile(nameFrom(['pictures']) + '.zip', r.blob);
-  if (res && res.ok && r.skipped.length) toast(skippedWords(r.skipped, 'zip'), null, 'bad');
+  const res = await saveFile(nameFrom(['pictures']) + '.zip', r.blob, true);
+  if (res.ok) toast([`Saved ${res.name || nameFrom(['pictures']) + '.zip'}`, r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok');
+  else if (!res.canceled) toast("Couldn't save the file. Try again.", 4000, 'bad');
   return true;
 }
 const skippedWords = (s, where) => s.length === 1 ? `Picture ${s[0]} could not be made, so it is not in the ${where}.` : `Pictures ${s.slice(0, -1).join(', ')} and ${s[s.length - 1]} could not be made, so they are not in the ${where}.`;
@@ -5944,9 +5946,10 @@ async function buildPictureZip() {
   const list = pics().slice(), files = [], texts = [], skipped = [];
   for (const [i, f] of list.entries()) {
     let r = null, prompt = null;
-    try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; } catch (e) { console.error(e); }
-    if (!r || prompt == null) { skipped.push(i + 1); continue; }
-    files.push({ name: 'picture-' + picNo(i) + '.png', data: new Uint8Array(await r.blob.arrayBuffer()) });
+    let data = null;
+    try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; if (r && prompt != null) data = new Uint8Array(await r.blob.arrayBuffer()); } catch (e) { console.error(e); }
+    if (!data) { skipped.push(i + 1); continue; } /* named in the red message at the end */
+    files.push({ name: 'picture-' + picNo(i) + '.png', data });
     texts.push(`Picture ${i + 1}\n${prompt}\n`);
   }
   if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
@@ -5988,6 +5991,7 @@ async function buildStillSheet() {
   }
   if (skipped.length === list.length) { toast('None of the pictures could be made. Try a smaller export size.', null, 'bad'); return null; }
   sheetBlob = await canvasBlob(c);
+  if (!sheetBlob) { toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); return null; }
   return { url: c.toDataURL('image/png'), skipped };
 }
 
@@ -6068,7 +6072,7 @@ function copyImage(blobP, word, size, saveName) {
   }).catch(async () => {
     const blob = await blobP; if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
     const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-    $('#copyImg').src = url; copyBlob = blob; copyName = saveName; $('#mCopyT').textContent = 'Copy this ' + word.toLowerCase(); openModal('mCopy');
+    $('#copyImg').src = url; copyBlob = blob; copyName = saveName; $('#mCopyT').textContent = 'Copy this ' + word.toLowerCase(); $('#copyImg').alt = word === 'Picture' ? 'Current picture' : 'Current camera frame'; openModal('mCopy');
   });
 }
 let copyBlob = null, copyName = null;
@@ -6250,14 +6254,14 @@ function enterPractice(force) {
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
     state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), hi, doc: platform.getDoc(),
-    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', promptEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
+    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', promptEdit, stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
     ed: { p: edCam.position.clone(), tg: edControls.target.clone() },
     top: { init: topInit, p: topCam.position.clone(), zoom: topCam.zoom, tg: topControls.target.clone() },
   };
   platform.hold(true);
   snapHold = true; /* the undo pool must keep the real history's take copies: the practice history refers to none of them */
   try {
-    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0);
+    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0);
     groundDirty = false; groundMigrate.clear();
     hist = [snapshot()]; histDoc = [practicing.doc]; hi = 0; /* undo stops here */
     resetEditorCam(); topInit = false;
@@ -6274,7 +6278,7 @@ function leavePractice() {
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
   focusPick = false; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
-  state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; shotEditId = p.shotEditId; setTime(p.T);
+  state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T);
   hist = p.hist; histDoc = p.histDoc; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
   edCam.position.copy(p.ed.p); edControls.target.copy(p.ed.tg);
@@ -7262,7 +7266,7 @@ function wire() {
     else if ((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey) goStep(['build', 'frame', 'export'][+k - 1]);
     else if (k === 'k') addKeySel();
     else if (k === 'f') focusSel();
-    else if (k === 'p') exportPNG(T);
+    else if (k === 'p') { if (isStill()) savePicture(picOnScreen()); else exportPNG(T); }
     else if (k === 'delete' || k === 'backspace') deleteSel();
     else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else select(null); }
     else if (k === 'home') setTime(0);

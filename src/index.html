@@ -238,7 +238,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #stripReplace{flex:none}
 #stripAll{flex:none}
 /* while a picture is looked at, Take picture and Replace beside "Looking at picture 3" give way */
-#app.looking #stripTake,#app.looking #stripReplace{display:none!important}
+#app.looking #stripTake,#app.looking #stripReplace{visibility:hidden} /* hidden, not removed: the tiles stay where they are for a quick second click */
 /* the info pill: "Live set · from picture 2" stays whole, the shot description shortens if the pane is narrow */
 #app.still #hud>span:first-child{flex:none}
 #app.still #hud .shotdesc{overflow:hidden;text-overflow:ellipsis}

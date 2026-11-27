@@ -8521,7 +8521,6 @@ check('still: dragging a tile reorders the strip (an undo step); the tile\'s men
   /* under 5 px is a click: nothing moves */
   await p.mouse.move(t[0].x, t[0].y); await p.mouse.down(); await p.mouse.move(t[0].x + 3, t[0].y); await p.mouse.up(); await settle(p, 200);
   ok(await order() === ids.join() && (await histAt(p)).at === h0.at, 'a 3 px drag moved a picture');
-  await p.keyboard.press('Escape'); await settle(p, 250); t = await tilesOf(p); /* that click looked at picture 1: Take picture gives way to the label meanwhile, so the tiles moved */
   await p.mouse.move(t[0].x, t[0].y); await p.mouse.down();
   for (let i = 1; i <= 12; i++) { await p.mouse.move(t[0].x + (t[2].r + 12 - t[0].x) * i / 12, t[0].y); await p.waitForTimeout(16); }
   await p.mouse.up(); await settle(p, 300);
@@ -8983,7 +8982,7 @@ check('still: the Export step shows only picture actions', async ({ open }) => {
   ok(await p.evaluate(() => !!document.getElementById('xoSummary') && !!document.getElementById('xoChange') && document.getElementById('xoChange').textContent === 'Change'), 'no summary line or Change');
   ok(/^1920×1080 · 16:9 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
   ok(JSON.stringify(s.heads) === '["Export","Pictures","Prompt for the AI model"]', 'sections: ' + s.heads.join());
-  ok(JSON.stringify(s.btns) === '["Change","Save picture","Copy picture","Copy prompt"]', 'buttons: ' + JSON.stringify(s.btns));
+  ok(JSON.stringify(s.btns) === '["Change","Save picture","Copy picture","Copy prompt","Rewrite from scene"]', 'buttons: ' + JSON.stringify(s.btns));
   ok(s.box && s.box.length > 20, 'the prompt box is empty');
   /* back in Video: the panel is exactly what it was */
   await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 400);
@@ -9221,12 +9220,13 @@ check('still: the contact sheet has every picture with its number and fits frame
 }, { timeout: 90000 });
 check('still: the still prompt has no move or duration words', async ({ open }) => {
   const p = await open(); await settle(p, 600);
-  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setClouds({ drift: 'breezy' }); }); await settle(p, 400); /* a breezy sky: the Video prompt says the clouds drift, the still one must not */
   const v1 = await p.evaluate(() => window.__shotref.promptText());
+  ok(/clouds drifting/.test(v1), 'setup: no drifting clouds in the Video prompt: ' + v1);
   ok(/seconds\.$/.test(v1) && /camera/.test(v1), 'setup: the Video prompt lost its move and length: ' + v1);
   await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setT(2); }); await settle(p, 300);
   const t = await p.evaluate(() => window.__shotref.still.prompt(null));
-  const bad = /\b(seconds?|slowly|quickly|constant speed|eas(e|ing)|then at|pushes|pulls|pans|tilts|tracks|dollies|trucks|orbits|handheld|static camera|the camera (moves|is static))\b/i.exec(t) || /\d\s?s\b/.exec(t);
+  const bad = /\b(seconds?|slowly|quickly|constant speed|eas(e|ing)|then at|pushes|pulls|pans|tilts|tracks|dollies|trucks|orbits|handheld|static camera|drift(ing)?|the camera (moves|is static))\b/i.exec(t) || /\d\s?s\b/.exec(t);
   ok(!bad, 'a move or duration word in the still prompt: "' + (bad && bad[0]) + '": ' + t);
   ok(/\b(shot|close-up|wide)\b/i.test(t) && /\d+mm/.test(t) && /\b(man|woman)\b/.test(t) && /\b(light|sun|overcast|daylight)\b/i.test(t), 'the still prompt misses the shot size, lens, people or light: ' + t);
   ok(/16:9\.$/.test(t), 'the still prompt does not end with the aspect ratio: ' + t.slice(-40));
@@ -9287,8 +9287,10 @@ check('still: while looking, Take picture and Replace beside the label are hidde
   for (const v of ['editor', 'top']) {
     await p.evaluate(x => window.__shotref.setView(x), v); await settle(p, 300);
     ok(await shownEl(p, '#stripTake') && await shownEl(p, '#stripReplace'), v + ': setup: the strip buttons are not on screen');
+    const before = (await tilesOf(p)).map(x => Math.round(x.l));
     await p.evaluate(i => window.__shotref.still.look(i), ids.b); await settle(p, 300);
     ok(!(await shownEl(p, '#stripTake')) && !(await shownEl(p, '#stripReplace')), v + ': Take picture or Replace is on screen while looking');
+    ok(JSON.stringify((await tilesOf(p)).map(x => Math.round(x.l))) === JSON.stringify(before), v + ': the tiles moved when looking began: ' + JSON.stringify(before) + ' -> ' + JSON.stringify((await tilesOf(p)).map(x => Math.round(x.l))));
     await p.evaluate(() => window.__shotref.still.stopLooking()); await settle(p, 300);
     ok(await shownEl(p, '#stripTake') && await shownEl(p, '#stripReplace'), v + ': the strip buttons did not come back');
   }
@@ -9319,3 +9321,130 @@ check('still: while looking, the Aspect row is disabled and shows the picture\'s
   a = await aspect(); ok(a.v === '16:9' && !a.dis, 'the Aspect row after looking: ' + JSON.stringify(a));
   noErrors(p);
 }, { timeout: 60000 });
+/* ---- still mode, task 5 fix round 1 ---- */
+check('still: a Video prompt edit survives a visit to Still, and the Still box never shows it', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  await exStep(p);
+  await p.fill('#props textarea.promptbox', 'My Video words for Kling.');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  let box = (await exProps(p)).box;
+  ok(box !== 'My Video words for Kling.' && box === await p.evaluate(() => window.__shotref.still.prompt(null)), 'the Still box shows the Video edit or no written prompt: ' + box);
+  await p.fill('#props textarea.promptbox', 'My Still words.');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 400);
+  ok((await exProps(p)).box === 'My Video words for Kling.', 'the Video box lost its edit: ' + (await exProps(p)).box);
+  await p.click('#xoPack');
+  const z = await downloads(p).wait('.zip', 30000);
+  ok(readZip(z.bytes).find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8') === 'My Video words for Kling.\n', 'currentPrompt() is not the Video edit');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  ok((await exProps(p)).box === 'My Still words.', 'the Still edit was lost by the switch: ' + (await exProps(p)).box);
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: Rewrite from scene is in the Still prompt section and brings back the written prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); }); await settle(p, 400);
+  await exStep(p);
+  const written = await p.evaluate(() => window.__shotref.still.prompt(null));
+  ok((await exProps(p)).btns.includes('Rewrite from scene'), 'no Rewrite from scene: ' + (await exProps(p)).btns.join());
+  const q = await p.evaluate(() => (document.querySelector('#props .promptbox').closest('.sec').querySelector('.qtip') || {}).dataset.q);
+  ok(/Edit it freely; your edits stay until the picture changes or you press Rewrite\.$/.test(q || ''), 'the note: ' + q);
+  for (const typed of ['Typed words.', '']) {
+    await p.fill('#props textarea.promptbox', typed);
+    await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = S.state.settings.style === 'clay' ? 'shaded' : 'clay'; S.changed(true, true); }); await settle(p, 300);
+    ok((await exProps(p)).box === typed, 'an output change lost the edit "' + typed + '"');
+    await p.click('#xoRewrite'); await settle(p, 200);
+    ok((await exProps(p)).box === written && await toastText(p) === 'Prompt rewritten from the scene', 'Rewrite did not bring the written prompt back: ' + (await exProps(p)).box.slice(0, 60));
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: the sky in the still prompt never drifts; the Video prompt still says so', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.setClouds({ cover: 0.4, drift: 'breezy' }); }); await settle(p, 300);
+  const v = await p.evaluate(() => window.__shotref.promptText());
+  ok(/clouds drifting/.test(v), 'setup: the Video prompt does not say the clouds drift: ' + v);
+  for (const d of ['breezy', 'fast']) {
+    const t = await p.evaluate(d => { const S = window.__shotref; S.setClouds({ drift: d }); S.still.set(true); return S.still.prompt(null); }, d);
+    ok(!/drift/i.test(t) && /cloud|sky/i.test(t), d + ': the still prompt: ' + t);
+  }
+  noErrors(p);
+});
+check('still: Save all says in its one saved message when the live set is not in a picture, wherever it is pressed', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(TOAST_LOG);
+  await p.evaluate(() => window.__shotref.state.settings.size = 1280);
+  const press = async () => { await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; }); await p.click('#stripAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600); return p.evaluate(() => ({ all: window.__toasts.filter(t => /^Saved |not in a picture/.test(t)), now: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') })); };
+  let r = await press();
+  ok(r.all.length === 1 && /^Saved shotref-pictures-.*\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
+  await paintLive(p, ids.o, '#ff8000'); await settle(p, 300);
+  r = await press();
+  ok(r.all.length === 1 && /^Saved shotref-pictures-\S+\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
+  await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a);
+  r = await press();
+  ok(r.all.length === 1 && /not in the zip\.$/.test(r.all[0]) && (await lookInfo(p)).looking === ids.a, 'while looking: ' + JSON.stringify(r));
+  await p.keyboard.press('3'); await settle(p, 300); await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; });
+  await p.click('#xsAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600);
+  ok((await p.evaluate(() => window.__toasts.filter(t => /not in a picture/.test(t)))).length === 1, 'the panel\'s Save all does not say it');
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: the P key saves the picture on screen in Still mode and the frame in Video mode', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); S.newShot(false); S.still.set(true); S.setView('editor'); }); await settle(p, 400);
+  await blurAll(p); await p.keyboard.press('p');
+  let f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'Still mode: ' + f.name);
+  await p.evaluate(() => { window.__shotref.still.set(false); window.__dl.length = 0; }); await settle(p, 300);
+  await blurAll(p); await p.keyboard.press('p');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-Shot_2-frame0001-shaded-/.test(f.name), 'Video mode: ' + f.name);
+  noErrors(p);
+});
+check('still: a person in a car "sits in" it in the still prompt, and "rides in" it in the Video prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('empty');
+    const car = S.addObject('car', null, false, [0, 0, 0]), man = S.addObject('person', null, false, [0, 0, 0]);
+    S.attachTo(man.id, car.id);
+    const c = S.state.camera; c.base = { p: [0, 1.6, 6], tg: [0, 0.9, 0], f: 35, roll: 0, fd: 6 }; c.keys = []; S.changed(true, true);
+    const v = S.promptText(); S.still.set(true);
+    return { v, s: S.still.prompt(null) };
+  });
+  ok(/rides in the .*car/.test(r.v), 'Video prompt: ' + r.v);
+  ok(/sits in the .*car/.test(r.s) && !/rides/.test(r.s), 'still prompt: ' + r.s);
+  noErrors(p);
+});
+check('still: copying a picture to the window fallback says picture, and Copy frame still says frame', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { navigator.clipboard.write = async () => { throw new Error('refused'); }; window.__shotref.still.set(true); }); await settle(p, 300);
+  await p.keyboard.press('Control+c');
+  await p.waitForFunction(() => !document.querySelector('#mCopy').classList.contains('hidden'), null, { timeout: 8000 });
+  let r = await p.evaluate(() => ({ t: document.querySelector('#mCopyT').textContent, alt: document.querySelector('#copyImg').alt }));
+  ok(r.t === 'Copy this picture' && r.alt === 'Current picture', 'Still: ' + JSON.stringify(r));
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
+  await p.keyboard.press('Control+c');
+  await p.waitForFunction(() => !document.querySelector('#mCopy').classList.contains('hidden'), null, { timeout: 8000 });
+  r = await p.evaluate(() => ({ t: document.querySelector('#mCopyT').textContent, alt: document.querySelector('#copyImg').alt }));
+  ok(r.t === 'Copy this frame' && r.alt === 'Current camera frame', 'Video: ' + JSON.stringify(r));
+  noErrors(p);
+});
+check('still: a failure while making the zip or the sheet gives a plain message, never a silent stop', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await lookSetup(p, 'editor');
+  await p.evaluate(TOAST_LOG);
+  await p.keyboard.press('3'); await settle(p, 300);
+  /* the second picture's bytes can't be read */
+  await p.evaluate(() => { window.__n = 0; const o = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { return ++window.__n === 2 ? Promise.reject(new Error('no bytes')) : o.call(this); }; });
+  await p.click('#xsAll');
+  const z = await downloads(p).wait('.zip', 40000);
+  ok(readZip(z.bytes).map(f => f.name).join() === 'picture-01.png,picture-03.png,prompts.txt', 'files: ' + readZip(z.bytes).map(f => f.name).join());
+  await settle(p, 500);
+  ok(await p.evaluate(() => /Picture 2 could not be made/.test(document.querySelector('#toast').textContent) && document.querySelector('#toast').classList.contains('bad')), 'no red message naming picture 2: ' + await toastText(p));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked');
+  /* the sheet's PNG can't be made */
+  await p.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (cb) { cb(null); }; });
+  await p.click('#xsSheet'); await settle(p, 1500);
+  ok(await p.evaluate(() => document.querySelector('#mSheet').classList.contains('hidden') && /Could not make the contact sheet/.test(document.querySelector('#toast').textContent) && document.querySelector('#toast').classList.contains('bad')), 'the sheet: ' + await toastText(p));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after the sheet');
+  noPageErrors(p);
+}, { timeout: 90000 });
