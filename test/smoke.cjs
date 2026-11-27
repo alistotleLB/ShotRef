@@ -8546,6 +8546,7 @@ check('still: dragging a tile reorders the strip (an undo step); the tile\'s men
   await p.mouse.click(t[2].x, t[2].y, { button: 'right' }); await settle(p, 150);
   await p.click('#ctxMenu [data-cmd="picback"]'); await settle(p, 300);
   ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'Go back to this setup did not load picture 3');
+  t = await tilesOf(p); /* Replace picture 3 now sits beside Take picture, so the tiles moved along */
   await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
   await p.click('#ctxMenu [data-cmd="picdel"]'); await settle(p, 300);
   ok(await order() === [ids[2], ids[0]].join(), 'Delete did not remove picture 1: ' + await order());
@@ -8606,3 +8607,350 @@ check('still: a press on a tile that leaves the strip and ends elsewhere leaves 
   ok((await histAt(p)).at === h1.at && h1.at === h0.at + 1, 'an undo step was made: ' + JSON.stringify([h0, h1, await histAt(p)]));
   noErrors(p);
 });
+/* ---- still mode, task 4: looking at a picture, going back to its setup, Replace ---- */
+/* three pictures of one person filling the frame: red, blue, green; the live set is the green one (picture 3) */
+const lookSetup = async (p, v = 'camera') => {
+  await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  const ids = await p.evaluate(x => {
+    const S = window.__shotref, o = S.addObject('person', null, false, [0, 0, 0], q => { q.color = '#ff2020'; });
+    const c = S.state.camera; c.base = { p: [0, 1.2, 1.4], tg: [0, 1.2, 0], f: 85, roll: 0, fd: 1.4 }; c.keys = []; S.changed(true, true);
+    S.still.set(true); S.setView(x); S.select(null);
+    const a = S.still.take().id; o.color = '#2040ff'; S.changed(true, true); const b = S.still.take().id; o.color = '#20ff20'; S.changed(true, true); const g = S.still.take().id;
+    return { o: o.id, a, b, c: g };
+  }, v);
+  await waitThumbs(p); await settle(p, 200);
+  return ids;
+};
+const lookInfo = p => p.evaluate(() => {
+  const S = window.__shotref, lv = document.querySelector('#lookView'), im = document.querySelector('#lookImg'), L = document.querySelector('#left'), R = document.querySelector('#right');
+  const shown = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  return { shown: shown(lv), looking: S.still.looking ? S.still.looking() : undefined, label: shown(lv) ? document.querySelector('#lookLabel').textContent : null,
+    buttons: lv ? [...lv.querySelectorAll('button')].filter(shown).map(b => b.textContent.trim()) : [], orange: lv ? lv.querySelectorAll('.primary').length : -1,
+    src: im ? im.getAttribute('src') || '' : '', nw: im ? im.naturalWidth : 0, nh: im ? im.naturalHeight : 0, pic: im ? im.dataset.pic || '' : '', full: im ? im.dataset.full === '1' : false,
+    leftInert: L.inert, rightInert: R.inert, leftDim: L.classList.contains('dim'), rightDim: R.classList.contains('dim'), leftOp: +getComputedStyle(L).opacity, rightOp: +getComputedStyle(R).opacity,
+    on: [...document.querySelectorAll('#stripTiles .ftile.on')].map(t => t.dataset.id) };
+});
+/* the large picture of that frame is drawn and shown */
+const waitBig = (p, id) => p.waitForFunction(i => { const S = window.__shotref, im = document.querySelector('#lookImg'); return !!im && S.still.looking() === i && im.dataset.pic === i && im.dataset.full === '1' && (im.getAttribute('src') || '').startsWith('data:image/') && im.complete && im.naturalWidth > 300; }, id, { timeout: 15000, polling: 100 }).catch(() => { throw new Error('the large picture of ' + id + ' was not shown within 15 s'); });
+const notLooking = (i, what) => { ok(!i.shown && i.looking === null, what + ': still looking ' + JSON.stringify([i.shown, i.looking])); ok(!i.leftInert && !i.rightInert && !i.leftDim && !i.rightDim, what + ': a panel stays inert or dimmed ' + JSON.stringify([i.leftInert, i.rightInert, i.leftDim, i.rightDim])); ok(!i.on.length, what + ': a tile stays chosen'); };
+const liveText = p => p.evaluate(() => JSON.stringify({ s: window.__shotref.state, T: window.__shotref.T }));
+const isRed = c => c[0] > c[1] + 60 && c[0] > c[2] + 60, isBlue = c => c[2] > c[0] + 60 && c[2] > c[1] + 30, isGreen = c => c[1] > c[0] + 60 && c[1] > c[2] + 60;
+const clickTile = async (p, n) => { const t = await tilesOf(p); await p.mouse.click(t[n].x, t[n].y + 8); await settle(p, 150); };
+check('still: clicking a tile shows that picture large with "Looking at picture 2" and three buttons; the live set does not change', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  const s0 = await liveText(p), h0 = await histAt(p);
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  let i = await lookInfo(p);
+  ok(i.shown && i.looking === ids.b, 'not looking at picture 2: ' + JSON.stringify([i.shown, i.looking]));
+  ok(i.label === 'Looking at picture 2', 'label: ' + i.label);
+  ok(JSON.stringify(i.buttons) === '["Go back to this setup","Save picture","Back to live set"]' && i.orange === 0, 'buttons: ' + JSON.stringify(i.buttons) + ', orange ' + i.orange);
+  ok(i.src.startsWith('data:image/') && isBlue(await pixelOf(p, i.src)), 'the large picture is not picture 2 (blue): ' + await pixelOf(p, i.src));
+  ok(JSON.stringify(i.on) === JSON.stringify([ids.b]), 'the looked-at tile is not chosen: ' + JSON.stringify(i.on));
+  const g = await p.evaluate(() => { const R = s => document.querySelector(s).getBoundingClientRect(), a = R('#lookView'), v = R('#vp'), m = R('#lookImg'); return { cover: Math.abs(a.left - v.left) < 1 && Math.abs(a.top - v.top) < 1 && Math.abs(a.right - v.right) < 1 && Math.abs(a.bottom - v.bottom) < 1, inside: m.left >= v.left - 0.5 && m.right <= v.right + 0.5 && m.bottom <= v.bottom + 0.5, dpr: devicePixelRatio, mw: m.width - 32, mh: m.height - 16 }; });
+  ok(g.cover && g.inside, 'the looking view does not cover the 3D view: ' + JSON.stringify(g));
+  ok(Math.abs(i.nw / i.nh - 16 / 9) < 0.02 && Math.max(i.nw, i.nh) <= 1920 && (Math.abs(i.nw - g.mw * g.dpr) < 3 || Math.abs(i.nh - g.mh * g.dpr) < 3), 'the picture is not drawn at the size it is shown: ' + JSON.stringify([i.nw, i.nh, g]));
+  ok(await liveText(p) === s0, 'looking changed the live set');
+  await p.keyboard.press('ArrowRight'); await waitBig(p, ids.c);
+  i = await lookInfo(p); ok(i.label === 'Looking at picture 3' && isGreen(await pixelOf(p, i.src)), 'Right did not show picture 3: ' + i.label);
+  await p.keyboard.press('ArrowRight'); await settle(p, 200);
+  ok((await lookInfo(p)).looking === ids.c, 'Right went past the last picture');
+  for (let n = 0; n < 3; n++) { await p.keyboard.press('ArrowLeft'); await settle(p, 120); }
+  await waitBig(p, ids.a);
+  i = await lookInfo(p); ok(i.label === 'Looking at picture 1' && isRed(await pixelOf(p, i.src)), 'Left did not stop at picture 1: ' + i.label);
+  /* a window resize draws it again at the new size */
+  const nw0 = i.nw; await p.setViewportSize({ width: 1100, height: 700 });
+  await p.waitForFunction(w => { const im = document.querySelector('#lookImg'); return im.dataset.full === '1' && im.complete && im.naturalWidth > 300 && Math.abs(im.naturalWidth - w) > 20; }, nw0, { timeout: 15000 }).catch(() => { throw new Error('the resize did not draw the picture again'); });
+  ok((await lookInfo(p)).looking === ids.a, 'the resize ended looking');
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'Esc');
+  await clickTile(p, 2); await waitBig(p, ids.c);
+  await p.click('#lookLive'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'Back to live set');
+  ok(await liveText(p) === s0, 'the live set changed');
+  const h1 = await histAt(p); ok(h1.at === h0.at && h1.n === h0.n, 'looking made an undo step');
+  ok(await p.evaluate(() => !('looking' in window.__shotref.state) && !JSON.stringify(window.__shotref.stateForSave()).includes('looking')), 'looking is saved');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: while looking, nothing edits the hidden live set', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(i => window.__shotref.select(i), ids.o); await settle(p, 200);
+  const gizmoOn = () => p.evaluate(() => { const b = document.querySelector('#vpRight [data-g].on'); return b ? b.dataset.g : null; });
+  const s0 = await liveText(p), h0 = await histAt(p), gm0 = await gizmoOn();
+  await clickTile(p, 0); await waitBig(p, ids.a);
+  let i = await lookInfo(p);
+  ok(i.leftInert && i.leftDim && i.leftOp < 0.75, 'the left panel is not inert and dimmed: ' + JSON.stringify([i.leftInert, i.leftDim, i.leftOp]));
+  ok(i.rightInert && i.rightDim && i.rightOp < 0.75, 'the right panel is not inert and dimmed: ' + JSON.stringify([i.rightInert, i.rightDim, i.rightOp]));
+  for (const k of ['Delete', 'Backspace', 'ArrowUp', 'ArrowDown', 'w', 'e', 'r', 'k', 'f', 'g', 't', 'c', 'p', 'Control+d', 'Control+v', 'Control+a', 'Control+g', 'Control+l', ' ']) { await p.keyboard.press(k); await settle(p, 60); }
+  const vp = await p.locator('#vp').boundingBox(), pos = await p.evaluate(i => { const S = window.__shotref, v = S.viewOf(i); return S.project(v.p[0], v.p[1] + 0.8, v.p[2]); }, ids.o);
+  for (const [x, y] of [[vp.x + vp.width / 2, vp.y + vp.height / 2], pos, [vp.x + vp.width - 30, vp.y + 20], [vp.x + 40, vp.y + vp.height - 20]]) {
+    await p.mouse.click(x, y); await p.mouse.dblclick(x, y); await p.mouse.click(x, y, { button: 'right' }); await settle(p, 80);
+    ok(!(await p.evaluate(() => document.querySelector('#ctxMenu').style.display === 'block')), 'a right-click on the 3D view opened its menu');
+    await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 60, y + 30, { steps: 4 }); await p.mouse.up(); await p.mouse.wheel(0, 200); await settle(p, 60);
+  }
+  i = await lookInfo(p);
+  ok(i.looking === ids.a && i.shown, 'a key or a click ended looking: ' + JSON.stringify([i.looking, i.shown]));
+  ok(await liveText(p) === s0, 'a key or a click edited the hidden live set');
+  const gm1 = await gizmoOn();
+  ok(gm1 === gm0 && (await histAt(p)).at === h0.at, 'W, E or R changed the arrows, or an undo step was made: ' + JSON.stringify([gm0, gm1]));
+  /* the Export step keeps looking and leaves the right panel live; Build and Frame end it */
+  await p.keyboard.press('3'); await settle(p, 300);
+  i = await lookInfo(p);
+  ok(i.looking === ids.a && i.shown && !i.rightInert && !i.rightDim && i.leftInert && i.leftDim, 'the Export step: ' + JSON.stringify([i.looking, i.rightInert, i.rightDim, i.leftInert]));
+  await p.keyboard.press('1'); await settle(p, 200); notLooking(await lookInfo(p), 'key 1');
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  await p.keyboard.press('2'); await settle(p, 200); notLooking(await lookInfo(p), 'key 2');
+  await clickTile(p, 1); await p.click('#stepSeg [data-step="build"]'); await settle(p, 200); notLooking(await lookInfo(p), 'the Build pill');
+  for (const sel of ['#viewSeg [data-v="editor"]', '#viewSeg [data-v="top"]', '#viewSeg [data-v="camera"]', '#bSplit']) {
+    await clickTile(p, 1); ok((await lookInfo(p)).looking === ids.b, 'setup: not looking before ' + sel);
+    await p.click(sel); await settle(p, 200); notLooking(await lookInfo(p), sel);
+  }
+  /* Ctrl+Z works and leaves looking */
+  await clickTile(p, 1); const h1 = await histAt(p);
+  await keyZ(p); await settle(p, 200);
+  notLooking(await lookInfo(p), 'Ctrl+Z');
+  ok((await histAt(p)).at === h1.at - 1, 'Ctrl+Z did not undo while looking');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: looking ends cleanly when its picture or the project goes away', async ({ open }) => {
+  const p = await open(); await settle(p, 900);
+  let ids = await lookSetup(p);
+  await clickTile(p, 1);
+  await p.evaluate(i => window.__shotref.still.del(i), ids.b); await settle(p, 200);
+  notLooking(await lookInfo(p), 'deleting that picture');
+  /* deleting another picture keeps looking and renumbers the label */
+  await clickTile(p, 1); ok((await lookInfo(p)).label === 'Looking at picture 2', 'setup: not looking at the green picture as 2');
+  await p.evaluate(i => window.__shotref.still.del(i), ids.a); await settle(p, 200);
+  let i = await lookInfo(p); ok(i.looking === ids.c && i.label === 'Looking at picture 1', 'deleting another picture: ' + JSON.stringify([i.looking, i.label]));
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  /* undo past its taking: look at the newest picture, then undo its taking from the Undo button */
+  const id4 = await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 70; S.changed(true, true); return S.still.take().id; });
+  await settle(p, 300); await clickTile(p, 1); ok((await lookInfo(p)).looking === id4, 'setup: not looking at the newest picture');
+  await p.click('#bUndo'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'undo of its taking');
+  ok(!(await picList(p)).some(f => f.id === id4), 'setup: the undo did not remove the picture');
+  /* the mode switch */
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before the mode switch');
+  await p.click('#modeSeg [data-mode="video"]'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'switching to Video');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before set(false)');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
+  notLooking(await lookInfo(p), 'set(false)');
+  /* a starter set, a tour and the practice stage */
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before the starter set');
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 300);
+  notLooking(await lookInfo(p), 'opening a starter set');
+  ids = await lookSetup(p);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before the tour');
+  await p.evaluate(() => window.__shotref.startTour('basic')); await settle(p, 300);
+  notLooking(await lookInfo(p), 'starting the quick tour');
+  await p.evaluate(() => window.__shotref.tour.end('skip')); await settle(p, 300);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before practice');
+  ok(await p.evaluate(() => window.__shotref.practice.enter()), 'setup: practice did not start');
+  await settle(p, 200); notLooking(await lookInfo(p), 'the practice stage');
+  ok(await p.evaluate(i => window.__shotref.still.look(i), ids.a) === false, 'looking started on the practice stage');
+  await p.evaluate(() => window.__shotref.practice.leave()); await settle(p, 300);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: going back with nothing untaken asks nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 2, 'setup: the live set is not picture 3');
+  await clickTile(p, 0); await waitBig(p, ids.a);
+  await p.click('#lookBack'); await settle(p, 300);
+  ok(!(await shownEl(p, '#mConfirm')), 'going back asked a question');
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids.a && await p.evaluate(() => window.__shotref.still.inPicture()) === 0, 'Go back to this setup did not load picture 1');
+  notLooking(await lookInfo(p), 'after going back');
+  ok(await p.evaluate(i => window.__shotref.still.goBack(i), ids.b) === true, 'goBack(picture 2) did not load at once');
+  ok(!(await shownEl(p, '#mConfirm')) && await p.evaluate(() => window.__shotref.state.fromFrame) === ids.b, 'goBack(picture 2) asked or did not load');
+  noErrors(p);
+});
+check('still: going back with an untaken set asks, and each of the three answers does what it says', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  await nudgeCam(p); await settle(p, 200);
+  const before = await stateOf(p), T0 = await p.evaluate(() => window.__shotref.T), strip0 = await picList(p), live0 = await liveText(p);
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === -1, 'setup: the live set is in a picture');
+  const ask = async () => {
+    await clickTile(p, 1); await waitBig(p, ids.b);
+    await p.click('#lookBack'); await p.waitForSelector('#mConfirm:not(.hidden)');
+    const d = await p.evaluate(() => ({ title: document.querySelector('#cfTitle').textContent, text: document.querySelector('#cfText').textContent, buttons: [...document.querySelectorAll('#mConfirm .btns button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim()) }));
+    ok(d.title === 'You changed the set since your last picture.', 'title: ' + d.title);
+    ok(d.text === 'Going back to picture 2 replaces the set on stage.', 'text: ' + d.text);
+    ok(JSON.stringify(d.buttons) === '["Cancel","Don\'t keep it","Take picture first"]', 'buttons: ' + JSON.stringify(d.buttons));
+  };
+  /* Cancel */
+  await ask(); const h0 = await histAt(p);
+  await p.click('#mConfirm [data-close]'); await settle(p, 200);
+  ok(await liveText(p) === live0 && (await histAt(p)).at === h0.at, 'Cancel changed something');
+  const i = await lookInfo(p); ok(i.looking === ids.b && i.shown, 'Cancel ended looking');
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  /* Don't keep it */
+  await ask();
+  await p.click('#cfAlt'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids.b && await p.evaluate(() => window.__shotref.still.inPicture()) === 1, "Don't keep it did not load picture 2");
+  ok(canon(await picList(p)) === canon(strip0), "Don't keep it changed the strip");
+  notLooking(await lookInfo(p), "after Don't keep it");
+  await keyZ(p); await settle(p, 200);
+  ok(canon(await stateOf(p)) === canon(before) && await p.evaluate(() => window.__shotref.T) === T0, 'Ctrl+Z did not return the untaken set exactly');
+  /* Take picture first */
+  await ask(); const h1 = await histAt(p);
+  await p.click('#cfOk'); await settle(p, 300);
+  const strip1 = await picList(p);
+  ok(strip1.length === 4 && canon(strip1.slice(0, 3)) === canon(strip0), 'Take picture first: the strip is not one longer: ' + strip1.length);
+  const want = { ...before }; for (const k of ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame']) delete want[k];
+  ok(canon(JSON.parse(strip1[3].snap)) === canon(want) && strip1[3].t === T0, 'the new picture is not the set that was live');
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids.b && await p.evaluate(() => window.__shotref.still.inPicture()) === 1, 'Take picture first did not then load picture 2');
+  ok((await histAt(p)).at === h1.at + 2, 'take and go back are not two undo steps');
+  notLooking(await lookInfo(p), 'after Take picture first');
+  await keyZ(p); await settle(p, 200);
+  const s2 = await stateOf(p);
+  ok((s2.frames || []).length === 4 && !('fromFrame' in s2), 'one Ctrl+Z did not keep the new picture: ' + JSON.stringify([(s2.frames || []).length, s2.fromFrame]));
+  const a = { ...s2 }, b = { ...before }; delete a.frames; delete b.frames;
+  ok(canon(a) === canon(b) && await p.evaluate(() => window.__shotref.T) === T0 && await p.evaluate(() => window.__shotref.still.inPicture()) === 3, 'one Ctrl+Z did not return the previous set');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: after going back the label reads "Live set · from picture 2" and Replace picture 2 sits beside Take picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  const rep = () => p.evaluate(() => { const b = document.querySelector('#cbReplace'), s = document.querySelector('#stripReplace'), on = e => !!e && e.getClientRects().length > 0;
+    return { cb: on(b), st: on(s), text: b ? b.textContent.trim() : '', stText: s ? s.textContent.trim() : '', tip: b ? b.dataset.tip || b.title : '', primary: !!(b && b.classList.contains('primary')) || !!(s && s.classList.contains('primary')), hud: document.querySelector('#hud').textContent, take: on(document.querySelector('#cbTake')), stake: on(document.querySelector('#stripTake')) }; });
+  let r = await rep();
+  ok(!r.cb && !r.st && /^Live set(?! ·)/.test(r.hud), 'before going back: ' + JSON.stringify(r));
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.b); await settle(p, 300);
+  r = await rep();
+  ok(r.cb && r.take && r.text === 'Replace picture 2' && !r.primary && r.tip === 'Put this setup in place of picture 2', 'Replace picture 2: ' + JSON.stringify(r));
+  ok(r.hud.startsWith('Live set · from picture 2'), 'the label: ' + r.hud);
+  const g = await p.evaluate(() => { const a = document.querySelector('#cbTake').getBoundingClientRect(), b = document.querySelector('#cbReplace').getBoundingClientRect(); return { a: [a.left, a.right, a.top], b: [b.left, b.right, b.top], next: document.querySelector('#cbTake').nextElementSibling.id }; });
+  ok(g.next === 'cbReplace' && g.b[0] >= g.a[1] - 0.5, 'Replace does not sit beside Take picture: ' + JSON.stringify(g));
+  /* no pane shows the camera: it sits beside the strip's Take picture */
+  await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300);
+  r = await rep(); ok(!r.cb && r.st && r.stake && r.stText === 'Replace picture 2', 'editor view: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300);
+  /* Replace swaps that picture's copy for the live set */
+  await nudgeCam(p); await settle(p, 150);
+  const old = (await picList(p))[1].snap;
+  await p.click('#cbReplace'); await settle(p, 300);
+  r = await rep();
+  ok((await picList(p))[1].snap !== old && await p.evaluate(() => window.__shotref.still.inPicture()) === 1, 'Replace did not swap picture 2');
+  ok(!r.cb && !r.st && !/from picture/.test(r.hud), 'the button stays after Replace: ' + JSON.stringify(r));
+  /* loading another setup renames it; Take picture adds a new one and the button goes */
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.a); await settle(p, 200);
+  ok((await rep()).text === 'Replace picture 1', 'setup: ' + (await rep()).text);
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.c); await settle(p, 200);
+  ok((await rep()).text === 'Replace picture 3', 'loading another setup did not rename it: ' + (await rep()).text);
+  await p.click('#cbTake'); await settle(p, 300);
+  ok((await picList(p)).length === 4 && !(await rep()).cb, 'Take picture did not take or the button stays');
+  /* deleting picture 2 removes it; undo and redo of the go-back */
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.b); await settle(p, 200);
+  ok((await rep()).cb, 'setup: no Replace after going back');
+  await p.evaluate(i => window.__shotref.still.del(i), ids.b); await settle(p, 200);
+  r = await rep(); ok(!r.cb && !/from picture/.test(r.hud), 'deleting picture 2 kept the button: ' + JSON.stringify(r));
+  await keyZ(p); await settle(p, 200); ok((await rep()).text === 'Replace picture 2' && (await rep()).cb, 'undoing the delete did not bring it back');
+  await keyZ(p); await settle(p, 200); ok(!(await rep()).cb, 'undoing the go-back kept the button');
+  await keyZ(p, true); await settle(p, 200); ok((await rep()).cb && (await rep()).text === 'Replace picture 2', 'redo did not bring the button back');
+  /* the label follows a reorder */
+  await p.evaluate(i => window.__shotref.still.move(i, 2), ids.b); await settle(p, 200);
+  r = await rep(); ok(r.text === 'Replace picture 3' && r.hud.startsWith('Live set · from picture 3') && r.tip === 'Put this setup in place of picture 3', 'after a reorder: ' + JSON.stringify(r));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: undo and redo through take, go back, edit, replace, delete, reorder return every state exactly', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 500);
+  await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.setView('camera'); }); await settle(p, 200);
+  const snap = async () => canon(await stateOf(p));
+  const states = [await snap()], names = [];
+  const step = async (name, fn) => {
+    const at0 = (await histAt(p)).at;
+    await p.evaluate(fn); await settle(p, 150);
+    const asked = await shownEl(p, '#mConfirm');
+    ok(asked === /asks/.test(name), name + (asked ? ' asked a question' : ' did not ask'));
+    if (asked) { await p.click('#cfAlt'); await settle(p, 200); }
+    ok((await histAt(p)).at === at0 + 1, name + ' is not one undo step: ' + ((await histAt(p)).at - at0));
+    states.push(await snap()); names.push(name);
+  };
+  const edit = () => { const S = window.__shotref; S.state.camera.base.f += 4; S.state.camera.base.p[0] += 0.3; S.changed(true, true); };
+  await step('take', () => window.__shotref.still.take());
+  await step('edit', edit);
+  await step('take', () => window.__shotref.still.take());
+  await step('go back (nothing untaken)', () => window.__shotref.still.goBack(window.__shotref.state.frames[0].id));
+  await step('edit', edit);
+  await step('replace', () => window.__shotref.still.replace(window.__shotref.state.fromFrame));
+  await step('edit the light', () => { const S = window.__shotref; S.state.settings.tod = 9; S.changed(true, true); });
+  await step('take', () => window.__shotref.still.take());
+  await step('reorder', () => window.__shotref.still.move(window.__shotref.state.frames[2].id, 0));
+  await step('edit', edit);
+  await step("go back (asks: don't keep it)", () => window.__shotref.still.goBack(window.__shotref.state.frames[1].id));
+  await step('delete', () => window.__shotref.still.del(window.__shotref.state.frames[2].id));
+  ok(states.length === 13 && new Set(states).size === 13, 'setup: the 12 steps do not give 13 different states: ' + new Set(states).size);
+  for (let i = 12; i > 0; i--) { await keyZ(p); await settle(p, 60); ok(await snap() === states[i - 1], 'undo of step ' + i + ' (' + names[i - 1] + ') gives another state'); }
+  for (let i = 1; i <= 12; i++) { await keyZ(p, true); await settle(p, 60); ok(await snap() === states[i], 'redo of step ' + i + ' (' + names[i - 1] + ') gives another state'); }
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: an animated project used in Still and switched back is unchanged', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.newShot(); S.setT(0.5); }); await settle(p, 300);
+  const rest = () => p.evaluate(() => { const s = window.__shotref.stateForSave(); for (const k of ['frames', 'still', 'fromFrame']) delete s[k]; return JSON.stringify(s); });
+  const o = JSON.parse(await rest());
+  ok(o.takes.length === 2 && o.shots.length === 2 && o.objects.some(x => x.keys.length > 1), 'setup: no second take, shot or animation');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 200);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.setT(1); const a = S.still.take().id; S.setT(2.5); const b = S.still.take().id; S.setT(3.5); return [a, b]; });
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === -1, 'setup: the live set at 3.5 s is in a picture');
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids[0]); await p.waitForSelector('#mConfirm:not(.hidden)');
+  await p.click('#cfAlt'); await settle(p, 300);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - 1) < 1e-9 && await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'going back did not load picture 1');
+  await keyZ(p); await settle(p, 200);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - 3.5) < 1e-9, 'undo did not return the playhead');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  const now = JSON.parse(await rest());
+  for (const k of new Set([...Object.keys(o), ...Object.keys(now)])) ok(canon(now[k]) === canon(o[k]), 'Still mode changed ' + k);
+  ok((await picList(p)).length === 2, 'the strip is not kept in Video mode');
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: going back to or loading a picture whose copy can\'t be read is refused and changes nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const good = JSON.stringify({ settings: {}, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [], plate: null });
+  await openFile(p, 'bad.shotref', projectText({ still: true, frames: [{ id: 'fbad', snap: 'not json', t: 0 }, { id: 'fgood', snap: good, t: 0 }] }));
+  await p.waitForFunction(() => (window.__shotref.state.frames || []).length === 2); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 200);
+  await nudgeCam(p); await settle(p, 200); /* the live set is in no picture, so a question would come if it were not refused */
+  for (const how of ['goBack', 'load', 'look']) {
+    const s0 = await liveText(p), strip0 = await picList(p), h0 = await histAt(p);
+    await p.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    const r = await p.evaluate(h => window.__shotref.still[h]('fbad'), how); await settle(p, 200);
+    const t = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, bad: document.querySelector('#toast').classList.contains('bad') }));
+    ok(r === false, how + ' returned ' + r);
+    if (how !== 'look') ok(t.text === "That picture's setup couldn't be opened." && t.bad, how + ' message: ' + JSON.stringify(t));
+    ok(!(await shownEl(p, '#mConfirm')), how + ' asked a question');
+    ok(await liveText(p) === s0 && canon(await picList(p)) === canon(strip0) && (await histAt(p)).at === h0.at && (await histAt(p)).n === h0.n, how + ' changed the scene, the strip or undo');
+    notLooking(await lookInfo(p), how);
+  }
+  noErrors(p);
+});
+check('still: take, replace, delete, reorder and load do nothing while an export runs or the practice stage shows', async ({ open }) => {
+  const p = await open(); await settle(p, 900);
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.size = 640; s.duration = 1; S.changed(true); S.still.set(true); S.still.take(); S.setT(0.5); S.still.take(); S.state.camera.base.f += 3; S.changed(true, true); window.__realIds = S.state.frames.map(x => x.id); }); await settle(p, 300);
+  const tryAll = () => p.evaluate(() => {
+    const S = window.__shotref, real = window.__realIds;
+    const now = () => JSON.stringify({ s: S.state, T: S.T, h: S.history.at, n: S.history.length });
+    const before = now();
+    const out = [S.still.take(), S.still.replace(real[0]), S.still.del(real[0]), S.still.move(real[0], 1), S.still.load(real[1]), S.still.goBack(real[1]), S.still.look(real[1])].map(v => v && typeof v === 'object' ? 'frame' : v);
+    return { out, same: before === now(), dialog: !document.querySelector('#mConfirm').classList.contains('hidden') };
+  });
+  await p.evaluate(() => { window.__shotref.exportVideo(); });
+  const r = await tryAll();
+  ok(r.out.every(v => !v) && r.same && !r.dialog, 'during an export: ' + JSON.stringify(r));
+  await p.waitForFunction(() => window.__shotref.still.set(true), null, { timeout: 50000, polling: 300 });
+  await p.keyboard.press('Escape'); await settle(p, 300);
+  const real0 = await liveText(p), h0 = await histAt(p);
+  ok(await p.evaluate(() => window.__shotref.practice.enter()), 'setup: practice did not start'); await settle(p, 300);
+  const q = await tryAll();
+  ok(q.out.every(v => !v) && q.same && !q.dialog, 'on the practice stage: ' + JSON.stringify(q));
+  await p.evaluate(() => window.__shotref.practice.leave()); await settle(p, 300);
+  ok(await liveText(p) === real0 && (await histAt(p)).at === h0.at, 'the real scene or its undo changed');
+  noErrors(p);
+}, { timeout: 90000 });

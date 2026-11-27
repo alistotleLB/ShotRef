@@ -28,6 +28,9 @@ import { TOUR_COPY } from './tour-copy.js';
  * picFlash, picFlashTimer,       the tile just taken (highlighted for a moment) and its timer, and the tile to scroll into view: takePicture, renderStrip;
  *   picScrollTo, stripPress,     a press or drag on a tile: wireStrip; the strip's copy texts when the prepared files were last pruned: renderStrip
  *   stripSnaps                   (the small pictures and their prepared photos and models live in consts: picThumbs, picPlates, picImages, picModels)
+ * stripClickAt                   a tile drag just ended (the click that follows it is not a look): wireStrip
+ * looking, lookShown, lookTry    the picture shown large (an id, or null; never saved, never in undo): lookAt, stopLooking (and every guard that
+ *                                calls stopLooking); what #lookImg holds and how often drawing it failed: lookTick
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
@@ -546,8 +549,8 @@ function showState() {
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
 const changeLabel = (word, before, after) => { const d = describeChange(before, after); return d ? word + ': ' + d : word; };
-function undo() { if (exporting) return; if (hi > 0) { hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1])); } }
-function redo() { if (exporting) return; if (hi < hist.length - 1) { hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi])); } }
+function undo() { if (exporting) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1])); } }
+function redo() { if (exporting) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi])); } }
 /* ---- autosave ----
    localStorage 'shotref.autosave' = { state, assets: {}, assetIds: [...], v: 2 } (small).
    Photos and models go to IndexedDB (db 'shotref', store 'assets', key = asset id).
@@ -2018,6 +2021,7 @@ function frame(now) {
   if (go) tickUI();
   peekTick(now); /* the move preview draws after the main view, offscreen */
   picTick(); /* Still mode: the film strip's small pictures, a few per frame */
+  lookTick(); /* the picture being looked at, drawn large */
 }
 
 /* ============================== camera moves ============================== */
@@ -2406,7 +2410,7 @@ function syncFold() {
 let foldNavs = 0; /* counts those deliberate navigations (a tour that ends because of another action checks whether that action navigated) */
 const foldForStep = () => { foldNavs++; leftFold = currentStep() !== 'build'; syncFold(); };
 /* a deliberate view change (View buttons, C, T, Look through camera, Back to editor) */
-function navView(v) { setView(v); foldForStep(); }
+function navView(v) { stopLooking(); setView(v); foldForStep(); }
 /* the strip's two buttons and « */
 function openLeft(tab) { leftFold = false; if (tab) setLeftTab(tab); syncFold(); }
 function foldLeft() { leftFold = true; syncFold(); }
@@ -3295,7 +3299,8 @@ function tickUI() {
   const camUI = view === 'camera' || splitOn();
   { /* Take picture sits above the picture when a pane shows the camera, else on the strip (a strip scrolled to its end stays there) */
     const st = $('#strip'), tl = $('#stripTiles');
-    if (st.classList.contains('camup') !== camUI) { const end = tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 2; st.classList.toggle('camup', camUI); if (end) tl.scrollLeft = tl.scrollWidth; } }
+    if (st.classList.contains('camup') !== camUI) { const end = tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 2; st.classList.toggle('camup', camUI); if (end) tl.scrollLeft = tl.scrollWidth; }
+    syncReplace(); }
   if (camUI) { const en = camEnds(); $('#cbStart').classList.toggle('on', en.s); $('#cbEnd').classList.toggle('on', en.e); putText($('#cbStart'), (en.s ? '✓ ' : '') + 'Set start'); putText($('#cbEnd'), (en.e ? '✓ ' : '') + 'Set end'); $('#cbRec').classList.toggle('on', !!rec); }
   const L = lastT(), W = laneW();
   putStyle($('#tlHead'), 'left', (168 + T / L * W) + 'px');
@@ -3305,7 +3310,7 @@ function tickUI() {
   const hint = $('#hint');
   putStyle(hint, 'display', pref('showHints') ? '' : 'none');
   if (camUI) {
-    putHTML($('#hud'), `<span><b>CAMERA</b></span><span class="shotdesc">${describeShot(true)}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="rec">● PLAY</span>' : ''}`);
+    putHTML($('#hud'), `<span><b>${isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${describeShot(true)}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="rec">● PLAY</span>' : ''}`);
     putStyle($('#hud'), 'display', 'flex');
   } else putStyle($('#hud'), 'display', 'none');
   /* the overlays sit over the half they belong to */
@@ -3351,6 +3356,7 @@ function tickUI() {
 const currentStep = () => selected === 'export' || openModals().some(m => m.id === 'mExport') ? 'export' : view === 'camera' || selected === 'camera' || selected === 'target' ? 'frame' : 'build';
 function goStep(s) {
   if (exporting || rec) return;
+  if (s !== 'export') stopLooking(); /* the Export step acts on the picture being looked at */
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
   if (s === 'build') { if (view === 'camera') setView(lastWorkView); if (selected === 'camera' || selected === 'target' || selected === 'export') select(null); setLeftTab('add'); }
@@ -4395,6 +4401,7 @@ function buildState(fill) {
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false) {
   floatQuiet = quiet;
+  stopLooking(); /* the picture being looked at belongs to the project being left */
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
   if (practicing) endPracticeFirst(() => {}); /* every caller asks first; this keeps a missed one from mixing the two scenes */
   recentFlush(); /* the project being left, if it has edits the list does not have */
@@ -5300,7 +5307,7 @@ function setStill(on) {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
   if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
   if (on !== isStill()) {
-    setPlaying(false); if (pathMode) cancelPath();
+    setPlaying(false); if (pathMode) cancelPath(); stopLooking();
     if (on) state.still = true; else delete state.still;
     uiDirty = true; propsDirty = true; requestRender(); autosave();
   }
@@ -5368,6 +5375,7 @@ function replacePicture(id) {
 function deletePicture(id) {
   if (exporting || practicing) return false;
   const i = picIndex(id); if (i < 0) return false;
+  if (looking === id) stopLooking();
   state.frames = state.frames.filter(f => f.id !== id);
   if (!state.frames.length) delete state.frames;
   if (state.fromFrame === id) delete state.fromFrame;
@@ -5391,12 +5399,118 @@ function loadPicture(id) {
   if (exporting || practicing || rec) return false;
   const i = picIndex(id); if (i < 0) return false;
   const f = state.frames[i], ns = picState(f);
-  if (!ns) { toast("That picture couldn't be opened.", null, 'bad'); return false; }
+  if (!ns) { toast(PIC_UNREAD, null, 'bad'); return false; }
   stampStepTime();
   loadScene(ns, f.id); setTime(f.t);
   pushHistory(); syncTopUI();
   toast('Back to picture ' + (i + 1) + "'s setup");
   return true;
+}
+const PIC_UNREAD = "That picture's setup couldn't be opened.";
+/* "Go back to this setup": loads the picture's copy. When the live set is in no picture, the app's own dialog asks first: Take picture
+   first (two undo steps, so undoing the go-back keeps the new picture), Don't keep it, or Cancel. Looking ends once it has loaded.
+   Returns true when it loaded, false when refused, null while the question is open. */
+function goBack(id) {
+  if (exporting || practicing || rec) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  if (!picReadable(state.frames[i])) { toast(PIC_UNREAD, null, 'bad'); return false; }
+  const load = () => { if (picIndex(id) < 0 || !loadPicture(id)) return false; stopLooking(); return true; };
+  if (liveInPicture() >= 0) return load();
+  confirmBox('You changed the set since your last picture.', 'Going back to picture ' + (i + 1) + ' replaces the set on stage.',
+    () => { if (picIndex(id) >= 0 && takePicture()) load(); }, 'Take picture first', { label: "Don't keep it", cb: load });
+  return null;
+}
+
+/* ---- looking at a picture: #lookView covers the whole 3D view (both halves in split view) with the picture drawn large, one label and
+   three buttons. The live set does not change while looking: the left panel is inert and dimmed, the right one too unless the Export
+   step shows (it acts on the picture being looked at), the key handler lets only a few keys through, and everything that changes what
+   is on stage or which screen shows calls stopLooking() first. An export's page lock does not end it. ---- */
+let looking = null, lookShown = null, lookTry = { key: '', snap: null, fails: 0, prep: null, size: '', since: 0 };
+function lookAt(id) {
+  if (!isStill() || exporting || practicing || rec) return false;
+  const f = pics()[picIndex(id)];
+  if (!f || !picReadable(f)) return false;
+  if (placing) cancelPlacing();
+  if (pathMode) cancelPath();
+  if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
+  if (looking !== id) { looking = id; picScrollTo = id; }
+  syncLook(); uiDirty = true; requestRender();
+  return true;
+}
+function stopLooking() {
+  if (looking === null) return;
+  looking = null; lookShown = null;
+  const im = $('#lookImg'), ae = document.activeElement, inLook = !!(ae && ae.closest && ae.closest('#lookView'));
+  im.removeAttribute('src'); delete im.dataset.pic; delete im.dataset.full;
+  for (const el of $$('#stripTiles .ftile.on')) el.classList.remove('on'); /* now: the strip is not rebuilt in Video mode */
+  syncLook(); uiDirty = true; requestRender();
+  if (inLook) { try { canvas.focus({ preventScroll: true }); } catch (e) { } } /* its button is gone: the keyboard stays on the page */
+}
+/* Left and Right: the neighbouring picture that can be opened; nothing past the ends */
+function lookStep(d) {
+  const list = pics();
+  for (let j = picIndex(looking) + d; j >= 0 && j < list.length; j += d) if (picReadable(list[j])) { lookAt(list[j].id); return; }
+}
+/* applies `looking` to the page; a picture that went away (deleted, undone, another project, Video mode, practice) ends it */
+function syncLook() {
+  if (looking !== null) { const f = pics()[picIndex(looking)]; if (!isStill() || practicing || !f || !picReadable(f)) { stopLooking(); return; } }
+  const on = looking !== null, rOff = on && selected !== 'export', L = $('#left'), R = $('#right'), lv = $('#lookView');
+  if (lv.hidden === on) lv.hidden = !on;
+  if (L.inert !== on) { L.inert = on; L.classList.toggle('dim', on); }
+  if (R.inert !== rOff) { R.inert = rOff; R.classList.toggle('dim', rOff); }
+  if (on) putText($('#lookLabel'), 'Looking at picture ' + (picIndex(looking) + 1));
+}
+/* once per animation frame: the large picture is drawn at the size it is shown (device pixels, long side at most 1920) through withPic,
+   after prepPic, and again when the picture, the window size or an output choice changes. Until it is drawn (files still loading, or
+   withPic can't run now) the tile's small picture stands in; never a picture of another frame. A resize waits for the size to settle. */
+function lookTick() {
+  syncLook();
+  if (looking === null) return;
+  const f = pics()[picIndex(looking)], im = $('#lookImg');
+  const bw = im.clientWidth - 32, bh = im.clientHeight - 16; /* the image box inside its padding (CSS) */
+  if (bw < 8 || bh < 8) return;
+  const dpr = window.devicePixelRatio || 1, pw = Math.round(bw * dpr), ph = Math.round(bh * dpr), out = picOutKey(), size = pw + 'x' + ph, now = performance.now();
+  const s = lookShown, same = !!s && s.id === f.id && s.snap === f.snap && s.t === f.t;
+  if (same && s.out === out && s.size === size) return;
+  if (!same) {
+    const url = picThumb(f) || '';
+    if (im.dataset.pic !== f.id || im.dataset.full !== '0' || (im.getAttribute('src') || '') !== url) { if (url) im.setAttribute('src', url); else im.removeAttribute('src'); im.dataset.pic = f.id; im.dataset.full = '0'; }
+  }
+  if (lookTry.size !== size) { lookTry.size = size; lookTry.since = now; }
+  if (same && s.out === out && now - lookTry.since < 150) return; /* only the size changed: wait until it settles */
+  const key = f.id + '|' + f.t + '|' + out + '|' + size;
+  if (lookTry.key !== key || lookTry.snap !== f.snap) { lookTry.key = key; lookTry.snap = f.snap; lookTry.fails = 0; }
+  if (lookTry.fails >= 3) return; /* drawing failed: the small picture stays */
+  if ((exporting && !lockedRun) || cmpBusy || swapping || practicing || rec || pilotActive) return; /* withPic can't run now: a later frame tries again */
+  const n = picNeeds(f.snap), ready = n && picReady(n);
+  if (!ready) {
+    if (n && lookTry.prep !== f.snap) { const sn = f.snap; lookTry.prep = sn; prepPic(f).finally(() => { if (lookTry.prep === sn) lookTry.prep = null; }); }
+    return;
+  }
+  const url = withPic(f, () => lookDraw(pw, ph));
+  if (!url) { lookTry.fails++; return; }
+  im.setAttribute('src', url); im.dataset.pic = f.id; im.dataset.full = '1';
+  lookShown = { id: f.id, snap: f.snap, t: f.t, out, size };
+}
+/* inside withPic: the picture in its own frame shape, fitted whole in bw x bh device pixels */
+function lookDraw(bw, bh) {
+  const ar = arOf(state.settings.aspect);
+  let w = Math.min(bw, bh * ar), hh = w / ar;
+  const k = Math.min(1, 1920 / Math.max(w, hh)); w *= k; hh *= k;
+  w = Math.max(2, Math.round(w / 2) * 2); hh = Math.max(2, Math.round(hh / 2) * 2);
+  const r = getExportRenderer(w, hh);
+  renderExportFrame(r, T, w, hh);
+  return r.domElement.toDataURL('image/jpeg', 0.92);
+}
+/* "Live set" above the picture, "Live set · from picture 2" after going back; Replace picture 2 beside Take picture while that lasts */
+const fromIndex = () => state.fromFrame ? picIndex(state.fromFrame) : -1;
+const liveLabel = () => { const i = fromIndex(); return i >= 0 ? 'Live set · from picture ' + (i + 1) : 'Live set'; };
+function syncReplace() {
+  const i = isStill() ? fromIndex() : -1, app = $('#app');
+  if (app.classList.contains('rep') !== i >= 0) app.classList.toggle('rep', i >= 0);
+  if (i < 0) return;
+  const text = 'Replace picture ' + (i + 1), tip = 'Put this setup in place of picture ' + (i + 1);
+  for (const b of [$('#cbReplace'), $('#stripReplace')]) { putText(b, text); if (b.dataset.tip !== tip && b.getAttribute('title') !== tip) b.setAttribute('title', tip); }
 }
 
 /* ---- drawing a picture's scene ----
@@ -5557,13 +5671,13 @@ function picTick() {
 /* ---- the film strip: #strip in the footer, shown only in Still mode. #stripTake (only while no pane shows the camera; #cbTake above the
    picture otherwise), #stripTiles and #stripEmpty. A tile is the picture's number and small picture, with a menu button that comes
    forward on hover and focus; drag a tile along the strip to reorder (under 5 px is a click). ---- */
-let picFlash = null, picFlashTimer = 0, picScrollTo = null, stripPress = null, stripSnaps = [];
+let picFlash = null, picFlashTimer = 0, picScrollTo = null, stripPress = null, stripSnaps = [], stripClickAt = 0;
 const MORE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>';
 function picMenu(id) {
   const f = pics()[picIndex(id)]; if (!f) return [];
   const del = { id: 'picdel', label: 'Delete', danger: true, fn: () => deletePicture(id) };
   if (!picReadable(f)) return [del];
-  return [{ id: 'picback', label: 'Go back to this setup', fn: () => loadPicture(id) },
+  return [{ id: 'picback', label: 'Go back to this setup', fn: () => goBack(id) },
     { id: 'picsave', label: 'Save picture', fn: () => { } }, /* saving a picture comes with the Export step */
     '-', del];
 }
@@ -5584,7 +5698,7 @@ function renderStrip() {
     if (!el) el = picTile(f.id);
     const good = picReadable(f), url = good ? picThumb(f) : null, n = String(i + 1), img = $('img', el), pick = $('.pick', el), more = $('.more', el);
     putText($('.num', el), n);
-    el.classList.toggle('bad', !good); el.classList.toggle('new', f.id === picFlash);
+    el.classList.toggle('bad', !good); el.classList.toggle('new', f.id === picFlash); el.classList.toggle('on', f.id === looking);
     if (url) { if (img.getAttribute('src') !== url) img.setAttribute('src', url); } else if (img.hasAttribute('src')) img.removeAttribute('src');
     const label = good ? 'Picture ' + n : 'Picture ' + n + ", can't be opened", tip = good ? 'Go back, save or delete' : 'Delete it';
     if (pick.getAttribute('aria-label') !== label) pick.setAttribute('aria-label', label);
@@ -5599,8 +5713,14 @@ function renderStrip() {
   }
 }
 function wireStrip() {
-  const box = $('#stripTiles'), take = () => { if (isStill()) takePicture(); };
+  /* Take picture and Replace act on the live set, so they show it (a picture being looked at gives way first) */
+  const box = $('#stripTiles'), take = () => { if (isStill()) { stopLooking(); takePicture(); } };
+  const rep = () => { if (isStill() && state.fromFrame) { stopLooking(); replacePicture(state.fromFrame); } };
   $('#cbTake').onclick = take; $('#stripTake').onclick = take;
+  $('#cbReplace').onclick = rep; $('#stripReplace').onclick = rep;
+  $('#lookBack').onclick = () => { if (looking !== null) goBack(looking); };
+  $('#lookSave').onclick = () => { }; /* saving a picture comes with the Export step */
+  $('#lookLive').onclick = stopLooking;
   box.addEventListener('pointerdown', e => {
     const el = e.target.closest('.ftile');
     if (e.button !== 0 || !el || e.target.closest('.more')) return;
@@ -5622,6 +5742,7 @@ function wireStrip() {
   const stripEnd = (s, drop) => {
     if (stripPress !== s) return;
     stripPress = null; if (!s.moved) return;
+    stripClickAt = performance.now(); /* the click that may follow a drag is not a look */
     s.el.classList.remove('lift');
     if (!drop || !movePicture(s.id, [...box.children].indexOf(s.el))) renderStrip(); /* not moved after all: the tiles go back in strip order */
   };
@@ -5641,7 +5762,12 @@ function wireStrip() {
     e.preventDefault(); showMenu(e.clientX, e.clientY, picMenu(el.dataset.id), $('.pick', el));
   });
   box.addEventListener('click', e => {
-    const more = e.target.closest('.more'); if (!more) return; /* a click on the picture itself does nothing yet */
+    const more = e.target.closest('.more');
+    if (!more) { /* a click on the picture shows it large */
+      const pick = e.target.closest('.pick');
+      if (pick && performance.now() - stripClickAt > 300) lookAt(pick.closest('.ftile').dataset.id);
+      return;
+    }
     if (menuBtn === more && performance.now() - menuClosedAt < 250) { menuBtn = null; return; }
     const r = more.getBoundingClientRect();
     showMenu(r.left, r.top, picMenu(more.closest('.ftile').dataset.id), more);
@@ -5896,6 +6022,7 @@ function enterPractice(force) {
   catch (e) { console.error('ShotRef: could not make the practice stage', e); return false; }
   flushAutosave(); /* the real scene's pending autosave goes out now: a reload during practice reopens it */
   if (menuOpen()) hideMenu();
+  stopLooking();
   focusPick = false; canvas.style.cursor = ''; setPlaying(false);
   const lt = $('#leftTabs .on');
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
@@ -5959,7 +6086,7 @@ function runStops(stops, opts = {}) {
   if (openModals().length) { toast('Close the open window first.', null, 'bad'); return null; }
   const { onEnd, canKey, ui, interactive } = opts;
   /* Esc goes to the app first when it has something to cancel */
-  const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || (canKey ? canKey(e) : false));
+  const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || !!looking || (canKey ? canKey(e) : false));
   tourHandle = runTour({ stops, ui: ui || TOUR_COPY.ui, interactive: !!interactive, canKey: appCanEsc, paused: () => openModals().length > 0, onEnd: reason => { tourHandle = null; requestRender(); if (onEnd) onEnd(reason); } });
   requestRender();
   return tourHandle;
@@ -6031,6 +6158,7 @@ const tourRefusal = () => exporting ? 'Wait for the export to finish.' : openMod
 /* The one way to start a tour: 'basic' or 'hands'. opts.firstRun: the Start a shot picker follows the tour. */
 function startTour(kind, opts = {}) {
   const firstRun = !!opts.firstRun;
+  stopLooking(); /* a tour shows the live screen */
   /* a tour is already running: leave it exactly as it is */
   if (tourActive() || practicing) { toast(TOUR_COPY.ui.busy, null, 'bad'); if (firstRun) openStarters(true); return null; }
   if (kind === 'hands') {
@@ -6519,7 +6647,7 @@ function wire() {
   $('#bFocus').onclick = focusSel;
   $('#bCamHere').onclick = camToEditorView;
   $('#bPip').onclick = () => { pipOn = !pipOn; syncTopUI(); };
-  $('#bSplit').onclick = () => setLayout(layout === 'split' ? 'single' : 'split');
+  $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
   $('#pipFrame').onclick = () => navView('camera');
   $('#bPlay').onclick = () => { if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
@@ -6556,6 +6684,7 @@ function wire() {
   vpEl.addEventListener('drop', async e => {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
+    if (hasFiles(e)) stopLooking(); /* it lands on the live set, which then shows */
     for (const f of e.dataTransfer.files) {
       if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f);
       else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f); else await importImage(f); }
@@ -6875,6 +7004,14 @@ function wire() {
     /* a focused dropdown outside dialogs: the shortcut runs, but the browser's type-ahead must not change its choice */
     if (ae && ae.tagName === 'SELECT' && e.key.length === 1 && !e.ctrlKey && !e.metaKey) e.preventDefault();
     const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+    /* looking at a picture: only Esc, Left, Right, undo, redo, save, copy and the step keys work, so no key edits the hidden live set.
+       Esc closes an open dialog first (above), then an open menu, then leaves looking (placing and path drawing ended when looking began). */
+    if (looking) {
+      if (ctrl) { if (!(k === 'z' || k === 'y' || k === 's' || (k === 'c' && !e.shiftKey))) { if ('odagl'.includes(k)) e.preventDefault(); return; } }
+      else if (k === 'escape') { if (menuOpen()) hideMenu(true); else stopLooking(); return; }
+      else if (k === 'arrowleft' || k === 'arrowright') { e.preventDefault(); lookStep(k === 'arrowright' ? 1 : -1); return; }
+      else if (!((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey)) return;
+    }
     if (ctrl) {
       if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
@@ -7013,7 +7150,7 @@ function boot() {
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
     /* still mode and the film strip */
     still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture,
-      thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft },
+      thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft, look: lookAt, looking: () => looking, stopLooking, goBack },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },

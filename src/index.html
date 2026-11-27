@@ -230,6 +230,24 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .ftile .more svg{width:16px;height:16px;fill:currentColor;stroke:none}
 .ftile:hover .more,.ftile:focus-within .more{opacity:1}
 .ftile .more:hover{background:var(--ctlh)}
+.ftile.on,.ftile.on:hover{background:var(--sel);box-shadow:var(--ring-on)}
+/* Replace picture N sits beside Take picture while the live set came from a picture (class rep on #app, syncReplace in main.js) */
+#cbReplace,#stripReplace{display:none}
+#app.still.rep #cbReplace{display:inline-block}
+#app.still.rep #strip:not(.camup) #stripReplace{display:inline-block}
+#stripReplace{flex:none}
+/* the info pill: "Live set · from picture 2" stays whole, the shot description shortens if the pane is narrow */
+#app.still #hud>span:first-child{flex:none}
+#app.still #hud .shotdesc{overflow:hidden;text-overflow:ellipsis}
+/* looking at a picture: it covers the whole 3D view on a dark ground, fitted whole; the panels are dimmed (and inert) meanwhile */
+#lookView{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;background:#08090b}
+#lookView[hidden]{display:none}
+#lookBar{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:10px}
+#lookLabel{font-weight:600;color:var(--ink);margin-right:10px;white-space:nowrap}
+#lookBar button{font-weight:600;padding:6px 12px}
+#lookImg{flex:1 1 0;min-height:0;width:100%;padding:0 16px 16px;object-fit:contain;display:block}
+#lookView:not([hidden]) ~ .drop{z-index:7}
+#left.dim,#right.dim{opacity:.4}
 #shotBar .lbl{color:var(--mute);font-size:12px;font-weight:600;margin-right:4px;width:auto}
 #shotBar input{width:130px;padding:2px 6px;font-size:13px}
 .shotchip{display:flex;align-items:center;gap:6px;padding:3px 10px;border-radius:14px;font-size:13px;background:var(--panel2);white-space:nowrap}
@@ -584,6 +602,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     </div>
     <div id="camBar" class="ov">
       <button id="cbTake" class="primary" title="Keep this setup as a picture on the film strip">Take picture</button>
+      <button id="cbReplace" title="Put this setup in place of picture 1">Replace picture 1</button>
       <button id="cbStart" title="Save this framing as the first frame">Set start</button>
       <button id="cbEnd" title="Save this framing as the last frame">Set end</button>
       <button id="cbRec" class="recbtn" title="Operate the camera live while the shot plays">● Record</button>
@@ -605,6 +624,15 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div id="hud" class="ov"></div>
     <div id="hint" class="ov"></div>
     <div id="emptyHint" class="ov" role="status">Your stage is empty. Click a person or prop on the left, then click the floor.</div>
+    <div id="lookView" hidden>
+      <div id="lookBar" role="toolbar" aria-label="Picture">
+        <span id="lookLabel" role="status"></span>
+        <button id="lookBack" title="Make this picture's setup the live set">Go back to this setup</button>
+        <button id="lookSave" title="Save this picture">Save picture</button>
+        <button id="lookLive" title="Back to the set on stage (Esc)">Back to live set</button>
+      </div>
+      <img id="lookImg" alt="">
+    </div>
     <div id="drop" class="drop">Drop a .glb model, an image (in Camera view: a location photo), or a ShotRef project</div>
   </main>
 
@@ -626,6 +654,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     </div>
     <div id="strip" class="empty" role="group" aria-label="Film strip">
       <button id="stripTake" class="primary" title="Keep this setup as a picture on the film strip">Take picture</button>
+      <button id="stripReplace" title="Put this setup in place of picture 1">Replace picture 1</button>
       <div id="stripTiles" role="list"></div>
       <p id="stripEmpty" class="note">Pictures you take appear here.</p>
     </div>
