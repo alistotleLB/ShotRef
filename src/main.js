@@ -303,7 +303,7 @@ const CATALOG = {
   chair: { label: 'Chair', cat: 'Props', color: '#6f4b31' },
   sofa: { label: 'Sofa', cat: 'Props', color: '#5c6f88' },
   bed: { label: 'Bed', cat: 'Props', color: '#7a6a5a' },
-  car: { label: 'Car', cat: 'Props', color: '#b3262b' },
+  car: { label: 'Car', cat: 'Props', color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
   van: { label: 'Van', cat: 'Props', color: '#e9e6df' },
   trafficlight: { label: 'Traffic light', cat: 'Props', color: '#2f3237', opts: { light: 'red' } },
   tcone: { label: 'Traffic cone', cat: 'Props', color: '#f26a1b' },
@@ -917,6 +917,12 @@ function flatQuads(rects, y) {
   return geo;
 }
 
+/* the convertible's cockpit, in car space (front +Z): the windscreen's bottom edge sits on the bonnet at y 0.93, z; it is h tall and
+   leans back by rake radians; top() is the middle of its frame's top edge, where a police bar sits. The steering wheel is in front of
+   the driver's seat (CAR_SEATS x -0.4), r its rim radius and tilt how far its top tips forward (radians) */
+const CAR_SCREEN = { z: 0.55, h: 0.52, rake: 0.6, top() { return { y: 0.93 + this.h * Math.cos(this.rake) + 0.02, z: this.z - this.h * Math.sin(this.rake) }; } };
+const CAR_WHEEL = { x: -0.4, y: 1.07, z: 0.22, r: 0.17, tilt: 0.4 };
+const GLASS_OPACITY = 0.3; /* the windscreen: the riders' faces show through it */
 const BUILD = {
   mark: o => {
     const g = new THREE.Group(), c = document.createElement('canvas'); c.width = c.height = 128;
@@ -972,27 +978,42 @@ const BUILD = {
     return { root: g };
   },
   car: o => {
-    const g = new THREE.Group();
-    g.add(mk(BOX(1.8, 0.62, 4.3), M(o.color, { r: 0.35, m: 0.3 }), 0, 0.62, 0));
-    if (o.opts.convertible) { /* open top: a dark floor, a low windscreen, two seats and a rear deck */
-      const seat = M('#e6dfcd', { r: 0.8 }), dark = M('#2a2c30', { r: 0.9 });
-      g.add(mk(BOX(1.6, 0.06, 1.9), dark, 0, 0.94, -0.35));
-      const ws = mk(BOX(1.56, 0.4, 0.05), M('#3a4654', { r: 0.1, m: 0.3 }), 0, 1.12, 0.62); ws.rotation.x = -0.5; g.add(ws);
-      for (const x of [-0.4, 0.4]) { g.add(mk(BOX(0.52, 0.18, 0.5), seat, x, 1.02, -0.3)); g.add(mk(BOX(0.52, 0.48, 0.12), seat, x, 1.2, -0.58)); }
-      g.add(mk(BOX(1.64, 0.16, 0.55), seat, 0, 1, -1.25));
-      g.add(mk(new THREE.TorusGeometry(0.17, 0.025, 8, 24), dark, -0.4, 1.12, 0.3));
-    } else g.add(mk(BOX(1.62, 0.56, 2.2), M('#27313d', { r: 0.15, m: 0.4 }), 0, 1.2, -0.25));
+    const g = new THREE.Group(), body = M(o.color, { r: 0.35, m: 0.3 }), conv = !!o.opts.convertible;
+    let steer = null, glass = null;
+    if (conv) { /* open top: the body is cut down to a cockpit between bonnet and boot (door line y 0.93), with a floor, a dashboard, two seats, a raked windscreen and a steering wheel */
+      const seat = M('#e6dfcd', { r: 0.8 }), dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 });
+      g.add(mk(BOX(1.8, 0.62, 1.7), body, 0, 0.62, 1.3), mk(BOX(1.8, 0.62, 1.15), body, 0, 0.62, -1.575)); /* bonnet (z 0.45 to 2.15) and boot (z -2.15 to -1.0) */
+      for (const s of [-1, 1]) g.add(mk(BOX(0.14, 0.62, 1.45), body, s * 0.83, 0.62, -0.275)); /* doors */
+      g.add(mk(BOX(1.52, 0.04, 1.45), dark, 0, 0.33, -0.275)); /* cockpit floor (top 0.35) */
+      g.add(mk(BOX(1.52, 0.26, 0.24), dark, 0, 0.8, 0.33)); /* dashboard, its top on the door line */
+      g.add(mk(BOX(0.42, 0.1, 0.2), dark, CAR_WHEEL.x, 0.97, 0.36)); /* the instrument hood the steering column comes out of */
+      for (const x of [-0.4, 0.4]) { g.add(mk(BOX(0.5, 0.16, 0.5), seat, x, 0.62, -0.3)); const back = mk(BOX(0.5, 0.62, 0.12), seat, x, 0.92, -0.52); back.rotation.x = -0.14; g.add(back); } /* cushions (top 0.70) and backs leaned back a little */
+      g.add(mk(BOX(1.52, 0.04, 0.38), dark, 0, 0.9, -0.8), mk(BOX(1.6, 0.06, 0.12), body, 0, 0.96, -1.0)); /* a shelf behind the seats and the rear deck lip */
+      for (const s of [-1, 1]) g.add(mk(BOX(0.14, 0.09, 0.05), trim, s * 0.96, 1.0, 0.36)); /* door mirrors */
+      const ws = new THREE.Group(); ws.position.set(0, 0.93, CAR_SCREEN.z); ws.rotation.x = -CAR_SCREEN.rake; /* the windscreen: a see-through pane in a thin dark frame, raked back from its bottom edge on the bonnet */
+      const H = CAR_SCREEN.h, gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false;
+      glass = mk(BOX(1.5, H, 0.012), gm, 0, H / 2, 0); glass.userData.noShadow = true; ws.add(glass);
+      ws.add(mk(BOX(1.58, 0.04, 0.04), trim, 0, H, 0), mk(BOX(1.58, 0.035, 0.04), trim, 0, 0.0175, 0));
+      for (const s of [-1, 1]) ws.add(mk(BOX(0.04, H, 0.04), trim, s * 0.77, H / 2, 0));
+      g.add(ws);
+      const sw = new THREE.Group(); sw.position.set(CAR_WHEEL.x, CAR_WHEEL.y, CAR_WHEEL.z); sw.rotation.x = CAR_WHEEL.tilt; /* the steering wheel faces the driver, its top tipped forward; its column runs down into the instrument hood */
+      steer = mk(new THREE.TorusGeometry(CAR_WHEEL.r, 0.022, 10, 32), dark); sw.add(steer);
+      sw.add(mk(BOX(2 * CAR_WHEEL.r, 0.03, 0.015), dark), mk(BOX(0.03, CAR_WHEEL.r, 0.015), dark, 0, -CAR_WHEEL.r / 2, 0));
+      const col = mk(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 10), dark, 0, 0, 0.08); col.rotation.x = Math.PI / 2; sw.add(col);
+      g.add(sw);
+    } else { g.add(mk(BOX(1.8, 0.62, 4.3), body, 0, 0.62, 0)); g.add(mk(BOX(1.62, 0.56, 2.2), M('#27313d', { r: 0.15, m: 0.4 }), 0, 1.2, -0.25)); }
     const list = addWheels(g, [-0.84, 0.84], [-1.35, 1.35], 0.36);
     for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78, -2.16)); }
     let lights = null;
     if (o.opts.police) { /* a slim roof light bar: a dark base and two lamp halves with a small gap, red on the left and blue on the right */
-      const bar = new THREE.Group(), conv = !!o.opts.convertible, dk = '#15171a'; bar.position.set(0, conv ? 1.32 : 1.50, conv ? 0.52 : -0.25); /* closed: the base sits on the roof (top 1.48); convertible: on the windscreen's top edge (1.30), with two posts down the glass */
-      if (conv) for (const x of [-0.55, 0.55]) { const post = mk(BOX(0.04, 0.4, 0.06), M(dk, { r: 0.5, m: 0.3 }), x, -0.2, 0.1); post.rotation.x = -0.5; bar.add(post); }
+      const bar = new THREE.Group(), dk = '#15171a', top = CAR_SCREEN.top();
+      bar.position.set(0, conv ? top.y + 0.07 : 1.50, conv ? top.z : -0.25); /* closed: the base sits on the roof (top 1.48); convertible: on two short posts on the windscreen frame's top edge */
+      if (conv) for (const x of [-0.45, 0.45]) bar.add(mk(BOX(0.04, 0.05, 0.05), M(dk, { r: 0.5, m: 0.3 }), x, -0.045, 0));
       bar.add(mk(BOX(1.15, 0.04, 0.3), M(dk, { r: 0.5, m: 0.4 }), 0, 0, 0)); bar.add(mk(BOX(0.08, 0.13, 0.28), M(dk, { r: 0.5, m: 0.3 }), 0, 0.04, 0)); /* base and a centre block between the lamps */
       lights = [[-1, '#ff1010', '#200404'], [1, '#1040ff', '#04081f']].map(([s, c, d]) => { const lamp = mk(BOX(0.535, 0.11, 0.26), M(d, { r: 0.4, e: c, ei: POLICE_OFF }), s * 0.3075, 0.075, 0); bar.add(lamp); return lamp; }); /* near-black lens, pure glow: it stays saturated after tone mapping */
       g.add(bar);
     }
-    return { root: g, wheels: { list, r: 0.36 }, lights };
+    return { root: g, wheels: { list, r: 0.36 }, lights, steer, glass: glass ? [glass] : null };
   },
   van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights */
     const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 });
@@ -1285,8 +1306,8 @@ const POSES = {
   phone: { label: 'On phone', f: () => ({ rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0], lSh: [3, 7], lEl: [12] }) },
   arms: { label: 'Arms out', f: () => ({ lSh: [0, 88], rSh: [0, 88], lEl: [0], rEl: [0] }) },
   look: { label: 'Look around', anim: true, cadence: 0.25, f: ph => ({ neck: [-4, 55 * Math.sin(ph), 0], spine: [2, 14 * Math.sin(ph), 0] }) },
-  /* at the wheel: legs as Sit, leaning in a little, both hands on a wheel 0.55 m ahead of the hips (the car's wheel is at x -0.4, y 1.12, z 0.3) */
-  drive: { label: 'Drive', seat: true, f: () => ({ spine: [20, 0, 0], neck: [-16, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [60, -6], rSh: [60, -6], lEl: [6], rEl: [6] }) },
+  /* at the wheel: legs as Sit, sitting nearly upright, both hands on the rim at a quarter to three (the convertible's wheel is CAR_WHEEL) */
+  drive: { label: 'Drive', seat: true, f: () => ({ spine: [6, 0, 0], neck: [-4, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [35, -6], rSh: [35, -6], lEl: [61], rEl: [61] }) },
   /* a flinch: knees bent, folded forward, forearms over the head */
   duck: { label: 'Duck', f: () => ({ spine: [36, 0, 0], neck: [10, 0, 0], lHip: [52, 6], rHip: [52, 6], lKnee: 62, rKnee: 62, lSh: [136, -5], rSh: [136, -5], lEl: [108, -24], rEl: [108, -24] }) },
   /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
@@ -1442,7 +1463,7 @@ function disposeTree(root) {
 }
 function buildVisual(o) {
   const res = o.type === 'person' ? buildPerson(o) : (BUILD[o.type] || BUILD.box)(o);
-  res.root.traverse(m => { if (m.isMesh) { m.castShadow = !res.isMark; m.receiveShadow = !res.isMark; } });
+  res.root.traverse(m => { if (m.isMesh) { m.castShadow = !res.isMark && !m.userData.noShadow; m.receiveShadow = !res.isMark; } }); /* noShadow: see-through glass */
   if (res.aimY == null) { res.root.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(res.root); res.aimY = isFinite(bb.max.y) ? (bb.min.y + bb.max.y) / 2 : 0.5; }
   return res;
 }
@@ -1456,7 +1477,7 @@ function syncScene(prune = true) {
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
       const b = buildVisual(o);
-      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
+      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
     }
     v.group.visible = o.visible !== false;
   }
@@ -1932,6 +1953,8 @@ function withShotStyle(style, fn) {
   if (style === 'clay') { scene.overrideMaterial = clayMat; scene.background = clayBg; scene.fog = null; }
   else if (style === 'depth') { const r = depthRange(); depthMat.uniforms.uNear.value = r.near; depthMat.uniforms.uFar.value = r.far; scene.overrideMaterial = depthMat; scene.background = black; scene.fog = null; }
   else if (style === 'normal') { scene.overrideMaterial = normalMat; scene.background = normalBg; scene.fog = null; }
+  const glass = scene.overrideMaterial ? [...views.values()].flatMap(v => v.glass || []).filter(m => m.visible) : []; /* clay, depth and normal would draw see-through glass solid: they leave it out */
+  glass.forEach(m => { m.visible = false; });
   const usePlate = plateActive(style), gMat = ground.material, gVis = ground.visible;
   if (usePlate) {
     fitPlate(); skyDome.mesh.visible = false; scene.background = plateTex; scene.fog = null;
@@ -1941,7 +1964,7 @@ function withShotStyle(style, fn) {
   try { fn(); } finally {
     ground.material = gMat; ground.visible = gVis;
     scene.overrideMaterial = null; scene.background = bg; scene.fog = fog; skyDome.mesh.visible = dv;
-    marks.forEach(v => { v.group.visible = true; });
+    marks.forEach(v => { v.group.visible = true; }); glass.forEach(m => { m.visible = true; });
     helpers.visible = true; gizmoHelper.visible = gv; grid.visible = state.settings.gridOn;
   }
 }
@@ -2294,7 +2317,7 @@ const PEEK_SRC = {
         const hip = P.pelvis.getWorldPosition(new THREE.Vector3()), knee = P.lKnee.getWorldPosition(new THREE.Vector3());
         const top = Math.max(0.15, hip.y - 0.06 * H), z0 = hip.z - 0.13 * H, z1 = hip.z + 0.6 * (knee.z - hip.z);
         stool = mk(BOX(0.24 * H, top, z1 - z0), M('#8a6a4c', { r: 0.8 }), 0, top / 2, (z0 + z1) / 2);
-        if (key === 'drive') { const k = H / 1.75, wheel = mk(new THREE.TorusGeometry(0.17 * k, 0.025 * k, 8, 24), M('#2a2c30', { r: 0.9 }), 0, hip.y - 0.11 * k - top / 2, hip.z + 0.58 * k - (z0 + z1) / 2); stool.add(wheel); } /* the steering wheel, where the car's is */
+        if (key === 'drive') { const k = H / 1.75, wheel = mk(new THREE.TorusGeometry(CAR_WHEEL.r * k, 0.022 * k, 10, 32), M('#2a2c30', { r: 0.9 }), 0, hip.y + 0.24 * k - top / 2, hip.z + 0.5 * k - (z0 + z1) / 2); wheel.rotation.x = CAR_WHEEL.tilt; stool.add(wheel); } /* the steering wheel where the convertible's is: 0.24 m above and 0.5 m ahead of the driver's hips */
         sc.add(stool);
       }
       sc.add(b.root);
@@ -3109,7 +3132,7 @@ function propsObject(p, o) {
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
-      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { o.opts.convertible = v; rebuild(); propsDirty = true; }) : null,
+      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { o.opts.convertible = v; o.opts.cockpit = 1; rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
       o.type === 'car' ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
@@ -3866,7 +3889,7 @@ const SEATS = {
   bed: [{ x: 0.7, z: 0.3, top: 0.57, yaw: 90 }, { x: -0.7, z: 0.3, top: 0.57, yaw: -90 }],
 };
 /* a convertible car has two seats; a closed one has none */
-const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 1.1, yaw: 0 }, { x: -0.4, z: -0.28, top: 1.1, yaw: 0 }];
+const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 0.7, yaw: 0 }, { x: -0.4, z: -0.28, top: 0.7, yaw: 0 }]; /* down in the cockpit (they were 1.1 on the old flat deck: COCKPIT_DROP in project.js) */
 const seatsOf = o => o.type === 'car' ? (o.opts.convertible ? CAR_SEATS : []) : SEATS[o.type] || [];
 /* a seat in the world at time t, as the seat is drawn (turning with its path, riding on a parent): where a sitter's hips go and which way they face */
 function seatSpot(o, s, t = T) {
@@ -5999,6 +6022,7 @@ function placeSet(set) {
     const o = makeObject(it.type, [at[0] + it.base.p[0], it.base.p[1], at[2] + it.base.p[2]]);
     o.color = typeof it.color === 'string' ? it.color : o.color; o.opts = clone(it.opts); o.base.r = it.base.r.slice(); o.base.s = it.base.s.slice();
     if (gid) o.grp = gid;
+    if (it.type === 'car') o.opts.cockpit = 1; /* a car from a set saved before the cockpit is a new car now (its riders were left out of the set) */
     if (it.type === 'mark') { o.opts.letter = nextMarkLetter(); o.name = 'Mark ' + o.opts.letter; }
     else if (it.type === 'person' && /^Person/.test(String(it.name || 'Person'))) o.name = nextName(BODIES[bodyOf(o)].label);
     else o.name = nextName(String(it.name || catalogOf(it.type).label).replace(/\s+\d+$/, '') || catalogOf(it.type).label);
@@ -6667,7 +6691,8 @@ function boot() {
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
   /* test hooks. syncScene is only for tests that set opts directly (a normal edit goes through changed()) */
-  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null }; }, ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, syncScene, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, syncScene, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,

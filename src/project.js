@@ -11,6 +11,8 @@
 import { cleanClouds } from './sky.js';
 
 export const FORMAT_VERSION = 2;
+/* metres the convertible's seats went down when it got a cockpit; older riders are moved down by this once (see normalizeProject) */
+export const COCKPIT_DROP = 0.4;
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -137,6 +139,19 @@ export function normalizeProject(raw, defaults = {}) {
     }
   }
   if ('groups' in src) st.groups = groups;
+  /* the convertible's seats went down into a cockpit (the seat top from 1.1 to 0.7): a car from before that gets the cockpit flag,
+     and if it is a convertible, the people sitting in it and riding on it come down by the same drop. Runs once: the flag stays. */
+  for (const car of st.objects) {
+    if (car.type !== 'car' || car.opts.cockpit === 1) continue;
+    if (car.opts.convertible === true) for (const o of st.objects) {
+      if (o.type !== 'person' || o.opts.seated !== car.id || o.parent !== car.id) continue;
+      const down = p => { p[1] = Math.round((p[1] - COCKPIT_DROP) * 1e4) / 1e4; };
+      down(o.base.p);
+      for (const k of o.keys) down(k.p);
+      if (o.acts) for (const a of o.acts) if (a.at) down(a.at.p); /* a seat taken through a pose change, stored like the keys */
+    }
+    car.opts.cockpit = 1;
+  }
 
   /* camera */
   st.camera = cleanCamera(src.camera, defaults, ids);
