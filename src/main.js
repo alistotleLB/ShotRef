@@ -3185,7 +3185,7 @@ function propsObject(p, o) {
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
-      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { o.opts.convertible = v; o.opts.cockpit = 1; rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
+      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); o.opts.convertible = v; o.opts.cockpit = 1; reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
       o.type === 'car' ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
@@ -3983,6 +3983,22 @@ function standPerson(o) {
   const cur = clone(evalObj(o, T)); cur.p[1] = 0;
   o.opts.pose = 'stand'; o.opts.seated = null;
   writeObj(o, cur, false); changed(true, true); toast(o.name + ' stands up');
+}
+/* a car's seats changed height (its top was switched; `was` is its old seat list): everyone sitting in it moves up or down with the
+   cushion, so they stay on it. People seated in the car move whole (base and keys); a Sit or Drive action later in the shot whose seat
+   is in this car moves its seat point. Part of the caller's undo step */
+function reseatRiders(car, was) {
+  const now = seatsOf(car); if (!was.length || !now.length) return;
+  const dy = (now[0].top - was[0].top) * evalObj(car, T).s[1]; if (Math.abs(dy) < 1e-9) return;
+  const up = p => { p[1] = r4(p[1] + dy); };
+  for (const q of persons()) {
+    if (q.opts.seated === car.id) { up(q.base.p); for (const k of q.keys) up(k.p); }
+    for (const a of q.acts || []) {
+      if (!a.at || !sitPose(a.pose)) continue;
+      const w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
+      if (was.some(s => { const ws = seatSpot(car, s, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; })) up(a.at.p);
+    }
+  }
 }
 const isSeated = o => o.type === 'person' && !!o.opts.seated && sitPose(o.opts.pose);
 /* the seat a person would take if asked to sit: nearest free one in the scene */
