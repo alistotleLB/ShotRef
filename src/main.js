@@ -986,9 +986,9 @@ const BUILD = {
     for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78, -2.16)); }
     let lights = null;
     if (o.opts.police) { /* a slim roof light bar: a dark base and two lamp halves with a small gap, red on the left and blue on the right */
-      const bar = new THREE.Group(), conv = !!o.opts.convertible; bar.position.set(0, conv ? 1.36 : 1.52, conv ? 0.52 : -0.25);
-      bar.add(mk(BOX(0.94, 0.05, 0.3), M('#15171a', { r: 0.5, m: 0.4 }), 0, 0, 0)); bar.add(mk(BOX(0.8, 0.02, 0.22), M('#15171a', { r: 0.5 }), 0, 0.03, 0));
-      lights = [[-1, '#ff2a2a', '#3a0c0c'], [1, '#2a5cff', '#0c1a44']].map(([s, c, d]) => { const lamp = mk(BOX(0.43, 0.09, 0.26), M(d, { r: 0.3, e: c, ei: 0.15 }), s * 0.225, 0.065, 0); /* a dark lens, so only the glow carries the colour */ bar.add(lamp); return lamp; });
+      const bar = new THREE.Group(), conv = !!o.opts.convertible, dk = '#15171a'; bar.position.set(0, conv ? 1.36 : 1.52, conv ? 0.52 : -0.25);
+      bar.add(mk(BOX(1.15, 0.04, 0.3), M(dk, { r: 0.5, m: 0.4 }), 0, 0, 0)); bar.add(mk(BOX(0.08, 0.13, 0.28), M(dk, { r: 0.5, m: 0.3 }), 0, 0.04, 0)); /* base and a centre block between the lamps */
+      lights = [[-1, '#ff1010', '#200404'], [1, '#1040ff', '#04081f']].map(([s, c, d]) => { const lamp = mk(BOX(0.535, 0.11, 0.26), M(d, { r: 0.4, e: c, ei: POLICE_OFF }), s * 0.3075, 0.075, 0); bar.add(lamp); return lamp; }); /* near-black lens, pure glow: it stays saturated after tone mapping */
       g.add(bar);
     }
     return { root: g, wheels: { list, r: 0.36 }, lights };
@@ -1492,8 +1492,9 @@ function updateWheels(v, o, t, info) {
   for (const x of w.list) { x.spin.rotation.x = spin; if (x.front) x.piv.rotation.y = steer; }
 }
 /* the police bar: which lamp is lit (0 left and red, 1 right and blue), four times a second, read from shot time and never from the clock */
+const POLICE_ON = 1.3, POLICE_OFF = 0.2; /* emissive intensity of the lit and the resting lamp */
 const policeFlash = t => ((Math.floor(t * 4) % 2) + 2) % 2;
-function flashLights(v, t) { const on = policeFlash(t); v.lights.forEach((m, i) => { m.material.emissiveIntensity = i === on ? 3 : 0.15; }); }
+function flashLights(v, t) { const on = policeFlash(t); v.lights.forEach((m, i) => { m.material.emissiveIntensity = i === on ? POLICE_ON : POLICE_OFF; }); }
 function noise(t, s) { return Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 3.13 + s * 2.1) * 0.3 + Math.sin(t * 7.37 + s * 3.7) * 0.2; }
 function prepRenderCam(t) {
   renderCam.copy(shotCam);

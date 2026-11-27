@@ -7922,8 +7922,8 @@ check('police lights: a roof bar that flashes with shot time, the same at the sa
   await p.click('#props label:has-text("Police lights")'); await settle(p, 300);
   ok((await objOf(p, car)).opts.police === true, 'police on');
   const a = await lampsAt(p, car, 0.1), b = await lampsAt(p, car, 0.3);
-  ok(a && a.length === 2 && a[0] > 2 && a[1] < 0.5, 'at 0.1 s the left (red) lamp is lit: ' + JSON.stringify(a));
-  ok(b && b.length === 2 && b[1] > 2 && b[0] < 0.5, 'at 0.3 s the right (blue) lamp is lit: ' + JSON.stringify(b));
+  ok(a && a.length === 2 && a[0] > 1 && a[1] < 0.5, 'at 0.1 s the left (red) lamp is lit: ' + JSON.stringify(a));
+  ok(b && b.length === 2 && b[1] > 1 && b[0] < 0.5, 'at 0.3 s the right (blue) lamp is lit: ' + JSON.stringify(b));
   const px = () => p.evaluate(() => { const S = window.__shotref; S.setT(0.1); S.applyAll(0.1); return Array.from(S.shotPixels(0.1, 240)).join(','); });
   const before = await px(); await lampsAt(p, car, 5); const again = await px();
   ok(before === again, 'the picture at 0.1 s changed after seeking away and back');
