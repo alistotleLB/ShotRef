@@ -198,6 +198,13 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #shotSide{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
 #shotSide .note{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #shotSide button{padding:3px 9px;font-size:13px;flex:none}
+/* Still mode: nothing about time is on screen. The footer keeps the View buttons and a row for the film strip (#strip, filled in by the strip itself). */
+#strip{display:none}
+#app.still #tlBar,#app.still #tlBody,#app.still #shotBar,#app.still #shotSide,#app.still #bTake,#app.still #cbStart,#app.still #cbEnd,#app.still #cbRec{display:none!important}
+#app.still .kd{display:none} /* the key counts in the Items list */
+#app.still #viewGrp{grid-column:2}
+#app.still #tl{min-height:0}
+#app.still #strip{display:block;flex:none;height:92px}
 #shotBar .lbl{color:var(--mute);font-size:12px;font-weight:600;margin-right:4px;width:auto}
 #shotBar input{width:130px;padding:2px 6px;font-size:13px}
 .shotchip{display:flex;align-items:center;gap:6px;padding:3px 10px;border-radius:14px;font-size:13px;background:var(--panel2);white-space:nowrap}
@@ -390,6 +397,9 @@ button.icon{padding:5px 8px;min-width:32px;display:inline-flex;align-items:cente
 .stepseg button{border:0;border-radius:16px;background:transparent;padding:4px 14px 4px 6px;display:flex;align-items:center;gap:7px;color:var(--ink2)}
 .stepseg button b{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#2a2d33;font-size:12px;color:var(--ink2)}
 .stepseg button:hover{background:var(--ctlh)}
+#modeSeg{flex:none}
+#modeSeg button{display:flex;align-items:center;gap:6px;white-space:nowrap}
+#modeSeg svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 /* left panel tabs: Add | Scene */
 #left{display:flex;flex-direction:column;overflow:hidden}
 .tabs{display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid var(--line);flex:none;background:var(--panel)}
@@ -516,7 +526,12 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <button data-step="frame" title="Frame the shot and set the camera move (2)"><b>2</b>Frame</button>
       <button id="bExport" data-step="export" title="Video, frames and images to export (3)"><b>3</b>Export</button>
     </div>
-    <div class="topR"><button id="bMenu" class="icon" aria-haspopup="menu" aria-label="Settings and help" title="Settings, Advanced mode and help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 4.8L10.6 2.1L13.4 2.1L13.7 4.8A7.4 7.4 0 0 1 15.9 5.7L18 4L20 6L18.3 8.1A7.4 7.4 0 0 1 19.2 10.3L21.9 10.6L21.9 13.4L19.2 13.7A7.4 7.4 0 0 1 18.3 15.9L20 18L18 20L15.9 18.3A7.4 7.4 0 0 1 13.7 19.2L13.4 21.9L10.6 21.9L10.3 19.2A7.4 7.4 0 0 1 8.1 18.3L6 20L4 18L5.7 15.9A7.4 7.4 0 0 1 4.8 13.7L2.1 13.4L2.1 10.6L4.8 10.3A7.4 7.4 0 0 1 5.7 8.1L4 6L6 4L8.1 5.7A7.4 7.4 0 0 1 10.3 4.8Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+    <div class="topR">
+      <div class="seg" id="modeSeg" role="group" aria-label="Mode">
+        <button type="button" data-mode="video" aria-pressed="true" title="Video: blocking and camera moves over time"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg>Video</button>
+        <button type="button" data-mode="still" aria-pressed="false" title="Still: single pictures, no timeline"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.2"/><path d="M3.5 16l4.8-4.6 3.7 3.4 2.6-2.4 6.4 5.6"/><circle cx="8" cy="9" r="1.5"/></svg>Still</button>
+      </div>
+      <button id="bMenu" class="icon" aria-haspopup="menu" aria-label="Settings and help" title="Settings, Advanced mode and help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 4.8L10.6 2.1L13.4 2.1L13.7 4.8A7.4 7.4 0 0 1 15.9 5.7L18 4L20 6L18.3 8.1A7.4 7.4 0 0 1 19.2 10.3L21.9 10.6L21.9 13.4L19.2 13.7A7.4 7.4 0 0 1 18.3 15.9L20 18L18 20L15.9 18.3A7.4 7.4 0 0 1 13.7 19.2L13.4 21.9L10.6 21.9L10.3 19.2A7.4 7.4 0 0 1 8.1 18.3L6 20L4 18L5.7 15.9A7.4 7.4 0 0 1 4.8 13.7L2.1 13.4L2.1 10.6L4.8 10.3A7.4 7.4 0 0 1 5.7 8.1L4 6L6 4L8.1 5.7A7.4 7.4 0 0 1 10.3 4.8Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
   </header>
 
   <aside id="left">
@@ -583,6 +598,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       </div>
       <div id="shotSide"></div>
     </div>
+    <div id="strip"></div>
     <div id="tlBar">
       <div class="tlc">
       <div class="tp">

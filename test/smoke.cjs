@@ -2070,7 +2070,7 @@ check('top bar: brand mark and wordmark stay, the artifact dot does not come bac
 
 check('File menu has New, Open, Save, Save as and Export, and the old top bar buttons are gone', async ({ open }) => {
   const p = await open();
-  for (const id of ['bNew', 'bOpen', 'bSave', 'bHelp', 'bCopy', 'bSnap', 'modeSeg', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
+  for (const id of ['bNew', 'bOpen', 'bSave', 'bHelp', 'bCopy', 'bSnap', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
   await p.click('#bFile');
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent));
   for (const w of ['new=New', 'open=Open', 'save=Save', 'saveas=Save as', 'export=Export']) ok(items.some(i => i.startsWith(w)), 'File menu lacks ' + w + ' (has ' + items.join(', ') + ')');
@@ -8150,5 +8150,179 @@ check('still: a take or picture copy written by 1.8.0 that carries frames inside
   ok(await p.evaluate(() => window.__shotref.still.load('p1')), 'the picture did not open');
   s = await own();
   ok(s.n === 3 && s.ids === 'p1' && !s.still && !s.cls && s.from === 'p1', 'a picture copy brought its own strip or mode: ' + JSON.stringify(s));
+  noErrors(p);
+});
+
+/* ---- still mode: the Video | Still switch and what Still mode hides ---- */
+check('still: the Video | Still switch is in the top bar, shows the mode, and fits at 1100 px', async ({ freshContext }) => {
+  for (const [w, h] of [[1440, 900], [1100, 700]]) {
+    const fc = await freshContext({ viewport: { width: w, height: h } });
+    const p = await fc.open(); await settle(p, 600);
+    for (const desktop of [false, true]) { /* the Windows app has no File button */
+      if (desktop) await p.evaluate(() => { document.querySelector('#bFile').style.display = 'none'; });
+      for (const mode of ['video', 'still', 'video']) {
+        await p.click('#modeSeg [data-mode="' + mode + '"]'); await settle(p, 250);
+        const r = await p.evaluate(() => {
+          const S = window.__shotref, seg = document.querySelector('#modeSeg');
+          const rect = el => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
+          const shown = el => !!el && el.getClientRects().length > 0;
+          const parts = ['.brand', '#projName', '#bTake', '#bFile', '.topL .grp', '#stepSeg', '#modeSeg', '#bMenu'].map(s => ({ s, el: document.querySelector(s) })).filter(x => shown(x.el)).map(x => ({ s: x.s, ...rect(x.el) }));
+          const top = rect(document.querySelector('#top')), overlaps = [], cut = [];
+          for (let i = 0; i < parts.length; i++) {
+            const a = parts[i];
+            if (a.l < top.l - 0.5 || a.r > top.r + 0.5 || a.t < top.t - 0.5 || a.b > top.b + 0.5) cut.push(a.s);
+            for (let j = i + 1; j < parts.length; j++) { const b = parts[j]; if (a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5) overlaps.push(a.s + ' x ' + b.s); }
+          }
+          const btns = [...seg.querySelectorAll('button')];
+          return { vis: shown(seg), on: S.still.on(), cls: document.querySelector('#app').classList.contains('still'),
+            pressed: btns.map(b => b.dataset.mode + '=' + b.getAttribute('aria-pressed') + (b.classList.contains('on') ? '+on' : '')).join(),
+            clipped: btns.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.dataset.mode), labels: btns.map(b => b.textContent.trim()).join('|'),
+            icons: btns.map(b => b.querySelectorAll('svg').length).join(), tips: btns.map(b => b.dataset.tip).join('|'), overlaps, cut, parts: parts.map(x => x.s + ':' + Math.round(x.l) + '-' + Math.round(x.r)).join(' '), W: innerWidth };
+        });
+        const where = w + 'x' + h + (desktop ? ' desktop' : ' web') + ' ' + mode + ': ';
+        ok(r.vis, where + '#modeSeg is not visible');
+        ok(r.on === (mode === 'still') && r.cls === (mode === 'still'), where + 'clicking did not switch: ' + JSON.stringify(r));
+        ok(r.pressed === (mode === 'still' ? 'video=false,still=true+on' : 'video=true+on,still=false'), where + 'aria-pressed / the chosen look does not follow: ' + r.pressed);
+        ok(r.labels === 'Video|Still' && r.icons === '1,1', where + 'each segment needs its word and one drawn icon: ' + r.labels + ' ' + r.icons);
+        ok(r.tips === 'Video: blocking and camera moves over time|Still: single pictures, no timeline', where + 'tips: ' + r.tips);
+        ok(!r.clipped.length, where + 'a segment is cut off: ' + r.clipped);
+        ok(!r.overlaps.length && !r.cut.length, where + 'the top bar overlaps or is cut off: ' + JSON.stringify({ o: r.overlaps, c: r.cut, parts: r.parts }));
+      }
+    }
+  }
+});
+check('still: Still mode hides every time control and Video mode shows them again', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setClouds({ cover: 0.5 }); }); await settle(p, 500);
+  const hidden = ['#tlBar', '#tlBody', '#shotBar', '#shotSide', '#bTake', '#cbStart', '#cbEnd', '#cbRec'];
+  const shownNow = () => p.evaluate(ids => Object.fromEntries(ids.map(s => [s, document.querySelector(s).offsetParent !== null])), hidden);
+  const tabs = () => p.evaluate(() => ({ all: [...document.querySelectorAll('#props > .tabs button')].map(b => b.textContent.trim()).join(','), on: [...document.querySelectorAll('#props > .tabs button.on')].map(b => b.textContent.trim()).join(',') }));
+  const panel = () => p.evaluate(() => document.querySelector('#props').innerText);
+  const camTab = async (tab) => { await p.evaluate(t => { const S = window.__shotref; S.setPref('camTab', t); S.select('camera'); }, tab); await settle(p, 350); };
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 400);
+  await camTab('move');
+  let s = await shownNow();
+  ok(hidden.every(k => s[k]), 'setup: Video mode does not show them all: ' + JSON.stringify(s));
+  let t = await tabs(); ok(t.all === 'Shot,Move,Lens' && t.on === 'Move', 'setup: Video tabs ' + JSON.stringify(t));
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  s = await shownNow(); ok(hidden.every(k => !s[k]), 'Still mode still shows: ' + hidden.filter(k => s[k]).join());
+  t = await tabs(); ok(t.all === 'Shot,Lens' && t.on === 'Shot', 'Still camera tabs: ' + JSON.stringify(t));
+  ok(await p.evaluate(() => window.__shotref.getPref('camTab')) === 'move', 'Still mode changed the remembered tab');
+  await camTab('lens'); t = await tabs(); ok(t.on === 'Lens', 'the Lens tab did not open in Still: ' + JSON.stringify(t));
+  ok(!/Handheld/.test(await panel()), 'Handheld is on the Lens tab in Still mode');
+  /* the step pills and the info pill */
+  const pills = () => p.evaluate(() => [...document.querySelectorAll('#stepSeg button')].map(b => b.dataset.tip).join(' | '));
+  ok(await pills() === 'Add and place people and props (1) | Frame the shot (2) | Pictures to save (3)', 'Still pill tips: ' + await pills());
+  const hud = await p.evaluate(() => document.querySelector('#hud').textContent);
+  ok(hud && !/Dolly|Truck|Crane|Orbit|Pan |Tilt|Zoom|Tracking|move|PLAY|Static/i.test(hud), 'the info pill names a move: ' + hud);
+  /* people and props: no path, key or animation control */
+  const BAD = /path|\bkeys?\b|Animation|Action speed|Actions over time|Arrive|timeline|playhead|\d s\b/i;
+  const ids = await p.evaluate(() => { const S = window.__shotref; const o = S.addObject('box'); S.changed(true); return { person: S.state.objects.find(x => x.type === 'person' && x.keys.length > 1).id, prop: o.id }; });
+  await p.evaluate(() => window.__shotref.setView('editor'));
+  for (const [kind, id] of Object.entries(ids)) {
+    await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, id); await settle(p, 450);
+    const txt = await panel(); ok(!BAD.test(txt), kind + ' panel in Still mode carries a time control: ' + (BAD.exec(txt) || [])[0]);
+    const sb = await p.evaluate(() => [...document.querySelectorAll('#selBar button')].map(b => b.dataset.tip).join('|'));
+    ok(sb && !/path/i.test(sb), kind + ' selection toolbar: ' + sb);
+    const pos = await p.evaluate(i => { const S = window.__shotref, v = S.viewOf(i); return S.project(v.p[0], v.p[1] + 0.8, v.p[2]); }, id);
+    await p.mouse.click(pos[0], pos[1], { button: 'right' }); await settle(p, 250);
+    const menu = await p.evaluate(() => document.querySelector('#ctxMenu').innerText);
+    ok(menu && !/path/i.test(menu), kind + ' right-click menu: ' + menu.replace(/\n/g, ' / '));
+    await p.keyboard.press('Escape'); await settle(p, 100);
+  }
+  /* the Items list shows no key counts */
+  await p.evaluate(() => { document.querySelector('#leftTabs [data-lt="scene"]').click(); }); await settle(p, 300);
+  const kd = await p.evaluate(() => ({ any: !!document.querySelector('#outliner .kd'), shown: [...document.querySelectorAll('#outliner .kd')].filter(e => e.getClientRects().length).length }));
+  ok(kd.any && kd.shown === 0, 'the Items list shows key counts in Still mode (or setup: none exist): ' + JSON.stringify(kd));
+  /* the sky panel */
+  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.setClouds({ cover: 0.5 }); }); await settle(p, 400);
+  ok(!/Drift|frozen sky/.test(await panel()), 'the sky panel names Drift in Still mode');
+  /* back to Video: everything is shown again and the Move tab is back */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.setView('camera'); S.setPref('camTab', 'move'); S.select('camera'); }); await settle(p, 500);
+  s = await shownNow(); ok(hidden.every(k => s[k]), 'Video mode does not show them again: ' + hidden.filter(k => !s[k]).join());
+  t = await tabs(); ok(t.all === 'Shot,Move,Lens' && t.on === 'Move', 'Video tabs after Still: ' + JSON.stringify(t));
+  ok(await pills() === 'Add and place people and props (1) | Frame the shot and set the camera move (2) | Video, frames and images to export (3)', 'Video pill tips: ' + await pills());
+  await camTab('lens'); ok(/Handheld/.test(await panel()), 'Handheld did not come back in Video');
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
+  ok(/Drift/.test(await panel()), 'Drift did not come back in Video');
+  await p.evaluate(i => window.__shotref.select(i), ids.person); await settle(p, 400);
+  ok(/Draw walk path/.test(await panel()), 'Draw walk path did not come back in Video');
+  noErrors(p);
+});
+check('still: no animation word is on screen in Still mode', async ({ open }) => {
+  const WORDS = /\b(Key|Keys|Length|Loop|Play|Record|Tracks|Motion feel|Set start|Set end|Camera move|Walk path|Draw path|Drift|Handheld|fps|\d+(\.\d+)? s)\b/;
+  const p = await open(); await settle(p, 300);
+  const text = () => p.evaluate(() => document.body.innerText);
+  const look = async (what) => { await settle(p, 450); const t = await text(), m = WORDS.exec(t); ok(!m, what + ': "' + (m && m[0]) + '" is on screen: ...' + (m ? t.slice(Math.max(0, m.index - 50), m.index + 40).replace(/\n/g, ' / ') : '')); };
+  const go = (fn, arg) => p.evaluate(fn, arg);
+  for (const project of ['starter', 'walktalk', 'empty']) {
+    if (project === 'walktalk') await go(() => window.__shotref.loadStarter('walktalk'));
+    if (project === 'empty') await go(() => window.__shotref.loadStarter('empty'));
+    await go(() => { const S = window.__shotref; S.still.set(true); S.setClouds({ cover: 0.5 }); S.setView('editor'); S.select(null); });
+    await look(project + ' nothing selected');
+    if (project === 'empty') { await go(() => { const S = window.__shotref; S.setView('camera'); S.select('camera'); }); await look('empty stage, camera'); continue; }
+    const person = await go(() => window.__shotref.state.objects.find(o => o.type === 'person').id);
+    const prop = await go(() => { const S = window.__shotref; const o = S.addObject('box'); S.changed(true); return o.id; });
+    for (const [what, id] of [['person', person], ['prop', prop]]) { await go(i => window.__shotref.select(i), id); await look(project + ' ' + what); }
+    await go(() => window.__shotref.select('sun')); await look(project + ' sun');
+    await go(() => document.querySelector('#leftTabs [data-lt="scene"]').click()); await look(project + ' Items list');
+    await go(() => document.querySelector('#leftTabs [data-lt="add"]').click());
+    await go(() => { const S = window.__shotref; S.select(null); S.setView('top'); }); await look(project + ' top view');
+    for (const tab of ['shot', 'lens']) { await go(t => { const S = window.__shotref; S.setPref('camTab', t); S.setView('camera'); S.select('camera'); }, tab); await look(project + ' camera ' + tab); }
+    await go(() => { const S = window.__shotref; S.select('target'); }); await look(project + ' aim point');
+    await go(() => { const S = window.__shotref; S.still.set(false); S.setView('editor'); S.select(null); });
+  }
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: time shortcuts do nothing in Still mode', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 400);
+  const info = () => p.evaluate(() => { const S = window.__shotref; return { T: S.T, playing: S.playing, keys: S.state.objects.reduce((n, o) => n + o.keys.length, 0) + S.state.camera.keys.length, n: S.state.objects.length, step: S.step, view: S.view, hi: S.history.at }; });
+  const press = async k => { await blurAll(p); await p.keyboard.press(k); await settle(p, 120); };
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setT(1); S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
+  const a = await info(); ok(a.T === 1, 'setup: the playhead is at ' + a.T);
+  for (const k of ['Space', 'k', 'K', 'Home', 'End', 'ArrowRight', 'ArrowLeft', '.', ',', 'Shift+ArrowRight', 'Shift+ArrowLeft']) {
+    await press(k); const b = await info();
+    ok(b.T === a.T && !b.playing && b.keys === a.keys && b.hi === a.hi, k + ' did something in Still mode: ' + JSON.stringify([a, b]));
+  }
+  /* Video mode: the same keys still work */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
+  await press('End'); let c = await info(); ok(c.T > 1, 'setup: End does nothing in Video mode: ' + JSON.stringify(c));
+  await press('Home'); c = await info(); ok(c.T === 0, 'Home does not work in Video mode');
+  await p.evaluate(() => window.__shotref.setT(0.7));
+  await press('K'); c = await info(); ok(c.keys === a.keys + 1, 'K does not set a key in Video mode: ' + JSON.stringify([a, c]));
+  /* the rest still work in Still mode */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); S.select(null); }); await settle(p, 200);
+  await press('2'); ok((await info()).step === 'frame', '2 does not go to Frame in Still mode');
+  await press('3'); ok((await info()).step === 'export', '3 does not go to Export in Still mode');
+  await press('1'); ok((await info()).step === 'build', '1 does not go to Build in Still mode');
+  await press('c'); ok((await info()).view === 'camera', 'C does not open the camera view in Still mode');
+  await press('c'); ok((await info()).view !== 'camera', 'C does not leave the camera view in Still mode');
+  await press('t'); ok((await info()).view === 'top', 'T does not open the top view in Still mode');
+  await press('t');
+  const n0 = (await info()).n;
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[S.state.objects.length - 1].id); }); await blurAll(p);
+  await press('Delete'); ok((await info()).n === n0 - 1, 'Delete does not remove the selection in Still mode');
+  await press('Control+z'); ok((await info()).n === n0, 'Ctrl+Z does not undo in Still mode');
+  ok(await p.evaluate(() => window.__shotref.still.on()), 'the mode changed on the way');
+  noErrors(p);
+});
+check('still: an animated project switched to Still shows the playhead moment and an edit lands as a key there', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
+  const w = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person' && x.keys.length > 1); S.setT(2); return { id: o.id, keys: o.keys.map(k => k.t), at2: S.evalObj(o, 2).p, at0: S.evalObj(o, 0).p }; });
+  ok(Math.abs(w.at2[0] - w.at0[0]) + Math.abs(w.at2[2] - w.at0[2]) > 0.2, 'setup: the walker does not move between 0 and 2 s: ' + JSON.stringify(w));
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state.objects.map(o => o.keys)) + JSON.stringify(window.__shotref.state.camera.keys));
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 500);
+  const shown = await p.evaluate(id => { const S = window.__shotref; return { v: S.viewOf(id).p, e: S.evalObj(S.state.objects.find(o => o.id === id), 2).p, T: S.T }; }, w.id);
+  ok(shown.T === 2 && shown.v.every((x, i) => Math.abs(x - shown.e[i]) < 1e-3), 'the walker is not shown at the playhead moment: ' + JSON.stringify(shown));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state.objects.map(o => o.keys)) + JSON.stringify(window.__shotref.state.camera.keys)) === before, 'switching changed the animation');
+  const moved = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), n = o.keys.length, cur = JSON.parse(JSON.stringify(S.evalObj(o, 2))); cur.p[0] += 1.5; S.writeObj(o, cur, true); S.applyAll(2);
+    return { n, now: o.keys.length, has2: o.keys.some(k => Math.abs(k.t - 2) < 0.02), x: S.evalObj(o, 2).p[0], want: cur.p[0], oldTimes: o.keys.map(k => k.t) }; }, w.id);
+  ok(moved.has2 && moved.now >= moved.n && w.keys.every(t => moved.oldTimes.some(u => Math.abs(u - t) < 1e-6)), 'an edit in Still mode did not land as a key at 2 s: ' + JSON.stringify(moved));
+  ok(Math.abs(moved.x - moved.want) < 0.01, 'the edit did not show at 2 s: ' + JSON.stringify(moved));
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 500);
+  const tl = await p.evaluate(id => { const row = document.querySelector('#tlRows .lab[data-id="' + id + '"]'); const lane = row && row.parentElement.querySelector('.lane'); return { body: document.querySelector('#tlBody').offsetParent !== null, bar: document.querySelector('#tlBar').offsetParent !== null, dias: lane ? lane.querySelectorAll('.dia').length : -1, keys: window.__shotref.state.objects.find(o => o.id === id).keys.length }; }, w.id);
+  ok(tl.body && tl.bar && tl.dias === tl.keys && tl.keys >= moved.now, 'back in Video the timeline does not show the key: ' + JSON.stringify(tl));
   noErrors(p);
 });
