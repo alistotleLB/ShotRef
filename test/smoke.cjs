@@ -7972,3 +7972,109 @@ check('police lights render in clay, depth and normal styles', async ({ open }) 
   }
   noErrors(p);
 });
+
+/* ---- poses Drive, Duck, Film and Walk on phone ---- */
+const poseBtnL = (p, label) => p.locator('#props .posegrid button').filter({ hasText: new RegExp('^' + label + '(moves|animated)?$') });
+const jointsOf = (p, id, t) => p.evaluate(a => { const S = window.__shotref; S.applyAll(a[1]); return S.joints(a[0]); }, [id, t]);
+const sitDriver = async (p) => { /* a convertible at (3,0,3) with a man in its driver's seat (x -0.4 in car space) */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [3, 0, 3], { opts: { convertible: true } }), man = await mkObj(p, 'person', [3, 0, 3]);
+  await p.evaluate(a => { const S = window.__shotref, m = S.state.objects.find(x => x.id === a[0]); m.keys = []; const seat = S.nearestSeat(2.6, 2.72, null, 0.3); S.sitPerson(m, seat); }, [man, car]);
+  await settle(p, 300);
+  return { car, man };
+};
+check('drive pose: a seated rider stays seated and keeps riding in the car', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  let o = await objOf(p, man);
+  ok(o.parent === car && o.opts.seated === car && o.opts.pose === 'sit', 'test setup: ' + JSON.stringify([o.parent, o.opts.seated, o.opts.pose]));
+  const sat = await jointsOf(p, man, 0);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  ok(await poseBtnL(p, 'Drive').count() === 1, 'no Drive button in the pose list');
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  o = await objOf(p, man);
+  ok(o.opts.pose === 'drive' && o.opts.seated === car && o.parent === car, 'driving at 0 s lost the seat: ' + JSON.stringify([o.opts.pose, o.opts.seated, o.parent]));
+  ok(await p.locator('#props button:has-text("Stand up")').count() > 0, 'a driver should still offer Stand up');
+  const drv = await jointsOf(p, man, 0);
+  ok(Math.abs(drv.pelvis[1] - sat.pelvis[1]) < 0.02 && Math.hypot(drv.pelvis[0] - sat.pelvis[0], drv.pelvis[2] - sat.pelvis[2]) < 0.02, 'the hips moved off the seat: ' + sat.pelvis + ' -> ' + drv.pelvis);
+  ok(drv.pelvis[1] > 1.15 && drv.pelvis[1] < 1.3, 'hips are not at the seat height: ' + drv.pelvis[1]);
+  /* both hands are on the wheel (centre x 2.6, y 1.12, z 3.3, radius 0.17) */
+  for (const h of [drv.lHand, drv.rHand]) {
+    const r = Math.hypot(h[0] - 2.6, h[1] - 1.12);
+    ok(Math.abs(r - 0.17) < 0.07 && Math.abs(h[2] - 3.3) < 0.1, 'a hand is not on the wheel: ' + h + ' (rim distance ' + r.toFixed(3) + ')');
+  }
+  ok(Math.abs(drv.lHand[0] - drv.rHand[0]) > 0.2 && Math.abs(drv.lHand[0] - drv.rHand[0]) < 0.4, 'hands should be about 0.3 m apart: ' + (drv.lHand[0] - drv.rHand[0]));
+  /* Sit at 0 s, Drive from 2 s: the seat stays */
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.opts.pose = 'sit'; S.changed(true, true); S.setT(2); }, man); await settle(p, 300);
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  o = await objOf(p, man);
+  ok(o.opts.pose === 'sit' && o.acts && o.acts.length === 1 && o.acts[0].pose === 'drive', 'no Drive action at 2 s: ' + JSON.stringify(o.acts));
+  ok(o.opts.seated === car && o.parent === car && o.acts[0].at, 'the action at 2 s lost the seat: ' + JSON.stringify([o.opts.seated, o.parent, o.acts[0].at]));
+  const later = await jointsOf(p, man, 3);
+  ok(Math.abs(later.pelvis[1] - sat.pelvis[1]) < 0.03 && Math.hypot(later.pelvis[0] - sat.pelvis[0], later.pelvis[2] - sat.pelvis[2]) < 0.03, 'at 3 s the driver left the seat: ' + later.pelvis);
+  noErrors(p);
+});
+
+check('drive pose: deleting the car stands the driver up', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
+  await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, car);
+  await p.keyboard.press('Delete'); await settle(p, 500);
+  const o = await objOf(p, man);
+  ok(o && o.opts.pose === 'stand' && !o.opts.seated, 'the driver should stand up when the car goes: ' + JSON.stringify([o && o.opts.pose, o && o.opts.seated]));
+  ok(Math.abs((await worldP(p, man, 0))[1]) < 0.01, 'the driver should stand on the floor: y ' + (await worldP(p, man, 0))[1]);
+  noErrors(p);
+});
+
+check('duck and film poses show in the pose list, save and reopen', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
+  const man = await mkObj(p, 'person', [0, 0, 0]);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  for (const l of ['Drive', 'Duck', 'Film', 'Walk on phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
+  const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
+  for (const [label, key] of [['Duck', 'duck'], ['Film', 'film']]) {
+    await poseBtnL(p, label).click(); await settle(p, 300);
+    ok((await objOf(p, man)).opts.pose === key, label + ' did not set the pose');
+    ok(Math.abs(await lowest()) < 0.02, label + ': the feet are off the floor: ' + await lowest());
+  }
+  await poseBtnL(p, 'Film').click(); await settle(p, 300);
+  const j = await jointsOf(p, man, 0);
+  ok(j.rHand[1] > j.head[1] - 0.1 && j.rHand[1] < j.head[1] + 0.2 && j.rHand[2] > j.head[2] + 0.25 && j.rHand[2] < j.head[2] + 0.5, 'Film: the phone hand is not in front of the face: hand ' + j.rHand + ' head ' + j.head);
+  await poseBtnL(p, 'Duck').click(); await settle(p, 300);
+  const d = await jointsOf(p, man, 0);
+  ok(d.head[1] < 1.5 && d.lHand[1] > d.head[1] - 0.05 && d.rHand[1] > d.head[1] - 0.05, 'Duck: crouched with the hands over the head: head ' + d.head + ' hands ' + d.lHand + ' ' + d.rHand);
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'duck.shotref.json', text); await settle(p, 400);
+  const id = (await stateOf(p)).objects.find(o => o.type === 'person').id;
+  ok((await objOf(p, id)).opts.pose === 'duck', 'the Duck pose did not survive reopening');
+  ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id)))) < 0.02, 'after reopening the feet are off the floor');
+  noErrors(p);
+});
+
+check('walk on phone pose: walks like Walk with the phone held at the ear', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
+  const a = await mkObj(p, 'person', [0, 0, 0], { opts: { pose: 'walk' } }), b = await mkObj(p, 'person', [3, 0, 0], { opts: { pose: 'walkphone' } });
+  await p.evaluate(ids => { const S = window.__shotref; ids.forEach((i, n) => { const m = S.state.objects.find(x => x.id === i); m.keys = [{ t: 0, p: [3 * n, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [3 * n, 0, 6], r: [0, 0, 0], s: [1, 1, 1] }]; }); S.changed(true, true); }, [a, b]);
+  await settle(p, 300);
+  const at = (id, t) => p.evaluate(x => { const S = window.__shotref; S.applyAll(x[1]); return { s: S.soles(x[0]), r: S.rig(x[0]) }; }, [id, t]);
+  for (const t of [0.5, 1.3, 2.2]) {
+    const w = await at(a, t), q = await at(b, t);
+    const dx = q.s.map((s, i) => Math.hypot(s[0] - w.s[i][0] - 3, s[1] - w.s[i][1], s[2] - w.s[i][2]));
+    ok(Math.max(...dx) < 0.01, 'at ' + t + ' s the feet differ from Walk by ' + Math.max(...dx).toFixed(3) + ' m');
+    ok(Math.abs(q.r.rEl[0] * 180 / Math.PI) > 100, 'at ' + t + ' s the right elbow is only bent ' + Math.abs(q.r.rEl[0] * 180 / Math.PI).toFixed(0) + ' degrees');
+    ok(Math.abs(w.r.rEl[0] * 180 / Math.PI) < 60, 'test setup: plain Walk bends its elbow ' + Math.abs(w.r.rEl[0] * 180 / Math.PI).toFixed(0));
+  }
+  /* hardly moving along a path: it settles into On phone, the phone stays up */
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.keys = [{ t: 0, p: [3, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [3, 0, 0.06], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, b);
+  const still = await at(b, 1.5);
+  ok(Math.abs(still.r.rEl[0] * 180 / Math.PI) > 100, 'standing still the phone dropped: elbow ' + (still.r.rEl[0] * 180 / Math.PI).toFixed(0));
+  await p.evaluate(i => window.__shotref.select(i), b); await settle(p, 300);
+  ok(await poseBtnL(p, 'Walk on phone').count() === 1, 'no "Walk on phone" button in the pose list');
+  noErrors(p);
+});

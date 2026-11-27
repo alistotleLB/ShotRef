@@ -1285,7 +1285,17 @@ const POSES = {
   phone: { label: 'On phone', f: () => ({ rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0], lSh: [3, 7], lEl: [12] }) },
   arms: { label: 'Arms out', f: () => ({ lSh: [0, 88], rSh: [0, 88], lEl: [0], rEl: [0] }) },
   look: { label: 'Look around', anim: true, cadence: 0.25, f: ph => ({ neck: [-4, 55 * Math.sin(ph), 0], spine: [2, 14 * Math.sin(ph), 0] }) },
+  /* at the wheel: legs as Sit, leaning in a little, both hands on a wheel 0.55 m ahead of the hips (the car's wheel is at x -0.4, y 1.12, z 0.3) */
+  drive: { label: 'Drive', seat: true, f: () => ({ spine: [20, 0, 0], neck: [-16, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [60, -6], rSh: [60, -6], lEl: [6], rEl: [6] }) },
+  /* a flinch: knees bent, folded forward, forearms over the head */
+  duck: { label: 'Duck', f: () => ({ spine: [36, 0, 0], neck: [10, 0, 0], lHip: [52, 6], rHip: [52, 6], lKnee: 62, rKnee: 62, lSh: [136, -5], rSh: [136, -5], lEl: [108, -24], rEl: [108, -24] }) },
+  /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
+  film: { label: 'Film', f: () => ({ rSh: [80, -15, 0], rEl: [87, -12], lSh: [3, 7], lEl: [20], neck: [3, 0, 0] }) },
+  /* Walk with the phone at the ear (the head tilt of On phone); standing still it settles into On phone */
+  walkphone: { label: 'Walk on phone', anim: true, loco: true, cadence: 0.9, stride: 1.45, minSpeed: 0.4, rest: () => POSES.phone.f(), f: ph => ({ ...POSES.walk.f(ph), rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0] }) },
 };
+/* poses that are sat in: a seated person keeps their seat (and the car they ride in) when they switch between them */
+const sitPose = p => p === 'sit' || !!(POSES[p] && POSES[p].seat);
 function fullPose(p) { const o = clone(STAND); for (const k in p) o[k] = p[k]; return o; }
 function mixPose(a, b, w) {
   const o = {};
@@ -1368,7 +1378,7 @@ function poseValues(def, P, o, t, info) {
     w = clamp(info.speed / def.minSpeed, 0, 1);
   } else ph = t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2;
   let a = fullPose(def.f(ph));
-  if (w < 1) a = mixPose(fullPose({}), a, w);
+  if (w < 1) a = mixPose(fullPose(def.rest ? def.rest() : {}), a, w); /* a loco pose that is hardly moving settles into its rest pose (Walk on phone keeps the phone up) */
   return a;
 }
 /* ---- eyeline: where a person looks (o.opts.lookAt = 'camera' | another object's id) ---- */
@@ -1378,7 +1388,7 @@ function lookPoint(o, t, camPos) {
   if (id === 'camera') return _lookV.fromArray(camPos || camState.p);
   const s = getObj(id); if (!s || s === o) return null;
   const tr = shownObj(s, t); /* where it is drawn in the world, including what it rides on */
-  if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (poseAt(s, t) === 'sit' ? 0.66 : 0.93), tr.p[2]);
+  if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (sitPose(poseAt(s, t)) ? 0.66 : 0.93), tr.p[2]);
   const v = views.get(s.id);
   return _lookV.set(tr.p[0], tr.p[1] + (v && v.aimY != null ? v.aimY : 0.5) * tr.s[1], tr.p[2]);
 }
@@ -2279,11 +2289,12 @@ const PEEK_SRC = {
       const { scene: sc } = posePeekStage(), info = { yaw: null, speed: 0, dist: null, moving: false };
       posePerson(P, o, 0, info, null);
       let stool = null;
-      if (key === 'sit') { /* a stool under the seat: as high as the hips (about 0.45 m for an adult), from behind them to mid-thigh */
+      if (sitPose(key)) { /* a stool under the seat: as high as the hips (about 0.45 m for an adult), from behind them to mid-thigh */
         P.root.updateMatrixWorld(true);
         const hip = P.pelvis.getWorldPosition(new THREE.Vector3()), knee = P.lKnee.getWorldPosition(new THREE.Vector3());
         const top = Math.max(0.15, hip.y - 0.06 * H), z0 = hip.z - 0.13 * H, z1 = hip.z + 0.6 * (knee.z - hip.z);
         stool = mk(BOX(0.24 * H, top, z1 - z0), M('#8a6a4c', { r: 0.8 }), 0, top / 2, (z0 + z1) / 2);
+        if (key === 'drive') { const k = H / 1.75, wheel = mk(new THREE.TorusGeometry(0.17 * k, 0.025 * k, 8, 24), M('#2a2c30', { r: 0.9 }), 0, hip.y - 0.11 * k - top / 2, hip.z + 0.58 * k - (z0 + z1) / 2); stool.add(wheel); } /* the steering wheel, where the car's is */
         sc.add(stool);
       }
       sc.add(b.root);
@@ -3041,7 +3052,7 @@ function propsObject(p, o) {
     if (o.acts) {
       const rows = o.acts.map(a => {
         const s = h('select', null, Object.entries(POSES).map(([k, d]) => h('option', { value: k }, d.label)));
-        s.value = a.pose; s.onchange = () => { a.pose = s.value; if (a.pose !== 'sit') delete a.at; changed(true, true); };
+        s.value = a.pose; s.onchange = () => { a.pose = s.value; if (!sitPose(a.pose)) delete a.at; changed(true, true); };
         return h('div', { class: 'actrow' }, h('span', { class: 't', title: 'Go to this moment', onclick: () => setTime(a.t) }, a.t.toFixed(2) + ' s'), s, a.at ? h('span', { title: 'Sits on the nearest seat', style: 'color:#6fc3ea' }, '⌂') : null,
           h('button', { title: 'Remove this action', 'aria-label': 'Remove this action', onclick: () => removeAct(o, a) }, '×'));
       });
@@ -3895,7 +3906,7 @@ function standPerson(o) {
   o.opts.pose = 'stand'; o.opts.seated = null;
   writeObj(o, cur, false); changed(true, true); toast(o.name + ' stands up');
 }
-const isSeated = o => o.type === 'person' && !!o.opts.seated && o.opts.pose === 'sit';
+const isSeated = o => o.type === 'person' && !!o.opts.seated && sitPose(o.opts.pose);
 /* the seat a person would take if asked to sit: nearest free one in the scene */
 const SIT_REACH = 3; /* metres: how far away the toolbar's "Sit on the nearest seat" looks */
 function nearestSeatFor(o, reach = SIT_REACH) {
@@ -3914,9 +3925,9 @@ function setPoseAt(o, pose, t = T) {
   o = getObj(o.id); if (!o) return;
   t = snapT(t);
   const eps = 0.5 / state.settings.fps, label = poseLabel(pose);
-  if (t < eps) { o.opts.pose = pose; if (pose !== 'sit') o.opts.seated = null; changed(true, true); return; }
+  if (t < eps) { o.opts.pose = pose; if (!sitPose(pose)) o.opts.seated = null; changed(true, true); return; }
   const list = (o.acts || []).filter(a => Math.abs(a.t - t) > eps), act = { t, pose };
-  if (pose === 'sit') { /* sitting as an action goes to the nearest seat */
+  if (sitPose(pose)) { /* sitting as an action goes to the nearest seat */
     const tr = shownObj(o, t), seat = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t);
     if (seat) { /* stored in the parent's own frame, like the item's keys (the same as the world when it has no parent) */
       const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * tr.s[1], l = toLocalPose(o, { p: [seat.w.x, y < 0.25 ? 0 : y, seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
@@ -4303,7 +4314,7 @@ function deleteSel() {
   keepCamerasPut(gone);
   releaseRiders(gone); /* what rode on a deleted item stays where it stood */
   state.objects = state.objects.filter(x => !gone.has(x.id));
-  for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (q.opts.pose === 'sit') q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
+  for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
   selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null;
   pruneGroups(); syncScene(); updateGizmo(); changed(true, true);
   toast((list.length === 1 ? list[0].name : list.length + ' items') + ' deleted' + (kept ? ' (' + kept + ' locked ' + (kept === 1 ? 'item' : 'items') + ' kept)' : ''));
@@ -5954,7 +5965,7 @@ function writeLibrary(list) {
 function setItemOf(o, tr, cx, cz) {
   const opts = clone(o.opts || {});
   delete opts.seated; delete opts.asset; if (opts.lookAt && opts.lookAt !== 'camera') delete opts.lookAt;
-  if (opts.pose === 'sit' && o.opts.seated) opts.pose = 'stand';
+  if (sitPose(opts.pose) && o.opts.seated) opts.pose = 'stand';
   return { type: o.type, name: o.name, color: o.color, opts, base: { p: [r4(tr.p[0] - cx), r4(tr.p[1]), r4(tr.p[2] - cz)], r: tr.r.map(r4), s: tr.s.map(r4) } };
 }
 function saveSet(name, objs) {
@@ -6672,6 +6683,7 @@ function boot() {
     /* batch D (people) hooks for the smoke test */
     addPerson, sitPerson, standPerson, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
+    joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     tiles: () => ({ n: Object.keys(TILE_PICS).length }),
     renderStats: () => ({ shadows: renderer.shadowMap.enabled, pixelRatio: renderer.getPixelRatio(), split: splitOn(), frame: renderer.info.render.frame, calls: renderer.info.render.calls, draws: drawCount, lastDraw, lastAsync, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }) };
