@@ -28,7 +28,7 @@ function serve() {
   const srv = http.createServer((req, res) => { fs.readFile(path.join(DIST, 'ShotRef.html'), (e, buf) => { if (e) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(buf); }); });
   return new Promise(r => srv.listen(0, '127.0.0.1', () => r(srv)));
 }
-const DL = `(() => { window.__dl = []; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (!this.hasAttribute('download')) return orig.call(this); const name = this.getAttribute('download'); fetch(this.href).then(r => r.blob()).then(b => window.__dl.push({ name, size: b.size })); }; })();`;
+const DL = `(() => { window.__dl = []; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (!this.hasAttribute('download')) return orig.call(this); const name = this.getAttribute('download'); fetch(this.href).then(r => r.blob()).then(b => new Promise(res => { const fr = new FileReader(); fr.onload = () => res({ name, size: b.size, b64: String(fr.result).split(',')[1] || '' }); fr.readAsDataURL(b); })).then(d => window.__dl.push(d)); }; })();`;
 
 /* ---- maths on plain arrays ---- */
 const sub = (a, b) => a.map((v, i) => v - b[i]), len = a => Math.hypot(...a), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
@@ -101,8 +101,9 @@ function boxesOverlap(A, B) {
   }
   if (has('--video')) {
     const t0 = Date.now(); await page.evaluate(() => { window.__dl.length = 0; window.__shotref.exportVideo(); });
-    let got = null; while (!got && Date.now() - t0 < 900000) { got = (await page.evaluate(() => window.__dl)).find(d => /\.(mp4|webm)$/.test(d.name)); if (!got) await page.waitForTimeout(1000); }
-    line('S9', !!got && got.size > 500000, got ? `exported ${got.name}, ${(got.size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s` : 'no video within 15 minutes'); errors.forEach(e => console.log('  ' + e));
+    let got = null; while (!got && Date.now() - t0 < 900000) { got = (await page.evaluate(() => window.__dl.map(d => ({ name: d.name, size: d.size })))).find(d => /\.(mp4|webm)$/.test(d.name)); if (!got) await page.waitForTimeout(1000); }
+    if (got) { const b64 = await page.evaluate(n => window.__dl.find(d => d.name === n).b64, got.name), out = 'street-chase' + path.extname(got.name); fs.writeFileSync(path.join(OUT, out), Buffer.from(b64, 'base64')); got.saved = 'dist/chase/' + out; }
+    line('S9', !!got && got.size > 500000, got ? `exported ${got.name}, ${(got.size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s, saved as ${got.saved}` : 'no video within 15 minutes'); errors.forEach(e => console.log('  ' + e));
     return done();
   }
 
