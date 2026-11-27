@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /* Street chase: open samples/street-chase.shotref in the built page and measure it against the design's targets.
- *   node scripts/check-street-chase.cjs            measure S1 to S8, exit 1 if a target fails
+ *   node scripts/check-street-chase.cjs            measure S1 to S8 and S13 (the way through the police car), exit 1 if a target fails
  *   node scripts/check-street-chase.cjs --bake     save the file back as the app itself writes it (items settled on road and pavement)
  *   node scripts/check-street-chase.cjs --frames   save dist/chase/sheet.jpg (one frame a second) and six full frames
  *   node scripts/check-street-chase.cjs --at 12.5,16 --w 1280   save single frames at those times
  *   node scripts/check-street-chase.cjs --video    export the MP4 once and report its size (S9)
- * Written for this one sample, and it knows it: S6 allows police car 1 and the crates by their ids; S7 assumes a 16:9 picture and
+ * Written for this one sample, and it knows it: S6 allows police car 1 and the crates by their ids; S5 leaves police car 1 and its two officers to S13 while the camera is over or inside that car; S7 assumes a 16:9 picture and
  * ignores the camera's roll; a moving item that is not a car, a van or a person and is turned off a right angle at 0 s is measured
  * as a 1 m box. Change the sample's cast or shape, and check these still hold.
  * Needs `npm run build` first. Browser: SHOTREF_BROWSER, else Edge, else Chrome (as test/smoke.cjs).
@@ -114,7 +114,9 @@ function boxesOverlap(A, B) {
   errors.forEach(e => console.log('  ' + e));
 
   /* ---------------- the flight, 48 samples a second ---------------- */
-  const HZ = 48, N = 30 * HZ, T_PASS = 9;
+  const HZ = 48, N = 30 * HZ;
+  /* when the getaway car passes the woman (the one whip pan is allowed around this moment), found from the scene itself */
+  const T_PASS = await page.evaluate(() => { const S = window.__shotref; let best = 0, bd = 1e9; for (let i = 0; i <= 720; i++) { const a = S.shownObj('hero', i / 24).p, b = S.shownObj('woman', i / 24).p, d = Math.hypot(a[0] - b[0], a[2] - b[2]); if (d < bd) { bd = d; best = i / 24; } } return best; });
   const camS = await page.evaluate(([N, HZ]) => { const S = window.__shotref, out = []; for (let i = 0; i <= N; i++) { const c = S.evalCam(i / HZ); out.push([c.p, c.tg, c.f, c.roll]); } return out; }, [N, HZ]);
   const P = camS.map(c => c[0]), D = camS.map(c => { const d = sub(c[1], c[0]), l = len(d); return d.map(v => v / l); }), dt = 1 / HZ;
   const m = { speed: 0, accel: 0, accelAt: 0, turn: 0, turnAt: 0, whip: 0, whipFor: 0, roll: 0, lens: 0 };
@@ -128,6 +130,17 @@ function boxesOverlap(A, B) {
   line('S3', m.turn <= 90 && m.whip <= 240 && m.whipFor <= 0.8, `turning ${m.turn.toFixed(0)} deg/s at ${m.turnAt.toFixed(1)} s (90 at most); the whip ${m.whip.toFixed(0)} deg/s, over 90 for ${m.whipFor.toFixed(2)} s (240 and 0.8 at most)`);
   line('S4', m.roll <= 12 && m.lens <= 12, `roll ${m.roll.toFixed(1)} deg (12 at most), lens ${m.lens.toFixed(1)} mm/s (12 at most)`);
 
+  /* ---------------- police car 1's own frame, 48 times a second: where the camera is inside it ---------------- */
+  const CABIN = { rearGlassZ: -1.217, screenZ: 0.358, yLow: 1.16, yHigh: 1.40, half: 0.2, deck: 0.93 }; /* the closed car's cabin (car space, front +Z): see src/main.js BUILD.car */
+  const p1 = await page.evaluate(([N, HZ]) => { const S = window.__shotref, out = []; for (let i = 0; i <= N; i++) { const tr = S.shownObj('police1', i / HZ); out.push([tr.p, tr.r]); } return out; }, [N, HZ]);
+  const inCar = i => { /* the camera's place in the car's frame: the car's turn (order Y, X, Z) undone */
+    const [p, r] = p1[i], a = r.map(v => v / R2D); let [x, y, z] = sub(P[i], p);
+    const cy = Math.cos(-a[1]), sy = Math.sin(-a[1]); [x, z] = [x * cy + z * sy, -x * sy + z * cy];
+    const cx = Math.cos(-a[0]), sx = Math.sin(-a[0]); [y, z] = [y * cx - z * sx, y * sx + z * cx];
+    const cz = Math.cos(-a[2]), sz = Math.sin(-a[2]); [x, y] = [x * cz - y * sz, x * sz + y * cz];
+    return [x, y, z];
+  };
+  const L = P.map((_, i) => inCar(i)), withCar = i => Math.abs(L[i][0]) < 1.15 && Math.abs(L[i][2]) < 3.4 && L[i][1] < 2.1; /* over or inside police car 1 */
   /* ---------------- boxes: every item, 24 times a second for the ones that move ---------------- */
   const boxes = await page.evaluate(() => {
     const S = window.__shotref, O = S.state.objects, byId = new Map(O.map(o => [o.id, o]));
@@ -148,9 +161,18 @@ function boxesOverlap(A, B) {
   for (let i = 0; i <= 720; i++) {
     const p = P[i * 2], f = boxes.frames[i]; low = Math.min(low, p[1]);
     for (const b of boxes.fixed) { const d = distToBox(p, b.c, b.h, 0); if (d < near.d) near = { d, id: b.id, t: i / 24 }; }
-    for (const q of boxes.movers) { const b = boxAt(q, f), d = distToBox(p, b.c, b.h, b.yaw); if (d < near.d) near = { d, id: q.id, t: i / 24 }; }
+    for (const q of boxes.movers) { if (withCar(i * 2) && (q.id === 'police1' || q.parent === 'police1')) continue; /* the fly-through: judged by S13 instead */ const b = boxAt(q, f), d = distToBox(p, b.c, b.h, b.yaw); if (d < near.d) near = { d, id: q.id, t: i / 24 }; }
   }
   line('S5', low >= 0.4 && near.d >= 0.6, `lowest ${low.toFixed(2)} m above the road (0.4 at least); nearest thing ${near.d.toFixed(2)} m, ${near.id} at ${near.t.toFixed(2)} s (0.6 at least)`);
+  /* S13: through police car 1. Inside the cabin the camera keeps to the middle and clear of the officers' heads; over the boot and the bonnet it keeps above them */
+  {
+    const inside = [], over = []; for (let i = 0; i <= N; i++) if (withCar(i)) (L[i][2] > CABIN.rearGlassZ - 0.2 && L[i][2] < CABIN.screenZ + 0.2 ? inside : over).push(i);
+    const side = Math.max(0, ...inside.map(i => Math.abs(L[i][0]))), lo = Math.min(9, ...inside.map(i => L[i][1])), hi = Math.max(0, ...inside.map(i => L[i][1])), deck = Math.min(9, ...over.map(i => L[i][1] - CABIN.deck));
+    const heads = await page.evaluate(times => { const S = window.__shotref, out = []; for (const t of times) { S.applyAll(t); out.push(['officer1', 'officer2'].map(id => { const j = S.joints(id); return j ? j.head : null; })); } S.applyAll(S.T); return out; }, inside.filter(i => i % 2 === 0).map(i => i / HZ));
+    let head = 9; inside.filter(i => i % 2 === 0).forEach((i, k) => { for (const h of heads[k]) if (h) head = Math.min(head, len(sub(P[i], h))); });
+    const secs = inside.length / HZ, ok = inside.length > 0 && secs >= 1.2 && side <= CABIN.half && lo >= CABIN.yLow && hi <= CABIN.yHigh && head >= 0.25 && deck >= 0.25;
+    line('S13', ok, inside.length ? `inside police car 1 for ${secs.toFixed(2)} s (${(inside[0] / HZ).toFixed(2)} to ${(inside[inside.length - 1] / HZ).toFixed(2)} s; 1.2 at least); off the centre line ${side.toFixed(2)} m (${CABIN.half} at most); height ${lo.toFixed(2)} to ${hi.toFixed(2)} m (${CABIN.yLow} to ${CABIN.yHigh}); nearest officer's head ${head.toFixed(2)} m (0.25 at least); over the boot and bonnet by ${deck.toFixed(2)} m (0.25 at least)` : 'the camera never goes through police car 1');
+  }
   /* S6: movers against everything else. Allowed: people riding or sitting, police car 1 and the crates, crates on crates */
   const hits = new Map(), isCrate = id => /^crate/.test(id), ok = (a, b) => (isCrate(a) && (isCrate(b) || b === 'police1')) || (isCrate(b) && a === 'police1');
   const rides = q => q.parent || q.seated;
@@ -164,7 +186,7 @@ function boxesOverlap(A, B) {
   line('S6', !hits.size, hits.size ? [...hits].slice(0, 8).map(([k, t]) => `${k} at ${t.toFixed(2)} s`).join('; ') + (hits.size > 8 ? ` (+${hits.size - 8} more)` : '') : 'no moving car or person overlaps anything (police car 1 and the crates aside)');
 
   /* ---------------- S7: each beat's subject stays inside the middle 80% of the picture ---------------- */
-  const beats = [['woman', 4.8, 8], ['hero', 8, 24], ['hero', 24, 30]], shares = [];
+  const beats = [['woman', 4.8, T_PASS - 1], ['hero', T_PASS - 1, 24], ['hero', 24, 30]], shares = [];
   for (const [id, a, b] of beats) {
     let inside = 0, n = 0;
     for (let i = Math.round(a * 24); i <= Math.round(b * 24); i++) {
@@ -175,7 +197,7 @@ function boxesOverlap(A, B) {
     }
     shares.push([id, a, b, inside / n]);
   }
-  line('S7', shares.every(s => s[3] >= 0.95), shares.map(s => `${s[0]} ${s[1]} to ${s[2]} s: ${(s[3] * 100).toFixed(0)}%`).join(', ') + ' (95% at least)');
+  line('S7', shares.every(s => s[3] >= 0.95), shares.map(s => `${s[0]} ${s[1].toFixed(1)} to ${s[2].toFixed(1)} s: ${(s[3] * 100).toFixed(0)}%`).join(', ') + ' (95% at least)');
 
   /* ---------------- S8: size and playback speed ---------------- */
   const gl = await page.evaluate(() => { const c = document.createElement('canvas').getContext('webgl2'), e = c && c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown'; });

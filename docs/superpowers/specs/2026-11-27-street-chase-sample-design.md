@@ -179,6 +179,22 @@ What this changes:
 - **The convertible is rebuilt with a real cockpit.** Ali, on a door-height frame of the two riders: "did you notice whats wrong here ?" The built-in convertible was a slab with the seats on its top deck, so riders sat on the car, not in it. On the fix: "Yes, rebuild it". Riders in projects saved before the change are moved down with the seats, once, when the project is opened. Cameras are left where they are.
 - **The scene is written shifted** (80 m west, 110 m south of where the generator works it out), so the street sits in the middle of the app's ground and the ground's edge stays in the haze.
 
+## The fly-through (added 2026-11-27, after Ali watched the clip)
+
+His words: "Looks great! Can you adjust the camera so it also goes through the font police car window, shows us a POV , then exits from the other window and continues"
+
+Claude's reading: the camera catches the leading police car from behind, goes in through its rear window, holds a view from between the two officers out through the windscreen (the getaway car weaving through the road works ahead), leaves through the windscreen and carries on to the getaway car. A chase drone can fly that line without a sharp turn inside the car. If Ali meant in one side window and out the other, the flight is redone.
+
+What it needs:
+
+- **The closed car gets a real cabin** (it was two solid boxes): see-through windows all round, seats, dashboard, wheel, room for a driver, a clear line through the middle. People can now sit in closed cars.
+- **The middle of the take is retimed** to make room: the chase passes the woman at 7.5 s (was 9.0), the cars run at 17.5 m/s on the avenue (was 20.5), and the road works are 24 m further up and longer. The camera is inside the police car for about 1.9 s, from about 13.7 to 15.6 s.
+- **More camera keys** (about 82, was 61): four a second from the whip pan to the far side of the police car, where the flight has to be exact; spacing changes two frames at a time so the app's curve does not jolt.
+
+**Target change, S5** (the old target stays: 0.6 m or more from any building, car or person): police car 1 and its two officers are left out of S5 while the camera is over or inside that car. They are judged by a new target instead.
+
+**S13, the way through the police car:** inside for 1.2 s or more; within 0.2 m of the cabin's centre line; between 1.16 and 1.40 m high; 0.25 m or more from an officer's head; 0.25 m or more above the boot and the bonnet.
+
 ## Known limits (accepted)
 
 - People are mannequins with the app's poses; riders start in the car.
