@@ -26,9 +26,15 @@ export function smoothNoise(x, seed) {
 
 /* ---- float: five layers whose lattice rates double (about 0.35 to 5.5 Hz, under the 12 Hz a 24 fps export can show) ---- */
 const RATES = [0.7, 1.4, 2.8, 5.6, 11];
-const YAW_BASE = [0.10, 0.07, 0.045, 0.03, 0.015];  /* degrees (peak) at slider 1 */
-const YAW_LOAD = [0.02, 0.03, 0.06, 0.06, 0.03];    /* degrees added per unit of load */
-const SIDE_MM = [5, 3, 1.5, 0.8, 0.4];              /* sideways, base only; up-down is 0.8 of it */
+/* The base is what a camera at rest shows: the two slow layers, and next to nothing above about 2 Hz, because in a quiet picture nothing hides
+   a tremor (Ali, 2026-11-28: "the jitters are too noticable and distracting, especially when there is not much other movement going on").
+   The faster layers come with the work: base + load part is what the first tables gave at load 1, so a camera working hard looks as it did. */
+const YAW_BASE = [0.10, 0.07, 0.022, 0.004, 0.002]; /* degrees at slider 1 (a band-limited layer can reach twice its size) */
+const YAW_LOAD = [0.02, 0.03, 0.083, 0.086, 0.043]; /* degrees added when the work is 1 */
+const SIDE_MM = [5, 3, 1, 0.1, 0.05];               /* sideways, millimetres; up-down is 0.8 of it */
+const SIDE_LOAD = [0, 0, 0.5, 0.7, 0.35];           /* millimetres added when the work is 1 */
+/* how much of the load's part shows: next to nothing while the load is small (0.06 at 0.2, 0.39 at 0.5), all of it at 1, in step with the load above that */
+export const tremor = load => { const L = Math.max(0, +load || 0); return 1.1 * L * L * L / (L * L + 0.1); };
 const AXES = { x: [1, 0], y: [0.8, 0], yaw: [1, 1], pitch: [0.8, 1], roll: [0.5, 1] }; /* [share, 1 = angle] */
 const SEED = { x: 31, y: 37, yaw: 41, pitch: 43, roll: 47 };
 /* plain value noise holds as much power far below its rate as at it, so a faster layer would also swell the slow float when the load
@@ -39,12 +45,12 @@ const layerNoise = (x, seed, i) => i ? smoothNoise(x, seed) - 0.5 * (smoothNoise
 export function floatOffsets(t, amount, load) {
   const out = { x: 0, y: 0, yaw: 0, pitch: 0, roll: 0 };
   if (!(amount > 0)) return out;
-  const L = Math.max(0, +load || 0);
+  const g = tremor(load);
   for (const k in AXES) {
     const [share, ang] = AXES[k];
     let s = 0;
     for (let i = 0; i < 5; i++) {
-      const size = ang ? (YAW_BASE[i] + YAW_LOAD[i] * L) * D2R : SIDE_MM[i] / 1000;
+      const size = ang ? (YAW_BASE[i] + YAW_LOAD[i] * g) * D2R : (SIDE_MM[i] + SIDE_LOAD[i] * g) / 1000;
       s += size * layerNoise(t * RATES[i], SEED[k] * 16 + i, i);
     }
     out[k] = amount * share * s;

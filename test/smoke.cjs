@@ -8547,7 +8547,11 @@ check('natural motion: the float is red, and the load grows only its faster part
   const f = a => a.map(v => v.toFixed(4)).join(' ');
   ok(r.b0[0] > r.b0[1] && r.b0[1] > r.b0[2] && r.b0[2] > r.b0[3] && r.b0[3] > 0, 'at load 0 the bands 0.3-1, 1-2, 2-4, 4-8 Hz do not fall: ' + f(r.b0));
   ok([1, 2, 3].every(i => r.b1[i] > r.b0[i]), 'at load 1 a band from 1 Hz up is not larger: ' + f(r.b0) + ' -> ' + f(r.b1));
-  ok(Math.abs(r.b1[0] / r.b0[0] - 1) < 0.4, 'the 0.3-1 Hz band changes by ' + Math.round((r.b1[0] / r.b0[0] - 1) * 100) + '% with the load: ' + f(r.b0) + ' -> ' + f(r.b1));
+  /* reworked on purpose, 2026-11-28 (the calm float): the slow layers have a small load part by design (0.10 -> 0.12 and 0.07 -> 0.10 degrees),
+     which alone is about 40%, so the old bound of 40% only measured the tables. What must hold is the contrast: the slow band grows by less
+     than 60% while each band from 2 Hz up grows at least five times */
+  ok(Math.abs(r.b1[0] / r.b0[0] - 1) < 0.6, 'the 0.3-1 Hz band changes by ' + Math.round((r.b1[0] / r.b0[0] - 1) * 100) + '% with the load: ' + f(r.b0) + ' -> ' + f(r.b1));
+  ok(r.b1[2] > 5 * r.b0[2] && r.b1[3] > 5 * r.b0[3], 'a band from 2 Hz up grows less than five times with the load: ' + f(r.b0) + ' -> ' + f(r.b1));
   noErrors(p);
 });
 
@@ -9445,5 +9449,61 @@ check('camera weight: none while a move is being recorded', async ({ open }) => 
   });
   ok(r.counting && r.before > 0.05, 'test set-up: ' + JSON.stringify(r));
   ok(r.diff < 1e-12, 'while recording, the old keys still move the picture: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+/* ======================= the calm float (Ali, 2026-11-28: "the jitters are too noticable and distracting, especially when there is not much other movement going on") ======================= */
+check('natural motion: at rest the float has next to nothing above 2 Hz, and a camera working hard keeps its tremor', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, fs = 24, N = 60 * fs, K = 960 * 30 / 18; /* pixels a radian: a 30 mm lens on a 1920-wide frame */
+    /* RMS pixels of the turn (yaw and pitch) and RMS millimetres of the sideways and up-down part, in 0.3-1, 1-2, 2-4, 4-8 and 8-12 Hz: one DFT of 60 s at 24 a second */
+    const bands = load => {
+      const tr = { x: [], y: [], sx: [], sy: [] }; for (let i = 0; i < N; i++) { const o = S.floatOffsets(i / fs, 1, load); tr.x.push(o.yaw * K); tr.y.push(o.pitch * K); tr.sx.push(o.x * 1000); tr.sy.push(o.y * 1000); }
+      const pw = sig => { const m = sig.reduce((a, b) => a + b, 0) / N; return [[0.3, 1], [1, 2], [2, 4], [4, 8], [8, 12]].map(([lo, hi]) => { let s = 0; for (let k = Math.ceil(lo * 60); k < hi * 60; k++) { let re = 0, im = 0; for (let i = 0; i < N; i++) { const a = 2 * Math.PI * k * i / N; re += (sig[i] - m) * Math.cos(a); im -= (sig[i] - m) * Math.sin(a); } s += 2 * (re * re + im * im) / (N * N); } return s; }); };
+      const add = (a, b) => a.map((v, i) => Math.sqrt(v + b[i]));
+      return { turn: add(pw(tr.x), pw(tr.y)), side: add(pw(tr.sx), pw(tr.sy)) };
+    };
+    return { rest: bands(0), small: bands(0.2), full: bands(1), tremor: [0, 0.1, 0.2, 0.5, 1, 1.6].map(S.tremor), neg: S.tremor(-1), nan: S.tremor(NaN) };
+  });
+  const f = a => a.map(v => v.toFixed(3)).join(' '), fast = b => Math.hypot(b[2], b[3], b[4]);
+  /* at rest: the slow float is still there (the reference's gentle move is 0.89 and 0.56 px in the two slow bands), the part above 2 Hz is under 0.15 px in all */
+  ok(r.rest.turn[0] > 0.6 && r.rest.turn[0] < 1.3 && r.rest.turn[1] > 0.2 && r.rest.turn[1] < 0.6, 'at rest the slow float (0.3-1 and 1-2 Hz) is ' + f(r.rest.turn) + ' px');
+  ok(r.rest.turn[2] < 0.12 && r.rest.turn[3] < 0.05 && r.rest.turn[4] < 0.03 && fast(r.rest.turn) < 0.15, 'at rest the turn above 2 Hz is ' + f(r.rest.turn) + ' px');
+  ok(fast(r.rest.side) < 0.25, 'at rest the sideways part above 2 Hz is ' + f(r.rest.side) + ' mm');
+  /* a small load (a gentle, steady move) adds little: under 0.25 px above 2 Hz */
+  ok(fast(r.small.turn) < 0.25, 'at load 0.2 the turn above 2 Hz is ' + f(r.small.turn) + ' px');
+  /* a camera working hard looks as it did before this change: 1.28, 1.04, 0.88, 0.50, 0.17 px was measured at load 1 */
+  const was = [1.28, 1.04, 0.88, 0.50, 0.17];
+  ok(was.every((v, i) => Math.abs(r.full.turn[i] / v - 1) < 0.15), 'at load 1 the bands are ' + f(r.full.turn) + ' px, more than 15% from ' + was.join(' '));
+  ok(r.tremor[0] === 0 && r.neg === 0 && r.nan === 0 && Math.abs(r.tremor[4] - 1) < 1e-9, 'tremor(0), (-1), (NaN), (1): ' + JSON.stringify([r.tremor[0], r.neg, r.nan, r.tremor[4]]));
+  ok(r.tremor.every((v, i) => !i || v > r.tremor[i - 1]) && r.tremor[2] < 0.1 && r.tremor[3] > 0.3 && r.tremor[5] > 1.5 && r.tremor[5] < 1.8, 'tremor does not rise as meant: ' + f(r.tremor));
+  noErrors(p);
+});
+
+check('natural motion: a fast camera far from what it looks at stays calm, the same speed close to things does not', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    /* a steady 15 m/s along z for 4 s; the aim point stays the same distance ahead and at the camera's own height less 1 m */
+    const run = (high, ahead) => {
+      S.state.settings.duration = 4; S.state.settings.interp = 'linear';
+      c.keys = [{ t: 0, p: [0, high, 0], tg: [0, high - 1, ahead], f: 30, roll: 0 }, { t: 4, p: [0, high, 60], tg: [0, high - 1, 60 + ahead], f: 30, roll: 0 }];
+      c.feel = 'constant'; c.shake = 0; c.natural = 1; c.lookAtId = null; c.mount = null; c.follow = false; S.changed(true, true);
+      const h = S.camHistory(2), turn = t => { const o = S.floatOffsets(t, 1, S.camHistory(t).load); return [o.yaw, o.pitch]; };
+      /* how far the float turns the picture from one frame to the next (RMS, degrees), over 2 s: the fast part is what moves in 1/24 s */
+      let s = 0, n = 0, prev = turn(1); for (let i = 1; i <= 48; i++) { const q = turn(1 + i / 24); s += (q[0] - prev[0]) ** 2 + (q[1] - prev[1]) ** 2; n++; prev = q; }
+      return { speed: h.speed, near: h.near, load: h.load, step: Math.sqrt(s / n) * 180 / Math.PI };
+    };
+    return { far: run(15, 80), close: run(1.5, 10), low: run(1.5, 80), highNear: run(15, 6), floor: run(0, 10) };
+  });
+  const j = JSON.stringify(r);
+  ok([r.far, r.close, r.low, r.highNear].every(x => x.speed > 14.5 && x.speed < 15.5), 'test set-up: the camera is not at 15 m/s: ' + j);
+  ok(r.far.near < 3 && r.far.load < 0.2, 'high (15 m) and far (80 m): near ' + r.far.near.toFixed(2) + ' m/s, load ' + r.far.load.toFixed(3));
+  ok(r.close.near > 14.5 && r.close.load > 0.7, 'low (1.5 m) and close (10 m): near ' + r.close.near.toFixed(2) + ' m/s, load ' + r.close.load.toFixed(3));
+  ok(r.low.load > 0.7, 'low over the floor, the aim point far away: the floor rushes by, yet the load is ' + r.low.load.toFixed(3));
+  ok(r.highNear.load > 0.7, 'high up but 6 m from what it looks at: load ' + r.highNear.load.toFixed(3));
+  ok(Number.isFinite(r.floor.load) && r.floor.load > 0.7, 'a camera on the floor itself: load ' + r.floor.load);
+  ok(r.close.step > 3 * r.far.step, 'frame to frame the float turns ' + r.close.step.toFixed(4) + ' degrees close and ' + r.far.step.toFixed(4) + ' far: not three times calmer');
   noErrors(p);
 });

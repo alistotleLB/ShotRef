@@ -4,7 +4,11 @@
  *   node scripts/check-street-chase.cjs --bake     save the file back as the app itself writes it (items settled on road and pavement)
  *   node scripts/check-street-chase.cjs --frames   save dist/chase/sheet.jpg (one frame a second) and six full frames
  *   node scripts/check-street-chase.cjs --at 12.5,16 --w 1280   save single frames at those times
- *   node scripts/check-street-chase.cjs --video    export the MP4 once and report its size (S9)
+ *   node scripts/check-street-chase.cjs --video    export the MP4 once and report its size (S9); --name <file name without .mp4>
+ *   node scripts/check-street-chase.cjs --natural  how far Natural motion moves the picture, in five bands, per part of the take
+ *   node scripts/check-street-chase.cjs --calm     the same second by second, each layer on its own, split at 2 Hz (--trace 3,5 for every frame between two times;
+ *                                                  --flow <json> adds the picture's own movement, one number a second, measured from an exported clip)
+ *   --set '{"camera":{"natural":0,"shake":0}}'     try settings or camera fields on top of the file's, for looking only
  * Written for this one sample, and it knows it: S6 allows police car 1 and the crates by their ids; S5 leaves police car 1 and its two officers to S13 while the camera is over or inside that car; S7 assumes a 16:9 picture and
  * ignores the camera's roll; a moving item that is not a car, a van or a person and is turned off a right angle at 0 s is measured
  * as a 1 m box. Change the sample's cast or shape, and check these still hold.
@@ -109,20 +113,83 @@ function boxesOverlap(A, B) {
       out.push('reference clip: handheld shots 5.9-22  2.6-6.7  0.8-2.4  0.45-0.86  0.29-0.51; its gentle move 0.89  0.56  0.37  0.36  0.17; locked off under 0.1');
       for (const amount of [1, 2]) {
         for (const load of [0, 1]) { const xs = [], ys = []; for (let i = 0; i < 720; i++) { const o = S.floatOffsets(i / FPS, amount, load), k = 960 * 30 / 18; xs.push(o.yaw * k); ys.push(o.pitch * k); } out.push(`natural ${amount}, float only, 30 mm, load ${load}: ${bands(xs, ys)}`); }
-        for (const [name, a, b] of [['whole take', 0, 30], ['waiting, 0 to 5 s', 0, 5], ['chase, 8 to 13 s', 8, 13], ['inside the car', 13.7, 16], ['beside the car', 17, 20.5], ['junction, 20.5 to 24 s', 20.5, 24], ['finale', 26, 30]]) {
-          const xs = [], ys = []; let prev = null, sum = 0, n = 0, fs = 0, vs = 0, ls = 0, c = 0; const w = { yaw: 0, pitch: 0, roll: 0 };
-          for (let i = Math.round(a * FPS); i <= Math.round(b * FPS) && i <= 719; i++) {
-            const t = i / FPS, h = S.camHistory(t), fl = S.floatOffsets(t, amount, h.load), we = S.weightOffsets(amount, h), lens = S.evalCam(t).f, k = 960 * lens / 18;
-            const px = [(fl.yaw + we.yaw) * k, (fl.pitch + we.pitch) * k]; xs.push(px[0]); ys.push(px[1]);
-            fs += lens; vs += h.speed; ls += h.load; c++; for (const q of ['yaw', 'pitch', 'roll']) w[q] = Math.max(w[q], Math.abs(we[q]) * R2D);
-            if (prev) { sum += (px[0] - prev[0]) ** 2 + (px[1] - prev[1]) ** 2; n++; } prev = px;
+        /* the take: each layer's track runs 2 s past both ends (the camera's own movement held there) and is split into the five bands by one DFT
+           of the whole of it; a part of the take then reads the RMS of each band inside its own seconds. (A DFT of a few seconds alone leaks the
+           slow float and the weight's swing into every faster band: until 2026-11-28 the parts were measured that way and read too high.) */
+        const PAD = 2 * FPS, tk = { fx: [], fy: [], ax: [], ay: [] }, inf = [];
+        for (let i = -PAD; i < 720 + PAD; i++) {
+          const t = i / FPS, tc = Math.max(0, Math.min(719 / FPS, t)), h = S.camHistory(tc), fl = S.floatOffsets(t, amount, h.load), we = S.weightOffsets(amount, h), lens = S.evalCam(tc).f, k = 960 * lens / 18;
+          tk.fx.push(fl.yaw * k); tk.fy.push(fl.pitch * k); tk.ax.push((fl.yaw + we.yaw) * k); tk.ay.push((fl.pitch + we.pitch) * k); inf.push({ lens, speed: h.speed, load: h.load, we });
+        }
+        const split = sig => { const n = sig.length, m = sig.reduce((a, b) => a + b, 0) / n, parts = BANDS.map(() => new Array(n).fill(0)); for (let q = 1; q <= n / 2; q++) { const f = q * FPS / n, j = BANDS.findIndex(([lo, hi]) => f >= lo && f < hi); if (j < 0) continue; let a = 0, b = 0; for (let t = 0; t < n; t++) { a += (sig[t] - m) * Math.cos(2 * Math.PI * q * t / n); b -= (sig[t] - m) * Math.sin(2 * Math.PI * q * t / n); } const g = q === n / 2 ? 1 : 2; for (let t = 0; t < n; t++) parts[j][t] += g * (a * Math.cos(2 * Math.PI * q * t / n) - b * Math.sin(2 * Math.PI * q * t / n)) / n; } return parts; };
+        const B = {}; for (const key in tk) B[key] = split(tk[key]);
+        for (const [name, a, b] of [['whole take', 0, 30], ['waiting, 0 to 5 s', 0, 5], ['by the woman, 4 to 7 s', 4, 7], ['chase, 8 to 13 s', 8, 13], ['inside the car', 13.7, 16], ['beside the car', 17, 20.5], ['junction, 20.5 to 24 s', 20.5, 24], ['finale', 26, 30]]) {
+          let sum = 0, n = 0, fs = 0, vs = 0, ls = 0, c = 0; const w = { yaw: 0, pitch: 0, roll: 0 }, i0 = PAD + Math.round(a * FPS), i1 = Math.min(PAD + 719, PAD + Math.round(b * FPS));
+          for (let i = i0; i <= i1; i++) {
+            fs += inf[i].lens; vs += inf[i].speed; ls += inf[i].load; c++; for (const q of ['yaw', 'pitch', 'roll']) w[q] = Math.max(w[q], Math.abs(inf[i].we[q]) * R2D);
+            if (i > i0) { sum += (tk.ax[i] - tk.ax[i - 1]) ** 2 + (tk.ay[i] - tk.ay[i - 1]) ** 2; n++; }
           }
-          out.push(`natural ${amount}, ${name} (${(fs / c).toFixed(0)} mm, ${(vs / c).toFixed(1)} m/s, load ${(ls / c).toFixed(2)}): ${bands(xs, ys)}; ${Math.sqrt(sum / n).toFixed(1)} px a frame; weight at most: aim ${w.yaw.toFixed(2)}, tilt and nod ${w.pitch.toFixed(2)}, bank ${w.roll.toFixed(2)} deg`);
+          const rms = (X, Y) => BANDS.map((_, j) => { let s = 0; for (let i = i0; i <= i1; i++) s += X[j][i] ** 2 + Y[j][i] ** 2; return Math.sqrt(s / c).toFixed(2); }).join('  ');
+          out.push(`natural ${amount}, ${name} (${(fs / c).toFixed(0)} mm, ${(vs / c).toFixed(1)} m/s, load ${(ls / c).toFixed(2)}): float ${rms(B.fx, B.fy)}; with the weight ${rms(B.ax, B.ay)}; ${Math.sqrt(sum / n).toFixed(1)} px a frame; weight at most: aim ${w.yaw.toFixed(2)}, tilt and nod ${w.pitch.toFixed(2)}, bank ${w.roll.toFixed(2)} deg`);
         }
       }
       return out;
     });
     rows.forEach(r => console.log(r)); errors.forEach(e => console.log('  ' + e)); return done();
+  }
+  /* --calm: second by second, what the clean camera does and how far each layer moves the picture (pixels of a 1920-wide frame, 24 frames a second),
+     split at 2 Hz: "quiet picture, visible jitter" is a second with little picture movement and a large fast part. With --flow <json> (per-second
+     picture movement measured from an exported clip, an array of pixels a frame) that column is added. Looking only. */
+  if (has('--calm')) {
+    const flow = arg('--flow') ? JSON.parse(fs.readFileSync(arg('--flow'), 'utf8')) : null;
+    const rows = await page.evaluate(trace => {
+      const S = window.__shotref, FPS = 24, N = 720, cam = S.state.camera, k = cam.shake || 0, nat = cam.natural || 0;
+      const hh = (t, s) => Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 3.13 + s * 2.1) * 0.3 + Math.sin(t * 7.37 + s * 3.7) * 0.2; /* Handheld's sway, as main.js noise() */
+      /* tracks run 2 s past each end of the take (the float and Handheld are defined at any time; the camera's own movement is held at the ends),
+         so the split at 2 Hz has no edge to leak from. fx, fy: the float's turn; sx, sy: its sideways and up-down part, seen on something at the
+         aim point's distance; wx, wy: the weight; hx, hy and gx, gy: Handheld's turn and its sideways part */
+      const PAD = 2 * FPS, tr = { fx: [], fy: [], sx: [], sy: [], wx: [], wy: [], hx: [], hy: [], gx: [], gy: [], dx: [], dy: [] }, info = [];
+      for (let i = -PAD; i < N + PAD; i++) {
+        const t = i / FPS, tc = Math.max(0, Math.min((N - 1) / FPS, t)), h = S.camHistory(tc), fl = S.floatOffsets(t, nat, h.load), we = S.weightOffsets(nat, h), c = S.evalCam(tc), px = 960 * c.f / 18;
+        const d = Math.hypot(c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]) || 1;
+        tr.fx.push(fl.yaw * px); tr.fy.push(fl.pitch * px); tr.sx.push(fl.x / d * px); tr.sy.push(fl.y / d * px); tr.wx.push(we.yaw * px); tr.wy.push(we.pitch * px);
+        tr.hx.push(hh(t, 3) * 0.014 * k * px); tr.hy.push(hh(t, 4) * 0.011 * k * px); tr.gx.push(hh(t, 1) * 0.02 * k / d * px); tr.gy.push(hh(t, 2) * 0.015 * k / d * px);
+        info.push({ lens: c.f, speed: h.speed, accel: h.accel, turn: h.turn, load: h.load, near: h.near, d, high: c.p[1] });
+        /* the proof: where the camera that draws the picture really aims at that time, against the clean camera (all the layers together) */
+        const q = S.renderCamAt(tc).q, fr = [-2 * (q[0] * q[2] + q[3] * q[1]), -2 * (q[1] * q[2] - q[3] * q[0]), -(1 - 2 * (q[0] * q[0] + q[1] * q[1]))];
+        const fc = [(c.tg[0] - c.p[0]) / d, (c.tg[1] - c.p[1]) / d, (c.tg[2] - c.p[2]) / d], rl = Math.hypot(fc[0], fc[2]) || 1, rt = [-fc[2] / rl, 0, fc[0] / rl], up = [rt[1] * fc[2] - rt[2] * fc[1], rt[2] * fc[0] - rt[0] * fc[2], rt[0] * fc[1] - rt[1] * fc[0]];
+        tr.dx.push((fr[0] * rt[0] + fr[2] * rt[2]) * px); tr.dy.push((fr[0] * up[0] + fr[1] * up[1] + fr[2] * up[2]) * px);
+      }
+      /* the part of a track at or above a frequency, by a plain DFT */
+      const above = (sig, hz) => { const n = sig.length, m = sig.reduce((a, b) => a + b, 0) / n, out = new Array(n).fill(0); for (let q = 1; q <= n / 2; q++) { if (q * FPS / n < hz) continue; let a = 0, b = 0; for (let t = 0; t < n; t++) { a += (sig[t] - m) * Math.cos(2 * Math.PI * q * t / n); b -= (sig[t] - m) * Math.sin(2 * Math.PI * q * t / n); } const g = q === n / 2 ? 1 : 2; for (let t = 0; t < n; t++) out[t] += g * (a * Math.cos(2 * Math.PI * q * t / n) - b * Math.sin(2 * Math.PI * q * t / n)) / n; } return out; };
+      const F = {}; for (const key in tr) F[key] = above(tr[key], 2);
+      const W4 = { x: above(tr.wx, 4), y: above(tr.wy, 4) };
+      const out = [];
+      if (trace) { /* frame by frame between two times: where each layer puts the picture (px across, px up) */
+        for (let i = Math.round(trace[0] * FPS); i <= Math.round(trace[1] * FPS) && i < N; i++) { const j = PAD + i; out.push({ t: i / FPS, load: info[j].load, f: [tr.fx[j], tr.fy[j]], w: [tr.wx[j], tr.wy[j]], h: [tr.hx[j] + tr.gx[j], tr.hy[j] + tr.gy[j]] }); }
+        return out;
+      }
+      for (let s = 0; s < 30; s++) {
+        const a = PAD + s * FPS, b = a + FPS, avg = f => { let v = 0; for (let i = a; i < b; i++) v += f(i); return v / FPS; }, rms = (x, y) => Math.sqrt(avg(i => x[i] * x[i] + y[i] * y[i]));
+        const mean = (x, y) => { const mx = avg(i => x[i]), my = avg(i => y[i]); return Math.sqrt(avg(i => (x[i] - mx) ** 2 + (y[i] - my) ** 2)); };
+        const step = Math.sqrt(avg(i => (F.fx[i] - F.fx[i - 1]) ** 2 + (F.fy[i] - F.fy[i - 1]) ** 2));
+        out.push({ s, lens: avg(i => info[i].lens), speed: avg(i => info[i].speed), accel: avg(i => info[i].accel), turn: avg(i => info[i].turn), load: avg(i => info[i].load), near: avg(i => info[i].near == null ? NaN : info[i].near), d: avg(i => info[i].d), high: avg(i => info[i].high),
+          floatAll: mean(tr.fx, tr.fy), floatFast: rms(F.fx, F.fy), step, sideAll: mean(tr.sx, tr.sy), sideFast: rms(F.sx, F.sy), weightFast: rms(F.wx, F.wy), weight4: rms(W4.x, W4.y), handAll: mean(tr.hx, tr.hy), handSide: mean(tr.gx, tr.gy), handFast: Math.hypot(rms(F.hx, F.hy), rms(F.gx, F.gy)), drawnFast: rms(F.dx, F.dy) });
+      }
+      return out;
+    }, arg('--trace') ? arg('--trace').split(',').map(Number) : null);
+    const f = (v, n = 2, w = 6) => (Number.isFinite(v) ? v.toFixed(n) : '-').padStart(w);
+    if (arg('--trace')) {
+      console.log('     t  load |   float x      y |  weight x      y | handheld x      y   (px of a 1920-wide frame; handheld = its turn and its sideways part at the aim point)');
+      for (const r of rows) console.log(`${f(r.t)} ${f(r.load, 2, 5)} | ${f(r.f[0], 2, 9)} ${f(r.f[1])} | ${f(r.w[0], 2, 9)} ${f(r.w[1])} | ${f(r.h[0], 2, 10)} ${f(r.h[1])}`);
+      errors.forEach(e => console.log('  ' + e)); return done();
+    }
+    console.log('per second of the take; px = pixels of a 1920-wide frame (RMS); "fast" = the part at or above 2 Hz; step = the fast turn from one frame to the next;');
+    console.log('aim = metres to the aim point, high = metres above the floor, near = the speed as the picture shows it (m/s; what the load counts); "side" = the sideways part, seen on something at the aim point');
+    console.log('  s  lens speed accel  turn    aim  high  near  load | float turn fast  step  side  fast | weight fast  >4Hz | handheld turn  side  fast | drawn fast' + (flow ? ' | picture px a frame' : ''));
+    console.log('("drawn fast" = the fast part of where the drawing camera really aims, all layers together: it should be close to the float\'s and the weight\'s fast parts combined)');
+    for (const r of rows) console.log(`${String(r.s).padStart(3)} ${f(r.lens, 0, 5)} ${f(r.speed, 1, 5)} ${f(r.accel, 1, 5)} ${f(r.turn, 0, 5)} ${f(r.d, 1)} ${f(r.high, 1, 5)} ${f(r.near, 2, 5)} ${f(r.load, 2, 5)} |${f(r.floatAll, 2, 10)} ${f(r.floatFast, 2, 5)} ${f(r.step, 2, 5)} ${f(r.sideAll, 2, 5)} ${f(r.sideFast, 2, 5)} |${f(r.weightFast, 2, 11)} ${f(r.weight4, 2, 5)} |${f(r.handAll, 2, 13)} ${f(r.handSide, 2, 5)} ${f(r.handFast, 2, 5)} |${f(r.drawnFast, 2, 10)}` + (flow ? ` |${f(flow[r.s], 1, 8)}` : ''));
+    errors.forEach(e => console.log('  ' + e)); return done();
   }
   if (has('--video')) {
     const t0 = Date.now(); await page.evaluate(() => { window.__dl.length = 0; window.__shotref.exportVideo(); });
