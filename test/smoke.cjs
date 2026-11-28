@@ -5426,7 +5426,7 @@ check('Help heading in the gear menu starts both tours; Quick start page has bot
   await p.click('#bMenu');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
   ok(m.head.includes('Help'), 'no Help heading: ' + m.head);
-  ok(m.cmds.join() === 'advanced,settings,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(m.cmds.join() === 'advanced,settings,demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
@@ -8596,4 +8596,181 @@ check('natural motion: a camera-move preview never changes the picture at the sa
   const after = await p.evaluate(() => { const S = window.__shotref; S.camMotion(1); S.peekHasSubject(S.planMove('dollyIn', 1)); return JSON.stringify([S.camMotion(0), S.renderCamAt(0)]); });
   ok(after === before, 'the picture at 0 s changed after a move preview: ' + before + ' -> ' + after);
   noErrors(p);
+});
+
+/* ======================= the car chase demo: offered on first launch, kept in the gear menu ======================= */
+const DEMO_FILE = path.join(ROOT, 'samples', 'street-chase.shotref');
+const DEMO_END = "That was one 30-second shot. It's a normal project: press Play to watch it again, or go to Build and move anything.";
+/* every toast shown, with whether it was a 'bad' one */
+const TOAST_KINDS = () => {
+  window.__toastKinds = [];
+  new MutationObserver(recs => { for (const r of recs) { const t = r.target; if (t.id === 'toast' && t.textContent && t.classList.contains('show')) window.__toastKinds.push({ text: t.textContent, bad: t.classList.contains('bad') }); } })
+    .observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+};
+const toastKinds = p => p.evaluate(() => window.__toastKinds || []);
+const emptyStage = p => p.evaluate(() => { const S = window.__shotref; S.state.objects = []; S.changed(true, true); });
+const demoPlaying = (p, what) => p.waitForFunction(() => window.__shotref.demoWatching() && window.__shotref.playing, null, { timeout: 10000 }).catch(() => { throw new Error((what || 'the demo') + ' did not start playing'); });
+/* the differences between two states, numbers within 1e-6 */
+const stateDiffs = (want, got) => { const diffs = []; (function walk(a, b, at) { if (diffs.length > 4) return; if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) { diffs.push(at); return; } if (a && typeof a === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at + '.' + k); } else if (typeof a === 'number' ? Math.abs(a - b) > 1e-6 : a !== b) diffs.push(at); })(want, got, 'state'); return diffs; };
+
+check('demo: the gear menu opens the car chase, in the camera view, playing from the start', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+  const p = await fc.open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await gearCmd(p, 'demo');
+  ok(!(await isOpen(p, 'mConfirm')), 'an empty stage asked before opening the demo');
+  await demoPlaying(p);
+  const r = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, dur: S.state.settings.duration, view: S.view, fold: document.querySelector('#app').classList.contains('lfold'), playing: S.playing, T: S.T, name: S.state.meta && S.state.meta.name, dirty: S.docInfo().dirty, file: S.docInfo().name }; });
+  ok(r.n >= 150, 'only ' + r.n + ' items');
+  ok(r.dur === 30, 'duration ' + r.dur);
+  ok(r.view === 'camera', 'view is ' + r.view);
+  ok(r.fold, 'the left panel is not folded');
+  ok(r.playing && r.T < 1.5, 'not playing from the start: ' + JSON.stringify({ playing: r.playing, T: r.T }));
+  ok(r.name === 'Car chase demo', 'project name: ' + r.name);
+  ok(!r.dirty && !r.file, 'the demo is marked unsaved or has a file: ' + JSON.stringify(r));
+  const bad = (await toastKinds(p)).filter(t => t.bad);
+  ok(!bad.length, 'an error message showed: ' + bad.map(t => t.text).join(' | '));
+  noErrors(p);
+});
+
+check('demo: it opens with no repairs and its camera is the one in the sample file', async ({ open }) => {
+  const file = JSON.parse(fs.readFileSync(DEMO_FILE, 'utf8'));
+  const p = await open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.openDemo());
+  await demoPlaying(p);
+  const r = await p.evaluate(f => { const S = window.__shotref; return { got: JSON.parse(JSON.stringify(S.stateForSave())), want: S.normalize(JSON.parse(JSON.stringify(f))).state }; }, file);
+  const fk = file.state.camera.keys, gk = r.got.camera.keys;
+  ok(gk.length === fk.length, gk.length + ' camera keys, ' + fk.length + ' in the file');
+  ok(!stateDiffs(fk[0], gk[0]).length && !stateDiffs(fk[fk.length - 1], gk[gk.length - 1]).length, 'the first or last camera key is not the file\'s: ' + JSON.stringify([gk[0], gk[gk.length - 1]]));
+  delete r.got.meta; delete r.want.meta;
+  const diffs = stateDiffs(r.want, r.got);
+  ok(!diffs.length, 'the demo is not what the file opens as: ' + diffs.join(', '));
+  noErrors(p);
+});
+
+check('demo: with a scene on the stage it asks first, Cancel keeps the scene, and undo brings the scene back', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.id).join());
+  const before = await ids();
+  ok(before.length > 0, 'test set-up: the stage is empty');
+  await gearCmd(p, 'demo'); await waitOpen(p, 'mConfirm');
+  const q = await p.evaluate(() => ({ title: document.querySelector('#cfTitle').textContent, text: document.querySelector('#cfText').textContent, ok: document.querySelector('#cfOk').textContent }));
+  ok(q.title === 'Replace the current scene?' && q.text === 'Open the car chase demo. You can undo this with Ctrl+Z.' && q.ok === 'Replace scene', 'the question: ' + JSON.stringify(q));
+  await p.click('#mConfirm [data-close]'); await settle(p, 600);
+  ok(await ids() === before, 'Cancel did not keep the scene');
+  ok(await p.evaluate(() => !window.__shotref.playing && !window.__shotref.demoWatching()), 'Cancel started the demo');
+  await gearCmd(p, 'demo'); await waitOpen(p, 'mConfirm'); await p.click('#cfOk');
+  await demoPlaying(p);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) >= 150, 'Replace scene did not open the demo');
+  await blurAll(p); await p.keyboard.press('Control+z');
+  await p.waitForFunction(b => window.__shotref.state.objects.map(o => o.id).join() === b, before, { timeout: 5000 }).catch(() => { throw new Error('undo did not bring the scene back'); });
+  ok(await p.evaluate(() => !window.__shotref.demoWatching()), 'still watching the demo after undo');
+  noErrors(p);
+});
+
+check('demo: at the end it stops on the last frame and says it is a normal project', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+  const p = await fc.open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await gearCmd(p, 'demo'); await demoPlaying(p);
+  await p.evaluate(() => window.__shotref.setT(29.6));
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 5000 }).catch(() => { throw new Error('the demo did not stop at the end (the sample loops)'); });
+  await settle(p, 300);
+  const r = await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; return { playing: S.playing, T: S.T, last: (Math.round(s.duration * s.fps) - 1) / s.fps, toast: document.querySelector('#toast').textContent, shown: document.querySelector('#toast').classList.contains('show'), watching: S.demoWatching() }; });
+  ok(!r.playing && Math.abs(r.T - r.last) < 1e-6, 'not stopped on the last frame: ' + JSON.stringify(r));
+  ok(r.shown && r.toast === DEMO_END, 'the end message: ' + r.toast);
+  ok(!r.watching, 'still watching after the end');
+  ok((await toastKinds(p)).some(t => t.text === DEMO_END && !t.bad), 'the end message is not an info message');
+  noErrors(p);
+});
+
+check('demo: stopping it early says nothing', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+  const p = await fc.open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await gearCmd(p, 'demo'); await demoPlaying(p);
+  await p.waitForFunction(() => window.__shotref.T >= 2, null, { timeout: 10000 });
+  await p.click('#bPlay');
+  ok(await p.evaluate(() => !window.__shotref.playing && !window.__shotref.demoWatching()), 'pausing did not stop the demo');
+  await p.evaluate(() => window.__shotref.setT(29.6));
+  await p.click('#bPlay'); await settle(p, 1500);
+  await p.click('#bPlay'); await settle(p, 300);
+  ok(!(await toastKinds(p)).some(t => t.text === DEMO_END), 'the end message showed after the demo was stopped early');
+  noErrors(p);
+});
+
+check('demo: starting it during the quick tour and on the practice stage ends those first', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const confirmIfAsked = async () => { await settle(p, 300); if (await isOpen(p, 'mConfirm')) await p.click('#cfOk'); };
+  await p.evaluate(() => window.__shotref.startTour('basic')); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.tour.active()), 'test set-up: the quick tour did not start');
+  await p.evaluate(() => window.__shotref.openDemo()); await confirmIfAsked();
+  await demoPlaying(p, 'the demo from the quick tour');
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && !window.__shotref.practicing() && window.__shotref.state.objects.length >= 150), 'the quick tour half: the tour is still on or the demo is not on the stage');
+  await p.evaluate(() => { window.__shotref.setT(0); document.querySelector('#bPlay').click(); }); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setHandsTour(true));
+  await p.evaluate(() => window.__shotref.startTour('hands')); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.practicing()), 'test set-up: the practice tour did not start');
+  await p.evaluate(() => window.__shotref.openDemo()); await confirmIfAsked();
+  await demoPlaying(p, 'the demo from the practice stage');
+  const r = await p.evaluate(() => ({ tour: window.__shotref.tour.active(), practicing: window.__shotref.practicing(), n: window.__shotref.state.objects.length, name: window.__shotref.state.meta.name }));
+  ok(!r.tour && !r.practicing && r.n >= 150 && r.name === 'Car chase demo', 'the practice half: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('first run: the window is headed "Watch what you can do with ShotRef!" and Watch the demo is the main button', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mTour'); await settle(p, 100);
+  const t = await p.evaluate(() => ({ title: document.querySelector('#mTourT').textContent, demo: document.querySelector('#tourDemo') && document.querySelector('#tourDemo').textContent, primary: [...document.querySelectorAll('#mTour .primary')].map(b => b.id), focus: document.activeElement && document.activeElement.id, first: document.querySelector('#mTour .btns button').id, body: document.querySelector('#mTourP').textContent }));
+  ok(t.title === 'Watch what you can do with ShotRef!', 'heading: ' + t.title);
+  ok(t.demo === 'Watch the demo' && t.first === 'tourDemo', 'the demo button: ' + JSON.stringify(t));
+  ok(t.primary.join() === 'tourDemo', 'main buttons: ' + t.primary.join());
+  ok(t.focus === 'tourDemo', 'focus is on ' + t.focus);
+  ok(t.body === 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.', 'body: ' + t.body);
+  noPageErrors(p);
+});
+
+check('first run: Watch the demo opens the car chase and no starter picker follows', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mTour');
+  await p.click('#tourDemo');
+  ok(!(await isOpen(p, 'mTour')), 'the window stayed open');
+  ok(!(await isOpen(p, 'mConfirm')), 'the first run asked before replacing its own scene');
+  await demoPlaying(p);
+  await settle(p, 1500);
+  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the demo');
+  ok(await p.evaluate(() => window.__shotref.playing && window.__shotref.state.objects.length >= 150 && window.__shotref.view === 'camera'), 'the demo is not playing in the camera view');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
+  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a reload asked again');
+  noPageErrors(p);
+});
+
+check('first run: Take the quick tour and Not now still lead to the starter picker', async ({ freshContext }) => {
+  const a = await (await freshContext({ firstLaunch: true })).open();
+  await waitOpen(a, 'mTour'); await a.click('#tourQuick'); await settle(a, 200);
+  ok(await a.evaluate(() => window.__shotref.tour.active()), 'the quick tour did not start');
+  await a.keyboard.press('Escape');
+  await waitOpen(a, 'mStart', 1500).catch(() => { throw new Error('no starter picker after the quick tour'); });
+  ok(await a.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
+  const b = await (await freshContext({ firstLaunch: true })).open();
+  await waitOpen(b, 'mTour'); await b.click('#tourNo');
+  await waitOpen(b, 'mStart', 1500).catch(() => { throw new Error('no starter picker after Not now'); });
+  ok(await b.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
+  noPageErrors(a); noPageErrors(b);
+});
+
+check('demo: it works on the claude.ai-like page', async ({ freshContext }) => {
+  const fc = await freshContext();
+  await fc.ctx.addInitScript(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI)); });
+  const p = await fc.open('app.html'); await settle(p, 400);
+  await gearCmd(p, 'demo'); await waitOpen(p, 'mConfirm'); await p.click('#cfOk');
+  await demoPlaying(p);
+  await settle(p, 1200);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) >= 150, 'the demo has no items');
+  const v = await p.evaluate(() => window.__csp);
+  ok(!v.length, 'policy violations: ' + v.join(' | '));
+  noErrors(p, 'app.html');
 });

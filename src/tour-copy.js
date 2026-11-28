@@ -13,20 +13,24 @@ export const TOUR_COPY = {
 
   // First-run window, shown before "Start a shot".
   welcome: {
-    title: 'Take a look round the set?',
-    body: 'Two short tours show you where everything is. Both are always in the Help menu if you want them later.',
+    title: 'Watch what you can do with ShotRef!',
+    // the main button: opens the car chase demo (openDemo in main.js)
+    demo: 'Watch the demo',
+    // the Windows app: the demo is in the gear menu, the tours in the Help menu
+    body: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take one of the short tours of where everything is. The demo stays under the gear button, the tours in the Help menu.',
     // while the hands-on tour is switched off (see handsTourOn in main.js)
-    bodySolo: "A one-minute tour shows you where everything is. It's always in the Help menu if you want it later.",
-    // the web and claude.ai pages have no Help menu: the tours are in the gear menu
-    bodyWeb: 'Two short tours show you where everything is. Both are always under the gear button, top right, if you want them later.',
-    bodySoloWeb: "A one-minute tour shows you where everything is. It's always under the gear button, top right.",
+    bodySolo: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. The demo stays under the gear button, the tour in the Help menu.',
+    // the web and claude.ai pages have no Help menu: the demo and the tours are in the gear menu
+    bodyWeb: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take one of the short tours of where everything is. They all stay under the gear button, top right.',
+    bodySoloWeb: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
     notNow: 'Not now',
   },
 
-  // Gear menu heading and items (the desktop Help menu reuses quick and hands).
+  // Gear menu heading and items (the desktop Help menu reuses quick and hands; demo is in the gear menu on every platform).
   menu: {
+    demo: 'Car chase demo',
     heading: 'Help',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',

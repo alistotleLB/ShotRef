@@ -595,12 +595,12 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('on the desktop the File button is gone and the gear menu has just Advanced mode and Settings', async () => {
+  await check('on the desktop the File button is gone and the gear menu has just Advanced mode, Settings and Car chase demo', async () => {
     const { page, app } = await launch();
     ok(await page.evaluate(() => document.querySelector('#bFile').offsetParent === null), 'File button is shown');
     await page.click('#bMenu');
     const items = await page.$$eval('#ctxMenu button', b => b.map(x => x.textContent.replace(/\s+/g, ' ').trim()));
-    ok(items.length === 2 && /^.?\s?Advanced mode/.test(items[0]) && /^Settings/.test(items[1]), 'gear menu: ' + items.join(' | '));
+    ok(items.length === 3 && /^.?\s?Advanced mode/.test(items[0]) && /^Settings/.test(items[1]) && items[2] === 'Car chase demo', 'gear menu: ' + items.join(' | '));
     ok(await page.$$eval('#ctxMenu .head', h => h.length) === 0, 'a heading is left in the gear menu');
     /* no Help in that menu, so the gear's name, tooltip and tour stop do not say help */
     const g = await page.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.getAttribute('data-tip'), title: b.getAttribute('title'), stop: st && st.title }; });
@@ -654,8 +654,43 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page } = await launch([], { raw: true });
     await page.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 8000 });
     const t = await page.evaluate(() => ({ q: document.querySelector('#mTourP').textContent, stops: JSON.stringify(window.__shotref.basicStops()) }));
-    ok(/Help menu/.test(t.q) && !/gear button/.test(t.q), 'first-run question: ' + t.q);
+    /* the demo stays in the gear menu, the tour in the Help menu */
+    ok(/demo stays under the gear button/.test(t.q) && /tour in the Help menu/.test(t.q), 'first-run question: ' + t.q);
     ok(/Help menu/.test(t.stops) && !/gear button, top right, whenever/.test(t.stops), 'end of tour: ' + t.stops);
+    await kill(app);
+  });
+
+  await check('desktop: Car chase demo from the gear menu opens the chase as an untitled project', async () => {
+    const { app, page } = await launch();
+    const before = path.join(tmp, 'before-demo.shotref');
+    await stubDialogs(app, [before]);
+    await page.evaluate(() => window.__edit());
+    await fileCmd(app, 'save'); await page.waitForFunction(() => /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+    const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    ok(/before-demo/.test(await title()), 'test set-up: title ' + await title());
+    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+    ok(await page.textContent('#cfTitle') === 'Replace the current scene?', 'question: ' + await page.textContent('#cfTitle'));
+    await page.click('#cfOk');
+    await page.waitForFunction(() => window.__shotref.state.objects.length >= 150 && window.__shotref.playing, null, { timeout: 10000 });
+    const t = await title();
+    ok(t === 'ShotRef', 'window title after the demo: ' + t);
+    ok(await page.evaluate(() => !window.__shotref.docInfo().dirty && !window.__shotref.docInfo().path && window.__shotref.state.meta.name === 'Car chase demo'), 'not an untitled, unsaved-mark-free demo: ' + JSON.stringify(await page.evaluate(() => window.__shotref.docInfo())));
+    await kill(app);
+  });
+
+  await check('desktop: with unsaved work it asks before opening the demo', async () => {
+    const { app, page } = await launch();
+    await stubMsg(app, []);
+    await page.evaluate(() => window.__edit());
+    const n = await objCount(page);
+    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+    ok(/Save changes first/.test(await page.textContent('#cfTitle')), 'expected the save-first prompt, got: ' + await page.textContent('#cfTitle'));
+    await page.click('#mConfirm [data-close]'); await sleep(500);
+    ok(await objCount(page) === n, 'Cancel did not keep the scene');
+    ok(await page.evaluate(() => window.__shotref.docInfo().dirty), 'Cancel lost the unsaved mark');
+    ok(!(await msgs(app)).length, 'a message box showed: ' + JSON.stringify(await msgs(app)));
     await kill(app);
   });
 
