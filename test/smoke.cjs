@@ -9989,3 +9989,32 @@ check('keys: a timeline rebuild during a box drag leaves the wheel working', asy
   ok(await wheelPrevented() === false, 'the wheel is blocked after the new box');
   noErrors(p);
 }, { timeout: 90000 });
+
+/* ---- shot size names ---- */
+check('shot sizes: Close-up and Extreme close are named in the info line and in both prompts', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.click('#stepSeg [data-step=frame]'); await settle(p, 300);
+  await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await settle(p, 300);
+  const press = async label => { await p.locator('#props button', { hasText: new RegExp('^' + label + '$') }).first().click(); await settle(p, 450); };
+  const want = { 'Wide': 'Wide shot', 'Full body': 'Full shot', 'Medium': 'Medium shot', 'Medium close': 'Medium close-up', 'Close-up': 'Close-up', 'Extreme close': 'Extreme close-up' };
+  for (const [label, name] of Object.entries(want)) {
+    await press(label);
+    const d = await p.evaluate(() => window.__shotref.describeShot());
+    ok(d.split(' · ')[0] === name, label + ' is described as "' + d + '", wanted "' + name + '" first');
+    const hud = await p.evaluate(() => document.querySelector('#hud .shotdesc').textContent);
+    ok(hud.startsWith(name), label + ': the info line reads "' + hud + '"');
+  }
+  /* the prompt names the size too (it used to start with a bare "Shot,") */
+  await press('Close-up');
+  await p.click('#bExport'); await settle(p, 400);
+  const video = await p.evaluate(() => document.querySelector('#props .promptbox').value);
+  ok(/^Close-up\b/.test(video) && !/^Shot,/.test(video), 'the Video prompt for a close-up starts: ' + video.slice(0, 60));
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  const still = await p.evaluate(() => window.__shotref.still.prompt(null));
+  ok(/^Close-up\b/.test(still) && !/^Shot,/.test(still), 'the Still prompt for a close-up starts: ' + still.slice(0, 60));
+  /* no person in the scene: no size is named, as before */
+  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.changed(true, true); }); await settle(p, 500);
+  const none = await p.evaluate(() => window.__shotref.describeShot());
+  ok(/^\d+ mm/.test(none), 'with no person in the scene the line should name no size, but reads: ' + none);
+  noErrors(p);
+});

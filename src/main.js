@@ -2720,13 +2720,21 @@ function describeShot(still = false) { /* still: the info pill over the picture 
   const cs = camState, out = [], ar = arOf(state.settings.aspect), sv = ar >= 1 ? 36 / ar : 36, vfov = 2 * Math.atan(sv / (2 * cs.f));
   const P = new THREE.Vector3().fromArray(cs.p), o = new THREE.Vector3().fromArray(cs.tg).sub(P).normalize();
   let best = null, bs = Infinity;
-  for (const u of persons()) {
-    const v = views.get(u.id); if (!v || !v.group.visible) continue;
-    const g = personGeom(u), m = new THREE.Vector3(g.P.x, g.P.y + (g.top - g.P.y) * 0.6, g.P.z), d = m.clone().sub(P), along = d.dot(o);
-    if (along <= 0.2) continue;
-    const off = d.clone().sub(o.clone().multiplyScalar(along)).length() / along;
-    if (off > Math.tan(vfov / 2) * ar * 1.1) continue; /* not in the frame */
-    const score = off + along * 2e-3; if (score < bs) { bs = score; best = { g, along }; }
+  /* a person counts when the chest (0.6 of their height) is in the frame. A close-up frames the head and leaves the chest out, so when nobody
+     is found that way the head and the rest of the body are tried too: Close-up and Extreme close-up get their names */
+  for (const parts of [[0.6], [0.92, 1, 0.78, 0.4, 0.15]]) {
+    if (best) break;
+    for (const u of persons()) {
+      const v = views.get(u.id); if (!v || !v.group.visible) continue;
+      const g = personGeom(u);
+      for (const k of parts) {
+        const m = new THREE.Vector3(g.P.x, g.P.y + (g.top - g.P.y) * k, g.P.z), d = m.clone().sub(P), along = d.dot(o);
+        if (along <= 0.2) continue;
+        const off = d.clone().sub(o.clone().multiplyScalar(along)).length() / along;
+        if (off > Math.tan(vfov / 2) * ar * 1.1) continue; /* not in the frame */
+        const score = off + along * 2e-3; if (score < bs) { bs = score; best = { g, along }; }
+      }
+    }
   }
   if (best) {
     const ratio = 2 * best.along * Math.tan(vfov / 2) / (best.g.top - best.g.P.y); /* how much of the person's height the frame shows */
