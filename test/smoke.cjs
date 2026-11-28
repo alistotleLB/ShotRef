@@ -9675,3 +9675,208 @@ check('still: a Video message does not linger into Still mode, a problem message
   ok(await shown() === null, 'an ok message stayed in Still mode');
   noErrors(p);
 });
+/* ---- keys: select several keys on the timeline and delete them together (Video mode) ----
+   Setup: the starter person has keys at 0, 1, 2 and 3 s, the box at 0 and 2 s, the shot camera at 0, 1 and 3 s; the person is selected. */
+async function keysSetup(p) {
+  const ids = await p.evaluate(() => {
+    const S = window.__shotref, st = S.state, per = st.objects.find(o => o.type === 'person'), box = st.objects.find(o => o.type === 'box');
+    const pose = (o, x) => ({ p: [x, o.base.p[1], o.base.p[2]], r: [0, 0, 0], s: [1, 1, 1] });
+    for (const t of [0, 1, 2, 3]) S.setKey(per.keys, t, pose(per, t * 0.5));
+    for (const t of [0, 2]) S.setKey(box.keys, t, pose(box, 2.2 + t * 0.4));
+    const b = JSON.parse(JSON.stringify(st.camera.base));
+    for (const t of [0, 1, 3]) S.setKey(st.camera.keys, t, { ...b, p: [b.p[0] + t * 0.3, b.p[1], b.p[2]] });
+    S.select(per.id, 'single'); S.changed(true, true);
+    return { pid: per.id, bid: box.id };
+  });
+  await settle(p, 500);
+  await p.waitForFunction(() => document.querySelectorAll('#tlRows .dia').length === 9);
+  return ids;
+}
+const keysLane = (p, id) => p.evaluate(id => {
+  const lane = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelector('.lane'), r = lane.getBoundingClientRect(), st = window.__shotref.state.settings;
+  return { left: r.left, top: r.top, w: r.width, h: r.height, L: (st.duration * st.fps - 1) / st.fps };
+}, id);
+const laneXY = async (p, id, t) => { const l = await keysLane(p, id); return { x: l.left + t / l.L * l.w, y: l.top + l.h / 2 }; };
+const shiftClickKey = async (p, id, t) => { const q = await laneXY(p, id, t); await p.keyboard.down('Shift'); await p.mouse.click(q.x, q.y); await p.keyboard.up('Shift'); };
+const keySelNow = p => p.evaluate(() => window.__shotref.keySel());
+const kselCount = p => p.evaluate(() => document.querySelectorAll('#tlRows .dia.ksel').length);
+const keyCounts = (p, pid, bid) => p.evaluate(([pid, bid]) => { const st = window.__shotref.state; return [st.objects.find(o => o.id === pid).keys.length, st.objects.find(o => o.id === bid).keys.length, st.camera.keys.length]; }, [pid, bid]);
+const hasSel = (s, id, t) => s.some(k => k.id === id && Math.abs(k.t - t) < 1e-6);
+check('keys: Shift-click adds a key to the selection and Shift-click again removes it; a plain click and a plain drag still retime and scrub as before', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  ok((await keySelNow(p)).length === 0, 'the selection does not start empty');
+  const h0 = await histAt(p);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0); await shiftClickKey(p, 'camera', 1);
+  let s = await keySelNow(p);
+  ok(s.length === 3 && hasSel(s, pid, 1) && hasSel(s, bid, 0) && hasSel(s, 'camera', 1), 'three keys across three rows: ' + JSON.stringify(s));
+  ok(await kselCount(p) === 3, 'three diamonds have the ksel class: ' + await kselCount(p));
+  ok(await p.evaluate(id => { const d = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelectorAll('.dia'); return d[1].classList.contains('ksel') && !d[0].classList.contains('ksel'); }, pid), 'the second diamond of the person row (1 s) is the selected one');
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'Shift-click moved the playhead');
+  ok((await histAt(p)).n === h0.n, 'a selection made an undo step');
+  await shiftClickKey(p, pid, 1);
+  s = await keySelNow(p);
+  ok(s.length === 2 && !hasSel(s, pid, 1) && await kselCount(p) === 2, 'Shift-click again did not take the key out: ' + JSON.stringify(s));
+  /* a plain click on empty track space moves the playhead and clears the selection */
+  const q = await laneXY(p, bid, 3.5);
+  await p.mouse.click(q.x, q.y); await settle(p, 150);
+  const T = await p.evaluate(() => window.__shotref.T);
+  ok(Math.abs(T - 3.5) < 0.1, 'a plain lane click scrubs to about 3.5 s: ' + T);
+  ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'a plain lane click kept the selection');
+  /* a plain drag on a diamond retimes that one key */
+  const a = await laneXY(p, pid, 1), b = await laneXY(p, pid, 1.5);
+  await p.mouse.move(a.x, a.y); await p.mouse.down(); await p.mouse.move(a.x + 12, a.y, { steps: 3 }); await p.mouse.move(b.x, b.y, { steps: 5 }); await p.mouse.up(); await settle(p, 200);
+  const times = await p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).keys.map(k => k.t), pid);
+  ok(times.length === 4 && times.some(t => Math.abs(t - 1.5) < 0.05) && !times.some(t => Math.abs(t - 1) < 1e-6), 'a plain drag retimes the key: ' + JSON.stringify(times));
+  ok((await keySelNow(p)).length === 0, 'the drag made a selection');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: Shift-drag over the tracks selects the diamonds inside the box, across rows', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  const h0 = await histAt(p);
+  const lp = await keysLane(p, pid), lb = await keysLane(p, bid), x = t => lp.left + t / lp.L * lp.w;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.5), lp.top + 3); await p.mouse.down();
+  await p.mouse.move(x(1.5), lp.top + 20, { steps: 4 }); await p.mouse.move(x(2.5), lb.top + lb.h - 3, { steps: 4 });
+  const live = await p.evaluate(() => { const b = document.querySelector('#keyBox'), r = b.getBoundingClientRect(); return { show: getComputedStyle(b).display, w: r.width, h: r.height, T: window.__shotref.T }; });
+  ok(live.show === 'block' && live.w > 50 && live.h > 20, 'the box is drawn while dragging: ' + JSON.stringify(live));
+  ok(live.T === 0, 'the playhead moved during a Shift-drag: ' + live.T);
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  let s = await keySelNow(p);
+  ok(s.length === 3 && hasSel(s, pid, 1) && hasSel(s, pid, 2) && hasSel(s, bid, 2), 'the box took the person keys at 1 and 2 s and the box key at 2 s: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector('#keyBox')).display) === 'none', 'the box stays after release');
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'the playhead moved');
+  ok((await histAt(p)).n === h0.n, 'a box made an undo step');
+  /* a second box adds to the first, and reaches the camera row */
+  const lc = await keysLane(p, 'camera');
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.5), lc.top + 3); await p.mouse.down(); await p.mouse.move(x(1.4), lc.top + lc.h - 3, { steps: 6 }); await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  s = await keySelNow(p);
+  ok(s.length === 4 && hasSel(s, 'camera', 1) && hasSel(s, pid, 1) && !hasSel(s, 'camera', 0) && !hasSel(s, 'camera', 3), 'the second box is added to the first: ' + JSON.stringify(s));
+  ok(await kselCount(p) === 4, 'four ksel diamonds: ' + await kselCount(p));
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: Delete removes the selected keys in one undo step and never the selected item', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await p.evaluate(TOAST_LOG);
+  for (const key of ['Delete', 'Backspace']) {
+    await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0); await shiftClickKey(p, 'camera', 1);
+    ok((await keySelNow(p)).length === 3, 'three keys selected before ' + key);
+    const h0 = await histAt(p), c0 = await keyCounts(p, pid, bid);
+    await blurAll(p); await p.keyboard.press(key); await settle(p, 250);
+    const c1 = await keyCounts(p, pid, bid);
+    ok(c1.join() === c0.map(n => n - 1).join(), key + ' removed the wrong keys: ' + c0 + ' -> ' + c1);
+    ok(await p.evaluate(id => !!window.__shotref.state.objects.find(o => o.id === id) && window.__shotref.selection.includes(id), pid), key + ' deleted or deselected the selected item');
+    ok(await toastText(p) === '3 keys removed', key + ' toast: ' + await toastText(p));
+    ok((await histAt(p)).at === h0.at + 1 && (key !== 'Delete' || (await histAt(p)).n === h0.n + 1), key + ' made ' + ((await histAt(p)).at - h0.at) + ' undo steps (history length ' + h0.n + ' -> ' + (await histAt(p)).n + ')');
+    ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'the selection stays after ' + key);
+    await keyZ(p); await settle(p, 250);
+    ok((await keyCounts(p, pid, bid)).join() === c0.join(), 'undo brought the keys back: ' + await keyCounts(p, pid, bid));
+    ok(await toastText(p) === 'Undo: remove 3 keys', 'undo toast: ' + await toastText(p));
+  }
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: removing every key of an item leaves it where it was at the playhead', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  const want = await p.evaluate(bid => { const S = window.__shotref; S.setT(1); return { box: S.evalObj(S.state.objects.find(o => o.id === bid), 1).p, cam: S.evalCam(1).p }; }, bid);
+  await shiftClickKey(p, bid, 0); await shiftClickKey(p, bid, 2);
+  for (const t of [0, 1, 3]) await shiftClickKey(p, 'camera', t);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  const got = await p.evaluate(bid => { const st = window.__shotref.state; return { bk: st.objects.find(o => o.id === bid).keys.length, box: st.objects.find(o => o.id === bid).base.p, ck: st.camera.keys.length, cam: st.camera.base.p }; }, bid);
+  ok(got.bk === 0 && got.ck === 0, 'every key of the box and the camera is gone: ' + JSON.stringify(got));
+  const near = (u, v) => u.every((n, i) => Math.abs(n - v[i]) < 1e-6);
+  ok(near(got.box, want.box), 'the box stays where it was at 1 s: ' + got.box + ' want ' + want.box);
+  ok(near(got.cam, want.cam), 'the camera stays where it was at 1 s: ' + got.cam + ' want ' + want.cam);
+  ok(await toastText(p) === '5 keys removed', 'toast: ' + await toastText(p));
+  ok(await p.evaluate(() => window.__shotref.T) === 1, 'the playhead moved');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: right-clicking a selected key offers "Delete 3 keys"; right-clicking an unselected key deletes just that one as before', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, pid, 2); await shiftClickKey(p, bid, 0);
+  const c0 = await keyCounts(p, pid, bid), h0 = await histAt(p);
+  let q = await laneXY(p, pid, 1);
+  await rightClick(p, q.x, q.y); await settle(p, 200);
+  ok(JSON.stringify(await menuLabels(p)) === '["Delete 3 keys"]', 'the menu: ' + JSON.stringify(await menuLabels(p)));
+  ok((await keyCounts(p, pid, bid)).join() === c0.join(), 'opening the menu removed keys');
+  await clickItem(p, 'Delete 3 keys'); await settle(p, 250);
+  ok((await keyCounts(p, pid, bid)).join() === [c0[0] - 2, c0[1] - 1, c0[2]].join(), 'the menu item removed the wrong keys: ' + await keyCounts(p, pid, bid));
+  ok(await toastText(p) === '3 keys removed' && (await histAt(p)).n === h0.n + 1, 'toast ' + await toastText(p) + ', steps ' + ((await histAt(p)).n - h0.n));
+  /* one selected key says "Delete 1 key" */
+  await shiftClickKey(p, 'camera', 3);
+  q = await laneXY(p, 'camera', 3);
+  await rightClick(p, q.x, q.y); await settle(p, 200);
+  ok(JSON.stringify(await menuLabels(p)) === '["Delete 1 key"]', 'one key: ' + JSON.stringify(await menuLabels(p)));
+  await clickItem(p, 'Delete 1 key'); await settle(p, 250);
+  ok(await toastText(p) === '1 key removed' && (await keyCounts(p, pid, bid))[2] === c0[2] - 1, 'one key: toast ' + await toastText(p));
+  /* an unselected key: no menu, that one key goes */
+  await shiftClickKey(p, pid, 0);
+  const c1 = await keyCounts(p, pid, bid);
+  q = await laneXY(p, pid, 3);
+  await rightClick(p, q.x, q.y); await settle(p, 250);
+  ok(await menuLabels(p) === null, 'a menu opened on an unselected key');
+  ok((await keyCounts(p, pid, bid)).join() === [c1[0] - 1, c1[1], c1[2]].join(), 'the right-click did not remove just that key: ' + await keyCounts(p, pid, bid));
+  ok(await toastText(p) === 'Key removed', 'toast: ' + await toastText(p));
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: Esc clears the key selection; so do undo, a take switch and a retime drag', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  const pick = async () => { await shiftClickKey(p, pid, 0); await shiftClickKey(p, bid, 2); ok((await keySelNow(p)).length === 2, 'two keys selected'); };
+  const empty = async what => { await settle(p, 200); ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, what + ' did not clear the key selection: ' + JSON.stringify(await keySelNow(p))); };
+  await pick(); await blurAll(p); await p.keyboard.press('Escape'); await empty('Esc');
+  ok(await p.evaluate(id => window.__shotref.selection.includes(id), pid), 'the first Esc also deselected the item');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  ok(await p.evaluate(() => window.__shotref.selection.length) === 0, 'a second Esc no longer deselects the item');
+  await p.evaluate(bid => { const S = window.__shotref; S.state.objects.find(o => o.id === bid).base.r = [0, 45, 0]; S.changed(true, true); }, bid);
+  await pick(); await keyZ(p); await empty('undo');
+  await pick(); await keyZ(p, true); await empty('redo');
+  /* a take switch */
+  await p.evaluate(() => window.__shotref.newTake(false)); await settle(p, 200);
+  await pick();
+  await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes.find(t => t.id !== S.state.takeId).id); }); await empty('a take switch');
+  /* a retime drag of a third key */
+  await settle(p, 300);
+  await pick();
+  const a = await laneXY(p, 'camera', 1), b = await laneXY(p, 'camera', 1.5);
+  await p.mouse.move(a.x, a.y); await p.mouse.down(); await p.mouse.move(a.x + 12, a.y, { steps: 3 }); await p.mouse.move(b.x, b.y, { steps: 4 });
+  ok((await keySelNow(p)).length === 0, 'the selection stayed while a key was being dragged');
+  await p.mouse.up(); await empty('a retime drag');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: with no key selected, Delete still deletes the selected item', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await p.evaluate(TOAST_LOG);
+  const c0 = await keyCounts(p, pid, bid);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  ok(await p.evaluate(id => !window.__shotref.state.objects.some(o => o.id === id), pid), 'Delete did not delete the selected person');
+  ok(await p.evaluate(() => window.__toasts.some(t => /deleted/.test(t))), 'toast: ' + await p.evaluate(() => window.__toasts.join(' / ')));
+  const c1 = await p.evaluate(([bid]) => [window.__shotref.state.objects.find(o => o.id === bid).keys.length, window.__shotref.state.camera.keys.length], [bid]);
+  ok(c1.join() === [c0[1], c0[2]].join(), 'other keys were removed: ' + c1);
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: a key selection never acts in Still mode', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0);
+  ok((await keySelNow(p)).length === 2, 'two keys selected');
+  ok(await p.evaluate(() => window.__shotref.still.set(true)), 'the switch to Still was refused');
+  ok((await keySelNow(p)).length === 0, 'Still mode kept the key selection: ' + JSON.stringify(await keySelNow(p)));
+  await p.evaluate(TOAST_LOG);
+  const c0 = await keyCounts(p, pid, bid);
+  await p.evaluate(id => window.__shotref.select(id, 'single'), pid);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  ok(await p.evaluate(id => !window.__shotref.state.objects.some(o => o.id === id), pid), 'Delete did not delete the selected person in Still mode');
+  const c1 = await p.evaluate(([bid]) => [window.__shotref.state.objects.find(o => o.id === bid).keys.length, window.__shotref.state.camera.keys.length], [bid]);
+  ok(c1.join() === [c0[1], c0[2]].join(), 'a hidden key was removed in Still mode: ' + c1);
+  ok(await p.evaluate(() => !window.__toasts.some(t => /key/i.test(t))), 'a key message in Still mode: ' + await p.evaluate(() => window.__toasts.join(' / ')));
+  /* back in Video mode the timeline starts with nothing selected */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'back in Video mode something is selected');
+  noErrors(p);
+}, { timeout: 90000 });

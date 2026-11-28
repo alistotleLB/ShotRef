@@ -60,6 +60,7 @@ import { TOUR_COPY } from './tour-copy.js';
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
  * simple                         Simple/Advanced mode: setSimple (gear menu)
  * tracksMode                      timeline tracks opened or closed by hand (null = open only while something is keyed): #bTracks
+ * keySel                          the keys picked on the timeline, [{id, t}] (id is an object id or 'camera'; never saved, never in undo): toggleKeySel, keyBoxOn, clearKeySel (showState, loadShot, setDuration, setStill, enterPractice, syncTracks, Esc, a lane press, a retime drag), removeSelectedKeys
  * placing, pathMode, pathFit, rec  click-to-place, path drawing, path fit option, live recording: their start/commit/cancel functions
  * shotPerson                     person picked for shot sizes: propsCamera
  * menuBtn, menuClosedAt           button whose menu is open, when a menu last closed: showMenu, hideMenu, menuButton
@@ -550,7 +551,7 @@ function stampStepTime() {
 }
 /* show the scene in `state` (the scene helpers read it) */
 function showState() {
-  sanitizeSel();
+  sanitizeSel(); clearKeySel(); /* undo, redo, a take or picture switch, an Open: the picked keys were of the scene that was on screen */
   syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI();
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
@@ -3133,11 +3134,14 @@ function renderTimeline() {
     lane.append(tk);
   }
   const rows = $('#tlRows'), fid = focusedRowId(rows); rows.innerHTML = '';
+  $('#keyBox').style.display = 'none';
+  keySel = keySel.filter(s => keyOf(s.id, s.t)); /* a picked key that is gone (undone, deleted, retimed) drops out */
   const mk = (id, name, keys, isCam) => {
     const laneEl = h('div', { class: 'lane' });
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i]; if (k.t > L + 1e-6) continue;
-      const d = h('div', { class: 'dia' + (isCam ? ' cam' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · right-click to delete` });
+      const d = h('div', { class: 'dia' + (isCam ? ' cam' : '') + (keySelHas(id, k.t) ? ' ksel' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · right-click to delete` });
+      d._id = id; d._k = k;
       keyDrag(d, id, k, laneEl);
       laneEl.append(d);
     }
@@ -3159,6 +3163,8 @@ function timeFromX(clientX, laneEl) { const r = laneEl.getBoundingClientRect(); 
 function scrubOn(laneEl) {
   laneEl.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
+    if (e.shiftKey) { keyBoxOn(laneEl, e); return; } /* Shift on empty track space draws a box round keys instead of scrubbing */
+    clearKeySel();
     if (playing) setPlaying(false);
     laneEl.setPointerCapture(e.pointerId); setTime(snapT(timeFromX(e.clientX, laneEl)));
     const mv = ev => { setTime(snapT(timeFromX(ev.clientX, laneEl)), false); };
@@ -3169,17 +3175,24 @@ function scrubOn(laneEl) {
 function keyDrag(d, id, k, laneEl) {
   d.addEventListener('contextmenu', e => {
     e.preventDefault(); e.stopPropagation();
+    if (keySelHas(id, k.t)) { /* a picked key: the menu offers all the picked keys */
+      const n = keySel.length;
+      showMenu(e.clientX, e.clientY, [{ id: 'delkeys', label: 'Delete ' + n + (n === 1 ? ' key' : ' keys'), danger: true, fn: removeSelectedKeys }]);
+      return;
+    }
     const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
     removeKey(id, keys.indexOf(k));
   });
   d.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
-    e.stopPropagation(); if (playing) setPlaying(false);
+    e.stopPropagation();
+    if (e.shiftKey) { toggleKeySel(id, k.t); return; } /* Shift-click picks or unpicks the key: no retime, the playhead stays */
+    if (playing) setPlaying(false);
     d.setPointerCapture(e.pointerId);
     const sx = e.clientX; let moved = false;
     const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
     const mv = ev => {
-      if (Math.abs(ev.clientX - sx) > 3) moved = true;
+      if (Math.abs(ev.clientX - sx) > 3) { if (!moved) clearKeySel(); moved = true; }
       if (!moved) return;
       const nt = snapT(timeFromX(ev.clientX, laneEl));
       k.t = nt; d.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
@@ -3234,14 +3247,69 @@ function addKeySel() {
   else { const o = getObj(id); setKey(o.keys, T, clone(evalLocal(o, T))); } /* keys are stored relative to the parent */
   changed(true, true); toast('◆ Key added at ' + fmtTime(snapT(T)));
 }
+/* takes out of a holder (an object or the camera) the keys `drop(key, index)` says yes to, and returns how many went. The one rule for every way of
+   removing keys: a holder left with none stays where it was at the playhead (that pose becomes its base). */
+function cutKeys(holder, isCam, drop) {
+  const before = clone(isCam ? evalCamRaw(T) : evalLocal(holder, T));
+  let n = 0;
+  for (let i = holder.keys.length - 1; i >= 0; i--) if (drop(holder.keys[i], i)) { holder.keys.splice(i, 1); n++; }
+  if (n && !holder.keys.length) holder.base = before;
+  return n;
+}
 function removeKey(id, idx) {
   const isCam = id === 'camera';
   const holder = isCam ? state.camera : getObj(id);
   if (!holder || idx < 0) return;
-  const before = clone(isCam ? evalCamRaw(T) : evalLocal(holder, T));
-  holder.keys.splice(idx, 1);
-  if (!holder.keys.length) holder.base = before;
+  if (!cutKeys(holder, isCam, (k, i) => i === idx)) return;
   changed(true, true); toast('Key removed');
+}
+/* ---- picked keys: Shift-click a diamond, or Shift-drag a box over empty track space; Delete, Backspace or the right-click item removes them together ---- */
+const keyHolder = id => id === 'camera' ? state.camera : getObj(id);
+const keyOf = (id, t) => { const hd = keyHolder(id); return hd ? hd.keys.find(k => Math.abs(k.t - t) < 1e-6) || null : null; };
+const keySelHas = (id, t) => keySel.some(s => s.id === id && Math.abs(s.t - t) < 1e-6);
+/* the diamonds on screen show the picked ones */
+function paintKeySel() { for (const d of $$('#tlRows .dia')) d.classList.toggle('ksel', keySelHas(d._id, d._k.t)); }
+function toggleKeySel(id, t) {
+  if (isStill()) return;
+  if (keySelHas(id, t)) keySel = keySel.filter(s => !(s.id === id && Math.abs(s.t - t) < 1e-6)); else keySel.push({ id, t });
+  paintKeySel(); requestRender();
+}
+function clearKeySel() { if (!keySel.length) return; keySel = []; paintKeySel(); requestRender(); }
+/* Shift-drag on empty track space: a box over any rows; on release every diamond it touches is added to the picked keys. The playhead stays. */
+function keyBoxOn(laneEl, e) {
+  if (isStill()) return;
+  laneEl.setPointerCapture(e.pointerId);
+  const body = $('#tlBody'), box = $('#keyBox'), x0 = e.clientX, y0 = e.clientY; let x1 = x0, y1 = y0;
+  const mv = ev => {
+    const r = body.getBoundingClientRect();
+    x1 = clamp(ev.clientX, r.left, r.right); y1 = clamp(ev.clientY, r.top, r.bottom);
+    if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
+    Object.assign(box.style, { display: 'block', left: Math.min(x0, x1) - r.left + 'px', top: Math.min(y0, y1) - r.top + body.scrollTop + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px' });
+  };
+  const up = () => {
+    laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.removeEventListener(ev, up);
+    box.style.display = 'none';
+    if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1), ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    for (const d of $$('#tlRows .dia')) {
+      const r = d.getBoundingClientRect();
+      if (r.right >= xa && r.left <= xb && r.bottom >= ya && r.top <= yb && !keySelHas(d._id, d._k.t)) keySel.push({ id: d._id, t: d._k.t });
+    }
+    paintKeySel(); requestRender();
+  };
+  laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.addEventListener(ev, up);
+}
+/* removes every picked key in one undo step */
+function removeSelectedKeys() {
+  if (isStill() || !keySel.length) return;
+  let n = 0;
+  for (const id of new Set(keySel.map(s => s.id))) {
+    const holder = keyHolder(id); if (!holder) continue;
+    n += cutKeys(holder, id === 'camera', k => keySelHas(id, k.t));
+  }
+  clearKeySel();
+  if (!n) return;
+  changed(true, true); toast(n === 1 ? '1 key removed' : n + ' keys removed', null, 'ok');
 }
 function removeKeySel() {
   const id = selKeysTarget(); if (!id) return;
@@ -3376,9 +3444,10 @@ function goStep(s) {
 }
 /* timeline tracks: open while something is keyed, unless you opened or closed them by hand */
 let tracksMode = null;
+let keySel = [];
 const anyKeys = () => state.camera.keys.length > 0 || state.objects.some(o => o.keys.length > 0 || actList(o));
 const tracksOpen = () => tracksMode ? tracksMode === 'open' : anyKeys();
-function syncTracks() { const open = tracksOpen(); $('#tl').classList.toggle('closed', !open); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
+function syncTracks() { const open = tracksOpen(); if (!open) clearKeySel(); /* keys that can't be seen are not picked */ $('#tl').classList.toggle('closed', !open); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
 /* the undo and redo buttons say which step they would undo or redo (worked out only when the history changes) */
 let ttKey = null;
 function undoTitles() {
@@ -4188,7 +4257,7 @@ const resnapAll = map => { resnapKeys(state.camera.keys, map); state.objects.for
 function setDuration(v) {
   if (exporting) return;
   v = clamp(v, 1, 120);
-  const old = lastT(); state.settings.duration = v; const nw = lastT(), k = old > 0 ? nw / old : 1;
+  clearKeySel(); const old = lastT(); state.settings.duration = v; const nw = lastT(), k = old > 0 ? nw / old : 1;
   if (Math.abs(k - 1) > 1e-6) {
     /* with several shots the action is shared: only this shot's camera is re-timed */
     if (state.shots && state.shots.length > 1) resnapKeys(state.camera.keys, t => t * k); else resnapAll(t => t * k);
@@ -4720,7 +4789,7 @@ function syncShot() { const s = activeShot(); if (s) { s.camera = clone(state.ca
 const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name : null;
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
-  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration;
+  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; clearKeySel();
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
@@ -5371,7 +5440,7 @@ function setStill(on) {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
   if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
   if (on !== isStill()) {
-    setPlaying(false); if (pathMode) cancelPath(); stopLooking();
+    setPlaying(false); if (pathMode) cancelPath(); stopLooking(); clearKeySel();
     if (on) state.still = true; else delete state.still;
     if (on && !anyKeys() && T !== 0) setTime(0); /* a set that never changes over time is one moment, 0 s, whatever the playhead was left at in Video */
     { const t = $('#toast'); if (t.classList.contains('show') && !t.classList.contains('bad')) { clearTimeout(toastTimer); t.classList.remove('show'); } } /* the other mode's message goes; a problem message stays */
@@ -6256,7 +6325,7 @@ function enterPractice(force) {
   flushAutosave(); /* the real scene's pending autosave goes out now: a reload during practice reopens it */
   if (menuOpen()) hideMenu();
   stopLooking();
-  focusPick = false; canvas.style.cursor = ''; setPlaying(false);
+  focusPick = false; canvas.style.cursor = ''; setPlaying(false); clearKeySel();
   const lt = $('#leftTabs .on');
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
@@ -7279,8 +7348,8 @@ function wire() {
     else if (k === 'k') addKeySel();
     else if (k === 'f') focusSel();
     else if (k === 'p') { if (isStill()) savePicture(picOnScreen()); else exportPNG(T); }
-    else if (k === 'delete' || k === 'backspace') deleteSel();
-    else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else select(null); }
+    else if (k === 'delete' || k === 'backspace') { if (keySel.length) { e.preventDefault(); removeSelectedKeys(); } else deleteSel(); } /* picked keys go; the selected item is only deleted when no key is picked */
+    else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else if (keySel.length) clearKeySel(); else select(null); }
     else if (k === 'home') setTime(0);
     else if (k === 'end') setTime(lastT());
     else if (k === 'arrowright' || k === '.') { e.preventDefault(); setTime(clamp(snapT(T + (e.shiftKey ? 10 : 1) / state.settings.fps), 0, lastT())); }
@@ -7392,6 +7461,7 @@ function boot() {
       prompt: stillPrompt, save: savePicture, saveAll: saveAllPictures, copy: copyPicture, sheet: makeStillSheet, onScreen: picOnScreen },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
+    keySel: () => keySel.map(s => ({ ...s })),
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },
     /* batch F (camera UX and light) hooks for the smoke test */
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },

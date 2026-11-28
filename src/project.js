@@ -243,6 +243,10 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   const seatOf = o => (o.opts && o.opts.seated) || null;
   const seatChanged = B.filter(o => seatOf(o) !== seatOf(inA.get(o.id)));
   if (seatChanged.length) return many(seatChanged, seatChanged.every(o => seatOf(o)) ? 'sit' : 'stand up');
+  /* several keys taken off the timeline at once (the objects and the shot are the same ones) */
+  const keyTotal = s => (Array.isArray(s.camera && s.camera.keys) ? s.camera.keys.length : 0) + list(s).reduce((n, o) => n + (Array.isArray(o.keys) ? o.keys.length : 0), 0);
+  const lost = keyTotal(a) - keyTotal(b);
+  if (lost >= 2 && a.shotId === b.shotId) return 'remove ' + lost + ' keys';
   /* turning only changes the angles (alone, or around the middle of several); moving anything else is a move */
   const turnedObj = (p, o) => {
     if (!same(p.base && p.base.r, o.base && o.base.r)) return true;

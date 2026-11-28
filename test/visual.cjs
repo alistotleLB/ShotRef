@@ -104,6 +104,16 @@ const SCREENS = [
     await p.waitForFunction(id => { const im = document.querySelector('#lookImg'); return window.__shotref.still.looking() === id && !!im && im.dataset.full === '1' && im.complete && im.naturalWidth > 300; }, ids[1], { timeout: 20000 });
   } },
   { name: '17-still-narrow', note: 'small window 1100 x 700, Still mode, camera view, four pictures', viewport: { width: 1100, height: 700 }, run: async p => { await stillOn(p); await stillFour(p); } },
+  { name: '18-keys-selected', note: 'small window 1100 x 700, Walk and talk, tracks open, three keys picked on the timeline (Shift-click)', viewport: { width: 1100, height: 700 }, run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); const [a, b] = S.state.objects.filter(o => o.type === 'person'); for (const o of [a, b]) S.setKey(o.keys, 2.5, S.evalObj(o, 2.5)); S.setT(0); S.select(a.id, 'single'); S.changed(true, true); });
+    await p.waitForFunction(() => document.querySelectorAll('#tlRows .dia').length >= 6); await p.waitForTimeout(500);
+    const at = (id, t) => p.evaluate(([id, t]) => { const r = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelector('.lane').getBoundingClientRect(), st = window.__shotref.state.settings; return { x: r.left + t / ((st.duration * st.fps - 1) / st.fps) * r.width, y: r.top + r.height / 2 }; }, [id, t]);
+    const ids = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').map(o => o.id));
+    await p.keyboard.down('Shift');
+    for (const [id, t] of [[ids[0], 2.5], [ids[1], 0], [ids[1], 2.5]]) { const q = await at(id, t); await p.mouse.click(q.x, q.y); }
+    await p.keyboard.up('Shift'); await p.mouse.move(700, 300);
+    const n = await p.evaluate(() => window.__shotref.keySel().length); if (n !== 3) throw new Error('three keys should be picked, got ' + n);
+  } },
 ];
 
 async function main() {

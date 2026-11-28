@@ -17,11 +17,11 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 
 ## Testing
 
-- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: 501 checks, about 19 minutes. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
+- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: 509 checks, about 19 minutes. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
 - While working, run `npm run build` and only the checks that cover what you changed (`node test/smoke.cjs --only <name>`). Before finishing a task, run the full `npm run build && npm test` once, and `npm run test:desktop` too when you touched `src/platform.js`, `electron/` or anything that differs on the desktop. Never finish with a failing test.
 - `node test/smoke.cjs --only <part of a check name>` runs single checks. To add one, append a `check('what it proves', async ({ open }) => …)` at the end; the header of the file explains the helpers.
 - Browser: `SHOTREF_BROWSER`, else the system Edge, else Chrome. The test file uses LF line endings only.
-- `npm run visual` (`test/visual.cjs`, about 30 s) saves 17 fixed screenshots of the built page to `dist/visual/`. After a visible change, look at them with the `visual-check` skill before calling it done.
+- `npm run visual` (`test/visual.cjs`, about 30 s) saves 18 fixed screenshots of the built page to `dist/visual/`. After a visible change, look at them with the `visual-check` skill before calling it done.
 - `node test/perf.cjs` prints performance numbers by hand. It isn't part of `npm test`.
 - `npm run test:desktop` (`test/desktop.cjs`, playwright-core `_electron`, about 20 s) checks the Electron shell against the built page with stubbed native dialogs. Run `npm run build` first. Dirty apps ask before closing, so tests end them by killing the whole Electron process tree. After a run, `tasklist | grep -ci electron` should print 0.
 - Ask the owner before adding another test framework.
@@ -88,6 +88,7 @@ Data flow:
 Main sections of `main.js`, in file order:
 
 - **Keyframes:** `evalObj()` and `evalCam()` sample keys with `sampleField()` from `keys.js` (Hermite interpolation). Camera time passes through `camTime()` for the motion feel.
+- **Picking keys on the timeline** (Video mode only): `keySel` is a list of `{id, t}` (an object id or `'camera'`), interface state that is never saved and never in an undo step. Shift-click a diamond picks or unpicks it (class `ksel`, a white outline); Shift-drag on empty track space draws `#keyBox` and picks every diamond it touches; Delete or Backspace then removes them in one undo step (`removeSelectedKeys()`, the item is not deleted by that press), as does the one right-click item. Without Shift a lane press scrubs and a diamond drag retimes as before. `cutKeys()` holds the rule for a holder left with no key (its pose at the playhead becomes its base), shared with `removeKey()`. `clearKeySel()` runs on Esc, a lane press, a retime drag, `showState()` (undo, redo, take and picture switches, Open), a shot switch, a length change, closing the tracks, practice and Still mode; `renderTimeline()` drops keys that no longer exist. Dragging several picked keys together is not built.
 - **Rendering:**
   - Three views: `editor` (perspective orbit), `top` (orthographic plan view) and `camera` (the shot).
   - The sky is a world-anchored dome (`skyDome`, drawn at the far plane, rotation only), shown in the editor and in shaded shot renders. `withShotStyle()` and `draw` hide it in the top view, in clay, depth and normal styles and under the location photo (those keep the flat `skyTex` gradient, which is also the fog colour). Drift follows shot time (`applyAll` calls `skyDome.setTime`), so a frame always shows the same clouds. The depth of field pass tone-maps the dome like the old gradient. Studio has no sun glow (`glow` 0).

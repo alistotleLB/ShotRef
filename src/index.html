@@ -275,7 +275,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #tcode{font:600 15px ui-monospace,Consolas,monospace;color:var(--acc2);min-width:92px;text-align:center}
 #tframe{color:var(--mute);font-variant-numeric:tabular-nums;min-width:60px}
 /* room for the ruler, the camera row and one more, so selecting an un-keyed object does not resize the view (K4) */
-#tlBody{position:relative;flex:1;min-height:70px;overflow-y:auto;overflow-x:hidden}
+#tlBody{position:relative;flex:1;min-height:70px;overflow-y:auto;overflow-x:hidden;user-select:none}
 .tlr{display:flex;height:24px;align-items:stretch}
 .tlr .lab{width:160px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px;color:var(--ink2);border-right:1px solid var(--line);cursor:pointer;overflow:hidden;white-space:nowrap}
 .tlr .lab .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -289,6 +289,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .dia{position:absolute;top:50%;width:11px;height:11px;margin:-6px 0 0 -6px;background:var(--acc);transform:rotate(45deg);border:1px solid #2b1a08;cursor:grab;z-index:1}
 .dia:hover{background:#ffd2a3}
 .dia.cam{background:#ffcf5a}
+.dia.ksel{outline:2px solid #fff;outline-offset:1px}
 .lane .act{position:absolute;top:50%;transform:translate(-2px,-50%);height:16px;padding:0 6px;border-radius:8px;background:#2f6f8f;border:1px solid #6fc3ea;color:#e8f7ff;font-size:12px;line-height:14px;white-space:nowrap;cursor:grab;z-index:1}
 .lane .act:hover{background:#3b86ab}
 .actrow{display:flex;align-items:center;gap:5px;margin:4px 0}
@@ -389,7 +390,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .lockline{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--acc2);margin-top:6px}
 .lockline svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8}
 .lockline button{padding:2px 8px;margin-left:auto}
-#boxSel{display:none;border:1px dashed var(--acc);background:rgba(255,154,60,.08)}
+#boxSel,#keyBox{display:none;border:1px dashed var(--acc);background:rgba(255,154,60,.08)}
+#keyBox{z-index:4}
 #selBar{display:none;pointer-events:auto;gap:2px;background:rgba(22,24,28,.92);backdrop-filter:blur(6px);border:1px solid rgba(255,154,60,.45);border-radius:9px;padding:3px;transform:translate(-50%,-100%);box-shadow:0 6px 22px rgba(0,0,0,.45);z-index:4}
 #selBar button{position:relative;background:transparent;border:0;border-radius:6px;padding:4px 6px;color:#e3e6ea;display:flex;align-items:center}
 #selBar button.danger:hover{background:rgba(255,93,93,.18);color:#ffbdbd}
@@ -696,6 +698,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <div class="tlr" id="tlRuler"><div class="lab" style="cursor:default;color:var(--mute)">Tracks</div><div class="lane" id="rulerLane"></div></div>
       <div id="tlRows"></div>
       <div id="tlHead"></div>
+      <div id="keyBox" class="ov"></div>
     </div>
   </footer>
 </div>
