@@ -8,6 +8,7 @@ import { normalizeProject, FORMAT_VERSION, describeChange } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
+import { NATURAL_MAX, naturalOffsets } from './motion.js';
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
@@ -36,6 +37,7 @@ import { TOUR_COPY } from './tour-copy.js';
  * dragActive, selBarKey         a floor/ring/box drag is running: wire pointer handlers; selection toolbar content key: updateSelBar
  * vw, vh                         canvas size last drawn at: draw
  * depthCache                     depth range for the depth style, per editRev: depthRange
+ * camMotionCache                 the camera's speed, acceleration and turn at one shot time, per (t, editRev): camMotion
  * plateTex...exportingRender     location photo texture cache: ensurePlate; export frame in progress: renderExportFrame
  * drawCount...rebuilds           render stats for tests: draw, requestRender, frame
  * lastNow                        time of the previous animation frame: frame
@@ -326,7 +328,7 @@ const CATALOG = {
 function defaultState() {
   const s = {
     v: FORMAT_VERSION, settings: clone(DEFAULT_SETTINGS),
-    camera: { base: { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 }, keys: [], shake: 0, lookAtId: null, follow: false, feel: 'gentle', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } },
+    camera: { base: { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 }, keys: [], shake: 0, natural: 0, lookAtId: null, follow: false, feel: 'gentle', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } },
     objects: [],
   };
   /* a new scene starts with the length, frame rate, shape and size chosen in Settings (an opened file never does: it has its own) */
@@ -1581,14 +1583,38 @@ const POLICE_ON = 1.3, POLICE_OFF = 0.2; /* emissive intensity of the lit and th
 const policeFlash = t => ((Math.floor(t * 4) % 2) + 2) % 2;
 function flashLights(v, t) { const on = policeFlash(t); v.lights.forEach((m, i) => { m.material.emissiveIntensity = i === on ? POLICE_ON : POLICE_OFF; }); }
 function noise(t, s) { return Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 3.13 + s * 2.1) * 0.3 + Math.sin(t * 7.37 + s * 3.7) * 0.2; }
+/* how the clean camera is moving at shot time t, read from evalCam in world space (a camera riding a car feels the car):
+   speed in m/s, accel in m/s², turn (how fast the aim swings) in degrees a second. Kept per (t, editRev). */
+let camMotionCache = null;
+function camMotion(t) {
+  if (camMotionCache && camMotionCache.t === t && camMotionCache.rev === editRev) return camMotionCache.v;
+  const h = 1 / 30, end = lastT(), ta = clamp(t - h, 0, end), tb = clamp(t, 0, end), tc = clamp(t + h, 0, end);
+  const a = evalCam(ta), b = evalCam(tb), c = evalCam(tc);
+  const dt1 = tb - ta, dt2 = tc - tb, dt = tc - ta;
+  const vec = (p, q, d) => [(q[0] - p[0]) / d, (q[1] - p[1]) / d, (q[2] - p[2]) / d];
+  const v = { speed: 0, accel: 0, turn: 0 };
+  if (dt > 1e-9) {
+    const w = vec(a.p, c.p, dt); v.speed = Math.hypot(w[0], w[1], w[2]);
+    if (dt1 > 1e-9 && dt2 > 1e-9) { const v1 = vec(a.p, b.p, dt1), v2 = vec(b.p, c.p, dt2); v.accel = Math.hypot(v2[0] - v1[0], v2[1] - v1[1], v2[2] - v1[2]) / (dt / 2); }
+    const da = [a.tg[0] - a.p[0], a.tg[1] - a.p[1], a.tg[2] - a.p[2]], dc = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], la = Math.hypot(...da), lc = Math.hypot(...dc);
+    if (la > 1e-9 && lc > 1e-9) v.turn = Math.acos(clamp((da[0] * dc[0] + da[1] * dc[1] + da[2] * dc[2]) / (la * lc), -1, 1)) * R2D / dt;
+  }
+  camMotionCache = { t, rev: editRev, v };
+  return v;
+}
 function prepRenderCam(t) {
   renderCam.copy(shotCam);
-  const k = state.camera.shake || 0;
+  const k = state.camera.shake || 0, nat = state.camera.natural || 0;
   if (k > 0) {
     renderCam.translateX(noise(t, 1) * 0.02 * k); renderCam.translateY(noise(t, 2) * 0.015 * k);
     renderCam.rotateY(noise(t, 3) * 0.014 * k); renderCam.rotateX(noise(t, 4) * 0.011 * k);
   }
-  renderCam.rotateZ((camState.roll || 0) * D2R + (k > 0 ? noise(t, 5) * 0.006 * k : 0));
+  let natRoll = 0;
+  if (nat > 0) { /* Natural motion, beside Handheld: a faint tremor that grows with the camera's own speed, and a slow drift */
+    const o = naturalOffsets(t, nat, camMotion(t));
+    renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch); natRoll = o.roll;
+  }
+  renderCam.rotateZ((camState.roll || 0) * D2R + (k > 0 ? noise(t, 5) * 0.006 * k : 0) + natRoll);
   renderCam.aspect = arOf(state.settings.aspect); renderCam.filmGauge = 36; renderCam.setFocalLength(camState.f);
   renderCam.updateMatrixWorld(true);
 }
@@ -3033,8 +3059,11 @@ function propsCamera(p) {
     const fr = slider('Focal length', () => camState.f, (v, cm) => writeCam({ f: v }, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
     p.append(sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
-      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }),
-      slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' })));
+      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' })));
+    p.append(sec('Steadiness',
+      slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' }),
+      slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' }),
+      h('p', { class: 'note' }, 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',
       check('Blur background', () => dof.on, v => { dof.on = v; changed(true, true); }),
@@ -4999,6 +5028,7 @@ function writePrompt() {
   }
   if (mountObj()) line += `, mounted on ${theOf(describeObj(mountObj()))}`;
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
+  else if ((cam.natural || 0) > 0.05) line += ', with the slight natural float and tremor of a real camera';
   out.push(line + '.');
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   for (const o of state.objects) {
@@ -6763,7 +6793,7 @@ function boot() {
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
   /* test hooks. syncScene is only for tests that set opts directly (a normal edit goes through changed()) */
-  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+  window.__shotref = { naturalOffsets, camMotion, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
     clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
       const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }

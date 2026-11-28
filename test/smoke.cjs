@@ -8448,3 +8448,141 @@ check('cars: switching the top with people seated keeps them on their seats, and
   ok(top <= CLOSED.lining - 0.03 && Math.abs(jb.pelvis[1] - h0.man) < 0.005, 'back in the closed car the driver is not on his seat: head top ' + top.toFixed(3) + ', hips ' + jb.pelvis[1].toFixed(3));
   noErrors(p);
 });
+
+/* ======================= natural motion: a camera layer of micro-jitter and drift that grows with speed ======================= */
+check('natural motion: a file without it opens at 0, a saved value survives save and load, out of range is clamped', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, cam = extra => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CB), keys: [], ...extra }, objects: [] }, assets: {} });
+    const nat = extra => S.normalize(cam(extra)).state.camera.natural;
+    S.state.camera.natural = 0.8;
+    const saved = S.stateForSave().camera.natural, back = S.normalize({ app: 'ShotRef', version: 2, state: JSON.parse(JSON.stringify(S.stateForSave())), assets: {} }).state.camera.natural;
+    return { none: nat({}), saved, back, big: nat({ natural: 9 }), neg: nat({ natural: -1 }), str: nat({ natural: 'x' }) };
+  }, CAM_BASE);
+  ok(r.none === 0, 'a file without natural: ' + r.none);
+  ok(r.saved === 0.8 && r.back === 0.8, 'a saved value did not survive: ' + JSON.stringify(r));
+  ok(r.big === 2 && r.neg === 0 && r.str === 0, 'out of range: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('natural motion: off leaves the camera exactly on its key pose', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const d = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera; S.applyMove('dollyIn'); c.shake = 0; c.natural = 0; S.changed(true, true);
+    let worst = 0;
+    for (const t of [0, 0.7, 1.9, 3.21, ((S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps)]) { const a = S.renderCamAt(t).p, b = S.evalCam(t).p; worst = Math.max(worst, Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])); }
+    return worst;
+  });
+  ok(d < 1e-9, 'with natural and shake at 0 the camera is off its key pose by ' + d);
+  noErrors(p);
+});
+
+check('natural motion: the same time always gives the same camera, and it never repeats within the shot', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.applyMove('dollyIn'); S.state.camera.natural = 1; S.changed(true, true);
+    const a = JSON.stringify(S.renderCamAt(3.21)), b = JSON.stringify(S.renderCamAt(3.21));
+    const yaw = []; for (let i = 0; i < 1800; i++) yaw.push(S.naturalOffsets(i / 60, 1, { speed: 10, accel: 0, turn: 0 }).yaw);
+    let repeat = null;
+    for (let i = 0; i < yaw.length && !repeat; i++) for (let j = i + 300; j < yaw.length; j++) if (yaw[i] === yaw[j]) { repeat = [i, j]; break; }
+    return { same: a === b, a, repeat };
+  });
+  ok(r.same, 'the same time gave two different cameras: ' + r.a);
+  ok(!r.repeat, 'the yaw repeats 5 s or more apart at samples ' + r.repeat);
+  noErrors(p);
+});
+
+check('natural motion: stays tiny', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, m = { speed: 30, accel: 20, turn: 200 }, out = {};
+    for (const a of [1, 2]) { let ang = 0, mv = 0; for (let i = 0; i <= 7200; i++) { const o = S.naturalOffsets(i / 120, a, m); ang = Math.max(ang, Math.hypot(o.yaw, o.pitch, o.roll)); mv = Math.max(mv, Math.hypot(o.x, o.y)); } out[a] = { deg: ang * 180 / Math.PI, m: mv }; }
+    return out;
+  });
+  ok(r[1].deg <= 0.6 && r[1].m <= 0.02, 'at 1 it turns ' + r[1].deg.toFixed(3) + ' deg and moves ' + r[1].m.toFixed(4) + ' m');
+  ok(r[2].deg <= 1.2 && r[2].m <= 0.04, 'at 2 it turns ' + r[2].deg.toFixed(3) + ' deg and moves ' + r[2].m.toFixed(4) + ' m');
+  noErrors(p);
+});
+
+check('natural motion: the tremor grows with the camera\'s speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, rms = speed => { let s = 0, n = 0, prev = null; for (let i = 0; i < 1800; i++) { const y = S.naturalOffsets(i / 60, 1, { speed, accel: 0, turn: 0 }).yaw; if (prev != null) { s += (y - prev) ** 2; n++; } prev = y; } return Math.sqrt(s / n); };
+    return { still: rms(0), fast: rms(15) };
+  });
+  ok(r.fast >= 2.5 * r.still && r.still > 0, 'frame-to-frame yaw change: still ' + r.still + ', at 15 m/s ' + r.fast);
+  noErrors(p);
+});
+
+check('natural motion: a camera riding a moving car feels the car\'s speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const car = await mkObj(p, 'car', [0, 0, 0]);
+  const r = await p.evaluate(i => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === i);
+    o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [30, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }];
+    S.state.settings.interp = 'linear'; /* a steady 15 m/s; the default eases in and out, which is 22.5 m/s at the middle */
+    S.state.camera.base = { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }; S.state.camera.keys = []; S.changed(true, true);
+    S.setMount(i);
+    const m = S.camMotion(1), a = S.camMotion(0), b = S.camMotion(((S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps));
+    return { mid: m.speed, a, b };
+  }, car);
+  ok(r.mid >= 13 && r.mid <= 17, 'speed on the car at 1 s: ' + r.mid);
+  ok(Object.values(r.a).every(Number.isFinite) && Object.values(r.b).every(Number.isFinite), 'the ends are not finite: ' + JSON.stringify([r.a, r.b]));
+  noErrors(p);
+});
+
+check('natural motion: the slider sits above Handheld in the Lens tab and one drag is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await camTab(p, 'Lens');
+  const rows = await p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => x.querySelector('h3').textContent.replace(/\?$/, '') === 'Steadiness'); return s ? [...s.querySelectorAll('.row label')].map(l => l.textContent.trim()) : null; });
+  ok(rows && rows.join('|') === 'Natural motion|Handheld', 'the Steadiness section: ' + JSON.stringify(rows));
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await setRange(p, 'Natural motion', 0.6); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.camera.natural) === 0.6, 'the slider did not write camera.natural');
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'not exactly one undo step');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.camera.natural) === 0, 'undo did not bring back 0');
+  noErrors(p);
+});
+
+check('natural motion: each shot keeps its own', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 0.6; S.changed(true, true); }); await settle(p, 200);
+  const nat = () => p.evaluate(() => window.__shotref.state.camera.natural);
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await nat() === 0, 'shot 1 picked up the value of shot 2: ' + await nat());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=1'); await settle(p, 200);
+  ok(await nat() === 0.6, 'shot 2 lost its value: ' + await nat());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await nat() === 0, 'back on shot 1 it is not 0: ' + await nat());
+  noErrors(p);
+});
+
+check('natural motion: the prompt says so, and Handheld\'s words win', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const words = 'with the slight natural float and tremor of a real camera';
+  const g = (nat, shake) => p.evaluate(a => { const S = window.__shotref; S.state.camera.natural = a[0]; S.state.camera.shake = a[1]; S.changed(true, true); return S.promptText(); }, [nat, shake]);
+  let t = await g(0.5, 0);
+  ok(t.includes(words), 'natural 0.5 alone is not in the prompt: ' + t);
+  t = await g(0.5, 0.5);
+  ok(t.includes('handheld with a slight shake') && !t.includes(words), 'with Handheld on, the words should be Handheld\'s only: ' + t);
+  t = await g(0.02, 0);
+  ok(!t.includes(words), 'a value of 0.02 should not be mentioned');
+  noErrors(p);
+});
+
+check('natural motion: an exported frame carries it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await personShot(p, { base: { p: [0.6, 1.5, 2.2], tg: [0, 1.4, 0], f: 85, roll: 0, fd: 2.2 } });
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera, grab = () => Array.from(S.shotPixels(1, 240));
+    c.natural = 0; S.changed(true); const off = grab();
+    c.natural = 1.5; S.changed(true); const on1 = grab(), on2 = grab();
+    return { off, on1, on2 };
+  });
+  ok(pixDiff(r.off, r.on1) > 0, 'natural motion at 1.5 left the exported frame as it was');
+  ok(pixDiff(r.on1, r.on2) === 0, 'two exports at 1.5 differ');
+  noErrors(p);
+});
