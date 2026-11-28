@@ -2741,14 +2741,14 @@ function vecRow(label, get, set, o = {}) {
   }
   return row;
 }
-function slider(label, get, set, { min = 0, max = 1, step = 0.01, fmt = v => v.toFixed(2) } = {}) {
+function slider(label, get, set, { min = 0, max = 1, step = 0.01, fmt = v => v.toFixed(2), wide = false } = {}) { /* wide: room for a two-word label on one line */
   const val = h('span', { class: 'sval' });
   const r = h('input', { type: 'range', min, max, step, class: 'grow' });
   const show = () => { if (document.activeElement !== r) r.value = get(); val.textContent = fmt(+get()); };
   r.addEventListener('input', () => { set(+r.value, false); val.textContent = fmt(+r.value); });
   r.addEventListener('change', () => set(+r.value, true));
   show(); live.push(show);
-  return h('div', { class: 'row' }, h('label', null, label), r, val);
+  return h('div', { class: wide ? 'row wide' : 'row' }, h('label', null, label), r, val);
 }
 function colorRow(label, get, set) {
   const c = h('input', { type: 'color', value: get() });
@@ -3065,8 +3065,8 @@ function propsCamera(p) {
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
       simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' })));
     p.append(sec('Steadiness',
-      slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' }),
-      slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' }),
+      slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+      slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       h('p', { class: 'note' }, 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',

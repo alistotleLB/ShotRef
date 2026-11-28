@@ -221,6 +221,8 @@ function boxesOverlap(A, B) {
   }
   line('S7', shares.every(s => s[3] >= 0.95), shares.map(s => `${s[0]} ${s[1].toFixed(1)} to ${s[2].toFixed(1)} s: ${(s[3] * 100).toFixed(0)}%`).join(', ') + ' (95% at least)');
 
+  /* --slow 6: the processor runs 6 times slower for the playback measurement (the graphics card is not slowed) */
+  if (arg('--slow')) { const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(arg('--slow')) }); console.log(`processor slowed ${arg('--slow')} times for S8`); }
   /* ---------------- S8: size and playback speed ---------------- */
   const gl = await page.evaluate(() => { const c = document.createElement('canvas').getContext('webgl2'), e = c && c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown'; });
   const fps = await page.evaluate(async () => {

@@ -63,6 +63,22 @@ const SCREENS = [
     await p.click('#bExport'); await p.waitForTimeout(300); await p.click('#xoVideo');
     await p.waitForSelector('#exDone:not([hidden])', { timeout: 60000 });
   } },
+  { name: '14-lens', note: 'camera Lens tab: Lens, Steadiness (Natural motion above Handheld), Depth of field', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
+  } },
+  { name: '15-first-run', note: 'first launch: "Watch what you can do with ShotRef!"', firstRun: true, run: async p => {
+    await p.waitForSelector('#mTour:not(.hidden)', { timeout: 8000 });
+  } },
+  { name: '16-gear-menu', note: 'gear menu open: Car chase demo under Settings', run: async p => { await p.click('#bMenu'); } },
+  { name: '17-demo', note: 'the car chase demo opened from the gear menu, stopped at 14.9 s (inside the police car)', run: async p => {
+    await p.click('#bMenu'); await p.locator('#ctxMenu button', { hasText: 'Car chase demo' }).click();
+    await p.waitForTimeout(500);
+    if (await p.evaluate(() => { const m = document.querySelector('#mConfirm'); return !!m && !m.classList.contains('hidden'); })) await p.click('#cfOk');
+    await p.waitForFunction(() => window.__shotref.demoWatching(), null, { timeout: 20000 });
+    await p.waitForTimeout(1200); await p.click('#bPlay'); /* pause, the way a user would */
+    await p.evaluate(() => window.__shotref.setT(14.9));
+  } },
 ];
 
 async function main() {
@@ -80,7 +96,7 @@ async function main() {
   let bad = 0;
   for (const s of SCREENS.filter(x => !only || x.name.includes(only))) {
     const ctx = await browser.newContext({ viewport: s.viewport || { width: 1440, height: 900 } });
-    await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
+    if (!s.firstRun) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } }); /* a firstRun screen keeps the first-launch window */
     const p = await ctx.newPage();
     const errors = [];
     p.on('pageerror', e => errors.push(e.message));
