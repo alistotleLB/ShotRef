@@ -24,6 +24,7 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 - `npm run visual` (`test/visual.cjs`, about 30 s) saves 8 fixed screenshots of the built page to `dist/visual/`. After a visible change, look at them with the `visual-check` skill before calling it done.
 - `node test/perf.cjs` prints performance numbers by hand. It isn't part of `npm test`.
 - `npm run test:desktop` (`test/desktop.cjs`, playwright-core `_electron`, about 20 s) checks the Electron shell against the built page with stubbed native dialogs. Run `npm run build` first. Dirty apps ask before closing, so tests end them by killing the whole Electron process tree. After a run, `tasklist | grep -ci electron` should print 0.
+- Desktop checks run quiet: `test/desktop.cjs` sets `SHOTREF_TEST_QUIET=1` and `electron/quiet.cjs` (ignored in a packaged build) shows every window see-through, click-through, unfocusable and never focused, at its real place and size, so nothing pops up over the owner's work. Route any new `show()`/`focus()` of a window through `quiet`.
 - Ask the owner before adding another test framework.
 
 ## Where it runs: two environments, keep both working

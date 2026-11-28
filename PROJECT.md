@@ -56,6 +56,7 @@ Sandbox (claude.ai rules): see CLAUDE.md.
 - Git + private GitHub repo since 2026-11-23. GitHub CLI is at `C:/Program Files/GitHub CLI/gh.exe` (not on the Bash PATH). Commits use the GitHub no-reply email.
 - npm may skip Electron's download -> run `node node_modules/electron/install.js`.
 - Playwright can't attach to the packaged ShotRef.exe -> desktop tests run `electron .`; app.close() hangs with unsaved changes -> tests kill the process.
+- Desktop test windows used to jump in front of Ali's work -> since 2026-11-28 `test/desktop.cjs` sets `SHOTREF_TEST_QUIET=1` (`electron/quiet.cjs`, ignored when packaged): windows are shown at their real place but see-through (opacity 0), click-through, unfocusable, shown inactive; occlusion tracking off so they keep drawing. Electron's showInactive does nothing for a modal window, so modal boxes use show() (focusable:false keeps focus away).
 
 ## Ground rules
 Never: change project files during a review (except PROJECT.md); add a test framework or dependency without asking Ali; commit or publish without asking.

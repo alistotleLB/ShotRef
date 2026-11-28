@@ -14,7 +14,7 @@ const apps = [];
 
 async function launch(args = [], opts = {}) {
   const userData = opts.userData || path.join(tmp, 'profile' + (++launches));
-  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...args], cwd: ROOT, env: { ...process.env, ...(opts.env || {}) } });
+  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...args], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1', ...(opts.env || {}) } }); /* quiet windows: never in front, never focused (electron/quiet.cjs) */
   apps.push(app);
   const page = await app.firstWindow();
   const errors = [];
@@ -670,6 +670,16 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const d = await page.evaluate(() => ({ head: document.querySelector('#exDoneT').textContent, file: document.querySelector('#exFile').textContent, where: document.querySelector('#exWhere').textContent, focus: document.activeElement && document.activeElement.id }));
     ok(fs.existsSync(out) && fs.statSync(out).size > 1024, 'no video written');
     ok(d.head === 'Video saved' && d.file.startsWith('clip.mp4 · ') && d.where === 'Look in ' + dir + '.' && d.focus === 'exDoneBtn', 'finish window: ' + JSON.stringify(d));
+    await kill(app);
+  });
+
+  await check('test runs stay quiet: every window (the app and a message box) is shown but see-through, unfocusable and never focused', async () => {
+    const { app } = await launch();
+    await helpClick(app, 'What\'s new');
+    ok(await popupPage(app), 'no box opened');
+    const w = await app.evaluate(({ BrowserWindow }) => ({ focused: !!BrowserWindow.getFocusedWindow(),
+      all: BrowserWindow.getAllWindows().map(x => [x.isVisible(), x.getOpacity(), x.isFocusable(), x.isFocused()]) }));
+    ok(w.all.length === 2 && !w.focused && w.all.every(x => x[0] && x[1] === 0 && !x[2] && !x[3]), JSON.stringify(w));
     await kill(app);
   });
 
