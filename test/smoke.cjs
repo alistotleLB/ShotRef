@@ -9880,3 +9880,71 @@ check('keys: a key selection never acts in Still mode', async ({ open }) => {
   ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'back in Video mode something is selected');
   noErrors(p);
 }, { timeout: 90000 });
+check('keys: a box never picks a key hidden under the ruler when the tracks are scrolled', async ({ freshContext }) => {
+  const fc = await freshContext({ viewport: { width: 1100, height: 700 } }), p = await fc.open(); await settle(p, 400);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('walktalk');
+    for (const o of S.state.objects.slice(0, 6)) { S.setKey(o.keys, 1, S.evalObj(o, 1)); S.setKey(o.keys, 3, S.evalObj(o, 3)); }
+    S.setKey(S.state.camera.keys, 1, JSON.parse(JSON.stringify(S.evalCam(1)))); S.setT(0); S.select(null); S.changed(true, true);
+  });
+  await settle(p, 800);
+  const room = await p.evaluate(() => { const b = document.querySelector('#tlBody'); b.scrollTop = 30; return b.scrollHeight - b.clientHeight; });
+  ok(room > 35, 'the rows need room to scroll: ' + room);
+  await settle(p, 200);
+  const geo = await p.evaluate(() => {
+    const body = document.querySelector('#tlBody').getBoundingClientRect(), ruler = document.querySelector('#tlRuler').getBoundingClientRect(), st = window.__shotref.state.settings;
+    return { top: body.top, bottom: body.bottom, ruler: ruler.bottom, L: (st.duration * st.fps - 1) / st.fps,
+      rows: [...document.querySelectorAll('#tlRows .tlr')].map(r => { const b = r.getBoundingClientRect(), l = r.querySelector('.lane').getBoundingClientRect(); return { id: r.querySelector('.lab').dataset.id, top: b.top, bottom: b.bottom, left: l.left, w: l.width }; }) };
+  });
+  const vis = geo.rows.filter(r => r.top >= geo.ruler && r.bottom <= geo.bottom), start = vis[vis.length - 1];
+  ok(geo.rows[0].id === 'camera' && geo.rows[0].bottom <= geo.ruler + 1, 'the camera row is under the ruler: ' + JSON.stringify([geo.rows[0], geo.ruler]));
+  const x = t => start.left + t / geo.L * start.w;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.6), (start.top + start.bottom) / 2); await p.mouse.down();
+  await p.mouse.move(x(1.4), (start.top + start.bottom) / 2 - 20, { steps: 4 });
+  const wheel = () => p.evaluate(() => { const e = new WheelEvent('wheel', { deltaY: 40, cancelable: true, bubbles: true }); document.querySelector('#tlRows').dispatchEvent(e); return e.defaultPrevented; }); /* (a real wheel does not scroll while a button is held in headless Chrome, so the event itself is checked) */
+  ok(await wheel() === true, 'the wheel can scroll the rows under a box being drawn');
+  await p.mouse.move(x(1.4), geo.top + 2, { steps: 6 });
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  ok(await wheel() === false, 'the wheel is still blocked after the box');
+  const sel = await keySelNow(p);
+  ok(sel.length >= 2, 'the box picked the visible keys: ' + JSON.stringify(sel));
+  ok(!sel.some(k => k.id === 'camera'), 'the camera key under the ruler was picked: ' + JSON.stringify(sel));
+  const seen = await p.evaluate(sel => sel.map(k => { const d = [...document.querySelectorAll('#tlRows .dia')].find(q => q._id === k.id && Math.abs(q._k.t - k.t) < 1e-6), r = d.getBoundingClientRect(), ruler = document.querySelector('#tlRuler').getBoundingClientRect(), body = document.querySelector('#tlBody').getBoundingClientRect(); return (r.top + r.bottom) / 2 >= ruler.bottom && (r.top + r.bottom) / 2 <= body.bottom; }), sel);
+  ok(seen.every(Boolean), 'a picked key is not visible: ' + JSON.stringify(seen));
+  ok(await kselCount(p) === sel.length, 'the outlined diamonds are the picked ones');
+  const n0 = await p.evaluate(() => window.__shotref.state.objects.reduce((n, o) => n + o.keys.length, 0)), c0 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  const n1 = await p.evaluate(() => window.__shotref.state.objects.reduce((n, o) => n + o.keys.length, 0)), c1 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  ok(n0 - n1 === sel.length && c1 === c0, 'Delete removed ' + (n0 - n1) + ' object keys and ' + (c0 - c1) + ' camera keys, picked ' + sel.length);
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: a pick is cleared when keys are replaced (a camera move, a frame rate change); "remove N keys" names only keys that were taken away', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await p.evaluate(() => window.__shotref.applyMove('orbitL')); await settle(p, 300);
+  const n0 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  ok(n0 >= 4, 'the first move has several keys: ' + n0);
+  await p.evaluate(TOAST_LOG);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0);
+  ok((await keySelNow(p)).length === 2, 'two keys picked');
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 300);
+  ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'applying a camera move kept a pick: ' + JSON.stringify(await keySelNow(p)));
+  const n1 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  ok(n1 < n0, 'the second move has fewer keys: ' + n0 + ' -> ' + n1);
+  await keyZ(p); await settle(p, 250);
+  const t = await toastText(p);
+  ok(/^Undo: camera (move|change)$/.test(t), 'undo of a move over a longer move reads "' + t + '"');
+  await keyZ(p, true); await settle(p, 250);
+  await shiftClickKey(p, pid, 2);
+  ok((await keySelNow(p)).length === 1, 'one key picked');
+  await p.evaluate(() => { const e = document.querySelector('#inFps'); e.value = e.value === '30' ? '25' : '30'; e.dispatchEvent(new Event('change')); }); await settle(p, 250);
+  ok((await keySelNow(p)).length === 0, 'a frame rate change kept a pick');
+  /* the same keys taken away by hand are still named as keys removed */
+  await settle(p, 300);
+  const d = await p.evaluate(() => { const S = window.__shotref, k = t => ({ t, p: [t, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }), o = keys => ({ id: 'o1', name: 'Box', base: { p: [0, 0, 0] }, keys }), st = (keys, ck) => JSON.stringify({ objects: [o(keys)], camera: { base: {}, keys: ck } });
+    return [S.describeChange(st([k(0), k(1), k(2), k(3)], []), st([k(0)], [])), S.describeChange(st([k(0), k(1), k(2), k(3)], []), st([k(0), { ...k(2), p: [9, 9, 9] }], []))]; });
+  ok(d[0] === 'remove 3 keys', 'taking three keys away reads "' + d[0] + '"');
+  ok(!/^remove/.test(d[1]), 'two keys replaced by a different one reads "' + d[1] + '"');
+  noErrors(p);
+}, { timeout: 90000 });

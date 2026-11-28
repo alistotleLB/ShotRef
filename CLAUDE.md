@@ -17,7 +17,7 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 
 ## Testing
 
-- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: 509 checks, about 19 minutes. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
+- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: 511 checks, about 19 minutes. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
 - While working, run `npm run build` and only the checks that cover what you changed (`node test/smoke.cjs --only <name>`). Before finishing a task, run the full `npm run build && npm test` once, and `npm run test:desktop` too when you touched `src/platform.js`, `electron/` or anything that differs on the desktop. Never finish with a failing test.
 - `node test/smoke.cjs --only <part of a check name>` runs single checks. To add one, append a `check('what it proves', async ({ open }) => …)` at the end; the header of the file explains the helpers.
 - Browser: `SHOTREF_BROWSER`, else the system Edge, else Chrome. The test file uses LF line endings only.

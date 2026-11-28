@@ -2090,7 +2090,7 @@ function planMove(kind, amt, from) {
   return { base: clone(k0), keys };
 }
 function applyMove(kind) {
-  const c = state.camera, plan = planMove(kind, moveAmt);
+  const c = state.camera, plan = planMove(kind, moveAmt); clearKeySel(); /* the keys are replaced: a pick would land on whatever new key sits at that time */
   if (!plan) { c.keys = []; c.base = clone(evalCamRaw(T)); changed(true, true); toast('Camera is now static'); return; }
   c.keys = plan.keys; c.base = plan.base;
   setTime(0);
@@ -2633,7 +2633,7 @@ function keySection(kind) {
     h('div', { class: 'btns' },
       h('button', { onclick: addKeySel, title: 'K' }, '◆ Add key'),
       h('button', { class: 'quiet', onclick: removeKeySel, disabled: !here }, 'Remove key'),
-      h('button', { class: 'quiet', onclick: () => { if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
+      h('button', { class: 'quiet', onclick: () => { clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
     h('p', { class: 'note' }, keys.length ? 'Move the playhead, then change anything. A key is added for you at that time.' : 'Press ◆ Add key to start animating. Then move the playhead and change position. A second key is added for you.'));
   if (keys.length) asec.dataset.inuse = '1';
   return asec;
@@ -3275,24 +3275,30 @@ function toggleKeySel(id, t) {
   paintKeySel(); requestRender();
 }
 function clearKeySel() { if (!keySel.length) return; keySel = []; paintKeySel(); requestRender(); }
-/* Shift-drag on empty track space: a box over any rows; on release every diamond it touches is added to the picked keys. The playhead stays. */
+/* Shift-drag on empty track space: a box over any rows; on release every diamond it touches is added to the picked keys. The playhead stays.
+   Only diamonds that can be seen count: the sticky ruler covers the top of the tracks, so the box stops at the ruler's bottom edge and a diamond whose middle is under it is not picked. */
 function keyBoxOn(laneEl, e) {
   if (isStill()) return;
   laneEl.setPointerCapture(e.pointerId);
   const body = $('#tlBody'), box = $('#keyBox'), x0 = e.clientX, y0 = e.clientY; let x1 = x0, y1 = y0;
+  const seen = () => { const r = body.getBoundingClientRect(); return { left: r.left, right: r.right, top: Math.max(r.top, $('#tlRuler').getBoundingClientRect().bottom), bottom: r.bottom }; };
+  const still = ev => ev.preventDefault(); /* the rows do not scroll under a box that is being drawn */
+  body.addEventListener('wheel', still, { passive: false });
   const mv = ev => {
-    const r = body.getBoundingClientRect();
-    x1 = clamp(ev.clientX, r.left, r.right); y1 = clamp(ev.clientY, r.top, r.bottom);
+    const r = body.getBoundingClientRect(), v = seen();
+    x1 = clamp(ev.clientX, v.left, v.right); y1 = clamp(ev.clientY, v.top, v.bottom);
     if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
     Object.assign(box.style, { display: 'block', left: Math.min(x0, x1) - r.left + 'px', top: Math.min(y0, y1) - r.top + body.scrollTop + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px' });
   };
   const up = () => {
     laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.removeEventListener(ev, up);
+    body.removeEventListener('wheel', still);
     box.style.display = 'none';
     if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
-    const xa = Math.min(x0, x1), xb = Math.max(x0, x1), ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1), ya = Math.min(y0, y1), yb = Math.max(y0, y1), v = seen();
     for (const d of $$('#tlRows .dia')) {
-      const r = d.getBoundingClientRect();
+      const r = d.getBoundingClientRect(), cy = (r.top + r.bottom) / 2;
+      if (cy < v.top || cy > v.bottom) continue; /* scrolled out of sight: under the ruler or below the tracks */
       if (r.right >= xa && r.left <= xb && r.bottom >= ya && r.top <= yb && !keySelHas(d._id, d._k.t)) keySel.push({ id: d._id, t: d._k.t });
     }
     paintKeySel(); requestRender();
@@ -3570,7 +3576,7 @@ function addCamPoint(t) {
   changed(true, true); toast('Camera point added at ' + t.toFixed(2) + ' s. Drag it to reshape the path.', 3500);
 }
 function makeCameraStatic() {
-  const c = state.camera; c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared: it now stays where it is');
+  const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared: it now stays where it is');
 }
 /* focus the lens on a world point (double-click, or the menu): depth of field on, auto off, keyed if the camera already has keys */
 function focusLensAt(pt, name) {
@@ -3861,7 +3867,7 @@ function finishPath() {
   let speed = pathSpeedOf(o);
   if (pathFit) { const avail = lastT() - t0; if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
   const cur = clone(evalObj(o, t0)), eps = 0.5 / state.settings.fps;
-  o.keys = o.keys.filter(k => k.t < t0 - eps);
+  clearKeySel(); o.keys = o.keys.filter(k => k.t < t0 - eps);
   pm.pts.forEach((pt, i) => { const tk = t0 + cum[i] / speed, l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tk); setKey(o.keys, tk, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); });
   if (o.type === 'person') { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; }
   o.opts.faceTravel = true;
@@ -3881,7 +3887,7 @@ function walkToMark(o, markId, arrive) {
   const t0 = snapT(T), tA = snapT(arrive), eps = 0.5 / state.settings.fps;
   if (!(tA > t0 + eps)) { toast('The arrival time must be after the playhead (' + t0.toFixed(2) + ' s)', null, 'bad'); return; }
   const cur = clone(evalObj(o, t0)), mp = evalObj(m, t0).p;
-  o.keys = o.keys.filter(k => k.t < t0 - eps || k.t > tA + eps);
+  clearKeySel(); o.keys = o.keys.filter(k => k.t < t0 - eps || k.t > tA + eps);
   const loc = (tr, tt) => { const l = toLocalPose(o, tr, tt); return { p: l.p.map(r4), r: l.r.map(r4), s: l.s }; };
   setKey(o.keys, t0, loc(cur, t0));
   setKey(o.keys, tA, loc({ ...cur, p: [r4(mp[0]), cur.p[1], r4(mp[2])] }, tA));
@@ -4202,9 +4208,9 @@ function recSample() {
   if (!rec) return;
   rec.samples.push({ t: T, p: shotCam.position.toArray(), tg: camControls.target.toArray(), f: rec.f });
 }
-function cancelRecord() { rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
+function cancelRecord() { clearKeySel(); rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
 function finishRecord() {
-  const r = rec; rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = '';
+  const r = rec; rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; clearKeySel();
   const S = r.samples; if (S.length < 4) { toast('Recording too short', null, 'bad'); return; }
   const W = 4, sm = S.map((x, i) => {
     const o = { t: x.t, p: [0, 0, 0], tg: [0, 0, 0], f: 0 }; let n = 0;
@@ -5285,6 +5291,7 @@ function nextTakeName() {
 function newTake(go) {
   if (exporting || rec) return;
   ensureTakes(); const from = activeTake(), text = takeSceneJSON();
+  if (go) clearKeySel(); /* New take moves to a copy without showState */
   const t = { id: uid(), name: nextTakeName(), snap: go ? null : text };
   state.takes.push(t);
   if (go) { from.snap = text; state.takeId = t.id; } /* the scene on screen is already the copy */
@@ -6970,7 +6977,7 @@ function wire() {
     else if (v > 120) toast('120 s is the maximum shot length, so it was set to 120 s.', 3500);
     setDuration(v);
   };
-  $('#inFps').onchange = e => { if (exporting) return; state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); changed(true, true); };
+  $('#inFps').onchange = e => { if (exporting) return; clearKeySel(); state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); changed(true, true); };
   for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') e.target.blur(); });
   // files
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };
