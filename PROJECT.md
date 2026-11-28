@@ -6,23 +6,20 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.7.0, RELEASED 2026-11-26 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.7.0): hover previews (camera moves,
-         motion feel, lens chips, shot sizes, poses), Items list grouped into folding categories (heading eye hides a group, divider
-         after Sun), double-click rename fixed; plus everything in 1.6.0 and earlier.
+Works:   ShotRef 1.8.0, RELEASED 2026-11-27 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0): the UI audit pass, all 18 findings of UI-AUDIT.md
+         (grey "chosen" ring, left panel folds in steps 2-3, camera tabs Shot/Move/Lens, starter pictures and framed opening view, messages in 3 kinds,
+         one tooltip, drawn symbols with a real gear, "Video saved" finish, Windows: one File menu, window memory); plus everything in 1.7.0 and earlier.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Builds:  dist/ShotRef.html ~1086 KB; release/ShotRef-Setup-1.7.0.exe (122 MB), ShotRef-1.7.0-portable.exe (111 MB), unsigned.
-Tests:   npm test 377/377 (702 s), test:desktop 28/28, 0 Electron left (2026-11-26, release commit f61b3e1).
-Code:    PUBLIC GitHub main = 1.7.0. claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.7.0 (version 12, private, Desert overlook demo kept).
-Known:   walking feet slide slightly at heel strike. Not checked: a real update from an installed copy to 1.7.0.
-Main:    local main 89a3469 (merged 2026-11-27, NOT pushed, NOT released, still says 1.7.0) = all 18 findings of UI-AUDIT.md, built 2026-11-26/27: grey "chosen" ring (orange kept
-         for main button, camera, keys, selected item), starter sets open on a framed view and have pictures, empty-stage guidance,
-         messages in 3 kinds at the top, one tooltip, drawn symbols, camera tabs Shot/Move/Lens, left panel folds in steps 2-3,
-         "Video saved" finish, Windows app: one File menu, window memory, min 1100x600. Gear button redrawn. Tests: npm test 431/431 (875 s),
-         test:desktop 38/38, 0 Electron left (2026-11-27, commit 2118e60). Main task by hand: 9 clicks to a saved MP4.
-         Go back: tag before-ui-audit-fixes (= main 8651127); origin/main (GitHub) is still there too.
-Next:    Ali ran C7 on 2026-11-27: "all look good". Waiting on his yes to: release as 1.8.0 (pushes main to GitHub) and republish the claude.ai page.
+Builds:  dist/ShotRef.html 1107 KB; release/ShotRef-Setup-1.8.0.exe (122 MB), ShotRef-1.8.0-portable.exe (111 MB), unsigned.
+Tests:   npm test 431/431 (882 s), test:desktop 38/38, 0 Electron left (2026-11-27, release commit 7c0c196).
+Code:    PUBLIC GitHub main = 1.8.0 (7c0c196). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.8.0 (version 13, private, Desert overlook demo kept).
+Known:   walking feet slide slightly at heel strike. Not checked: a real update from an installed copy to 1.8.0; the page inside the real claude.ai frame.
+Go back: tag before-ui-audit-fixes (8651127) is the 1.7.0 code.
+Building: Still mode and the film strip. Design approved by Ali 2026-11-27 ("design approved"): docs/superpowers/specs/2026-11-27-still-mode-design.md
+         on branch feature/still-mode. A separate session builds it in its own worktree and branch; it will not merge or release. Planned as 1.9.0.
+Next:    Ali runs C8 (installs the 1.8.0 update, opens the claude.ai page). Still mode: wait for the build session's report and checklist.
          Still Ali's call (old phase 4): steps vs Editor/Top/Camera, Take menu placement; the audit's "bolder idea" (each step owns the screen).
-Not yet tried by Ali: the 1.7.0 update itself; the quick tour. (C7, the UI audit fixes: tried 2026-11-27, "all look good".)
+Not yet tried by Ali: the 1.8.0 update from an installed copy; the quick tour.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -98,6 +95,7 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 - C6: UI refresh, branch ui/refresh (npm run build, open dist/ShotRef.html). Steps in the Handoff section. Result: (waiting)
 - C4: quick tour, ShotRef 1.4.0 (released). Steps in the Handoff section. Result: (waiting). Hands-on items dropped (tour switched off, N-012).
 - C7: UI audit fixes, branch ui/audit-fixes (commit 6b3004e or later). Steps in the Handoff section. Result: (waiting)
+- C8: 1.8.0 update, https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0. 1. Open the installed ShotRef -> it offers 1.8.0 -> install it. 2. After the restart -> What's new lists the seven 1.8.0 items. 3. The gear button at the top right is a gear. 4. Open https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq -> the Desert overlook scene in the new look; export a video -> "Video saved", and the file is in Downloads. Result: (waiting)
 
 ## Ali's notes               (every request/feedback, word for word)
 | Id | Date | Ali's words | Status |
@@ -114,6 +112,9 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 | N-020 | 2026-11-26 | "How about we do everything? But I need you to orchestrate the tasks between Sonnet 5.5 and Opus 5.5 helpers for maximum efficiency and maximum output quality. choose the appropriate model and effort level for each task. You can also create new sessions under this project when needed to split the work efficiently. Use any relevant skills. Always keep in mind: this app is meant to be used by the average person, so it should be clear, helpful, and easily understandable. It should guide the user where guidance is needed. It should not over-complicate things. Clear?" | built 2026-11-27 on branch ui/audit-fixes, awaiting C7 (guessed: "everything" = the 18 findings, not the optional "bolder idea"; finding 6 built as recommended in the report) |
 | N-021 | 2026-11-27 | "for number 12, where is the gear?" then, asked whether to redraw the button as a proper gear: "Yes, redraw it" | done 2026-11-27 (the top-right settings button was drawn like a sun; now a gear) |
 | N-022 | 2026-11-27 | "Ok, all look good, I tested the list above." | done 2026-11-27 (C7 passed) |
+| N-023 | 2026-11-27 | On releasing: "not yet." then, later the same day, "Also, release 1.8"; on the What's new lines "Ship these words"; on the push "Yes, send it"; on the release "Publish 1.8.0" | done 2026-11-27 (1.8.0 released) |
+| N-024 | 2026-11-27 | Still mode, in his words: "Sometimes I only want to work on static frames." ... "think of it as a photographer on set" ... "every time I capture a frame, it is stored on a film strip instead of a timeline" (full quotes at the top of the design doc). On the sketch: "Looks good!" On the design: "design approved". On where to build: asked "Should we build this is a separate session, or here?" | building in a separate session since 2026-11-27 |
+| N-025 | 2026-11-27 | "how can I delete multiple keyframes at once?" Told there is no way to pick several; offered to add "select several diamonds on the timeline, then Delete" to the list of changes: "Add it." | building: on his "yes" (2026-11-27) sent to the Still mode session as its last, separate task (Shift-click or box-select diamonds, Delete, one undo step; retiming several keys together left out) |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - 2026-11-22 "Approve all": every item in the review checklist, including adding playwright-core as a dev-only test tool.
@@ -145,11 +146,11 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     All 18 UI audit findings (UI-AUDIT.md) are merged into local main (89a3469). GitHub main is still 1.7.0 (8651127, tag before-ui-audit-fixes).
-          Not pushed, not released, claude.ai page not republished. Version number still 1.7.0. Ali passed C7 on 2026-11-27.
+STATE     1.8.0 is released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0) and GitHub main = 7c0c196. The claude.ai page is 1.8.0 too (version 13).
+          Still mode: design approved, build running in a separate session (worktree cut from feature/still-mode). Its branch will also edit PROJECT.md: expect to merge this file by hand.
 CHANGED   See Log 2026-11-27. Plan with exact values: docs/superpowers/plans/2026-11-26-ui-audit-fixes.md. Before/after pictures: docs/ui-audit/ and docs/ui-audit/after/.
-TESTS     npm test 431/431 (875 s), test:desktop 38/38, 0 Electron left, on 2118e60 (same files as main 89a3469). Main task by hand on that build: 9 clicks, MP4 saved, "Video saved" window. 13 visual screens OK.
-OPEN      C7 passed (steps kept below for the record). Not checked by anyone: the page inside the real claude.ai frame (does a download land in Downloads, as the finish window says?);
+TESTS     npm test 431/431 (882 s), test:desktop 38/38, 0 Electron left, on the release commit 7c0c196. Release: 5 files on GitHub, latest.yml says 1.8.0 and its sha512 matches the local installer.
+OPEN      C8 (Ali installs the update). Not checked: a real update from an installed copy. Not checked by anyone: the page inside the real claude.ai frame (does a download land in Downloads, as the finish window says?);
           window memory on two monitors or a scaled display; a slow PC; a screen reader; a light-mode Windows title bar.
           Small leftovers (reviewed, left on purpose): in split view at 1100x700 the editor half's hint is cut with "…"; the empty-stage line wraps to two lines at 1100x700;
           a problem message can sit over the title row of a tall dialog for up to 8 s; Quick start tabs have no arrow-key movement.
@@ -159,7 +160,7 @@ TRIED     A helper turned the second person in four starter sets into a woman so
 FINDINGS  A worktree helper cannot edit the main folder (harness rule) and needs a node_modules junction; remove the junction before deleting the worktree.
           The old flaky check "restoring an autosave at start never moves anything either" raced the page's own start-up autosave (400 ms debounce); its wait is now 1000 ms.
           Leftover worktree: .claude/worktrees/agent-af48337753a8f8b4b (branch worktree-agent-af48337753a8f8b4b, fully merged, junction already removed). Safe to delete.
-NEXT      On Ali's yes: release 1.8.0 (release skill) and republish the claude.ai page. C7 as he ran it: Build: branch ui/audit-fixes (`npm run build`, open dist/ShotRef.html in Edge or Chrome; Windows app: `npm run desktop`).
+NEXT      Ali runs C8; read the Still mode session's report and check its diff before telling Ali it is done. C7 as he ran it (passed): Build: branch ui/audit-fixes (`npm run build`, open dist/ShotRef.html in Edge or Chrome; Windows app: `npm run desktop`).
           1. Open the page fresh -> the screen looks calmer: chosen settings have a grey outline, orange is only on the step number, the time counter and main buttons.
           2. File, New -> seven starter sets, each with a picture; "Empty stage" is last.
           3. Pick "Walk and talk", then "Street" -> each opens on a clear view of the people, not a black screen.
@@ -190,3 +191,5 @@ NEXT      On Ali's yes: release 1.8.0 (release skill) and republish the claude.a
 - 2026-11-26 claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq republished from 1.7.0 (Ali: "Yes, update it"), version 12, Desert overlook embed (key desert-overlook-v2) carried over from the live page. Checked headless under the claude.ai CSP first: 23 objects + photo, grouped Items list, 0 console errors. Not checked: inside the real claude.ai frame.
 - 2026-11-27 UI audit fixes (N-019, N-020) on branch ui/audit-fixes, 16 commits after the save point tag before-ui-audit-fixes; not merged, not released. Audit 2026-11-26: built app driven in headless Edge at 6 window sizes plus imitated 125%/150% scaling, real Windows app opened once; 18 findings, none Critical (UI-AUDIT.md). Work split by docs/superpowers/plans/2026-11-26-ui-audit-fixes.md into 5 tasks: T1 colour/text/clarity (Sonnet 5.5 medium), T2 Windows app in its own worktree in parallel (Sonnet medium), T3 first-time guidance (Opus 5.5 medium), T4 messages/names/tooltips/symbols (Sonnet medium), T5 camera tabs 5->3, folding left panel, export finish (Opus high). Each task: Opus review, fix round by the same helper, scoped re-review; then one whole-branch Opus review (verdict: ready to merge, 10 small notes) and one fix wave of 12 small items. Reviews caught 3 real problems the tests missed (hints cut off at 1100x700; a faded problem message still swallowing clicks; the left panel folding under the mouse mid-drag). Numbers: 3D view width in steps 2-3 868->1060 px at 1440x900, 708->900 px on a 150% laptop, 528->720 px at 1100x700; main task 10->9 clicks; orange outlines on the opening screen 13->2; checks 377->431. Final: npm test 431/431 (848 s), test:desktop 38/38, 0 Electron left, commit 6b3004e. Behaviour changes beyond pure styling (all in the audit or ruled during the work): editor view framed automatically when a scene loads (50 ms search limit); Street starter walker moved x 3.4->3.8 (stood inside the parked car); "Every shot" export stops at the first failed save; Windows window min height 700->600 and it remembers size/position. Rulings made for Ali (reversible): "everything" = the 18 findings, not the bolder idea; hints kept to 3 short tips (right-click tip only when an item is selected); lock icon and menu tick no longer orange; starter people keep their bodies and are named Man 1 / Man 2; Advanced camera Position/Aims at live on the Shot tab; the left panel folds only on deliberate navigation; aspect ratio is a chip above the picture (also in Export); "Choose photo…" is an ordinary button; Windows File menu items read "Open recent file" and "Browse recent projects…". Not checked: real claude.ai frame, two monitors, scaled display, slow PC, screen reader.
 - 2026-11-27 (later) Ali ran C7: "Ok, all look good, I tested the list above." He could not find the gear ("for number 12, where is the gear?"): the top-right settings button was drawn as a circle with eight rays (a sun), and had been since before the audit (same drawing at tag before-ui-audit-fixes); the audit and the task 4 symbol pass both missed it. Redrawn as an 8-tooth gear on his "Yes, redraw it" (src/index.html, one line). npm test 431/431 (875 s), test:desktop 38/38, 0 Electron left. Checklist line 12 corrected (the item is "Quick start and shortcuts"; on the Windows app it is Help, Quick start).
+- 2026-11-27 (release) 1.8.0 RELEASED: https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0. Ali: "Also, release 1.8", "Ship these words", "Yes, send it", "Publish 1.8.0". Release commit 7c0c196 (version, What's new with 7 items, docs/RELEASE-NOTES-1.8.0.md, six docs/img pictures retaken at 1600x900 because they showed the old look, GUIDE.md lines for the three camera tabs, .claude/worktrees/ added to .gitignore so a helper folder cannot block publish:win). npm test 431/431 (882 s), test:desktop 38/38, 0 Electron left. Files: Setup 121,894,933 bytes, portable 110,906,071, blockmap, latest.yml (1.8.0, sha512 matches), ShotRef.html 1,133,375. Not checked: an update from an installed copy; the claude.ai page (not republished). Same day: Still mode designed with Ali (brainstorm, sketch, builder check by an Opus reviewer: 6 questions, all settled without Ali), approved by him, build started in a separate session.
+- 2026-11-27 claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq republished from 1.8.0 (Ali: "Update the page"), version 13, Desert overlook embed (key desert-overlook-v2) carried over from the live page, downloads capability carried forward. The page is the released dist/ShotRef.html (1,133,375 bytes) plus the embed. Checked headless under the claude.ai CSP first: 23 objects + photo, three camera tabs, left panel folds in Frame, gear icon, 0 console errors. Not checked: inside the real claude.ai frame (the browser pane is not signed in to claude.ai; on Ali's checklist C8 item 4).
