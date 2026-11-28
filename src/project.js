@@ -239,10 +239,12 @@ export function describeChange(beforeJSON, afterJSON) {
     const at = new Map((Array.isArray(p.keys) ? p.keys : []).map(k => [k.t, k.r]));
     return (Array.isArray(o.keys) ? o.keys : []).some(k => at.has(k.t) && !same(at.get(k.t), k.r));
   };
-  const moved = B.filter(o => { const p = inA.get(o.id); return !same(p.base, o.base) || !same(p.keys, o.keys); });
+  /* a car whose settings changed (its top) moves the people sitting in it along: that is the car's change, not a move */
+  const carted = o => { const c = inB.get(seatOf(o)); return !!c && !same(inA.get(c.id).opts, c.opts); };
+  const moved = B.filter(o => { const p = inA.get(o.id); return (!same(p.base, o.base) || !same(p.keys, o.keys)) && !carted(o); });
   if (moved.length) return many(moved, moved.every(o => turnedObj(inA.get(o.id), o)) ? 'turn' : 'move');
   for (const o of B) {
-    const p = inA.get(o.id); if (same(p, o)) continue;
+    const p = inA.get(o.id); if (same(p, o) || carted(o)) continue;
     if (!same(p.acts, o.acts)) return 'pose change for ' + (o.name || 'item');
     if (!same(p.opts && p.opts.lookAt, o.opts && o.opts.lookAt)) return 'eyeline for ' + (o.name || 'item');
     return 'change ' + (o.name || 'item');

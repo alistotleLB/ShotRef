@@ -1001,7 +1001,7 @@ const BUILD = {
     const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : -1.38, top = conv ? 0.7 : CAR_CABIN.seat, wheel = conv ? CAR_WHEEL : CLOSED_WHEEL;
     const merge = new Map(); /* closed: material -> geometries, baked into one mesh each at the end */
     let glass = null;
-    const put = (geo, mat, x, y, z, rx = 0) => {
+    const put = (geo, mat, x, y, z, rx = 0) => { /* rotates and moves the geometry it is given: relies on BOX() returning a new one each call */
       if (conv) { const m = mk(geo, mat, x, y, z); m.rotation.x = rx; g.add(m); return; }
       if (rx) geo.rotateX(rx);
       geo.translate(x, y, z); if (!merge.has(mat)) merge.set(mat, []); merge.get(mat).push(geo);
@@ -4600,10 +4600,11 @@ function loadStarter(kind) {
 const DEMO = typeof __DEMO__ !== 'undefined' ? __DEMO__ : null;
 const DEMO_END = "That was one 30-second shot. It's a normal project: press Play to watch it again, or go to Build and move anything.";
 let demoQueued = false, demoWatching = false, demoRev = 0;
+let firstRunRev = -1; /* editRev when the first-run window appeared: the scene is still ours only while it is unchanged and no file came in */
 /* The only way in. Asks like the starter sets do (not on the first run: that scene is ours), then opens a fresh copy the way a project
    file opens, as a new untitled document with no unsaved mark, in the camera view; it plays once the new scene has been drawn. */
 function openDemo(opts = { firstRun: false }) {
-  const firstRun = !!(opts && opts.firstRun);
+  const firstRun = !!(opts && opts.firstRun) && !launchFile && editRev === firstRunRev; /* otherwise the scene is not ours any more: ask like the gear menu */
   if (practicing) return endPracticeFirst(() => openDemo(opts));
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   const go = () => {
@@ -6803,7 +6804,7 @@ function boot() {
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
-  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { tourAsk = true; openModal('mTour'); } }, 400);
+  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { tourAsk = true; firstRunRev = editRev; openModal('mTour'); } }, 400);
   /* photos and models come from IndexedDB (async); legacy autosaves carry them inline */
   if (broken) idb.noPrune = true; /* the broken autosave's files may live only in IndexedDB */
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */

@@ -8425,6 +8425,22 @@ check('cars: switching the top with people seated keeps them on their seats, and
   const h0 = await hips(), before = await people(), b0 = JSON.parse(before);
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
   const toggle = async () => { await p.click('#props label:has-text("Convertible")'); await settle(p, 300); };
+  const stepName = async (id) => { /* what the undo step for switching this car's top is called */
+    const a = await p.evaluate(() => JSON.stringify(window.__shotref.state));
+    await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
+    await toggle();
+    return p.evaluate(([a, id]) => ({ name: window.__shotref.describeChange(a, JSON.stringify(window.__shotref.state)), car: window.__shotref.state.objects.find(o => o.id === id).name }), [a, id]);
+  };
+  const empty = await mkObj(p, 'car', [8, 0, 8]);
+  const loneStep = await stepName(empty);
+  ok(loneStep.name === 'change ' + loneStep.car, 'test setup: the empty car\'s step is called ' + loneStep.name);
+  await toggle(); /* the empty car is a closed car again */
+  const riddenStep = await stepName(car);
+  ok(riddenStep.name === 'change ' + riddenStep.car, 'switching the top with people in the car is called "' + riddenStep.name + '", not a change to the car');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 400);
+  ok(await people() === before, 'test setup: undoing the first switch did not put the riders back');
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
   await toggle();
   ok((await objOf(p, car)).opts.convertible === true, 'test setup: not a convertible');
   const h1 = await hips();
@@ -8483,12 +8499,14 @@ check('natural motion: the same time always gives the same camera, and it never 
     const S = window.__shotref; S.applyMove('dollyIn'); S.state.camera.natural = 1; S.changed(true, true);
     const a = JSON.stringify(S.renderCamAt(3.21)), b = JSON.stringify(S.renderCamAt(3.21));
     const yaw = []; for (let i = 0; i < 1800; i++) yaw.push(S.naturalOffsets(i / 60, 1, { speed: 10, accel: 0, turn: 0 }).yaw);
-    let repeat = null;
-    for (let i = 0; i < yaw.length && !repeat; i++) for (let j = i + 300; j < yaw.length; j++) if (yaw[i] === yaw[j]) { repeat = [i, j]; break; }
-    return { same: a === b, a, repeat };
+    /* the first 30 samples (half a second) again at any lag from 5 s to 25 s: the lag at which they match within 1e-4 rad, or null */
+    const repeatLag = s => { for (let lag = 300; lag <= 1500; lag++) { let same = true; for (let k = 0; k < 30 && same; k++) if (Math.abs(s[k] - s[lag + k]) > 1e-4) same = false; if (same) return lag; } return null; };
+    const sine = []; for (let i = 0; i < 1800; i++) sine.push(Math.sin(2 * Math.PI * 0.35 * (i / 60)));
+    return { same: a === b, a, repeat: repeatLag(yaw), sineRepeat: repeatLag(sine) };
   });
   ok(r.same, 'the same time gave two different cameras: ' + r.a);
-  ok(!r.repeat, 'the yaw repeats 5 s or more apart at samples ' + r.repeat);
+  ok(r.sineRepeat !== null, 'test set-up: a pure sine was not reported as repeating');
+  ok(r.repeat === null, 'the yaw repeats (within 1e-4 rad) at a lag of ' + r.repeat + ' samples');
   noErrors(p);
 });
 
@@ -8773,4 +8791,38 @@ check('demo: it works on the claude.ai-like page', async ({ freshContext }) => {
   const v = await p.evaluate(() => window.__csp);
   ok(!v.length, 'policy violations: ' + v.join(' | '));
   noErrors(p, 'app.html');
+});
+
+check('demo: pausing, editing or leaving the camera view without a click also ends the watching', async ({ freshContext }) => {
+  for (const how of ['pause', 'edit', 'view']) {
+    const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+    const p = await fc.open(); await settle(p, 300);
+    await emptyStage(p); await settle(p, 200);
+    await p.evaluate(() => window.__shotref.openDemo()); await demoPlaying(p, 'the demo (' + how + ')');
+    /* through the page only: no pointer or key event reaches the capture listener that also ends the watching */
+    await p.evaluate(h => {
+      const S = window.__shotref;
+      if (h === 'pause') document.querySelector('#bPlay').click();
+      else if (h === 'edit') { S.state.objects[0].color = '#123456'; S.changed(true, true); }
+      else S.setView('editor');
+    }, how);
+    await settle(p, 120); /* two frames or more */
+    ok(await p.evaluate(() => !window.__shotref.demoWatching()), how + ': still watching the demo');
+    await p.evaluate(() => { const S = window.__shotref; S.setT(29.6); if (!S.playing) document.querySelector('#bPlay').click(); });
+    await settle(p, 1500);
+    ok(!(await toastKinds(p)).some(t => t.text === DEMO_END), how + ': the end message showed');
+    noErrors(p);
+  }
+});
+
+check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mTour');
+  await mkObj(p, 'person', [0, 0, 0]); await settle(p, 200);
+  await p.click('#tourDemo');
+  await waitOpen(p, 'mConfirm', 1500).catch(() => { throw new Error('the first run replaced an edited scene without asking'); });
+  await p.click('#mConfirm [data-close]'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
+  noPageErrors(p);
 });

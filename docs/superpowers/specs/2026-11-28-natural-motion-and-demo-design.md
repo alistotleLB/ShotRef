@@ -34,7 +34,7 @@ Three ingredients, all a pure function of shot time, so a frame always looks the
 - **Load**: more of the same tremor while the camera accelerates, brakes or turns hard.
 - **Drift**: a slow, uneven wander of the framing that does not repeat within a shot.
 
-It is a layer on the picture only (camera view, exports, depth of field pass), like Handheld: keys, the camera icon, the path and every measured target read the clean pose.
+It is a layer on the picture only (camera view, exports, depth of field pass), like Handheld: keys, the camera path and every measured target read the clean pose; the camera icon in the editor and the "is the subject in frame" test of a move preview follow the picture, as they do with Handheld.
 
 ### Numbers (at slider value 1; everything scales linearly with the slider)
 
