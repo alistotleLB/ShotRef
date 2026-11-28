@@ -1,6 +1,8 @@
-/* Natural motion: the faint tremor and drift of a real camera rig, laid over the picture only (never written into keys).
-   Pure and import-free. Every value is a function of shot time alone, so a frame always looks the same and exports repeat.
-   Value noise on an integer lattice with quintic easing, a different seed per axis and layer: no sines, so nothing repeats within a shot. */
+/* Natural motion: the float and the weight of a real camera rig, laid over the picture only (never written into keys).
+   Pure and import-free. Every value is a function of shot time and of the clean camera's recent movement (which main.js reads
+   from the keys at that time), so a frame always looks the same and exports repeat.
+   Float: value noise on an integer lattice with quintic easing, a different seed per axis and layer: no sines, so nothing repeats within a shot.
+   Weight and operator lag: the recent accelerations passed through a damped spring. */
 
 export const NATURAL_MAX = 2;
 
@@ -22,23 +24,73 @@ export function smoothNoise(x, seed) {
   return a + (b - a) * e;
 }
 
-/* one layer: a base frequency plus half as much at a second one */
-const layer = (t, f1, f2, seed) => smoothNoise(t * f1, seed) + 0.5 * smoothNoise(t * f2, seed + 100);
+/* ---- float: five layers whose lattice rates double (about 0.35 to 5.5 Hz, under the 12 Hz a 24 fps export can show) ---- */
+const RATES = [0.7, 1.4, 2.8, 5.6, 11];
+const YAW_BASE = [0.10, 0.07, 0.045, 0.03, 0.015];  /* degrees (peak) at slider 1 */
+const YAW_LOAD = [0.02, 0.03, 0.06, 0.06, 0.03];    /* degrees added per unit of load */
+const SIDE_MM = [5, 3, 1.5, 0.8, 0.4];              /* sideways, base only; up-down is 0.8 of it */
+const AXES = { x: [1, 0], y: [0.8, 0], yaw: [1, 1], pitch: [0.8, 1], roll: [0.5, 1] }; /* [share, 1 = angle] */
+const SEED = { x: 31, y: 37, yaw: 41, pitch: 43, roll: 47 };
+/* plain value noise holds as much power far below its rate as at it, so a faster layer would also swell the slow float when the load
+   grows; above the slowest layer each one is taken less its own average half a lattice step either side, which keeps it in its octave */
+const layerNoise = (x, seed, i) => i ? smoothNoise(x, seed) - 0.5 * (smoothNoise(x - 0.5, seed) + smoothNoise(x + 0.5, seed)) : smoothNoise(x, seed);
 
-/* at amount 1: drift (0.35 Hz and 0.9 Hz) and micro-jitter (7 Hz and 9 Hz, kept under 9 Hz so it survives a 24 frames a second export) */
-const DRIFT = { x: 0.006, y: 0.005, yaw: 0.18 * D2R, pitch: 0.14 * D2R, roll: 0.10 * D2R };
-const JITTER = { x: 0.0015, y: 0.0015, yaw: 0.11 * D2R, pitch: 0.10 * D2R, roll: 0.06 * D2R };
-const SEED = { x: 11, y: 12, yaw: 13, pitch: 14, roll: 15 };
-
-/* how much of the tremor the camera's own movement asks for: speed in m/s, accel in m/s², turn in degrees a second */
-const loadOf = m => 0.25 + 0.75 * Math.min(1, m.speed / 15) + 0.5 * Math.min(1, m.accel / 8) + 0.35 * Math.min(1, m.turn / 90);
-
-/* metres and radians, to apply in the camera's own space (sideways, up, yaw, pitch, roll) */
-export function naturalOffsets(t, amount, m) {
-  if (!(amount > 0)) return { x: 0, y: 0, yaw: 0, pitch: 0, roll: 0 };
-  const g = loadOf(m), out = {};
-  for (const k of ['x', 'y', 'yaw', 'pitch', 'roll']) {
-    out[k] = amount * (DRIFT[k] * layer(t, 0.35, 0.9, SEED[k]) + JITTER[k] * g * layer(t, 7, 9, SEED[k] + 20));
+/* metres and radians, to apply in the camera's own space (sideways, up, yaw, pitch, roll); load is the spec's L (0 to 1.6) */
+export function floatOffsets(t, amount, load) {
+  const out = { x: 0, y: 0, yaw: 0, pitch: 0, roll: 0 };
+  if (!(amount > 0)) return out;
+  const L = Math.max(0, +load || 0);
+  for (const k in AXES) {
+    const [share, ang] = AXES[k];
+    let s = 0;
+    for (let i = 0; i < 5; i++) {
+      const size = ang ? (YAW_BASE[i] + YAW_LOAD[i] * L) * D2R : SIDE_MM[i] / 1000;
+      s += size * layerNoise(t * RATES[i], SEED[k] * 16 + i, i);
+    }
+    out[k] = amount * share * s;
   }
   return out;
+}
+
+/* ---- the damped spring: h(τ) = e^(−ζωτ) sin(ω_d τ) / ω_d, sampled as h(k dt) dt for k = 0..n-1 (index k is k dt ago) ---- */
+export function springKernel(freqHz, damping, dt, n) {
+  const w = 2 * Math.PI * freqHz, wd = w * Math.sqrt(1 - damping * damping), out = new Float64Array(Math.max(0, n | 0));
+  for (let k = 0; k < out.length; k++) { const tau = k * dt; out[k] = Math.exp(-damping * w * tau) * Math.sin(wd * tau) / wd * dt; }
+  return out;
+}
+const conv = (K, a) => { let s = 0; const n = Math.min(K.length, a.length); for (let k = 0; k < n; k++) s += K[k] * (a[k] || 0); return s; };
+const capped = (v, c) => Math.max(-c, Math.min(c, v));
+
+/* ---- weight: the camera answers its own movement like a mass on a soft mount (rotation only) ---- */
+const WEIGHT_HZ = 1.6, WEIGHT_DAMP = 0.5;
+const AIM_GAIN = 0.10, AIM_CAP = 2.5 * D2R;          /* of the spring's answer to the heading's and the tilt's angular acceleration */
+const BANK_PER = 0.25 * D2R, BANK_CAP = 3 * D2R;     /* per m/s² of sideways acceleration */
+const NOD_PER = 0.12 * D2R, NOD_CAP = 1.5 * D2R;     /* per m/s² of forward acceleration */
+
+/* radians in the camera's own space: yaw (+ turns left), pitch (+ tips up; the aim's part plus the nod), roll (+ tips the top left);
+   also nod, the nod's part of pitch. hist: index 0 is now, index k is k dt ago; yawAcc and pitchAcc in rad/s² (heading and tilt),
+   latAcc and fwdAcc in m/s² (along the camera's right and its level forward) */
+export function weightOffsets(amount, hist) {
+  const out = { yaw: 0, pitch: 0, roll: 0, nod: 0 };
+  if (!(amount > 0) || !hist) return out;
+  const K = springKernel(WEIGHT_HZ, WEIGHT_DAMP, hist.dt, hist.yawAcc.length), w = 2 * Math.PI * WEIGHT_HZ, unit = w * w; /* unit gain: the spring's answer to a steady input is input / ω² */
+  let ay = -AIM_GAIN * amount * conv(K, hist.yawAcc), ap = -AIM_GAIN * amount * conv(K, hist.pitchAcc); /* the picture hangs back, then carries on */
+  const am = Math.hypot(ay, ap), ac = AIM_CAP * amount;
+  if (am > ac) { ay *= ac / am; ap *= ac / am; }
+  out.roll = capped(-BANK_PER * amount * unit * conv(K, hist.latAcc), BANK_CAP * amount); /* the top tips toward the inside of the turn */
+  out.nod = capped(NOD_PER * amount * unit * conv(K, hist.fwdAcc), NOD_CAP * amount);     /* braking tips the view down */
+  out.yaw = ay; out.pitch = ap + out.nod;
+  return out;
+}
+
+/* ---- operator lag: where the aim trails a subject that changes speed or direction ---- */
+const LAG_HZ = 4 / (2 * Math.PI), LAG_DAMP = 0.55, LAG_CAP = 1.5; /* ω = 4 (0.64 Hz); metres */
+
+/* metres in world space to add to the aim point (opposite the subject's recent acceleration). hist.acc: [x, y, z] m/s², index 0 now, k is k dt ago */
+export function lagOffset(amount, hist) {
+  if (!(amount > 0) || !hist || !hist.acc || !hist.acc.length) return [0, 0, 0];
+  const K = springKernel(LAG_HZ, LAG_DAMP, hist.dt, hist.acc.length), e = [0, 0, 0];
+  for (let k = 0; k < K.length; k++) { const a = hist.acc[k]; if (a) for (let j = 0; j < 3; j++) e[j] += K[k] * (a[j] || 0); }
+  const m = Math.hypot(e[0], e[1], e[2]) * amount, c = LAG_CAP * amount, s = m > c ? c / m : 1;
+  return e.map(v => -v * amount * s);
 }

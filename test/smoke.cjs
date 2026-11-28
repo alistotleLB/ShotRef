@@ -8498,7 +8498,7 @@ check('natural motion: the same time always gives the same camera, and it never 
   const r = await p.evaluate(() => {
     const S = window.__shotref; S.applyMove('dollyIn'); S.state.camera.natural = 1; S.changed(true, true);
     const a = JSON.stringify(S.renderCamAt(3.21)), b = JSON.stringify(S.renderCamAt(3.21));
-    const yaw = []; for (let i = 0; i < 1800; i++) yaw.push(S.naturalOffsets(i / 60, 1, { speed: 10, accel: 0, turn: 0 }).yaw);
+    const yaw = []; for (let i = 0; i < 1800; i++) yaw.push(S.floatOffsets(i / 60, 1, 1).yaw);
     /* the first 30 samples (half a second) again at any lag from 5 s to 25 s: the lag at which they match within 1e-4 rad, or null */
     const repeatLag = s => { for (let lag = 300; lag <= 1500; lag++) { let same = true; for (let k = 0; k < 30 && same; k++) if (Math.abs(s[k] - s[lag + k]) > 1e-4) same = false; if (same) return lag; } return null; };
     const sine = []; for (let i = 0; i < 1800; i++) sine.push(Math.sin(2 * Math.PI * 0.35 * (i / 60)));
@@ -8507,28 +8507,47 @@ check('natural motion: the same time always gives the same camera, and it never 
   ok(r.same, 'the same time gave two different cameras: ' + r.a);
   ok(r.sineRepeat !== null, 'test set-up: a pure sine was not reported as repeating');
   ok(r.repeat === null, 'the yaw repeats (within 1e-4 rad) at a lag of ' + r.repeat + ' samples');
+  /* after the playhead has been somewhere else (the weight reads the clean camera's past, never a carried state) */
+  await p.evaluate(() => window.__shotref.setT(0.4)); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setT(3.21)); await settle(p, 200);
+  const c = await p.evaluate(() => JSON.stringify(window.__shotref.renderCamAt(3.21)));
+  ok(c === r.a, 'after scrubbing away and back the camera at 3.21 s differs: ' + r.a + ' -> ' + c);
   noErrors(p);
 });
 
-check('natural motion: stays tiny', async ({ open }) => {
+check('natural motion: stays small', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const r = await p.evaluate(() => {
-    const S = window.__shotref, m = { speed: 30, accel: 20, turn: 200 }, out = {};
-    for (const a of [1, 2]) { let ang = 0, mv = 0; for (let i = 0; i <= 7200; i++) { const o = S.naturalOffsets(i / 120, a, m); ang = Math.max(ang, Math.hypot(o.yaw, o.pitch, o.roll)); mv = Math.max(mv, Math.hypot(o.x, o.y)); } out[a] = { deg: ang * 180 / Math.PI, m: mv }; }
+    const S = window.__shotref, out = {};
+    for (const a of [1, 2]) { let ang = 0, mv = 0; for (let i = 0; i <= 7200; i++) { const o = S.floatOffsets(i / 120, a, 1.6); ang = Math.max(ang, Math.hypot(o.yaw, o.pitch, o.roll)); mv = Math.max(mv, Math.hypot(o.x, o.y)); } out[a] = { deg: ang * 180 / Math.PI, m: mv }; }
     return out;
   });
   ok(r[1].deg <= 1.0 && r[1].m <= 0.02, 'at 1 it turns ' + r[1].deg.toFixed(3) + ' deg and moves ' + r[1].m.toFixed(4) + ' m');
   ok(r[2].deg <= 2.0 && r[2].m <= 0.04, 'at 2 it turns ' + r[2].deg.toFixed(3) + ' deg and moves ' + r[2].m.toFixed(4) + ' m');
+  ok(r[1].deg > 0.05 && r[1].m > 0.001, 'test set-up: at 1 the float hardly moves: ' + JSON.stringify(r[1]));
   noErrors(p);
 });
 
-check('natural motion: the tremor grows with the camera\'s speed', async ({ open }) => {
+check('natural motion: the float is red, and the load grows only its faster part', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const r = await p.evaluate(() => {
-    const S = window.__shotref, rms = speed => { let s = 0, n = 0, prev = null; for (let i = 0; i < 1800; i++) { const y = S.naturalOffsets(i / 60, 1, { speed, accel: 0, turn: 0 }).yaw; if (prev != null) { s += (y - prev) ** 2; n++; } prev = y; } return Math.sqrt(s / n); };
-    return { still: rms(0), fast: rms(15) };
+    const S = window.__shotref, fs = 24, N = 60 * fs, D = 180 / Math.PI;
+    /* RMS (degrees) of the yaw in each band, from a plain DFT of 60 s at 24 samples a second */
+    const bands = load => {
+      const y = []; for (let i = 0; i < N; i++) y.push(S.floatOffsets(i / fs, 1, load).yaw);
+      const m = y.reduce((a, b) => a + b, 0) / N; for (let i = 0; i < N; i++) y[i] -= m;
+      return [[0.3, 1], [1, 2], [2, 4], [4, 8]].map(([lo, hi]) => {
+        let pw = 0;
+        for (let k = Math.ceil(lo * 60); k < hi * 60; k++) { let re = 0, im = 0; for (let i = 0; i < N; i++) { const a = 2 * Math.PI * k * i / N; re += y[i] * Math.cos(a); im -= y[i] * Math.sin(a); } pw += 2 * (re * re + im * im) / (N * N); }
+        return Math.sqrt(pw) * D;
+      });
+    };
+    return { b0: bands(0), b1: bands(1) };
   });
-  ok(r.fast >= 2.5 * r.still && r.still > 0, 'frame-to-frame yaw change: still ' + r.still + ', at 15 m/s ' + r.fast);
+  const f = a => a.map(v => v.toFixed(4)).join(' ');
+  ok(r.b0[0] > r.b0[1] && r.b0[1] > r.b0[2] && r.b0[2] > r.b0[3] && r.b0[3] > 0, 'at load 0 the bands 0.3-1, 1-2, 2-4, 4-8 Hz do not fall: ' + f(r.b0));
+  ok([1, 2, 3].every(i => r.b1[i] > r.b0[i]), 'at load 1 a band from 1 Hz up is not larger: ' + f(r.b0) + ' -> ' + f(r.b1));
+  ok(Math.abs(r.b1[0] / r.b0[0] - 1) < 0.4, 'the 0.3-1 Hz band changes by ' + Math.round((r.b1[0] / r.b0[0] - 1) * 100) + '% with the load: ' + f(r.b0) + ' -> ' + f(r.b1));
   noErrors(p);
 });
 
@@ -8541,11 +8560,12 @@ check('natural motion: a camera riding a moving car feels the car\'s speed', asy
     S.state.settings.interp = 'linear'; /* a steady 15 m/s; the default eases in and out, which is 22.5 m/s at the middle */
     S.state.camera.base = { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }; S.state.camera.keys = []; S.changed(true, true);
     S.setMount(i);
-    const m = S.camMotion(1), a = S.camMotion(0), b = S.camMotion(((S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps));
+    const m = S.camHistory(1), a = S.camHistory(0), b = S.camHistory(((S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps));
     return { mid: m.speed, a, b };
   }, car);
-  ok(r.mid >= 13 && r.mid <= 17, 'speed on the car at 1 s: ' + r.mid);
-  ok(Object.values(r.a).every(Number.isFinite) && Object.values(r.b).every(Number.isFinite), 'the ends are not finite: ' + JSON.stringify([r.a, r.b]));
+  ok(r.mid >= 13 && r.mid <= 17, 'speed on the car at 1 s (the last half second): ' + r.mid);
+  const finite = h => Object.values(h).every(v => Array.isArray(v) ? v.every(Number.isFinite) : Number.isFinite(v));
+  ok(finite(r.a) && finite(r.b), 'the ends are not finite: ' + JSON.stringify([r.a, r.b]));
   noErrors(p);
 });
 
@@ -8608,10 +8628,10 @@ check('natural motion: an exported frame carries it', async ({ open }) => {
 check('natural motion: a camera-move preview never changes the picture at the same time', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { window.__shotref.addObject('person'); window.__shotref.state.camera.natural = 1.5; window.__shotref.state.camera.keys = []; window.__shotref.state.camera.feel = 'constant'; window.__shotref.changed(true, true); window.__shotref.setT(0); }); await settle(p, 600);
-  const at0 = () => p.evaluate(() => JSON.stringify([window.__shotref.camMotion(0), window.__shotref.renderCamAt(0)])); /* the camera's measured motion and the picture's camera */
+  const at0 = () => p.evaluate(() => JSON.stringify([window.__shotref.camHistory(0), window.__shotref.renderCamAt(0)])); /* the camera's measured motion and the picture's camera */
   const before = await at0();
   /* the preview's own path: it poses the shot at 0 s under the planned move, then puts the real camera back (hover timing is left out so the order is fixed) */
-  const after = await p.evaluate(() => { const S = window.__shotref; S.camMotion(1); S.peekHasSubject(S.planMove('dollyIn', 1)); return JSON.stringify([S.camMotion(0), S.renderCamAt(0)]); });
+  const after = await p.evaluate(() => { const S = window.__shotref; S.camHistory(1); S.peekHasSubject(S.planMove('dollyIn', 1)); return JSON.stringify([S.camHistory(0), S.renderCamAt(0)]); });
   ok(after === before, 'the picture at 0 s changed after a move preview: ' + before + ' -> ' + after);
   noErrors(p);
 });
@@ -8825,4 +8845,169 @@ check('first run: Watch the demo asks first when the scene is no longer the one 
   await p.click('#mConfirm [data-close]'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
   noPageErrors(p);
+});
+
+/* ======================= camera weight: aim that trails and overshoots, bank into a turn, a nod on braking (rotation only) ======================= */
+/* window.__wt in the page: keyed(dur, f) keys the camera every 0.05 s from f(t) = {p, tg} (no subject, no mount, constant feel, no Handheld);
+   pic(t) = the picture camera's {p, fwd, up}; clean(t) = the clean camera's {p, fwd}; flt(t) = the float at t (taken out of what is measured) */
+const weightKit = p => p.evaluate(() => {
+  const S = window.__shotref;
+  const qrot = (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; };
+  const unit = v => { const l = Math.hypot(v[0], v[1], v[2]); return v.map(x => x / l); };
+  window.__wt = {
+    D: 180 / Math.PI,
+    keyed(dur, f) {
+      const c = S.state.camera, keys = [];
+      for (let i = 0; i <= Math.round(dur * 20); i++) { const t = i / 20, k = f(t); keys.push({ t, p: k.p, tg: k.tg, f: 35, roll: 0 }); }
+      S.state.settings.duration = dur; c.keys = keys; c.feel = 'constant'; c.shake = 0; c.lookAtId = null; c.mount = null; c.follow = false; S.changed(true, true);
+    },
+    pic(t) { const r = S.renderCamAt(t); return { p: r.p, fwd: qrot(r.q, [0, 0, -1]), up: qrot(r.q, [0, 1, 0]) }; },
+    clean(t) { const c = S.evalCam(t); return { p: c.p, fwd: unit([c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]]) }; },
+    flt(t) { return S.floatOffsets(t, S.state.camera.natural, S.camHistory(t).load); },
+  };
+});
+
+check('camera weight: a steady straight move gets none, even at 0 s', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    S.state.settings.duration = 4; c.keys = [{ t: 0, p: [0, 1.5, 0], tg: [0, 1.5, 10], f: 35, roll: 0 }, { t: 4, p: [0, 1.5, 40], tg: [0, 1.5, 50], f: 35, roll: 0 }];
+    c.feel = 'constant'; c.shake = 0; c.natural = 1; c.lookAtId = null; c.mount = null; S.changed(true, true);
+    const last = (S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps, out = [];
+    for (const t of [0, 0.5, 2, last]) { const w = S.weightOffsets(1, S.camHistory(t)); out.push({ t, w: Math.max(Math.abs(w.yaw), Math.abs(w.pitch), Math.abs(w.roll)) }); }
+    return out;
+  });
+  ok(r.every(x => x.w < 1e-6), 'a steady straight move has weight: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: a pan that stops carries on a little and comes back', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R = Math.PI / 180;
+    /* standing still, the aim turns 60 degrees to the left (heading up) between 1 s and 1.5 s, then holds */
+    W.keyed(4, t => { const a = 60 * R * Math.min(1, Math.max(0, (t - 1) / 0.5)); return { p: [0, 1.5, 0], tg: [10 * Math.sin(a), 1.5, 10 * Math.cos(a)] }; });
+    S.state.camera.natural = 1; S.changed(true, true);
+    const head = f => Math.atan2(f[0], f[2]);
+    /* the weight's part of the picture's heading, degrees, + in the direction of the pan */
+    const w = t => (head(W.pic(t).fwd) - head(W.clean(t).fwd) - W.flt(t).yaw) * W.D;
+    let big = 0, at = null; for (let t = 1.5 + 1 / 120; t <= 3; t += 1 / 120) { const v = w(t); if (Math.abs(v) > Math.abs(big)) { big = v; at = t; } }
+    let late = 0; for (let t = 3; t <= 3.5; t += 1 / 60) late = Math.max(late, Math.abs(w(t)));
+    let start = 0; for (let t = 1; t <= 1.5; t += 1 / 120) start = Math.min(start, w(t));
+    return { big, at, late, start };
+  });
+  ok(r.big >= 0.05 && r.big <= 2.5, 'after the pan stops the picture does not carry on past the keyed heading by 0.05 to 2.5 degrees: ' + JSON.stringify(r));
+  ok(r.late <= 0.02, 'by 3 s the picture is not back on the keyed heading: ' + JSON.stringify(r));
+  ok(r.start < 0, 'at the start of the pan the picture did not hang back: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: the camera banks into a turn and nods when it brakes', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R0 = 20, v = 10, T1 = 2, T2 = 2 + (Math.PI / 2) * R0 / v;
+    /* along +z at 10 m/s, a quarter circle of 20 m to the left (centre at x 20, z 20), then along +x */
+    const at = t => {
+      if (t < T1) return { p: [0, 1.5, v * t], d: [0, 0, 1] };
+      if (t < T2) { const f = v * (t - T1) / R0; return { p: [R0 - R0 * Math.cos(f), 1.5, 20 + R0 * Math.sin(f)], d: [Math.sin(f), 0, Math.cos(f)] }; }
+      return { p: [R0 + v * (t - T2), 1.5, 40], d: [1, 0, 0] };
+    };
+    W.keyed(7.5, t => { const a = at(t); return { p: a.p, tg: [a.p[0] + 10 * a.d[0], 1.5, a.p[2] + 10 * a.d[2]] }; });
+    S.state.camera.natural = 1; S.changed(true, true);
+    let bank = 0, against = 0;
+    for (let t = T1; t <= T2; t += 1 / 60) {
+      const c = W.pic(t), cl = W.clean(t), left = [cl.fwd[2], 0, -cl.fwd[0]], toC = [20 - c.p[0], 0, 20 - c.p[2]], l = Math.hypot(toC[0], toC[2]), u = [toC[0] / l, 0, toC[2] / l];
+      const roll = (Math.asin(c.up[0] * u[0] + c.up[2] * u[2]) - W.flt(t).roll * (left[0] * u[0] + left[2] * u[2])) * W.D; /* + is the top toward the centre */
+      bank = Math.max(bank, roll); against = Math.min(against, roll);
+    }
+    /* along +z, 16 m/s for 2 s, then braking to a stop in 2 s (8 m/s²), then still */
+    const z = t => t < 2 ? 16 * t : t < 4 ? 32 + 16 * (t - 2) - 4 * (t - 2) ** 2 : 48;
+    W.keyed(7, t => ({ p: [0, 1.5, z(t)], tg: [0, 1.5, z(t) + 10] }));
+    const nod = t => (Math.asin(W.pic(t).fwd[1]) - W.flt(t).pitch) * W.D; /* + tips up */
+    let down = 0; for (let t = 2; t <= 4.5; t += 1 / 60) down = Math.min(down, nod(t));
+    let after = 0; for (let t = 6; t <= 7; t += 1 / 60) after = Math.max(after, Math.abs(nod(t)));
+    return { bank, against, down, after };
+  });
+  ok(r.bank >= 0.8 && r.bank <= 1.6, 'the bank into the turn: ' + JSON.stringify(r));
+  ok(r.against > -0.1, 'the camera banked away from the centre: ' + JSON.stringify(r));
+  ok(r.down <= -0.6 && r.down >= -1.2, 'the nod when braking: ' + JSON.stringify(r));
+  ok(r.after <= 0.05, '2 s after the stop the view is not level again: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: never more than its caps', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt;
+    /* a violent zig-zag: three metres side to side and back and forth every 0.1 s, the aim swinging 40 degrees and tipping 30 */
+    W.keyed(4, t => { const s = Math.round(t * 20) % 2 ? 1 : -1, z = 20 * t + 2 * s; return { p: [3 * s, 1.5, z], tg: [3 * s + 10 * Math.sin(0.7 * s), 1.5 + 6 * s, z + 10 * Math.cos(0.7 * s)] }; });
+    const out = {};
+    for (const a of [1, 2]) {
+      let aim = 0, bank = 0, nod = 0;
+      for (let t = 0; t <= 4; t += 1 / 60) { const w = S.weightOffsets(a, S.camHistory(t)); aim = Math.max(aim, Math.hypot(w.yaw, w.pitch - w.nod)); bank = Math.max(bank, Math.abs(w.roll)); nod = Math.max(nod, Math.abs(w.nod)); }
+      out[a] = { aim: aim * W.D, bank: bank * W.D, nod: nod * W.D };
+    }
+    return out;
+  });
+  for (const a of [1, 2]) {
+    const m = r[a], e = 1e-6;
+    ok(m.aim <= 2.5 * a + e && m.bank <= 3 * a + e && m.nod <= 1.5 * a + e, 'at ' + a + ' over a cap (aim ' + 2.5 * a + ', bank ' + 3 * a + ', nod ' + 1.5 * a + '): ' + JSON.stringify(m));
+    ok(m.aim >= 2.4 * a && m.bank >= 2.9 * a && m.nod >= 1.4 * a, 'test set-up: at ' + a + ' the zig-zag did not reach the caps: ' + JSON.stringify(m));
+  }
+  noErrors(p);
+});
+
+check('camera weight: the path is never moved', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt;
+    /* a fast curve: 20 m/s round a circle of 12 m */
+    W.keyed(4, t => { const a = 20 * t / 12; return { p: [12 * Math.sin(a), 1.5, 12 * Math.cos(a)], tg: [12 * Math.sin(a) + 8 * Math.cos(a), 1.2, 12 * Math.cos(a) - 8 * Math.sin(a)] }; });
+    S.state.camera.natural = 2; S.changed(true, true);
+    let worst = 0, turned = 0;
+    for (let i = 0; i < 50; i++) { const t = i * 3.95 / 49, a = S.renderCamAt(t).p, b = S.evalCam(t).p; worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); const w = S.weightOffsets(2, S.camHistory(t)); turned = Math.max(turned, Math.abs(w.roll)); }
+    return { worst, turned: turned * W.D };
+  });
+  ok(r.worst <= 0.025, 'at natural 2 the picture camera is off the path by ' + r.worst.toFixed(4) + ' m');
+  ok(r.turned > 0.5, 'test set-up: the curve gave the camera no weight to show: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('natural motion: the tremor no longer jumps at a key', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    /* three keys: slow, then hard: the acceleration steps at the key at 2 s */
+    S.state.settings.duration = 4;
+    c.keys = [{ t: 0, p: [0, 1.5, 0], tg: [0, 1.5, 10], f: 35, roll: 0 }, { t: 2, p: [0, 1.5, 6], tg: [0, 1.5, 16], f: 35, roll: 0 }, { t: 3, p: [0, 1.5, 40], tg: [6, 1.5, 48], f: 35, roll: 0 }, { t: 4, p: [0, 1.5, 44], tg: [8, 1.5, 52], f: 35, roll: 0 }];
+    c.feel = 'constant'; c.shake = 0; c.natural = 1; c.lookAtId = null; c.mount = null; S.changed(true, true);
+    let jump = 0, lo = 9, hi = 0, prev = null;
+    for (let i = 0; i < 96; i++) { const L = S.camHistory(i / 24).load; lo = Math.min(lo, L); hi = Math.max(hi, L); if (prev != null) jump = Math.max(jump, Math.abs(L - prev)); prev = L; }
+    return { jump, lo, hi };
+  });
+  ok(r.jump < 0.15, 'the load jumps by ' + r.jump.toFixed(3) + ' between two frames: ' + JSON.stringify(r));
+  ok(r.hi - r.lo > 0.5, 'test set-up: the load hardly changes over the move: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('lagOffset: a steady 3 m/s² gives about 0.19 m at amount 1, opposite; nothing at constant velocity; never more than 1.5 m', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, dt = 1 / 30, n = 61, fill = a => Array.from({ length: n }, () => a.slice());
+    const K = S.springKernel(1.6, 0.5, dt, 38), w = 2 * Math.PI * 1.6;
+    return {
+      steady: S.lagOffset(1, { dt, acc: fill([3, 0, 0]) }),
+      still: S.lagOffset(1, { dt, acc: fill([0, 0, 0]) }),
+      big1: S.lagOffset(1, { dt, acc: fill([0, 0, -500]) }), big2: S.lagOffset(2, { dt, acc: fill([0, 0, -500]) }),
+      off: S.lagOffset(0, { dt, acc: fill([3, 0, 0]) }),
+      k0: K[0], kDc: Array.from(K).reduce((a, b) => a + b, 0) * w * w, kLen: K.length,
+    };
+  });
+  const len = v => Math.hypot(v[0], v[1], v[2]);
+  ok(r.steady[0] < 0 && Math.abs(r.steady[1]) < 1e-12 && Math.abs(r.steady[2]) < 1e-12, 'not opposite the acceleration: ' + JSON.stringify(r.steady));
+  ok(len(r.steady) >= 0.17 && len(r.steady) <= 0.2, 'a steady 3 m/s² gives ' + len(r.steady).toFixed(4) + ' m');
+  ok(len(r.still) === 0 && len(r.off) === 0, 'constant velocity or amount 0 gives ' + JSON.stringify([r.still, r.off]));
+  ok(len(r.big1) <= 1.5 + 1e-9 && len(r.big1) > 1.49 && len(r.big2) <= 3 + 1e-9 && len(r.big2) > 2.99, 'the cap: ' + JSON.stringify([r.big1, r.big2]));
+  ok(r.kLen === 38 && r.k0 === 0 && Math.abs(r.kDc - 1) < 0.02, 'springKernel: length ' + r.kLen + ', first ' + r.k0 + ', steady gain x ω² ' + r.kDc);
+  noErrors(p);
 });
