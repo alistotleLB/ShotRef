@@ -79,6 +79,14 @@ const SCREENS = [
     await p.waitForTimeout(1200); await p.click('#bPlay'); /* pause, the way a user would */
     await p.evaluate(() => window.__shotref.setT(14.9));
   } },
+  { name: '18-operator-lag', note: 'camera Shot tab with a subject chosen: Operator lag in the Subject section', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.state.camera.lookAtId = o.id; S.state.camera.lag = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Shot$/ }).first().click();
+  } },
+  { name: '19-export-blur', note: 'Export panel, video settings opened with Change: Motion blur ticked', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); S.select('export', 'single'); }); await p.waitForTimeout(400);
+    await p.click('#xoChange');
+  } },
 ];
 
 async function main() {
