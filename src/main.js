@@ -4,7 +4,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import { normalizeProject, FORMAT_VERSION, describeChange } from './project.js';
+import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
@@ -330,7 +330,7 @@ const CATALOG = {
 function defaultState() {
   const s = {
     v: FORMAT_VERSION, settings: clone(DEFAULT_SETTINGS),
-    camera: { base: { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 }, keys: [], shake: 0, natural: 0, lookAtId: null, follow: false, feel: 'gentle', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } },
+    camera: { base: { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 }, keys: [], shake: 0, natural: 0, lag: 0, lookAtId: null, follow: false, feel: 'gentle', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } },
     objects: [],
   };
   /* a new scene starts with the length, frame rate, shape and size chosen in Settings (an opened file never does: it has its own) */
@@ -1619,9 +1619,31 @@ function camHistory(t) {
   out.load = 0.75 * Math.min(1, out.speed / 15) + 0.5 * Math.min(1, out.accel / 8) + 0.35 * Math.min(1, out.turn / 90);
   return out;
 }
+/* how the point the camera aims at (the subject, camera.lookAtId) has accelerated over the last 2 s before shot time t, in world metres per
+   second squared, sampled every 1/30 s: { dt, acc: [[x, y, z], ...] } with index 0 at t and index k at k/30 s earlier. Before 0 s the subject is taken to have
+   been moving just as it moves at 0 s (its acceleration there, held). Null with no subject, a subject that is gone or hidden, or lag 0.
+   Not cached. 62 aimPoint evaluations (one object each) per call, 64 while t is under 2 s. */
+const LAG_N = 61;
+function subjectHistory(t) {
+  const lag = state.camera.lag || 0, o = subject();
+  if (!(lag > 0) || !o || o.visible === false) return null;
+  const h = HIST_DT, last = Math.min(LAG_N + 1, Math.floor(t / h + 1e-6)); /* samples 0..last are at or after 0 s */
+  const smp = Array.from({ length: last + 1 }, (_, j) => aimPoint(o, t - j * h));
+  const acc2 = (a, b, c) => [0, 1, 2].map(i => (a[i] - 2 * b[i] + c[i]) / (h * h)); /* a, b, c: later, this and earlier */
+  let start = null;
+  if (last < LAG_N + 1) start = acc2(aimPoint(o, 2 * h), aimPoint(o, h), aimPoint(o, 0));
+  const at = j => j >= 1 && j + 1 <= last ? acc2(smp[j - 1], smp[j], smp[j + 1]) : j === 0 && last >= 2 ? acc2(smp[0], smp[1], smp[2]) : start;
+  const acc = []; for (let j = 0; j < LAG_N; j++) acc.push(at(j));
+  return { dt: h, acc };
+}
 function prepRenderCam(t) {
   renderCam.copy(shotCam);
   const k = state.camera.shake || 0, nat = state.camera.natural || 0;
+  const sh = pilotActive ? null : subjectHistory(t);
+  if (sh) { /* operator lag, first: the picture aims at the point trailing the subject (the camera stays where it is) */
+    const e = lagOffset(state.camera.lag, sh), g = camState.tg;
+    renderCam.up.set(0, 1, 0); renderCam.lookAt(g[0] + e[0], g[1] + e[1], g[2] + e[2]);
+  }
   if (k > 0) {
     renderCam.translateX(noise(t, 1) * 0.02 * k); renderCam.translateY(noise(t, 2) * 0.015 * k);
     renderCam.rotateY(noise(t, 3) * 0.014 * k); renderCam.rotateX(noise(t, 4) * 0.011 * k);
@@ -3051,7 +3073,9 @@ function propsCamera(p) {
     p.append(sec('Subject',
       selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = evalCam(T).tg; } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
       c.lookAtId ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
-      h('p', { class: 'note' }, c.lookAtId ? 'The camera keeps aiming at the subject while it moves.' : 'Pick a person or object to keep it centred automatically.')));
+      c.lookAtId ? slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }) : null,
+      h('p', { class: 'note' }, c.lookAtId ? 'The camera keeps aiming at the subject while it moves.' : 'Pick a person or object to keep it centred automatically.'),
+      c.lookAtId ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
@@ -6858,7 +6882,7 @@ function boot() {
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
   /* test hooks. syncScene is only for tests that set opts directly (a normal edit goes through changed()) */
-  window.__shotref = { floatOffsets, weightOffsets, lagOffset, springKernel, camHistory, peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+  window.__shotref = { floatOffsets, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
     clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
       const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }

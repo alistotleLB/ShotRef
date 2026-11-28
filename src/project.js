@@ -10,6 +10,7 @@
  */
 import { cleanClouds } from './sky.js';
 import { NATURAL_MAX } from './motion.js';
+export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
 /* metres the convertible's seats went down when it got a cockpit; older riders are moved down by this once (see normalizeProject) */
@@ -65,6 +66,7 @@ function cleanCamera(c, defaults, ids) {
     dof: cleanDof(c.dof, isObj(dc.dof) ? dc.dof : {}),
     shake: num(c.shake, 0),
     natural: clampN(c.natural, 0, NATURAL_MAX, 0),
+    lag: clampN(c.lag, 0, LAG_MAX, 0),
     lookAtId: has(ids, c.lookAtId) ? String(c.lookAtId) : null,
     follow: c.follow === true,
   };

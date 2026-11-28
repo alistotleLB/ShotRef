@@ -9011,3 +9011,155 @@ check('lagOffset: a steady 3 m/s² gives about 0.19 m at amount 1, opposite; not
   ok(r.kLen === 38 && r.k0 === 0 && Math.abs(r.kDc - 1) < 0.02, 'springKernel: length ' + r.kLen + ', first ' + r.k0 + ', steady gain x ω² ' + r.kDc);
   noErrors(p);
 });
+
+/* ======================= operator lag: the aim trails a subject that changes speed or direction (picture only, rotation only) ======================= */
+/* window.__lg in the page: set(keysX, dur) puts one person on the x axis with linear keys [[t, x], ...], a static camera 6 m away aimed at them (lag 1, natural 0);
+   pic(t) = the picture's forward direction, clean(t) = the direction from the clean camera to the subject, ang(t) = the angle between them in degrees,
+   side(t) = that difference along +x (negative: the picture aims behind a subject that moves toward +x) */
+const lagKit = p => p.evaluate(() => {
+  const S = window.__shotref;
+  const qrot = (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; };
+  const unit = v => { const l = Math.hypot(v[0], v[1], v[2]); return v.map(x => x / l); };
+  const W = window.__lg = {
+    D: 180 / Math.PI,
+    set(keysX, dur) {
+      S.state.objects.length = 0; const o = S.addObject('person'); S.state.settings.interp = 'linear'; S.state.settings.duration = dur;
+      for (const [t, x] of keysX) S.setKey(o.keys, t, { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+      const c = S.state.camera; c.keys = []; c.base = { p: [0, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 }; c.lookAtId = o.id; c.follow = false; c.mount = null; c.shake = 0; c.natural = 0; c.lag = 1; c.feel = 'constant';
+      S.changed(true, true); return o.id;
+    },
+    pic(t) { return unit(qrot(S.renderCamAt(t).q, [0, 0, -1])); },
+    clean(t) { const c = S.evalCam(t); return unit([c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]]); },
+    ang(t) { const a = W.pic(t), b = W.clean(t); return Math.acos(Math.min(1, Math.max(-1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * W.D; },
+    side(t) { return W.pic(t)[0] - W.clean(t)[0]; },
+  };
+});
+
+check('operator lag: a file without it opens at 0, a value survives save and load, out of range is clamped', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, cam = extra => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CB), keys: [], ...extra }, objects: [] }, assets: {} });
+    const lag = extra => S.normalize(cam(extra)).state.camera.lag;
+    S.state.camera.lag = 0.8;
+    const saved = S.stateForSave().camera.lag, back = S.normalize({ app: 'ShotRef', version: 2, state: JSON.parse(JSON.stringify(S.stateForSave())), assets: {} }).state.camera.lag;
+    return { none: lag({}), saved, back, big: lag({ lag: 9 }), neg: lag({ lag: -1 }), str: lag({ lag: 'x' }) };
+  }, CAM_BASE);
+  ok(r.none === 0, 'a file without lag: ' + r.none);
+  ok(r.saved === 0.8 && r.back === 0.8, 'a saved value did not survive: ' + JSON.stringify(r));
+  ok(r.big === 2 && r.neg === 0 && r.str === 0, 'out of range: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('operator lag: off, or with no subject, the picture is exactly the keyed one', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6);
+    const worst = () => { let m = 0; for (const t of [0, 0.5, 1.2, 1.5, 2.2, 4]) m = Math.max(m, W.ang(t)); return m; };
+    const on = worst(); S.state.camera.lag = 0; S.changed(true, true); const off = worst();
+    S.state.camera.lag = 1; S.state.camera.lookAtId = null; S.state.camera.base.tg = [0, 1, 0]; S.changed(true, true); const none = worst();
+    return { on, off, none };
+  });
+  ok(r.on > 0.05, 'test set-up: lag 1 changed nothing: ' + JSON.stringify(r));
+  ok(r.off < 1e-4 && r.none < 1e-4, 'the picture is not the keyed one with lag off or no subject: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('operator lag: a subject at a steady speed stays where the camera aims', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const W = window.__lg; W.set([[0, 0], [5, 10]], 5);
+    const last = (5 * window.__shotref.state.settings.fps - 1) / window.__shotref.state.settings.fps; let worst = 0;
+    for (let t = 1; t <= last; t += 1 / 24) worst = Math.max(worst, W.ang(t));
+    return { worst, last };
+  });
+  ok(r.worst < 0.05, 'a steady walker is off the aim by ' + r.worst.toFixed(4) + ' degrees');
+  noErrors(p);
+});
+
+check('operator lag: when the subject starts, the picture hangs back, then catches up', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); /* 3 m/s from 1 s, 6 m from the camera */
+    let peak = 0, side = 0; for (let t = 1; t <= 2.5; t += 1 / 60) { const a = W.ang(t); if (a > peak) { peak = a; side = W.side(t); } }
+    let late = 0; for (let t = 5; t <= 5.95; t += 1 / 24) late = Math.max(late, W.ang(t));
+    return { peak, side, late };
+  });
+  ok(r.peak >= 0.3 && r.peak <= 6, 'the picture hangs back by a peak of ' + r.peak.toFixed(3) + ' degrees');
+  ok(r.side < 0, 'the picture aims ahead of the subject, not behind it (side ' + r.side + ')');
+  ok(r.late < 0.1, 'by 5 s the picture is still ' + r.late.toFixed(3) + ' degrees off');
+  noErrors(p);
+});
+
+check('operator lag: the same time always gives the same picture, also after a jump of the playhead', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6);
+    const a = JSON.stringify(S.renderCamAt(1.4)); S.renderCamAt(4); S.setT(3.3); S.renderCamAt(0.2); S.setT(0);
+    return { a, b: JSON.stringify(S.renderCamAt(1.4)), moved: JSON.stringify(S.renderCamAt(1.4)) !== JSON.stringify(S.renderCamAt(4)) };
+  });
+  ok(r.a === r.b && r.moved, 'the picture at 1.4 s changed after other times were drawn');
+  noErrors(p);
+});
+
+check('operator lag: the camera itself does not move', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); let worst = 0, turned = 0;
+    for (const follow of [false, true]) {
+      S.state.camera.follow = follow; S.changed(true, true);
+      for (const t of [0.3, 1.2, 1.6, 2.4, 4]) { const a = S.renderCamAt(t).p, b = S.evalCam(t).p; worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); turned = Math.max(turned, W.ang(t)); }
+    }
+    return { worst, turned };
+  });
+  ok(r.worst < 1e-9, 'the camera moved by ' + r.worst);
+  ok(r.turned > 0.05, 'test set-up: nothing turned: ' + r.turned);
+  noErrors(p);
+});
+
+check('operator lag: the slider appears only with a subject, and one drag is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  await p.evaluate(() => { const S = window.__shotref; window.__lg.set([[0, 0], [5, 10]], 5); S.state.camera.lag = 0; S.state.camera.lookAtId = null; S.changed(true, true); });
+  await camTab(p, 'Shot');
+  const labels = () => p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent.trim()));
+  ok(!(await labels()).includes('Operator lag'), 'the slider shows with no subject');
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.lookAtId = S.state.objects[0].id; S.changed(true, true); }); await settle(p, 250);
+  ok((await labels()).includes('Operator lag'), 'no slider with a subject: ' + JSON.stringify(await labels()));
+  ok((await rowText(p, 'Operator lag')).includes('off'), 'the slider does not say off at 0');
+  const note = await p.evaluate(() => [...document.querySelectorAll('#props .qtip')].map(q => q.dataset.q).join(' '));
+  ok(note.includes('A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.'), 'the note is missing');
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await setRange(p, 'Operator lag', 0.6); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.camera.lag) === 0.6, 'the slider did not write camera.lag');
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'not exactly one undo step');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.camera.lag) === 0, 'undo did not bring back 0');
+  noErrors(p);
+});
+
+check('operator lag: deleting or hiding the subject leaves a still, clean picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const hist = await p.evaluate(() => { const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); const on = !!S.subjectHistory(1.4); S.state.camera.lag = 0; const off = S.subjectHistory(1.4); S.state.camera.lag = 1; S.state.objects[0].visible = false; S.changed(true, true); return { on, off, hidden: S.subjectHistory(1.4) }; });
+  ok(hist.on && hist.off === null && hist.hidden === null, 'subjectHistory should be set, then null with lag 0, then null when hidden: ' + JSON.stringify(hist));
+  const hid = await p.evaluate(() => { const W = window.__lg; return Math.max(...[0.5, 1.4, 2.2].map(t => W.ang(t))); });
+  ok(hid < 1e-4, 'a hidden subject left an offset of ' + hid);
+  await p.evaluate(() => { const S = window.__shotref; window.__lg.set([[0, 0], [1, 0], [9, 24]], 6); S.select(S.state.objects[0].id); }); await settle(p, 200);
+  await p.keyboard.press('Delete'); await settle(p, 300);
+  const gone = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, id: S.state.camera.lookAtId, h: S.subjectHistory(1.4), a: [0.5, 1.4, 2.2].map(t => S.renderCamAt(t).p.length) }; });
+  ok(gone.n === 0 && !gone.id && gone.h === null && gone.a.every(x => x === 3), 'after deleting the subject: ' + JSON.stringify(gone));
+  noErrors(p);
+});
+
+check('operator lag: each shot keeps its own', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.lag = 0.6; S.changed(true, true); }); await settle(p, 200);
+  const lag = () => p.evaluate(() => window.__shotref.state.camera.lag);
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await lag() === 0, 'shot 1 picked up the value of shot 2: ' + await lag());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=1'); await settle(p, 200);
+  ok(await lag() === 0.6, 'shot 2 lost its value: ' + await lag());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await lag() === 0, 'back on shot 1 it is not 0: ' + await lag());
+  noErrors(p);
+});
