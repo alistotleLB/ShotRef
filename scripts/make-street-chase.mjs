@@ -491,7 +491,7 @@ export function buildProject() {
   const SHIFT = [80, -110], mv = p => [r3(p[0] + SHIFT[0]), p[1], r3(p[2] + SHIFT[1])];
   const placed = objects.map(o => o.parent ? o : { ...o, base: { ...o.base, p: mv(o.base.p) }, keys: o.keys.map(k => ({ ...k, p: mv(k.p) })) });
   const keys = camKeys.map(k => ({ ...k, p: mv(k.p), tg: mv(k.tg) })), base = { ...keys[0] }; delete base.t;
-  const camera = { base, keys, shake: 0.25, lookAtId: null, follow: false, feel: 'constant', dof: { on: true, fstop: 2.8, auto: true, strength: 2 } };
+  const camera = { base, keys, shake: 0.25, natural: 1, lookAtId: null, follow: false, feel: 'constant', dof: { on: true, fstop: 2.8, auto: true, strength: 2 } };
   return { app: 'ShotRef', version: 2, state: { meta: { id: 'sample-street-chase', name: 'Street chase' }, settings, camera, objects: placed, groups }, assets: {} };
 }
 /* where a keyed item is at time t, as this script worked it out */
