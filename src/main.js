@@ -60,6 +60,7 @@ import { TOUR_COPY } from './tour-copy.js';
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
  * simple                         Simple/Advanced mode: setSimple (gear menu)
  * tracksMode                      timeline tracks opened or closed by hand (null = open only while something is keyed): #bTracks
+ * keyBoxRun                       the Shift-drag box being drawn on the timeline, or null (one at a time; renderTimeline, a release or a lost pointer ends it): keyBoxOn, endKeyBox
  * keySel                          the keys picked on the timeline, [{id, t}] (id is an object id or 'camera'; never saved, never in undo): toggleKeySel, keyBoxOn, clearKeySel (showState, loadShot, setDuration, setStill, enterPractice, syncTracks, Esc, a lane press, a retime drag), removeSelectedKeys
  * placing, pathMode, pathFit, rec  click-to-place, path drawing, path fit option, live recording: their start/commit/cancel functions
  * shotPerson                     person picked for shot sizes: propsCamera
@@ -3134,7 +3135,7 @@ function renderTimeline() {
     lane.append(tk);
   }
   const rows = $('#tlRows'), fid = focusedRowId(rows); rows.innerHTML = '';
-  $('#keyBox').style.display = 'none';
+  endKeyBox(false); $('#keyBox').style.display = 'none'; /* a box being drawn ends with the rows it was drawn over */
   keySel = keySel.filter(s => keyOf(s.id, s.t)); /* a picked key that is gone (undone, deleted, retimed) drops out */
   const mk = (id, name, keys, isCam) => {
     const laneEl = h('div', { class: 'lane' });
@@ -3277,24 +3278,28 @@ function toggleKeySel(id, t) {
 function clearKeySel() { if (!keySel.length) return; keySel = []; paintKeySel(); requestRender(); }
 /* Shift-drag on empty track space: a box over any rows; on release every diamond it touches is added to the picked keys. The playhead stays.
    Only diamonds that can be seen count: the sticky ruler covers the top of the tracks, so the box stops at the ruler's bottom edge and a diamond whose middle is under it is not picked. */
+let keyBoxRun = null;
+const endKeyBox = apply => { if (keyBoxRun) keyBoxRun.end(apply); }; /* apply false: the drag's partial picks are dropped */
 function keyBoxOn(laneEl, e) {
   if (isStill()) return;
+  endKeyBox(false); /* never two at once */
   laneEl.setPointerCapture(e.pointerId);
   const body = $('#tlBody'), box = $('#keyBox'), x0 = e.clientX, y0 = e.clientY; let x1 = x0, y1 = y0;
   const seen = () => { const r = body.getBoundingClientRect(); return { left: r.left, right: r.right, top: Math.max(r.top, $('#tlRuler').getBoundingClientRect().bottom), bottom: r.bottom }; };
   const still = ev => ev.preventDefault(); /* the rows do not scroll under a box that is being drawn */
-  body.addEventListener('wheel', still, { passive: false });
   const mv = ev => {
     const r = body.getBoundingClientRect(), v = seen();
     x1 = clamp(ev.clientX, v.left, v.right); y1 = clamp(ev.clientY, v.top, v.bottom);
     if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
     Object.assign(box.style, { display: 'block', left: Math.min(x0, x1) - r.left + 'px', top: Math.min(y0, y1) - r.top + body.scrollTop + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px' });
   };
-  const up = () => {
-    laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.removeEventListener(ev, up);
+  const run = { end: apply => {
+    if (keyBoxRun !== run) return;
+    keyBoxRun = null;
+    laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) laneEl.removeEventListener(ev, up);
     body.removeEventListener('wheel', still);
     box.style.display = 'none';
-    if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
+    if (!apply || Math.hypot(x1 - x0, y1 - y0) < 5) return;
     const xa = Math.min(x0, x1), xb = Math.max(x0, x1), ya = Math.min(y0, y1), yb = Math.max(y0, y1), v = seen();
     for (const d of $$('#tlRows .dia')) {
       const r = d.getBoundingClientRect(), cy = (r.top + r.bottom) / 2;
@@ -3302,8 +3307,12 @@ function keyBoxOn(laneEl, e) {
       if (r.right >= xa && r.left <= xb && r.bottom >= ya && r.top <= yb && !keySelHas(d._id, d._k.t)) keySel.push({ id: d._id, t: d._k.t });
     }
     paintKeySel(); requestRender();
-  };
-  laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.addEventListener(ev, up);
+  } };
+  /* a release or a cancel picks what the box covers; losing the pointer without a release (the rows were rebuilt under it) picks nothing */
+  const up = ev => run.end(ev.type !== 'lostpointercapture');
+  keyBoxRun = run;
+  body.addEventListener('wheel', still, { passive: false });
+  laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) laneEl.addEventListener(ev, up);
 }
 /* removes every picked key in one undo step */
 function removeSelectedKeys() {

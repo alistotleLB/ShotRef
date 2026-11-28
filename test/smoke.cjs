@@ -9948,3 +9948,44 @@ check('keys: a pick is cleared when keys are replaced (a camera move, a frame ra
   ok(!/^remove/.test(d[1]), 'two keys replaced by a different one reads "' + d[1] + '"');
   noErrors(p);
 }, { timeout: 90000 });
+check('keys: a timeline rebuild during a box drag leaves the wheel working', async ({ freshContext }) => {
+  const fc = await freshContext({ viewport: { width: 1100, height: 700 } }), p = await fc.open(); await settle(p, 400);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('walktalk');
+    for (const o of S.state.objects.slice(0, 6)) { S.setKey(o.keys, 1, S.evalObj(o, 1)); S.setKey(o.keys, 3, S.evalObj(o, 3)); }
+    S.setKey(S.state.camera.keys, 1, JSON.parse(JSON.stringify(S.evalCam(1)))); S.setT(0); S.select(null); S.changed(true, true);
+  });
+  await settle(p, 800);
+  const wheelPrevented = () => p.evaluate(() => { const e = new WheelEvent('wheel', { deltaY: 40, cancelable: true, bubbles: true }); document.querySelector('#tlRows').dispatchEvent(e); return e.defaultPrevented; });
+  const rowsGeo = () => p.evaluate(() => {
+    const body = document.querySelector('#tlBody').getBoundingClientRect(), ruler = document.querySelector('#tlRuler').getBoundingClientRect(), st = window.__shotref.state.settings;
+    return { top: body.top, ruler: ruler.bottom, L: (st.duration * st.fps - 1) / st.fps, rows: [...document.querySelectorAll('#tlRows .tlr')].map(r => { const b = r.getBoundingClientRect(), l = r.querySelector('.lane').getBoundingClientRect(); return { id: r.querySelector('.lab').dataset.id, top: b.top, bottom: b.bottom, left: l.left, w: l.width }; }) };
+  });
+  /* one key already picked, then a box drag in a row, and Delete in the middle of it: the rows are rebuilt under the pointer */
+  await shiftClickKey(p, 'camera', 1);
+  ok((await keySelNow(p)).length === 1, 'the camera key is picked');
+  let g = await rowsGeo(); const row = g.rows[2], x = t => row.left + t / g.L * row.w, y = (row.top + row.bottom) / 2;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.5), y); await p.mouse.down(); await p.mouse.move(x(1.5), y + 8, { steps: 4 });
+  ok(await wheelPrevented() === true, 'the wheel is blocked while the box is drawn');
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 0, 'Delete removed the picked camera key');
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  ok(await wheelPrevented() === false, 'the wheel stays blocked after a rebuild during the drag');
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector('#keyBox')).display) === 'none', 'the box stays on screen');
+  ok((await keySelNow(p)).length === 0, 'the drag whose rows were rebuilt picked keys: ' + JSON.stringify(await keySelNow(p)));
+  const p0 = await p.evaluate(() => { const b = document.querySelector('#tlBody'); return { top: b.scrollTop, room: b.scrollHeight - b.clientHeight }; });
+  ok(p0.room > 20, 'the rows can scroll: ' + p0.room);
+  await p.mouse.move(x(2), y); await p.mouse.wheel(0, 40); await settle(p, 400);
+  ok(await p.evaluate(() => document.querySelector('#tlBody').scrollTop) > p0.top, 'the rows do not scroll with the wheel');
+  /* a new box drag still works, and lets go of the wheel too */
+  await p.evaluate(() => { document.querySelector('#tlBody').scrollTop = 0; }); await settle(p, 200);
+  g = await rowsGeo(); const r2 = g.rows[1], x2 = t => r2.left + t / g.L * r2.w, y2 = (r2.top + r2.bottom) / 2;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x2(0.6), y2 - 4); await p.mouse.down(); await p.mouse.move(x2(1.4), y2 + 4, { steps: 5 });
+  ok(await wheelPrevented() === true, 'the new box does not block the wheel');
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  ok((await keySelNow(p)).length >= 1, 'the new box picked a key: ' + JSON.stringify(await keySelNow(p)));
+  ok(await wheelPrevented() === false, 'the wheel is blocked after the new box');
+  noErrors(p);
+}, { timeout: 90000 });
