@@ -37,6 +37,8 @@ Sideways and up-down, base only, in millimetres: 5, 3, 1.5, 0.8, 0.4 (up-down is
 
 Load `L = 0.75 x min(1, speed / 15) + 0.5 x min(1, accel / 8) + 0.35 x min(1, turn / 90)`, where speed (m/s), accel (m/s²) and turn (degrees a second) are **averages over the last half second** of the clean camera, not the values at one instant. That is what stops the tremor pulsing at keys.
 
+As built (2026-11-28): every layer above the slowest is band-limited (the noise minus its own average over one lattice step either side), so each stays in its own band and the slow band hardly grows with load. A filtered layer can reach up to twice its listed size, so the sizes in the table are settings, not peaks. Measured with the tool below at 1.0 with the camera still: 0.96, 0.51, 0.31, 0.17, 0.06 px in the five bands, against the reference's gentle move at 0.89, 0.56, 0.37, 0.36, 0.17 (whose two fastest bands sit close to the measuring noise); at load 1: 1.28, 1.04, 0.88, 0.50, 0.17. The sizes were left as they are.
+
 These sizes are the starting point; they are tuned against the table above with `node scripts/check-street-chase.cjs --natural` (which prints the same five bands). Target at 1.0: with the camera still, close to the reference's gentle move times 1.5; at 15 m/s, the slow bands about the same and the 1 to 8 Hz bands two to three times the gentle move.
 
 ### Weight (new)

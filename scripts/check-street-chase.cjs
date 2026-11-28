@@ -102,20 +102,23 @@ function boxesOverlap(A, B) {
   /* --natural: how far the Natural motion layer moves the picture, in pixels of a 1920-wide frame, at 24 frames a second (looking only) */
   if (has('--natural')) {
     const rows = await page.evaluate(() => {
-      const S = window.__shotref, out = [];
-      for (const amount of [0.5, 1, 1.5, 2]) {
-        const parts = [['whole take', 0, 30], ['waiting, 0 to 5 s', 0, 5], ['inside the car', 13.7, 16], ['beside the car', 17, 20.5], ['finale', 26, 30]].map(([name, a, b]) => {
-          let prev = null, sum = 0, n = 0, max = 0, off = 0, fs = 0, vs = 0, c = 0;
-          for (let i = Math.round(a * 24); i <= Math.round(b * 24) && i <= 719; i++) {
-            const t = i / 24, mo = S.camMotion(t), o = S.naturalOffsets(t, amount, mo), k = 960 * S.evalCam(t).f / 18, px = [o.yaw * k, o.pitch * k];
-            fs += S.evalCam(t).f; vs += mo.speed; c++;
-            off = Math.max(off, Math.hypot(px[0], px[1]));
-            if (prev) { const d = Math.hypot(px[0] - prev[0], px[1] - prev[1]); sum += d * d; n++; max = Math.max(max, d); }
-            prev = px;
+      const S = window.__shotref, out = [], FPS = 24, BANDS = [[0.3, 1], [1, 2], [2, 4], [4, 8], [8, 12]], R2D = 180 / Math.PI;
+      /* RMS in each band of a pan/tilt track given in pixels, by a plain DFT: the same measure the reference clip was put through */
+      const bands = (xs, ys) => BANDS.map(([lo, hi]) => { let s = 0; for (const sig of [xs, ys]) { const n = sig.length, m = sig.reduce((a, b) => a + b, 0) / n; for (let k = 1; k <= n / 2; k++) { const f = k * FPS / n; if (f < lo || f >= hi) continue; let a = 0, b = 0; for (let t = 0; t < n; t++) { a += (sig[t] - m) * Math.cos(2 * Math.PI * k * t / n); b -= (sig[t] - m) * Math.sin(2 * Math.PI * k * t / n); } s += (a * a + b * b) * 2 / (n * n); } } return Math.sqrt(s).toFixed(2); }).join('  ');
+      out.push('RMS pixels per band (0.3-1, 1-2, 2-4, 4-8, 8-12 Hz), 1920-wide frame, 24 frames a second');
+      out.push('reference clip: handheld shots 5.9-22  2.6-6.7  0.8-2.4  0.45-0.86  0.29-0.51; its gentle move 0.89  0.56  0.37  0.36  0.17; locked off under 0.1');
+      for (const amount of [1, 2]) {
+        for (const load of [0, 1]) { const xs = [], ys = []; for (let i = 0; i < 720; i++) { const o = S.floatOffsets(i / FPS, amount, load), k = 960 * 30 / 18; xs.push(o.yaw * k); ys.push(o.pitch * k); } out.push(`natural ${amount}, float only, 30 mm, load ${load}: ${bands(xs, ys)}`); }
+        for (const [name, a, b] of [['whole take', 0, 30], ['waiting, 0 to 5 s', 0, 5], ['chase, 8 to 13 s', 8, 13], ['inside the car', 13.7, 16], ['beside the car', 17, 20.5], ['junction, 20.5 to 24 s', 20.5, 24], ['finale', 26, 30]]) {
+          const xs = [], ys = []; let prev = null, sum = 0, n = 0, fs = 0, vs = 0, ls = 0, c = 0; const w = { yaw: 0, pitch: 0, roll: 0 };
+          for (let i = Math.round(a * FPS); i <= Math.round(b * FPS) && i <= 719; i++) {
+            const t = i / FPS, h = S.camHistory(t), fl = S.floatOffsets(t, amount, h.load), we = S.weightOffsets(amount, h), lens = S.evalCam(t).f, k = 960 * lens / 18;
+            const px = [(fl.yaw + we.yaw) * k, (fl.pitch + we.pitch) * k]; xs.push(px[0]); ys.push(px[1]);
+            fs += lens; vs += h.speed; ls += h.load; c++; for (const q of ['yaw', 'pitch', 'roll']) w[q] = Math.max(w[q], Math.abs(we[q]) * R2D);
+            if (prev) { sum += (px[0] - prev[0]) ** 2 + (px[1] - prev[1]) ** 2; n++; } prev = px;
           }
-          return `${name} (${(fs / c).toFixed(0)} mm, ${(vs / c).toFixed(1)} m/s): ${Math.sqrt(sum / n).toFixed(1)} px a frame (most ${max.toFixed(1)}), furthest off ${off.toFixed(1)} px`;
-        });
-        out.push(`natural ${amount}: ` + parts.join('; '));
+          out.push(`natural ${amount}, ${name} (${(fs / c).toFixed(0)} mm, ${(vs / c).toFixed(1)} m/s, load ${(ls / c).toFixed(2)}): ${bands(xs, ys)}; ${Math.sqrt(sum / n).toFixed(1)} px a frame; weight at most: aim ${w.yaw.toFixed(2)}, tilt and nod ${w.pitch.toFixed(2)}, bank ${w.roll.toFixed(2)} deg`);
+        }
       }
       return out;
     });
