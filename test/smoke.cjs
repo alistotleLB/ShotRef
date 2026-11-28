@@ -9163,3 +9163,202 @@ check('operator lag: each shot keeps its own', async ({ open }) => {
   ok(await lag() === 0, 'back on shot 1 it is not 0: ' + await lag());
   noErrors(p);
 });
+
+/* ---- motion blur in video exports ---- */
+/* a black box crossing a still camera at 30 m/s (a 2 s shot, linear keys) over the light floor, no shadows, a clear sky; the camera looks at
+   the middle of the frame. window.__bl: sRGB to linear and back, and the worst channel difference of two pictures */
+const blurKit = p => p.evaluate(() => {
+  const S = window.__shotref, st = S.state;
+  st.objects.length = 0; Object.assign(st.settings, { interp: 'linear', duration: 2, fps: 24, shadows: false, motionBlur: false });
+  const o = S.addObject('box', undefined, false, null, x => { x.color = '#000000'; }); o.keys = [];
+  S.setKey(o.keys, 0, { p: [-30, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 2, { p: [30, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+  const c = st.camera; c.keys = []; c.base = { p: [0, 3, 9], tg: [0, 0.5, 0], f: 35, roll: 0, fd: 9 };
+  Object.assign(c, { lookAtId: null, follow: false, mount: null, shake: 0, natural: 0, lag: 0, feel: 'constant', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } });
+  S.setClouds({ cover: 0 }); /* also applies the light and the shadows */
+  window.__bl = {
+    lin: v => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); },
+    enc: x => { x = Math.min(1, Math.max(0, x)); return Math.round(255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)); },
+    worst: (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) if ((i & 3) !== 3) m = Math.max(m, Math.abs(a[i] - b[i])); return m; },
+  };
+  return o.id;
+});
+function mp4Info(buf) {
+  const s = buf.indexOf('stsz'), m = buf.indexOf('mdhd'); if (s < 0 || m < 0) return null;
+  const v1 = buf[m + 4] === 1, scale = buf.readUInt32BE(m + (v1 ? 24 : 16)), dur = v1 ? Number(buf.readBigUInt64BE(m + 28)) : buf.readUInt32BE(m + 20);
+  return { frames: buf.readUInt32BE(s + 12), seconds: dur / scale };
+}
+
+check('motion blur: a file without it opens with it off; on survives save and load', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, file = st => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24, ...st }, camera: { base: JSON.parse(CB), keys: [] }, objects: [] }, assets: {} });
+    const mb = st => S.normalize(file(st)).state.settings.motionBlur;
+    S.state.settings.motionBlur = true;
+    const saved = S.stateForSave().settings.motionBlur, back = S.normalize({ app: 'ShotRef', version: 2, state: JSON.parse(JSON.stringify(S.stateForSave())), assets: {} }).state.settings.motionBlur;
+    return { none: mb({}), saved, back, str: mb({ motionBlur: 'yes' }), one: mb({ motionBlur: 1 }), fresh: S.state.settings.motionBlur };
+  }, CAM_BASE);
+  ok(r.none === false, 'a file without it: ' + r.none);
+  ok(r.saved === true && r.back === true, 'on did not survive: ' + JSON.stringify(r));
+  ok(r.str === false && r.one === false, 'anything but true should read as off: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('motion blur: a still scene exports the same picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl, o = S.state.objects[0];
+    o.keys = []; o.base.p = [1.5, 0, 0]; const man = S.addObject('person'); man.keys = []; man.base.p = [-1, 0, 0]; S.changed(true, true);
+    const a = S.shotPixels(1, 240), b = S.shotPixels(1, 240, { blur: true });
+    return { worst: B.worst(a, b), path: S.blurInfo().path, n: S.state.objects.length };
+  });
+  ok(r.n === 2 && r.path, 'set-up: ' + JSON.stringify(r));
+  ok(r.worst <= 2, 'a still frame changed by ' + r.worst + ' levels (' + r.path + ')');
+  noErrors(p);
+});
+
+check('motion blur: a fast mover smears', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl, w = 240, sharp = S.shotPixels(1, w), soft = S.shotPixels(1, w, { blur: true }), bg = S.shotPixels(0, w); /* at 0 s the box is 30 m off to the left */
+    const y = Math.floor(sharp.length / 4 / w / 2), at = x => (y * w + x) * 4;
+    const L = (d, x) => d[at(x)] + d[at(x) + 1] + d[at(x) + 2], LL = (d, x) => B.lin(d[at(x)]) + B.lin(d[at(x) + 1]) + B.lin(d[at(x) + 2]);
+    let box = 0; for (let x = 0; x < w; x++) { const e = L(sharp, x) - L(bg, x); if (Math.abs(e) > Math.abs(box)) box = e; } /* the box against the floor */
+    const mid = d => { let n = 0; for (let x = 0; x < w; x++) { const f = (L(d, x) - L(bg, x)) / box; if (f > 0.1 && f < 0.9) n++; } return n; };
+    const light = d => { let s = 0; for (let x = 0; x < w; x++) s += LL(d, x) - LL(bg, x); return s; };
+    return { sharp: mid(sharp), blur: mid(soft), l0: light(sharp), l1: light(soft), box };
+  });
+  ok(Math.abs(r.box) > 150, 'set-up: the box does not stand out: ' + JSON.stringify(r));
+  ok(r.blur >= 8 && r.blur >= 4 * r.sharp, 'in-between columns: sharp ' + r.sharp + ', blurred ' + r.blur);
+  ok(Math.abs(r.l1 - r.l0) <= 0.05 * Math.abs(r.l0), 'light was lost or added: sharp ' + r.l0.toFixed(2) + ', blurred ' + r.l1.toFixed(2));
+  noErrors(p);
+});
+
+check('motion blur: the same frame twice is identical', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl;
+    const a = S.shotPixels(1, 160, { blur: true }); S.shotPixels(0.4, 160, { blur: true }); S.setT(1.5); S.shotPixels(1.7, 160); S.shotPixels(0.2, 200, { blur: true });
+    const b = S.shotPixels(1, 160, { blur: true }), c = S.shotPixels(1, 160);
+    return { same: a.every((v, i) => v === b[i]), moved: B.worst(a, c) };
+  });
+  ok(r.same, 'two renders of the same blurred frame differ');
+  ok(r.moved > 20, 'set-up: the blurred frame looks like the sharp one (' + r.moved + ')');
+  noErrors(p);
+});
+
+check('motion blur: the first and the last frame stay inside the shot', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl, fps = S.state.settings.fps, last = (Math.round(S.state.settings.duration * fps) - 1) / fps, w = 200, out = {}, o = S.state.objects[0];
+    o.keys = []; for (const [t, x] of [[0, -3], [0.25, 3], [1.75, -3], [2, 3]]) S.setKey(o.keys, t, { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); /* fast and in the picture at both ends */
+    S.changed(true, true);
+    for (const t of [0, last]) {
+      const got = S.shotPixels(t, w, { blur: true }), sum = new Float64Array(got.length);
+      for (let k = 0; k < 16; k++) { const tk = Math.min(last, Math.max(0, t + ((k + 0.5) / 16 - 0.5) * 0.5 / fps)), d = S.shotPixels(tk, w); for (let i = 0; i < d.length; i++) sum[i] += B.lin(d[i]) / 16; }
+      const want = Array.from(sum, (x, i) => (i & 3) === 3 ? 255 : B.enc(x));
+      out[t === 0 ? 'first' : 'last'] = { worst: B.worst(got, want), vsSharp: B.worst(got, S.shotPixels(t, w)) };
+    }
+    return out;
+  });
+  ok(r.first.worst <= 2 && r.last.worst <= 2, 'not the average of the clamped moments: ' + JSON.stringify(r));
+  ok(r.first.vsSharp > 10 && r.last.vsSharp > 10, 'set-up: the end frames are not blurred: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('motion blur: without half-float buffers the fallback gives the same picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl;
+    const g = S.shotPixels(1, 200, { blur: true }), gp = S.blurInfo().path;
+    S.blurPath('cpu'); const c = S.shotPixels(1, 200, { blur: true }), cp = S.blurInfo().path; S.blurPath(null);
+    return { worst: B.worst(g, c), gp, cp, moved: B.worst(c, S.shotPixels(1, 200)) };
+  });
+  ok(r.gp === 'gpu' && r.cp === 'cpu', 'paths: ' + JSON.stringify(r));
+  ok(r.worst <= 2 && r.moved > 20, 'the fallback differs by ' + r.worst + ' levels (blurred vs sharp ' + r.moved + ')');
+  noErrors(p);
+});
+
+check('motion blur: an export with it on has the same number of frames and length, and ends on "Video saved"', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const one = async on => {
+    await p.evaluate(on => { const S = window.__shotref; window.__dl.length = 0; Object.assign(S.state.settings, { motionBlur: on, size: 640, duration: 1 }); S.changed(true, true); }, on);
+    const t0 = Date.now(); await p.evaluate(() => window.__shotref.exportVideo());
+    const f = await downloads(p).wait('.mp4', 90000), ms = Date.now() - t0;
+    await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
+    const head = await p.textContent('#exDoneT'); await p.click('#exDoneBtn'); await settle(p, 200);
+    return { ms, info: mp4Info(f.bytes), head, size: f.size, blur: await p.evaluate(() => window.__shotref.blurInfo()) };
+  };
+  const off = await one(false), on = await one(true);
+  ok(off.blur.path === '' && on.blur.path === 'gpu' && on.blur.live === 0, 'blurred frames: ' + JSON.stringify([off.blur, on.blur]));
+  console.log('    motion blur export, 640 px, 1 s: off ' + off.ms + ' ms, on ' + on.ms + ' ms');
+  ok(off.info && on.info && off.info.frames === 24 && on.info.frames === off.info.frames, 'frames: ' + JSON.stringify([off.info, on.info]));
+  ok(on.info.seconds === off.info.seconds && Math.abs(on.info.seconds - 1) < 0.05, 'length: ' + JSON.stringify([off.info, on.info]));
+  ok(on.head === 'Video saved' && off.head === 'Video saved', 'finish: ' + on.head);
+  noErrors(p);
+}, { timeout: 180000 });
+
+check('motion blur: stills stay sharp', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  await p.evaluate(() => {
+    window.__shotref.setT(1); window.__cp = [];
+    navigator.clipboard.write = async items => { const b = await items[0].getType('image/png'), u = new Uint8Array(await b.arrayBuffer()); let h = 2166136261; for (const x of u) h = Math.imul(h ^ x, 16777619) >>> 0; window.__cp.push(u.length + ':' + h); };
+  });
+  await p.click('#bExport'); await settle(p, 300);
+  const grab = async () => {
+    await p.evaluate(() => { window.__dl.length = 0; window.__cp.length = 0; });
+    await p.click('#xoCopy'); await p.waitForFunction(() => window.__cp.length === 1);
+    await p.click('#xoPng'); const png = await downloads(p).wait('.png');
+    await p.click('#xoPack'); const zip = await downloads(p).wait('.zip');
+    return { cp: await p.evaluate(() => window.__cp[0]), png: png.bytes.toString('base64'), zip: readZip(zip.bytes).map(e => e.data.toString('base64')).join('|') };
+  };
+  const off = await grab();
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); }); await settle(p, 200);
+  const on = await grab();
+  ok(on.cp === off.cp, 'Copy frame is blurred');
+  ok(on.png === off.png, 'the PNG frame is blurred');
+  ok(on.zip === off.zip, 'the frame pack is blurred');
+  ok(await p.evaluate(() => { const S = window.__shotref; return window.__bl.worst(S.shotPixels(1, 160), S.shotPixels(1, 160, { blur: true })) > 20; }), 'set-up: blur would not show at this time');
+  noErrors(p);
+}, { timeout: 120000 });
+
+check('motion blur: the checkbox is in the Export panel and one click is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#bExport'); await settle(p, 300);
+  await p.click('#xoChange'); await settle(p, 200);
+  const box = p.locator('#xoFormat label.row:has-text("Motion blur") input[type=checkbox]');
+  ok(await box.count() === 1 && await box.isVisible(), 'no Motion blur checkbox behind Change');
+  ok(!(await box.isChecked()), 'it starts on');
+  const note = await p.textContent('#xoFormat');
+  ok(note.includes('Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'), 'the note is missing');
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await box.click(); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.settings.motionBlur) === true, 'the click did not turn it on');
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'not exactly one undo step');
+  ok(await p.locator('#xoFormat label.row:has-text("Motion blur") input[type=checkbox]').isChecked(), 'the box is not ticked after the click');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.settings.motionBlur) === false, 'undo did not turn it off');
+  noErrors(p);
+});
+
+check('motion blur: Cancel in the middle of an export leaves the page usable and the next export clean', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const before = await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160)).join(','));
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { motionBlur: true, size: 1280, duration: 2 }); S.changed(true, true); });
+  await p.click('#bExport'); await settle(p, 200); await p.click('#xoVideo');
+  await p.waitForFunction(() => /Rendering frame \d+ of 48…/.test(document.querySelector('#exTxt').textContent), null, { timeout: 30000 });
+  ok(await p.evaluate(() => window.__shotref.blurInfo().live) === 1, 'no blur buffer while the blurred export runs');
+  await p.click('#exCancel');
+  await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 30000 });
+  const s = await p.evaluate(() => ({ inert: [...document.body.children].filter(e => e.inert).map(e => e.id || e.tagName), live: window.__shotref.blurInfo().live, dl: window.__dl.length }));
+  ok(!s.inert.length && s.live === 0 && s.dl === 0, 'after Cancel: ' + JSON.stringify(s));
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { motionBlur: false, size: 640, duration: 1 }); S.changed(true, true); });
+  await p.click('#xoVideo');
+  const f = await downloads(p).wait('.mp4', 60000);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
+  ok(mp4Info(f.bytes).frames === 24, 'the next export: ' + JSON.stringify(mp4Info(f.bytes)));
+  await p.click('#exDoneBtn'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
+  ok(await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160)).join(',')) === before, 'a sharp frame changed after the cancelled export');
+  noErrors(p);
+}, { timeout: 120000 });

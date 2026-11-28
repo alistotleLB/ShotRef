@@ -224,7 +224,7 @@ function pickEnv(k) { setEnv(state.settings, k); applyEnv(); changed(true, true)
 const DEFAULT_SETTINGS = {
   duration: 5, fps: 24, aspect: '16:9', size: 1920, interp: 'smooth', loop: true,
   env: 'day', ...envFields(ENV.day), groundOn: true, gridOn: true, fogDensity: 0.018,
-  style: 'shaded', exportGrid: false, guides: 'thirds', depthAuto: true, depthNear: 0.5, depthFar: 25, shadowSoft: 0.3,
+  style: 'shaded', exportGrid: false, motionBlur: false, guides: 'thirds', depthAuto: true, depthNear: 0.5, depthFar: 25, shadowSoft: 0.3,
   clouds: { ...CLOUDS_NEW },
 };
 
@@ -5191,10 +5191,12 @@ function propsExport(p) {
     selectRow('Size', SIZES.map(([v, l]) => [String(v), l]), () => String(s.size), v => { s.size = +v; changed(true, true); }),
     h('div', { class: 'lbl', style: 'width:auto;margin:8px 0 5px' }, 'Render style'),
     h('div', { class: 'stylechips' }, STYLES.map(([k, l, d, bg]) => h('button', { class: s.style === k ? 'on' : '', title: d, onclick: () => { s.style = k; changed(true, true); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), l))),
-    check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }));
+    check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }),
+    check('Motion blur', () => s.motionBlur, v => { s.motionBlur = v; changed(true, true); }),
+    h('p', { class: 'note keep', style: 'margin:2px 0 0' }, 'Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
   p.append(sec('Export',
-    h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}`), tog),
+    h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}` + (s.motionBlur ? ' · Motion blur' : '')), tog),
     h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
     fmt));
   p.append(sec('Export video', h('div', { class: 'expgrid' },
@@ -5550,6 +5552,75 @@ function renderExportFrame(r, t, w, hh) {
   exportingRender = true;
   try { shotPass(r, w, hh); } finally { exportingRender = false; }
 }
+/* ---- motion blur (settings.motionBlur; the offline MP4 and Every shot only): a frame is the average of BLUR_N full draws spread evenly over
+   half the frame's time (a 180 degree shutter), centred on the frame's time and kept inside the shot. Each moment is drawn onto the export
+   canvas exactly as a sharp frame is (people, cars, lights, the camera's layers, depth of field, tone mapping, the location photo), copied into
+   a texture, turned back into linear light and added into a half-float buffer on the graphics card; the average goes back onto the canvas in
+   its sRGB encoding, so a still scene comes out as the sharp frame. Without float render targets the same average is summed on the CPU from
+   the read-back pixels (slower, same picture). makeBlur's buffers live for one export: dispose() at its end, also on cancel, failure and a lost
+   context. Stills, the frame pack, the contact sheet and the real-time WebM fallback never use it. */
+const BLUR_N = 16, BLUR_SHUTTER = 0.5;
+const blurTimes = (t, fps) => { const end = lastT(); return Array.from({ length: BLUR_N }, (_, k) => clamp(t + ((k + 0.5) / BLUR_N - 0.5) * BLUR_SHUTTER / fps, 0, end)); };
+const SRGB_GLSL = `
+  vec3 toLin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+  vec3 toSrgb(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }`;
+const BLUR_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+/* one moment, from the canvas copy into the buffer (added, 1/BLUR_N each) */
+const blurAddMat = new THREE.ShaderMaterial({ uniforms: { tFrame: { value: null } }, vertexShader: BLUR_VS, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending,
+  fragmentShader: SRGB_GLSL + `uniform sampler2D tFrame; varying vec2 vUv; void main(){ gl_FragColor = vec4(toLin(texture2D(tFrame, vUv).rgb) * ${(1 / BLUR_N).toFixed(6)}, 1.0); }` });
+/* the result onto the canvas: the linear buffer encoded to sRGB, or (uRaw, the CPU path) already encoded bytes as they are */
+const blurOutMat = new THREE.ShaderMaterial({ uniforms: { tAcc: { value: null }, uRaw: { value: 0 } }, vertexShader: BLUR_VS, depthTest: false, depthWrite: false, toneMapped: false,
+  fragmentShader: SRGB_GLSL + 'uniform sampler2D tAcc; uniform float uRaw; varying vec2 vUv; void main(){ vec3 c = texture2D(tAcc, vUv).rgb; gl_FragColor = vec4(uRaw > 0.5 ? c : toSrgb(c), 1.0); }' });
+const blurQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blurAddMat); blurQuad.frustumCulled = false;
+const blurScene = new THREE.Scene(); blurScene.add(blurQuad);
+let blurForce = null, blurLast = '', blurLive = 0; /* tests: blurForce 'cpu' takes the fallback; blurLast is the path the last blurred frame took; blurLive counts buffers not yet disposed */
+const sRGBtoLin = Array.from({ length: 256 }, (_, i) => { const v = i / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+function makeBlur(r, w, hh) {
+  const ext = r.extensions, gpu = blurForce !== 'cpu' && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'));
+  const nearest = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
+  let acc = null, fb = null, sum = null, px = null, out = null, tex = null, live = true;
+  if (gpu) { acc = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, depthBuffer: false, ...nearest }); fb = new THREE.FramebufferTexture(w, hh); }
+  else { sum = new Float32Array(w * hh * 3); px = new Uint8Array(w * hh * 4); out = new Uint8Array(w * hh * 4); tex = new THREE.DataTexture(out, w, hh); Object.assign(tex, nearest); }
+  blurLive++;
+  const show = (t, raw) => { blurOutMat.uniforms.tAcc.value = t; blurOutMat.uniforms.uRaw.value = raw; blurQuad.material = blurOutMat; r.setRenderTarget(null); r.setViewport(0, 0, w, hh); r.render(blurScene, dofCam); blurQuad.material = blurAddMat; };
+  return {
+    frame(t, fps) {
+      const times = blurTimes(t, fps);
+      if (gpu) {
+        const keepC = r.getClearColor(new THREE.Color()), keepA = r.getClearAlpha(), keepAuto = r.autoClear;
+        r.setRenderTarget(acc); r.setClearColor(0x000000, 0); r.clear(true, false, false); r.setClearColor(keepC, keepA); r.setRenderTarget(null);
+        try {
+          for (const tk of times) {
+            renderExportFrame(r, tk, w, hh);
+            r.setRenderTarget(null); r.copyFramebufferToTexture(fb);
+            blurAddMat.uniforms.tFrame.value = fb; r.autoClear = false; r.setRenderTarget(acc); r.render(blurScene, dofCam);
+            r.autoClear = keepAuto; r.setRenderTarget(null);
+          }
+        } finally { r.autoClear = keepAuto; r.setRenderTarget(null); }
+        show(acc.texture, 0);
+      } else {
+        const gl = r.getContext(), n = w * hh; sum.fill(0);
+        for (const tk of times) {
+          renderExportFrame(r, tk, w, hh); r.setRenderTarget(null);
+          gl.readPixels(0, 0, w, hh, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          for (let i = 0, j = 0; i < n; i++, j += 3) { const q = i * 4; sum[j] += sRGBtoLin[px[q]]; sum[j + 1] += sRGBtoLin[px[q + 1]]; sum[j + 2] += sRGBtoLin[px[q + 2]]; }
+        }
+        for (let i = 0, j = 0; i < n; i++, j += 3) {
+          const q = i * 4;
+          for (let c = 0; c < 3; c++) { const x = clamp(sum[j + c] / BLUR_N, 0, 1); out[q + c] = Math.round(255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)); }
+          out[q + 3] = 255;
+        }
+        tex.needsUpdate = true; show(tex, 1);
+      }
+      blurLast = gpu ? 'gpu' : 'cpu';
+    },
+    dispose() {
+      if (!live) return; live = false; blurLive--;
+      for (const x of [acc, fb, tex]) if (x) { try { x.dispose(); } catch (e) { } }
+      blurOutMat.uniforms.tAcc.value = null; blurAddMat.uniforms.tFrame.value = null;
+    },
+  };
+}
 function canvasBlob(c, type = 'image/png') { return new Promise(res => c.toBlob(res, type)); }
 const nameFrom = parts => [pref('filePrefix'), ...parts, pref('dateStamp') ? stamp() : null].filter(Boolean).join('-').replace(/[\\/:*?"<>|\s]+/g, '_');
 const outName = (...parts) => nameFrom([shotName(), ...parts]);
@@ -5671,7 +5742,7 @@ async function exportVideo(opts = {}) {
   const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '' }); return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   const saveT = T;
-  let enc = null, vf = null; /* closed in finally if the loop fails (C8) */
+  let enc = null, vf = null, blur = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only */
   try {
     setPlaying(false); setExportLock(true);
     const { w, h: hh } = exportSize(), fps = state.settings.fps, N = frames();
@@ -5683,14 +5754,15 @@ async function exportVideo(opts = {}) {
       let encErr = null;
       enc = new VideoEncoder({ output: (ch, meta) => muxer.addVideoChunk(ch, meta), error: e => { encErr = e; } });
       try { enc.configure(cfg); } catch (e) { e.mp4 = true; throw e; }
+      if (state.settings.motionBlur === true) blur = makeBlur(r, w, hh);
       for (let i = 0; i < N; i++) {
         if (exCancel) break; if (encErr) { encErr.mp4 = true; throw encErr; }
         if (r.getContext().isContextLost()) throw new Error('Graphics context lost');
-        renderExportFrame(r, i / fps, w, hh);
+        if (blur) blur.frame(i / fps, fps); else renderExportFrame(r, i / fps, w, hh);
         vf = new VideoFrame(r.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
         enc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); vf = null;
         while (enc.encodeQueueSize > 6) await new Promise(res => setTimeout(res, 2));
-        if (i % 2 === 0) { exProgress((i + 1) / N, `Rendering frame ${i + 1} of ${N}…`); await new Promise(res => setTimeout(res, 0)); }
+        if (blur || i % 2 === 0) { /* a blurred frame takes 16 draws: the count (frames, not moments) and Cancel get a turn after each */ exProgress((i + 1) / N, `Rendering frame ${i + 1} of ${N}…`); await new Promise(res => setTimeout(res, 0)); }
       }
       if (exCancel) { try { enc.close(); } catch (e) { } toast('Export cancelled'); outcome = 'cancel'; return; }
       exProgress(1, 'Finishing the MP4…');
@@ -5732,6 +5804,7 @@ async function exportVideo(opts = {}) {
   } finally {
     if (vf) { try { vf.close(); } catch (e) { } }
     if (enc && enc.state !== 'closed') { try { enc.close(); } catch (e) { } }
+    if (blur) blur.dispose();
     if (exCancel) exProgress(0, '');
     exporting = false; exCancel = false; $('#exCancel').hidden = true; setTime(saveT, false); applyAll(T); setExportLock(false);
     if (!$('#mExport').classList.contains('hidden')) exEnd(outcome, failMsg, !opts.batch || opts.batch.i === opts.batch.n - 1); /* focus stays in the window (M8) */
@@ -6900,7 +6973,8 @@ function boot() {
     frameEditorView, frameStats, newShot, switchShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), starterPics: () => Object.fromEntries(starterPics),
     editCamPos: () => edCam.position.toArray(), detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
     sunInfo: () => ({ castShadow: sun.castShadow, radius: sun.shadow.radius, intensity: sun.intensity, color: '#' + sun.color.getHexString(), gizmo: { visible: sunGrp.visible, pos: sunGrp.position.toArray() } }),
-    shotPixels: (t, w = 240) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
+    blurInfo: () => ({ path: blurLast, live: blurLive }), blurPath: force => { blurForce = force; },
+    shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
     addPerson, sitPerson, standPerson, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },

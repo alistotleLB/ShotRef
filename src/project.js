@@ -193,6 +193,8 @@ export function normalizeProject(raw, defaults = {}) {
   /* a file without softness keeps the old shadow edge (radius 2 = 1/6); a new scene uses 0.3 */
   ss.shadowSoft = clampN(isObj(src.settings) ? src.settings.shadowSoft : undefined, 0, 1, 1 / 6); /* read from the raw file: the defaults would fill in 0.3 */
   if ('tod' in ss) ss.tod = clampN(ss.tod, 5, 20, 14);
+  /* motion blur in video exports: only true turns it on (a file without it exports sharp, as before) */
+  ss.motionBlur = ss.motionBlur === true;
   /* clouds: read from the raw file, so an old file opens clear instead of taking the new-scene Few */
   ss.clouds = cleanClouds(isObj(src.settings) ? src.settings.clouds : undefined);
 
