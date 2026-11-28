@@ -54,6 +54,7 @@ Sandbox (claude.ai rules): see CLAUDE.md.
 - playwright-core 1.49 cannot drive this Edge (v156); 1.65.1 works (installed in scratchpad only).
 - The Claude desktop browser pane blocks the sandbox iframe page (net::ERR_BLOCKED_BY_CLIENT) and runs at ~30 fps -> open `/app.html` directly for CSP checks; use headless Edge for timings.
 - Git + private GitHub repo since 2026-11-23. GitHub CLI is at `C:/Program Files/GitHub CLI/gh.exe` (not on the Bash PATH). Commits use the GitHub no-reply email.
+- PowerShell 5.1 breaks a `git commit -m` message that contains double quotes (each word becomes a file name) -> write the message to a file and use `git commit -F <file>`.
 - npm may skip Electron's download -> run `node node_modules/electron/install.js`.
 - Playwright can't attach to the packaged ShotRef.exe -> desktop tests run `electron .`; app.close() hangs with unsaved changes -> tests kill the process.
 
