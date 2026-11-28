@@ -1587,7 +1587,7 @@ function flashLights(v, t) { const on = policeFlash(t); v.lights.forEach((m, i) 
 function noise(t, s) { return Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 3.13 + s * 2.1) * 0.3 + Math.sin(t * 7.37 + s * 3.7) * 0.2; }
 /* how the clean camera has moved over the last 1.25 s before shot time t, read from evalCam in world space (a camera riding a car feels the car),
    sampled every 1/30 s and looking back only. Index 0 is t, index k is k/30 s earlier:
-   yawAcc, pitchAcc  angular acceleration of the heading (+ turning left) and of the tilt (+ up), rad/s²
+   yawAcc, pitchAcc  angular acceleration of the heading (+ turning left, times cos(tilt): as the picture sees it) and of the tilt (+ up), rad/s²
    latAcc, fwdAcc    acceleration along the camera's right and its level forward, m/s²
    speed, accel, turn  averages over the last half second (m/s, m/s², degrees a second), and load, the float's L from them.
    Before 0 s the camera is taken to have been moving just as it moves at 0 s (the same velocity, acceleration and turn), so a shot that
@@ -1605,7 +1605,9 @@ function camHistory(t) {
   const smp = unwrap(Array.from({ length: last + 1 }, (_, j) => look(t - j * h)));
   /* what a sample's neighbours say: a, b, c are later, this one and earlier */
   const acc2 = (a, b, c) => [(a.p[0] - 2 * b.p[0] + c.p[0]) / (h * h), (a.p[1] - 2 * b.p[1] + c.p[1]) / (h * h), (a.p[2] - 2 * b.p[2] + c.p[2]) / (h * h)];
-  const motion = (a, b, c) => { const w = acc2(a, b, c); return { yaw: (a.yaw - 2 * b.yaw + c.yaw) / (h * h), tilt: (a.tilt - 2 * b.tilt + c.tilt) / (h * h), lat: w[0] * b.right[0] + w[2] * b.right[2], fwd: w[0] * b.ahead[0] + w[2] * b.ahead[2], accel: Math.hypot(w[0], w[1], w[2]) }; };
+  /* the heading's acceleration is weighted by the cosine of the tilt: the turn seen in the picture is the heading's turn times cos(tilt), so a
+     steep look down reacts less and a look straight down (heading undefined) not at all */
+  const motion = (a, b, c) => { const w = acc2(a, b, c); return { yaw: (a.yaw - 2 * b.yaw + c.yaw) / (h * h) * Math.cos(b.tilt), tilt: (a.tilt - 2 * b.tilt + c.tilt) / (h * h), lat: w[0] * b.right[0] + w[2] * b.right[2], fwd: w[0] * b.ahead[0] + w[2] * b.ahead[2], accel: Math.hypot(w[0], w[1], w[2]) }; };
   const step = (a, b) => ({ speed: dist3(a.p, b.p) / h, turn: Math.acos(clamp(a.f[0] * b.f[0] + a.f[1] * b.f[1] + a.f[2] * b.f[2], -1, 1)) * R2D / h });
   let start = null; /* the motion at 0 s, held before it */
   if (last < N) { const z = unwrap([2, 1, 0].map(j => look(j * h))); start = { ...motion(z[0], z[1], z[2]), ...step(z[1], z[2]) }; }
@@ -1622,16 +1624,20 @@ function camHistory(t) {
 /* how the point the camera aims at (the subject, camera.lookAtId) has accelerated over the last 2 s before shot time t, in world metres per
    second squared, sampled every 1/30 s: { dt, acc: [[x, y, z], ...] } with index 0 at t and index k at k/30 s earlier. Before 0 s the subject is taken to have
    been moving just as it moves at 0 s (its acceleration there, held). Null with no subject, a subject that is gone or hidden, or lag 0.
-   Not cached. 62 aimPoint evaluations (one object each) per call, 64 while t is under 2 s. */
+   While the camera rides on an object (camera.mount), the point is taken relative to the mount's world position, so a subject that brakes
+   or speeds up with the camera (its own driver, the car itself) gives no lag. Not cached. 62 aimPoint evaluations (one object each) per call,
+   up to 64 while t is under 2 s; as many of the mount's position while mounted. */
 const LAG_N = 61;
 function subjectHistory(t) {
   const lag = state.camera.lag || 0, o = subject();
   if (!(lag > 0) || !o || o.visible === false) return null;
-  const h = HIST_DT, last = Math.min(LAG_N + 1, Math.floor(t / h + 1e-6)); /* samples 0..last are at or after 0 s */
-  const smp = Array.from({ length: last + 1 }, (_, j) => aimPoint(o, t - j * h));
+  const m = mountObj();
+  const pt = m ? s => { const a = aimPoint(o, s), q = shownObj(m, s).p; return [a[0] - q[0], a[1] - q[1], a[2] - q[2]]; } : s => aimPoint(o, s);
+  const h = HIST_DT, last = Math.min(LAG_N, Math.floor(t / h + 1e-6)); /* samples 0..last are at or after 0 s; at(LAG_N - 1) reads the last one */
+  const smp = Array.from({ length: last + 1 }, (_, j) => pt(t - j * h));
   const acc2 = (a, b, c) => [0, 1, 2].map(i => (a[i] - 2 * b[i] + c[i]) / (h * h)); /* a, b, c: later, this and earlier */
   let start = null;
-  if (last < LAG_N + 1) start = acc2(aimPoint(o, 2 * h), aimPoint(o, h), aimPoint(o, 0));
+  if (last < LAG_N) start = acc2(pt(2 * h), pt(h), pt(0));
   const at = j => j >= 1 && j + 1 <= last ? acc2(smp[j - 1], smp[j], smp[j + 1]) : j === 0 && last >= 2 ? acc2(smp[0], smp[1], smp[2]) : start;
   const acc = []; for (let j = 0; j < LAG_N; j++) acc.push(at(j));
   return { dt: h, acc };
@@ -1649,8 +1655,9 @@ function prepRenderCam(t) {
     renderCam.rotateY(noise(t, 3) * 0.014 * k); renderCam.rotateX(noise(t, 4) * 0.011 * k);
   }
   let natRoll = 0;
-  if (nat > 0) { /* Natural motion, beside Handheld: the float (faster as the camera works harder), then the weight (rotation only) */
-    const hst = camHistory(t), o = floatOffsets(t, nat, hst.load), w = weightOffsets(nat, hst);
+  if (nat > 0) { /* Natural motion, beside Handheld: the float (faster as the camera works harder), then the weight (rotation only).
+     While a move is being recorded the history would read the old keys, not the flying, so the float runs at load 0 and there is no weight. */
+    const hst = rec ? null : camHistory(t), o = floatOffsets(t, nat, hst ? hst.load : 0), w = weightOffsets(nat, hst);
     renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch);
     renderCam.rotateY(w.yaw); renderCam.rotateX(w.pitch); natRoll = o.roll + w.roll;
   }
@@ -5573,16 +5580,28 @@ const blurOutMat = new THREE.ShaderMaterial({ uniforms: { tAcc: { value: null },
   fragmentShader: SRGB_GLSL + 'uniform sampler2D tAcc; uniform float uRaw; varying vec2 vUv; void main(){ vec3 c = texture2D(tAcc, vUv).rgb; gl_FragColor = vec4(uRaw > 0.5 ? c : toSrgb(c), 1.0); }' });
 const blurQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blurAddMat); blurQuad.frustumCulled = false;
 const blurScene = new THREE.Scene(); blurScene.add(blurQuad);
-let blurForce = null, blurLast = '', blurLive = 0; /* tests: blurForce 'cpu' takes the fallback; blurLast is the path the last blurred frame took; blurLive counts buffers not yet disposed */
+let blurForce = null, blurLast = '', blurLive = 0; /* tests: blurForce 'cpu' takes the fallback, 'incomplete' acts as a driver whose half-float target is not complete; blurLast is the path the last blurred frame took; blurLive counts buffers not yet disposed */
 const sRGBtoLin = Array.from({ length: 256 }, (_, i) => { const v = i / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
 function makeBlur(r, w, hh) {
-  const ext = r.extensions, gpu = blurForce !== 'cpu' && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'));
+  const ext = r.extensions;
+  let gpu = blurForce !== 'cpu' && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'));
   const nearest = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
   let acc = null, fb = null, sum = null, px = null, out = null, tex = null, live = true;
-  if (gpu) { acc = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, depthBuffer: false, ...nearest }); fb = new THREE.FramebufferTexture(w, hh); }
-  else { sum = new Float32Array(w * hh * 3); px = new Uint8Array(w * hh * 4); out = new Uint8Array(w * hh * 4); tex = new THREE.DataTexture(out, w, hh); Object.assign(tex, nearest); }
+  if (gpu) {
+    acc = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, depthBuffer: false, ...nearest });
+    /* the extension alone is not trusted: a driver may still refuse a half-float target, which would give black frames. Bind it once and
+       ask; if it is not complete, take the CPU path. blurForce 'incomplete' (tests) acts as such a driver. */
+    const gl = r.getContext(), keep = r.getRenderTarget(); let whole = false;
+    try { r.setRenderTarget(acc); whole = blurForce !== 'incomplete' && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; } catch (e) { whole = false; } finally { r.setRenderTarget(keep); }
+    if (whole) fb = new THREE.FramebufferTexture(w, hh);
+    else { try { acc.dispose(); } catch (e) { } acc = null; gpu = false; }
+  }
+  if (!gpu) { sum = new Float32Array(w * hh * 3); px = new Uint8Array(w * hh * 4); out = new Uint8Array(w * hh * 4); tex = new THREE.DataTexture(out, w, hh); Object.assign(tex, nearest); }
   blurLive++;
-  const show = (t, raw) => { blurOutMat.uniforms.tAcc.value = t; blurOutMat.uniforms.uRaw.value = raw; blurQuad.material = blurOutMat; r.setRenderTarget(null); r.setViewport(0, 0, w, hh); r.render(blurScene, dofCam); blurQuad.material = blurAddMat; };
+  const show = (t, raw) => {
+    try { blurOutMat.uniforms.tAcc.value = t; blurOutMat.uniforms.uRaw.value = raw; blurQuad.material = blurOutMat; r.setRenderTarget(null); r.setViewport(0, 0, w, hh); r.render(blurScene, dofCam); }
+    finally { blurQuad.material = blurAddMat; blurOutMat.uniforms.tAcc.value = null; }
+  };
   return {
     frame(t, fps) {
       const times = blurTimes(t, fps);

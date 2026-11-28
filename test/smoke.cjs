@@ -9141,12 +9141,21 @@ check('operator lag: deleting or hiding the subject leaves a still, clean pictur
   const p = await open(); await settle(p, 300); await lagKit(p);
   const hist = await p.evaluate(() => { const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); const on = !!S.subjectHistory(1.4); S.state.camera.lag = 0; const off = S.subjectHistory(1.4); S.state.camera.lag = 1; S.state.objects[0].visible = false; S.changed(true, true); return { on, off, hidden: S.subjectHistory(1.4) }; });
   ok(hist.on && hist.off === null && hist.hidden === null, 'subjectHistory should be set, then null with lag 0, then null when hidden: ' + JSON.stringify(hist));
-  const hid = await p.evaluate(() => { const W = window.__lg; return Math.max(...[0.5, 1.4, 2.2].map(t => W.ang(t))); });
-  ok(hid < 1e-4, 'a hidden subject left an offset of ' + hid);
+  /* the picture camera against the clean one at five times: the worst position gap (m) and the worst angle between their forward directions (degrees) */
+  const vsClean = () => p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; let pos = 0, ang = 0;
+    for (const t of [0.3, 0.9, 1.4, 2.2, 4]) { const a = S.renderCamAt(t).p, b = S.evalCam(t).p; pos = Math.max(pos, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); ang = Math.max(ang, W.ang(t)); }
+    return { pos, ang };
+  });
+  const hid = await vsClean();
+  ok(hid.pos < 1e-9 && hid.ang < 0.01, 'with the subject hidden the picture is not the clean camera: ' + JSON.stringify(hid));
   await p.evaluate(() => { const S = window.__shotref; window.__lg.set([[0, 0], [1, 0], [9, 24]], 6); S.select(S.state.objects[0].id); }); await settle(p, 200);
+  ok((await p.evaluate(() => Math.max(...[1.2, 1.4, 1.6].map(t => window.__lg.ang(t))))) > 0.05, 'test set-up: before deleting, the lag changed nothing');
   await p.keyboard.press('Delete'); await settle(p, 300);
-  const gone = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, id: S.state.camera.lookAtId, h: S.subjectHistory(1.4), a: [0.5, 1.4, 2.2].map(t => S.renderCamAt(t).p.length) }; });
-  ok(gone.n === 0 && !gone.id && gone.h === null && gone.a.every(x => x === 3), 'after deleting the subject: ' + JSON.stringify(gone));
+  const gone = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, id: S.state.camera.lookAtId, h: S.subjectHistory(1.4) }; });
+  ok(gone.n === 0 && !gone.id && gone.h === null, 'after deleting the subject: ' + JSON.stringify(gone));
+  const del = await vsClean();
+  ok(del.pos < 1e-9 && del.ang < 0.01, 'after deleting the subject the picture is not the clean camera: ' + JSON.stringify(del));
   noErrors(p);
 });
 
@@ -9273,8 +9282,10 @@ check('motion blur: without half-float buffers the fallback gives the same pictu
     S.blurPath('cpu'); const c = S.shotPixels(1, 200, { blur: true }), cp = S.blurInfo().path; S.blurPath(null);
     return { worst: B.worst(g, c), gp, cp, moved: B.worst(c, S.shotPixels(1, 200)) };
   });
-  ok(r.gp === 'gpu' && r.cp === 'cpu', 'paths: ' + JSON.stringify(r));
-  ok(r.worst <= 2 && r.moved > 20, 'the fallback differs by ' + r.worst + ' levels (blurred vs sharp ' + r.moved + ')');
+  ok((r.gp === 'gpu' || r.gp === 'cpu') && r.cp === 'cpu', 'paths: ' + JSON.stringify(r));
+  ok(r.moved > 20, 'the fallback picture is not blurred (blurred vs sharp ' + r.moved + ')');
+  if (r.gp === 'gpu') ok(r.worst <= 2, 'the fallback differs by ' + r.worst + ' levels (blurred vs sharp ' + r.moved + ')');
+  else console.log('    this machine has no float colour buffers: the default path is already the CPU one, so the GPU and CPU pictures were not compared');
   noErrors(p);
 });
 
@@ -9289,7 +9300,7 @@ check('motion blur: an export with it on has the same number of frames and lengt
     return { ms, info: mp4Info(f.bytes), head, size: f.size, blur: await p.evaluate(() => window.__shotref.blurInfo()) };
   };
   const off = await one(false), on = await one(true);
-  ok(off.blur.path === '' && on.blur.path === 'gpu' && on.blur.live === 0, 'blurred frames: ' + JSON.stringify([off.blur, on.blur]));
+  ok(off.blur.path === '' && (on.blur.path === 'gpu' || on.blur.path === 'cpu') && on.blur.live === 0, 'blurred frames: ' + JSON.stringify([off.blur, on.blur]));
   console.log('    motion blur export, 640 px, 1 s: off ' + off.ms + ' ms, on ' + on.ms + ' ms');
   ok(off.info && on.info && off.info.frames === 24 && on.info.frames === off.info.frames, 'frames: ' + JSON.stringify([off.info, on.info]));
   ok(on.info.seconds === off.info.seconds && Math.abs(on.info.seconds - 1) < 0.05, 'length: ' + JSON.stringify([off.info, on.info]));
@@ -9327,7 +9338,7 @@ check('motion blur: the checkbox is in the Export panel and one click is one und
   await p.click('#xoChange'); await settle(p, 200);
   const box = p.locator('#xoFormat label.row:has-text("Motion blur") input[type=checkbox]');
   ok(await box.count() === 1 && await box.isVisible(), 'no Motion blur checkbox behind Change');
-  ok(!(await box.isChecked()), 'it starts on');
+  ok(!(await box.isChecked()), 'it starts ticked; it should start off');
   const note = await p.textContent('#xoFormat');
   ok(note.includes('Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'), 'the note is missing');
   const h0 = await p.evaluate(() => window.__shotref.history.length);
@@ -9352,13 +9363,87 @@ check('motion blur: Cancel in the middle of an export leaves the page usable and
   await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 30000 });
   const s = await p.evaluate(() => ({ inert: [...document.body.children].filter(e => e.inert).map(e => e.id || e.tagName), live: window.__shotref.blurInfo().live, dl: window.__dl.length }));
   ok(!s.inert.length && s.live === 0 && s.dl === 0, 'after Cancel: ' + JSON.stringify(s));
-  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { motionBlur: false, size: 640, duration: 1 }); S.changed(true, true); });
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { motionBlur: true, size: 640, duration: 1 }); S.changed(true, true); });
   await p.click('#xoVideo');
-  const f = await downloads(p).wait('.mp4', 60000);
+  const f = await downloads(p).wait('.mp4', 90000);
   await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
+  const head = await p.textContent('#exDoneT');
   ok(mp4Info(f.bytes).frames === 24, 'the next export: ' + JSON.stringify(mp4Info(f.bytes)));
   await p.click('#exDoneBtn'); await settle(p, 200);
+  const blur = await p.evaluate(() => window.__shotref.blurInfo());
+  ok(head === 'Video saved' && blur.live === 0 && (blur.path === 'gpu' || blur.path === 'cpu'), 'the next, blurred export: ' + JSON.stringify({ head, blur }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = false; S.changed(true, true); });
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
   ok(await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160)).join(',')) === before, 'a sharp frame changed after the cancelled export');
   noErrors(p);
-}, { timeout: 120000 });
+}, { timeout: 180000 });
+
+check('operator lag: a camera riding a car stays on its rider when the car brakes', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const car = await mkObj(p, 'car', [0, 0, 0]);
+  const r = await p.evaluate(ci => {
+    const S = window.__shotref, W = window.__lg, st = S.state, o = st.objects.find(x => x.id === ci);
+    /* along +z, 16 m/s for 2 s, then braking to a stop in 2 s (8 m/s²), then still; keyed every 0.05 s */
+    const z = t => t < 2 ? 16 * t : t < 4 ? 32 + 16 * (t - 2) - 4 * (t - 2) ** 2 : 48;
+    st.settings.interp = 'linear'; st.settings.duration = 6; o.keys = [];
+    for (let i = 0; i <= 120; i++) { const t = i / 20; S.setKey(o.keys, t, { p: [0, 0, z(t)], r: [0, 0, 0], s: [1, 1, 1] }); }
+    /* the rider: a small box riding with the car, 1 m up, about 1 m from the lens */
+    const rd = S.addObject('box', undefined, false, null, x => { x.parent = ci; x.opts = { ...(x.opts || {}), free: true }; x.base = { p: [0, 1, 0.4], r: [0, 0, 0], s: [0.3, 0.3, 0.3] }; x.keys = []; });
+    const c = st.camera; Object.assign(c, { keys: [], lookAtId: rd.id, follow: false, mount: null, shake: 0, natural: 0, lag: 2, feel: 'constant' });
+    c.base = { p: [0.4, 1.2, -0.5], tg: [0, 1.1, 0.4], f: 35, roll: 0, fd: 1 }; S.changed(true, true);
+    const fps = st.settings.fps, worst = () => { let m = 0; for (let i = 0; i < 6 * fps; i++) m = Math.max(m, W.ang(i / fps)); return m; };
+    S.setT(0); S.setMount(ci); S.changed(true, true);
+    const ride = { mounted: st.camera.mount === ci, gap: Math.hypot(...S.evalCam(3).p.map((v, i) => v - S.evalCam(3).tg[i])), worst: worst() };
+    /* the control: the same subject from a camera standing still in the world where the car starts */
+    c.mount = null; c.keys = []; c.base = { p: [0.4, 1.2, -0.5], tg: [0, 1.1, 0.4], f: 35, roll: 0, fd: 1 }; S.changed(true, true);
+    return { ride, still: worst() };
+  }, car);
+  ok(r.ride.mounted && r.ride.gap > 0.5 && r.ride.gap < 1.6, 'test set-up: ' + JSON.stringify(r));
+  ok(r.ride.worst < 0.5, 'the picture on the car swings off its rider by ' + r.ride.worst.toFixed(3) + ' degrees');
+  ok(r.still > 1 && r.still > 5 * r.ride.worst, 'test set-up: from a still camera the lag is not clearly larger: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: looking steeply down, a pan\'s overshoot shrinks, and looking straight down there is no jolt', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R = Math.PI / 180;
+    /* the pan check's move: standing still, the aim turns 60 degrees to the left between 1 s and 1.5 s, then holds; tilted down by dn degrees */
+    const over = dn => {
+      const ph = dn * R;
+      W.keyed(4, t => { const a = 60 * R * Math.min(1, Math.max(0, (t - 1) / 0.5)); return { p: [0, 1.5, 0], tg: [10 * Math.sin(a) * Math.cos(ph), 1.5 - 10 * Math.sin(ph), 10 * Math.cos(a) * Math.cos(ph)] }; });
+      S.state.camera.natural = 1; S.changed(true, true);
+      let big = 0; for (let t = 1.5 + 1 / 120; t <= 3; t += 1 / 120) big = Math.max(big, Math.abs(S.weightOffsets(1, S.camHistory(t)).yaw));
+      return big * W.D;
+    };
+    const level = over(0), steep = over(75);
+    /* 10 m up, 2 m/s along x, looking at a fixed point on the floor: straight down at 3 s, where the heading flips */
+    W.keyed(6, t => ({ p: [-6 + 2 * t, 10, 0], tg: [0, 0, 0] }));
+    S.state.camera.natural = 1; S.changed(true, true);
+    let pole = 0, at = 0; for (let t = 0; t <= 6; t += 1 / 120) { const w = S.weightOffsets(1, S.camHistory(t)), a = Math.hypot(w.yaw, w.pitch - w.nod) * W.D; if (a > pole) { pole = a; at = t; } }
+    return { level, steep, pole, at };
+  });
+  ok(r.level >= 0.05, 'test set-up: the level pan has no overshoot: ' + JSON.stringify(r));
+  ok(r.steep < 0.4 * r.level, 'at 75 degrees down the overshoot is not under 0.4 of the level one: ' + JSON.stringify(r));
+  ok(r.pole < 0.3, 'passing straight over the aim point the weight swings the aim by ' + r.pole.toFixed(3) + ' degrees at ' + r.at.toFixed(3) + ' s');
+  noErrors(p);
+});
+
+check('camera weight: none while a move is being recorded', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R = Math.PI / 180, c = S.state.camera;
+    W.keyed(4, t => { const a = 60 * R * Math.min(1, Math.max(0, (t - 1) / 0.5)); return { p: [0, 1.5, 0], tg: [10 * Math.sin(a), 1.5, 10 * Math.cos(a)] }; });
+    c.natural = 1; S.changed(true, true);
+    const before = Math.abs(S.weightOffsets(1, S.camHistory(1.7)).yaw) * W.D;
+    document.querySelector('#cbRec').click(); /* the countdown runs for 3 s; everything below happens inside it */
+    const counting = !!document.querySelector('#modeBar button');
+    const a = S.renderCamAt(1.7), keys = c.keys; c.keys = []; const b = S.renderCamAt(1.7); c.keys = keys;
+    const diff = Math.max(...a.q.map((v, i) => Math.abs(v - b.q[i])), ...a.p.map((v, i) => Math.abs(v - b.p[i])));
+    document.querySelector('#modeBar button').click();
+    return { before, counting, diff };
+  });
+  ok(r.counting && r.before > 0.05, 'test set-up: ' + JSON.stringify(r));
+  ok(r.diff < 1e-12, 'while recording, the old keys still move the picture: ' + JSON.stringify(r));
+  noErrors(p);
+});
