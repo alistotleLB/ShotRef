@@ -62,8 +62,8 @@ function boxesOverlap(A, B) {
   if (await page.evaluate(() => { const m = document.querySelector('#mConfirm'); return !!m && !m.classList.contains('hidden'); })) await page.click('#cfOk');
   await page.waitForFunction(() => window.__shotref.state.meta && window.__shotref.state.meta.name === 'Street chase');
   await page.waitForTimeout(1500); /* the ground rule settles items after a load */
-  /* --set '{"sunEl":20}' tries settings on top of the file's (for looking at frames only; never written back) */
-  if (arg('--set')) await page.evaluate(patch => { const S = window.__shotref, { clouds, ...rest } = patch; Object.assign(S.state.settings, rest); S.setClouds(clouds || {}); }, JSON.parse(arg('--set')));
+  /* --set '{"sunEl":20}' tries settings on top of the file's, and '{"camera":{"natural":1}}' camera fields (for looking at frames and clips only; never written back) */
+  if (arg('--set')) await page.evaluate(patch => { const S = window.__shotref, { clouds, camera, ...rest } = patch; Object.assign(S.state.settings, rest); if (camera) Object.assign(S.state.camera, camera); S.setClouds(clouds || {}); }, JSON.parse(arg('--set')));
   let failed = 0; const line = (id, ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + id + '  ' + msg); if (!ok) failed++; };
   const done = async () => { await browser.close(); srv.close(); process.exit(failed ? 1 : 0); };
 
@@ -99,10 +99,32 @@ function boxesOverlap(A, B) {
     if (!has('--sheet-only')) for (const t of [2, 9, 12, 16, 22, 29]) save(`full-${String(t).padStart(2, '0')}.jpg`, await frame(t, 1280));
     errors.forEach(e => console.log('  ' + e)); return done();
   }
+  /* --natural: how far the Natural motion layer moves the picture, in pixels of a 1920-wide frame, at 24 frames a second (looking only) */
+  if (has('--natural')) {
+    const rows = await page.evaluate(() => {
+      const S = window.__shotref, out = [];
+      for (const amount of [0.5, 1, 1.5, 2]) {
+        const parts = [['whole take', 0, 30], ['waiting, 0 to 5 s', 0, 5], ['inside the car', 13.7, 16], ['beside the car', 17, 20.5], ['finale', 26, 30]].map(([name, a, b]) => {
+          let prev = null, sum = 0, n = 0, max = 0, off = 0, fs = 0, vs = 0, c = 0;
+          for (let i = Math.round(a * 24); i <= Math.round(b * 24) && i <= 719; i++) {
+            const t = i / 24, mo = S.camMotion(t), o = S.naturalOffsets(t, amount, mo), k = 960 * S.evalCam(t).f / 18, px = [o.yaw * k, o.pitch * k];
+            fs += S.evalCam(t).f; vs += mo.speed; c++;
+            off = Math.max(off, Math.hypot(px[0], px[1]));
+            if (prev) { const d = Math.hypot(px[0] - prev[0], px[1] - prev[1]); sum += d * d; n++; max = Math.max(max, d); }
+            prev = px;
+          }
+          return `${name} (${(fs / c).toFixed(0)} mm, ${(vs / c).toFixed(1)} m/s): ${Math.sqrt(sum / n).toFixed(1)} px a frame (most ${max.toFixed(1)}), furthest off ${off.toFixed(1)} px`;
+        });
+        out.push(`natural ${amount}: ` + parts.join('; '));
+      }
+      return out;
+    });
+    rows.forEach(r => console.log(r)); errors.forEach(e => console.log('  ' + e)); return done();
+  }
   if (has('--video')) {
     const t0 = Date.now(); await page.evaluate(() => { window.__dl.length = 0; window.__shotref.exportVideo(); });
     let got = null; while (!got && Date.now() - t0 < 900000) { got = (await page.evaluate(() => window.__dl.map(d => ({ name: d.name, size: d.size })))).find(d => /\.(mp4|webm)$/.test(d.name)); if (!got) await page.waitForTimeout(1000); }
-    if (got) { const b64 = await page.evaluate(n => window.__dl.find(d => d.name === n).b64, got.name), out = 'street-chase' + path.extname(got.name); fs.writeFileSync(path.join(OUT, out), Buffer.from(b64, 'base64')); got.saved = 'dist/chase/' + out; }
+    if (got) { const b64 = await page.evaluate(n => window.__dl.find(d => d.name === n).b64, got.name), out = (arg('--name') || 'street-chase') + path.extname(got.name); fs.writeFileSync(path.join(OUT, out), Buffer.from(b64, 'base64')); got.saved = 'dist/chase/' + out; }
     line('S9', !!got && got.size > 500000, got ? `exported ${got.name}, ${(got.size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s, saved as ${got.saved}` : 'no video within 15 minutes'); errors.forEach(e => console.log('  ' + e));
     return done();
   }

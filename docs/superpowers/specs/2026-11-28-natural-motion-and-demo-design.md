@@ -43,11 +43,13 @@ Noise: 1-D value noise on an integer lattice with quintic easing, range -1 to 1,
 | Layer | Frequency | Yaw | Pitch | Roll | Sideways | Up-down |
 |---|---|---|---|---|---|---|
 | Drift | 0.35 Hz plus half as much at 0.9 Hz | 0.18° | 0.14° | 0.10° | 6 mm | 5 mm |
-| Micro-jitter | 7 Hz plus half as much at 9 Hz | 0.045° x g | 0.040° x g | 0.030° x g | 1.5 mm x g | 1.5 mm x g |
+| Micro-jitter | 7 Hz plus half as much at 9 Hz | 0.11° x g | 0.10° x g | 0.06° x g | 1.5 mm x g | 1.5 mm x g |
 
 `g = 0.25 + 0.75 x min(1, speed / 15) + 0.5 x min(1, accel / 8) + 0.35 x min(1, turn / 90)` with speed in m/s, accel in m/s², turn in degrees a second, all three taken from the clean camera in world space (so a camera riding a car feels the car's speed). The jitter stays at or under 9 Hz so it survives a 24 frames a second export.
 
-Limits a test holds it to: at value 1 the layer never turns the camera more than 0.6° or moves it more than 2 cm; at 0 the camera is exactly the key pose.
+Limits a test holds it to: at value 1 the layer never turns the camera more than 1.0° or moves it more than 2 cm; at 0 the camera is exactly the key pose.
+
+Tuned on 2026-11-28 after measuring the first build on the chase (`node scripts/check-street-chase.cjs --natural`): with the first jitter numbers (0.045°, 0.040°, 0.030°) the picture moved about half a pixel a frame at value 1 on a 1920-wide frame, too faint to see. The jitter angles were raised about two and a half times, and the limit from 0.6° to 1.0°.
 
 These numbers are a starting point. The look is tuned by rendering the chase, and Ali picks the strength that ships in the demo from three clips.
 
