@@ -27,7 +27,7 @@ const layer = (t, f1, f2, seed) => smoothNoise(t * f1, seed) + 0.5 * smoothNoise
 
 /* at amount 1: drift (0.35 Hz and 0.9 Hz) and micro-jitter (7 Hz and 9 Hz, kept under 9 Hz so it survives a 24 frames a second export) */
 const DRIFT = { x: 0.006, y: 0.005, yaw: 0.18 * D2R, pitch: 0.14 * D2R, roll: 0.10 * D2R };
-const JITTER = { x: 0.0015, y: 0.0015, yaw: 0.045 * D2R, pitch: 0.040 * D2R, roll: 0.030 * D2R };
+const JITTER = { x: 0.0015, y: 0.0015, yaw: 0.11 * D2R, pitch: 0.10 * D2R, roll: 0.06 * D2R };
 const SEED = { x: 11, y: 12, yaw: 13, pitch: 14, roll: 15 };
 
 /* how much of the tremor the camera's own movement asks for: speed in m/s, accel in m/s², turn in degrees a second */

@@ -8499,8 +8499,8 @@ check('natural motion: stays tiny', async ({ open }) => {
     for (const a of [1, 2]) { let ang = 0, mv = 0; for (let i = 0; i <= 7200; i++) { const o = S.naturalOffsets(i / 120, a, m); ang = Math.max(ang, Math.hypot(o.yaw, o.pitch, o.roll)); mv = Math.max(mv, Math.hypot(o.x, o.y)); } out[a] = { deg: ang * 180 / Math.PI, m: mv }; }
     return out;
   });
-  ok(r[1].deg <= 0.6 && r[1].m <= 0.02, 'at 1 it turns ' + r[1].deg.toFixed(3) + ' deg and moves ' + r[1].m.toFixed(4) + ' m');
-  ok(r[2].deg <= 1.2 && r[2].m <= 0.04, 'at 2 it turns ' + r[2].deg.toFixed(3) + ' deg and moves ' + r[2].m.toFixed(4) + ' m');
+  ok(r[1].deg <= 1.0 && r[1].m <= 0.02, 'at 1 it turns ' + r[1].deg.toFixed(3) + ' deg and moves ' + r[1].m.toFixed(4) + ' m');
+  ok(r[2].deg <= 2.0 && r[2].m <= 0.04, 'at 2 it turns ' + r[2].deg.toFixed(3) + ' deg and moves ' + r[2].m.toFixed(4) + ' m');
   noErrors(p);
 });
 
@@ -8584,5 +8584,16 @@ check('natural motion: an exported frame carries it', async ({ open }) => {
   });
   ok(pixDiff(r.off, r.on1) > 0, 'natural motion at 1.5 left the exported frame as it was');
   ok(pixDiff(r.on1, r.on2) === 0, 'two exports at 1.5 differ');
+  noErrors(p);
+});
+
+check('natural motion: a camera-move preview never changes the picture at the same time', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { window.__shotref.addObject('person'); window.__shotref.state.camera.natural = 1.5; window.__shotref.state.camera.keys = []; window.__shotref.state.camera.feel = 'constant'; window.__shotref.changed(true, true); window.__shotref.setT(0); }); await settle(p, 600);
+  const at0 = () => p.evaluate(() => JSON.stringify([window.__shotref.camMotion(0), window.__shotref.renderCamAt(0)])); /* the camera's measured motion and the picture's camera */
+  const before = await at0();
+  /* the preview's own path: it poses the shot at 0 s under the planned move, then puts the real camera back (hover timing is left out so the order is fixed) */
+  const after = await p.evaluate(() => { const S = window.__shotref; S.camMotion(1); S.peekHasSubject(S.planMove('dollyIn', 1)); return JSON.stringify([S.camMotion(0), S.renderCamAt(0)]); });
+  ok(after === before, 'the picture at 0 s changed after a move preview: ' + before + ' -> ' + after);
   noErrors(p);
 });
