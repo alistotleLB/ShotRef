@@ -6,20 +6,20 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.8.0, RELEASED 2026-11-27 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0): the UI audit pass, all 18 findings of UI-AUDIT.md
-         (grey "chosen" ring, left panel folds in steps 2-3, camera tabs Shot/Move/Lens, starter pictures and framed opening view, messages in 3 kinds,
-         one tooltip, drawn symbols with a real gear, "Video saved" finish, Windows: one File menu, window memory); plus everything in 1.7.0 and earlier.
+Works:   ShotRef 1.8.0, RELEASED 2026-11-27 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0): the UI audit pass; plus everything in 1.7.0 and earlier.
+Built, NOT merged: branch claude/still-mode-build-2e08d7 (worktree .claude/worktrees/still-mode-build-2e08d7) = 1.8.0 + Still mode + key selection:
+         Video | Still switch; Take picture; film strip; looking at a picture; Go back to this setup (asks first); Replace; Export step for stills
+         (Save picture, Save all zip, contact sheet, still prompt). N-025: Shift-click / Shift-drag keys on the timeline, Delete removes them together.
+         Version number not raised (planned 1.9.0). Not merging the branch leaves 1.8.0 untouched.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Builds:  dist/ShotRef.html 1107 KB; release/ShotRef-Setup-1.8.0.exe (122 MB), ShotRef-1.8.0-portable.exe (111 MB), unsigned.
-Tests:   npm test 431/431 (882 s), test:desktop 38/38, 0 Electron left (2026-11-27, release commit 7c0c196).
+Tests:   branch: npm test 512/512 (1157 s), test:desktop 39/39, 0 Electron left, 18 fixed screens OK (2026-11-28, commit 94ad8ae). Released 1.8.0: 431/431, 38/38.
 Code:    PUBLIC GitHub main = 1.8.0 (7c0c196). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.8.0 (version 13, private, Desert overlook demo kept).
-Known:   walking feet slide slightly at heel strike. Not checked: a real update from an installed copy to 1.8.0; the page inside the real claude.ai frame.
-Go back: tag before-ui-audit-fixes (8651127) is the 1.7.0 code.
-Building: Still mode and the film strip. Design approved by Ali 2026-11-27 ("design approved"): docs/superpowers/specs/2026-11-27-still-mode-design.md
-         on branch feature/still-mode. A separate session builds it in its own worktree and branch; it will not merge or release. Planned as 1.9.0.
-Next:    Ali runs C8 (installs the 1.8.0 update, opens the claude.ai page). Still mode: wait for the build session's report and checklist.
-         Still Ali's call (old phase 4): steps vs Editor/Top/Camera, Take menu placement; the audit's "bolder idea" (each step owns the screen).
-Not yet tried by Ali: the 1.8.0 update from an installed copy; the quick tour.
+Known:   walking feet slide slightly at heel strike. Close-up / Extreme close are not named in the info line or the prompt ("Shot, 35mm...", same in 1.8.0).
+         Branch only: a file with pictures re-saved by 1.8.0 loses photos/models that only a picture uses; an animated project in Still mode reopens
+         at the start of the shot, so "You changed the set since your last picture" can show although nothing changed.
+Next:    Ali runs C9 (Still mode and key selection, on the branch build). On his yes: merge into main, release as 1.9.0, republish the claude.ai page.
+         C8 (the 1.8.0 update) still waits. Still Ali's call (old phase 4): steps vs Editor/Top/Camera, Take menu placement; the audit's "bolder idea".
+Not yet tried by Ali: Still mode; selecting several keys; the 1.8.0 update from an installed copy; the quick tour.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -56,6 +56,8 @@ Sandbox (claude.ai rules): see CLAUDE.md.
 - Git + private GitHub repo since 2026-11-23. GitHub CLI is at `C:/Program Files/GitHub CLI/gh.exe` (not on the Bash PATH). Commits use the GitHub no-reply email.
 - npm may skip Electron's download -> run `node node_modules/electron/install.js`.
 - Playwright can't attach to the packaged ShotRef.exe -> desktop tests run `electron .`; app.close() hangs with unsaved changes -> tests kill the process.
+- Headless Edge does not scroll on a real mouse wheel while a mouse button is held -> a check for "the wheel is blocked during a drag" dispatches a cancelable WheelEvent and reads `defaultPrevented`.
+- To build another commit without touching a checkout: `git archive <commit> src build.mjs package.json | tar -x -C <scratch>`, link node_modules there (`cmd /c mklink /J`), `node build.mjs`. Used for the real 1.8.0 build in the round-trip check.
 
 ## Ground rules
 Never: change project files during a review (except PROJECT.md); add a test framework or dependency without asking Ali; commit or publish without asking.
@@ -80,6 +82,10 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 | UI audit fixes: smoke + desktop | `npm run build && npm test`, `npm run test:desktop` | all pass | Claude | PASS 2026-11-27 (431/431, 38/38) on ui/audit-fixes |
 | Main task by hand, new build | new empty stage, add a man, Frame, Set start/end, Export video | MP4 saved, clear finish | Claude | PASS 2026-11-27 (9 clicks, 1.1 MB MP4, "Video saved") |
 | Ali's UI audit check | checklist C7 | all items OK | Ali | PASS 2026-11-27 ("all look good") |
+| Still mode + key selection: smoke + desktop | `npm run build && npm test`, `npm run test:desktop` | all pass | Claude | PASS 2026-11-28 (512/512, 39/39) on claude/still-mode-build-2e08d7 (94ad8ae) |
+| Ali's four still jobs by hand | real clicks on the built page (one picture; one reference picture; start + end frame; several frames) and an animated project to Still and back | each job ends in its file; the project is unchanged | Claude | PASS 2026-11-28 (28/28 steps; 5, 6 and 8 clicks for jobs 1-3) |
+| Round trip through 1.8.0 | file with pictures: new build -> real 1.8.0 build -> new build | pictures, order, times, mode kept | Claude | PASS 2026-11-28 (14/14), one limit: 1.8.0 drops a photo only a picture uses |
+| Ali's Still mode check | checklist C9 | all items OK | Ali | not run |
 
 ### Known failures
 - None (2026-11-23). Parked: storage probe treats a completely full localStorage as "no storage" for that session.
@@ -96,6 +102,7 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 - C4: quick tour, ShotRef 1.4.0 (released). Steps in the Handoff section. Result: (waiting). Hands-on items dropped (tour switched off, N-012).
 - C7: UI audit fixes, branch ui/audit-fixes (commit 6b3004e or later). Steps in the Handoff section. Result: (waiting)
 - C8: 1.8.0 update, https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0. 1. Open the installed ShotRef -> it offers 1.8.0 -> install it. 2. After the restart -> What's new lists the seven 1.8.0 items. 3. The gear button at the top right is a gear. 4. Open https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq -> the Desert overlook scene in the new look; export a video -> "Video saved", and the file is in Downloads. Result: (waiting)
+- C9: Still mode and key selection, branch claude/still-mode-build-2e08d7 (commit 94ad8ae or later). Steps in the Handoff section. Result: (waiting)
 
 ## Ali's notes               (every request/feedback, word for word)
 | Id | Date | Ali's words | Status |
@@ -113,13 +120,15 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 | N-021 | 2026-11-27 | "for number 12, where is the gear?" then, asked whether to redraw the button as a proper gear: "Yes, redraw it" | done 2026-11-27 (the top-right settings button was drawn like a sun; now a gear) |
 | N-022 | 2026-11-27 | "Ok, all look good, I tested the list above." | done 2026-11-27 (C7 passed) |
 | N-023 | 2026-11-27 | On releasing: "not yet." then, later the same day, "Also, release 1.8"; on the What's new lines "Ship these words"; on the push "Yes, send it"; on the release "Publish 1.8.0" | done 2026-11-27 (1.8.0 released) |
-| N-024 | 2026-11-27 | Still mode, in his words: "Sometimes I only want to work on static frames." ... "think of it as a photographer on set" ... "every time I capture a frame, it is stored on a film strip instead of a timeline" (full quotes at the top of the design doc). On the sketch: "Looks good!" On the design: "design approved". On where to build: asked "Should we build this is a separate session, or here?" | building in a separate session since 2026-11-27 |
-| N-025 | 2026-11-27 | "how can I delete multiple keyframes at once?" Told there is no way to pick several; offered to add "select several diamonds on the timeline, then Delete" to the list of changes: "Add it." | building: on his "yes" (2026-11-27) sent to the Still mode session as its last, separate task (Shift-click or box-select diamonds, Delete, one undo step; retiming several keys together left out) |
+| N-024 | 2026-11-27 | Still mode, in his words: "Sometimes I only want to work on static frames." ... "think of it as a photographer on set" ... "every time I capture a frame, it is stored on a film strip instead of a timeline" (full quotes at the top of the design doc). On the sketch: "Looks good!" On the design: "design approved". On where to build: asked "Should we build this is a separate session, or here?" | built 2026-11-28 on branch claude/still-mode-build-2e08d7, awaiting C9 (not merged, not released). His first reaction to the sketch, kept as the rule for the build: "It's a bit too complex and busy .. simplify it." Calls made for him: listed under "Rulings" in the 2026-11-28 log line |
+| N-026 | 2026-11-28 | During the build: "is something wrong here, or all going well?", "whats stuck .. can you continue", and after the usage limit stopped the session: "Yes, finish it" | done 2026-11-28 (nothing was stuck: every piece ends on a 19-minute full test run and a review) |
+| N-025 | 2026-11-27 | "how can I delete multiple keyframes at once?" Told there is no way to pick several; offered to add "select several diamonds on the timeline, then Delete" to the list of changes: "Add it." | built 2026-11-28 on the same branch as its own three commits (3099bfb, 7a1dfee, 94ad8ae), awaiting C9 (guessed: Shift is the way in: Shift-click a key, Shift-drag a box; a plain drag still scrubs; retiming several keys together left out) |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - 2026-11-22 "Approve all": every item in the review checklist, including adding playwright-core as a dev-only test tool.
 - 2026-11-24 "Approved, but take these points into consideration": onboarding tour design (docs/superpowers/specs/2026-11-24-onboarding-tour-design.md), including the practice stage and the first-run question.
 - 2026-11-26 "How about we do everything?": all 18 findings of UI-AUDIT.md. This changes the 2026-11-26 "one selected look" from an orange ring to a grey ring (#c3c8cf), still one look everywhere (finding 1 said so and asked for his yes).
+- 2026-11-27 "design approved": the Still mode design (docs/superpowers/specs/2026-11-27-still-mode-design.md): the Video | Still switch only hides and shows; a frame holds the whole set; the three-button question before an untaken set is replaced; what Still mode hides.
 
 ## Lessons
 - The claude.ai artifact was edited in another conversation and drifted far ahead of this folder; the desktop app was built from the old code / cause: two copies of the app with no shared source / rule: this folder (GitHub) is the only source; never publish or edit ShotRef on claude.ai without building it from here, and republish from dist/ after changes.
@@ -129,6 +138,9 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 - UI audit fixes 2026-11-27: every one of the 5 tasks came back from its helper with a full test run that had 1-2 failures "re-run alone", and 3 of 5 reviews found a real problem the tests missed (hints cut off in a small window; an invisible faded message swallowing clicks; the left panel jumping under the mouse mid-drag). Helpers also changed content nobody asked for twice (starter people turned into women; a starter walker moved) / cause: helpers finish on a targeted re-run, and design briefs leave room for "improvements" / rule: a task is not done until the FINAL code has one clean full run; keep an independent review per task plus one whole-branch review; say "design only, starter content unchanged" in every brief and have the reviewer check it.
 - A helper working in its own copy of the project (worktree) cannot edit the main folder, and needs a link to node_modules / rule: give worktree helpers a task whose files no other helper touches, have them commit there, merge afterwards; remove the node_modules link (cmd //c rmdir node_modules) before the worktree is deleted, or the real node_modules can be deleted with it.
 - Mixed CRLF/LF line endings crept into test/smoke.cjs and made diffs unreadable / cause: different editing tools / rule: keep all files LF (check with `tr -cd '\r' < file | wc -c` = 0).
+- Still mode 2026-11-28: of 7 tasks, 4 came back from review with a real problem the 500 checks missed (a tile press released outside the strip stopped all small pictures; "clouds drifting" reached the still prompt and a mode switch threw away a typed Video prompt; the quick tour's temporary switch to Video got saved; a key box picked a key hidden under the ruler), and the whole-branch review found one no task could see (a playhead left away from 0 made a static project act animated). One fix created its own problem (a wheel block that could stick) / cause: each helper tests what it was told to build, not what happens around it / rule: keep the review after every task AND after every fix, and have the whole-branch reviewer drive the built page, not only read the diff.
+- The account usage limit stopped the session twice mid-task / rule: keep the ledger current after every step and resume the same helper (its reading is saved); a helper cut off before writing leaves the worktree clean, check `git status` first.
+- A branch that edits PROJECT.md while main also does will conflict / rule: merge main INTO the feature branch before writing PROJECT.md there, so the hand-off text is written once on top of main's.
 
 ## Review 2026-11-22
 Full interactive report (private link): https://claude.ai/artifact/TJioX5TrTD7WdSdGpriewz
@@ -146,35 +158,55 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     1.8.0 is released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0) and GitHub main = 7c0c196. The claude.ai page is 1.8.0 too (version 13).
-          Still mode: design approved, build running in a separate session (worktree cut from feature/still-mode). Its branch will also edit PROJECT.md: expect to merge this file by hand.
-CHANGED   See Log 2026-11-27. Plan with exact values: docs/superpowers/plans/2026-11-26-ui-audit-fixes.md. Before/after pictures: docs/ui-audit/ and docs/ui-audit/after/.
-TESTS     npm test 431/431 (882 s), test:desktop 38/38, 0 Electron left, on the release commit 7c0c196. Release: 5 files on GitHub, latest.yml says 1.8.0 and its sha512 matches the local installer.
-OPEN      C8 (Ali installs the update). Not checked: a real update from an installed copy. Not checked by anyone: the page inside the real claude.ai frame (does a download land in Downloads, as the finish window says?);
-          window memory on two monitors or a scaled display; a slow PC; a screen reader; a light-mode Windows title bar.
-          Small leftovers (reviewed, left on purpose): in split view at 1100x700 the editor half's hint is cut with "…"; the empty-stage line wraps to two lines at 1100x700;
-          a problem message can sit over the title row of a tall dialog for up to 8 s; Quick start tabs have no arrow-key movement.
-          Choices made for Ali that he can reverse: listed under "Rulings" in the 2026-11-27 log line.
-TRIED     A helper turned the second person in four starter sets into a woman so the name "Woman 1" fitted: reverted (starter content is not a design change).
-          Folding the left panel from the derived step (selection-based): jumped under the mouse mid-drag; replaced by "only on deliberate navigation".
-FINDINGS  A worktree helper cannot edit the main folder (harness rule) and needs a node_modules junction; remove the junction before deleting the worktree.
-          The old flaky check "restoring an autosave at start never moves anything either" raced the page's own start-up autosave (400 ms debounce); its wait is now 1000 ms.
-          Leftover worktree: .claude/worktrees/agent-af48337753a8f8b4b (branch worktree-agent-af48337753a8f8b4b, fully merged, junction already removed). Safe to delete.
-NEXT      Ali runs C8; read the Still mode session's report and check its diff before telling Ali it is done. C7 as he ran it (passed): Build: branch ui/audit-fixes (`npm run build`, open dist/ShotRef.html in Edge or Chrome; Windows app: `npm run desktop`).
-          1. Open the page fresh -> the screen looks calmer: chosen settings have a grey outline, orange is only on the step number, the time counter and main buttons.
-          2. File, New -> seven starter sets, each with a picture; "Empty stage" is last.
-          3. Pick "Walk and talk", then "Street" -> each opens on a clear view of the people, not a black screen.
-          4. Pick "Empty stage" -> a line in the middle says what to do, and "Getting started" is at the top of the right panel. Add a man: both disappear.
-          5. Press 2 Frame -> the left panel folds to a narrow strip and the picture gets bigger; the camera has three tabs (Shot, Move, Lens); "Set start" appears once.
-          6. Click the small "16:9" chip above the picture -> aspect choices. Click the grid button next to it -> guide choices.
-          7. Set start, turn the camera, Set end -> it plays; the message appears at the top and covers no button.
-          8. Press 1 Build, then drag the camera icon in the 3D view -> the left panel stays put while you drag.
-          9. Press 3 Export, Export video -> a small progress window, then "Video saved" with the file name and Done / Copy prompt.
-          10. Hover the timeline buttons -> drawn symbols with an instant tooltip above them.
-          11. Open a file that is not a project (any .json) -> a red-edged message that stays about 8 seconds.
-          12. Gear button (far top right), "Quick start and shortcuts" (Windows app: Help menu, "Quick start") -> seven short steps, Shortcuts on its own tab.
-          13. Windows app (`npm run desktop`): one File menu (the Windows one), thin scroll bars, Settings says "Saved on this computer."; resize, close, reopen -> same size and place.
-          14. Overall: does anything still feel cluttered or unclear? Name the panel.
+STATE     1.8.0 is released; GitHub main = 7c0c196; the claude.ai page is 1.8.0 (version 13). Nothing of the work below is in main.
+          Branch claude/still-mode-build-2e08d7 (worktree .claude/worktrees/still-mode-build-2e08d7) holds Still mode (design docs/superpowers/specs/2026-11-27-still-mode-design.md,
+          plan docs/superpowers/plans/2026-11-27-still-mode.md) and, as its last three commits, selecting several keys on the timeline (N-025). main's 1.8.0 paperwork
+          is merged INTO the branch (a79ce88), so the branch merges into main without a PROJECT.md conflict if main has not moved.
+CHANGED   See Log 2026-11-28. New in state (all optional): `still`, `frames[]`, `fromFrame`. CLAUDE.md on the branch describes them, the strip, looking, the Still Export step and the key selection.
+TESTS     On 94ad8ae: npm test 512/512 (1157 s), test:desktop 39/39 (4 runs), 0 Electron left, npm run visual 18 OK. By hand: four still jobs 28/28; 1.8.0 round trip 14/14.
+OPEN      C9 (Ali). Not checked by anyone: the Windows app by hand in Still mode (only the automatic checks ran); the page inside the real claude.ai frame
+          (taking, looking at and saving a picture was checked only under an imitated content policy); a lost graphics context while small pictures draw;
+          heavy .glb models across many pictures; two monitors, scaled displays, a slow PC, a screen reader.
+          Known limits: (1) 1.8.0 re-saving a file with pictures drops photos/models only a picture uses (the picture stays, drawn without them);
+          (2) an animated project reopened in Still mode starts at 0 s, so the "You changed the set" question can show when nothing changed
+          (a fix would be one saved field for the live playhead); (3) a set that becomes static while already in Still mode keeps its playhead;
+          (4) undoing an Open made from Still mode brings the old project back on the Video screen (its pictures are there; press Still).
+          Leftovers for Ali's taste: the Export panel's own Take picture button and "Save all" on the strip (both in the approved design) could go.
+          Follow-up, not Still mode's (same in 1.8.0): Close-up and Extreme close are not named by the info line or the prompt.
+          .claude/skills/visual-check/SKILL.md still says 8 screens; there are 18.
+TRIED     Hiding the strip's Take picture with display:none while looking: the tiles jumped under the pointer; visibility:hidden keeps them still.
+          Keying small pictures by the copy text alone: pictures of one set at different times replaced each other; the key is copy text + time.
+          Clearing the Video prompt edit on a mode switch: broke "only hide and show"; Still has its own edit slot.
+FINDINGS  A frame's scene can be shown to the export renderer synchronously (`withPic`) only if its photos and models were prepared first (`prepPic`); nothing may yield while it is swapped in.
+          "Is the live set in a picture" is a comparison of content read through the one loader, with output settings (size, style, guides, grids, depth range) removed.
+          The junctions: node_modules in the worktree and in the scratchpad builds are links to the main checkout's; remove them with `cmd /c rmdir node_modules` before deleting those folders.
+          The plan's ledger with every review result: .superpowers/sdd/2026-11-27-still-mode/progress.md in the worktree (git-ignored).
+NEXT      Ali runs C9. Build: branch claude/still-mode-build-2e08d7, commit 94ad8ae or later. Open `.claude\worktrees\still-mode-build-2e08d7\dist\ShotRef.html` in Edge or Chrome
+          (built 2026-11-28; to rebuild: `npm run build` in that folder). Windows app: `npm run desktop` in that folder.
+          Still mode
+          1. Top right: click Still -> the timeline disappears; the bottom row says "Pictures you take appear here."
+          2. Press 2 Frame, pick a shot size, press the orange Take picture -> "Picture 1 taken" and a small numbered picture lands on the strip.
+          3. Change something (another shot size, move the person), Take picture again -> picture 2. Both small pictures show their own setup.
+          4. Click picture 1 -> it shows large, "Looking at picture 1", three buttons; the side panels are dimmed. Left/right arrows move between pictures; Esc goes back.
+          5. Change the set without taking a picture, click picture 1, Go back to this setup -> a question: Cancel, Don't keep it, Take picture first.
+             Take picture first -> the changed set becomes the last picture, picture 1's setup is on stage, the label reads "Live set · from picture 1".
+          6. Adjust it and press Replace picture 1 -> picture 1 updates. Ctrl+Z undoes it.
+          7. Drag a tile to another place -> the numbers follow. Right-click a tile -> Go back to this setup, Save picture, Delete.
+          8. Press 3 Export -> only picture buttons (Save all pictures (zip) in orange, Save picture, Copy picture, Contact sheet) and a prompt with no move and no seconds.
+          9. Save all pictures (zip) -> a zip with picture-01.png, picture-02.png... and prompts.txt (one prompt per picture).
+          10. Contact sheet -> one page with every picture and its number; Save as PNG.
+          11. Click Video -> the timeline, keys, takes and shots are exactly as before; click Still -> the pictures are still there.
+          12. File, New, "Walk and talk", click Still, look around the panels -> no Key, Length, Loop, Play, Record or seconds anywhere. Tell me any you find.
+          13. Save the project, close the page, open the file again -> it opens in Still with the pictures.
+          14. Overall: is the Still screen simple enough? Name anything to remove (candidates: the Take picture button inside the Export panel; "Save all" on the strip).
+          Selecting several keys (Video mode)
+          15. File, New, "Walk and talk"; open Tracks (bottom right). Shift-click three diamonds -> each gets a white outline.
+          16. Press Delete -> "3 keys removed"; the selected person is still there. Ctrl+Z brings the three keys back.
+          17. Hold Shift and drag a box over the tracks -> the keys inside are picked. Esc, or a plain click on a track, clears them.
+          18. Right-click a picked key -> "Delete 3 keys". Right-click a key that is not picked -> only that key goes, as before.
+          19. Without Shift: drag on a track still moves the playhead; dragging a diamond still retimes it.
+          Windows app
+          20. `npm run desktop`, click Still, File > Export... -> the Export step with the picture buttons (no video window).
           Reply with the numbers that didn't work, and what you saw.
 
 ## Log                       (append only, dated, real numbers; always last)
@@ -193,3 +225,4 @@ NEXT      Ali runs C8; read the Still mode session's report and check its diff b
 - 2026-11-27 (later) Ali ran C7: "Ok, all look good, I tested the list above." He could not find the gear ("for number 12, where is the gear?"): the top-right settings button was drawn as a circle with eight rays (a sun), and had been since before the audit (same drawing at tag before-ui-audit-fixes); the audit and the task 4 symbol pass both missed it. Redrawn as an 8-tooth gear on his "Yes, redraw it" (src/index.html, one line). npm test 431/431 (875 s), test:desktop 38/38, 0 Electron left. Checklist line 12 corrected (the item is "Quick start and shortcuts"; on the Windows app it is Help, Quick start).
 - 2026-11-27 (release) 1.8.0 RELEASED: https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0. Ali: "Also, release 1.8", "Ship these words", "Yes, send it", "Publish 1.8.0". Release commit 7c0c196 (version, What's new with 7 items, docs/RELEASE-NOTES-1.8.0.md, six docs/img pictures retaken at 1600x900 because they showed the old look, GUIDE.md lines for the three camera tabs, .claude/worktrees/ added to .gitignore so a helper folder cannot block publish:win). npm test 431/431 (882 s), test:desktop 38/38, 0 Electron left. Files: Setup 121,894,933 bytes, portable 110,906,071, blockmap, latest.yml (1.8.0, sha512 matches), ShotRef.html 1,133,375. Not checked: an update from an installed copy; the claude.ai page (not republished). Same day: Still mode designed with Ali (brainstorm, sketch, builder check by an Opus reviewer: 6 questions, all settled without Ali), approved by him, build started in a separate session.
 - 2026-11-27 claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq republished from 1.8.0 (Ali: "Update the page"), version 13, Desert overlook embed (key desert-overlook-v2) carried over from the live page, downloads capability carried forward. The page is the released dist/ShotRef.html (1,133,375 bytes) plus the embed. Checked headless under the claude.ai CSP first: 23 objects + photo, three camera tabs, left panel folds in Frame, gear icon, 0 console errors. Not checked: inside the real claude.ai frame (the browser pane is not signed in to claude.ai; on Ali's checklist C8 item 4).
+- 2026-11-28 Still mode and the film strip (N-024) plus selecting several keys (N-025), on branch claude/still-mode-build-2e08d7 (worktree, cut from feature/still-mode at 98d8044; 18 commits of its own; main's 1.8.0 paperwork merged in at a79ce88); not merged, not pushed, not released, version not raised. Plan docs/superpowers/plans/2026-11-27-still-mode.md, 7 tasks, each built by one helper, reviewed by Opus 5.5, fixed by the same helper, re-reviewed: T1 data (mode field, frames, undo by reference, used assets; Opus high) 444/444; T2 switch and hiding (Sonnet 5.5 high) 449/449; T3 drawing a frame, strip, Take picture (Opus high) 459 then 460/460 after 1 fix round; T4 looking, go back, Replace (Opus high) 470/470; T5 Export step for stills (Sonnet high) 482 then 490/490 after 1 fix round; T6 tour, screens, CLAUDE.md (Sonnet medium) 494 then 495/495 after 1 fix round; whole-branch review (Opus high, drove the built page with 9 probe scripts): "ready after fixes", 0 Critical, 2 Important, fix wave (Sonnet high) 501/501; T7 key selection (Sonnet high) 509, 511, then 512/512 after 2 fix rounds. Final on 94ad8ae: npm test 512/512 (1157 s), test:desktop 39/39 (four runs here; one helper run printed 38/39 once, the failing check was not captured, and it did not recur in seven later runs), 0 Electron left, 18 fixed screens OK (5 new: 14-still-empty, 15-still-strip, 16-still-looking, 17-still-narrow, 18-keys-selected). dist/ShotRef.html 1143 KB (1.8.0: 1107 KB). Checks 431 -> 512 (70 named "still:", 11 "keys:"). Reviews caught what the tests missed: a tile press released outside the strip stopped every later small picture and could reorder on the next click; the still prompt could say "clouds drifting"; a mode switch discarded a typed Video prompt; the quick tour's temporary switch to Video was autosaved, so a Still project could reopen in Video; a playhead left at 2 s made a static project store poses as timed changes and ask "You changed the set" after a reload; three messages named keys and seconds in Still mode; a key box picked a key hidden under the sticky ruler. By hand on the final build (real clicks, headless Edge 1440x900): one picture in 5 clicks (1920x1080 PNG, 519 KB), one reference picture in 6, start + end frame as a zip in 8 (picture-01.png, picture-02.png, prompts.txt), five pictures with the question dialog, Take picture first, Replace, Ctrl+Z, drag reorder, contact sheet (1144x544) and Save all from the strip; Walk and talk with a second take and shot switched to Still, two pictures at 0 s and 4.96 s, go back, undo, back to Video: state identical apart from the pictures, 4 keys before and after. Round trip through a real 1.8.0 build (built from main in the scratchpad): 14/14; limit: 1.8.0 drops a photo only a picture uses (a 212 KB file came back 3 KB). Behaviour beyond the design's letter, all reversible ("Rulings"): `state.fromFrame` is saved and undoable; a Still-mode undo step carries the playhead; the question's buttons follow the app's own dialog order (Cancel, Don't keep it, Take picture first) and "Take picture first" + going back are two undo steps; Save all, the contact sheet and the strip's Save all appear at 2+ pictures; "Copy frame" reads "Copy picture" in Still; some notes are reworded in Still only so no time word shows; the Still prompt box keeps "Rewrite from scene" and its own edit; Save all says in its confirmation when the live set is not in the zip; the P key saves the picture on screen in Still; the editor grid, export grid, guides, size, style and depth range are output choices, not part of a picture; a project with no animation is put at 0 s when Still is switched on; the practice stage disables the switch; the contact sheet captions add shot size and lens; key selection uses Shift (Shift-click, Shift-drag), a 2+ key removal is named "remove N keys" only when keys were only taken away. Parked: the live playhead of an animated project is not saved (reopens at 0 s in Still); a set that becomes static inside Still keeps its playhead; undo of an Open keeps the new screen mode. Not checked: Windows app by hand in Still mode, the real claude.ai frame, a lost graphics context mid-thumbnail, heavy models across many pictures.
