@@ -8019,7 +8019,7 @@ check('still: the live set is "in a picture" by content, not by an edit counter'
     await p.evaluate(i => window.__shotref.still.load(i), b); await settle(p, 200);
     ok(await inPic() === 1, kind + ': after going back to picture 2: ' + await inPic());
   }
-  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.size = s.size === 1280 ? 1920 : 1280; s.style = 'clay'; s.guides = 'center'; s.exportGrid = !s.exportGrid; S.changed(true, true); S.still.set(true); });
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.size = s.size === 1280 ? 1920 : 1280; s.style = 'clay'; s.guides = 'center'; s.exportGrid = !s.exportGrid; s.gridOn = !s.gridOn; S.changed(true, true); S.still.set(true); S.setT(0.25); /* a set that never changes is at 0 s in Still mode, so the picture's moment is put back by hand */ });
   ok(await inPic() === 1, 'output settings or the mode count as a change');
   await p.evaluate(() => window.__shotref.still.set(false));
   ok(await inPic() === 1, 'the mode counts as a change');
@@ -9574,3 +9574,104 @@ check('still: the quick tour switch to Video is never written: autosave, Save, R
   ok(await p.evaluate(() => { const S = window.__shotref; S.state.still = undefined; const x = S.stateForSave().still; S.state.still = true; return x !== true; }), 'the tour flag is still set after the tour');
   noErrors(p);
 }, { timeout: 90000 });
+
+/* ---- still mode: whole-branch review fixes ---- */
+check('still: a project with no animation is always at time 0 in Still mode', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 500);
+  const anim = () => p.evaluate(() => { const S = window.__shotref, st = S.state; return st.camera.keys.length + st.objects.reduce((n, o) => n + o.keys.length + (o.acts ? o.acts.length : 0), 0); });
+  ok(await anim() === 0, 'setup: dialogue has animation');
+  const histBefore = await p.evaluate(() => { const S = window.__shotref; S.setT(2); return S.history.length + ':' + S.history.at + ':' + S.docInfo().dirty; });
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'Still mode on a project with no animation did not go to 0: T=' + await p.evaluate(() => window.__shotref.T));
+  ok(await p.evaluate(() => window.__shotref.history.length + ':' + window.__shotref.history.at + ':' + window.__shotref.docInfo().dirty) === histBefore, 'switching added an undo step or marked the project unsaved');
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.setView('editor'); S.select(o.id, 'single'); return o.id; }); await settle(p, 500);
+  await p.evaluate(TOAST_LOG);
+  await p.click(poseBtn('Wave')); await settle(p, 300);
+  const w = await p.evaluate(i => { const o = window.__shotref.state.objects.find(q => q.id === i); return { pose: o.opts.pose, acts: o.acts || null }; }, id);
+  ok(w.pose === 'wave' && !(w.acts && w.acts.length), 'the Wave pose was not the starting pose: ' + JSON.stringify(w));
+  const a = await p.evaluate(() => window.__shotref.still.take().id);
+  ok(await p.evaluate(() => window.__shotref.still.pics()[0].t) === 0, 'the picture was not taken at time 0');
+  await nudgeCam(p); await p.evaluate(() => window.__shotref.still.take());
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1200);
+  ok(await p.evaluate(() => window.__shotref.still.on()), 'the reload lost Still mode');
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 1, 'after a reload the set is not in picture 2: ' + await p.evaluate(() => window.__shotref.still.inPicture()));
+  ok(await p.evaluate(i => window.__shotref.still.goBack(i), a) === true && !(await shownEl(p, '#mConfirm')), 'going back to picture 1 asked after a reload');
+  /* an animated project keeps its moment */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.loadStarter('walktalk'); }); await settle(p, 500);
+  const t2 = await p.evaluate(() => { const S = window.__shotref; S.setT(2); S.still.set(true); return S.T; });
+  ok(t2 === 2, 'an animated project lost its moment on the switch: T=' + t2);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: messages in Still mode name no key and no time', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await p.evaluate(TOAST_LOG);
+  const bad = t => /\b(key|keyed|keys)\b/i.test(t) || /\d(\.\d+)?\s?s\b/.test(t);
+  const run = async still => {
+    await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); const c = S.state.camera; if (!c.keys.length) { c.keys = [0, 3].map(t => ({ ...JSON.parse(JSON.stringify(c.base)), t })); S.changed(true, true); } }); await settle(p, 500);
+    await p.evaluate(s => { const S = window.__shotref; S.still.set(s); S.setT(1.5); S.setView('camera'); S.select(null); window.__toasts.length = 0; }, still);
+    await settle(p, 500);
+    const out = {};
+    const [x, y] = await personPt(p); await p.mouse.dblclick(x, y); await settle(p, 400);
+    out.focus = await p.evaluate(() => window.__toasts.filter(t => /^Focus on/.test(t)).pop() || null);
+    await camTab(p, 'Shot');
+    await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300);
+    out.shot = await p.evaluate(() => window.__toasts.filter(t => /^Medium on/.test(t)).pop() || null);
+    await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.select(o.id, 'single'); }); await settle(p, 500);
+    await p.click(poseBtn('Wave')); await settle(p, 300);
+    out.pose = await p.evaluate(() => window.__toasts.filter(t => /switches to|Wave/i.test(t)).pop() || null);
+    return out;
+  };
+  const s = await run(true);
+  ok(s.focus && s.shot && s.pose, 'a message did not show in Still mode: ' + JSON.stringify(s));
+  ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
+  const v = await run(false);
+  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the editor grid is not part of a picture', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); S.still.take(); });
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 0, 'setup: not in the picture');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.gridOn = !S.state.settings.gridOn; S.changed(true, true); });
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 0, 'the editor grid counts as a change to the set');
+  noErrors(p);
+});
+check('still: the Still contact sheet heading names no take', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.newTake(); S.still.set(true); S.still.take(); S.still.take(); window.__txt = []; const f = CanvasRenderingContext2D.prototype.fillText; CanvasRenderingContext2D.prototype.fillText = function (t, ...r) { window.__txt.push(String(t)); return f.call(this, t, ...r); }; });
+  ok(await p.evaluate(() => window.__shotref.state.takes.length) > 1, 'setup: one take only');
+  await waitThumbs(p);
+  await p.evaluate(() => window.__shotref.still.sheet()); await p.waitForFunction(() => window.__txt.some(t => /contact sheet/.test(t)), null, { timeout: 30000 });
+  const head = await p.evaluate(() => window.__txt.find(t => /contact sheet/.test(t)));
+  ok(!/take/i.test(head), 'the Still sheet heading names a take: ' + head);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: undoing an Open from Still mode with pictures is not named after pictures', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); S.still.take(); S.still.take(); });
+  await p.evaluate(TOAST_LOG);
+  await p.evaluate(() => window.__shotref.loadStarter('room')); await settle(p, 400);
+  await keyZ(p); await settle(p, 300);
+  const u = await p.evaluate(() => window.__toasts.filter(t => /^Undo/.test(t)).pop());
+  ok(u && !/picture/i.test(u), 'the undo of a starter set is named: ' + u);
+  await keyZ(p, true); await settle(p, 300);
+  const r = await p.evaluate(() => window.__toasts.filter(t => /^Redo/.test(t)).pop());
+  ok(r && !/picture/i.test(r), 'the redo of a starter set is named: ' + r);
+  noErrors(p);
+});
+check('still: a Video message does not linger into Still mode, a problem message stays', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const shown = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t.classList.contains('show') ? t.textContent : null; });
+  await p.evaluate(() => window.__shotref.toast('Shot 2 starts from the current framing. Frame it and set its move.'));
+  ok(await shown(), 'setup: no message');
+  await p.evaluate(() => window.__shotref.still.set(true));
+  ok(await shown() === null, 'a Video message stayed in Still mode: ' + await shown());
+  await p.evaluate(() => window.__shotref.toast('Something to fix', null, 'bad'));
+  await p.evaluate(() => window.__shotref.still.set(false));
+  ok(await shown() === 'Something to fix', 'a problem message was hidden by the switch');
+  await p.evaluate(() => window.__shotref.toast('Saved it', null, 'ok'));
+  await p.evaluate(() => window.__shotref.still.set(true));
+  ok(await shown() === null, 'an ok message stayed in Still mode');
+  noErrors(p);
+});

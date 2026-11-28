@@ -554,9 +554,9 @@ function showState() {
   syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI();
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
-const changeLabel = (word, before, after) => { const d = describeChange(before, after); return d ? word + ': ' + d : word; };
-function undo() { if (exporting) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1])); } }
-function redo() { if (exporting) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi])); } }
+const changeLabel = (word, before, after, otherDoc = false) => { const d = describeChange(before, after, otherDoc); return d ? word + ': ' + d : word; }; /* otherDoc: the two steps are two documents (an Open or a starter set between them), so the strips' pictures are not compared */
+function undo() { if (exporting) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    localStorage 'shotref.autosave' = { state, assets: {}, assetIds: [...], v: 2 } (small).
    Photos and models go to IndexedDB (db 'shotref', store 'assets', key = asset id).
@@ -3512,7 +3512,7 @@ function focusLensAt(pt, name) {
   const dof = ensureDof(), wasOff = !dof.on, keyed = state.camera.keys.length > 0;
   dof.on = true; dof.auto = false;
   writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
-  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
+  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
 }
 function mountCamera(id) {
   const o = id && getObj(id); if (id && !o) return;
@@ -3905,7 +3905,7 @@ function setPoseAt(o, pose, t = T) {
     }
   }
   list.push(act); setActs(o, list); changed(true, true);
-  toast(o.name + ' switches to ' + label.toLowerCase() + ' at ' + t.toFixed(2) + ' s' + (act.at ? ' (on the nearest seat)' : ''), 3500);
+  toast(o.name + ' switches to ' + label.toLowerCase() + (isStill() ? '' : ' at ' + t.toFixed(2) + ' s') + (act.at ? ' (on the nearest seat)' : ''), 3500);
 }
 function removeAct(o, act) { setActs(o, o.acts.filter(a => a !== act)); changed(true, true); toast('Action removed'); }
 
@@ -4103,7 +4103,7 @@ function frameShot(kind, pid) {
   const o = r.o;
   writeCam({ p: r.p, tg: r.tg }, true);
   propsDirty = true;
-  toast((SHOTS.find(x => x[0] === kind) || [, kind])[1] + ' on ' + o.name + (state.camera.keys.length ? ' (keyed at ' + snapT(T).toFixed(2) + ' s)' : ''));
+  toast((SHOTS.find(x => x[0] === kind) || [, kind])[1] + ' on ' + o.name + (state.camera.keys.length && !isStill() ? ' (keyed at ' + snapT(T).toFixed(2) + ' s)' : ''));
 }
 
 /* ---- start / end frames ---- */
@@ -5373,6 +5373,8 @@ function setStill(on) {
   if (on !== isStill()) {
     setPlaying(false); if (pathMode) cancelPath(); stopLooking();
     if (on) state.still = true; else delete state.still;
+    if (on && !anyKeys() && T !== 0) setTime(0); /* a set that never changes over time is one moment, 0 s, whatever the playhead was left at in Video */
+    { const t = $('#toast'); if (t.classList.contains('show') && !t.classList.contains('bad')) { clearTimeout(toastTimer); t.classList.remove('show'); } } /* the other mode's message goes; a problem message stays */
     uiDirty = true; propsDirty = true; requestRender(); autosave();
   }
   syncMode();
@@ -5381,7 +5383,7 @@ function setStill(on) {
 const pics = () => state.frames || [];
 const picIndex = id => pics().findIndex(f => f.id === id);
 /* settings that are output choices, not part of a picture: every picture is drawn with the current ones */
-const PIC_OUTPUT = ['size', 'style', 'exportGrid', 'guides', 'depthAuto', 'depthNear', 'depthFar'];
+const PIC_OUTPUT = ['size', 'style', 'exportGrid', 'guides', 'depthAuto', 'depthNear', 'depthFar', 'gridOn'];
 /* a picture's scene read through the one loader, with the live output choices written over its own; null when its copy can't be read */
 function picState(f) {
   let ns;
@@ -5977,7 +5979,7 @@ async function buildStillSheet() {
   const W = pad * (cols + 1) + cols * cw, H = top + pad + rows * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
   g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
-  g.fillText(((state.meta && state.meta.name) || 'Scene') + (state.takes && state.takes.length > 1 ? ' · ' + activeTakeName() : '') + ' · contact sheet', pad, 24);
+  g.fillText(((state.meta && state.meta.name) || 'Scene') + ' · contact sheet', pad, 24); /* no take name: takes are hidden in Still mode and the pictures may come from several */
   for (const [i, f] of list.entries()) {
     const x = pad + (i % cols) * (cw + pad), y = top + pad + Math.floor(i / cols) * (ch + cap + pad);
     let info = null;

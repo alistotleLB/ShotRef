@@ -201,13 +201,13 @@ export function normalizeProject(raw, defaults = {}) {
 /* Short plain-English name for the change between two state snapshots (JSON strings),
    for the undo/redo toast: "move Person 1", "delete Box 1", "add Car 1", "camera change".
    Returns '' when it can't tell. */
-export function describeChange(beforeJSON, afterJSON) {
+export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   let a, b;
   try { a = JSON.parse(beforeJSON); b = JSON.parse(afterJSON); } catch (e) { return ''; }
   if (!a || !b) return '';
   /* pictures on the film strip: taken, deleted, reordered, replaced, or one's setup loaded (a picture's copy is a reference in the step, so this comes first).
      Two different projects (an Open or a starter set between them) are not a picture edit, whatever their strips hold. */
-  const otherProject = !!(a.meta && b.meta && a.meta.id && b.meta.id && a.meta.id !== b.meta.id);
+  const otherProject = otherDoc || !!(a.meta && b.meta && a.meta.id && b.meta.id && a.meta.id !== b.meta.id);
   if (!otherProject) {
     const FR = s => (Array.isArray(s.frames) ? s.frames : []).filter(x => x && typeof x === 'object');
     const fa = FR(a), fb = FR(b);
