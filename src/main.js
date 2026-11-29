@@ -10,6 +10,7 @@ import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome,
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
+import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
  * state, assets                  the project and its photos/models: restore, buildState, replaceProject, boot
@@ -38,6 +39,7 @@ import { TOUR_COPY } from './tour-copy.js';
  * plateTex...exportingRender     location photo texture cache: ensurePlate; export frame in progress: renderExportFrame
  * drawCount...rebuilds           render stats for tests: draw, requestRender, frame
  * lastNow                        time of the previous animation frame: frame
+ * follow                         the editor and top views following the shot camera in play: its speeds, grip, pull ramp, settle clock, the playhead it last saw, the starting distance (depth0), the fetch-back latch (behind), the view's pose and the edit counter as following last left it (pose), the half sizes the speeds are in (half), the climb (climbTo, aimTo, tiltVel, tiltEase, the sight check's job and clock), the jump debt (pay), the camera's place at the last step (lastCam) and the lap's starting framing (v0, v0Pending): followTick, followPlayStart, followStep, followSlide, followClimb, followWork, followJump, followTakeV0, followReset, followDrop, climbReset; depth0, v0 and pay also focusSel, resetEditorCam, frameEditorView, the wheel listener (and frame() for depth0)
  * needsRender...wasExporting     render on demand: requestRender, pokeRender, frame
  * moveAmt                        one-click move strength: propsCamera
  * peekRT, peekBuf, peekImg,      the hover preview's offscreen target, read-back pixels, example scene and pose stage (built once):
@@ -106,6 +108,7 @@ const PREF_DEFAULTS = {
   videoQuality: 'high', filePrefix: 'shotref', dateStamp: true, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
   showLabels: true, showArrows: true, get showHints() { return (+getPref('launchCount', 1) || 1) <= HINT_LAUNCHES; }, showSun: true, selBar: true, camPoints: true,
   orbitSpeed: 1, zoomSpeed: 1, flySpeed: 2, snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
+  followCam: true,
 };
 const PREF_LISTS = {
   newDuration: [5, 8, 10, 15], newFps: [24, 25, 30, 50, 60], newSize: [1280, 1920, 2560, 3840], videoQuality: ['standard', 'high', 'max'],
@@ -706,6 +709,7 @@ topControls.enableRotate = false; topControls.screenSpacePanning = true; topCont
 topControls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
 topControls.minZoom = 0.12; topControls.maxZoom = 15;
 let topInit = false;
+const TOP_HALF = 5.5; /* the top view shows this many metres up from the middle at zoom 1 (draw and the follow maths) */
 
 // environment
 const hemi = new THREE.HemisphereLight(0xffffff, 0x666666, 1);
@@ -1746,7 +1750,7 @@ function syncControls() {
 }
 function setPane(p) { if (p === pane) return; pane = p; if (gizmo.axis) { gizmo.axis = null; } syncControls(); }
 function setLayout(l, toastIt = true) {
-  l = l === 'split' ? 'split' : 'single'; layout = l; setPref('layout', l);
+  l = l === 'split' ? 'split' : 'single'; layout = l; setPref('layout', l); followReset(); /* the picture changes size */
   if (l === 'split' && view === 'camera') setView(lastWorkView); else setView(view);
   if (toastIt) toast(l === 'split' ? 'Split view: build on the left, see the shot on the right' : 'Single view');
   requestRender();
@@ -1880,7 +1884,7 @@ function draw() {
     camRig.visible = true;
     renderer.render(scene, edCam);
   } else {
-    const half = 5.5; topCam.left = -half * o.w / o.h; topCam.right = half * o.w / o.h; topCam.top = half; topCam.bottom = -half; topCam.updateProjectionMatrix();
+    const half = TOP_HALF; topCam.left = -half * o.w / o.h; topCam.right = half * o.w / o.h; topCam.top = half; topCam.bottom = -half; topCam.updateProjectionMatrix();
     const gv = grid.visible; grid.visible = true;
     renderer.render(scene, topCam);
     grid.visible = gv;
@@ -1927,6 +1931,412 @@ function fly(dt) {
   shotCam.position.add(mv); camControls.target.add(mv);
   if (!rec) writeCam({ p: shotCam.position.toArray(), tg: camControls.target.toArray() }, false);
 }
+/* ---- the editor and top views follow the shot camera during play (follow.js has the maths and the numbers). Only near the edge: while the
+   icon is in the middle of the picture the view stays exactly still. It slides, never turns or zooms, and the editor view backs away
+   from a camera coming at it. The camera preview in the corner counts as an edge. Nothing here touches `state`: no undo step, no
+   unsaved mark. ---- */
+/* depth0: the icon's depth in front of the editor view at the last fresh start (never less than twice FOLLOW.nearIn), the distance the
+   keep-up measures from; null until measured (only from a camera at least FOLLOW.nearIn in front), and cleared by followReset, a release
+   after a held pointer, a wheel turn (the user chose a new distance; `wheel` clears it once more after the controls have applied the turn),
+   Focus, reset view and frameEditorView. A loop keeps it, and so does a Play press when the view is still where following left it and nothing was edited since (pose). behind: the camera got behind the view (closer than FOLLOW.nearOut) and is being
+   fetched back to depth0; only the depth axis works until it is there.
+   the climb (part 2): climbTo is the height asked for (degrees below level, or null), aimTo the spring's aim gliding up to it, tiltVel
+   the tilt speed (degrees a second), tiltEase the seconds since the tilt started from rest (its pull), sightAcc the dt counted since the
+   last sight check (null: check on the next step), sightEvery the interval (stretched after a slow check), sightMs the last check's
+   cost (all its steps together), sightStepMs the sight work done in the last step, job the check under way (it is done a few sight
+   lines a step, so a heavy model never stalls a frame) */
+/* the jump debt (part 3, follow.js payStep): pay, what the editor view still owes of the camera's jumps (a loop, Play again); every step of
+   following works on the view moved by it (the view as it will be once paid), and it is paid off with one straight, eased glide. lastCam: the
+   shot camera's world place at following's last step (null: none yet), what a jump is measured from. A debt is dropped (the view stays where
+   it is) by followDrop: followReset, a release after a held pointer, a wheel turn, Focus, reset view, frameEditorView and whatever ends a settle.
+   v0: the lap's starting framing, the shot camera's place at the shot's start in the editor view's own space (x right, y up, z back, metres)
+   at the first step of the lap, kept only when the icon was then in front and inside the firm limits (null: none). A jump at the shot's start
+   (a loop, Play again) goes back to it, with the view's angle as it is now; without one it owes the camera's jump, and v0 is taken right after
+   (v0Pending: take it at the next step, if that step is at the shot's start). Cleared wherever depth0 is; a Play press with kept state keeps it */
+let follow = { vel: [0, 0, 0], grip: 0, ease: 0, lastT: 0, wasPlaying: false, wasHeld: false, settle: 0, settleT: 0, settleRev: 0, tickT: 0, aspect: 0, depth0: null, behind: false, pose: null, half: null, wheel: false,
+  climbTo: null, aimTo: null, tiltVel: 0, tiltEase: 0, sightAcc: null, sightEvery: CLIMB.every, sightMs: 0, sightStepMs: 0, job: null, pay: payNone(), lastCam: null, v0: null, v0Pending: false };
+const fwV = new THREE.Vector3(), fwB = new THREE.Vector3(), fwC = new THREE.Vector3(), fwQ = new THREE.Quaternion(), fwO = new THREE.Vector3();
+/* the climb starts afresh: no height asked, the tilt at rest, a sight check on the next step */
+function climbReset() { follow.climbTo = null; follow.aimTo = null; follow.tiltVel = 0; follow.tiltEase = 0; follow.sightAcc = null; follow.job = null; }
+/* the debt is dropped: the view stays exactly where it is, and nothing is owed */
+function followDrop() { follow.pay = payNone(); }
+/* every start from rest: a fresh play, a view or layout change, a scene swap (shot, take, project, practice), the tick going off. It also
+   marks play as seen as it is now, so a stop inside a swap is not taken for a Pause (no settle glide). */
+function followReset() { follow.vel = [0, 0, 0]; follow.grip = 0; follow.ease = 0; follow.depth0 = null; follow.behind = false; follow.lastT = T; follow.settle = 0; follow.wasPlaying = playing; follow.tickT = T; follow.lastCam = null; follow.v0 = null; follow.v0Pending = true; followDrop(); climbReset(); }
+/* the shot camera's world place now, when it is a real place */
+const followCamAt = () => { const c = evalCam(T).p; return c.every(Number.isFinite) ? c.slice() : null; };
+/* the camera jumped: the shot looped by itself, or Play was pressed at the shot's start with following's state kept (nothing else is a jump).
+   With the lap's starting framing (v0), the editor view owes the way back to it: the place that, with the view's angle as it is now, puts
+   the camera's start at v0 (after a climb, the starting place turned around the icon by the climb), less where the paid view is now. Otherwise it
+   owes the camera's jump, J = its place now - its place at following's last step, which keeps the framing the lap ended with. A debt under
+   FOLLOW.rest is nothing. It is not owed lower than the floor (FOLLOW.floor, or the view's own height when the user put it lower): following
+   never takes the view there */
+function followJump() {
+  if (view !== 'editor') return;
+  const o = follow.pay.owe, e = edCam.position;
+  let J = null;
+  if (follow.v0) {
+    const c0 = evalCam(0).p; if (!c0.every(Number.isFinite)) return;
+    fwV.fromArray(follow.v0).applyQuaternion(edCam.quaternion); /* v0 in the world, with the view's angle now */
+    J = [c0[0] - fwV.x - e.x - o[0], c0[1] - fwV.y - e.y - o[1], c0[2] - fwV.z - e.z - o[2]];
+    follow.v0Pending = false;
+  } else {
+    const c = followCamAt(), l = follow.lastCam; if (!c || !l) return;
+    J = c.map((v, i) => v - l[i]);
+    if (!follow.v0) follow.v0Pending = true; /* the framing the jump keeps becomes the lap's start */
+  }
+  if (!(Math.hypot(...J) >= FOLLOW.rest)) return;
+  const y = e.y + o[1], low = Math.min(e.y, FOLLOW.floor); /* the view's height once the debt so far is paid */
+  if (y + J[1] < low) J[1] = Math.min(0, low - y);
+  follow.pay = payJump(follow.pay, J);
+}
+/* the lap's starting framing, taken at a step at the shot's start (m: this step's measure): the camera's start in the view's own space, when
+   the icon is in front of the view and inside the firm limits (not latched behind, not past an edge or the far limit, not in the preview's corner) */
+function followTakeV0(m) {
+  follow.v0Pending = false;
+  if (!m || m.flat || follow.behind || !(m.depth >= FOLLOW.nearOut)) return;
+  const [hw, hh] = followHalf(m, m.depth), c = followCorner(m, hw, hh), F = FOLLOW;
+  if (!(Math.abs(m.x / hw) <= F.outer && Math.abs(m.y / hh) <= F.outer && Math.abs(c.ex) <= CORNER.soft && Math.abs(c.ey) <= CORNER.soft)) return;
+  if (follow.depth0 != null && m.depth > follow.depth0 * F.farOut) return;
+  const c0 = evalCam(0).p; if (!c0.every(Number.isFinite)) return;
+  follow.v0 = fwV.fromArray(c0).sub(edCam.position).applyQuaternion(fwQ.copy(edCam.quaternion).invert()).toArray();
+}
+/* the editor view moved by s x the debt (s 1: to the view as it will be once paid; -1: back) */
+function followShift(off, s) { fwO.fromArray(off).multiplyScalar(s); edCam.position.add(fwO); edControls.target.add(fwO); edCam.updateMatrixWorld(); }
+/* the shot camera's place in the view's own space (metres: x right, y up; the editor view also has the depth in front of it, the top
+   view is flat), the picture's shape, and the preview's top left corner in half-pictures (null when it is not drawn) */
+function followMeasure() {
+  const o = viewRects(vpEl.clientWidth, vpEl.clientHeight).work; if (!o || !(o.w > 0 && o.h > 0)) return null;
+  let pip = null; if (pipOn && !splitOn()) { const r = pipRect(o.w, o.h); pip = [r.x / o.w * 2 - 1, 1 - r.y / o.h * 2]; }
+  const aspect = o.w / o.h;
+  if (view === 'top') { const c = evalCam(T).p, tp = topCam.position; return { x: c[0] - tp.x, y: tp.z - c[2], depth: null, tf: TOP_HALF / (topCam.zoom || 1), aspect, flat: true, pip }; }
+  const v = fwV.fromArray(evalCam(T).p).sub(edCam.position).applyQuaternion(fwQ.copy(edCam.quaternion).invert());
+  return { x: v.x, y: v.y, depth: -v.z, tf: Math.tan(edCam.fov * D2R / 2) / (edCam.zoom || 1), aspect, flat: false, pip };
+}
+/* half the picture's width and height (metres) at that depth (the top view's picture has the same size at any depth) */
+const followHalf = (m, depth) => { const hh = m.flat ? m.tf : Math.max(depth, 0.5) * m.tf; return [hh * m.aspect, hh]; };
+/* the icon's push out of the preview's corner, in half-pictures (y: the icon's height in the view, metres) */
+const followCorner = (m, hw, hh, y = m.y) => m.pip ? cornerExcess(m.x / hw, y / hh, m.pip[0], m.pip[1]) : { ex: 0, ey: 0, u: 0 };
+/* the editor view's pitch from its own line of sight (degrees below level): the depth axis moves level up to FOLLOW.levelIn (levelMove) */
+const followLookPitch = () => { const y = fwB.set(0, 0, -1).applyQuaternion(edCam.quaternion).y; return Math.asin(Math.max(-1, Math.min(1, -y))) * R2D; };
+/* one step, with no "is it playing" gate (the test hook calls it straight). Returns true when the view moved.
+   o.sight false: no sight check (after play stops); o.left: seconds left for a climb or a jump glide under way to end at rest (after play stops). */
+function followStep(dt, o = {}) { const r = followStepNow(dt, o); if (!vpDown) followPoseKeep(); return r; }
+/* the editor view's pose as following last left it (its eye and pivot). A Play press keeps depth0 only when the view is still there: between
+   plays no follow code runs, so an orbit or a pan then is seen only this way. The orbit controls' own update each frame can shift a coordinate
+   by a rounding step, so the poses are compared within 1e-6 m; damping after a release only moves a view the user did move. */
+const followPoseKeep = () => { const e = edCam.position, t = edControls.target; follow.pose = [e.x, e.y, e.z, t.x, t.y, t.z, editRev]; };
+/* the edit counter too: an edit or an undo between plays (the camera's start moved) asks for a new distance just as a moved view does */
+const followPoseSame = () => { const e = edCam.position, t = edControls.target, q = follow.pose; return !!q && q[6] === editRev && [e.x, e.y, e.z, t.x, t.y, t.z].every((v, i) => Math.abs(v - q[i]) <= 1e-6); };
+function followStepNow(dt, o) {
+  if (vpDown) { follow.wasHeld = true; return false; } /* waits while the user steers the view, starts afresh at the release */
+  if (follow.wasHeld) { follow.wasHeld = false; follow.vel = [0, 0, 0]; follow.grip = 0; follow.ease = 0; follow.depth0 = null; follow.behind = false; follow.lastT = T; follow.lastCam = null; follow.v0 = null; follow.v0Pending = false; followDrop(); climbReset(); } /* the user may have orbited: the debt and the starting framing are dropped, and a loop during the hold is no jump */
+  if (!pref('followCam') || (view !== 'editor' && view !== 'top') || rec || dragActive) { followDrop(); return false; }
+  if (T < follow.lastT) { /* the playhead went back */
+    /* the shot looped by itself: from its end (within a step) to its start. A step back with the keys during play, or anything else, is no jump */
+    const st = Math.min(dt, 0.1), looped = T <= st + 1e-9 && follow.lastT >= lastT() - st - 1e-9;
+    if (view === 'top' || !looped) { follow.grip = 0; follow.ease = 0; } /* the glide on starts soft, keeping its speed; nothing is owed */
+    else followJump(); /* the editor view owes the way back to the lap's starting framing (or the camera's jump), and following goes on as if it were paid (no long way to go: grip and pull are kept) */
+  }
+  follow.lastT = T; follow.lastCam = followCamAt();
+  dt = Math.min(dt, 0.1); if (!(dt > 0)) return false;
+  follow.ease += dt; /* the pull builds up after each fresh start (easeIn) */
+  /* the editor view with a debt: every measure and decision below works on the view as it will be once paid, then the part still unpaid is taken off */
+  const owed = view === 'editor' && payOwed(follow.pay);
+  if (owed) followShift(follow.pay.owe, 1);
+  const m = followMeasure();
+  if (follow.v0Pending && view === 'editor') { if (T <= dt + 1e-9) followTakeV0(m); else follow.v0Pending = false; } /* the first step of a lap: its starting framing */
+  const slid = !!m && followSlide(dt, m), tilted = !!m && !m.flat && followClimb(dt, o); /* the top view never tilts */
+  if (!owed) return slid || tilted;
+  if (o.left != null) follow.pay = { ...follow.pay, end: payLand(follow.pay, o.left) }; /* after play stops: if it would not come to rest in the time left, aim short of it */
+  const r = payStep(follow.pay, dt); follow.pay = r.d;
+  followShift(r.left, -1); requestRender();
+  return true;
+}
+/* part 1: the sideways glide (and backing away) for one step */
+function followSlide(dt, m) {
+  const F = FOLLOW, band = F.outer - F.inner, near = F.nearIn - F.nearOut;
+  /* the distance the keep-up measures from: only from a camera properly in front (never from one behind the view, after a fresh start) */
+  if (!m.flat && follow.depth0 == null && Number.isFinite(m.depth) && m.depth >= F.nearIn) follow.depth0 = Math.max(m.depth, 2 * F.nearIn);
+  const d0 = follow.depth0, keep = !m.flat && d0 != null; /* no keep-up in the top view, or before a distance is measured */
+  const farLim = keep ? d0 * F.farIn : Infinity, farOut = keep ? d0 * F.farOut : Infinity, far = keep ? farOut - farLim : 0; /* metres: the keep-up starts, the firm limit, the band between */
+  let [hw, hh] = followHalf(m, m.depth), c = followCorner(m, hw, hh);
+  /* the picture changed shape (the left panel folded, the window resized): the icon lands somewhere else at once, so start soft, keeping the speed */
+  if (follow.aspect && follow.aspect !== m.aspect) { follow.grip = 0; follow.ease = 0; }
+  follow.aspect = m.aspect;
+  /* the depth axis: closer than nearIn the excess is positive (the view backs away); further than farIn x the starting distance it is negative (the view
+     moves forward). The move is level up to FOLLOW.levelIn of pitch (levelMove: lv.up is the view's own y per metre of depth, lv.rise the height) */
+  const lv = m.flat ? { up: 0, rise: 0 } : levelMove(followLookPitch());
+  /* a camera that got behind the view (a fresh start after keep-up, a release after an orbit; a loop is paid as a jump instead) is fetched back to the starting distance (or 2 x nearIn before one is measured),
+     with only the depth axis working until it is there: at nearIn it would still be under the picture of a view that looks down, and the vertical
+     glide that brings it in would lower the view on every lap */
+  const back0 = d0 != null ? d0 : 2 * F.nearIn;
+  if (!m.flat && m.depth < F.nearOut) follow.behind = true; else if (follow.behind && !(m.depth < back0 - Math.max(F.fetched, F.fetchShare * back0))) { follow.behind = false; follow.ease = 0; } /* released: the sideways and vertical glide that now starts is pulled in softly, as after a fresh start */
+  const behind = follow.behind;
+  let dEx = m.flat ? 0 : behind ? back0 - m.depth : m.depth < F.nearIn ? F.nearIn - m.depth : m.depth > farLim ? -(m.depth - farLim) : 0, held = false;
+  if (dEx * lv.rise < 0) { /* this move goes down: the floor is a soft limit first, the excess is capped to the room left above it, so the spring brakes smoothly on its way there */
+    const room = Math.max(0, edCam.position.y - F.floor) / Math.abs(lv.rise);
+    if (Math.abs(dEx) > room) { held = dEx < 0; dEx = Math.sign(dEx) * room; }
+  }
+  /* a continuous camera cannot get a whole band past the firm limit in one tick (a tick is up to 0.1 s, so the margin grows with dt: k is 1 at 60 fps or
+     better): the camera was moved (an undo, an edit), so glide to it, not snap. A camera the floor keeps the view from moving forward to does not count
+     as far (held): it would hold the grip at 0, and with it every firm limit */
+  const k = Math.max(1, dt * 60);
+  if (follow.grip === 1 && (Math.abs(m.x / hw) > F.outer + band * k || Math.abs(m.y / hh) > F.outer + band * k || (!m.flat && (F.nearIn - m.depth > near * (1 + k) || (!held && m.depth - farOut > far * k))) || Math.abs(c.ex) > CORNER.soft * (1 + k) || Math.abs(c.ey) > CORNER.soft * (1 + k))) { follow.grip = 0; follow.ease = 0; }
+  if (Math.abs(m.x / hw) <= F.outer && Math.abs(m.y / hh) <= F.outer && (m.flat || (m.depth >= F.nearOut && (m.depth <= farOut || held))) && Math.abs(c.ex) <= CORNER.soft && Math.abs(c.ey) <= CORNER.soft) follow.grip = Math.min(1, follow.grip + dt / F.grip);
+  const g = follow.grip, pull = easeIn(follow.ease), vel = follow.vel.slice();
+  /* one axis: e = how far past the still middle (lim: the most it may stay past it); ce = how far into the preview's corner zone
+     (cu: how deep, 0..1; CORNER.soft is its most). Both are firm limits once the grip is full. */
+  const axis = (i, e, lim, ce = 0, cu = 0) => {
+    const tot = Math.abs(e + ce) < F.rest ? 0 : e + ce, sg = Math.sign(tot);
+    const s = springStep(tot, vel[i], Math.max(Math.min(1, Math.abs(e) / lim), cu), g, dt, pull);
+    let shift = s.shift; vel[i] = s.vel;
+    if (g === 1 && tot !== 0) {
+      const least = Math.max(e ? Math.abs(e) - lim : -Infinity, ce ? Math.abs(ce) - CORNER.soft : -Infinity), most = Math.abs(tot) + (e ? lim : CORNER.soft);
+      if (sg * shift < least || sg * shift > most) { shift = sg * least; vel[i] = shift / dt; }
+    }
+    return shift;
+  };
+  let back = m.flat ? 0 : axis(2, dEx, dEx < 0 ? far : behind ? Math.max(near, back0 - F.nearOut) : near); /* (fetching: the firm limit is still nearOut) */ /* metres of depth backwards (forward when negative), first: it changes how big the picture is */
+  [hw, hh] = followHalf(m, m.depth + back);
+  /* the sideways and vertical speeds are kept in half-pictures a second: when the picture's size at the icon changes (most of all when an edit puts
+     the camera behind the view, where the size is that of 0.5 m), rescale them so the view's own speed in metres goes on unchanged */
+  if (follow.half) { vel[0] *= follow.half[0] / hw; vel[1] *= follow.half[1] / hh; }
+  /* the level move shifts the icon up or down in the picture as well: the vertical axis works from where the icon lands. While the icon is not properly
+     in front (behind the view, and while it is fetched back) only the depth axis works: the sideways and vertical axes would read it as far outside the picture */
+  const front = m.flat || (!behind && m.depth >= F.nearOut), my = m.y - lv.up * back;
+  c = front ? followCorner(m, hw, hh, my) : { ex: 0, ey: 0, u: 0 };
+  let sx = axis(0, front ? excess(m.x / hw) : 0, band, c.ex, c.ex ? c.u : 0), sy = axis(1, front ? excess(my / hh) : 0, band, c.ey, c.ey ? c.u : 0);
+  if (!m.flat) { /* the backstop, for every move: if a spring still would take the view under FOLLOW.floor (a high speed, little room), the parts going down stop there.
+       It never lifts a view that is already lower (the user put it there); it only keeps following from lowering it */
+    const yv = fwB.set(0, 1, 0).applyQuaternion(edCam.quaternion).y, fromZ = back * lv.rise, fromY = sy * hh * yv, y0 = edCam.position.y, low = Math.min(y0, F.floor);
+    if (y0 + fromZ + fromY < low) {
+      const neg = Math.min(0, fromZ) + Math.min(0, fromY), pos = Math.max(0, fromZ) + Math.max(0, fromY), s = Math.max(0, Math.min(1, (low - y0 - pos) / neg * (1 - 1e-9)));
+      if (fromZ < 0) { back *= s; vel[2] = 0; }
+      if (fromY < 0) { sy *= s; vel[1] = 0; }
+    }
+  }
+  const off = m.flat ? fwV.set(sx * hw, 0, -sy * hh) : fwV.set(sx * hw, sy * hh + lv.up * back, back); /* the top view looks down with -z up the picture */
+  if (!vel.every(Number.isFinite) || !Number.isFinite(off.x) || !Number.isFinite(off.y) || !Number.isFinite(off.z)) return false;
+  follow.vel = vel; follow.half = [hw, hh]; /* the half sizes these speeds are in */
+  if (!off.x && !off.y && !off.z) return false;
+  /* the same slide for the view and its pivot: the angle and the zoom stay */
+  if (m.flat) { topCam.position.add(off); topControls.target.add(off); topCam.updateMatrixWorld(); }
+  else { off.applyQuaternion(edCam.quaternion); edCam.position.add(off); edControls.target.add(off); edCam.updateMatrixWorld(); }
+  requestRender();
+  return true;
+}
+/* ---- part 2: the climb. When something hides the camera icon, or will in a moment, the editor view swings up in an arc around the
+   icon (a drone gaining height while it keeps looking at its subject): the icon keeps its place in the picture and its distance. It
+   only goes up while the shot plays, eased, with a top speed. Sight lines are raycasts to the items' own meshes. ---- */
+const clRc = new THREE.Raycaster(), clUp = new THREE.Vector3(0, 1, 0), clRay = new THREE.Vector3(), clAxis = new THREE.Vector3(), clQ = new THREE.Quaternion(), clP = new THREE.Vector3(), clLook = new THREE.Vector3(), clFwd = new THREE.Vector3();
+/* the editor view's pitch: degrees below level */
+function followPitch() {
+  const d = clLook.copy(edControls.target).sub(edCam.position), l = d.length();
+  return l > 1e-9 ? Math.asin(Math.max(-1, Math.min(1, -d.y / l))) * R2D : 0;
+}
+/* the view's own right axis, level (the view never rolls): the axis the climb turns about */
+const followRight = out => { out.set(1, 0, 0).applyQuaternion(edCam.quaternion).setY(0); return out.lengthSq() > 1e-12 ? out.normalize() : out.set(1, 0, 0); };
+/* what can hide the icon: every item shown, but not people (the camera is nearly always beside them) or floor marks. Never the camera
+   icon, the sun, helpers or the floor. */
+function followTargets() {
+  const out = [];
+  for (const o of state.objects) { if (o.type === 'person' || o.type === 'mark' || o.visible === false) continue; const v = views.get(o.id); if (v && v.group.visible) out.push(v.group); }
+  return out;
+}
+/* a hit counts only on a mesh that is shown, with every part above it up to the item shown too (the raycaster does not skip hidden parts) */
+function followShown(ob) {
+  if (!ob.isMesh) return false;
+  for (; ob; ob = ob.parent) { if (!ob.visible) return false; if (ob.userData.objId) return true; }
+  return true;
+}
+/* the meshes hit on the sight line from a to b (nearer than its end). first: stop at the first one (is it blocked at all) */
+function followHits(a, b, targets, first) {
+  const d = clRay.subVectors(b, a), L = d.length(), out = new Set(); if (!(L > 1e-6)) return out;
+  clRc.set(a, d.multiplyScalar(1 / L)); clRc.near = 0; clRc.far = L;
+  for (const h of clRc.intersectObjects(targets, true)) if (h.distance < L - 1e-4 && followShown(h.object)) { out.add(h.object); if (first) break; }
+  return out;
+}
+/* is the sight line from eye to the point q blocked: something hit nearer than its end */
+const followBlocked = (eye, q, targets) => followHits(eye, q, targets, true).size > 0;
+/* The icon at world point p hidden from world point eye: 5 sight lines, to p and to 4 points CLIMB.ring from it on the diagonals (up left,
+   up right, down left, down right) as seen from eye. Diagonal, so a thin upright (a lamp post) or a thin beam across the middle line
+   blocks only that one. A generator that yields after every sight line (the check is spread over steps), returning the answer. */
+function* followSightGen(eye, p, targets) {
+  if (!targets.length) return false;
+  const dir = new THREE.Vector3().subVectors(p, eye); if (!(dir.lengthSq() > 1e-12)) return false; dir.normalize();
+  const side = new THREE.Vector3().crossVectors(dir, clUp); if (side.lengthSq() < 1e-10) side.set(1, 0, 0); side.normalize();
+  const top = new THREE.Vector3().crossVectors(side, dir).normalize(), pt = new THREE.Vector3();
+  const mid = followBlocked(eye, p, targets); yield;
+  if (!mid) return false;
+  const k = CLIMB.ring / Math.SQRT2, b = [true];
+  for (const [sx, sy] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+    b.push(followBlocked(eye, pt.copy(p).addScaledVector(side, sx * k).addScaledVector(top, sy * k), targets)); yield;
+    const n = b.filter(Boolean).length;
+    if (n >= 3 || n + (5 - b.length) < 3) break; /* decided */
+  }
+  while (b.length < 5) b.push(false);
+  return hiddenBy(b);
+}
+/* the same, all at once (for the hook) */
+function followSight(eye, p, targets = followTargets()) {
+  const g = followSightGen(eye, p, targets); let r; do r = g.next(); while (!r.done); return r.value;
+}
+/* is the eye inside a solid item? A closed mesh around the eye shows only its back faces to it, so the line from the eye to the icon
+   P misses it while the line from P back to the eye meets it. (The whole item's box is no test: a big imported street or room set
+   holds most clear heights inside its box.) */
+function* followInsideGen(eye, P, targets) {
+  const fwd = followHits(eye, P, targets, false); yield;
+  const back = followHits(P, eye, targets, false); yield;
+  for (const m of back) if (!fwd.has(m)) return true;
+  return false;
+}
+/* The sight check, a generator that yields after every sight line: is the icon hidden now, or at T + a (the view moved on by its
+   present following speed)? Then search the lowest clear height, CLIMB.step at a time, and ask for it plus CLIMB.margin. Everything
+   (the view, the icon, the pitch) is taken when the check starts, so a check spread over steps still asks for a true height. */
+function* followCheckGen(P) {
+  const targets = followTargets();
+  if (!targets.length) return;
+  const m = followMeasure(), vw = new THREE.Vector3();
+  if (m && !m.flat) { const [hw, hh] = followHalf(m, m.depth); vw.set(follow.vel[0] * hw, follow.vel[1] * hh + levelMove(followLookPitch()).up * follow.vel[2], follow.vel[2]).applyQuaternion(edCam.quaternion); }
+  if (![vw.x, vw.y, vw.z].every(Number.isFinite)) vw.set(0, 0, 0);
+  const pairs = [[edCam.position.clone(), P.clone()]], look = new THREE.Vector3(0, 0, -1).applyQuaternion(edCam.quaternion);
+  for (const a of CLIMB.ahead) {
+    const q = evalCam(Math.min(T + a, lastT())).p;
+    if (!q.every(Number.isFinite)) continue;
+    const e = edCam.position.clone().addScaledVector(vw, a), qv = new THREE.Vector3().fromArray(q);
+    if (qv.clone().sub(e).dot(look) >= FOLLOW.nearIn) pairs.push([e, qv]); /* an icon not properly in front of that view is not climbed for */
+  }
+  const p0 = followPitch(), ax = followRight(new THREE.Vector3());
+  let hid = false;
+  for (const [e, q] of pairs) if (yield* followSightGen(e, q, targets)) { hid = true; break; }
+  if (!hid || !(p0 < CLIMB.max)) return;
+  let c = p0 + CLIMB.step;
+  if (follow.climbTo != null) c = Math.max(c, follow.climbTo - CLIMB.margin); /* lower than that would ask for nothing new */
+  const rot = new THREE.Quaternion();
+  for (;;) {
+    const cc = Math.min(c, CLIMB.max);
+    rot.setFromAxisAngle(ax, -(cc - p0) * D2R); /* the view swung to that height around the icon; each look-ahead eye around its own icon */
+    const at = (e0, q) => e0.clone().sub(q).applyQuaternion(rot).add(q);
+    let clear = true;
+    for (const [e0, q] of pairs) if (yield* followSightGen(at(e0, q), q, targets)) { clear = false; break; }
+    if (clear && !(yield* followInsideGen(at(pairs[0][0], P), P, targets))) {
+      follow.climbTo = Math.min(CLIMB.max, Math.max(follow.climbTo == null ? -Infinity : follow.climbTo, cc + CLIMB.margin));
+      return;
+    }
+    if (cc >= CLIMB.max) return; /* nothing clear (indoors, under a roof): the height asked stays as it is */
+    c += CLIMB.step;
+  }
+}
+/* The sight work of one step: the check under way goes on, a sight line at a time, until about SIGHT_MS is spent (one line at least,
+   so it always gets on); the rest waits for the next step. When a check ends, the interval stretches so that checks take at most
+   SIGHT_SHARE of the time. */
+const SIGHT_MS = 6, SIGHT_SHARE = 0.05;
+function followWork() {
+  const job = follow.job, t0 = performance.now();
+  let n = 0, end = false;
+  for (;;) {
+    if (job.gen.next().done) { end = true; break; }
+    n++;
+    const spent = performance.now() - t0;
+    if (spent + spent / n > SIGHT_MS) break; /* one more line would likely go over */
+  }
+  follow.sightStepMs = performance.now() - t0; job.ms += follow.sightStepMs;
+  if (end) { follow.job = null; follow.sightMs = job.ms; follow.sightEvery = Math.max(CLIMB.every, job.ms / 1000 / SIGHT_SHARE); }
+}
+/* turn the editor view and its pivot rigidly around the point P, about the view's own right axis, deg degrees steeper. The pivot then slides
+   along the line of sight (the picture does not change) so the climb never takes it under the floor: orbiting back down turns about a point
+   on the ground, not under it. A pivot the user put lower than the floor is not lifted. */
+function followTilt(deg, P) {
+  const ty = edControls.target.y, e = edCam.position, tg = edControls.target;
+  clQ.setFromAxisAngle(followRight(clAxis), -deg * D2R);
+  e.sub(P).applyQuaternion(clQ).add(P);
+  tg.sub(P).applyQuaternion(clQ).add(P);
+  const low = Math.min(0, ty);
+  if (tg.y < low && e.y > low + 1e-6) tg.lerpVectors(e, tg, (e.y - low) / (e.y - tg.y));
+  edCam.lookAt(tg); edCam.updateMatrixWorld();
+}
+/* one step of the climb: the sight check when it is due, then the tilt. Returns true when the view moved. */
+function followClimb(dt, o) {
+  const pc = evalCam(T).p; if (!pc.every(Number.isFinite)) return false;
+  const P = clP.fromArray(pc), look = clFwd.set(0, 0, -1).applyQuaternion(edCam.quaternion);
+  /* the icon properly in front of the view: behind it (after a fresh start) or very near, nothing is checked and a tilt under way eases out */
+  const front = fwC.subVectors(P, edCam.position).dot(look) >= FOLLOW.nearIn;
+  follow.sightStepMs = 0;
+  if (o.sight !== false && front) {
+    follow.sightAcc = follow.sightAcc == null ? Infinity : follow.sightAcc + dt;
+    if (!follow.job && follow.sightAcc >= follow.sightEvery) { follow.sightAcc = 0; follow.job = { gen: followCheckGen(P.clone()), ms: 0 }; }
+    if (follow.job) followWork();
+  } else follow.job = null; /* after play stops, or the icon not in front: no new checks, and one under way is dropped */
+  let asked = follow.climbTo; if (asked == null) return false;
+  const p0 = followPitch();
+  if (!front) {
+    if (!(follow.tiltVel > 0)) { follow.climbTo = null; follow.tiltEase = 0; follow.aimTo = null; return false; } /* at rest: the climb is over */
+    /* the shortest stop the spring makes from this speed without passing it (as tiltLand): the tilt brakes to rest, eased */
+    const land = p0 + Math.min(Math.max(0, asked - p0), 1.2 * follow.tiltVel * CLIMB.time / 2);
+    if (land < asked) { follow.climbTo = asked = land; if (follow.aimTo != null) follow.aimTo = Math.min(follow.aimTo, land); }
+  }
+  if (!(follow.tiltVel > 0) && (o.left != null || !(asked > p0 + 1e-9))) { follow.tiltVel = 0; follow.tiltEase = 0; follow.aimTo = null; return false; } /* at rest (after play stops nothing new starts) */
+  follow.tiltEase += dt;
+  /* the aim glides up to the height asked, so a new or raised height bends the motion instead of kicking it */
+  if (follow.aimTo == null || follow.aimTo < p0) follow.aimTo = p0;
+  follow.aimTo += (asked - follow.aimTo) * (1 - Math.exp(-dt / CLIMB.aim));
+  if (asked - follow.aimTo < 1e-6) follow.aimTo = asked;
+  if (o.left != null) { /* after play stops: if it would not come to rest in the time left, lower the aim so it still ends at rest */
+    const land = p0 + tiltLand(asked - p0, follow.tiltVel, o.left);
+    if (land < asked) { follow.climbTo = land; follow.aimTo = Math.min(follow.aimTo, land); }
+  }
+  const s = tiltStep(p0, follow.aimTo, follow.tiltVel, dt, easeIn(follow.tiltEase)), dp = s.pitch - p0;
+  if (!Number.isFinite(dp) || !Number.isFinite(s.vel)) { follow.tiltVel = 0; return false; }
+  follow.tiltVel = s.vel;
+  if (s.vel === 0 && follow.aimTo === follow.climbTo) { follow.tiltEase = 0; follow.aimTo = null; } /* the end: at rest */
+  if (!(dp > 0)) return false;
+  followTilt(dp, front ? P : fwC.copy(edCam.position).addScaledVector(look, FOLLOW.nearIn)); /* never around an icon behind the view: around a point just ahead of it */
+  requestRender();
+  return true;
+}
+/* a Play press: a fresh start, but during a settle glide the speeds (and the climb under way) are kept, only the firmness and the pull start
+   over. The starting distance is the one the user chose, so it is kept (a replay then comes back like a loop) unless the view was moved since
+   following last left it; the clears for a real change of view or scene (wheel, release, Focus, reset view, a scene, shot, take, view or
+   layout change, an export) have already happened */
+function followPlayStart() {
+  const glide = follow.settle > 0, v = follow.vel, c = { climbTo: follow.climbTo, aimTo: follow.aimTo, tiltVel: follow.tiltVel, tiltEase: follow.tiltEase, pay: follow.pay }, d0 = follow.depth0, v0 = follow.v0, same = followPoseSame(), last = follow.lastCam;
+  followReset(); if (glide) { follow.vel = v; Object.assign(follow, c); }
+  /* the view untouched since following left it: the distance and the starting framing are kept, and Play from the shot's start (within 0.1 s:
+     after the end, Home, the camera panel's Play) is a jump, paid as at a loop. Play in mid-shot (after a Pause or a scrub) owes nothing */
+  if (same) { follow.depth0 = d0; follow.v0 = v0; if (v0) follow.v0Pending = false; follow.lastCam = last; if (T <= 0.1 + 1e-9) followJump(); follow.lastCam = followCamAt(); }
+}
+/* from frame(): follows while playing, then lets the glide finish (up to FOLLOW.settleMax, or CLIMB.settleMax while a climb or a jump glide is
+   under way) once play stops. played: the frame's play block ran (playing was on at the start of this frame), so a stop seen here with T at
+   the end is the shot ending by itself. */
+function followTick(dt, played) {
+  if (playing && !follow.wasPlaying) followPlayStart();
+  else if (!playing && follow.wasPlaying) {
+    /* only Pause (the playhead untouched since the last frame) or the shot ending by itself settles; a click on the timeline,
+       which stops play and moves the playhead at once, must not glide the view to the clicked time */
+    const ok = played ? T === lastT() : T === follow.tickT;
+    follow.settle = ok ? (follow.tiltVel > 0 ? Math.max(FOLLOW.settleMax, CLIMB.settleMax) : FOLLOW.settleMax) : 0; follow.settleT = T; follow.settleRev = editRev;
+    /* a jump glide under way gets the time it needs to end at rest (up to the climb's longer settle; past that, payLand aims short) */
+    if (ok && payOwed(follow.pay)) follow.settle = Math.max(follow.settle, Math.min(CLIMB.settleMax, payNeed(follow.pay, CLIMB.settleMax) + 0.25));
+    if (!ok) { follow.tiltVel = 0; followDrop(); }
+  }
+  follow.wasPlaying = playing; follow.tickT = T;
+  if (!playing && follow.settle > 0 && (T !== follow.settleT || editRev !== follow.settleRev || vpDown)) { follow.settle = 0; follow.tiltVel = 0; followDrop(); } /* the playhead moved, an edit or undo, or the user took the view */
+  if (!playing && !(follow.settle > 0)) return;
+  const moved = followStep(dt, playing ? {} : { sight: false, left: follow.settle }); /* after play stops: no new checks, and the climb and the jump glide must end in time */
+  if (!playing) {
+    follow.settle -= dt;
+    if (!moved && follow.vel.every(v => v === 0) && follow.tiltVel === 0 && !payOwed(follow.pay)) follow.settle = 0;
+    if (!(follow.settle > 0)) { follow.tiltVel = 0; followDrop(); }
+  }
+}
+const followInfo = () => {
+  const m = view === 'editor' || view === 'top' ? followMeasure() : null, [hw, hh] = m ? followHalf(m, m.depth) : [1, 1], pc = evalCam(T).p;
+  return { n: m ? [m.x / hw, m.y / hh] : null, depth: m ? m.depth : null, depth0: follow.depth0, grip: follow.grip, vel: follow.vel.slice(), active: pref('followCam') && (view === 'editor' || view === 'top') && !rec && !vpDown && !dragActive && (playing || follow.settle > 0),
+    pitch: followPitch(), hidden: view === 'editor' && pc.every(Number.isFinite) ? followSight(edCam.position, new THREE.Vector3().fromArray(pc)) : false,
+    climbTo: follow.climbTo, tilt: follow.tiltVel, sightMs: follow.sightMs, sightStepMs: follow.sightStepMs, checking: !!follow.job, zoom: edCam.zoom, fov: edCam.fov,
+    owe: Math.hypot(...follow.pay.owe) };
+};
 /* ---- render on demand (P1): draw only when something that is drawn may have changed ---- */
 let needsRender = true, keepAlive = 0, lastSig = '', wasExporting = false;
 /* async work (model, photo, image, restored files) finished: draw the next frame */
@@ -1943,18 +2353,21 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - lastNow) / 1000); lastNow = now;
   if (exporting) { wasExporting = true; peekHide(); return; } // the export owns the scene and the renderers until it finishes
-  if (wasExporting) { wasExporting = false; needsRender = true; }
+  if (wasExporting) { wasExporting = false; needsRender = true; followReset(); } /* the export stopped play and put the playhead back: that is not a Pause */
   syncFold(); /* before the draw: a fold or unfold re-sizes the 3D view in this same frame */
   if (tourActive()) tourTick();
   if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording. Steer the camera until the shot ends.', [['Cancel', cancelRecord]]); } }
+  const played = playing; /* for followTick: did this frame's play block run */
   if (playing) {
     setTime(T + dt, false);
     if (rec && rec.phase === 'rec' && T >= lastT()) { setTime(lastT(), false); recSample(); finishRecord(); }
     else if (T > lastT()) { if (state.settings.loop) setTime(0, false); else { setTime(lastT(), false); setPlaying(false); } }
   }
+  followTick(dt, played);
   fly(dt);
   let moving = false;
   if (view === 'editor') moving = edControls.update(); /* true while damping still moves the view */
+  if (follow.wheel) { follow.wheel = false; follow.depth0 = null; follow.v0 = null; } /* a wheel turn has landed: the new distance is measured on the next step */
   if (view === 'top') moving = topControls.update();
   const sig = frameSig();
   const go = needsRender || moving || keepAlive > 0 || playing || !!rec || flyKeys.size > 0 || uiDirty || propsDirty || sig !== lastSig;
@@ -4155,7 +4568,7 @@ function finishFocusPick(rc) {
 }
 let lastWorkView = 'editor';
 function setView(v) {
-  peekHide();
+  peekHide(); if (v !== view) followReset(); /* a new view starts from rest */
   if (v === 'top' && !topInit) {
     topInit = true; topControls.target.set(edControls.target.x, 0, edControls.target.z);
     topCam.position.set(topControls.target.x, 120, topControls.target.z); topCam.zoom = 1; topCam.updateProjectionMatrix();
@@ -4256,6 +4669,7 @@ function focusSel() {
   if (!c) return;
   const dir = edCam.position.clone().sub(edControls.target).normalize();
   edControls.target.copy(c); edCam.position.copy(c).addScaledVector(dir, rad * 3.2);
+  follow.depth0 = null; follow.v0 = null; followDrop(); /* the user chose a new view: the keep-up measures its distance afresh, and a jump owed and the starting framing are dropped */
 }
 const STARTERS = [
   ['dialogue', 'Two-person dialogue', 'Two people facing each other, medium two-shot.'],
@@ -4349,7 +4763,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets };
-    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0); migrateAll();
+    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon();
     snapHold = false; if (snapLive > snapPruneAt) pruneSnapPool();
@@ -4443,7 +4857,7 @@ function seedScene() {
   const b = makeObject('box', [2.2, 0, -1.5]); b.base.s = [0.8, 0.8, 0.8];
   state.objects.push(p, t, b);
 }
-function resetEditorCam() { edCam.position.set(7, 5, 10); edControls.target.set(0, 1, 0); }
+function resetEditorCam() { edCam.position.set(7, 5, 10); edControls.target.set(0, 1, 0); follow.depth0 = null; follow.v0 = null; followDrop(); /* a new view: the keep-up measures its distance afresh, and a jump owed is dropped */ }
 /* A scene that was just swapped in (a starter set, Open, Recent projects, a dropped file) or restored at boot is framed on the next
    drawn frame, when the view has its size: never on undo, redo or a take or shot switch. */
 let edFramePending = true;
@@ -4511,7 +4925,7 @@ function frameEditorView() {
   for (const up of [15, 25, 40]) { if (eye || late()) break; const s = M.clone().addScaledVector(back, 8); s.y += up; const e = fitFrom(s); if (clear(e)) eye = e; }
   if (!eye) fitFrom(startAt0()); /* nothing clear from anywhere (or out of time): the plain start, pulled back to fit */
   frameStats.ms = performance.now() - t0; frameStats.clear = !!eye;
-  edControls.target.copy(M); edControls.update();
+  edControls.target.copy(M); edControls.update(); follow.depth0 = null; follow.v0 = null; followDrop();
   topInit = true; topControls.target.set(M.x, 0, M.z); topCam.position.set(M.x, 120, M.z); topCam.zoom = 1; topCam.updateProjectionMatrix();
   updateSunGizmo(); requestRender();
   return M.toArray();
@@ -4649,7 +5063,7 @@ const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
   state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration;
-  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
+  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset();
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
 const realShotId = id => id === '_' ? ensureShots()[0].id : id;
@@ -5059,7 +5473,7 @@ function loadScene(ns) {
   ns.takes = state.takes; ns.takeId = state.takeId; if (state.meta) ns.meta = state.meta; else delete ns.meta;
   state = ns; selected = null; selIds = []; promptEdit = null; shotEditId = null; shotBarKey = '';
   migrateAll(); restore(snapshot());
-  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
+  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset();
   pathRev = -1; requestRender();
 }
 /* a take edit that is not a scene edit: nothing to settle or move */
@@ -5471,7 +5885,7 @@ function enterPractice(force) {
   platform.hold(true);
   snapHold = true; /* the undo pool must keep the real history's take copies: the practice history refers to none of them */
   try {
-    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0);
+    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0); followReset();
     groundDirty = false; groundMigrate.clear();
     hist = [snapshot()]; histDoc = [practicing.doc]; hi = 0; /* undo stops here */
     resetEditorCam(); topInit = false;
@@ -5488,7 +5902,7 @@ function leavePractice() {
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
   focusPick = false; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
-  state = p.state; assets = p.assets; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; shotEditId = p.shotEditId; setTime(p.T);
+  state = p.state; assets = p.assets; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; shotEditId = p.shotEditId; setTime(p.T); followReset();
   hist = p.hist; histDoc = p.histDoc; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
   edCam.position.copy(p.ed.p); edControls.target.copy(p.ed.tg);
@@ -5747,6 +6161,7 @@ function changePref(k, v) {
   setPref(k, v);
   if (k === 'quality' || k === 'liveShadows' || k === 'orbitSpeed' || k === 'zoomSpeed' || k === 'snapStep' || k === 'rotSnap') applyPrefs();
   else if (k === 'pipDefault') { pipOn = v; syncTopUI(); requestRender(); }
+  else if (k === 'followCam') followReset(); /* unticked: the view stops at once */
   else if (k === 'autosave') { if (v) autosave(); }
   else requestRender();
 }
@@ -5805,6 +6220,7 @@ function buildSettings() {
         prefSelect('layout', 'Layout', [['single', 'One view'], ['split', 'Split: editor + camera']], () => layout, v => { setLayout(v); }, String),
         prefCheck('liveShadows', 'Shadows'),
         prefCheck('pipDefault', 'Camera preview'),
+        prefCheck('followCam', 'Follow the camera during play'),
         prefCheck('showLabels', 'Name labels'),
         prefCheck('showArrows', 'Facing arrows'),
         prefCheck('showHints', 'Hint bar'),
@@ -6404,6 +6820,7 @@ function wire() {
     showMenu(e.clientX, e.clientY, ctxItems(hit, g));
   });
   canvas.addEventListener('wheel', e => {
+    follow.depth0 = null; follow.v0 = null; follow.wheel = true; followDrop(); /* the user chose a new distance: the keep-up measures from it (and a jump owed is dropped) */
     if (!dragActive) setPane(paneOf(e)); /* the wheel goes to the half the pointer is over */
     if (camPane() && (e.altKey || e.ctrlKey)) {
       e.preventDefault(); e.stopImmediatePropagation();
@@ -6575,8 +6992,8 @@ function boot() {
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },
     /* batch F (camera UX and light) hooks for the smoke test */
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },
-    frameEditorView, frameStats, newShot, switchShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), starterPics: () => Object.fromEntries(starterPics),
-    editCamPos: () => edCam.position.toArray(), detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
+    frameEditorView, frameStats, newShot, switchShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
+    editCamPos: () => edCam.position.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
     sunInfo: () => ({ castShadow: sun.castShadow, radius: sun.shadow.radius, intensity: sun.intensity, color: '#' + sun.color.getHexString(), gizmo: { visible: sunGrp.visible, pos: sunGrp.position.toArray() } }),
     shotPixels: (t, w = 240) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
