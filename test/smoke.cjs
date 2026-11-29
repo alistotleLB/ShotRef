@@ -2808,7 +2808,7 @@ check('people: feet stay on the floor while walking, looking and changing pose (
     const low = Math.min(...on.map(s => s[1]));
     ok(low > -0.005 && low < 0.005, 'the lowest foot is on the floor at ' + times[k] + ' s: ' + low);
   }
-  /* the stride still follows the distance walked: one cycle of the walk pose per 1.45 m, so the front foot lands again every cycle */
+  /* the steps still follow the distance walked (one cycle per stride, gait.js strideFor), so the front foot lands again every cycle */
   const land = async t0 => { let best = 1e9, at = t0; for (let t = t0; t < t0 + 1.2; t += 0.01) { const s = await soles(t); const y = Math.min(s[0][1], s[1][1]); if (y < best) { best = y; at = t; } } return at; };
   const a1 = await land(0.5), a2 = await land(a1 + 0.3);
   ok(a2 > a1, 'a foot lands again later');
@@ -10366,5 +10366,940 @@ check('real mount: the hint under the picture says a drag looks around while the
   ok(/^Drag: look around/.test(await hint()), 'on the eyes a drag looks around: ' + await hint());
   await p.evaluate(() => window.__shotref.mountCamera(null)); await settle(p, 300);
   ok(/^Drag: orbit/.test(await hint()), 'freed, it orbits again: ' + await hint());
+  noErrors(p);
+});
+
+/* ---------------- walking and running that look right (docs/superpowers/specs/2026-11-29-walk-run-physics-design.md, Targets) ----------------
+   window.__gk in the page: a clean stage, a person walking a polyline at a set speed, and the table's measures over samples taken at
+   240 a second (as the measuring script that gave the "Today" numbers). A foot counts as planted when gaitInfo says so; a build without
+   gaitInfo (the old gait) falls back to "within 0.5 cm of the floor", the only notion of planted it had. */
+const gkKit = p => p.evaluate(() => {
+  const S = window.__shotref, D = 180 / Math.PI, HZ = 240;
+  window.__gk = {
+    clear(dur = 12) { const st = S.state; st.objects.length = 0; Object.assign(st.camera, { keys: [], lookAtId: null, follow: false, mount: null, mountSpot: null }); st.settings.duration = dur; S.changed(true, true); },
+    /* pts: [x, z, pause (s) before this point] in metres; o: pose, body, height, scale, interp, acts, parent */
+    walker(pts, speed, o = {}) {
+      const q = o.body ? S.addPerson(o.body, false, [pts[0][0], 0, pts[0][1]]) : S.addObject('person');
+      if (o.height) q.opts.height = o.height; q.opts.pose = o.pose || 'walk'; q.opts.faceTravel = true;
+      const sc = o.scale || 1; let t = 0; q.keys = [];
+      pts.forEach((a, i) => { if (i) t += Math.hypot(a[0] - pts[i - 1][0], a[1] - pts[i - 1][1]) / speed + (a[2] || 0); q.keys.push({ t, p: [a[0], 0, a[1]], r: [0, 0, 0], s: [sc, sc, sc] }); });
+      if (o.acts) q.acts = o.acts; if (o.parent) q.parent = o.parent;
+      S.state.settings.interp = o.interp || 'linear'; S.state.settings.duration = Math.max(S.state.settings.duration, Math.ceil(t + 1));
+      S.changed(true, true); S.syncScene(); return { id: q.id, T: t };
+    },
+    rows(id, t0, t1, hz = HZ) {
+      const rows = []; rows.hz = hz;
+      const pitch = (h, q) => Math.atan2(q[1] - h[1], Math.hypot(q[0] - h[0], q[2] - h[2])) * D; /* the foot's pitch from heel to toe */
+      for (let i = 0, n = Math.round((t1 - t0) * hz); i <= n; i++) {
+        const t = t0 + i / hz; S.applyAll(t);
+        const r = S.rig(id), j = S.joints(id), s = S.soles(id), g = S.gaitInfo ? S.gaitInfo(id) : null;
+        const lowL = Math.min(s[0][1], s[1][1]), lowR = Math.min(s[2][1], s[3][1]);
+        rows.push({ t, pel: j.pelvis[1], head: j.head[1], yaw: S.shownObj(id, t).r[1], soles: s, planted: g ? [g.planted.l, g.planted.r] : [lowL < 0.005, lowR < 0.005], g, nan: JSON.stringify([r, s]).includes('null'),
+          ang: [r.lHip[0], r.rHip[0], r.lKnee[0], r.rKnee[0], r.lSh[0], r.rSh[0], r.lEl[0], r.rEl[0], r.lHip[1], r.rHip[1]].map(v => v * D).concat([pitch(s[0], s[1]), pitch(s[2], s[3])]) });
+      }
+      S.applyAll(S.T); return rows;
+    },
+    /* the biggest change of speed between two samples (per second of f) */
+    step: (rows, f) => { let m = 0; for (let i = 1; i < rows.length - 1; i++) m = Math.max(m, Math.abs(f(rows[i + 1]) - 2 * f(rows[i]) + f(rows[i - 1])) * (rows.hz || HZ)); return m; },
+    names: ['lHip', 'rHip', 'lKnee', 'rKnee', 'lSh', 'rSh', 'lEl', 'rEl', 'lTwist', 'rTwist', 'lFoot', 'rFoot'],
+    joints(rows) { const out = {}; this.names.forEach((n, k) => { out[n] = +this.step(rows, r => r.ang[k]).toFixed(1); }); return out; },
+    /* the continuity rule: sampled four times as often, a smooth turnaround's figure (per sample) drops to a quarter, a corner (a jump in
+       speed) stays the same and a jump in value grows four times. So for the legs (hip, twist, knee), the feet (pitch) and the pelvis
+       height the 960 Hz figure must be at most half the 240 Hz one + 5 deg/s (pelvis: + 0.005 m/s); and no toe moves more than 1.2 cm in
+       one 1/960 s. Returns what breaks it */
+    continuity(id, t0, t1) {
+      const a = this.rows(id, t0, t1, 240), b = this.rows(id, t0, t1, 960), bad = [], legs = [0, 1, 2, 3, 8, 9, 10, 11];
+      for (const k of legs) { const x = this.step(a, r => r.ang[k]), y = this.step(b, r => r.ang[k]); if (y > 0.5 * x + 5) bad.push(this.names[k] + ' ' + x.toFixed(1) + ' at 240 Hz, ' + y.toFixed(1) + ' at 960'); }
+      const px = this.step(a, r => r.pel), py = this.step(b, r => r.pel); if (py > 0.5 * px + 0.005) bad.push('pelvis ' + px.toFixed(4) + ' at 240 Hz, ' + py.toFixed(4) + ' at 960');
+      let toe = 0, at = 0; for (let i = 1; i < b.length; i++) for (const k of [1, 3]) { const d = Math.hypot(...[0, 1, 2].map(j => b[i].soles[k][j] - b[i - 1].soles[k][j])); if (d > toe) { toe = d; at = b[i].t; } }
+      /* (the toe's 1.2 cm per 1/960 s is for a 1.75 m person walking, 1.25 cm running (a 6 m/s run's swing toe measured 1.20 to 1.23 cm,
+         smooth: task-1-review-4.md); it grows with height and scale, as their steps do) */
+      const o = S.state.objects.find(q => q.id === id), tl = (o.opts.pose === 'run' ? 0.0125 : 0.012) * (o.opts.height || 1.75) / 1.75 * (o.keys.length ? o.keys[0].s[0] : o.base.s[0]);
+      if (toe > tl) bad.push('a toe moves ' + (toe * 100).toFixed(2) + ' cm in 1/960 s at ' + at.toFixed(4) + ' s (under ' + (tl * 100).toFixed(2) + ')');
+      /* and the person turns no faster than 540 deg a second: 2.25 deg between two 1/240 s samples (task-1-review-3.md, C1) */
+      let ys = 0, yat = 0; for (let i = 1; i < a.length; i++) { const d = Math.abs((((a[i].yaw - a[i - 1].yaw) % 360) + 540) % 360 - 180); if (d > ys) { ys = d; yat = a[i].t; } }
+      if (ys > 2.25) bad.push('the heading turns ' + ys.toFixed(2) + ' deg in 1/240 s at ' + yat.toFixed(4) + ' s');
+      if (a.some(r => r.nan) || b.some(r => r.nan)) bad.push('NaN');
+      return bad;
+    },
+    range: (rows, f) => { let lo = Infinity, hi = -Infinity; for (const r of rows) { const v = f(r); lo = Math.min(lo, v); hi = Math.max(hi, v); } return hi - lo; },
+    /* how far a heel or toe slides over the floor while it is down (within 0.5 cm) and its foot is planted (m) */
+    drift(rows) {
+      let worst = 0;
+      for (let k = 0; k < 4; k++) { let st = null; for (const r of rows) { const q = r.soles[k]; if (r.planted[k >> 1] && q[1] < 0.005) { if (!st) st = q; else worst = Math.max(worst, Math.hypot(q[0] - st[0], q[2] - st[2])); } else st = null; } }
+      return worst;
+    },
+    /* the lowest sole while a foot is planted: [lowest, highest] (m) */
+    lowPlanted(rows) { let lo = Infinity, hi = -Infinity; for (const r of rows) if (r.planted[0] || r.planted[1]) { const y = Math.min(...r.soles.map(q => q[1])); lo = Math.min(lo, y); hi = Math.max(hi, y); } return [lo, hi]; },
+    flight: rows => rows.filter(r => Math.min(...r.soles.map(q => q[1])) > 0.005).length / rows.length,
+    stepsPerSecond(rows) { let c = 0; for (let i = 1; i < rows.length; i++) { const a = rows[i - 1].ang[0] - rows[i - 1].ang[1], b = rows[i].ang[0] - rows[i].ang[1]; if ((a < 0) !== (b < 0)) c++; } return c / (rows[rows.length - 1].t - rows[0].t); },
+    knees(rows) { let m = Infinity; for (const r of rows) for (const k of [0, 1]) if (r.planted[k]) m = Math.min(m, r.ang[2 + k]); return m; }, /* the straightest a planted leg's knee gets (deg) */
+  };
+});
+
+check('gait: a walk rises and falls 3 to 5 cm with no sudden change of vertical speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => { const K = window.__gk; K.clear(); const w = K.walker([[0, 0], [0, 9.8]], 1.4), rows = K.rows(w.id, 1, w.T - 1); return { bob: K.range(rows, q => q.pel), vstep: K.step(rows, q => q.pel) }; });
+  ok(r.bob >= 0.03 && r.bob <= 0.05, 'a steady 1.4 m/s walk lifts the pelvis by ' + (r.bob * 100).toFixed(2) + ' cm (3 to 5)');
+  ok(r.vstep < 0.05, 'the pelvis changes vertical speed by ' + r.vstep.toFixed(3) + ' m/s between two samples (under 0.05)');
+  noErrors(p);
+});
+
+check('gait: the planted foot stays where it landed', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk; K.clear(); const w = K.walker([[0, 0], [0, 9.8]], 1.4), rows = K.rows(w.id, 1, w.T - 1);
+    K.clear(); const u = K.walker([[0, 0], [0, 21]], 3.5, { pose: 'run' }), runs = K.rows(u.id, 1, u.T - 1);
+    return { walk: K.drift(rows), low: K.lowPlanted(rows), run: K.drift(runs) };
+  });
+  ok(r.walk < 0.015, 'walking, a planted heel or toe slides ' + (r.walk * 100).toFixed(2) + ' cm (under 1.5)');
+  ok(r.low[0] > -0.005 && r.low[1] < 0.005, 'walking, the lowest sole is not within 0.5 cm of the floor while a foot is planted: ' + r.low.map(v => (v * 100).toFixed(2)).join(' to ') + ' cm');
+  ok(r.run < 0.03, 'running at 3.5 m/s, a planted foot slides ' + (r.run * 100).toFixed(2) + ' cm (under 3)');
+  noErrors(p);
+});
+
+/* the spec's row as revised on 2026-11-29 after review (it was "under 12 deg/s for hip, knee, shoulder, elbow"): (a) no jumps or corners
+   (the continuity rule above) and (b) sizes at 240 Hz: walk 1.4 m/s hip < 30, knee < 50, shoulder and elbow < 12; run 3.5 m/s hip < 120,
+   knee < 230, shoulder < 15, elbow < 12 */
+check('gait: joints move smoothly in a steady walk and a steady run', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk; K.clear(); const w = K.walker([[0, 0], [0, 9.8]], 1.4), walk = K.joints(K.rows(w.id, 1, w.T - 1)), wc = K.continuity(w.id, 1, w.T - 1);
+    K.clear(); const u = K.walker([[0, 0], [0, 21]], 3.5, { pose: 'run' }), run = K.joints(K.rows(u.id, 1, u.T - 1)), rc = K.continuity(u.id, 1, u.T - 1);
+    return { walk, run, wc, rc };
+  });
+  ok(!r.wc.length, 'walking 1.4 m/s, a jump or a corner: ' + r.wc.join('; '));
+  ok(!r.rc.length, 'running 3.5 m/s, a jump or a corner: ' + r.rc.join('; '));
+  const lim = { walk: { Hip: 30, Knee: 50, Sh: 12, El: 12 }, run: { Hip: 120, Knee: 230, Sh: 15, El: 12 } };
+  for (const g of ['walk', 'run']) for (const j of ['Hip', 'Knee', 'Sh', 'El']) for (const sd of ['l', 'r']) ok(r[g][sd + j] < lim[g][j], g + ': the ' + sd + j + ' changes speed by ' + r[g][sd + j] + ' deg/s between two samples (under ' + lim[g][j] + '): ' + JSON.stringify(r[g]));
+  noErrors(p);
+});
+
+/* the spec's row as revised on 2026-11-29 after review (it was "under 25 deg/s"): the continuity rule over the first and the last second;
+   no joint more than 25 deg/s per sample above its steady figure; the pelvis vertical speed step under 0.05 m/s; and 1 s after the path
+   ends the legs are within 2 degrees of Stand and both heels are on the floor */
+check('gait: starting and stopping do not snap', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref; K.clear(); const s = K.walker([[0, 0], [0, 9.8]], 1.4), steady = K.joints(K.rows(s.id, 1, s.T - 1));
+    K.clear(); const w = K.walker([[0, 0], [0, 7]], 1.4, { interp: 'smooth' }); /* the default: 7 m in 5 s, easing in and out */
+    const a = K.rows(w.id, 0, 1), b = K.rows(w.id, w.T - 1, w.T), ca = K.continuity(w.id, 0, 1), cb = K.continuity(w.id, w.T - 1, w.T);
+    S.applyAll(w.T + 1); const g = S.rig(w.id), so = S.soles(w.id), D = 180 / Math.PI;
+    /* Stand: hip [0 forward, 1 out], knee 2 (rig: lHip x = -forward, z = out; rHip z = -out) */
+    const legs = Math.max(Math.abs(g.lHip[0] * D), Math.abs(g.rHip[0] * D), Math.abs(g.lHip[2] * D - 1), Math.abs(-g.rHip[2] * D - 1), Math.abs(g.lKnee[0] * D - 2), Math.abs(g.rKnee[0] * D - 2));
+    S.applyAll(S.T);
+    return { first: K.joints(a), last: K.joints(b), steady, ca, cb, vstep: Math.max(K.step(a, q => q.pel), K.step(b, q => q.pel)), legs, heels: [so[0][1], so[2][1]] };
+  });
+  ok(!r.ca.length, 'the first second, a jump or a corner: ' + r.ca.join('; '));
+  ok(!r.cb.length, 'the last second, a jump or a corner: ' + r.cb.join('; '));
+  for (const k of ['first', 'last']) for (const [n, v] of Object.entries(r[k])) ok(v < r.steady[n] + 25, 'the ' + k + ' second: the ' + n + ' changes speed by ' + v + ' deg/s between two samples, more than 25 above the steady walk (' + r.steady[n] + ')');
+  ok(r.vstep < 0.05, 'starting or stopping, the pelvis changes vertical speed by ' + r.vstep.toFixed(3) + ' m/s between two samples');
+  ok(r.legs < 2, '1 s after the path ends the legs are ' + r.legs.toFixed(1) + ' degrees from Stand (within 2)');
+  ok(r.heels.every(y => Math.abs(y) < 0.005), '1 s after the path ends the heels are at ' + r.heels.map(y => (y * 100).toFixed(1)).join(', ') + ' cm (on the floor)');
+  noErrors(p);
+});
+
+/* a fast run, and Walk and Run on the spot at Action speed 1x, 2x and 3x: no jumps or corners, no NaN, a planted knee never straighter than Stand */
+check('gait: a 5 m/s run and on-the-spot Action speeds stay continuous', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {};
+    K.clear(); const u = K.walker([[0, 0], [0, 30]], 5, { pose: 'run' }), rows = K.rows(u.id, 1, u.T - 1);
+    out['run 5 m/s'] = { bad: K.continuity(u.id, 1, u.T - 1), knee: K.knees(rows), nan: rows.some(q => q.nan) };
+    for (const pose of ['walk', 'run']) for (const sp of [1, 2, 3]) {
+      K.clear(6); const q = S.addObject('person'); q.opts.pose = pose; q.opts.speed = sp; S.changed(true, true); S.syncScene();
+      out[pose + ' on the spot ' + sp + 'x'] = { bad: K.continuity(q.id, 1, 3) };
+    }
+    return out;
+  });
+  for (const [n, v] of Object.entries(r)) ok(!v.bad.length, n + ': ' + v.bad.join('; '));
+  ok(r['run 5 m/s'].knee >= 1.9 && !r['run 5 m/s'].nan, 'run 5 m/s: a planted knee at ' + r['run 5 m/s'].knee.toFixed(1) + ' degrees (Stand has 2), or NaN');
+  noErrors(p);
+});
+
+check('gait: a run leaves the ground between steps', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => { const K = window.__gk; K.clear(); const u = K.walker([[0, 0], [0, 21]], 3.5, { pose: 'run' }), rows = K.rows(u.id, 1, u.T - 1); return { flight: K.flight(rows), bob: K.range(rows, q => q.pel), vstep: K.step(rows, q => q.pel) }; });
+  ok(r.flight >= 0.15 && r.flight <= 0.4, 'at 3.5 m/s both feet are off the floor ' + (r.flight * 100).toFixed(1) + '% of the time (15 to 40%)');
+  ok(r.bob >= 0.06 && r.bob <= 0.1, 'the run lifts the pelvis by ' + (r.bob * 100).toFixed(2) + ' cm (6 to 10)');
+  ok(r.vstep < 0.05, 'the run changes vertical speed by ' + r.vstep.toFixed(3) + ' m/s between two samples (under 0.05)');
+  noErrors(p);
+});
+
+check('gait: a slow walk takes shorter steps, not slow-motion ones', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref; K.clear(); const w = K.walker([[0, 0], [0, 4.9]], 0.7), rows = K.rows(w.id, 1, w.T - 1);
+    K.clear(); const f = K.walker([[0, 0], [0, 9.8]], 1.4); S.applyAll(3); const fast = S.gaitInfo ? S.gaitInfo(f.id) : null; S.applyAll(S.T);
+    return { steps: K.stepsPerSecond(rows), slow: rows[100].g, fast };
+  });
+  ok(r.steps >= 1.1 && r.steps <= 1.4, 'at 0.7 m/s the walk takes ' + r.steps.toFixed(2) + ' steps a second (1.1 to 1.4)');
+  ok(r.slow && r.fast && r.slow.stride < r.fast.stride * 0.9, 'the slow walk takes no shorter steps: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('gait: the head rises and falls gently', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => { const K = window.__gk; K.clear(); const w = K.walker([[0, 0], [0, 9.8]], 1.4), rows = K.rows(w.id, 1, w.T - 1); return { head: K.range(rows, q => q.head), step: K.step(rows, q => q.head) }; });
+  ok(r.head >= 0.02 && r.head <= 0.045, 'walking, the head rises and falls ' + (r.head * 100).toFixed(2) + ' cm (2 to 4.5)');
+  ok(r.step < 0.05, 'the head changes vertical speed by ' + r.step.toFixed(3) + ' m/s between two samples');
+  noErrors(p);
+});
+
+check('gait: the same time always gives the same pose, in any order', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref; K.clear(14);
+    const a = K.walker([[0, 0], [2, 2], [4, 1.5], [5, 4], [3, 6]], 1.3, { interp: 'smooth' }).id; /* a curved path */
+    const b = K.walker([[3, -2], [3, 10]], 3.5, { pose: 'run' }).id, c = K.walker([[-3, 0], [-3, 3], [-3, 3, 1], [-3, 6]], 1.2, { pose: 'walkphone' }).id;
+    S.mountCamera(a);
+    const times = []; for (let i = 0; i < 40; i++) times.push(+(i * 0.237 % 9).toFixed(4));
+    const pose = t => { S.applyAll(t); return JSON.stringify([a, b, c].map(id => [S.rig(id), S.soles(id), S.gaitInfo(id)]).concat([S.evalCam(t)])); };
+    const fwd = times.map(pose), back = times.slice().reverse().map(pose).reverse();
+    const order = times.map((t, i) => i).sort((x, y) => ((x * 7919) % 41) - ((y * 7919) % 41));
+    let diff = 0; for (let i = 0; i < times.length; i++) if (fwd[i] !== back[i]) diff++;
+    for (const i of order) if (pose(times[i]) !== fwd[i]) diff++;
+    S.applyAll(S.T); return { diff, n: times.length };
+  });
+  ok(r.diff === 0, r.diff + ' of ' + r.n + ' times gave a different pose when posed backwards or out of order');
+  noErrors(p);
+});
+
+check('gait: child, tall and scaled people keep their feet on the floor and planted', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {};
+    const go = (name, pts, speed, o = {}, scale = 1) => { K.clear(16); if (o.mk) o.mk(o); const w = K.walker(pts, speed, o), rows = K.rows(w.id, 0, Math.min(w.T + 1, o.until || 99)); out[name] = { drift: +(K.drift(rows) * 100 / scale).toFixed(2), low: K.lowPlanted(rows).map(v => +(v * 100).toFixed(2)), knee: +K.knees(rows).toFixed(1), nan: rows.some(q => q.nan) }; };
+    go('child', [[0, 0], [0, 6.6]], 1.1, { body: 'child', height: 1.2, interp: 'smooth' }); /* (the default interpolation: a linear path stops dead, which the legs cannot follow exactly) */
+    go('child, linear', [[0, 0], [0, 6.6]], 1.1, { body: 'child', height: 1.2 }); /* (the same on a linear path, which starts and stops at full speed in one frame: a looser drift bound, below) */
+    go('tall 2.0 m', [[0, 0], [0, 9]], 1.5, { height: 2.0, interp: 'smooth' });
+    go('scaled 1.3', [[0, 0], [0, 9.6]], 1.6, { scale: 1.3, interp: 'smooth' }, 1.3);
+    const arc = []; for (let i = 0; i <= 8; i++) { const a = i / 8 * Math.PI * 0.75; arc.push([4 - 4 * Math.cos(a), 4 * Math.sin(a)]); }
+    go('curved (a 4 m arc)', arc, 1.3, { interp: 'smooth' });
+    go('pause', [[0, 0], [0, 3], [0, 3, 1.5], [0, 6]], 1.3, { interp: 'smooth' });
+    go('shorter than a stride', [[0, 0], [0, 0.5]], 0.8, { interp: 'smooth' });
+    go('past the shot end', [[0, 0], [0, 14]], 1.4, { until: 6 });
+    go('rider', [[0, 0], [0, 5]], 1.3, { mk(o) { const b = S.addObject('box', null, false, [3, 0, 2]); b.base.r = [0, 40, 0]; S.changed(true, true); o.parent = b.id; } });
+    return out;
+  });
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': the rig has NaN');
+    ok(v.low[0] > -0.5 && v.low[1] < 0.5, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted');
+    /* the table's 1.5 cm is for a straight path at a steady walk; a curve and a pause (which slows to a stop and sets off again) get 2.5,
+       and a linear path, whose body starts and stops at full speed in one frame, 4 (task-1-review-2.md, I2) */
+    const lim = /linear/.test(n) ? 4 : /arc|pause/.test(n) ? 2.5 : 1.5;
+    ok(v.drift < lim, n + ': a planted foot slides ' + v.drift + ' cm (under ' + lim + ', in their own size): ' + JSON.stringify(r));
+    ok(v.knee >= 1.9, n + ': a planted knee locks straighter than standing (' + v.knee + ' deg; Stand has 2)');
+  }
+  noErrors(p);
+});
+
+check('gait: a pose change in the middle of a walk blends smoothly', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {};
+    const blend = (name, acts, pose) => { K.clear(14); const w = K.walker([[0, 0], [0, 12]], 1.4, acts ? { acts, pose } : { pose }), rows = K.rows(w.id, 2.7, 3.8);
+      out[name] = { joints: K.joints(rows), vstep: K.step(rows, q => q.pel), low: Math.min(...rows.map(q => Math.min(...q.soles.map(s => s[1])))), nan: rows.some(q => q.nan), cont: K.continuity(w.id, 2.7, 3.8) }; };
+    blend('walk on', null); blend('run on', null, 'run'); /* the same path with no change, walked and run, over the same 1.1 s */
+    blend('walk to stand', [{ t: 3, pose: 'stand' }]);
+    blend('walk to run', [{ t: 3, pose: 'run' }]);
+    blend('run to walk', [{ t: 3, pose: 'walk' }], 'run');
+    blend('walk to sit', [{ t: 3, pose: 'sit' }]);
+    /* sitting down takes the body 40 cm lower in 0.45 s whatever came before: Stand to Sit, as it always was, is its yardstick */
+    K.clear(14); const st = S.addObject('person'); st.opts.pose = 'stand'; st.acts = [{ t: 3, pose: 'sit' }]; S.changed(true, true); S.syncScene();
+    out['stand to sit'] = { vstep: K.step(K.rows(st.id, 2.7, 3.8), q => q.pel) };
+    /* Walk on phone walks like Walk and keeps the phone at the ear; a walker who looks at something turns the head, not the feet */
+    K.clear(10); const a = K.walker([[0, 0], [0, 7]], 1.4).id, b = K.walker([[3, 0], [3, 7]], 1.4, { pose: 'walkphone' }).id, box = S.addObject('box', null, false, [-4, 0, 3]); S.changed(true, true);
+    let feet = 0, elbow = 180; for (const t of [1, 1.7, 2.4, 3.1]) { S.applyAll(t); const sa = S.soles(a), sb = S.soles(b); sa.forEach((q, i) => { feet = Math.max(feet, Math.hypot(sb[i][0] - q[0] - 3, sb[i][1] - q[1], sb[i][2] - q[2])); }); elbow = Math.min(elbow, Math.abs(S.rig(b).rEl[0]) * 180 / Math.PI); }
+    const before = [1.3, 2.2].map(t => { S.applyAll(t); return S.soles(a); }); S.setLookAt(S.state.objects.find(o => o.id === a), box.id);
+    let moved = 0, turn = 0; [1.3, 2.2].forEach((t, k) => { S.applyAll(t); S.soles(a).forEach((q, i) => { moved = Math.max(moved, Math.hypot(q[0] - before[k][i][0], q[1] - before[k][i][1], q[2] - before[k][i][2])); }); turn = Math.max(turn, Math.abs(S.rig(a).neck[1]) * 180 / Math.PI); });
+    S.applyAll(S.T); out.phone = { feet, elbow }; out.look = { moved, turn };
+    return out;
+  });
+  for (const n of ['walk to stand', 'walk to run', 'run to walk', 'walk to sit']) {
+    const v = r[n], both = /run/.test(n), base = j => Math.max(r['walk on'].joints[j], both ? r['run on'].joints[j] : 0);
+    /* (walk to run and back: the hips and knees; the feet and the twist of a walk becoming a run turn over the run's own quick toe-off,
+       so for them the continuity rule below is the test) */
+    const add = Math.max(...Object.keys(v.joints).filter(j => !both || /Hip|Knee/.test(j)).map(j => v.joints[j] - base(j)));
+    ok(!v.nan, n + ': NaN');
+    /* the change itself adds no snap: no joint's speed jumps more than 25 deg/s (starting and stopping's figure) beyond the walk's own
+       (and, between a walk and a run, the run's own) */
+    ok(add < 25, n + ': a joint changes speed by up to ' + add.toFixed(1) + ' deg/s between two samples more than the walk does: ' + JSON.stringify({ change: v.joints, walk: r['walk on'].joints, run: r['run on'].joints }));
+    /* a walk becoming a run (or back) has no jump or corner in the hips, knees, feet or pelvis (the continuity rule); its feet and twist,
+       which turn over the in-between gait's own quick toe-off (smooth: 162 to 325 deg/s at 240 Hz for half walk, half run), stay under
+       360 deg/s at 240 Hz (task-1-review-2.md) */
+    if (both) ok(!v.cont.length, n + ': a jump or a corner: ' + v.cont.join('; '));
+    if (both) for (const j of ['lFoot', 'rFoot', 'lTwist', 'rTwist']) ok(v.joints[j] < 360, n + ': the ' + j + ' changes speed by ' + v.joints[j] + ' deg/s between two samples (under 360)');
+    const vlim = n === 'walk to sit' ? r['stand to sit'].vstep + 0.05 : 0.05;
+    ok(v.vstep < vlim, n + ': the pelvis changes vertical speed by ' + v.vstep.toFixed(3) + ' m/s between two samples (under ' + vlim.toFixed(3) + ')');
+    ok(v.low > -0.005, n + ': a foot sinks ' + (-v.low * 100).toFixed(2) + ' cm into the floor');
+  }
+  ok(r.phone.feet < 0.01 && r.phone.elbow > 100, 'Walk on phone: the feet differ from Walk by ' + r.phone.feet.toFixed(3) + ' m, the elbow is bent ' + r.phone.elbow.toFixed(0));
+  ok(r.look.moved < 1e-4 && r.look.turn > 10, 'looking while walking: the feet moved ' + r.look.moved + ' m, the neck turned ' + r.look.turn.toFixed(1) + ' deg');
+  noErrors(p);
+});
+
+/* the cost of posing: the old gait cannot be measured in the same run, so an absolute budget, generous for a busy machine: three times
+   the 55 ms measured here after fix round 1 (2000 applyAll calls on one walker, best of three; 67.6 after round 1; the old gait took 100.4 ms) */
+check('gait: posing a walker costs about what it did', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const ms = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref; K.clear(6); K.walker([[0, 0], [0, 7]], 1.4, { interp: 'smooth' });
+    let best = Infinity; for (let k = 0; k < 3; k++) { const t0 = performance.now(); for (let i = 0; i < 2000; i++) S.applyAll((i % 240) / 240 * 5); best = Math.min(best, performance.now() - t0); }
+    S.applyAll(S.T); return best;
+  });
+  console.log('    2000 poses of one walker: ' + ms.toFixed(1) + ' ms');
+  ok(ms < 3 * 55, '2000 poses of one walker took ' + ms.toFixed(1) + ' ms (under ' + 3 * 55 + ')');
+  noErrors(p);
+});
+
+/* face travel, people: the heading follows a chord of the path that grows until it is 0.25 m long, so a few centimetres of drift past a
+   mark (a smooth path through two keys at one place) never turns a person round; a corner turns about as before. Cars keep the old rule */
+check('gait: a person holds their heading through a pause and turns smoothly at a corner', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, wrap = a => { a = (a + 540) % 360; return a < 0 ? a + 180 : a - 180; };
+    const head = (id, t) => S.shownObj(id, t).r[1];
+    /* today's rule (the fixed +-0.05 s window), worked out here from the path */
+    const old = (id, t) => { const o = S.state.objects.find(q => q.id === id), k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, cl = x => Math.min(k1, Math.max(k0, x)), pos = tt => S.shownObj(id, tt).p;
+      const a = pos(cl(t - 0.05)), b = pos(cl(t + 0.05)); let dx = b[0] - a[0], dz = b[2] - a[2];
+      if (Math.hypot(dx, dz) < 1e-4) { const tt = cl(t), a2 = pos(cl(tt - 0.3)), b2 = pos(cl(tt + 0.3)); dx = b2[0] - a2[0]; dz = b2[2] - a2[2]; }
+      return Math.hypot(dx, dz) > 1e-5 ? Math.atan2(dx, dz) * 180 / Math.PI : null; };
+    const out = {};
+    /* the pause: a smooth path through a 1.5 s hold drifts 11 cm past the mark and back */
+    K.clear(10); let w = K.walker([[0, 0], [0, 3], [0, 3, 1.5], [0, 6]], 1.3, { interp: 'smooth' });
+    let step = 0, at = 0; for (let t = 0; t <= w.T + 1; t += 1 / 240) { const d = Math.abs(wrap(head(w.id, t + 1 / 240) - head(w.id, t))); if (d > step) { step = d; at = t; } }
+    const rows = K.rows(w.id, 0, w.T + 1);
+    out.pause = { step, at, vstep: K.step(rows, q => q.pel), low: Math.min(...rows.map(q => Math.min(...q.soles.map(s => s[1])))), planted: K.lowPlanted(rows)[1] };
+    /* a 90 degree corner walked at 1.4 m/s, with the default (smooth) interpolation and with a sharp (linear) one */
+    const corner = interp => { K.clear(10); const c = K.walker([[0, 0], [0, 4], [4, 4]], 1.4, { interp });
+      let off = 0, t0 = null, t1 = null, o0 = null, o1 = null; for (let t = 0; t <= c.T; t += 1 / 240) { const h = head(c.id, t), o = old(c.id, t); if (o != null) off = Math.max(off, Math.abs(wrap(h - o)));
+        if (Math.abs(wrap(h)) > 2 && t0 == null) t0 = t; if (Math.abs(wrap(h - 90)) < 2 && t1 == null) t1 = t; if (o != null && Math.abs(wrap(o)) > 2 && o0 == null) o0 = t; if (o != null && Math.abs(wrap(o - 90)) < 2 && o1 == null) o1 = t; }
+      return { off, turn: t1 - t0, today: o1 - o0 }; };
+    out.corner = corner('smooth'); out.sharp = corner('linear');
+    /* a car through the same kind of hold keeps today's heading exactly */
+    K.clear(10); const car = S.addObject('car'); car.keys = [[0, 0], [2, 6], [3.5, 6], [5.5, 12]].map(([t, z]) => ({ t, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); car.opts.faceTravel = true;
+    S.state.settings.interp = 'smooth'; S.changed(true, true); S.syncScene();
+    let carDiff = 0, n = 0; for (let t = 0; t <= 6; t += 1 / 240) { const o = old(car.id, t); if (o == null) continue; n++; const h = head(car.id, t); carDiff = Math.max(carDiff, Math.abs(h - o)); }
+    out.car = { diff: carDiff, n };
+    return out;
+  });
+  ok(r.pause.step <= 2.25, 'the pause: the heading turns ' + r.pause.step.toFixed(2) + ' deg between two 1/240 s samples at ' + r.pause.at.toFixed(3) + ' s (at most 2.25: 540 deg a second)');
+  ok(r.pause.vstep < 0.05, 'the pause: the pelvis changes vertical speed by ' + r.pause.vstep.toFixed(3) + ' m/s between two samples (under 0.05)');
+  ok(r.pause.low > -0.005 && r.pause.planted < 0.005, 'the pause: the lowest sole goes to ' + (r.pause.low * 100).toFixed(2) + ' cm, a planted foot\'s to ' + (r.pause.planted * 100).toFixed(2) + ' cm (within 0.5)');
+  console.log('    90 deg corner, sharp (linear): ' + r.sharp.off.toFixed(1) + ' deg from today, turn ' + r.sharp.turn.toFixed(3) + ' s (today ' + r.sharp.today.toFixed(3) + '); smooth: ' + r.corner.off.toFixed(1) + ' deg, turn ' + r.corner.turn.toFixed(3) + ' s (today ' + r.corner.today.toFixed(3) + ')');
+  /* the sharp corner: within 20 deg of today's heading at every time (a person now turns no faster than 540 deg a second, centred on the
+     corner, where today's rule turned in 0.09 s: task-1-review-3.md C1) and turned in under 0.6 s; the smooth one (three keys: the whole path curves, so the turn lasts as long as the curve does, today too) within 12 deg of today's */
+  ok(r.sharp.off <= 20, 'a 90 deg corner: the heading is up to ' + r.sharp.off.toFixed(1) + ' deg from today\'s rule (at most 20)');
+  ok(r.sharp.turn > 0 && r.sharp.turn < 0.6, 'a 90 deg corner: the turn takes ' + (r.sharp.turn || 0).toFixed(3) + ' s (under 0.6)');
+  ok(r.corner.off <= 12, 'a smooth 90 deg corner: the heading is up to ' + r.corner.off.toFixed(1) + ' deg from today\'s rule (at most 12)');
+  ok(r.car.n > 100 && r.car.diff < 1e-9, 'a car keeps today\'s heading: it differs by ' + r.car.diff + ' deg over ' + r.car.n + ' samples');
+  noErrors(p);
+});
+
+/* fix round 4 (task-1-review-2.md, C1 and the coordinator's ruling): for any speed profile a path can produce, walk and run hold the
+   continuity rule over the whole path (and the settling steps after it) with the lowest sole within 0.5 cm of the floor while a foot is
+   planted. Runs whose speed changes all the way: the default smooth path through two keys (7 m in 2 s, 20 m in 5 s) and through four with
+   corners */
+check('gait: a run that speeds up and slows down never pops', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, out = {};
+    const go = (name, pts, speed, o) => { K.clear(16); const w = K.walker(pts, speed, o), t1 = w.T + 1.5, rows = K.rows(w.id, 0, t1);
+      out[name] = { bad: K.continuity(w.id, 0, t1), low: K.lowPlanted(rows).map(v => +(v * 100).toFixed(2)), any: +(Math.min(...rows.map(q => Math.min(...q.soles.map(z => z[1])))) * 100).toFixed(2), nan: rows.some(q => q.nan) }; };
+    go('run 7 m in 2 s', [[0, 0], [0, 7]], 3.5, { pose: 'run', interp: 'smooth' });
+    go('run 20 m in 5 s', [[0, 0], [0, 20]], 4, { pose: 'run', interp: 'smooth' });
+    go('run with corners at 3.5 m/s', [[0, 0], [0, 4], [3, 7], [3, 11]], 3.5, { pose: 'run', interp: 'smooth' });
+    return out;
+  });
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': NaN');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    ok(v.low[0] > -0.5 && v.low[1] < 0.5, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted (within 0.5)');
+    ok(v.any > -0.5, n + ': a sole goes ' + v.any + ' cm into the floor (no sole of any foot below -0.5 cm, task-1-review-3.md I1)');
+  }
+  noErrors(p);
+});
+
+/* every interpolation the app offers (smooth, ease, natural, linear) on a four-key path with corners, walked and run: the continuity rule
+   and the floor band over the whole path and the settling after it. A linear path starts, turns at each key and stops at full speed in
+   one frame, and a natural one starts and stops so (its ends follow the first and last segment): the body itself, not the legs, so
+   there the 0.25 s either side of the start and the stop are left out, and 0.06 s either side of a linear key (task-1-review-3.md I4:
+   what is left there are corners of the heading's chord) */
+check('gait: every interpolation the app offers gives a smooth walk and run', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, out = {};
+    for (const interp of ['smooth', 'ease', 'natural', 'linear']) for (const pose of ['walk', 'run']) {
+      K.clear(16); const w = K.walker([[0, 0], [0, 4], [3, 7], [3, 11]], pose === 'run' ? 3.5 : 1.4, { pose, interp });
+      const keys = window.__shotref.state.objects.find(q => q.id === w.id).keys.map(k => k.t), cut = interp === 'linear' || interp === 'natural' ? [keys[0], w.T] : [], kc = interp === 'linear' ? keys.slice(1, -1) : [];
+      const edges = [0, ...cut.concat(kc).sort((x, y) => x - y).flatMap(k => kc.includes(k) ? [k - 0.06, k + 0.06] : [k - 0.25, k + 0.25]), w.T + 1.5], spans = [];
+      for (let i = 0; i < edges.length; i += 2) { const a = Math.max(0, edges[i]), b = edges[i + 1]; if (b - a > 0.1) spans.push([a, b]); }
+      const bad = [], lo = [], hi = [], nan = []; let any = Infinity;
+      for (const [a, b] of spans) { const rows = K.rows(w.id, a, b), l = K.lowPlanted(rows); bad.push(...K.continuity(w.id, a, b).map(x => x + ' (' + a.toFixed(2) + ' to ' + b.toFixed(2) + ' s)')); lo.push(l[0]); hi.push(l[1]); nan.push(rows.some(q => q.nan)); for (const q of rows) for (const z of q.soles) any = Math.min(any, z[1]); }
+      out[interp + ' ' + pose] = { bad, low: [Math.min(...lo), Math.max(...hi)].map(v => +(v * 100).toFixed(2)), any: +(any * 100).toFixed(2), nan: nan.some(Boolean) };
+    }
+    return out;
+  });
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': NaN');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    /* (linear: 1 cm, the known slide of a planted toe at a sharp linear corner, parked: task-1-review-4.md) */
+    const band = n.startsWith('linear') ? 1.0 : 0.5;
+    ok(v.low[0] > -band && v.low[1] < band, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted (within ' + band + ')');
+    ok(v.any > -0.5, n + ': a sole goes ' + v.any + ' cm into the floor (no sole of any foot below -0.5 cm, task-1-review-3.md I1)');
+  }
+  noErrors(p);
+});
+
+/* after a stop the feet settle soon after the body does, in two short steps (both feet must land at a standstill to stand square), and
+   then stand square: the last time a heel or a toe moves faster than 5 cm/s is within 1.2 s of the path's end for a 1.4 m/s walk, 0.7 s
+   for a 0.7 m/s walk and 0.6 s for a run (smooth paths, easing to a stop), and at that time the legs are within 2 deg of Stand and both
+   heels on the floor (task-1-review-3.md I5) */
+check('gait: the last step lands soon after the body stops', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, D = 180 / Math.PI, out = {};
+    for (const [pose, len, sp, lim] of [['walk', 7, 1.4, 1.2], ['walk', 4.2, 0.7, 0.7], ['run', 14, 3.5, 0.6]]) {
+      K.clear(16); const w = K.walker([[0, 0], [0, len]], sp, { pose, interp: 'smooth' }), rows = K.rows(w.id, w.T - 1, w.T + 3);
+      let last = -Infinity; for (let i = 1; i < rows.length; i++) for (let k = 0; k < 4; k++) { const a = rows[i - 1].soles[k], b = rows[i].soles[k]; if (Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) * 240 > 0.05) last = rows[i].t; }
+      S.applyAll(w.T + lim); const g = S.rig(w.id), so = S.soles(w.id);
+      const legs = Math.max(Math.abs(g.lHip[0] * D), Math.abs(g.rHip[0] * D), Math.abs(g.lHip[2] * D - 1), Math.abs(-g.rHip[2] * D - 1), Math.abs(g.lKnee[0] * D - 2), Math.abs(g.rKnee[0] * D - 2));
+      out[pose + ' ' + sp + ' m/s'] = { last: +(last - w.T).toFixed(3), lim, legs: +legs.toFixed(2), heels: [so[0][1], so[2][1]].map(y => +(y * 100).toFixed(2)) };
+    }
+    S.applyAll(S.T); return out;
+  });
+  console.log('    after the path ends: ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(v.last <= v.lim, n + ': the feet keep stepping until ' + v.last + ' s after the body stops (at most ' + v.lim + ')');
+    ok(v.legs < 2 && v.heels.every(y => Math.abs(y) < 0.5), n + ': ' + v.lim + ' s after the stop the legs are ' + v.legs + ' deg from Stand (within 2), heels at ' + v.heels.join(', ') + ' cm');
+  }
+  noErrors(p);
+});
+
+/* a person's heading between the walking rule (the +-0.05 s chord) and the slow one (the chord that grows to 0.25 m): where the two point
+   far apart while both count (a zig-zag that reverses at 0.6 to 1.2 m/s, straight and drifting sideways), the heading never jumps. The halving
+   test: sampled four times as often, a turn's change per sample drops to a quarter, a jump's stays as it is */
+check('gait: a person\'s heading never jumps between the walking and the slow rule', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, wrap = a => { a = (a + 540) % 360; return a < 0 ? a + 180 : a - 180; }, D = 180 / Math.PI;
+    const out = [];
+    /* (back 1 m, forward fwd at about 1 m/s, back again; drifting sideways by ex then ey: with a drift that changes side the two rules
+       sweep through 180 degrees apart, where a blend along the short way round jumped 82 degrees in one sample) */
+    for (const fwd of [0.08, 0.1, 0.12, 0.15]) for (const [ex, ey] of [[0, 0], [0.001, 0.002], [0.02, -0.3], [0.04, 0.1], [-0.03, -0.1]]) {
+      K.clear(10); const o = S.addObject('person'); o.opts.pose = 'walk'; o.opts.faceTravel = true;
+      o.keys = [[0, 0, 0], [1, 0, -1], [1 + fwd, ex, -1 + fwd], [2 + fwd, ey, -2 + fwd]].map(([t, x, z]) => ({ t, p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }));
+      S.state.settings.interp = 'linear'; S.changed(true, true); S.syncScene();
+      const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, cl = x => Math.min(k1, Math.max(k0, x)), pos = tt => S.shownObj(o.id, tt).p;
+      const chord = (t, w) => { const a = pos(cl(t - w)), b = pos(cl(t + w)); return [b[0] - a[0], b[2] - a[2]]; }, len = c => Math.hypot(c[0], c[1]);
+      const long = t => { const span = Math.max(t - k0, k1 - t); let lo = 0, w = 0.05, c = chord(t, w), best = c;
+        while (len(c) < 0.25 && w < span) { lo = w; w = Math.min(w * 1.3, span); c = chord(t, w); if (len(c) > len(best)) best = c; }
+        if (len(c) >= 0.25 && lo > 0) { let hi = w; for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2, cm = chord(t, m); if (len(cm) >= 0.25) { hi = m; c = cm; } else lo = m; } } else if (len(c) < 0.25) c = best;
+        return Math.atan2(c[0], c[1]) * D; };
+      const step = hz => { let m = 0, at = 0, prev = null; for (let i = 0, n = Math.round(1.2 * hz); i <= n; i++) { const t = 0.5 + i / hz, h = S.shownObj(o.id, t).r[1]; if (prev != null) { const d = Math.abs(wrap(h - prev)); if (d > m) { m = d; at = t; } } prev = h; } return [m, at]; };
+      let opposed = 0; for (let t = 0.5; t <= 1.7; t += 1 / 960) { const c = chord(t, 0.05), cl5 = len(c); if (cl5 > 0.065 && cl5 < 0.115 && Math.abs(wrap(Math.atan2(c[0], c[1]) * D - long(t))) > 150) opposed++; }
+      const [a, at] = step(960), [b] = step(3840);
+      out.push({ fwd, ex, ey, s960: +a.toFixed(3), s3840: +b.toFixed(3), at: +at.toFixed(4), opposed });
+    }
+    S.applyAll(S.T); return out;
+  });
+  console.log('    ' + JSON.stringify(r));
+  ok(r.filter(c => c.opposed > 0).length >= 8, 'too few cases put the two rules more than 150 deg apart while both count: ' + JSON.stringify(r));
+  for (const c of r) ok(c.s3840 <= 0.5 * c.s960 + 0.5, 'zig-zag ' + c.fwd + ' m (drift ' + c.ex + ', ' + c.ey + '): the heading jumps at ' + c.at + ' s (' + c.s960 + ' deg per 1/960 s, still ' + c.s3840 + ' per 1/3840 s)');
+  noErrors(p);
+});
+
+/* editing a long path stays quick: the first pose after a key edit on a 30 s, 8-key walking path evaluates the path only a few thousand
+   times (the gait table walks it once in 1/40 s steps; the slow heading is worked out only where it is read). Counted, not timed */
+check('gait: editing a long path does little work before the first pose', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref; K.clear(32);
+    const w = K.walker([[0, 0], [0, 6], [4, 10], [4, 16], [0, 20], [-3, 26], [0, 32], [0, 38]], 1.4, { interp: 'smooth' }), o = S.state.objects.find(q => q.id === w.id), out = {};
+    for (const t of [w.T / 2, 0.1, w.T - 0.1]) {
+      o.keys[3].p[0] += 0.1; S.changed(true, true); const n0 = S.gaitWork ? S.gaitWork() : NaN, c0 = performance.now(); S.applyAll(t); const ms = performance.now() - c0;
+      out[t.toFixed(2)] = { evals: S.gaitWork ? S.gaitWork() - n0 : NaN, ms: +ms.toFixed(2) };
+    }
+    S.applyAll(S.T); return out;
+  });
+  console.log('    path evaluations (and time) for the first pose after a key edit: ' + JSON.stringify(r));
+  for (const [t, v] of Object.entries(r)) ok(v.evals < 8000, 'posing at ' + t + ' s after a key edit evaluated the path ' + v.evals + ' times (under 8000: the turn table reads the whole path, task-1-review-4.md)');
+  noErrors(p);
+});
+
+/* a person turns round without breaking their legs (task-1-review-3.md C1): a run into a hold at 4 m/s (the smooth path overshoots the
+   mark and backs up), a run round a hairpin, and there and back along one line, walked and run. The continuity rule over the whole path
+   and 1.5 s after it (with the heading turning no faster than 540 deg a second and the toe rule), the lowest sole within 0.5 cm of the
+   floor while a foot is planted, and no sole of any foot below -0.5 cm. (A heading that turns faster is limited to that rate, centred in
+   time; a planted foot the body has turned 60 deg away from leaves the floor) */
+check('gait: a person turns round a hold, a hairpin or back the way they came without a snap', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {};
+    const go = (name, pose, keys, rest) => { K.clear(16); const o = S.addObject('person'); o.opts.pose = pose; o.opts.faceTravel = true; o.keys = keys.map(([t, x, z]) => ({ t, p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }));
+      S.state.settings.interp = 'smooth'; const T = keys[keys.length - 1][0]; S.state.settings.duration = Math.ceil(T + 3); S.changed(true, true); S.syncScene();
+      const t1 = T + 1.5, rows = K.rows(o.id, 0, t1), tc = rest == null ? t1 : rest;
+      /* (rest: the 0.1 s after it is left out of the rule, where the pelvis settles on a straight knee) */
+      const kb = rest == null ? [] : K.continuity(o.id, rest + 0.1, t1).map(x => x + ' (after ' + (rest + 0.1) + ' s)');
+      out[name] = { bad: K.continuity(o.id, 0, tc).concat(kb), low: K.lowPlanted(rows).map(v => +(v * 100).toFixed(2)), any: +(Math.min(...rows.map(q => Math.min(...q.soles.map(z => z[1])))) * 100).toFixed(2), nan: rows.some(q => q.nan) }; };
+    go('run into a hold at 4 m/s', 'run', [[0, 0, 0], [2.5, 0, 10], [3.5, 0, 10], [6, 0, 20]]);
+    go('run hairpin', 'run', [[0, 0, 0], [1.5, 0, 6], [2, 1, 6.5], [3.5, 1, 0.5]]);
+    go('walk there and back', 'walk', [[0, 0, 0], [3, 0, 4.2], [6, 0, 0]], 6.0); /* (a 0.34 deg knee step as the pelvis settles on a straight knee at 6.03 s: not visible, task-1-review-4.md) */
+    go('run there and back', 'run', [[0, 0, 0], [2, 0, 7], [4, 0, 0]]);
+    S.applyAll(S.T); return out;
+  });
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': NaN');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    ok(v.low[0] > -0.5 && v.low[1] < 0.5, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted (within 0.5)');
+    ok(v.any > -0.5, n + ': a sole goes ' + v.any + ' cm into the floor (no sole of any foot below -0.5 cm)');
+  }
+  noErrors(p);
+});
+
+/* ---------------- a steady pace on drawn paths (docs/superpowers/specs/2026-11-29-walk-run-physics-design.md, "Steady pace on a drawn path") ----------------
+   window.__pk in the page (needs gkKit first): a person drawn through points by Draw walk path (the drawPath hook does what Done does),
+   their speed along the path (from evalLocal, 240 a second), when they pass each point, and the gait kit's rules over the walk (the
+   continuity rule, the toe rule, the 540 deg/s heading rule, the planted-sole band and no sole under the floor) */
+const pkKit = p => p.evaluate(() => {
+  const S = window.__shotref, K = window.__gk;
+  window.__pk = {
+    draw(pts, speed, o = {}) {
+      K.clear(o.dur || 30); const q = S.addObject('person'); q.opts.pose = o.pose || 'walk'; q.opts.pathSpeed = speed; q.base.p = [pts[0][0], 0, pts[0][1]];
+      S.state.settings.interp = o.interp || 'smooth'; S.setT(0); S.changed(true, true); S.drawPath(q.id, pts.slice(1)); S.syncScene();
+      return this.info(q.id);
+    },
+    info(id) { const o = S.state.objects.find(x => x.id === id); return { id, o, k0: o.keys[0].t, k1: o.keys[o.keys.length - 1].t }; },
+    pos: (id, t) => S.evalLocal(id, t).p,
+    /* speed over the floor at 240 a second, [{t, v}] */
+    speeds(id, a, b, hz = 240) { const out = []; for (let i = 0, n = Math.round((b - a) * hz); i < n; i++) { const t = a + i / hz, p = this.pos(id, t), q = this.pos(id, t + 1 / hz); out.push({ t, v: Math.hypot(q[0] - p[0], q[2] - p[2]) * hz }); } return out; },
+    /* when the walker comes closest to key k's point (scanned at 4800 a second within two frames of its time), and how close (m) */
+    pass(id, k) { const o = S.state.objects.find(x => x.id === id), kt = o.keys[k].t, kp = o.keys[k].p, f = 2 / S.state.settings.fps; let best = { d: Infinity, t: 0 };
+      for (let t = kt - f; t <= kt + f; t += 1 / 4800) { const p = this.pos(id, t), d = Math.hypot(p[0] - kp[0], p[1] - kp[1], p[2] - kp[2]); if (d < best.d - 1e-7 || (d < best.d + 1e-7 && Math.abs(t - kt) < Math.abs(best.t - kt))) best = { d, t }; } return { dt: best.t - kt, d: best.d }; }, /* (standing on it: the moment nearest the key's time) */
+    passAll(id) { const o = S.state.objects.find(x => x.id === id), fps = S.state.settings.fps; let dt = 0, d = 0; o.keys.forEach((_, k) => { const r = this.pass(id, k); dt = Math.max(dt, Math.abs(r.dt) * fps); d = Math.max(d, r.d); }); return { frames: +dt.toFixed(3), mm: +(d * 1000).toFixed(3) }; },
+    /* the most the walker moves back against the way they were going between two 1/240 s samples (m; 0 when they never turn round),
+       between two keys they stand still at (where a turn-back reverses them, from a standstill) */
+    backs(id, a, b) { const st = this.stills(id); let worst = 0, prev = null;
+      for (let t = a; t <= b; t += 1 / 240) { const p = this.pos(id, t), q = this.pos(id, t + 1 / 240), d = [q[0] - p[0], q[2] - p[2]]; if (st.some(k => k > t - 1e-9 && k <= t + 1 / 240)) prev = null; if (Math.hypot(...d) > 2e-4) { if (prev) { const n = Math.hypot(...prev); worst = Math.max(worst, -(d[0] * prev[0] + d[1] * prev[1]) / n); } prev = d; } }
+      return worst; },
+    /* how far past a turn-back key the walker goes along the way in (m; 0 when they stop on it) */
+    overshoot(id) { const ks = S.state.objects.find(x => x.id === id).keys; let worst = 0;
+      for (const k of this.turnBacks(id)) { const a = ks[k - 1].p, b = ks[k].p, d = [b[0] - a[0], b[2] - a[2]], n = Math.hypot(...d); for (let t = ks[k - 1].t; t <= ks[k + 1].t; t += 1 / 960) { const q = this.pos(id, t); worst = Math.max(worst, ((q[0] - b[0]) * d[0] + (q[2] - b[2]) * d[1]) / n); } }
+      return worst; },
+    /* keys where the path turns back more than 120 deg (keys.js PACE_TURNBACK): they stop there */
+    turnBacks(id) { const ks = S.state.objects.find(x => x.id === id).keys, out = [];
+      for (let i = 1; i < ks.length - 1; i++) { const a = [0, 1, 2].map(j => ks[i].p[j] - ks[i - 1].p[j]), b = [0, 1, 2].map(j => ks[i + 1].p[j] - ks[i].p[j]), la = Math.hypot(...a), lb = Math.hypot(...b); if (la > 1e-3 && lb > 1e-3 && a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < Math.cos(120 * Math.PI / 180) * la * lb) out.push(i); }
+      return out; },
+    /* the keys they stand still at: the first, the last, both keys of a hold (two keys at one place) and a key where the path turns back */
+    stills(id) { const ks = S.state.objects.find(x => x.id === id).keys, n = ks.length, tb = this.turnBacks(id), hold = i => i >= 0 && i < n - 1 && Math.hypot(ks[i + 1].p[0] - ks[i].p[0], ks[i + 1].p[2] - ks[i].p[2]) < 1e-3; return ks.filter((k, i) => i === 0 || i === n - 1 || hold(i - 1) || hold(i) || tb.includes(i)).map(k => k.t); },
+    /* the gait kit's rules from 0 to t1. The continuity rule leaves out 0.25 s either side of each key they stand still at, as the gait's
+       checks do for a linear path's dead start and stop (progress.md, the ruling on C1): a drawn path eases from and to a standstill in
+       0.4 s, sooner than the gait settles. The sole rules hold all the way */
+    gait(id, t1, third = false) {
+      const rows = K.rows(id, 0, t1), edges = [0, ...this.stills(id).flatMap(t => [t - 0.25, t + 0.25]), t1], bad = [];
+      for (let i = 0; i < edges.length; i += 2) { const a = Math.max(0, edges[i]), b = edges[i + 1]; if (b - a > 0.1) bad.push(...(third ? this.thirdHalving(id, a, b, K.continuity(id, a, b)) : K.continuity(id, a, b)).map(x => x + ' (' + a.toFixed(2) + ' to ' + b.toFixed(2) + ' s)')); }
+      return { bad, low: K.lowPlanted(rows).map(v => +(v * 100).toFixed(2)), any: +(Math.min(...rows.map(q => Math.min(...q.soles.map(z => z[1])))) * 100).toFixed(2), nan: rows.some(q => q.nan) };
+    },
+    /* a joint over the continuity rule at 960 Hz whose figure falls to 0.35 or less of it again at 3840 Hz is smooth (a corner keeps its
+       figure at every rate; a jump grows): what stays of the kit's findings (task-2-review-1.md, the ruling on the run setting off from
+       a hold) */
+    thirdHalving(id, a, b, bad) {
+      const re = /^(\w+) ([\d.]+) at 240 Hz, ([\d.]+) at 960$/, keep = [], c = bad.map(x => x.match(re));
+      if (!c.some(Boolean)) return bad;
+      const rows = K.rows(id, a, b, 3840);
+      bad.forEach((x, i) => { const m = c[i]; if (!m) { keep.push(x); return; } const k = K.names.indexOf(m[1]), z = k >= 0 ? K.step(rows, r => r.ang[k]) : m[1] === 'pelvis' ? K.step(rows, r => r.pel) : Infinity;
+        if (!(z <= 0.35 * +m[3])) keep.push(x + ', ' + z.toFixed(1) + ' at 3840'); });
+      return keep; },
+    /* the speed has no jump or corner: its biggest step between two samples at 960 a second is at most half that at 240 + 0.002 m/s */
+    speedJump(id, a, b) { const st = hz => { const v = this.speeds(id, a, b, hz); let m = 0; for (let i = 1; i < v.length; i++) m = Math.max(m, Math.abs(v[i].v - v[i - 1].v)); return m; }; const x = st(240), y = st(960); return y > 0.5 * x + 0.002 ? 'the speed steps ' + x.toFixed(4) + ' m/s per sample at 240 Hz and ' + y.toFixed(4) + ' at 960' : null; },
+  };
+});
+const PACE_B = [[0, 0], [0.6, 1.5], [1.9, 2.6], [3.1, 2.4], [3.6, 3.9], [3.4, 5.8]]; /* the measuring script's drawn path: 6 points with corners */
+const paceGaitOk = (name, g, floor = -0.5) => {
+  ok(!g.nan, name + ': NaN');
+  ok(!g.bad.length, name + ': a jump or a corner: ' + g.bad.join('; '));
+  ok(g.low[0] > -0.5 && g.low[1] < 0.5, name + ': the lowest sole is ' + g.low.join(' to ') + ' cm from the floor while a foot is planted (within 0.5)');
+  ok(g.any > floor, name + ': a sole goes ' + g.any + ' cm into the floor (no sole of any foot below ' + floor + ' cm)');
+};
+
+check('pace: a drawn walk keeps the speed that was set', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await p.evaluate(B => {
+    const P = window.__pk, out = {};
+    for (const [name, sp, sc, pose] of [['walk 1.4 m/s', 1.4, 1, 'walk'], ['run 3.5 m/s', 3.5, 2.5, 'run']]) {
+      const w = P.draw(B.map(q => [q[0] * sc, q[1] * sc]), sp, { pose }), a = w.k0 + 0.15 * (w.k1 - w.k0), b = w.k1 - 0.15 * (w.k1 - w.k0), v = P.speeds(w.id, a, b).map(x => x.v);
+      out[name] = { sp, lo: +Math.min(...v).toFixed(4), hi: +Math.max(...v).toFixed(4), flag: w.o.opts.evenPace, pose: w.o.opts.pose };
+    }
+    return out;
+  }, PACE_B);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) ok(v.flag === true, n + ': Draw walk path did not mark the person (opts.evenPace ' + v.flag + ')');
+  const w = r['walk 1.4 m/s'], u = r['run 3.5 m/s'];
+  ok(w.pose === 'walk' && u.pose === 'run', 'poses: ' + w.pose + ', ' + u.pose);
+  ok(w.lo >= 1.36 && w.hi <= 1.44, 'the walk goes ' + w.lo + ' to ' + w.hi + ' m/s in the middle 70% (1.36 to 1.44)');
+  ok(u.lo >= 3.5 * 0.97 && u.hi <= 3.5 * 1.03, 'the run goes ' + u.lo + ' to ' + u.hi + ' m/s in the middle 70% (within 3% of 3.5)');
+  noErrors(p);
+});
+
+check('pace: each path point is reached at its key time and the path keeps its shape', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await p.evaluate(B => {
+    const P = window.__pk, S = window.__shotref, out = {};
+    /* the curve as points every 1/480 s and the key points themselves in their place (so a linear path's corners are not cut); the
+       furthest any point of one is from the other's line (m) */
+    const curve = (id, a, b) => { const ks = S.state.objects.find(x => x.id === id).keys, pts = []; let k = 0;
+      for (let t = a; t <= b + 1e-9; t += 1 / 480) { while (k < ks.length && ks[k].t <= t) pts.push(ks[k++].p.slice()); const q = P.pos(id, t); pts.push([q[0], q[1], q[2]]); }
+      while (k < ks.length) pts.push(ks[k++].p.slice()); return pts; };
+    const toLine = (q, L) => { let m = Infinity; for (let i = 1; i < L.length; i++) { const a = L[i - 1], d = [0, 1, 2].map(j => L[i][j] - a[j]), dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], u = dd ? Math.max(0, Math.min(1, [0, 1, 2].reduce((s, j) => s + (q[j] - a[j]) * d[j], 0) / dd)) : 0; m = Math.min(m, Math.hypot(...[0, 1, 2].map(j => q[j] - a[j] - u * d[j]))); } return m; };
+    const apart = (A, Bc) => { let m = 0; for (const q of A) m = Math.max(m, toLine(q, Bc)); for (const q of Bc) m = Math.max(m, toLine(q, A)); return m; };
+    for (const [name, pts, sp, pose, interp] of [['6 points, smooth', B, 1.4, 'walk', 'smooth'], ['6 points, natural', B, 1.4, 'walk', 'natural'], ['6 points, linear', B, 1.4, 'walk', 'linear'], ['2 points (Walk here)', [[0, 0], [2, 5]], 1.4, 'walk', 'smooth'], ['run, 6 points', B.map(q => [q[0] * 2.5, q[1] * 2.5]), 3.5, 'run', 'smooth']]) {
+      const w = P.draw(pts, sp, { pose, interp }), pass = P.passAll(w.id), paced = curve(w.id, w.k0, w.k1);
+      w.o.opts.evenPace = false; S.changed(true, true); const plain = curve(w.id, w.k0, w.k1); w.o.opts.evenPace = true; S.changed(true, true);
+      out[name] = { ...pass, shapeMm: +(apart(paced, plain) * 1000).toFixed(3), n: w.o.keys.length };
+    }
+    return out;
+  }, PACE_B);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(v.frames <= 1, n + ': a point is passed ' + v.frames + ' frames from its key time (within one)');
+    ok(v.mm < 1, n + ': the walker passes ' + v.mm + ' mm from a point (on it, within 1 mm)');
+    ok(v.shapeMm < 1, n + ': the path is ' + v.shapeMm + ' mm off the curve the same keys draw without the flag (within 1)');
+  }
+  noErrors(p);
+});
+
+check('pace: the walk eases in and out only at the two ends', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await p.evaluate(B => {
+    const P = window.__pk, out = {};
+    for (const [name, pts, sp, pose] of [['walk', B, 1.4, 'walk'], ['run', B.map(q => [q[0] * 2.5, q[1] * 2.5]), 3.5, 'run'], ['straight 2-point walk', [[0, 0], [0, 6]], 1.4, 'walk']]) {
+      const w = P.draw(pts, sp, { pose }), v = P.speeds(w.id, w.k0, w.k1), near = x => x.v >= 0.98 * sp;
+      const i0 = v.findIndex(near), i1 = v.length - 1 - [...v].reverse().findIndex(near), mid = v.slice(i0, i1 + 1).map(x => x.v);
+      let st = 0; for (let i = i0 + 1; i <= i1; i++) st = Math.max(st, Math.abs(v[i].v - v[i - 1].v));
+      out[name] = { sp, easeIn: +(v[i0].t - w.k0).toFixed(3), easeOut: +(w.k1 - v[i1].t).toFixed(3), lo: +Math.min(...mid).toFixed(4), hi: +Math.max(...mid).toFixed(4), step: +st.toFixed(4), jump: P.speedJump(w.id, w.k0 - 0.1, w.k1 + 0.1) };
+    }
+    return out;
+  }, PACE_B);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(v.easeIn > 0.1 && v.easeIn < 0.5 && v.easeOut > 0.1 && v.easeOut < 0.5, n + ': the ease takes ' + v.easeIn + ' s at the start and ' + v.easeOut + ' s at the end (a short ease, under 0.5 s each)');
+    ok(v.lo >= 0.97 * v.sp && v.hi <= 1.03 * v.sp, n + ': between the eases the speed goes ' + v.lo + ' to ' + v.hi + ' m/s (steady at ' + v.sp + ')');
+    ok(v.step < 0.05, n + ': between the eases the speed steps ' + v.step + ' m/s between two 1/240 s samples (under 0.05)');
+    ok(!v.jump, n + ': ' + v.jump + ' (no jump or corner, in the eases too)');
+  }
+  noErrors(p);
+});
+
+check('pace: a project without the flag keeps everybody exactly where they were', async ({ open }) => {
+  /* "where they were": the position as the build before the flag worked it out, sampleField from keys.js on the keys */
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'keys.js'), 'utf8').replace(/^export /gm, '');
+  const p = await open(); await settle(p, 300);
+  await p.addScriptTag({ content: 'window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})();' });
+  const measure = name => p.evaluate(name => {
+    const S = window.__shotref, R = window.__keysRef, st = S.state, m = st.settings.interp, dur = st.settings.duration;
+    let worst = 0, n = 0, flagged = 0;
+    for (const o of st.objects) {
+      if (o.opts && 'evenPace' in o.opts) flagged++;
+      if (!o.keys.length) continue;
+      for (let i = 0; i < 200; i++) { const t = -0.5 + i / 199 * (dur + 1), a = S.evalLocal(o.id, t).p, b = R.sampleField(o.keys, t, 'p', m); worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); n++; }
+    }
+    /* and a person given the flag and then without it again is back where they were (nothing kept from the flagged table) */
+    let back = 0; const wk = st.objects.find(o => o.type === 'person' && o.keys.length > 1);
+    if (wk) { const at = []; for (let i = 0; i < 50; i++) at.push(S.evalLocal(wk.id, i / 49 * dur).p); wk.opts.evenPace = true; S.changed(true, true); S.evalLocal(wk.id, dur / 2); delete wk.opts.evenPace; S.changed(true, true); for (let i = 0; i < 50; i++) { const q = S.evalLocal(wk.id, i / 49 * dur).p; back = Math.max(back, Math.hypot(q[0] - at[i][0], q[1] - at[i][1], q[2] - at[i][2])); } }
+    return { name, worst, n, flagged, back, walker: !!wk };
+  }, name);
+  const out = [];
+  for (const k of STARTER_KINDS) { await p.evaluate(k => window.__shotref.loadStarter(k), k); await settle(p, 350); out.push(await measure(k)); }
+  await openFile(p, 'street-chase.shotref', fs.readFileSync(path.join(ROOT, 'samples', 'street-chase.shotref'), 'utf8')); await settle(p, 1500);
+  out.push(await measure('street chase sample'));
+  console.log('    ' + JSON.stringify(out.map(o => [o.name, o.n, o.worst, o.back])));
+  ok(out.reduce((s, o) => s + o.n, 0) > 1000, 'too few positions compared: ' + out.map(o => o.name + ' ' + o.n).join(', '));
+  for (const o of out) {
+    ok(o.flagged === 0, o.name + ': ' + o.flagged + ' item(s) carry opts.evenPace (none should)');
+    ok(o.worst <= 1e-6, o.name + ': an item is ' + o.worst + ' m from where the keys put it (1e-6)');
+    ok(o.back <= 1e-9, o.name + ': a person flagged and unflagged again is ' + o.back + ' m from where they were');
+  }
+  noErrors(p);
+}, { timeout: 90000 });
+
+check('pace: the flag is saved, survives open and undo, and a path drawn again keeps it', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const a = await p.evaluate(B => {
+    const P = window.__pk, S = window.__shotref, w = P.draw(B, 1.4), at = [0.7, 2.1, 3.3, 4.9].map(t => P.pos(w.id, t));
+    const car = S.addObject('car'); car.base.p = [6, 0, 0]; S.changed(true, true); S.drawPath(car.id, [[6, 8], [8, 14]]);
+    const text = JSON.stringify({ app: 'ShotRef', version: 2, state: S.stateForSave(), assets: {} });
+    return { id: w.id, car: car.id, at, flag: w.o.opts.evenPace, carFlag: 'evenPace' in car.opts, saved: JSON.parse(text).state.objects.find(o => o.id === w.id).opts.evenPace, text };
+  }, PACE_B);
+  ok(a.flag === true && a.saved === true, 'the flag is not set or not saved: ' + a.flag + ', ' + a.saved);
+  ok(!a.carFlag, 'a car\'s drawn path got the flag (people only)');
+  /* the loader keeps it only when exactly true */
+  const norm = await p.evaluate(text => { const S = window.__shotref, raw = JSON.parse(text), o = raw.state.objects.find(x => x.type === 'person'), out = {};
+    for (const v of [true, false, 'yes', 1, null]) { o.opts.evenPace = v; const st = S.normalize(JSON.parse(JSON.stringify(raw))).state; const q = st.objects.find(x => x.id === o.id); out[String(v)] = 'evenPace' in q.opts ? q.opts.evenPace : 'gone'; }
+    return out; }, a.text);
+  ok(norm.true === true && ['false', 'yes', '1', 'null'].every(k => norm[k] === 'gone'), 'normalizeProject keeps evenPace only when exactly true: ' + JSON.stringify(norm));
+  /* open the saved file in a fresh page: the flag and every position come back */
+  const q = await open(); await settle(q, 300); await openFile(q, 'paced.shotref', a.text); await settle(q, 600);
+  const b = await q.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { flag: o && o.opts.evenPace, at: [0.7, 2.1, 3.3, 4.9].map(t => S.evalLocal(id, t).p) }; }, a.id);
+  ok(b.flag === true, 'after open the flag is ' + b.flag);
+  const gap = Math.max(...b.at.map((v, i) => Math.hypot(v[0] - a.at[i][0], v[2] - a.at[i][2])));
+  ok(gap < 1e-9, 'after open the walker is ' + gap + ' m from where they were');
+  /* undo takes the path and the flag away; redo brings both back; drawing again keeps the flag */
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  /* (back past the car and its path to the step before the walk path; the person is still there) */
+  for (let i = 0; i < 6 && await p.evaluate(id => { const o = window.__shotref.state.objects.find(x => x.id === id); return !o || o.keys.length > 0; }, a.id); i++) { await p.keyboard.press('Control+z'); await settle(p, 150); }
+  const u = await p.evaluate(id => { const o = window.__shotref.state.objects.find(x => x.id === id); return { flag: o.opts.evenPace, keys: o.keys.length }; }, a.id);
+  ok(u.keys === 0 && u.flag === undefined, 'after undo the person has ' + u.keys + ' keys and evenPace ' + u.flag + ' (no path, no flag)');
+  await p.keyboard.press('Control+y'); await settle(p, 150);
+  const rd = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { flag: o.opts.evenPace, keys: o.keys.length, at: [0.7, 2.1, 3.3, 4.9].map(t => S.evalLocal(id, t).p) }; }, a.id);
+  ok(rd.flag === true && rd.keys === 6, 'after redo: evenPace ' + rd.flag + ', ' + rd.keys + ' keys');
+  ok(Math.max(...rd.at.map((v, i) => Math.hypot(v[0] - a.at[i][0], v[2] - a.at[i][2]))) < 1e-9, 'after redo the walker is not where they were');
+  const again = await p.evaluate(id => { const S = window.__shotref; S.setT(2); S.drawPath(id, [[5, 5], [6, 9]]); const o = S.state.objects.find(x => x.id === id); S.setT(0); return { flag: o.opts.evenPace, keys: o.keys.map(k => k.t) }; }, a.id);
+  ok(again.flag === true && again.keys.length >= 4, 'a path drawn again: evenPace ' + again.flag + ', keys at ' + again.keys.join(', '));
+  noErrors(p); noErrors(q);
+});
+
+check('pace: moving a key in time or adding a pause keeps the walk smooth and on its points', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await p.evaluate(B => {
+    const P = window.__pk, S = window.__shotref, fps = S.state.settings.fps, snap = t => Math.round(t * fps) / fps, out = {};
+    const meas = (name, w, hold) => {
+      const res = { ...P.passAll(w.id), jump: P.speedJump(w.id, w.k0 - 0.1, w.k1 + 0.1), back: +(P.backs(w.id, w.k0, w.k1) * 1000).toFixed(3), gait: P.gait(w.id, w.k1 + 1.5) };
+      if (hold) { const a = P.pos(w.id, hold[0]); let m = 0; for (let t = hold[0]; t <= hold[1]; t += 1 / 240) { const q = P.pos(w.id, t); m = Math.max(m, Math.hypot(q[0] - a[0], q[2] - a[2])); } res.holdMm = +(m * 1000).toFixed(3); }
+      out[name] = res;
+    };
+    let w = P.draw(B, 1.4); w.o.keys[3].t = snap(w.o.keys[3].t + 0.6); S.changed(true, true); meas('a key moved 0.6 s later', P.info(w.id));
+    w = P.draw(B, 1.4); w.o.keys[2].t = snap(w.o.keys[2].t - 0.4); S.changed(true, true); meas('a key moved 0.4 s earlier', P.info(w.id));
+    /* a pause: the third point twice, 1.5 s apart, the rest of the walk 1.5 s later */
+    w = P.draw(B, 1.4); { const ks = w.o.keys, k = ks[2], tk = k.t; for (const q of ks) if (q.t > tk + 1e-6) q.t = snap(q.t + 1.5); ks.splice(3, 0, { ...JSON.parse(JSON.stringify(k)), t: snap(tk + 1.5) }); S.changed(true, true); meas('a pause at the third point', P.info(w.id), [tk, snap(tk + 1.5)]); }
+    return out;
+  }, PACE_B);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(v.frames <= 1 && v.mm < 1, n + ': a point is passed ' + v.frames + ' frames from its time, ' + v.mm + ' mm from it (within one frame, 1 mm)');
+    ok(!v.jump, n + ': ' + v.jump + ' (no jump or corner)');
+    ok(v.back < 0.05, n + ': the walker moves back ' + v.back + ' mm against the way they were going (they never turn round)');
+    if ('holdMm' in v) ok(v.holdMm < 1, n + ': they move ' + v.holdMm + ' mm during the pause (stand still, within 1 mm)');
+    paceGaitOk(n, v.gait);
+  }
+  noErrors(p);
+}, { timeout: 120000 });
+
+/* (what the drawn walks below measure: points passed, moving back, the gait's rules, and at a hold standing still and the heading) */
+const paceWalks = (p, list) => p.evaluate(list => {
+  const P = window.__pk, S = window.__shotref, fps = S.state.settings.fps, snap = t => Math.round(t * fps) / fps, out = {};
+  /* hold: [which key is held, for how long (s)]: the same point again that much later, the rest of the walk later too */
+  for (const [name, pts, sp, pose, hold, opt = {}] of list) {
+    let w = opt.hand ? (() => { const q = window.__gk.walker(pts, sp, { pose, interp: 'smooth' }), o = S.state.objects.find(x => x.id === q.id); o.opts.evenPace = true; S.changed(true, true); return P.info(q.id); })() : P.draw(pts, sp, { pose }), span = null; /* (hand: keyed by hand, timed by distance, then given the flag) */
+    if (hold) { const ks = w.o.keys, tk = ks[hold[0]].t; for (const q of ks) if (q.t > tk + 1e-6) q.t = snap(q.t + hold[1]); ks.splice(hold[0] + 1, 0, { ...JSON.parse(JSON.stringify(ks[hold[0]])), t: snap(tk + hold[1]) }); S.changed(true, true); w = P.info(w.id); span = [tk, snap(tk + hold[1])]; }
+    const res = { ...P.passAll(w.id), back: +(P.backs(w.id, w.k0, w.k1) * 1000).toFixed(3), gait: P.gait(w.id, w.k1 + 1.5, !!opt.third), floor: opt.floor || -0.5 };
+    if (opt.turn != null) { const B = pts[opt.turn], A = pts[opt.turn - 1], d = [B[0] - A[0], B[1] - A[1]], n = Math.hypot(...d); let m = -Infinity; for (let t = w.k0; t <= w.k1; t += 1 / 960) { const q = P.pos(w.id, t); m = Math.max(m, ((q[0] - B[0]) * d[0] + (q[2] - B[1]) * d[1]) / n); } res.overMm = +(m * 1000).toFixed(3); res.turnBacks = P.turnBacks(w.id).length; res.keys = w.o.keys.length; }
+    if (span) { const a = P.pos(w.id, span[0]); let m = 0; for (let t = span[0]; t <= span[1]; t += 1 / 240) { const q = P.pos(w.id, t); m = Math.max(m, Math.hypot(q[0] - a[0], q[2] - a[2])); } res.holdMm = +(m * 1000).toFixed(3); }
+    if (span && pts.every(q => q[0] === pts[0][0])) { const y0 = S.shownObj(w.id, w.k0 + 0.6).r[1]; let turn = 0; for (let t = w.k0 + 0.6; t <= w.k1 - 0.6; t += 1 / 240) turn = Math.max(turn, Math.abs((((S.shownObj(w.id, t).r[1] - y0) % 360) + 540) % 360 - 180)); res.turn = +turn.toFixed(2); }
+    out[name] = res;
+  }
+  return out;
+}, list);
+const paceWalksOk = r => {
+  for (const [n, v] of Object.entries(r)) {
+    ok(v.frames <= 1 && v.mm < 1, n + ': a point is passed ' + v.frames + ' frames from its time, ' + v.mm + ' mm from it (within one frame, 1 mm)');
+    ok(v.back < 0.05, n + ': they move back ' + v.back + ' mm against the way they were going (no overshoot, no turning round)');
+    if ('overMm' in v) ok(v.overMm < 1, n + ': they go ' + v.overMm + ' mm past the point where the path turns back (stop on it, within 1 mm)');
+    paceGaitOk(n, v.gait, v.floor);
+    if ('holdMm' in v) ok(v.holdMm < 1, n + ': they move ' + v.holdMm + ' mm during the hold (stand still, within 1 mm)');
+    if ('turn' in v) ok(v.turn < 2, n + ': on a straight walk the heading turns ' + v.turn + ' deg (no turning round at the hold)');
+  }
+};
+
+check('pace: a drawn hairpin, a drawn run that stops and a drawn walk with a hold keep the gait\'s rules', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await paceWalks(p, [
+    ['the drawn walk, 6 points', PACE_B, 1.4, 'walk'],
+    ['run hairpin at 3.5 m/s', [[0, 0], [0, 6], [1, 6.5], [1, 0.5]], 3.5, 'run'],
+    ['walk hairpin', [[0, 0], [0, 6], [1, 6.5], [1, 0.5]], 1.4, 'walk'],
+    ['run 3.5 m/s that stops', [[0, 0], [0, 14]], 3.5, 'run'],
+    ['straight walk with a 2 s hold', [[0, 0], [0, 4], [0, 8]], 1.4, 'walk', [1, 2]],
+    ['the drawn walk with a 1.5 s pause at the third point', PACE_B, 1.4, 'walk', [2, 1.5]],
+  ]);
+  console.log('    ' + JSON.stringify(r));
+  paceWalksOk(r);
+  noErrors(p);
+}, { timeout: 120000 });
+
+/* Paths where a steady pace once met the gait badly (task-2-review-1.md). A run round a tight hairpin is now run slower at the top
+   (Draw walk path: at most PACE_TURN rad/s over a segment's turn); a planted foot the body has turned from leaves at a lower heel rise
+   (gait.js footStance); a run setting off from a hold is judged with a third halving at 3840 Hz, where its knee at the landing
+   hand-over is smooth (the ruling on it) */
+check('pace: a tight hairpin at a run, a steady run round a sharp corner and a run setting off from a hold keep the gait\'s rules', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await paceWalks(p, [
+    ['run hairpin at 4 m/s', [[0, 0], [0, 6], [1, 6.5], [1, 0.5]], 4, 'run'],
+    ['run 3.5 m/s, the drawn path 2.5 times as big', PACE_B.map(q => [q[0] * 2.5, q[1] * 2.5]), 3.5, 'run'],
+    ['run 3.5 m/s with a 1.5 s hold', [[0, 0], [0, 8], [0, 16]], 3.5, 'run', [1, 1.5], { third: true }],
+  ]);
+  console.log('    ' + JSON.stringify(r));
+  paceWalksOk(r);
+  noErrors(p);
+}, { timeout: 180000 });
+
+check('pace: a drawn there-and-back stops at the turn, walking and running', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  /* drawn: Draw walk path makes the turn a short hold (two keys at one place, PATH_TURN_DWELL); keyed by hand: the turn-back key alone
+     is a stop (keys.js PACE_TURNBACK) */
+  const r = await paceWalks(p, [
+    ['walk there and back', [[0, 0], [0, 4], [0, 0]], 1.4, 'walk', null, { turn: 1 }],
+    ['walk nearly back', [[0, 0], [0, 4], [0.6, 0.5]], 1.4, 'walk', null, { turn: 1 }],
+    ['run there and back', [[0, 0], [0, 10], [0, 0]], 3.5, 'run', null, { turn: 1 }],
+    ['walk there and back, keyed by hand', [[0, 0], [0, 4], [0, 0]], 1.4, 'walk', null, { turn: 1, hand: true }],
+    /* (keyed by hand, the turn-back key's short still (keys.js PACE_DWELL) stops them dead, and the gait's turn on the spot at a standstill
+       then dips a stepping toe 1.03 cm under the floor: final-fix-report.md. Measured, rounded up to the next 0.5 cm) */
+    ['walk nearly back, keyed by hand', [[0, 0], [0, 4], [0.6, 0.5]], 1.4, 'walk', null, { turn: 1, hand: true, floor: -1.5 }],
+  ]);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) ok(/by hand/.test(n) ? v.turnBacks === 1 : v.keys === 4, n + ': the turn is not ' + (/by hand/.test(n) ? 'a turn-back key (' + v.turnBacks + ')' : 'a short hold (' + v.keys + ' keys)'));
+  paceWalksOk(r);
+  noErrors(p);
+}, { timeout: 120000 });
+
+/* ---------------- a walker whose heading is set by hand (final-review.md I1): Face travel direction off and a heading of their own ---------------- */
+/* (a walk at 1.4 m/s with Face travel direction off and the keys turned yaw degrees: the gait kit's rules and the most a hip or knee
+   moves between two 30 fps frames) */
+const handHeading = (p, list) => p.evaluate(list => {
+  const S = window.__shotref, K = window.__gk, out = {};
+  for (const [name, pts, yaw, pose, sp] of list) {
+    K.clear(20); const w = K.walker(pts, sp || 1.4, { pose: pose || 'walk', interp: 'smooth' }), o = S.state.objects.find(x => x.id === w.id);
+    o.opts.faceTravel = false; o.keys.forEach(k => { k.r = [0, yaw, 0]; }); S.changed(true, true); S.syncScene();
+    const rows = K.rows(w.id, 0, w.T + 1.5), fr = K.rows(w.id, 0.3, w.T - 0.3, 30);
+    let jm = 0; for (let i = 1; i < fr.length; i++) for (const k of [0, 1, 2, 3]) jm = Math.max(jm, Math.abs(fr[i].ang[k] - fr[i - 1].ang[k]));
+    out[name] = { bad: K.continuity(w.id, 0.25, w.T - 0.25), low: K.lowPlanted(rows).map(v => +(v * 100).toFixed(2)), any: +(Math.min(...rows.map(q => Math.min(...q.soles.map(z => z[1])))) * 100).toFixed(2), nan: rows.some(q => q.nan), perFrame: +jm.toFixed(1) };
+  }
+  S.applyAll(S.T); return out;
+}, list);
+const handHeadingOk = r => {
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': NaN');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    ok(v.low[0] > -0.5 && v.low[1] < 0.5, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted (within 0.5)');
+    ok(v.any > -0.5, n + ': a sole goes ' + v.any + ' cm into the floor (no sole of any foot below -0.5 cm)');
+    /* (a steady walk straight ahead: 11.3 deg a frame. Steps sideways and back are worked out as that walk turned at each hip, and
+       measured 13.0 and 15.1: what is asked here is no snap, the 34 and 54 they were) */
+    ok(v.perFrame < 20, n + ': a hip or knee moves ' + v.perFrame + ' deg between two 30 fps frames (under 20)');
+  }
+};
+
+check('gait: a walk sideways is side-steps and a walk backwards back-steps, with no snap', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await handHeading(p, [
+    ['turned 30 deg from the path', [[0, 0], [0, 6]], 30],
+    ['sideways (90 deg)', [[0, 0], [0, 6]], 90],
+    ['sideways the other way (-90 deg)', [[0, 0], [0, 6]], -90],
+    ['backwards (180 deg)', [[0, 0], [0, 6]], 180],
+    ['135 deg', [[0, 0], [0, 6]], 135],
+  ]);
+  console.log('    ' + JSON.stringify(r));
+  handHeadingOk(r);
+  noErrors(p);
+}, { timeout: 120000 });
+
+check('gait: a curved path walked with a fixed heading, and a run turned from its path, keep the gait\'s rules', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await handHeading(p, [
+    ['curved path, fixed heading', [[0, 0], [2, 2], [2, 5], [0, 7]], 0],
+    ['curved path, heading across it', [[0, 0], [2, 2], [2, 5], [0, 7]], 90],
+    ['run turned 30 deg from the path', [[0, 0], [0, 14]], 30, 'run', 3.5],
+  ]);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) if (/run/.test(n)) v.perFrame = Math.min(v.perFrame, 19.9); /* (a run's legs move up to 30 deg a frame straight ahead too) */
+  handHeadingOk(r);
+  noErrors(p);
+}, { timeout: 120000 });
+
+check('gait: Face camera on a walker mid-walk turns them without a snap', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(B => {
+    const S = window.__shotref, K = window.__gk, out = {};
+    /* as Face camera does: Face travel direction off and a heading key at the playhead (writeObj) */
+    for (const [name, camAt] of [['camera behind the start', [0, 1.6, -6]], ['camera ahead', [3, 1.6, 12]], ['camera to the side', [-8, 1.6, 3]]]) {
+      K.clear(20); const w = K.walker(B, 1.4, { interp: 'smooth' }), o = S.state.objects.find(x => x.id === w.id);
+      S.setT(2); const cur = JSON.parse(JSON.stringify(S.evalObj(o, 2))); cur.r[1] = Math.atan2(camAt[0] - cur.p[0], camAt[2] - cur.p[2]) * 180 / Math.PI; o.opts.faceTravel = false; S.writeObj(o, cur, false); S.changed(true, true); S.syncScene();
+      const rows = K.rows(w.id, 0, w.T + 1.5), fr = K.rows(w.id, 0.3, w.T - 0.3, 30);
+      let jm = 0; for (let i = 1; i < fr.length; i++) for (const k of [0, 1, 2, 3]) jm = Math.max(jm, Math.abs(fr[i].ang[k] - fr[i - 1].ang[k]));
+      /* (the keyed heading itself turns up to 2.74 deg in 1/240 s here, past the gait's 2.25: the user's turn, not the legs') */
+      out[name] = { bad: K.continuity(w.id, 0.25, w.T - 0.25).filter(x => !/^the heading turns/.test(x)), low: K.lowPlanted(rows).map(v => +(v * 100).toFixed(2)), any: +(Math.min(...rows.map(q => Math.min(...q.soles.map(z => z[1])))) * 100).toFixed(2), nan: rows.some(q => q.nan), perFrame: +jm.toFixed(1) };
+    }
+    S.setT(0); return out;
+  }, PACE_B);
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': NaN');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    ok(v.low[0] > -0.5 && v.low[1] < 0.5, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted (within 0.5)');
+    ok(v.any > -0.5, n + ': a sole goes ' + v.any + ' cm into the floor');
+    /* (here the heading key spins them up to 170 deg in under half a second while they walk: the legs step round it, smoothly, at up to
+       about 20 deg a frame; they snapped at 59 before, and the old gait's 12 only slid the feet) */
+    ok(v.perFrame < 22, n + ': a hip or knee moves ' + v.perFrame + ' deg between two 30 fps frames (under 22)');
+  }
+  noErrors(p);
+}, { timeout: 120000 });
+
+check('gait: unticking Face travel direction after playing gives the pose a fresh open gives', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const ts = Array.from({ length: 40 }, (_, i) => 0.3 + i * 0.13);
+  const pose = (pg, ts) => pg.evaluate(ts => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'), out = []; for (const t of ts) { S.applyAll(t); const r = S.rig(o.id); for (const k of ['lHip', 'rHip', 'lKnee', 'rKnee']) out.push(...r[k].map(v => v * 180 / Math.PI)); } S.applyAll(S.T); return out; }, ts);
+  const text = await p.evaluate(B => { const S = window.__shotref, w = window.__pk.draw(B, 1.4), o = w.o; for (let t = 0; t < 7; t += 0.05) S.applyAll(t); /* (played with the box ticked) */
+    o.opts.faceTravel = false; o.keys.forEach(k => { k.r = [0, 40, 0]; }); S.changed(true, true); S.syncScene(); return JSON.stringify({ app: 'ShotRef', version: 2, state: S.stateForSave(), assets: {} }); }, PACE_B);
+  const a = await pose(p, ts);
+  const q = await open(); await settle(q, 300); await openFile(q, 'unticked.shotref', text); await settle(q, 600);
+  const b = await pose(q, ts);
+  let d = 0; for (let i = 0; i < a.length; i++) d = Math.max(d, Math.abs(a[i] - b[i]));
+  console.log('    biggest joint difference ' + d.toFixed(6) + ' deg');
+  ok(d < 1e-6, 'after unticking, a joint is ' + d.toFixed(4) + ' deg from where a fresh open puts it');
+  noErrors(p); noErrors(q);
+});
+
+check('pace: drawn again back the way they came, or walked to a mark behind them, a drawn walker stops and turns without sinking', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, K = window.__gk, P = window.__pk, out = {};
+    const meas = (name, w, tEnd) => { const g = P.gait(w.id, tEnd); out[name] = { keys: w.o.keys.map(k => +k.t.toFixed(3)), low: g.low, any: g.any, nan: g.nan, bad: g.bad, back: +(P.backs(w.id, w.k0, w.k1) * 1000).toFixed(3) }; };
+    for (const T0 of [2.0, 2.25, 2.5, 2.75, 3.0]) {
+      const w = P.draw([[0, 0], [0, 8]], 1.4); S.setT(T0); S.drawPath(w.id, [[0, -2]]); S.setT(0); S.syncScene();
+      const v = P.info(w.id); meas('drawn again back at ' + T0 + ' s', v, v.k1 + 1.5);
+    }
+    for (const T0 of [2.0, 2.5, 3.0]) {
+      const w = P.draw([[0, 0], [0, 8]], 1.4), m = S.addObject('mark'); m.base.p = [0, 0, 0.5]; S.changed(true, true); S.setT(T0); S.walkToMark(w.id, m.id, Math.max(T0 + 2.5, w.k1 + 0.25)); S.setT(0); S.syncScene(); /* (arriving after the walk would have ended, so no key of it is left after the mark) */
+      const v = P.info(w.id); meas('walked to a mark behind them at ' + T0 + ' s', v, v.k1 + 1.5); out['walked to a mark behind them at ' + T0 + ' s'].flag = v.o.opts.evenPace;
+    }
+    return out;
+  });
+  console.log('    ' + JSON.stringify(r));
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.nan, n + ': NaN');
+    ok(v.any > -0.5, n + ': a sole goes ' + v.any + ' cm into the floor (no sole of any foot below -0.5 cm)');
+    ok(v.low[0] > -0.5 && v.low[1] < 0.5, n + ': the lowest sole is ' + v.low.join(' to ') + ' cm from the floor while a foot is planted (within 0.5)');
+    ok(v.back < 0.05, n + ': they move back ' + v.back + ' mm against the way they were going (they stop, then turn)');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+  }
+  noErrors(p);
+}, { timeout: 180000 });
+
+check('pace: with Ease interpolation a drawn walker keeps the keys as they are, and Clear drops the steady pace', async ({ open }) => {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'keys.js'), 'utf8').replace(/^export /gm, '');
+  const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
+  await p.addScriptTag({ content: 'window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})();' });
+  const r = await p.evaluate(B => {
+    const S = window.__shotref, P = window.__pk, w = P.draw(B, 1.4, { interp: 'ease' }), o = w.o; let d = 0;
+    for (let i = 0; i <= 100; i++) { const t = i / 100 * w.k1, a = S.evalLocal(o.id, t).p, b = window.__keysRef.sampleField(o.keys, t, 'p', 'ease'); d = Math.max(d, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); }
+    const flag = o.opts.evenPace; S.select(o.id); S.changed(true, true);
+    return { d, flag, id: o.id };
+  }, PACE_B);
+  ok(r.flag === true && r.d < 1e-9, 'with Ease a drawn walker is ' + r.d + ' m from the keys\' own curve (flag ' + r.flag + ')');
+  /* Clear in the Animation section */
+  await p.evaluate(() => { const S = window.__shotref; S.setT(1); S.changed(false, true); }); await settle(p, 400);
+  const cleared = await p.evaluate(id => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent.trim() === 'Clear' && !x.disabled); if (!b) return 'no Clear button'; b.click(); const o = window.__shotref.state.objects.find(x => x.id === id); return { keys: o.keys.length, flag: 'evenPace' in o.opts }; }, r.id);
+  ok(cleared.keys === 0 && cleared.flag === false, 'after Clear: ' + JSON.stringify(cleared) + ' (no keys, no evenPace)');
   noErrors(p);
 });

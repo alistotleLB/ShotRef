@@ -12,6 +12,7 @@ import { NATURAL_MAX, floatOffsets, weightOffsets, lagOffset, springKernel, ride
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
+import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
  * state, assets                  the project and its photos/models: restore, buildState, replaceProject, boot
@@ -380,10 +381,32 @@ const unwrap = (v, ref) => { while (v - ref > 180) v -= 360; while (v - ref < -1
 const parentOf = o => (o && o.parent ? getObj(o.parent) : null);
 const eulerQ = r => new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * D2R, r[1] * D2R, r[2] * D2R, 'YXZ'));
 const quatEuler = q => { const e = new THREE.Euler().setFromQuaternion(q, 'YXZ'); return [e.x * R2D, e.y * R2D, e.z * R2D]; };
+let pathEvals = 0; /* how many times a path has been evaluated (the gaitWork test hook: work, not time) */
 function evalLocal(o, t) {
   if (!o.keys.length) return o.base;
+  pathEvals++;
   const m = state.settings.interp;
-  return { p: sampleField(o.keys, t, 'p', m), r: sampleField(o.keys, t, 'r', m), s: sampleField(o.keys, t, 's', m) };
+  return { p: evenPaced(o) ? K.pacePoint(paceOf(o, m), t) : sampleField(o.keys, t, 'p', m), r: sampleField(o.keys, t, 'r', m), s: sampleField(o.keys, t, 's', m) };
+}
+/* a steady pace on a drawn walk path (keys.js, paceTable): a person Draw walk path marked with opts.evenPace walks the same curve at one
+   speed per segment, stopping still at a hold. Without the flag nothing changes. The table is kept per person and rebuilt whenever a key's
+   time or place or the interpolation differs from what it was built from (compared value by value, so the order of calls never matters) */
+const evenPaced = o => o.type === 'person' && o.opts && o.opts.evenPace === true && o.keys.length > 1 && PACED_MODES.has(state.settings.interp);
+const PACED_MODES = new Set(['smooth', 'natural', 'linear']); /* (with Ease the user asked for a stop at every key: the keys as they are) */
+const paceCache = new Map(); /* person id -> { m, tol, F (each key's t, x, y, z), tab } */
+function paceOf(o, m) {
+  const ks = o.keys, n = ks.length, c = paceCache.get(o.id);
+  const tol = 0.75 / state.settings.fps; /* (keys.js paceTable: passing a key up to 3/4 of a frame early or late keeps one speed) */
+  if (c && c.m === m && c.tol === tol && c.F.length === 4 * n) {
+    let same = true; const F = c.F;
+    for (let i = 0, j = 0; i < n; i++, j += 4) { const k = ks[i]; if (F[j] !== k.t || F[j + 1] !== k.p[0] || F[j + 2] !== k.p[1] || F[j + 3] !== k.p[2]) { same = false; break; } }
+    if (same) return c.tab;
+  }
+  const F = new Float64Array(4 * n); ks.forEach((k, i) => { F[4 * i] = k.t; F[4 * i + 1] = k.p[0]; F[4 * i + 2] = k.p[1]; F[4 * i + 3] = k.p[2]; });
+  const tab = K.paceTable(ks, m, tol);
+  paceCache.set(o.id, { m, tol, F, tab });
+  if (paceCache.size > 256) for (const id of paceCache.keys()) { if (!getObj(id)) paceCache.delete(id); }
+  return tab;
 }
 /* the pose an object has inside its own parent as drawn: with the walking-direction turn and the seat of a pose change */
 function localShown(o, t) {
@@ -510,7 +533,7 @@ function headRigFor(o) {
   return headRig;
 }
 /* how person o's head has moved at time t from its standing rest, in their own space before their scale: a rest point x goes to q x + p;
-   hp is where the head joint itself is, and soft the same delta as the point of view rides it (see below) */
+   hp is where the head joint itself is, and soft the delta the point of view rides (see below) */
 function headDelta(o, t) {
   const key = Math.round(t * 1e6), tq = key / 1e6;
   if (headCacheRev !== editRev || headCacheId !== o.id) { headCache.clear(); headCacheRev = editRev; headCacheId = o.id; }
@@ -523,22 +546,8 @@ function headDelta(o, t) {
     return { hp: h.p.clone(), p: h.p.sub(rig.rest.p.clone().applyQuaternion(q)), q };
   };
   d = at(info);
-  /* softened: the stride's own sway taken out, everything else kept. A walk or a run is periodic in the distance walked (its phase,
-     poseValues): the side-to-side turn of the head goes one way on one step and the other way on the next, while the bob comes twice
-     a stride. So the head is posed again half a stride on and a quarter stride on, at the same moment:
-     - rotation: halfway between now and half a stride on. The wobble cancels exactly at any pace; a turn to what they look at, a pose
-       change or Look around is the same in both, so it arrives in full and on time.
-     - position: three quarters now, one quarter a quarter stride on. The bob comes out at half its size (a walk's 6 cm gives about 3),
-       the sway a little less; sitting, ducking and standing are not periodic and move the eyes in full.
-     Not walking, it is the head itself. A pure function of t, no time window: the lens stays at the drawn head. */
-  const def = POSES[actLayer(o, tq).cur.pose];
-  if (def && def.loco && info.moving && info.dist != null) {
-    const step = def.stride * P.H / 1.75, half = at({ ...info, dist: info.dist + step / 2 }), quarter = at({ ...info, dist: info.dist + step / 4 });
-    const q = d.q.clone(), s = half.q.dot(q) < 0 ? -1 : 1;
-    q.set(q.x + half.q.x * s, q.y + half.q.y * s, q.z + half.q.z * s, q.w + half.q.w * s).normalize();
-    const hp = d.hp.clone().lerp(quarter.hp, 0.25);
-    d.soft = { p: hp.sub(rig.rest.p.clone().applyQuaternion(q)), q };
-  } else d.soft = { p: d.p, q: d.q };
+  /* (the point of view rides the head as drawn: the gait keeps the head level and looking ahead (gait.js turns the neck against the
+     pelvis and chest), so a walk or a run only carries it up and down and a little from side to side, as eyes are carried) */
   if (headCache.size >= HEAD_CACHE_MAX) headCache.clear();
   headCache.set(key, d);
   return d;
@@ -547,7 +556,7 @@ function headDelta(o, t) {
 function mountFrame(t) {
   const m = mountObj(); if (!m) { if (headRig) dropHeadRig(); return null; }
   const s = shownObj(m, t), p = new THREE.Vector3().fromArray(s.p), q = eulerQ(s.r);
-  if (state.camera.mountSpot === 'eyes' && m.type === 'person') { const d = headDelta(m, t).soft; p.add(_hv.copy(d.p).multiply(_hs.fromArray(s.s)).applyQuaternion(q)); q.multiply(d.q); }
+  if (state.camera.mountSpot === 'eyes' && m.type === 'person') { const d = headDelta(m, t); p.add(_hv.copy(d.p).multiply(_hs.fromArray(s.s)).applyQuaternion(q)); q.multiply(d.q); }
   else if (headRig) dropHeadRig();
   return { p, q };
 }
@@ -1477,18 +1486,14 @@ function buildPerson(o) {
   return { root, person: P, aimY: 0.82 * H };
 }
 
-const STAND = { spine: [2, 0, 0], neck: [0, 0, 0], lSh: [3, 7, 0], rSh: [3, 7, 0], lEl: [10, 0], rEl: [10, 0], lHip: [0, 1], rHip: [0, 1], lKnee: 2, rKnee: 2, flat: 1 };
-const sw = (v, p = 1.5) => Math.pow(Math.max(0, v), p);
+/* the gait fields (gait.js): pelvis turn, body place, rise (the lowest sole's height: a run's flight), gait (1 for a walk or run) and the
+   ankles' offset from the flat-foot rule; every other pose leaves them at 0, so a blend scales them by the gait's share */
+const STAND = { spine: [2, 0, 0], neck: [0, 0, 0], lSh: [3, 7, 0], rSh: [3, 7, 0], lEl: [10, 0], rEl: [10, 0], lHip: [0, 1], rHip: [0, 1], lKnee: 2, rKnee: 2, flat: 1, pelvis: [0, 0, 0], body: [0, 0, 0], gait: 0, rise: 0, lAnk: 0, rAnk: 0 };
 const POSES = {
   stand: { label: 'Stand', f: () => ({}) },
-  walk: { label: 'Walk', anim: true, loco: true, cadence: 0.9, stride: 1.45, minSpeed: 0.4, f: ph => {
-    const s = Math.sin(ph), c = Math.cos(ph), s2 = -s, c2 = -c;
-    return { spine: [4, 5 * s, 0], neck: [-3, -4 * s, 0], lHip: [24 * s, 2], rHip: [24 * s2, 2], lKnee: 5 + 48 * sw(c), rKnee: 5 + 48 * sw(c2), lSh: [-20 * s, 7], rSh: [-20 * s2, 7], lEl: [18 + 12 * Math.max(0, -s)], rEl: [18 + 12 * Math.max(0, -s2)] };
-  } },
-  run: { label: 'Run', anim: true, loco: true, cadence: 1.4, stride: 2.6, minSpeed: 1.2, f: ph => {
-    const s = Math.sin(ph), c = Math.cos(ph);
-    return { spine: [13, 8 * s, 0], neck: [-10, -6 * s, 0], lHip: [42 * s + 8, 3], rHip: [-42 * s + 8, 3], lKnee: 22 + 85 * sw(c, 1.2), rKnee: 22 + 85 * sw(-c, 1.2), lSh: [-42 * s, 10], rSh: [42 * s, 10], lEl: [88], rEl: [88], flat: 0.55 };
-  } },
+  /* walking and running come from gait.js (gait: which one); f gets the gait's pose and can lay an arm or the head on top */
+  walk: { label: 'Walk', anim: true, loco: true, gait: 'walk', f: (ph, g) => g },
+  run: { label: 'Run', anim: true, loco: true, gait: 'run', f: (ph, g) => g },
   sit: { label: 'Sit', f: () => ({ spine: [-4, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [22, 10], rSh: [22, 10], lEl: [48], rEl: [48] }) },
   crouch: { label: 'Crouch', f: () => ({ spine: [30, 0, 0], neck: [-22, 0, 0], lHip: [78, 10], rHip: [78, 10], lKnee: 125, rKnee: 125, lSh: [45, 12], rSh: [45, 12], lEl: [60], rEl: [60] }) },
   wave: { label: 'Wave', anim: true, cadence: 1.6, f: ph => ({ rSh: [8, 105, 0], rEl: [10, 42 + 24 * Math.sin(ph)], neck: [-2, -8, 0] }) },
@@ -1508,7 +1513,7 @@ const POSES = {
   /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
   film: { label: 'Film', f: () => ({ rSh: [80, -15, 0], rEl: [87, -12], lSh: [3, 7], lEl: [20], neck: [3, 0, 0] }) },
   /* Walk with the phone at the ear (the head tilt of On phone); standing still it settles into On phone */
-  walkphone: { label: 'Walk on phone', anim: true, loco: true, cadence: 0.9, stride: 1.45, minSpeed: 0.4, rest: () => POSES.phone.f(), f: ph => ({ ...POSES.walk.f(ph), rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0] }) },
+  walkphone: { label: 'Walk on phone', anim: true, loco: true, gait: 'walk', rest: () => POSES.phone.f(), f: (ph, g, gi) => ({ ...g, rSh: [24, 18, 0], rEl: [140, 0], neck: [g.neck[0] + 6 * gi.act, g.neck[1] + 12 * gi.act, g.neck[2]] }) },
 };
 /* poses that are sat in: a seated person keeps their seat (and the car they ride in) when they switch between them */
 const sitPose = p => p === 'sit' || !!(POSES[p] && POSES[p].seat);
@@ -1523,8 +1528,91 @@ function mixPose(a, b, w) {
 }
 const _v = new THREE.Vector3(), _m = new THREE.Matrix4();
 /* the direction (radians, 0 = +Z) an item turns to while it travels along its keys, or null when it should not turn */
-function travelYaw(o, t) {
-  if (!o.opts.faceTravel || o.keys.length < 2) return null;
+/* when slow (see travelYaw), a person faces along the chord of their path from t - w to t + w, the window w growing from 0.05 s until the chord is TURN_CHORD long
+   (or the path's ends are reached: then the longest chord found). Walking, that is about +-0.09 s; through a hold or a slow creep the
+   window widens, so the heading turns smoothly from the way they came in to the way they leave, and a few centimetres of drift past
+   a mark (a smooth path through two keys at one place) never turns them round. The window is found exactly (bisection), so the
+   heading moves continuously with t. Cars and other items keep the fixed window */
+const TURN_CHORD = 0.25;
+function personYaw(o, t, k0, k1, pos) {
+  const chord = w => { const a = pos(clamp(t - w, k0, k1)), b = pos(clamp(t + w, k0, k1)); return [b[0] - a[0], b[2] - a[2]]; };
+  const len = c => Math.hypot(c[0], c[1]), span = Math.max(t - k0, k1 - t);
+  let lo = 0, w = 0.05, c = chord(w), best = c;
+  while (len(c) < TURN_CHORD && w < span) { lo = w; w = Math.min(w * 2, span); c = chord(w); if (len(c) > len(best)) best = c; }
+  if (len(c) >= TURN_CHORD && lo > 0) { /* the smallest window that reaches the length, between lo and w */
+    let hi = w; for (let i = 0; i < 9; i++) { const m = (lo + hi) / 2, cm = chord(m); if (len(cm) >= TURN_CHORD) { hi = m; c = cm; } else lo = m; }
+  } else if (len(c) < TURN_CHORD) c = best;
+  return len(c) > 1e-5 ? Math.atan2(c[0], c[1]) : null;
+}
+/* the same, read from a table kept on the person's gait table (which is rebuilt whenever the keys change): a row every 1/60 s from half a
+   second before the first key to half a second after the last (a slow heading turns over tenths of a second), each worked out only when first read (only a person slower than a walk
+   reads it, so a long path costs only the rows near its slow parts), read through Catmull-Rom, unwrapped against its neighbours. A
+   moment with no direction keeps the nearest one before it (else after). Rows are a function of the keys alone, so it does not matter
+   which are filled first */
+const YAW_DT = 1 / 60;
+function personYawAt(o, t, k0, k1, pos) {
+  const g = gaitTable(o);
+  if (!g.yawTab) { const t0 = k0 - 0.5, N = Math.ceil((k1 + 0.5 - t0) / YAW_DT); g.yawTab = { t0, N, Y: new Float64Array(N + 1).fill(NaN) }; }
+  const { t0, N, Y } = g.yawTab;
+  const raw = i => { if (Number.isNaN(Y[i])) { const y = personYaw(o, t0 + i * YAW_DT, k0, k1, pos); Y[i] = y == null ? Infinity : y; } return Y[i]; }; /* (Infinity: no direction) */
+  const row = i => { const y = raw(i); if (y !== Infinity) return y; for (let j = i - 1; j >= 0; j--) if (raw(j) !== Infinity) return Y[j]; for (let j = i + 1; j <= N; j++) if (raw(j) !== Infinity) return Y[j]; return 0; };
+  const near = (y, ref) => ref + ((((y - ref + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
+  const x = clamp((t - t0) / YAW_DT, 0, N), i = Math.min(N - 1, Math.floor(x)), u = x - i;
+  const p1 = row(i), p0 = near(row(Math.max(0, i - 1)), p1), p2 = near(row(i + 1), p1), p3 = near(row(Math.min(N, i + 2)), p2), u2 = u * u, u3 = u2 * u;
+  return 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
+}
+/* a person's heading by the chords (dx, dz: the +-0.05 s one): today's rule while they move at a walk (that chord at least 12 cm), the
+   long chord when slower (under 6 cm: a hold, a creep, a drift past a mark), the two blended between along the short way round. Where
+   the two point more than 90 degrees apart (a reversal at walking pace) the long chord alone counts, fading from 60 degrees apart: the
+   short way round flips side only at 180 degrees, where the blend then has no weight, so it never jumps there */
+function personRawYaw(o, t, k0, k1, pos, dx, dz, direct) {
+  const c = Math.hypot(dx, dz), k = sstepJ(0.06, 0.12, c);
+  if (k >= 1) return Math.atan2(dx, dz);
+  const hl = direct ? personYaw(o, t, k0, k1, pos) : personYawAt(o, t, k0, k1, pos); if (hl == null) return null; if (k <= 0) return hl; /* (direct: the long chord worked out here, not read from its table: the turn table reads each moment once) */
+  const h0 = Math.atan2(dx, dz);
+  let d = h0 - hl; d -= 2 * Math.PI * Math.round(d / (2 * Math.PI)); return hl + d * k * sstepJ(0, 0.5, Math.cos(d));
+}
+/* a person turns no faster than TURN_RATE: where the chords turn quicker (a path that backs up past a mark turns them round in a few
+   milliseconds; a sharp corner in a tenth of a second) the heading follows a version of them limited to that rate, the same limit run
+   forwards and backwards in time and the two averaged (so the turn is centred on when the path turns, starting before and ending after),
+   Worked out once per change of the keys on the gait table's rows (its positions give the +-0.05 s chord
+   two rows either side), so it stays a function of the keys. Away from such a turn the heading is the chords' exactly (weight m, 1 within
+   a quarter second of where the limit changed anything, 0 beyond) */
+const TURN_RATE = 536 * D2R; /* (rad/s) */
+function turnTable(o, k0, k1, pos) {
+  const g = gaitTable(o); if (g.turn) return g.turn;
+  const { N, dt, T, PX, PZ } = g, Y = new Float64Array(N + 1); let last = null;
+  for (let i = 0; i <= N; i++) {
+    if (i && T[i] > k1 + 0.05) { Y[i] = Y[i - 1]; continue; } /* (before the first key and after the last the chords no longer change: every one runs from the path's end) */
+    if (i && T[i] < k0 - 0.05 && T[i - 1] < k0 - 0.05) { Y[i] = Y[i - 1]; continue; }
+    const tt = Math.max(T[i], k0 - 0.05), a = Math.max(0, i - 2), b = Math.min(N, i + 2), y = personRawYaw(o, tt, k0, k1, pos, PX[b] - PX[a], PZ[b] - PZ[a], true);
+    Y[i] = y == null ? (last ?? 0) : last == null ? y : last + ((((y - last + Math.PI) % TAU_) + TAU_) % TAU_) - Math.PI; last = Y[i];
+  }
+  const c = TURN_RATE * dt, Fw = new Float64Array(N + 1), Bw = new Float64Array(N + 1), Lm = new Float64Array(N + 1);
+  Fw[0] = Y[0]; for (let i = 1; i <= N; i++) Fw[i] = clamp(Y[i], Fw[i - 1] - c, Fw[i - 1] + c);
+  Bw[N] = Y[N]; for (let i = N - 1; i >= 0; i--) Bw[i] = clamp(Y[i], Bw[i + 1] - c, Bw[i + 1] + c);
+  for (let i = 0; i <= N; i++) Lm[i] = (Fw[i] + Bw[i]) / 2;
+  const smooth = (A, m) => { const out = new Float64Array(N + 1); for (let i = 0; i <= N; i++) { let s = 0, ws = 0; for (let j = -m; j <= m; j++) { const w = 0.5 + 0.5 * Math.cos(Math.PI * j / (m + 1)), k = clamp(i + j, 0, N); s += w * A[k]; ws += w; } out[i] = s / ws; } return out; };
+  const Ls = Lm, I = new Float64Array(N + 1); let any = false;
+  for (let i = 0; i <= N; i++) if (Math.abs(Lm[i] - Y[i]) > 0.005) { I[i] = 1; any = true; }
+  const W = any ? smooth(I, Math.round(0.25 / dt)) : I, M = new Float64Array(N + 1); for (let i = 0; i <= N; i++) M[i] = sstepJ(0, 0.4, W[i]);
+  g.turn = { t0: T[0], dt, N, Ls, M, any };
+  return g.turn;
+}
+function personHeading(o, t, k0, k1, pos, raw) {
+  if (raw == null) return raw;
+  const tb = turnTable(o, k0, k1, pos); if (!tb.any) return raw;
+  /* (read through a quadratic B-spline on the rows: smooth, and it never turns faster than the rows do, where Catmull-Rom overshot) */
+  const { t0, dt, N, Ls, M } = tb, y = clamp((t - t0) / dt, 0, N) - 0.5, i = Math.floor(y), u = y - i;
+  const cr = A => { const p0 = A[clamp(i, 0, N)], p1 = A[clamp(i + 1, 0, N)], p2 = A[clamp(i + 2, 0, N)]; return 0.5 * (1 - u) * (1 - u) * p0 + (0.5 + u - u * u) * p1 + 0.5 * u * u * p2; };
+  const m = clamp(cr(M), 0, 1); if (m <= 0) return raw;
+  let d = cr(Ls) - raw; d -= TAU_ * Math.round(d / TAU_); return raw + d * m;
+}
+function travelYaw(o, t) { return o.opts.faceTravel ? pathYaw(o, t) : null; }
+/* the way an item is going along its path at time t (radians), whatever it faces: what Face travel direction turns it to; null when
+   it has nowhere to go */
+function pathYaw(o, t) {
+  if (o.keys.length < 2) return null;
   const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t;
   if (k1 - k0 < 1e-3) return null;
   let path = 0; for (let i = 1; i < o.keys.length; i++) path += Math.hypot(o.keys[i].p[0] - o.keys[i - 1].p[0], o.keys[i].p[2] - o.keys[i - 1].p[2]);
@@ -1532,6 +1620,7 @@ function travelYaw(o, t) {
   const pos = tt => evalLocal(o, tt).p;
   const a = pos(clamp(t - 0.05, k0, k1)), b = pos(clamp(t + 0.05, k0, k1));
   let dx = b[0] - a[0], dz = b[2] - a[2];
+  if (o.type === 'person' && path >= TURN_CHORD) return personHeading(o, t, k0, k1, pos, personRawYaw(o, t, k0, k1, pos, dx, dz));
   if (Math.hypot(dx, dz) < 1e-4) {
     const tt = clamp(t, k0, k1);
     const a2 = pos(clamp(tt - 0.3, k0, k1)), b2 = pos(clamp(tt + 0.3, k0, k1));
@@ -1539,7 +1628,8 @@ function travelYaw(o, t) {
   }
   return Math.hypot(dx, dz) > 1e-5 ? Math.atan2(dx, dz) : null;
 }
-/* how a keyed item is moving at time t (relative to its parent): speed and distance walked, for the stride and the wheels */
+/* how a keyed item is moving at time t (relative to its parent): speed and distance walked, for the wheels; for a person also the
+   gait's phase and their speed in their own size (lspeed: what the legs move at, scale taken out) */
 function personMotion(o, t) {
   const res = { yaw: null, speed: 0, dist: null, moving: false };
   if (o.keys.length < 2) return res;
@@ -1553,6 +1643,11 @@ function personMotion(o, t) {
   const a = pos(ta), b = pos(tb);
   res.speed = tb > ta ? Math.hypot(b[0] - a[0], b[2] - a[2]) / (tb - ta) : 0;
   res.yaw = travelYaw(o, t);
+  if (o.type === 'person') {
+    const g = gaitTable(o), r = g.at(t);
+    res.dist = r.dist; res.phase = r.phase; res.lspeed = r.v; res.gait = g;
+    return res;
+  }
   const tc = clamp(t, k0, k1), dt = 1 / 40;
   let d = 0, prev = pos(k0);
   for (let tt = k0 + dt; tt < tc; tt += dt) { const q = pos(tt); d += Math.hypot(q[0] - prev[0], q[2] - prev[2]); prev = q; }
@@ -1560,6 +1655,200 @@ function personMotion(o, t) {
   res.dist = d;
   return res;
 }
+/* ---- the gait along a person's path: walked once in 1/40 s steps from the first key to the last (as the old stride did), giving the
+   distance, their speed in their own size and the gait's phase, which turns with the distance over the stride at that speed (gait.js)
+   and starts with the left foot planted mid-stance. A pure function of the keys, the interpolation, the person's height and their poses
+   over time, cached by those (any change of them rebuilds it), never by the order of calls. ---- */
+const GAIT_DT = 1 / 40, GAIT_PRE = 0.3, GAIT_TAIL = 3, GAIT_SOFT = 0.2, GAIT_START = 0.3, TAU_ = Math.PI * 2;
+const sstepJ = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
+const gaitCache = new Map(); /* person id -> table */
+/* the gait (gait.js kind) a pose walks or runs with, or null */
+const gaitKind = pose => (POSES[pose] && POSES[pose].gait) || null;
+/* the gait kind at time t: the current pose's ('walk' or 'run'), or, while a walk changes into a run or back, a number between (0 walk,
+   1 run) so the two blend inside one gait with one set of feet; null when the current pose is not a gait */
+function gaitMixAt(o, t) {
+  const lay = actLayer(o, t), a = gaitKind(lay.cur.pose), b = lay.prev && lay.w < 1 ? gaitKind(lay.prev.pose) : null;
+  if (!a || !b || a === b) return a;
+  const n = k => (k === 'run' ? 1 : 0);
+  return lerp(n(b), n(a), lay.w);
+}
+/* cycles a second at time t: the current pose's gait, blended with the one before over a pose change */
+function gaitCadence(o, t, v, H) {
+  const lay = actLayer(o, t), a = gaitKind(lay.cur.pose), b = lay.prev && lay.w < 1 ? gaitKind(lay.prev.pose) : null;
+  const ca = cadenceFor(a || b || 'walk', v, H);
+  return b && a ? lerp(cadenceFor(b, v, H), ca, lay.w) : ca;
+}
+function gaitTable(o) {
+  const H = clamp(o.opts.height || 1.75, 0.5, 2.6);
+  const sig = JSON.stringify([o.keys, state.settings.interp, H, o.opts.pose || 'stand', o.acts || null, o.opts.evenPace === true, state.settings.fps, o.opts.faceTravel === true]); /* (the steady pace moves them along the path differently, and how near a key's time it passes the key depends on the frame rate; the toe-offs are worked out from the heading, which Face travel direction decides: a new table, its toe-offs and heading rows) */
+  const old = gaitCache.get(o.id); if (old && old.sig === sig) return old;
+  /* from a little before the first key (the speed is softened across it) to GAIT_TAIL after the last (time for a last step) */
+  const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, t0 = k0 - GAIT_PRE, t1 = k1 + GAIT_TAIL;
+  const N = Math.max(1, Math.ceil((t1 - t0) / GAIT_DT - 1e-9)), dt = (t1 - t0) / N;
+  const T = new Float64Array(N + 1), S = new Float64Array(N + 1), L = new Float64Array(N + 1), V = new Float64Array(N + 1), F = new Float64Array(N + 1), PH = new Float64Array(N + 1);
+  const PX = new Float64Array(N + 1), PZ = new Float64Array(N + 1); /* (where they are: the heading's turn table reads it) */
+  let prev = evalLocal(o, t0);
+  for (let i = 0; i <= N; i++) {
+    const t = t0 + i * dt, q = i ? evalLocal(o, t) : prev; T[i] = t; PX[i] = q.p[0]; PZ[i] = q.p[2];
+    if (i) { const d = Math.hypot(q.p[0] - prev.p[0], q.p[2] - prev.p[2]), sc = Math.sqrt(Math.abs(((q.s[0] + prev.s[0]) / 2) * ((q.s[2] + prev.s[2]) / 2))) || 1; S[i] = S[i - 1] + d; L[i] = L[i - 1] + d / sc; }
+    prev = q;
+  }
+  const raw = new Float64Array(N + 1);
+  for (let i = 1; i < N; i++) raw[i] = (L[i + 1] - L[i - 1]) / (T[i + 1] - T[i - 1]);
+  /* the speed the legs follow: softened over 0.2 s either side (a raised cosine), so a path that sets off or stops at full speed does
+     not snap them (the feet stay planted whatever the speed; this only shapes the steps) */
+  const m = Math.round(GAIT_SOFT / GAIT_DT);
+  for (let i = 0; i <= N; i++) { let a = 0, wsum = 0; for (let j = -m; j <= m; j++) { const w = 0.5 + 0.5 * Math.cos(Math.PI * j / (m + 1)); wsum += w; const k = i + j; if (k >= 0 && k <= N) a += w * raw[k]; } V[i] = a / wsum; }
+  /* the phase: the cadence of that speed. When the speed falls away it keeps turning at the settling cadence until each foot has taken
+     one more step (two more mid-steps), so the trailing foot comes in beside the other, then eases into a resting phase (one foot just
+     landed beside the other) and holds there. A walk sets off from a third of the way into a cycle (the left foot planted mid-stance, the
+     right one stepping), with no settling until it has moved. Integrated in order from the start, so it is still a function of the keys
+     alone */
+  const unsettled = r => { const c = r / TAU_ - gaitRestU, md = ((c % 0.5) + 0.5) % 0.5; return sstepJ(0, 0.06, md) * sstepJ(0, 0.06, 0.5 - md); };
+  const mids = r => Math.floor((r / TAU_ - gaitRestU - 0.25) * 2); /* how many mid-steps a phase has passed */
+  let settled = true, parked = true, passed = 0, mark = 0;
+  const rate = (i, ph) => {
+    const kind = gaitKind(actLayer(o, T[i]).cur.pose) || 'walk', fs = settleCadence(kind, H), fg = settleGate(kind, H), a = gaitCadence(o, T[i], V[i], H);
+    const b = parked ? 0 : fs * (1 - sstepJ(0.3 * fg, 0.6 * fg, a)) * (settled ? unsettled(ph) : 1);
+    return TAU_ * Math.pow(Math.pow(a, 6) + Math.pow(b, 6), 1 / 6); /* the greater, smoothly (a corner in the rate would be one in every joint), and 0 at rest */
+  };
+  PH[0] = TAU_ * GAIT_START; F[0] = rate(0, PH[0]);
+  for (let i = 1; i <= N; i++) {
+    const h = T[i] - T[i - 1], p1 = PH[i - 1] + F[i - 1] * h, f1 = rate(i, p1); PH[i] = PH[i - 1] + (F[i - 1] + f1) / 2 * h;
+    const kind = gaitKind(actLayer(o, T[i]).cur.pose) || 'walk', a = gaitCadence(o, T[i], V[i], H);
+    if (a > 0.6 * settleGate(kind, H)) { settled = parked = false; passed = 0; mark = mids(PH[i]); } /* moving: it will settle afresh when it stops */
+    else if (!settled) { passed = mids(PH[i]) - mark; if (passed >= 2) settled = true; } /* (switches where unsettled() is 1: no jump) */
+    F[i] = rate(i, PH[i]);
+  }
+  const row = t => Math.min(N - 1, Math.max(0, Math.floor((t - t0) / dt)));
+  const g = {
+    sig, k0, k1, H, t0, t1, N, dt, T, PX, PZ, steps: new Map(), /* (steps: each step's toe-off, worked out once when first asked for) */
+    /* distance (parent space, like the old stride), speed (own size) and phase at time t */
+    at(t) {
+      if (t <= t0) return { dist: 0, v: 0, phase: PH[0] };
+      if (t >= t1) return { dist: S[N], v: 0, phase: PH[N] };
+      const i = row(t), h = T[i + 1] - T[i], u = (t - T[i]) / h, q = evalLocal(o, t).p, p0 = evalLocal(o, T[i]).p;
+      const u2 = u * u, u3 = u2 * u; /* the phase between two steps: cubic, with the cadence at both ends as its slope */
+      const phase = (2 * u3 - 3 * u2 + 1) * PH[i] + (u3 - 2 * u2 + u) * h * F[i] + (-2 * u3 + 3 * u2) * PH[i + 1] + (u3 - u2) * h * F[i + 1];
+      const vm = i > 0 ? V[i - 1] : V[i], vp = i + 2 <= N ? V[i + 2] : V[i + 1]; /* the speed: Catmull-Rom through the steps */
+      const v = Math.max(0, 0.5 * ((2 * V[i]) + (-vm + V[i + 1]) * u + (2 * vm - 5 * V[i] + 4 * V[i + 1] - vp) * u2 + (-vm + 3 * V[i] - 3 * V[i + 1] + vp) * u3));
+      return { dist: S[i] + Math.hypot(q[0] - p0[0], q[2] - p0[2]), v, phase };
+    },
+    /* the time the gait reached a phase (one it never reaches, before or after, counts as long before or long after) */
+    timeAt(ph) {
+      if (ph <= PH[0]) return t0 - 1e3;
+      if (ph > PH[N]) return t1 + 1e3;
+      let lo = 0, hi = N; while (hi - lo > 1) { const mm = (lo + hi) >> 1; if (PH[mm] < ph) lo = mm; else hi = mm; }
+      return T[lo] + (ph - PH[lo]) / Math.max(1e-12, PH[hi] - PH[lo]) * (T[hi] - T[lo]);
+    },
+    speedAt(t) { return t <= t0 || t >= t1 ? 0 : g.at(t).v; },
+  };
+  gaitCache.set(o.id, g);
+  if (gaitCache.size > 256) for (const id of gaitCache.keys()) { if (!getObj(id)) gaitCache.delete(id); }
+  return g;
+}
+/* where person o's feet are planted for gait kind at time t, fixed in the world (so a curve or a change of speed keeps them put): each
+   landing is the person's place and heading at that moment plus the gait's step at the speed then. In o's own space at t (and, for a
+   foot in the air, also in its space at its toe-off), as gait.js takes them */
+/* when step n of one foot (side 1 left, -1 right; off its phase offset) leaves the floor, and what its swing starts from, fixed at that
+   moment and read from the path's table alone. The toe-off is the first moment after the landing that its share of the cycle reaches the
+   duty of that moment, or, from mid-stance on, sooner once the heel has risen the gait's `leave` (gait.js: a run's 58 degrees, where
+   its heel stops rising and its knee would have to straighten instead; a walk's 72, which a steady walk does not reach) or the leg could only stay on the foot with the hips brought down more than TO_NEED: a run that
+   slows or speeds up hard, or a sharp corner, leaves its foot behind faster than the steps change, and the foot goes while its knee is
+   still bending, before it is out of reach. And at any time after the landing's first tenth, once the body has turned more than TO_TURN
+   from the foot (a run into a hold or round a hairpin: the leg cannot twist so far), if the step will land again on the path. Found by a
+   scan every TO_SCAN and bisection. There: the stance's foot pitch and knee, and how fast they and the swing's share
+   were changing (one-sided differences over TO_DT), as gait.js's swing wants them (see treadToeOff in gait.js). t: Infinity for a step
+   that does not leave the floor (the steps have come to rest). The gait is that of each moment (a walk becoming a run), not the pose's.
+   Kept per step on the table (any change of the keys rebuilds it), so it
+   never depends on the order of calls */
+/* a rig shape's key for the toe-off records, kept beside the shape (not written onto it: gaitShapeOf hands the same object to gait.js) */
+const shapeKeys = new WeakMap();
+const shapeKey = sh => { let k = shapeKeys.get(sh); if (!k) { k = JSON.stringify(sh); shapeKeys.set(sh, k); } return k; };
+const TO_DT = 2e-4, TO_SCAN = 1 / 60, TO_NEED = 0.01, TO_TURN = 60 * D2R;
+function toeOffAt(o, g, side, off, n, base, sh, rest, A, frameAt, toLocal) {
+  const key = side + '|' + n + '|' + shapeKey(sh) + '|' + JSON.stringify([rest.lHip, rest.lKnee]); /* (not the pose's own gait: a step is the gait of its own moment, so both poses of a walk-run blend get the same step) */
+  let rec = g.steps.get(key);
+  if (rec) return rec;
+  const kindAt = tt => { const km = gaitMixAt(o, tt); return typeof km === 'number' ? km : gaitKind(actLayer(o, tt).cur.pose) || base; };
+  const fs = tt => { const r = g.at(tt); return footStance(kindAt(tt), r.phase, r.v, sh, rest, side, toLocal(A, frameAt(tt))); };
+  const need = TO_NEED * sh.H / 1.75;
+  /* at or above 0: time to leave (the greater of the two reasons, so it is continuous in time) */
+  const lo = Math.max(g.timeAt(off + TAU_ * n), g.t0), hi = Math.min(g.timeAt(off + TAU_ * (n + 1)), g.t1), lands = hi < g.t1;
+  const leave = tt => { const r = g.at(tt), u = (r.phase - off) / TAU_ - n, d = dutyFor(kindAt(tt), r.v, sh.H); if (u >= d) return u - d;
+    let x = u - d;
+    if (lands && u >= 0.1 * d) x = Math.max(x, (Math.abs(toLocal(A, frameAt(tt))[4]) - TO_TURN) * 2); /* (the body has turned away from the foot: its real heading, before any pivot) */
+    if (u < 0.5 * d) return x;
+    const f = fs(tt); return Math.max(x, (f.need - need) * 10, (-f.alpha - f.leave) / 100); };
+  let at = null, still = false;
+  if (leave(lo) >= 0) { at = lo; still = true; } /* (already in the air where the table starts: the person stands still before it) */
+  else for (let x = lo; x < hi; ) {
+    const y = Math.min(hi, x + TO_SCAN);
+    if (leave(y) >= 0) { let p = x, q = y; for (let i = 0; i < 30; i++) { const m = (p + q) / 2; if (leave(m) >= 0) q = m; else p = m; } at = q; break; }
+    x = y;
+  }
+  if (at == null) rec = { t: Infinity };
+  else {
+    const s0 = fs(at), h = TO_DT, ph = tt => (g.at(tt).phase - off) / TAU_ - n, u0 = still ? s0.duty : ph(at);
+    rec = { t: at, u: Math.min(u0, 1 - 1e-3), a: s0.alpha, k: s0.knee, aw: 0, kw: 0, c0: s0.alpha - s0.base, cw: 0 };
+    const ud = (ph(at + h) - ph(at - h)) / (2 * h), wd = ud / (1 - rec.u);
+    if (!still && wd > 1e-3) { /* (a toe-off at a standstill, or before the table starts: nothing is moving) */
+      const s1 = fs(at - h), s2 = fs(at - 2 * h), f1 = fs(at + h), f2 = fs(at + 2 * h);
+      const back = k => (3 * s0[k] - 4 * s1[k] + s2[k]) / (2 * h), fwd = k => (-3 * s0[k] + 4 * f1[k] - f2[k]) / (2 * h);
+      const ad = back('alpha'); rec.aw = ad / wd; rec.kw = back('knee') / wd; rec.cw = (ad - fwd('base')) / wd;
+    }
+  }
+  g.steps.set(key, rec);
+  return rec;
+}
+const FOOT_TURN = 30 * D2R, PIVOT_SAFE = 25 * D2R, PIVOT_MAX = 45 * D2R;
+/* a foot's heading against the body's, softly no further than PIVOT_MAX (exact up to PIVOT_SAFE): beyond, the foot turns with the body */
+const pivotCap = x => { const a = Math.abs(x); return a <= PIVOT_SAFE ? x : Math.sign(x) * (PIVOT_SAFE + (PIVOT_MAX - PIVOT_SAFE) * Math.tanh((a - PIVOT_SAFE) / (PIVOT_MAX - PIVOT_SAFE))); };
+/* how far a foot turns from the body's facing toward the line of a path running rel from it: along the line's nearer end, softly no
+   further than FOOT_TURN, and back to none as the line comes square across the body (where its two ends are as near: no jump) */
+const footTurn = rel => { if (!rel) return 0; const h = rel - Math.PI * Math.round(rel / Math.PI), c = Math.cos(h); return FOOT_TURN * Math.tanh(h / FOOT_TURN) * c * c; };
+function gaitFeet(o, t, kind, base, sh, rest, info) {
+  const g = info.gait, here = localShown(o, t), yaw = here.r[1] * D2R, sx = here.s[0] || 1, sz = here.s[2] || 1;
+  /* a person whose heading is set by hand (Face travel direction off: Face camera, the turn ring) still steps along their path. rel: the
+     way they go against the way they face (0 with the tick box on, where the two are the same). gait.js works the legs out as a walk
+     straight ahead in a frame turned by rel about each hip's line and turns each ankle back (solveLegs): a walk sideways is side-steps,
+     one backwards back-steps. The feet point from the body's facing toward the path's line only as far as a leg turns (footTurn) */
+  const steer = !o.opts.faceTravel;
+  const relAt = (tt, fr) => { if (!steer) return 0; const y = pathYaw(o, tt); if (y == null) return 0; const d = y - fr.yaw; return d - TAU_ * Math.round(d / TAU_); };
+  /* a world placement w = [x, z, the way they went, the foot's real heading less that, side] in o's own space at frame fr: [x, z,
+     heading] as gait.js takes it (in the frame turned by rel, about that foot's hip line), [3] the foot's real heading against the body
+     (the short way round: a heading that crosses 180 degrees is not a turn of the foot), [4] the same before a pivot, and steered [5] the
+     turn between the way the leg steps and the way its foot points (gait.js footStance) */
+  const toLocal = (w, fr) => {
+    const dx = w[0] - fr.p[0], dz = w[1] - fr.p[2], c = Math.cos(fr.yaw), s = Math.sin(fr.yaw);
+    let x = (dx * c - dz * s) / fr.sx, z = (dx * s + dz * c) / fr.sz;
+    if (fr.rel) { const cr = Math.cos(fr.rel), sr = Math.sin(fr.rel), px = w[4] * sh.hipX, u = x - px; x = px + u * cr - z * sr; z = u * sr + z * cr; }
+    const y = w[2] - fr.yaw - fr.rel, yr = w[2] + w[3] - fr.yaw, yw = yr - TAU_ * Math.round(yr / TAU_);
+    const yv = y - TAU_ * Math.round(y / TAU_);
+    if (!steer) return [x, z, yv, yw, yw];
+    const yc = pivotCap(yw), m = yv + fr.rel - yc; return [x, z, yv, yc, yw, m - TAU_ * Math.round(m / TAU_)]; /* ([5]: how far the way the leg steps is turned from the way its foot points) */ /* (steered, a planted foot pivots on the spot once the body turns past what the leg can: Face camera turns them round mid-stride) */
+  };
+  const frameAt = tt => { const l = localShown(o, tt), fr = { p: l.p, yaw: l.r[1] * D2R, sx: l.s[0] || 1, sz: l.s[2] || 1 }; fr.rel = relAt(tt, fr); return fr; };
+  const now = { p: here.p, yaw, sx, sz }; now.rel = relAt(t, now);
+  /* the world (parent space) placement of a landing at phase ph */
+  const landing = (ph, side) => {
+    const tl = g.timeAt(ph), fr = frameAt(tl), km = gaitMixAt(o, tl), st = footPlace(km == null ? kind : km, g.speedAt(tl), sh, rest); /* (each landing as the gait of its own moment had it: a walk's, a run's or a mix of the two) */
+    let x = side * st[0], z = st[1];
+    if (fr.rel) { const cr = Math.cos(fr.rel), sr = Math.sin(fr.rel), px = side * sh.hipX, u = x - px; x = px + u * cr + z * sr; z = -u * sr + z * cr; } /* (turned by rel about its hip's line) */
+    x *= fr.sx; z *= fr.sz;
+    const c = Math.cos(fr.yaw), s = Math.sin(fr.yaw);
+    return [fr.p[0] + x * c + z * s, fr.p[2] - x * s + z * c, fr.yaw + fr.rel, fr.rel ? footTurn(fr.rel) - fr.rel : 0, side];
+  };
+  const out = steer && now.rel ? { rel: now.rel, straight: footTurn(now.rel) } : {}; /* (straight: the real heading of a foot pointing the way they go) */
+  for (const [side, off, name] of [[1, 0, 'l'], [-1, Math.PI, 'r']]) {
+    const c = (info.phase - off) / TAU_, n = Math.floor(c), A = landing(off + TAU_ * n, side);
+    const to = toeOffAt(o, g, side, off, n, base, sh, rest, A, frameAt, toLocal);
+    if (t < to.t) { out[name] = { a: toLocal(A, now) }; continue; } /* (still down: the stance gait.js works out) */
+    out[name] = { a: toLocal(A, now), at: toLocal(A, frameAt(to.t)), b: toLocal(landing(off + TAU_ * (n + 1), side), now), to };
+  }
+  return out;
+}
+
 /* ---- pose changes over time: o.acts = [{t, pose, at?}] sorted by time; o.opts.pose is the starting pose ---- */
 const ACT_BLEND = 0.45; /* seconds a change of pose takes to blend */
 const actList = o => (o.acts && o.acts.length ? o.acts : null);
@@ -1586,16 +1875,21 @@ function actPlace(o, tr, lay) {
   out.p = src.p.map((v, i) => lerp(v, dst.p[i], lay.w)); out.r[1] = lerp(src.yaw, turn(src.yaw, dst.yaw), lay.w);
   return out;
 }
-/* the joint angles for one pose at one moment */
+/* the numbers gait.js needs from a mannequin, read from its joints as built */
+const gaitShapeOf = P => P.gaitShape || (P.gaitShape = shapeOf({ H: P.H, hip: P.lHip.position.toArray(), thigh: -P.lKnee.position.y, shin: -P.lAnk.position.y, heel: P.soles[0].position.toArray(), toe: P.soles[1].position.toArray() }));
+/* the joint angles for one pose at one moment. A walking or running pose comes from gait.js: along a path with the phase of the
+   distance walked and the feet planted in the world; standing still (no path), on the spot at the Action speed. Hardly moving, it
+   fades into its rest pose (Walk on phone keeps the phone up) */
 function poseValues(def, P, o, t, info) {
-  let ph, w = 1;
-  if (def.loco && info.moving) {
-    ph = info.dist / (def.stride * P.H / 1.75) * Math.PI * 2;
-    w = clamp(info.speed / def.minSpeed, 0, 1);
-  } else ph = t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2;
-  let a = fullPose(def.f(ph));
-  if (w < 1) a = mixPose(fullPose(def.rest ? def.rest() : {}), a, w); /* a loco pose that is hardly moving settles into its rest pose (Walk on phone keeps the phone up) */
-  return a;
+  if (!def.gait) return fullPose(def.f(t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2));
+  const sh = gaitShapeOf(P), rest = fullPose(def.rest ? def.rest() : {});
+  let phase, speed, feet = null;
+  const km = gaitMixAt(o, t), kind = typeof km === 'number' ? km : def.gait; /* (a walk becoming a run: both poses get the same blended legs) */
+  if (info.moving && info.gait) { phase = info.phase; speed = info.lspeed; feet = gaitFeet(o, t, kind, def.gait, sh, rest, info); }
+  else { const tp = treadPlay(kind, P.H, o.opts.speed); speed = tp.speed; phase = t * tp.rate * Math.PI * 2; }
+  const g = gaitPose(kind, phase, speed, sh, { rest, feet });
+  P.gaitLast = { phase, stride: g.info.stride, speed, planted: { l: !!g.info.planted.l, r: !!g.info.planted.r } };
+  return fullPose(def.f(phase, g.pose, g.info));
 }
 /* ---- eyeline: where a person looks (o.opts.lookAt = 'camera' | another object's id) ---- */
 const _lookV = new THREE.Vector3();
@@ -1609,9 +1903,11 @@ function lookPoint(o, t, camPos) {
   return _lookV.set(tr.p[0], tr.p[1] + (v && v.aimY != null ? v.aimY : 0.5) * tr.s[1], tr.p[2]);
 }
 function posePerson(P, o, t, info, camPos) {
-  const lay = actLayer(o, t);
+  const lay = actLayer(o, t); P.gaitLast = null;
   let a = poseValues(POSES[lay.cur.pose] || POSES.stand, P, o, t, info);
+  const gl = P.gaitLast; /* what gaitInfo reports: the current pose's gait */
   if (lay.prev && lay.w < 1) a = mixPose(poseValues(POSES[lay.prev.pose] || POSES.stand, P, o, t, info), a, lay.w);
+  P.gaitLast = gl;
   const R = (j, x, y, z) => j.rotation.set(x * D2R, y * D2R, z * D2R);
   R(P.spine, a.spine[0], a.spine[1] || 0, a.spine[2] || 0);
   R(P.neck, a.neck[0], a.neck[1] || 0, a.neck[2] || 0);
@@ -1619,18 +1915,34 @@ function posePerson(P, o, t, info, camPos) {
   R(P.rSh, -a.rSh[0], -(a.rSh[2] || 0), -(a.rSh[1] || 0));
   R(P.lEl, -a.lEl[0], 0, a.lEl[1] || 0);
   R(P.rEl, -a.rEl[0], 0, -(a.rEl[1] || 0));
-  R(P.lHip, -a.lHip[0], 0, a.lHip[1] || 0);
-  R(P.rHip, -a.rHip[0], 0, -(a.rHip[1] || 0));
+  R(P.lHip, -a.lHip[0], a.lHip[2] || 0, a.lHip[1] || 0);
+  R(P.rHip, -a.rHip[0], -(a.rHip[2] || 0), -(a.rHip[1] || 0));
   R(P.lKnee, a.lKnee, 0, 0); R(P.rKnee, a.rKnee, 0, 0);
   const fl = a.flat ?? 1;
-  R(P.lAnk, (a.lHip[0] - a.lKnee) * fl, 0, 0); R(P.rAnk, (a.rHip[0] - a.rKnee) * fl, 0, 0);
-  // keep feet on the ground
-  P.pelvis.position.y = 0.52 * P.H;
-  P.root.updateWorldMatrix(true, true);
-  _m.copy(P.root.matrixWorld).invert();
-  let minY = Infinity;
-  for (const s of P.soles) { _v.setFromMatrixPosition(s.matrixWorld).applyMatrix4(_m); minY = Math.min(minY, _v.y); }
-  if (isFinite(minY)) P.pelvis.position.y -= minY;
+  R(P.lAnk, (a.lHip[0] - a.lKnee) * fl - (a.lAnk || 0), 0, 0); R(P.rAnk, (a.rHip[0] - a.rKnee) * fl - (a.rAnk || 0), 0, 0);
+  const pl = a.pelvis || STAND.pelvis, b = a.body || STAND.body;
+  R(P.pelvis, pl[0], pl[1], pl[2]);
+  /* the body height: a walk or a run (or a blend of the two) takes it from its own smooth curve; every other pose, and a blend with one,
+     puts the lowest sole on the floor, raised by the gait's share of its flight (rise), so a blend never sinks a foot or snaps */
+  P.pelvis.position.set(b[0], 0.52 * P.H, b[2]);
+  if (a.gait >= 1 - 1e-9) {
+    P.pelvis.position.y = b[1];
+  } else {
+    P.root.updateWorldMatrix(true, true);
+    _m.copy(P.root.matrixWorld).invert();
+    let minY = Infinity; const ys = [];
+    for (const s of P.soles) { _v.setFromMatrixPosition(s.matrixWorld).applyMatrix4(_m); minY = Math.min(minY, _v.y); ys.push(_v.y); }
+    if (!isFinite(minY)) minY = 0;
+    const gq = clamp((a.gait || 0) / 0.08, 0, 1), gw = gq * gq * (3 - 2 * gq); /* blending with a walk or a run: the lowest sole taken softly (3 mm), so the body does not
+       jolt when another heel or toe becomes the lowest; back to the exact rule as the walk's share runs out */
+    if (gw > 0) { const tau = 0.003 * P.H / 1.75; let sum = 0; for (const y of ys) sum += Math.exp(-(y - minY) / tau); minY = lerp(minY, minY - tau * Math.log(sum), gw); }
+    const g = a.gait || 0, rule = 0.52 * P.H - minY + (a.rise || 0);
+    P.pelvis.position.y = g > 0 ? lerp(rule, b[1] / g, g * g * g * g) : rule; /* early in a blend the gait's own height (b is scaled by g) still leads */
+    if (g > 0) { /* ...but never so low that a sole sinks: lift just enough, softly (2 mm), faded out at both ends where each rule is exact */
+      const h = 0.002 * P.H / 1.75, x = -(minY - 0.52 * P.H + P.pelvis.position.y), e = q => q * q * (3 - 2 * q);
+      P.pelvis.position.y += (x <= -h ? 0 : x >= h ? x : (x + h) * (x + h) / (4 * h)) * e(clamp(g / 0.2, 0, 1)) * e(clamp((1 - g) / 0.2, 0, 1));
+    }
+  }
   /* the head and upper body turn toward whatever they look at (after the feet are planted, so nothing slides) */
   const tgt = lookPoint(o, t, camPos);
   if (tgt) {
@@ -3023,7 +3335,7 @@ function keySection(kind) {
     h('div', { class: 'btns' },
       h('button', { onclick: addKeySel, title: 'K' }, '◆ Add key'),
       h('button', { class: 'quiet', onclick: removeKeySel, disabled: !here }, 'Remove key'),
-      h('button', { class: 'quiet', onclick: () => { if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
+      h('button', { class: 'quiet', onclick: () => { if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; delete o.opts.evenPace; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
     h('p', { class: 'note' }, keys.length ? 'Move the playhead, then change anything. A key is added for you at that time.' : 'Press ◆ Add key to start animating. Then move the playhead and change position. A second key is added for you.'));
   if (keys.length) asec.dataset.inuse = '1';
   return asec;
@@ -4202,20 +4514,62 @@ function addPathPoint(g) {
 }
 function removePathPoint() { if (pathMode && pathMode.pts.length > 1) { pathMode.pts.pop(); pathBar(); } }
 function cancelPath() { pathMode = null; hideModeBar(); canvas.style.cursor = ''; }
+const PATH_TURN_DWELL = 0.3; /* seconds a person drawn a path that turns back stands at the turn */
 function finishPath() {
   const pm = pathMode; if (!pm) return; cancelPath();
   const o = getObj(pm.id); if (!o) return;
   if (pm.pts.length < 2) { toast('Click at least one point on the floor', null, 'bad'); return; }
   const cum = [0]; for (let i = 1; i < pm.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pm.pts[i][0] - pm.pts[i - 1][0], pm.pts[i][1] - pm.pts[i - 1][1]));
-  const total = cum[cum.length - 1], t0 = snapT(T);
+  let total = cum[cum.length - 1];
+  const t0 = snapT(T), person = o.type === 'person', avail = lastT() - t0;
   let speed = pathSpeedOf(o);
-  if (pathFit) { const avail = lastT() - t0; if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
+  if (pathFit) { if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
   const cur = clone(evalObj(o, t0)), eps = 0.5 / state.settings.fps;
   o.keys = o.keys.filter(k => k.t < t0 - eps);
-  pm.pts.forEach((pt, i) => { const tk = t0 + cum[i] / speed, l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tk); setKey(o.keys, tk, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); });
-  if (o.type === 'person') { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; }
+  const before = o.keys.slice(), at = cm => pm.pts.map((pt, i) => t0 + cm[i] / speed);
+  let times = at(cum);
+  const turnsBack = pm.pts.map(() => false);
+  if (person) {
+    /* a person walks it at a steady pace (opts.evenPace): the keys are timed by the length of the curve itself at the speed set, plus
+       half the start's ease after the first point and half the end's at the last (keys.js PACE_EASE), so they cruise at that speed in
+       between (slower round a tight turn). The curve's shape depends a little on the times, so a few rounds settle them */
+    const e = pathFit ? Math.min(K.PACE_EASE, 0.25 * avail) : K.PACE_EASE, last = pm.pts.length - 1;
+    /* (the start's ease only where they set off from a standstill: the path's first key, or after a key at the same place; a path drawn
+       again mid-walk carries on from the keys before it) */
+    const prevK = before[before.length - 1], e0 = !prevK || Math.hypot(prevK.p[0] - cur.p[0], prevK.p[2] - cur.p[2]) < 1e-3;
+    /* and a whole ease (half in, half out) at each point where the path turns back (keys.js PACE_TURNBACK: they stop there): easeBy[i],
+       the ease time before point i */
+    const P2 = pm.pts, back = i => { const a = [P2[i][0] - P2[i - 1][0], P2[i][1] - P2[i - 1][1]], b = [P2[i + 1][0] - P2[i][0], P2[i + 1][1] - P2[i][1]]; return a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); };
+    for (let i = 1; i < last; i++) turnsBack[i] = back(i);
+    /* and where the new path turns back from the walk kept before it (drawn again mid-walk back the way they came): a stop and the same
+       short hold */
+    if (prevK && !e0) { const a = [cur.p[0] - prevK.p[0], cur.p[2] - prevK.p[2]], b = [P2[1][0] - P2[0][0], P2[1][1] - P2[0][1]]; turnsBack[0] = a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); }
+    const e0s = e0 || turnsBack[0];
+    const room = Math.max(0.05, avail - e - PATH_TURN_DWELL * turnsBack.filter(Boolean).length); /* (Fit path to shot length: the time to walk in) */
+    const easeBy = P2.map(() => 0); for (let i = 1, acc = e0s ? e / 2 : 0; i <= last; i++) { const st = i < last && back(i); easeBy[i] = acc + (st || i === last ? e / 2 : 0); if (st) acc += e; }
+    for (let round = 0; round < 4; round++) {
+      const ks = before.concat(pm.pts.map((pt, i) => { const l = toLocalPose(o, { p: [pt[0], pm.y, pt[1]], r: cur.r, s: cur.s }, times[i]); return { t: times[i], p: l.p }; }));
+      const L = K.pathLengths(ks, state.settings.interp).slice(before.length), arc = [0]; L.forEach(d => arc.push(arc[arc.length - 1] + d));
+      total = arc[last];
+      /* a segment that turns fast is walked slower: at most PACE_TURN rad/s on average over its turn (a tight hairpin at a run) */
+      const Th = K.pathTurns(ks, state.settings.interp).slice(before.length), tt = [0];
+      L.forEach((d, i) => tt.push(tt[i] + d / Math.min(speed, K.PACE_TURN * d / Math.max(Th[i], 1e-6))));
+      if (pathFit) speed = total / room;
+      const kf = pathFit ? room / Math.max(tt[last], 1e-6) : 1;
+      times = tt.map((d, i) => t0 + d * kf + easeBy[i]);
+    }
+  }
+  /* where a person's path turns back they stand there a moment (PATH_TURN_DWELL: the same point twice, a hold) while they turn round:
+     set off again at a run while still turning, a foot in the air went 5 cm into the floor */
+  let shift = 0;
+  pm.pts.forEach((pt, i) => {
+    const tk = times[i] + shift, put = tt => { const l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tt); setKey(o.keys, tt, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); };
+    put(tk); if (person && turnsBack[i]) { shift += PATH_TURN_DWELL; put(tk + PATH_TURN_DWELL); }
+  });
+  times = times.map((t, i) => t + (i === times.length - 1 ? shift : 0));
+  if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; o.opts.evenPace = true; }
   o.opts.faceTravel = true;
-  const dur = total / speed;
+  const dur = times[times.length - 1] - t0;
   changed(true, true);
   toast(`Path set: ${total.toFixed(1)} m in ${dur.toFixed(1)} s` + (t0 + dur > lastT() + 0.01 ? '. It runs past the end of the shot. Raise the speed or tick "Fit path to shot length".' : ''), MODE_TIP_MS, (t0 + dur > lastT() + 0.01 ? 'bad' : 'info'));
 }
@@ -7248,6 +7602,13 @@ function boot() {
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
     joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
+    /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
+    drawPath: (id, pts, fit = false) => { const o = getObj(id), c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
+    evalLocal: (id, t) => evalLocal(getObj(id), t),
+    walkToMark: (id, markId, arrive) => walkToMark(getObj(id), markId, arrive),
+    /* the drawn person's gait at the time last applied: phase (radians), stride (m), speed (m/s in their own size), planted feet; null when not walking or running */
+    gaitWork: () => pathEvals,
+    gaitInfo: id => { const v = views.get(id), g = v && v.person && v.person.gaitLast; return g ? { phase: g.phase, stride: g.stride, speed: g.speed, planted: { ...g.planted } } : null; },
     tiles: () => ({ n: Object.keys(TILE_PICS).length }),
     renderStats: () => ({ shadows: renderer.shadowMap.enabled, pixelRatio: renderer.getPixelRatio(), split: splitOn(), frame: renderer.info.render.frame, calls: renderer.info.render.calls, draws: drawCount, lastDraw, lastAsync, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }) };
 }
