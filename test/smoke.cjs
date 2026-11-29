@@ -4509,7 +4509,7 @@ const setPrefUI = async (p, key, val) => {
   else if (kind === 'range') await p.evaluate(([s, v]) => { const e = document.querySelector(s); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, val]);
   else { await p.fill(sel, String(val)); await p.dispatchEvent(sel, 'change'); }
 };
-const PREF_KEYS = ['recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'filePrefix', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent'];
+const PREF_KEYS = ['recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'filePrefix', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
 
 check('settings: every preference has a control, and the old placeholder text is gone', async ({ open }) => {
   const p = await open(); await openSettings(p);
@@ -10135,5 +10135,1764 @@ check('shot sizes: Close-up and Extreme close are named in the info line and in 
   await p.evaluate(() => { const S = window.__shotref; S.select(null); S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.changed(true, true); }); await settle(p, 500);
   const none = await p.evaluate(() => window.__shotref.describeShot());
   ok(/^\d+ mm/.test(none), 'with no person in the scene the line should name no size, but reads: ' + none);
+  noErrors(p);
+});
+
+/* ---- the editor view follows the shot camera during play (follow.js). The steps run in ONE page.evaluate so no real frame interleaves ---- */
+/* a shot camera move (keys: [t, p] pairs, each aiming 5 m down -z; one pair = a still camera), feel constant, and the editor view at 0,9,16 looking at 0,1,0 */
+const followScene = (p, keys, more) => p.evaluate(([keys, more]) => {
+  const S = window.__shotref, aim = q => [q[0], q[1], q[2] - 5];
+  S.state.camera.mount = null; S.state.camera.lookAtId = null; S.state.camera.follow = false;
+  if (keys.length > 1) S.state.camera.keys = keys.map(([t, q]) => ({ t, p: q, tg: aim(q), f: 35, roll: 0, fd: 5 }));
+  else { S.state.camera.keys = []; S.state.camera.base = { p: keys[0][1], tg: aim(keys[0][1]), f: 35, roll: 0, fd: 5 }; }
+  S.state.camera.feel = 'constant'; Object.assign(S.state.settings, more || {});
+  S.changed(true, true); S.setView('editor'); S.setEditCam([0, 9, 16], [0, 1, 0]);
+}, [keys, more || null]);
+/* steps the follow 60 times a second through the times ts (null = keep T). Per step: view movement d (m), camera movement c (m), icon place n, depth,
+   toward = the step's movement along the line from the view to the camera (m; below 0 = the view moved away from the camera) */
+const FOLLOW_RUN = `(ts, reset) => {
+  const S = window.__shotref, dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  if (reset) S.follow.reset();
+  const pos0 = S.editCamPos(), tg0 = S.editTarget(), out = { d: [], c: [], n: [], depth: [], t: [], toward: [], pos0, tg0 };
+  let prev = pos0, prevCam = S.evalCam(S.T).p;
+  for (const t of ts) {
+    if (t != null) S.setT(t);
+    S.follow.step(1 / 60);
+    const q = S.editCamPos(), cam = S.evalCam(S.T).p, inf = S.follow.info();
+    const to = [cam[0] - prev[0], cam[1] - prev[1], cam[2] - prev[2]], tl = Math.hypot(...to) || 1;
+    out.toward.push(((q[0] - prev[0]) * to[0] + (q[1] - prev[1]) * to[1] + (q[2] - prev[2]) * to[2]) / tl);
+    out.d.push(dist(q, prev)); out.c.push(dist(cam, prevCam)); out.n.push(inf.n); out.depth.push(inf.depth); out.t.push(S.T); prev = q; prevCam = cam;
+  }
+  out.pos1 = S.editCamPos(); out.tg1 = S.editTarget(); out.info = S.follow.info();
+  return out;
+}`;
+const followRun = (p, ts, reset = false) => p.evaluate(([src, ts, reset]) => (0, eval)(src)(ts, reset), [FOLLOW_RUN, ts, reset]);
+const followTimes = (n, len) => Array.from({ length: n }, (_, i) => (i + 1) / n * len);
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const same3 = (a, b, eps = 1e-6) => a.every((v, i) => Math.abs(v - b[i]) <= eps);
+const biggestChange = d => { let j = 0; for (let i = 1; i < d.length; i++) j = Math.max(j, Math.abs(d[i] - d[i - 1])); return j; };
+
+check('follow: a short move in the middle does not move the view', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [2, [1.5, 1.6, 0]]]); await settle(p, 300);
+  const r = await followRun(p, followTimes(120, 2));
+  ok(r.pos1.every((v, i) => v === r.pos0[i]) && r.tg1.every((v, i) => v === r.tg0[i]), 'the view moved: ' + JSON.stringify([r.pos0, r.pos1, r.tg0, r.tg1]));
+  ok(Math.max(...r.n.map(n => Math.abs(n[0]))) < 0.55, 'setup: the icon left the middle: ' + Math.max(...r.n.map(n => Math.abs(n[0]))));
+  noErrors(p);
+});
+
+check('follow: a long fast move never leaves the picture, angle and zoom kept', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 300);
+  const r = await followRun(p, followTimes(300, 5), true);
+  const worst = Math.max(...r.n.map(n => Math.max(Math.abs(n[0]), Math.abs(n[1]))));
+  ok(worst <= 0.9 + 1e-6, 'the icon went to ' + worst.toFixed(4) + ' half-pictures from the middle');
+  ok(r.pos1[0] - r.pos0[0] > 30, 'the view moved only ' + (r.pos1[0] - r.pos0[0]).toFixed(2) + ' m in x');
+  ok(same3(sub3(r.pos1, r.tg1), sub3(r.pos0, r.tg0)), 'the angle or zoom changed: ' + JSON.stringify([sub3(r.pos0, r.tg0), sub3(r.pos1, r.tg1)]));
+  noErrors(p);
+});
+
+check('follow: the view eases in, matches the camera, and eases out', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [5, [30, 1.6, 0]]]); await settle(p, 300);
+  const r = await followRun(p, followTimes(300, 5), true);
+  const d = r.d, mx = Math.max(...d), first = d.find(x => x > 0), jump = biggestChange(d);
+  ok(mx > 0 && first <= 0.15 * mx, 'the first movement is ' + (first / mx * 100).toFixed(1) + ' % of the top speed');
+  ok(jump <= 0.15 * mx, 'a speed change of ' + (jump / mx * 100).toFixed(1) + ' % of the top speed in one step');
+  let off = 0; r.t.forEach((t, i) => { if (t >= 3 && t <= 4) off = Math.max(off, Math.abs(d[i] - r.c[i]) / r.c[i]); });
+  ok(off <= 0.1, 'between 3 and 4 s the view is ' + (off * 100).toFixed(1) + ' % off the camera speed');
+  const h = await followRun(p, Array(240).fill(5));
+  let rise = 0, last = d[d.length - 1]; for (const x of h.d) { rise = Math.max(rise, x - last); last = x; }
+  ok(rise <= 0.02 * mx, 'after the camera stopped the view sped up by ' + (rise / mx * 100).toFixed(1) + ' %');
+  ok(h.d[h.d.length - 1] < 1e-3, 'still moving at the end: ' + h.d[h.d.length - 1]);
+  ok(Math.abs(h.info.n[0]) <= 0.56, 'it ended with the icon at ' + h.info.n[0].toFixed(3));
+  ok(h.info.vel.every(v => v === 0), 'speeds left: ' + JSON.stringify(h.info.vel));
+  noErrors(p);
+});
+
+check('follow: a camera outside the picture is brought in with a glide', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [60, 1.6, 0]]]); await settle(p, 300);
+  const n0 = await p.evaluate(() => window.__shotref.follow.info().n[0]);
+  ok(n0 > 2, 'setup: the icon is only at ' + n0);
+  const r = await followRun(p, Array(90).fill(null), true);
+  const d = r.d, mx = Math.max(...d), ex = n0 - 0.55, first = n0 - r.n[0][0], jump = biggestChange(d); /* first: the first step, in half-pictures */
+  ok(first < 0.1 * ex, 'the first step closed ' + (first / ex * 100).toFixed(1) + ' % of the way');
+  ok(jump <= 0.15 * mx, 'a speed change of ' + (jump / mx * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(Math.abs(r.n[74][0]) <= 0.9, 'after 75 steps the icon is still at ' + r.n[74][0].toFixed(3));
+  const away = Math.min(...r.toward);
+  ok(away >= -1e-9, 'a step moved the view ' + (-away).toFixed(6) + ' m away from the camera');
+  noErrors(p);
+});
+
+check('follow: a camera coming at the view makes it back away', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 5, -30]], [4, [0, 9, 15.5]]]); await settle(p, 300);
+  const r = await followRun(p, followTimes(240, 4), true);
+  const low = Math.min(...r.depth);
+  ok(low >= 1 - 1e-6, 'the camera came ' + low.toFixed(4) + ' m from the view');
+  ok(same3(sub3(r.pos1, r.tg1), sub3(r.pos0, r.tg0)), 'the angle or zoom changed: ' + JSON.stringify([sub3(r.pos0, r.tg0), sub3(r.pos1, r.tg1)]));
+  noErrors(p);
+});
+
+check('follow: a camera riding on a car is followed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 3]]]);
+  await p.evaluate(() => {
+    const S = window.__shotref, car = S.addObject('car');
+    car.base.p = [0, 0, 0]; car.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 5, p: [50, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }];
+    S.setT(0); S.changed(true, true); S.setMount(car.id); S.changed(true, true); S.select(null); S.setEditCam([0, 9, 16], [0, 1, 0]);
+  }); await settle(p, 300);
+  const r = await followRun(p, followTimes(300, 5), true);
+  const worst = Math.max(...r.n.map(n => Math.abs(n[0])));
+  ok(worst <= 0.9 + 1e-6, 'the icon went to ' + worst.toFixed(4));
+  ok(r.pos1[0] - r.pos0[0] > 20, 'the view moved only ' + (r.pos1[0] - r.pos0[0]).toFixed(2) + ' m');
+  noErrors(p);
+});
+
+check('follow: odd numbers never reach the view', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [5, [30, 1.6, 0]]]); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, out = [];
+    S.setT(2.5); S.follow.reset(); S.follow.step(0); out.push(S.editCamPos(), S.editTarget());
+    S.follow.step(1e6); out.push(S.editCamPos(), S.editTarget());
+    S.setEditCam(S.evalCam(S.T).p, [0, 1, 0]); S.follow.step(1 / 60); out.push(S.editCamPos(), S.editTarget());
+    /* a 3D view squeezed to 0 px (the camera is far off to the side, so a step would move the view) */
+    const vp = document.querySelector('#vp'), css = vp.style.cssText;
+    vp.style.cssText = css + ';width:0px;height:0px;min-width:0;min-height:0;flex:0 0 0px;';
+    const zero = vp.clientWidth === 0 && vp.clientHeight === 0;
+    S.setEditCam([0, 9, 16], [0, 1, 0]); S.follow.reset(); S.follow.step(1 / 60); S.follow.step(1 / 60); out.push(S.editCamPos(), S.editTarget());
+    const inf = S.follow.info(); vp.style.cssText = css;
+    return { out, zero, inf: [...(inf.n || []), ...(inf.depth == null ? [] : [inf.depth]), ...inf.vel, inf.grip] };
+  });
+  ok(r.zero, 'setup: the 3D view did not shrink to 0 px');
+  ok(r.out.every(v => v.every(x => Number.isFinite(x))) && r.inf.every(x => Number.isFinite(x)), 'not finite: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('follow: real play follows, adds no undo step and no unsaved mark, then stays', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [2, [30, 1.6, 0]]], { duration: 2, loop: false });
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  const a = await p.evaluate(() => { const S = window.__shotref; return { h: S.history.length, dirty: S.docInfo().dirty, pos: S.editCamPos() }; });
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 15000 });
+  await settle(p, 3500);
+  const b = await p.evaluate(() => { const S = window.__shotref, xy = S.project(...S.evalCam(S.T).p), r = document.querySelector('#vp').getBoundingClientRect(); return { xy, r: [r.left, r.top, r.right, r.bottom], h: S.history.length, dirty: S.docInfo().dirty, pos: S.editCamPos() }; });
+  ok(b.xy[0] >= b.r[0] && b.xy[0] <= b.r[2] && b.xy[1] >= b.r[1] && b.xy[1] <= b.r[3], 'the icon is off the view: ' + JSON.stringify(b));
+  ok(b.pos[0] - a.pos[0] > 10, 'the view moved only ' + (b.pos[0] - a.pos[0]).toFixed(2) + ' m');
+  ok(b.h === a.h && b.dirty === a.dirty, 'following changed the history or the unsaved mark: ' + JSON.stringify([a.h, b.h, a.dirty, b.dirty]));
+  await settle(p, 500);
+  const c = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(c.every((v, i) => v === b.pos[i]), 'the view still moves after play: ' + JSON.stringify([b.pos, c]));
+  noErrors(p);
+});
+
+check('follow: scrubbing and a held pointer do not move the view', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [6, 1.6, 0]], [2, [36, 1.6, 0]]], { duration: 2, loop: false });
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  const pos0 = await p.evaluate(() => window.__shotref.editCamPos());
+  for (const t of [0.5, 1.2, 2, 0.8, 1.6]) { await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 100); }
+  ok(same3(await p.evaluate(() => window.__shotref.editCamPos()), pos0, 0), 'scrubbing moved the view');
+  ok(!(await p.evaluate(() => window.__shotref.follow.info().active)), 'following is on while only scrubbing');
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 200);
+  const at = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height * 0.25]; });
+  await p.mouse.move(at[0], at[1]); await p.mouse.down();
+  const held = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await settle(p, 600);
+  const held2 = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.mouse.up();
+  ok(same3(held2, held, 0), 'the view moved while the pointer was held: ' + JSON.stringify([held, held2]));
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 15000 }); await settle(p, 1200);
+  const after = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(after[0] - held2[0] > 1, 'setup: following did not carry on after the release (' + (after[0] - held2[0]).toFixed(2) + ' m)');
+  noErrors(p);
+});
+
+check('follow: a timeline click during play does not move the view', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [6, 1.6, 0]], [2, [36, 1.6, 0]]], { duration: 2, loop: false });
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  const pos0 = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.T > 0.9, null, { timeout: 15000 }); /* the view has surely started to follow */
+  const lane = await p.evaluate(() => { const r = document.querySelector('#tlRows .lane').getBoundingClientRect(); return [r.left + r.width * 0.9, r.top + r.height / 2]; });
+  await p.mouse.move(lane[0], lane[1]); await p.mouse.down();
+  const a = await p.evaluate(() => { const S = window.__shotref; return { pos: S.editCamPos(), tg: S.editTarget(), playing: S.playing, T: S.T }; });
+  await settle(p, 600);
+  const b = await p.evaluate(() => { const S = window.__shotref; return { pos: S.editCamPos(), tg: S.editTarget() }; });
+  await p.mouse.up();
+  ok(!a.playing && a.T > 1.5, 'setup: the click did not stop play at the clicked time: ' + JSON.stringify(a));
+  ok(a.pos[0] - pos0[0] > 0.5, 'setup: the view was not following before the click (' + (a.pos[0] - pos0[0]).toFixed(2) + ' m)');
+  /* 1e-9: the orbit controls' own update can shift a non-round target by a rounding step; a glide would be millimetres */
+  ok(same3(b.pos, a.pos, 1e-9) && same3(b.tg, a.tg, 1e-9), 'the view glided after the timeline click: ' + JSON.stringify([a.pos, b.pos, a.tg, b.tg]));
+  noErrors(p);
+});
+
+check('follow: the top view follows and keeps its zoom', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]);
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, n = [], tg0 = S.topTarget(), z0 = S.topZoom();
+    S.setT(0); S.follow.reset();
+    for (let i = 1; i <= 300; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); n.push(S.follow.info().n); }
+    return { n, tg0, tg1: S.topTarget(), z0, z1: S.topZoom(), depth: S.follow.info().depth };
+  });
+  const worst = Math.max(...r.n.map(n => Math.max(Math.abs(n[0]), Math.abs(n[1]))));
+  ok(worst <= 0.9 + 1e-6, 'the icon went to ' + worst.toFixed(4) + ' half-pictures from the middle');
+  ok(r.tg1[0] - r.tg0[0] > 25, 'the view moved only ' + (r.tg1[0] - r.tg0[0]).toFixed(2) + ' m');
+  ok(r.z1 === r.z0, 'the zoom changed: ' + r.z0 + ' -> ' + r.z1);
+  ok(r.depth === null, 'the top view has no depth: ' + r.depth);
+  noErrors(p);
+});
+
+check('follow: the icon never goes behind the camera preview', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1280, height: 620 }); await settle(p, 900); /* a low window: the preview's top edge is inside the still middle */
+  await followScene(p, [[0, [0, 0.2, 0]], [5, [1, 0.2, 0]]]); await settle(p, 600); /* a moving camera: its timeline rows are in place before the sizes are read */
+  const pip = await p.evaluate(() => { const r = document.querySelector('#pipFrame').getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; });
+  ok(pip.r - pip.l > 50 && pip.b - pip.t > 30, 'setup: the preview is not showing: ' + JSON.stringify(pip));
+  ok(await p.evaluate(b => document.querySelector('#vp').getBoundingClientRect().bottom >= b, pip.b), 'setup: the preview is not inside the 3D view: ' + JSON.stringify(pip));
+  /* a camera path along the world x axis whose icon runs through the upper part of the preview's rectangle, found by projecting */
+  const keys = await p.evaluate(pip => {
+    const S = window.__shotref, vp = document.querySelector('#vp').getBoundingClientRect(), y = 0.2;
+    const solve = (f, lo, hi, want) => { const inc = f(lo) < f(hi); for (let i = 0; i < 70; i++) { const m = (lo + hi) / 2; if ((f(m) < want) === inc) lo = m; else hi = m; } return (lo + hi) / 2; };
+    const z = solve(z => S.project(0, y, z)[1], -30, 14, pip.t + (pip.b - pip.t) * 0.2);
+    const x0 = solve(x => S.project(x, y, z)[0], -80, 400, vp.left + vp.width * 0.12), x1 = solve(x => S.project(x, y, z)[0], -80, 400, vp.left + vp.width * 2.5);
+    return [[0, [x0, y, z]], [5, [x1, y, z]]];
+  }, pip);
+  const run = async () => {
+    await followScene(p, keys); await settle(p, 300);
+    return p.evaluate(pip => {
+      const S = window.__shotref; let inside = 0, x = 0; S.setT(0); S.follow.reset();
+      for (let i = 1; i <= 300; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); const q = S.project(...S.evalCam(S.T).p); if (q[0] >= pip.l && q[0] <= pip.r && q[1] >= pip.t && q[1] <= pip.b) inside++; x = Math.max(x, q[0]); }
+      return { inside, x };
+    }, pip);
+  };
+  const on = await run();
+  ok(on.inside === 0, 'the icon was behind the preview in ' + on.inside + ' of 300 steps');
+  ok(on.x > pip.l - 80, 'setup: the icon never got near the preview (' + on.x.toFixed(0) + ' px, the preview starts at ' + pip.l.toFixed(0) + ')');
+  await p.click('#bPip'); await settle(p, 300);
+  const off = await run();
+  ok(off.inside > 20, 'with the preview off the path should cross its area; it did in ' + off.inside + ' steps');
+  noErrors(p);
+});
+
+check('follow: split view follows in the build half only', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await splitOn(p);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = document.querySelector('#vp canvas, canvas').getBoundingClientRect(), mid = c.left + Math.floor(c.width / 2); let right = -1e9, left = 1e9;
+    const pos0 = S.editCamPos(); S.setT(0); S.follow.reset();
+    for (let i = 1; i <= 300; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); const q = S.project(...S.evalCam(S.T).p); right = Math.max(right, q[0]); left = Math.min(left, q[0]); }
+    const moved = S.editCamPos()[0] - pos0[0];
+    S.setView('camera'); const a = S.editCamPos(), act = S.follow.info().active; S.follow.step(1 / 60);
+    return { right, left, mid, l: c.left, moved, still: S.editCamPos().every((v, i) => v === a[i]), act };
+  });
+  ok(r.moved > 30, 'the build half moved only ' + r.moved.toFixed(2) + ' m');
+  ok(r.right <= r.mid && r.left >= r.l, 'the icon left the build half: x from ' + r.left.toFixed(0) + ' to ' + r.right.toFixed(0) + ', the half is ' + r.l.toFixed(0) + ' to ' + r.mid.toFixed(0));
+  ok(r.still && !r.act, 'the camera view followed: ' + JSON.stringify([r.still, r.act]));
+  noErrors(p);
+});
+
+check('follow: a view switch in mid-move starts from rest', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, out = {}, run = (a, b) => { for (let i = a; i <= b; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); } };
+    S.setT(0); S.follow.reset(); run(1, 100);
+    out.moving = S.follow.info().vel.slice(); S.setView('top');
+    out.top = S.follow.info(); out.topVel = out.top.vel.slice(); out.topGrip = out.top.grip;
+    run(101, 160); out.topMoving = S.follow.info().vel.slice(); S.setView('editor');
+    out.back = S.follow.info(); return out;
+  });
+  ok(r.moving.some(v => v !== 0), 'setup: the view was not moving: ' + JSON.stringify(r.moving));
+  ok(r.topVel.every(v => v === 0) && r.topGrip === 0, 'the top view did not start from rest: ' + JSON.stringify([r.topVel, r.topGrip]));
+  ok(r.topMoving.some(v => v !== 0), 'setup: the top view was not moving: ' + JSON.stringify(r.topMoving));
+  ok(r.back.vel.every(v => v === 0) && r.back.grip === 0, 'the editor view did not start from rest: ' + JSON.stringify([r.back.vel, r.back.grip]));
+  noErrors(p);
+});
+
+check('follow: the Settings tick switches it off', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [2, [30, 1.6, 0]]], { duration: 2, loop: false });
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  await openSettings(p);
+  const label = await p.evaluate(() => { const c = document.querySelector('#setBody [data-pref="followCam"]'); return c ? c.parentElement.textContent.trim() : null; });
+  ok(label === 'Follow the camera during play', 'the label is ' + JSON.stringify(label));
+  ok(await p.isChecked('#setBody [data-pref="followCam"]'), 'should start ticked');
+  await setPrefUI(p, 'followCam', false); await p.keyboard.press('Escape'); await settle(p, 200);
+  ok((await prefsOf(p)).followCam === false, 'the tick was not remembered');
+  const a = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 15000 }); await settle(p, 3500);
+  const b = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(same3(b, a, 0), 'the view moved with the tick off: ' + JSON.stringify([a, b]));
+  await openSettings(p); await setPrefUI(p, 'followCam', true); await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 15000 }); await settle(p, 3500);
+  const c = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(c[0] - b[0] > 10, 'the view moved only ' + (c[0] - b[0]).toFixed(2) + ' m with the tick on again');
+  /* unticking in the middle of play stops the view at once: its speeds are zeroed and it stays still */
+  await followScene(p, [[0, [0, 1.6, 0]], [6, [90, 1.6, 0]]], { duration: 6, loop: false }); await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  const d0 = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.T > 1, null, { timeout: 15000 });
+  await openSettings(p); await setPrefUI(p, 'followCam', false);
+  const d1 = await p.evaluate(() => { const S = window.__shotref; return { pos: S.editCamPos(), vel: S.follow.info().vel, playing: S.playing, T: S.T }; });
+  await settle(p, 300);
+  const d2 = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(d1.playing && d1.T < 5, 'setup: play ended before the tick was switched off: ' + JSON.stringify(d1));
+  ok(d1.pos[0] - d0[0] > 1, 'setup: the view was not following before the tick went off (' + (d1.pos[0] - d0[0]).toFixed(2) + ' m)');
+  ok(d1.vel.every(v => v === 0), 'speeds left after unticking: ' + JSON.stringify(d1.vel));
+  ok(same3(d2, d1.pos, 1e-9), 'the view kept moving after unticking: ' + JSON.stringify([d1.pos, d2]));
+  noErrors(p);
+});
+
+check('follow: the shot loops and the view glides back', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]], { loop: true }); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, n = [];
+    S.setT(0); S.follow.reset(); const pos0 = S.editCamPos();
+    for (let i = 1; i <= 300; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); }
+    const end = S.follow.info().n, back = Math.hypot(...S.editCamPos().map((v, i) => v - pos0[i])); S.setT(0); const n0 = S.follow.info().n; S.follow.step(1 / 60);
+    const i1 = S.follow.info(), n1 = i1.n, grip = i1.grip, owe = i1.owe;
+    for (let i = 2; i <= 90; i++) { S.follow.step(1 / 60); n.push(S.follow.info().n); }
+    return { end, n0, n1, grip, owe, back, last: n[n.length - 1] };
+  });
+  const ex = Math.abs(r.n0[0]) - 0.55, closed = Math.abs(r.n0[0]) - Math.abs(r.n1[0]);
+  ok(Math.abs(r.end[0]) <= 0.9 + 1e-6, 'setup: the icon was at ' + r.end[0].toFixed(3) + ' at the end');
+  ok(ex > 2, 'setup: the camera is only ' + ex.toFixed(2) + ' half-pictures outside after the loop');
+  ok(Math.abs(closed) < 0.1 * ex, 'the first step after the loop closed ' + (closed / ex * 100).toFixed(1) + ' % of the way');
+  /* the view owes the way back to where the lap started (the same framing) and pays it with a glide; following goes on as if it were paid, so its grip is kept */
+  ok(r.back > 30 && Math.abs(r.owe - r.back) < 0.5 && r.grip === 1, 'the loop owes ' + r.owe + ' m (the way back is ' + r.back + ' m), the grip is ' + r.grip);
+  ok(Math.abs(r.last[0]) <= 0.9, 'after 90 steps the icon is at ' + r.last[0].toFixed(3));
+  noErrors(p);
+});
+
+check('follow: a shot switch in mid-move starts from rest', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, out = { zero: [], closed: [] }, run = (a, b) => { for (let i = a; i <= b; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); } };
+    const rest = () => { const i = S.follow.info(); out.zero.push([i.vel.every(v => v === 0), i.grip === 0]); };
+    const first = () => { const n0 = S.follow.info().n[0]; S.follow.step(1 / 60); const n1 = S.follow.info().n[0]; out.closed.push([Math.abs(n0) - 0.55, Math.abs(n0) - Math.abs(n1)]); };
+    S.setT(0); S.follow.reset(); run(1, 100); out.moving = S.follow.info().vel.slice();
+    S.newShot(false); S.state.camera.base = { p: [-60, 1.6, 0], tg: [-60, 1.6, -5], f: 35, roll: 0, fd: 5 }; S.changed(true, true);
+    const a = S.state.shots[0].id, b = S.state.shotId; rest(); run(101, 160); out.moving2 = S.follow.info().vel.slice();
+    S.switchShot(a); rest(); first(); run(101, 160); out.moving3 = S.follow.info().vel.slice();
+    S.switchShot(b); rest(); first();
+    return out;
+  });
+  ok(r.moving.some(v => v !== 0) && r.moving2.some(v => v !== 0) && r.moving3.some(v => v !== 0), 'setup: the view was not moving: ' + JSON.stringify([r.moving, r.moving2, r.moving3]));
+  ok(r.zero.length === 3 && r.zero.every(z => z[0] && z[1]), 'a shot switch did not start from rest: ' + JSON.stringify(r.zero));
+  for (const [ex, closed] of r.closed) { ok(ex > 2, 'setup: the new camera is only ' + ex.toFixed(2) + ' half-pictures outside'); ok(Math.abs(closed) < 0.1 * ex, 'the first step after the switch closed ' + (closed / ex * 100).toFixed(1) + ' % of the way'); }
+  noErrors(p);
+});
+
+check('follow: a take switch in mid-play does not start a glide', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [4, [60, 1.6, 0]]], { duration: 4, loop: false });
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(false); S.setT(0); }); await settle(p, 300);
+  const pos0 = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.T > 1.2, null, { timeout: 15000 });
+  /* play stops inside the switch; the view was following at speed, so a settle glide (or kept speed) would show as movement */
+  const a = await p.evaluate(() => { const S = window.__shotref, id = S.state.takes.find(t => t.id !== S.state.takeId).id, ok = S.switchTake(id); return { ok, playing: S.playing, pos: S.editCamPos(), vel: S.follow.info().vel }; });
+  await settle(p, 600);
+  const b = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(a.ok && !a.playing, 'setup: the take did not switch and stop play: ' + JSON.stringify(a));
+  ok(a.pos[0] - pos0[0] > 5, 'setup: the view was not following before the switch (' + (a.pos[0] - pos0[0]).toFixed(2) + ' m)');
+  ok(a.vel.every(v => v === 0), 'speeds left after the switch: ' + JSON.stringify(a.vel));
+  ok(same3(b, a.pos, 1e-9), 'the view glided after the take switch: ' + JSON.stringify([a.pos, b]));
+  noErrors(p);
+});
+
+check('follow: a camera that jumps in mid-move is glided to, not snapped', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 300);
+  const a = await p.evaluate(() => {
+    const S = window.__shotref; S.setT(0); S.follow.reset();
+    for (let i = 1; i <= 100; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); }
+    const grip = S.follow.info().grip;
+    S.state.camera.keys.forEach(k => { k.p[0] += 60; k.tg[0] += 60; }); S.changed(true, true);
+    return { grip, n0: S.follow.info().n[0] };
+  });
+  const r = await followRun(p, Array(90).fill(null));
+  const ex = a.n0 - 0.55, closed = a.n0 - r.n[0][0], mx = Math.max(...r.d), jump = biggestChange(r.d);
+  ok(a.grip === 1, 'setup: the grip was ' + a.grip + ' before the jump');
+  ok(ex > 2, 'setup: the camera is only ' + ex.toFixed(2) + ' half-pictures outside after the jump');
+  ok(closed < 0.1 * ex, 'the first step after the jump closed ' + (closed / ex * 100).toFixed(1) + ' % of the way');
+  ok(jump <= 0.15 * mx, 'a speed change of ' + (jump / mx * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(Math.abs(r.n[89][0]) <= 0.9, 'after 90 steps the icon is still at ' + r.n[89][0].toFixed(3));
+  noErrors(p);
+});
+
+check('follow: a slow machine (10 frames a second) keeps its grip and the icon in the picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; let worst = 0, first = -1, dropped = 0; S.setT(0); S.follow.reset();
+    for (let i = 1; i <= 50; i++) {
+      S.setT(i / 10); S.follow.step(0.1); const n = S.follow.info().n, g = S.follow.info().grip;
+      worst = Math.max(worst, Math.abs(n[0]), Math.abs(n[1])); if (g === 1 && first < 0) first = i; if (first >= 0 && g !== 1) dropped++;
+    }
+    const moved = S.editCamPos()[0];
+    /* a fast camera on the slow machine: with the grip full and the icon at the firm limit, one 0.1 s tick takes it 0.45 half-pictures further out.
+       That is a real camera (it is 5 half-pictures a second), not a jump: the grip stays and the firm limit holds it in. */
+    S.setT(0); S.follow.reset();
+    for (let i = 1; i <= 100; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); }
+    const T0 = S.T, n0 = S.follow.info().n[0]; S.setT(T0 + 0.01); const hw = 12 * 0.01 / (S.follow.info().n[0] - n0); S.setT(T0 + (0.9 + 0.45 - n0) * hw / 12);
+    const far = S.follow.info().n[0]; S.follow.step(0.1); const after = S.follow.info();
+    return { worst, first, dropped, moved, grip100: S.follow.info().grip, far, after: after.n[0], grip: after.grip };
+  });
+  ok(r.worst <= 0.9 + 1e-6, 'the icon went to ' + r.worst.toFixed(4) + ' half-pictures from the middle');
+  ok(r.first > 0 && r.dropped === 0, 'the grip first reached 1 at step ' + r.first + ' and dropped in ' + r.dropped + ' later steps');
+  ok(r.moved > 30, 'the view moved only ' + r.moved.toFixed(2) + ' m');
+  ok(r.far > 1.3 && r.far < 1.4, 'setup: the icon was put at ' + r.far.toFixed(3));
+  ok(r.grip === 1, 'a fast camera on the slow machine was taken for a jump (grip ' + r.grip + ')');
+  ok(Math.abs(r.after) <= 0.9 + 1e-6, 'the firm limit did not hold: the icon is at ' + r.after.toFixed(4));
+  noErrors(p);
+});
+
+check('follow: pressing play during the end glide keeps the speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [0, 1.6, 0]], [6, [72, 1.6, 0]]], { duration: 6, loop: false }); await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.T > 1.5, null, { timeout: 15000 });
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, frames = n => new Promise(res => { const f = () => --n > 0 ? requestAnimationFrame(f) : res(); requestAnimationFrame(f); });
+    document.querySelector('#bPlay').click(); await frames(3);
+    const v0 = S.follow.info().vel[0], pausedAt = S.T, wasPlaying = S.playing;
+    document.querySelector('#bPlay').click(); await frames(2);
+    return { v0, v1: S.follow.info().vel[0], wasPlaying, playing: S.playing, pausedAt };
+  });
+  ok(!r.wasPlaying && r.playing, 'setup: pause then play did not work: ' + JSON.stringify(r));
+  ok(r.v0 > 0.2, 'setup: the view was only moving at ' + r.v0.toFixed(3) + ' half-pictures a second during the glide');
+  ok(r.v1 > 0.5 * r.v0, 'play stopped the view dead: ' + r.v0.toFixed(3) + ' -> ' + r.v1.toFixed(3) + ' half-pictures a second');
+  noErrors(p);
+});
+
+check('follow: the picture changing shape mid-move starts soft', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]]); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, vp = document.querySelector('#vp'), css = vp.style.cssText;
+    S.setT(0); S.follow.reset();
+    for (let i = 1; i <= 100; i++) { S.setT(i / 300 * 5); S.follow.step(1 / 60); }
+    const a = S.follow.info(), w = vp.clientWidth, w2 = Math.round(w * Math.abs(a.n[0]) / 1.1); /* narrower: the icon lands at about 1.1 half-pictures, past the firm limit but inside the jump rule */
+    vp.style.cssText = css + ';width:' + w2 + 'px;min-width:0;flex:0 0 ' + w2 + 'px;';
+    const n0 = S.follow.info().n[0], grip0 = S.follow.info().grip; S.follow.step(1 / 60);
+    const i1 = S.follow.info(), out = { w, w2, now: vp.clientWidth, n0, n1: i1.n[0], grip0, grip: i1.grip, grip100: a.grip };
+    vp.style.cssText = css; return out;
+  });
+  const ex = Math.abs(r.n0) - 0.55, closed = Math.abs(r.n0) - Math.abs(r.n1);
+  ok(r.grip100 === 1 && r.now < r.w, 'setup: ' + JSON.stringify(r));
+  ok(Math.abs(r.n0) > 0.95 && Math.abs(r.n0) < 1.2, 'setup: the icon is at ' + r.n0.toFixed(3) + ' after the resize');
+  ok(r.grip === 0, 'the grip was ' + r.grip + ' after the picture changed shape');
+  ok(Math.abs(closed) < 0.1 * ex, 'the first step after the resize closed ' + (closed / ex * 100).toFixed(1) + ' % of the way');
+  noErrors(p);
+});
+
+check('follow: after a pause the view finishes its glide and then rests', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await followScene(p, [[0, [-5, 1.6, 0]], [5, [55, 1.6, 0]]], { duration: 5, loop: false }); await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.T > 1.5, null, { timeout: 15000 });
+  const a = await p.evaluate(() => { document.querySelector('#bPlay').click(); return window.__shotref.editCamPos(); });
+  await settle(p, 150);
+  const b = await p.evaluate(() => ({ pos: window.__shotref.editCamPos(), playing: window.__shotref.playing }));
+  await settle(p, 3500);
+  const c = await p.evaluate(() => { const S = window.__shotref, i = S.follow.info(); return { pos: S.editCamPos(), vel: i.vel, active: i.active }; });
+  await settle(p, 300);
+  const d = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(!b.playing, 'setup: play did not pause');
+  ok(b.pos[0] - a[0] > 0.1, 'the view did not glide after the pause (' + (b.pos[0] - a[0]).toFixed(4) + ' m in 150 ms)');
+  ok(c.vel.every(v => v === 0) && !c.active, 'the glide did not end: ' + JSON.stringify([c.vel, c.active]));
+  ok(same3(d, c.pos, 1e-9), 'the view moved after the glide ended: ' + JSON.stringify([c.pos, d]));
+  noErrors(p);
+});
+
+/* ---- the editor view climbs over what hides the camera icon (follow.js CLIMB). A stage holding only the given items
+   (each [type, [x, y, z], scale or null]), a shot camera move as in followScene, and the editor view at eye looking at tg ---- */
+const climbScene = (p, keys, items, eye, tg, more) => p.evaluate(([keys, items, eye, tg, more]) => {
+  const S = window.__shotref, aim = q => [q[0], q[1], q[2] - 5];
+  S.state.objects.length = 0; S.changed(true, true);
+  const ids = items.map(([type, at, s]) => { const o = S.addObject(type); o.base.p = at.slice(); o.base.r = [0, 0, 0]; if (s) o.base.s = s.slice(); return o.id; });
+  S.state.camera.mount = null; S.state.camera.lookAtId = null; S.state.camera.follow = false;
+  if (keys.length > 1) S.state.camera.keys = keys.map(([t, q]) => ({ t, p: q, tg: aim(q), f: 35, roll: 0, fd: 5 }));
+  else { S.state.camera.keys = []; S.state.camera.base = { p: keys[0][1], tg: aim(keys[0][1]), f: 35, roll: 0, fd: 5 }; }
+  S.state.camera.feel = 'constant'; Object.assign(S.state.settings, more || {});
+  S.setT(0); S.changed(true, true); S.select(null); S.setView('editor'); S.setEditCam(eye, tg);
+  return ids;
+}, [keys, items, eye, tg, more || null]);
+/* steps the follow 60 times a second through the times ts (null = keep T); per step the pitch (degrees below level), hidden, the
+   tilt speed, the icon's place, climbTo, the distance from the view to the icon and the zoom */
+const CLIMB_RUN = `(ts, reset) => {
+  const S = window.__shotref, out = { pitch: [], hidden: [], tilt: [], n: [], climbTo: [], dist: [], t: [], zoom: [], ms: [] };
+  const far = () => { const q = S.editCamPos(), c = S.evalCam(S.T).p; return Math.hypot(q[0] - c[0], q[1] - c[1], q[2] - c[2]); };
+  if (reset) S.follow.reset();
+  const i0 = S.follow.info(); Object.assign(out, { pitch0: i0.pitch, hidden0: i0.hidden, n0: i0.n, zoom0: i0.zoom, dist0: far(), pos0: S.editCamPos(), tg0: S.editTarget() });
+  for (const t of ts) {
+    if (t != null) S.setT(t);
+    S.follow.step(1 / 60);
+    const i = S.follow.info();
+    out.pitch.push(i.pitch); out.hidden.push(i.hidden); out.tilt.push(i.tilt); out.n.push(i.n); out.climbTo.push(i.climbTo); out.dist.push(far()); out.t.push(S.T); out.zoom.push(i.zoom); out.ms.push(i.sightMs);
+  }
+  out.pos1 = S.editCamPos(); out.tg1 = S.editTarget(); out.info = S.follow.info();
+  return out;
+}`;
+const climbRun = (p, ts, reset = false) => p.evaluate(([src, ts, reset]) => (0, eval)(src)(ts, reset), [CLIMB_RUN, ts, reset]);
+/* the tilt speed of every step (degrees a second), from the pitch the view shows */
+const tiltSpeeds = r => r.pitch.map((x, i) => (x - (i ? r.pitch[i - 1] : r.pitch0)) * 60);
+const CLIMB_MAX = 85;
+
+check('follow: a camera going behind a building is climbed over, starting before it is hidden', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const keys = [[0, [-20, 1.6, 0]], [3, [10, 1.6, 0]], [6, [10, 1.6, 0]]];
+  await climbScene(p, keys, [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6 }); await settle(p, 400);
+  const ctl = await p.evaluate(() => { const S = window.__shotref; S.setT(6); const h = S.follow.info().hidden; S.setT(0); S.setEditCam([-20, 10, 30], [-20, 1, 0]); return h; });
+  ok(ctl === true, 'setup: the building does not hide the camera at its end place from the starting height');
+  const r = await climbRun(p, followTimes(360, 6), true);
+  const first = r.pitch.findIndex(x => x > r.pitch0 + 1e-6);
+  ok(!r.hidden0, 'setup: the camera is hidden at the start');
+  ok(first >= 0 && r.pitch[r.pitch.length - 1] - r.pitch0 > 20, 'the view did not climb: ' + JSON.stringify([r.pitch0, r.pitch[r.pitch.length - 1]]));
+  ok(first >= 0 && !r.hidden[first], 'the climb started only once the camera was hidden (step ' + first + ')');
+  const tail = r.hidden.slice(-90);
+  ok(tail.every(h => h === false), 'the camera is still hidden in ' + tail.filter(h => h).length + ' of the last 90 steps');
+  ok(Math.max(...r.pitch) <= CLIMB_MAX + 1e-9, 'the pitch went to ' + Math.max(...r.pitch));
+  noErrors(p);
+});
+
+check('follow: the climb eases in and out and the icon keeps its place', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6 }); await settle(p, 400);
+  const r = await climbRun(p, Array(600).fill(0), true);
+  const sp = tiltSpeeds(r), peak = Math.max(...sp), jump = biggestChange([0, ...sp]);
+  ok(r.hidden0 === true, 'setup: the camera is not hidden at the start');
+  ok(r.pitch[r.pitch.length - 1] - r.pitch0 > 20, 'the view climbed only ' + (r.pitch[r.pitch.length - 1] - r.pitch0).toFixed(2) + ' degrees');
+  ok(jump <= 0.15 * peak, 'a tilt speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(peak <= 35 + 1e-6 && Math.max(...r.tilt) <= 35, 'the tilt went ' + peak.toFixed(3) + ' degrees a second (kept speed ' + Math.max(...r.tilt).toFixed(3) + ')');
+  ok(r.info.tilt === 0 && sp[sp.length - 1] === 0, 'still tilting at the end: ' + r.info.tilt + ', ' + sp[sp.length - 1]);
+  ok(r.info.hidden === false, 'the camera is still hidden at the end');
+  const drift = Math.max(...r.n.map(n => Math.max(Math.abs(n[0] - r.n0[0]), Math.abs(n[1] - r.n0[1]))));
+  ok(drift <= 0.01, 'the icon moved ' + drift.toFixed(4) + ' half-pictures in the picture');
+  ok(r.zoom.every(z => Math.abs(z - r.zoom0) <= 1e-6), 'the zoom changed');
+  const far = Math.max(...r.dist.map(d => Math.abs(d - r.dist0)));
+  ok(far <= 1e-6, 'the distance to the icon changed by ' + far);
+  noErrors(p);
+});
+
+check('follow: along a row of buildings the view climbs once and never comes down', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const row = [-25, -15, -5, 5, 15, 25].map(x => ['building', [x, 0, 12]]);
+  await climbScene(p, [[0, [-20, 1.6, 0]], [10, [20, 1.6, 0]]], row, [-20, 10, 30], [-20, 1, 0], { duration: 10 }); await settle(p, 400);
+  const r = await climbRun(p, followTimes(600, 10), true);
+  ok(r.hidden0 === true, 'setup: the camera is not hidden at the start');
+  ok(r.pitch[r.pitch.length - 1] - r.pitch0 > 20, 'the view climbed only ' + (r.pitch[r.pitch.length - 1] - r.pitch0).toFixed(2) + ' degrees');
+  let down = 0; r.pitch.forEach((x, i) => { down = Math.max(down, (i ? r.pitch[i - 1] : r.pitch0) - x); });
+  ok(down <= 1e-9, 'the view came down by ' + down + ' degrees in one step');
+  const on = r.tilt.map(v => v > 0), a = on.indexOf(true), b = on.lastIndexOf(true), gaps = a < 0 ? -1 : on.slice(a, b + 1).filter(x => !x).length;
+  ok(a >= 0 && gaps === 0, 'the climb stopped and started again: ' + gaps + ' steps at rest between step ' + a + ' and step ' + b);
+  const last = r.pitch[r.pitch.length - 1], moved = Math.max(...r.pitch.slice(-60).map(x => Math.abs(x - last)));
+  ok(moved <= 1e-9, 'the pitch still changed by ' + moved + ' degrees in the last second');
+  ok(r.hidden.slice(-60).every(h => h === false), 'the camera is hidden at the end of the row');
+  noErrors(p);
+});
+
+check('follow: a lamp post or a person in the way starts no climb', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const pick = () => p.evaluate(() => { const S = window.__shotref, q = S.project(...S.evalCam(S.T).p); return S.pickAtScreen(q[0], q[1]); });
+  /* the lamp alone first: it is the one in front of the icon */
+  const lamp = await climbScene(p, [[0, [0, 1.6, 0]]], [['lamp', [0, 0, 4]]], [0, 1.6, 16], [0, 1.6, 0], { duration: 4 }); await settle(p, 400);
+  const hit0 = await pick();
+  ok(hit0 === lamp[0], 'setup: the lamp post is not in front of the icon (picked ' + JSON.stringify(hit0) + ')');
+  const r0 = await climbRun(p, Array(120).fill(0), true);
+  ok(r0.hidden0 === false && same3(r0.pos1, r0.pos0, 0) && same3(r0.tg1, r0.tg0, 0) && r0.info.climbTo === null, 'a lamp post alone started a climb: ' + JSON.stringify([r0.hidden0, r0.pos0, r0.pos1, r0.info.climbTo]));
+  /* then with a person in front of it as well */
+  const ids = await climbScene(p, [[0, [0, 1.6, 0]]], [['lamp', [0, 0, 4]], ['person', [0, 0, 8]]], [0, 1.6, 16], [0, 1.6, 0], { duration: 4 }); await settle(p, 400);
+  const hit = await pick();
+  ok(hit === ids[1], 'setup: the person is not in front of the icon (picked ' + JSON.stringify(hit) + ')');
+  const r = await climbRun(p, Array(120).fill(0), true);
+  ok(r.hidden0 === false, 'a lamp post and a person count as hiding the camera');
+  ok(same3(r.pos1, r.pos0, 0) && same3(r.tg1, r.tg0, 0), 'the view moved: ' + JSON.stringify([r.pos0, r.pos1, r.tg0, r.tg1]));
+  ok(r.info.climbTo === null, 'a climb was asked: ' + r.info.climbTo);
+  noErrors(p);
+});
+
+check('follow: a camera under a roof starts no climb', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 1.6, 0]]], [['building', [0, 0, 0]]], [0, 9, 16], [0, 1, 0], { duration: 4 }); await settle(p, 400);
+  const r = await climbRun(p, Array(120).fill(0), true);
+  ok(r.hidden0 === true, 'setup: the camera inside the building is not hidden');
+  ok(same3(r.pos1, r.pos0, 0) && same3(r.tg1, r.tg0, 0), 'the view moved: ' + JSON.stringify([r.pos0, r.pos1, r.tg0, r.tg1]));
+  ok(r.info.climbTo === null, 'a climb was asked: ' + r.info.climbTo);
+  noErrors(p);
+});
+
+check('follow: a taller building right after a low one, one continuous climb', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [-30, 1.6, 0]], [6, [30, 1.6, 0]]], [['building', [-10, 0, 12], [1, 0.4, 1]], ['building', [15, 0, 12]]], [-30, 10, 30], [-30, 1, 0], { duration: 6 }); await settle(p, 400);
+  const r = await climbRun(p, [...followTimes(360, 6), ...Array(300).fill(6)], true);
+  const i1 = r.climbTo.findIndex(c => c != null), c1 = r.climbTo[i1];
+  const i2 = r.climbTo.findIndex(c => c != null && c > c1 + 10);
+  ok(i1 >= 0 && i2 > i1, 'setup: no second, higher climb: ' + JSON.stringify([i1, c1, i2, r.climbTo[r.climbTo.length - 1]]));
+  ok(i2 > i1 && r.tilt[i2 - 1] > 0, 'setup: the first climb was over before the second rise (tilt ' + r.tilt[i2 - 1] + ')');
+  const sp = tiltSpeeds(r), peak = Math.max(...sp), jump = biggestChange([0, ...sp]);
+  ok(jump <= 0.15 * peak, 'a tilt speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(r.pitch[r.pitch.length - 1] > c1, 'the pitch ended at ' + r.pitch[r.pitch.length - 1].toFixed(2) + ', not above the first target ' + c1);
+  noErrors(p);
+});
+
+check('follow: a pause in mid-climb lets it finish and rest', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [10, 1.6, 0]], [6, [10.5, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6, loop: false }); await settle(p, 400);
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.follow.info().tilt > 5, null, { timeout: 15000 });
+  const a = await p.evaluate(() => { document.querySelector('#bPlay').click(); const S = window.__shotref, i = S.follow.info(); return { pitch: i.pitch, tilt: i.tilt, T: S.T, h: S.history.length, playing: S.playing }; });
+  ok(!a.playing, 'setup: play did not pause');
+  /* every drawn frame after the Pause until the tilt rests (at most 15 s): its time and the tilt speed */
+  const land = await p.evaluate(() => new Promise(res => {
+    const S = window.__shotref, t0 = performance.now(), out = [];
+    const f = now => { const i = S.follow.info(); out.push([now, i.tilt, i.pitch]); if (i.tilt === 0 || now - t0 > 15000) res({ out, climbTo: i.climbTo, pitch: i.pitch }); else requestAnimationFrame(f); };
+    requestAnimationFrame(f);
+  }));
+  const fr = land.out, peak = Math.max(a.tilt, ...fr.map(x => x[1]));
+  let jump = 0; for (let i = 1; i < fr.length; i++) { const dt = Math.max(1 / 240, (fr[i][0] - fr[i - 1][0]) / 1000); jump = Math.max(jump, Math.abs(fr[i][1] - fr[i - 1][1]) * (1 / 60) / dt); } /* per 1/60 s */
+  ok(fr[fr.length - 1][1] === 0, 'the tilt did not come to rest within 15 s');
+  ok(Math.max(...fr.map(x => x[2])) > a.pitch + 0.5, 'setup: the pitch did not rise after the Pause');
+  ok(jump <= 0.15 * peak, 'after the Pause the tilt speed changed by ' + (jump / peak * 100).toFixed(1) + ' % of its peak in a 60th of a second');
+  ok(land.climbTo != null && Math.abs(land.pitch - land.climbTo) <= 1e-6, 'it stopped short of its aim (cut off in motion?): pitch ' + land.pitch + ', aim ' + land.climbTo);
+  const b = await p.evaluate(async () => {
+    const S = window.__shotref, frames = n => new Promise(res => { const f = () => --n > 0 ? requestAnimationFrame(f) : res(); requestAnimationFrame(f); });
+    const p0 = S.follow.info().pitch; await frames(30); const i = S.follow.info();
+    return { p0, p1: i.pitch, tilt: i.tilt, T: S.T, h: S.history.length, active: i.active, playing: S.playing };
+  });
+  ok(b.tilt === 0 && Math.abs(b.p1 - b.p0) <= 1e-9, 'the tilt did not stay at rest: ' + JSON.stringify(b));
+  ok(b.T === a.T && b.h === a.h && !b.playing, 'the playhead or the history changed: ' + JSON.stringify([a, b]));
+  ok(b.p1 - a.pitch > 1, 'setup: the climb was nearly over at the pause: ' + JSON.stringify([a.pitch, b.p1]));
+  noErrors(p);
+});
+
+check('follow: the tick off, a held pointer and the top view start no climb', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6 }); await settle(p, 400);
+  const still = async what => {
+    const r = await climbRun(p, Array(120).fill(0), true);
+    ok(r.hidden0 === true || what === 'top view', 'setup (' + what + '): the camera is not hidden');
+    ok(same3(r.pos1, r.pos0, 0) && same3(r.tg1, r.tg0, 0), what + ': the editor view moved: ' + JSON.stringify([r.pos0, r.pos1, r.tg0, r.tg1]));
+    ok(r.info.climbTo === null && r.info.tilt === 0, what + ': a climb was asked: ' + JSON.stringify([r.info.climbTo, r.info.tilt]));
+  };
+  await openSettings(p); await setPrefUI(p, 'followCam', false); await p.keyboard.press('Escape'); await settle(p, 200);
+  await still('tick off');
+  await openSettings(p); await setPrefUI(p, 'followCam', true); await p.keyboard.press('Escape'); await settle(p, 200);
+  const at = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.04, r.top + r.height * 0.08]; });
+  await p.mouse.move(at[0], at[1]); await p.mouse.down();
+  await still('held pointer');
+  await p.mouse.up(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.setEditCam([10, 10, 30], [10, 1, 0]));
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 300);
+  const z0 = await p.evaluate(() => window.__shotref.topZoom());
+  await still('top view');
+  ok(await p.evaluate(() => window.__shotref.topZoom()) === z0, 'the top view zoomed');
+  ok(await p.evaluate(() => window.__shotref.follow.info().hidden) === false, 'hidden is not false in the top view');
+  const back = await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.follow.reset(); S.follow.step(1 / 60); return S.follow.info().climbTo; });
+  ok(back != null, 'setup: back in the editor view the climb is not asked: ' + back);
+  noErrors(p);
+});
+
+check('follow: a fast camera behind a tall street (Street starter set) is found again', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('street')); await settle(p, 800);
+  await followScene(p, [[0, [0, 1.6, -30]], [4, [0, 1.6, 18]]], { duration: 4 });
+  await p.evaluate(() => { const S = window.__shotref; S.setT(0); S.select(null); S.setEditCam([30, 14, -30], [0, 1.6, -30]); }); await settle(p, 400);
+  const r = await climbRun(p, [...followTimes(240, 4), ...Array(120).fill(4)], true);
+  const h = r.hidden.indexOf(true), back = h < 0 ? -1 : r.hidden.indexOf(false, h);
+  ok(h >= 0, 'setup: the row never hid the camera');
+  ok(back >= 0 && (back - h) / 60 <= 3, 'the camera was found again ' + ((back - h) / 60).toFixed(2) + ' s after it was hidden (step ' + h + ' to ' + back + ')');
+  const sp = tiltSpeeds(r), peak = Math.max(...sp), jump = biggestChange([0, ...sp]);
+  ok(jump <= 0.15 * peak, 'a tilt speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(Math.max(...r.pitch) <= CLIMB_MAX + 1e-9, 'the pitch went to ' + Math.max(...r.pitch));
+  ok(r.ms.every(x => Number.isFinite(x)), 'the sight check cost is not reported: ' + JSON.stringify(r.ms.slice(0, 5)));
+  noErrors(p);
+});
+
+/* a dense blocker: the building's box rebuilt with 80 x 80 segments a side (76,800 triangles, a few ms a sight line). The time budget
+   reads the clock, so how many steps a check takes depends on the machine; the bound and the outcome do not */
+check('follow: a heavy item in the way never stalls a step, and the climb still completes', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6 }); await settle(p, 400);
+  const r = await p.evaluate(id => {
+    const S = window.__shotref, g = S.follow.group(id), mesh = g.children[0].children[0], C = mesh.geometry.constructor;
+    mesh.geometry = new C(10, 18, 10, 80, 80, 80);
+    const pitch0 = S.follow.info().pitch, hidden0 = S.follow.info().hidden, ms = [], hidden = [];
+    let first = null; S.follow.reset();
+    for (let i = 0; i < 900; i++) {
+      const t0 = performance.now(); S.follow.step(1 / 60); ms.push(performance.now() - t0);
+      const inf = S.follow.info(); hidden.push(inf.hidden);
+      if (first == null && !inf.checking) first = { steps: i + 1, ms: inf.sightMs };
+    }
+    const inf = S.follow.info();
+    return { tris: mesh.geometry.index.count / 3, pitch0, hidden0, ms, first, end: inf.pitch, tilt: inf.tilt, tail: hidden.slice(-60) };
+  }, ids[0]);
+  const worst = Math.max(...r.ms), BOUND = 12;
+  ok(r.hidden0 === true && r.tris > 70000, 'setup: ' + JSON.stringify([r.hidden0, r.tris]));
+  ok(r.first && r.first.ms > 2 * BOUND, 'setup: the first check was not heavy (' + JSON.stringify(r.first) + '): done at once it would not have gone over ' + BOUND + ' ms');
+  ok(worst <= BOUND, 'one step took ' + worst.toFixed(1) + ' ms (bound ' + BOUND + ' ms)');
+  ok(r.end - r.pitch0 > 20 && r.tilt === 0, 'the climb did not complete: ' + JSON.stringify([r.pitch0, r.end, r.tilt]));
+  ok(r.tail.every(h => h === false), 'the camera is still hidden at the end');
+  noErrors(p);
+});
+
+/* one item whose bounding box holds the camera and every height the view could climb to, while both are in the open: the building,
+   plus two 50 m pillars added to its own group, one behind the view (world z 35) and one behind the camera (world z -6) */
+check('follow: a camera in the open inside a big item\'s bounding box is still climbed over', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6 }); await settle(p, 400);
+  await p.evaluate(id => {
+    const g = window.__shotref.follow.group(id), root = g.children[0], mesh = root.children[0], C = mesh.geometry.constructor;
+    for (const z of [23, -18]) { const m = mesh.clone(); m.geometry = new C(2, 50, 2); m.position.set(0, 25, z); root.add(m); }
+  }, ids[0]); await settle(p, 300);
+  const r = await climbRun(p, Array(600).fill(0), true);
+  const box = { min: [4.95, 0, -7], max: [15.05, 50, 36] }, inBox = q => q.every((v, i) => v > box.min[i] && v < box.max[i]);
+  ok(r.hidden0 === true, 'setup: the camera is not hidden at the start');
+  ok(inBox(r.pos0) && inBox([10, 1.6, 0]), 'setup: the view or the camera is outside the item\'s box');
+  ok(r.pitch[r.pitch.length - 1] - r.pitch0 > 20, 'the view climbed only ' + (r.pitch[r.pitch.length - 1] - r.pitch0).toFixed(2) + ' degrees');
+  ok(inBox(r.pos1), 'setup: the view ended outside the item\'s box ' + JSON.stringify(r.pos1));
+  ok(r.info.hidden === false && r.info.tilt === 0, 'the camera is still hidden, or the tilt still moving: ' + JSON.stringify([r.info.hidden, r.info.tilt]));
+  noErrors(p);
+});
+
+/* ---- the editor view keeps up with a camera that drives far away (follow.js farIn, farOut, floor). Per step: the icon's depth in front of
+   the view, the grip, the view's step (m), the view's own forward move (m: how much nearer the camera got by the view's move alone, with
+   the camera held at its place of that step: the climb keeps the distance, so it adds nothing), the height, the pitch, the tilt speed ---- */
+const FAR_RUN = `(ts, reset, hid) => {
+  const S = window.__shotref, dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  if (reset) S.follow.reset();
+  const i0 = S.follow.info(), pos0 = S.editCamPos(), out = { pre: [], depth: [], grip: [], d: [], fwd: [], y: [], pitch: [], tilt: [], hidden: [], t: [], pos: [], zoom: [], pos0, pitch0: i0.pitch, zoom0: i0.zoom, tg0: S.editTarget() };
+  let prev = pos0;
+  for (const t of ts) {
+    if (t != null) S.setT(t);
+    out.pre.push(S.follow.info().depth); /* the depth the step starts from */
+    S.follow.step(1 / 60);
+    const q = S.editCamPos(), cam = S.evalCam(S.T).p, i = S.follow.info();
+    out.depth.push(i.depth); out.grip.push(i.grip); out.d.push(dist(q, prev)); out.fwd.push(dist(cam, prev) - dist(cam, q)); out.y.push(q[1]); out.pitch.push(i.pitch); out.tilt.push(i.tilt);
+    out.hidden.push(hid ? i.hidden : null); out.t.push(S.T); out.pos.push(q); out.zoom.push(i.zoom); prev = q;
+  }
+  out.info = S.follow.info(); out.pos1 = S.editCamPos(); out.tg1 = S.editTarget();
+  return out;
+}`;
+const farRun = (p, ts, reset = false, hid = false) => p.evaluate(([src, ts, reset, hid]) => (0, eval)(src)(ts, reset, hid), [FAR_RUN, ts, reset, hid]);
+
+check('follow: a camera driving away is kept up with, eased', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view at z 40 looks straight down -z; the camera starts 18 m in front of it and drives 40 m away at 8 m/s */
+  await climbScene(p, [[0, [0, 2, 22]], [5, [0, 2, -18]]], [], [0, 2, 40], [0, 2, 0], { duration: 5 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(300, 5), true);
+  const d0 = r.info.depth0, lim = d0 * 2.6;
+  ok(d0 > 17 && d0 < 19, 'setup: the starting distance is ' + d0);
+  ok(Math.max(...r.depth) > d0 * 1.6 + 1, 'setup: the camera never got past the start of the keep-up (' + Math.max(...r.depth) + ' of ' + d0 * 1.6 + ')');
+  let worst = 0; r.depth.forEach((x, i) => { if (r.grip[i] === 1) worst = Math.max(worst, x - lim); });
+  ok(worst <= 1e-6, 'the camera got ' + worst.toFixed(4) + ' m past the firm limit ' + lim.toFixed(2));
+  const peak = Math.max(...r.d), jump = biggestChange([0, ...r.d]);
+  ok(peak > 0.1, 'setup: the view moved at most ' + peak + ' m a step');
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  const h = await farRun(p, Array(480).fill(5));
+  ok(h.d[h.d.length - 1] === 0 && h.info.vel.every(v => v === 0), 'still moving at the end: ' + JSON.stringify([h.d[h.d.length - 1], h.info.vel]));
+  ok(biggestChange([r.d[r.d.length - 1], ...h.d]) <= 0.15 * peak, 'a speed change in the settle');
+  const all = [...r.pos, ...h.pos];
+  ok(all.every(q => Math.abs(q[0]) <= 1e-9 && Math.abs(q[1] - 2) <= 1e-9), 'the view left its line (sideways or up)');
+  ok(all.every(q => q[2] <= 40 + 1e-9) && h.pos1[2] < 40 - 10, 'the view did not move forward: ' + h.pos1[2]);
+  ok(Math.abs(h.info.pitch - r.pitch0) <= 1e-9 && r.zoom.every(z => z === r.zoom0) && h.zoom.every(z => z === r.zoom0), 'the pitch or zoom changed');
+  /* five times as fast: 40 m in 1 s, after the grip is full (a 1 s lead at rest): the firm limit holds */
+  await climbScene(p, [[0, [0, 2, 22]], [1.5, [0, 2, 22]], [2.5, [0, 2, -18]]], [], [0, 2, 40], [0, 2, 0], { duration: 2.5 }); await settle(p, 400);
+  const f = await farRun(p, followTimes(150, 2.5), true), fl = f.info.depth0 * 2.6;
+  let fw = -Infinity; f.depth.forEach((x, i) => { if (f.grip[i] === 1) fw = Math.max(fw, x - fl); });
+  ok(Math.max(...f.depth) > f.info.depth0 * 1.8, 'setup: the fast camera got only to ' + Math.max(...f.depth));
+  ok(fw <= 1e-6, 'the fast camera got ' + fw.toFixed(4) + ' m past the firm limit');
+  noErrors(p);
+});
+
+check('follow: a camera that stays within reach is left alone on the depth axis', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 2, 22]], [4, [0, 2, 13]]], [], [0, 2, 40], [0, 2, 0], { duration: 4 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(240, 4), true);
+  ok(r.depth[r.depth.length - 1] > 1.45 * r.info.depth0 && r.depth[r.depth.length - 1] < 1.55 * r.info.depth0, 'setup: the camera ended at ' + (r.depth[r.depth.length - 1] / r.info.depth0).toFixed(3) + ' x the starting distance');
+  ok(same3(r.pos1, r.pos0, 0) && same3(r.tg1, r.tg0, 0), 'the view moved: ' + JSON.stringify([r.pos0, r.pos1]));
+  noErrors(p);
+});
+
+check('follow: a wheel zoom during play is respected', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 2, 22]]], [], [0, 2, 40], [0, 2, 0], { duration: 5 }); await settle(p, 400);
+  const a = await farRun(p, Array(5).fill(0), true), d0 = a.info.depth0;
+  ok(d0 > 17 && d0 < 19, 'setup: the starting distance is ' + d0);
+  const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  const zoomOut = async () => {
+    await p.mouse.move(vp[0], vp[1]);
+    for (let i = 0; i < 80; i++) { await p.mouse.wheel(0, 150); await settle(p, 30); if ((await p.evaluate(() => window.__shotref.follow.info().depth)) > 2.8 * d0) break; }
+    await settle(p, 300);
+  };
+  await zoomOut();
+  const far = await p.evaluate(() => window.__shotref.follow.info().depth);
+  ok(far > 2.6 * d0, 'setup: the wheel zoomed out only to ' + (far / d0).toFixed(2) + ' x');
+  const r = await farRun(p, Array(120).fill(0));
+  ok(same3(r.pos1, r.pos0, 0), 'the view moved after the wheel turn: ' + JSON.stringify([r.pos0, r.pos1]));
+  ok(Math.abs(r.info.depth0 - far) <= 1e-6, 'the starting distance is ' + r.info.depth0 + ', not the new distance ' + far);
+  /* and with real play running: the view does not set off for the old distance */
+  await p.evaluate(() => { const S = window.__shotref; S.setEditCam([0, 2, 40], [0, 2, 0]); document.querySelector('#bPlay').click(); }); await settle(p, 400);
+  const b = await p.evaluate(() => window.__shotref.follow.info().depth0);
+  await zoomOut();
+  const z = await p.evaluate(() => { const S = window.__shotref, i = S.follow.info(); return { z: S.editCamPos()[2], playing: S.playing, depth: i.depth, depth0: i.depth0 }; });
+  await settle(p, 2000);
+  const e = await p.evaluate(() => { const S = window.__shotref, i = S.follow.info(); return { z: S.editCamPos()[2], depth: i.depth, depth0: i.depth0, playing: S.playing }; });
+  ok(z.playing && e.playing && b > 17 && b < 19, 'setup: play did not run: ' + JSON.stringify([z, e, b]));
+  ok(Math.abs(e.z - z.z) <= 1e-6, 'the view moved forward after the wheel turn while playing: ' + z.z + ' to ' + e.z);
+  ok(Math.abs(e.depth0 - e.depth) <= 1e-6, 'the starting distance is ' + e.depth0 + ', not ' + e.depth);
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  noErrors(p);
+});
+
+check('follow: keeping up never takes the view under the floor', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view 2 m up looks 60 degrees down, so it moves forward partly along its line of sight (FOLLOW.levelIn to levelOut: the blend), which goes down;
+     the camera drives away along that line, under the floor */
+  const sn = Math.sin(60 * Math.PI / 180), cs = Math.cos(60 * Math.PI / 180), L = d => [0, 2 - d * sn, 40 - d * cs];
+  await climbScene(p, [[0, L(18)], [5, L(58)]], [], [0, 2, 40], L(10), { duration: 5 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(300, 5), true), h = await farRun(p, Array(480).fill(5));
+  const low = Math.min(...r.y, ...h.y), moved = Math.hypot(...sub3(h.pos1, r.pos0));
+  ok(low >= 0.3 - 1e-9, 'the view went down to ' + low);
+  ok(low <= 0.3 + 1e-3, 'setup: the view never reached the floor (lowest ' + low + ')');
+  ok(moved > 1.5 && h.pos1[2] < r.pos0[2], 'setup: the view did not move forward (' + moved.toFixed(3) + ' m)');
+  ok(h.info.vel.every(v => v === 0), 'speeds left: ' + JSON.stringify(h.info.vel));
+  noErrors(p);
+});
+
+check('follow: a camera driving away behind a building is kept up with and climbed over', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [10, 1.6, 0]], [6, [10, 1.6, -60]]], [['building', [2, 0, -25]]], [-6, 25, 30], [10, 1.6, 0], { duration: 6 }); await settle(p, 400);
+  const ctl = await p.evaluate(() => { const S = window.__shotref; S.setT(6); const h = S.follow.info().hidden; S.setT(0); return h; });
+  ok(ctl === true, 'setup: the building does not hide the camera at its end place');
+  const r = await farRun(p, [...followTimes(360, 6), ...Array(480).fill(6)], true, true), h = r.info;
+  ok(r.hidden[0] === false, 'setup: the camera is hidden at the start');
+  const lim = h.depth0 * 2.6, fwd = r.fwd, tilt = r.pitch.map((x, i) => (x - (i ? r.pitch[i - 1] : r.pitch0)) * 60);
+  let worst = 0; r.depth.forEach((x, i) => { if (r.grip[i] === 1) worst = Math.max(worst, x - lim); });
+  ok(worst <= 1e-6, 'the camera got ' + worst.toFixed(4) + ' m past the firm limit');
+  const pf = Math.max(...fwd), pt = Math.max(...tilt);
+  ok(pf > 0.1 && pt > 5, 'setup: no keep-up or no climb: ' + JSON.stringify([pf, pt]));
+  ok(biggestChange([0, ...fwd]) <= 0.15 * pf, 'a forward speed change of ' + (biggestChange([0, ...fwd]) / pf * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(biggestChange([0, ...tilt]) <= 0.15 * pt, 'a tilt speed change of ' + (biggestChange([0, ...tilt]) / pt * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(r.hidden.slice(-60).every(x => x === false), 'the camera is hidden at the end');
+  ok(h.tilt === 0 && h.vel.every(v => v === 0) && r.d[r.d.length - 1] === 0, 'not at rest at the end: ' + JSON.stringify([h.tilt, h.vel, r.d[r.d.length - 1]]));
+  noErrors(p);
+});
+
+check('follow: the view comes to rest above the floor with no step change in speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view 10 m up looks 70 degrees down, so it moves forward along its line of sight (past FOLLOW.levelOut); the camera drives away along that
+     line (under the floor), so the view descends as it keeps up */
+  const sn = Math.sin(70 * Math.PI / 180), cs = Math.cos(70 * Math.PI / 180), L = d => [0, 10 - d * sn, 40 - d * cs];
+  await climbScene(p, [[0, L(18)], [5, L(58)]], [], [0, 10, 40], L(10), { duration: 5 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(300, 5), true), h = await farRun(p, Array(600).fill(5));
+  const d = [...r.d, ...h.d], y = [...r.y, ...h.y], peak = Math.max(...d), low = Math.min(...y);
+  ok(peak > 0.1, 'setup: the view moved at most ' + peak + ' m a step');
+  const at = y.findIndex(v => v < 0.3 + 0.05);
+  ok(at >= 0 && at < r.d.length, 'setup: the view reached the floor only after the camera stopped (step ' + at + ' of ' + r.d.length + ')');
+  ok(Math.max(...d.slice(Math.max(0, at - 60), at)) > 0.9 * peak, 'setup: the view was not at its top speed in the second before the floor');
+  ok(low >= 0.3 - 1e-9, 'the view went down to ' + low);
+  const jump = biggestChange([0, ...d]);
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step (at step ' + d.findIndex((v, i) => Math.abs(v - (i ? d[i - 1] : 0)) === jump) + ')');
+  ok(h.d[h.d.length - 1] === 0 && h.info.vel.every(v => v === 0), 'not at rest at the end: ' + JSON.stringify([h.d[h.d.length - 1], h.info.vel]));
+  noErrors(p);
+});
+
+/* a camera 66 m from the view after one step (the keys: 18 m at 0 s, 66 m at 0.2 s): 19 m past the firm limit, a bit more than a band */
+const farJump = p => climbScene(p, [[0, [0, 2, 22]], [0.2, [0, 2, -26]]], [], [0, 2, 40], [0, 2, 0], { duration: 5 }).then(() => settle(p, 400));
+
+check('follow: a camera put far past the firm limit in one step is glided to, and the grip waits', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await farJump(p);
+  const r = await farRun(p, [...Array(60).fill(0), ...Array(60).fill(0.2)], true), d0 = r.info.depth0, out = d0 * 2.6;
+  ok(r.grip[59] === 1 && r.pre[60] - out > d0 * 1.0 + 1, 'setup: ' + JSON.stringify([r.grip[59], r.pre[60], out, d0]));
+  const after = r.d.slice(60);
+  ok(r.d[60] < 0.1 && Math.max(...after) < 3, 'the view jumped: first step ' + r.d[60].toFixed(3) + ' m, biggest ' + Math.max(...after).toFixed(2) + ' m');
+  ok(biggestChange(after) <= 0.15 * Math.max(...after), 'a speed change of ' + (biggestChange(after) / Math.max(...after) * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(r.grip[60] === 0, 'the grip did not restart (' + r.grip[60] + ')');
+  const rose = r.grip.findIndex((g, i) => i > 60 && g > r.grip[i - 1] && r.pre[i] > out);
+  ok(rose < 0, 'the grip built up at step ' + rose + ' while the camera was ' + (r.pre[rose] - out).toFixed(2) + ' m past the firm limit');
+  noErrors(p);
+});
+
+check('follow: a very fast camera is held at the far firm limit', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await farJump(p);
+  const r = await farRun(p, [...Array(60).fill(0), ...[1, 2, 3].map(i => 0.2 * i / 3), ...Array(120).fill(0.2)], true), out = r.info.depth0 * 2.6;
+  let worst = -Infinity; r.depth.forEach((x, i) => { if (r.grip[i] === 1) worst = Math.max(worst, x - out); });
+  ok(worst <= 1e-6, 'the camera got ' + worst.toFixed(4) + ' m past the firm limit');
+  ok(worst >= -1e-6, 'setup: the firm limit was never reached (' + worst.toFixed(3) + ' m short)');
+  noErrors(p);
+});
+
+check('follow: the starting distance is kept by a loop, cleared by a reset and by a release, and carried through Play in a glide', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 2, 22]], [3, [0, 2, -26]]], [], [0, 2, 40], [0, 2, 0], { duration: 3, loop: false }); await settle(p, 400);
+  const a = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, out = {};
+    S.setT(0.5); f.reset(); out.fresh = f.info().depth0; f.step(1 / 60); out.first = f.info().depth0;
+    S.setT(1); f.step(1 / 60); out.depthLater = f.info().depth; S.setT(0); f.step(1 / 60); out.loop = f.info().depth0; /* the shot looped */
+    f.reset(); out.reset = f.info().depth0; S.setT(0.5); out.depthNow = f.info().depth; f.step(1 / 60); out.again = f.info().depth0;
+    S.setT(0); f.reset(); f.step(1 / 60); out.held0 = f.info().depth0;
+    return out;
+  });
+  ok(a.fresh === null && a.first > 24, 'setup: ' + JSON.stringify(a));
+  ok(a.loop === a.first && a.depthLater > a.first + 5 && a.loop > 24, 'a loop changed the starting distance: ' + JSON.stringify([a.first, a.loop, a.depthLater]));
+  ok(a.reset === null && Math.abs(a.again - a.depthNow) < 1e-9, 'a reset kept the starting distance: ' + JSON.stringify([a.reset, a.again, a.depthNow]));
+  const at = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.04, r.top + r.height * 0.08]; });
+  await p.mouse.move(at[0], at[1]); await p.mouse.down();
+  await p.evaluate(() => window.__shotref.follow.step(1 / 60)); /* a step during the hold: waits */
+  await p.mouse.up(); await settle(p, 300);
+  const b = await p.evaluate(() => { const S = window.__shotref, f = S.follow; S.setT(0.5); const depth = f.info().depth; f.step(1 / 60); return { depth, d0: f.info().depth0 }; });
+  ok(Math.abs(b.d0 - b.depth) < 1e-9, 'the release kept the starting distance: ' + JSON.stringify([a.held0, b]));
+  /* the user frames the view by hand (key F, Focus) or the app frames it afresh: measured anew */
+  const fr = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, out = {};
+    S.setT(0); f.reset(); f.step(1 / 60); out.before = f.info().depth0;
+    S.select('camera'); document.querySelector('#bFocus').click(); out.focus = f.info().depth0;
+    /* the camera may sit behind the view Focus made (its pose is from the last drawn frame): the distance is measured once the camera is in front */
+    for (let i = 0; i < 180 && f.info().depth0 == null; i++) f.step(1 / 60);
+    out.measured = f.info().depth0; S.addObject('person'); S.changed(true, true); S.frameEditorView(); out.framed = f.info().depth0; /* a stage with someone on it */
+    S.state.objects.length = 0; S.changed(true, true);
+    return out;
+  });
+  ok(fr.before > 17 && fr.focus === null && fr.measured >= 6 && fr.framed === null, 'a view the user or the app placed kept the starting distance: ' + JSON.stringify(fr));
+  /* play, pause in the middle of the glide, play again: the distance is carried over */
+  await p.evaluate(() => { const S = window.__shotref; S.setT(0); S.setEditCam([0, 2, 40], [0, 2, 0]); S.follow.reset(); });
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  await p.waitForFunction(() => window.__shotref.T > 1.6, null, { timeout: 15000 });
+  const c = await p.evaluate(async () => {
+    const S = window.__shotref, frames = n => new Promise(res => { const f = () => --n > 0 ? requestAnimationFrame(f) : res(); requestAnimationFrame(f); });
+    document.querySelector('#bPlay').click(); await frames(3);
+    const d0 = S.follow.info().depth0, v = S.follow.info().vel[2], depth = S.follow.info().depth, was = S.playing;
+    document.querySelector('#bPlay').click(); await frames(2);
+    return { d0, v, depth, was, d1: S.follow.info().depth0, playing: S.playing };
+  });
+  ok(!c.was && c.playing && c.v < -0.1, 'setup: no glide to carry over: ' + JSON.stringify(c));
+  ok(c.d0 > 17 && c.d0 < 19 && c.depth > c.d0 * 1.6, 'setup: ' + JSON.stringify(c));
+  ok(c.d1 === c.d0, 'Play during the glide changed the starting distance: ' + c.d0 + ' to ' + c.d1);
+  await p.evaluate(() => document.querySelector('#bPlay').click());
+  noErrors(p);
+});
+
+/* ---- the depth axis moves the view level (follow.js levelMove), and a camera that got behind the view (a loop, Play again) is fetched back.
+   LAP_RUN steps the follow 60 times a second through `laps` plays of a dur-second shot. Looped: the step after the end is at T 0, as frame() does.
+   replay > 0: after each play that many steps at the end (the glide settles), then Play again (T 0 and the Play press, follow.play(); o.again
+   'reset': a fresh start instead, follow.reset()). o.first 'play': the first play also starts with a Play press (else with a fresh start).
+   Per step: the view's height y, its place pos, its movement d (m), the pitch, the icon's depth before the step (pre), depth0, the debt (owe), which play it is; and the
+   view's place at the end of each play, depth0 right after the first start (d0start) ---- */
+const LAP_RUN = `(dur, laps, replay, o) => {
+  const S = window.__shotref, f = S.follow, n = Math.round(dur * 60), out = { y: [], d: [], pitch: [], pre: [], depth0: [], ends: [], play: [], pos: [], owe: [] };
+  let prev = S.editCamPos();
+  const step = (t, k) => {
+    if (t != null) S.setT(t);
+    out.pre.push(f.info().depth); f.step(1 / 60);
+    const q = S.editCamPos(), i = f.info();
+    out.y.push(q[1]); out.d.push(Math.hypot(q[0] - prev[0], q[1] - prev[1], q[2] - prev[2])); out.pitch.push(i.pitch); out.depth0.push(i.depth0); out.play.push(k); out.pos.push(q); out.owe.push(i.owe); prev = q;
+  };
+  const start = how => { S.setT(0); if (how === 'play') f.play(); else f.reset(); };
+  start(o.first); out.d0start = f.info().depth0; out.pitch0 = f.info().pitch; out.y0 = prev[1]; out.pos0 = prev;
+  for (let L = 0; L < laps; L++) {
+    if (L > 0 && replay) start(o.again === 'reset' ? 'reset' : 'play');
+    else if (L > 0) step(0, L);
+    for (let i = 1; i <= n; i++) step(i / 60, L);
+    out.ends.push(S.editCamPos());
+    if (replay) for (let i = 0; i < replay; i++) step(null, L);
+  }
+  out.info = f.info();
+  return out;
+}`;
+const lapRun = (p, dur, laps, replay = 0, o = {}) => p.evaluate(([src, dur, laps, replay, o]) => (0, eval)(src)(dur, laps, replay, o), [LAP_RUN, dur, laps, replay, o]);
+const pitchDown = r => { let w = 0; r.pitch.forEach((x, i) => { w = Math.max(w, (i ? r.pitch[i - 1] : r.pitch0) - x); }); return w; };
+const jumpAt = (d, jump) => d.findIndex((v, i) => Math.abs(v - (i ? d[i - 1] : 0)) === jump);
+const DEG = Math.PI / 180;
+/* the camera 0.3 m up drives 100 m straight away in 10 s; the view 5 m up looks 30 degrees down at it from 7.7 m */
+const drive30 = (p, loop) => climbScene(p, [[0, [0, 0.3, 34]], [10, [0, 0.3, -66]]], [], [0, 5, 40], [0, 0, 40 - 5 / Math.tan(30 * DEG)], { duration: 10, loop }).then(() => settle(p, 400));
+/* the camera 1.6 m up drives 50 m straight away in 5 s; the view 12 m up looks 40 degrees down at it */
+const drive40 = (p, loop) => { const t = Math.tan(40 * DEG), z = 40 - 10.4 / t; return climbScene(p, [[0, [0, 1.6, z]], [5, [0, 1.6, z - 50]]], [], [0, 12, 40], [0, 0, 40 - 12 / t], { duration: 5, loop }).then(() => settle(p, 400)); };
+
+check('follow: a camera driving 100 m away from a 30 degree view is kept up with, eased, and the view keeps its height', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await drive30(p, false);
+  const r = await farRun(p, followTimes(600, 10), true), h = await farRun(p, Array(300).fill(10));
+  ok(Math.abs(r.pitch0 - 30) < 1e-6, 'setup: the view looks ' + r.pitch0 + ' degrees down');
+  const off = Math.max(...[...r.y, ...h.y].map(y => Math.abs(y - 5)));
+  ok(off <= 1e-6, 'the height of the view changed by ' + off + ' m');
+  ok(h.pos1[2] < 40 - 50, 'the view did not keep up (z ' + h.pos1[2].toFixed(2) + ')');
+  const lim = r.info.depth0 * 2.6; let worst = 0; r.depth.forEach((x, i) => { if (r.grip[i] === 1) worst = Math.max(worst, x - lim); });
+  ok(worst <= 1e-6, 'the camera got ' + worst.toFixed(4) + ' m past the firm limit ' + lim.toFixed(2));
+  const d = [...r.d, ...h.d], peak = Math.max(...d), first = d.find(x => x > 0), jump = biggestChange([0, ...d]);
+  ok(peak > 0.1 && first <= 0.15 * peak, 'the first movement is ' + (first / peak * 100).toFixed(1) + ' % of the top speed ' + peak.toFixed(3));
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(h.d[h.d.length - 1] === 0 && h.info.vel.every(v => v === 0), 'still moving at the end: ' + JSON.stringify([h.d[h.d.length - 1], h.info.vel]));
+  noErrors(p);
+});
+
+check('follow: the same drive looped three times: every lap ends at the same place and height, with no step change', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await drive30(p, true);
+  const r = await lapRun(p, 10, 3);
+  const off = Math.max(...r.y.map(y => Math.abs(y - 5)));
+  ok(off <= 1e-6, 'the height of the view changed by ' + off + ' m (lowest ' + Math.min(...r.y).toFixed(4) + ')');
+  ok(same3(r.ends[0], r.ends[1], 1e-3) && same3(r.ends[1], r.ends[2], 1e-3), 'the laps ended at different places: ' + JSON.stringify(r.ends));
+  ok(r.ends[0][2] < 40 - 50, 'setup: the view did not keep up in the first lap (z ' + r.ends[0][2].toFixed(2) + ')');
+  const peak = Math.max(...r.d), jump = biggestChange([0, ...r.d]);
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step (at step ' + jumpAt(r.d, jump) + ')');
+  ok(pitchDown(r) <= 1e-9, 'the view tilted down by ' + pitchDown(r));
+  noErrors(p);
+});
+
+check('follow: a looped drive-away from a 40 degree view 12 m up: the view never dives, never jerks, never tilts down', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await drive40(p, true);
+  const r = await lapRun(p, 5, 3), low = Math.min(...r.y);
+  ok(r.ends[0][2] < 40 - 25, 'setup: the view did not keep up past the start of the camera (z ' + r.ends[0][2].toFixed(2) + ')');
+  ok(low >= 0.3 - 1e-9, 'the view went down to ' + low);
+  ok(low >= r.y0 - 1e-3, 'the view dived from ' + r.y0 + ' m to ' + low.toFixed(3) + ' m');
+  const peak = Math.max(...r.d), jump = biggestChange([0, ...r.d]);
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step (at step ' + jumpAt(r.d, jump) + ')');
+  ok(pitchDown(r) <= 1e-9, 'the view tilted down by ' + pitchDown(r));
+  ok(same3(r.ends[1], r.ends[2], 1e-2), 'the laps ended at different places: ' + JSON.stringify(r.ends));
+  noErrors(p);
+});
+
+check('follow: a fresh start with the camera behind the view after keep-up: no dive under the floor, no jerk, and the starting distance is measured only from a camera in front', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await drive40(p, false);
+  const r = await lapRun(p, 5, 3, 240, { again: 'reset' });
+  ok(r.ends[0][2] < 40 - 25, 'setup: the view did not keep up past the start of the camera (z ' + r.ends[0][2].toFixed(2) + ')');
+  ok(r.pre.some((x, i) => r.play[i] === 1 && x < 0), 'setup: the camera was not behind the view at the fresh start');
+  ok(Math.min(...r.y) >= 0.3 - 1e-9, 'the view went down to ' + Math.min(...r.y));
+  const peak = Math.max(...r.d), jump = biggestChange([0, ...r.d]);
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step (at step ' + jumpAt(r.d, jump) + ')');
+  ok(pitchDown(r) <= 1e-9, 'the view tilted down by ' + pitchDown(r));
+  /* the step of each play that measured the starting distance: the camera was at least FOLLOW.nearIn in front */
+  const bad = r.depth0.findIndex((x, i) => x != null && (i === 0 || r.depth0[i - 1] == null || r.play[i - 1] !== r.play[i]) && !(r.pre[i] >= 3));
+  ok(bad < 0, 'the starting distance ' + r.depth0[bad] + ' was measured from a camera at depth ' + r.pre[bad]);
+  ok(r.depth0.some((x, i) => r.play[i] === 2 && x != null), 'setup: the starting distance was never measured in the last play');
+  noErrors(p);
+});
+
+check('follow: a camera coming at a gently pitched view makes it back away level', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view 5 m up looks 30 degrees down; the camera 1.5 m lower comes at it level, 1 m/s, and passes under it */
+  await climbScene(p, [[0, [0, 3.5, 35]], [10, [0, 3.5, 45]]], [], [0, 5, 40], [0, 0, 40 - 5 / Math.tan(30 * DEG)], { duration: 10 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(600, 10), true), h = await farRun(p, Array(300).fill(10));
+  const off = Math.max(...[...r.y, ...h.y].map(y => Math.abs(y - 5)));
+  ok(h.pos1[2] > 40 + 5, 'setup: the view did not back away (z ' + h.pos1[2].toFixed(2) + ')');
+  ok(off <= 1e-6, 'the height of the view changed by ' + off + ' m');
+  ok(Math.min(...r.depth) >= 1 - 1e-6, 'the camera came ' + Math.min(...r.depth).toFixed(4) + ' m from the view');
+  ok(same3(sub3(h.pos1, h.tg1), sub3(r.pos0, r.tg0)), 'the angle or zoom changed');
+  const d = [...r.d, ...h.d], peak = Math.max(...d), jump = biggestChange([0, ...d]);
+  ok(jump <= 0.15 * peak, 'a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  noErrors(p);
+});
+
+check('follow: a camera rising at a view that looks straight down makes it back away along its line of sight', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view 20 m up looks 80 degrees down; the camera rises along that line from 15 m in front of it to 8 m past where it stands */
+  const L = [0, -Math.sin(80 * DEG), -Math.cos(80 * DEG)], at = d => [L[0] * d, 20 + L[1] * d, 40 + L[2] * d];
+  await climbScene(p, [[0, at(15)], [4, at(-8)]], [], [0, 20, 40], at(20), { duration: 4 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(240, 4), true);
+  let across = 0; r.pos.forEach((q, i) => { const v = sub3(q, i ? r.pos[i - 1] : r.pos0), a = v[0] * L[0] + v[1] * L[1] + v[2] * L[2]; across = Math.max(across, Math.hypot(v[0] - a * L[0], v[1] - a * L[1], v[2] - a * L[2])); });
+  const moved = Math.hypot(...sub3(r.pos1, r.pos0));
+  ok(moved > 5 && r.pos1[1] > 20 + 5, 'setup: the view did not back away (' + moved.toFixed(2) + ' m)');
+  ok(across <= 1e-9, 'a step moved the view ' + across + ' m off its line of sight');
+  ok(Math.min(...r.depth) >= 1 - 1e-6, 'the camera came ' + Math.min(...r.depth).toFixed(4) + ' m from the view');
+  noErrors(p);
+});
+
+check('follow: after a climb the orbit pivot is not under the floor, so orbiting back down keeps the view above it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the pivot 20 m beyond the camera: turned rigidly with the view, a climb takes it far under the floor */
+  await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, -20], { duration: 6 }); await settle(p, 400);
+  const r = await climbRun(p, Array(600).fill(0), true);
+  ok(r.hidden0 === true, 'setup: the camera is not hidden at the start');
+  ok(r.pitch[r.pitch.length - 1] - r.pitch0 > 25 && r.info.tilt === 0, 'setup: the view did not climb: ' + JSON.stringify([r.pitch0, r.pitch[r.pitch.length - 1], r.info.tilt]));
+  ok(r.tg1[1] >= -1e-9, 'the pivot went under the floor: ' + r.tg1[1]);
+  const drift = Math.max(...r.n.map(n => Math.max(Math.abs(n[0] - r.n0[0]), Math.abs(n[1] - r.n0[1]))));
+  ok(drift <= 0.01, 'the icon moved ' + drift.toFixed(4) + ' half-pictures in the picture');
+  /* the orbit controls take the pivot on the next frames: the view must not turn (the pivot is on its line of sight) */
+  await settle(p, 300);
+  const a = await p.evaluate(() => { const S = window.__shotref, i = S.follow.info(), c = document.querySelector('#vp canvas'); return { n: i.n, pitch: i.pitch, h: c.clientHeight }; });
+  ok(Math.abs(a.n[0] - r.info.n[0]) <= 1e-6 && Math.abs(a.n[1] - r.info.n[1]) <= 1e-6, 'the view turned once the controls took the pivot: ' + JSON.stringify([r.info.n, a.n]));
+  /* orbit back down by hand, to about 8 degrees (a drag of the whole height turns the view a full circle) */
+  const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.04, r.top + r.height * 0.08]; });
+  const dy = (a.pitch - 8) / 360 * a.h;
+  await p.mouse.move(vp[0], vp[1] + dy + 4); await p.mouse.down(); await p.mouse.move(vp[0], vp[1] + 4, { steps: 12 }); await p.mouse.up(); await settle(p, 2500);
+  const b = await p.evaluate(() => { const S = window.__shotref; return { pitch: S.follow.info().pitch, pos: S.editCamPos(), tg: S.editTarget() }; });
+  ok(b.pitch > 2 && b.pitch < 15, 'setup: the orbit brought the view to ' + b.pitch.toFixed(2) + ' degrees');
+  ok(b.pos[1] > 0.3, 'orbiting back down took the view to ' + b.pos[1].toFixed(3) + ' m (the pivot at ' + b.tg[1].toFixed(3) + ' m)');
+  /* a pivot the user put under the floor is not lifted (nor taken lower) */
+  await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, -3, -20], { duration: 6 }); await settle(p, 400);
+  const u = await climbRun(p, Array(600).fill(0), true);
+  ok(u.pitch[u.pitch.length - 1] - u.pitch0 > 25, 'setup: the second view did not climb');
+  ok(Math.abs(u.tg1[1] + 3) <= 1e-6, 'the pivot the user put under the floor moved to ' + u.tg1[1] + ' m');
+  noErrors(p);
+});
+
+check('follow: a camera the floor keeps out of reach does not hold back the grip', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view 2 m up looks 70 degrees down; the camera drives away along that line, far past the firm limit, while the floor stops the keep-up */
+  const sn = Math.sin(70 * DEG), cs = Math.cos(70 * DEG), L = d => [0, 2 - d * sn, 40 - d * cs];
+  await climbScene(p, [[0, L(18)], [6, L(108)]], [], [0, 2, 40], L(10), { duration: 6 }); await settle(p, 400);
+  const r = await farRun(p, followTimes(360, 6), true), out = r.info.depth0 * 2.6, low = Math.min(...r.y);
+  ok(Math.max(...r.depth) > out + 1.2 * r.info.depth0, 'setup: the camera got only ' + Math.max(...r.depth).toFixed(1) + ' m away (firm limit ' + out.toFixed(1) + ')');
+  ok(low >= 0.3 - 1e-9 && low <= 0.3 + 1e-3, 'setup: the floor did not stop the keep-up (lowest ' + low + ')');
+  const first = r.grip.indexOf(1), lost = first < 0 ? -1 : r.grip.findIndex((g, i) => i > first && g < 1);
+  ok(first >= 0, 'setup: the grip never built up');
+  ok(lost < 0, 'the grip dropped to ' + r.grip[lost] + ' at step ' + lost + ' with the camera ' + (r.depth[lost] - out).toFixed(1) + ' m past the firm limit');
+  noErrors(p);
+});
+
+check('follow: a camera that goes behind the view in mid-climb: the tilt eases out and never takes the view down', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, 0], { duration: 6 }); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, out = { y: [], pitch: [], tilt: [], depth: [] };
+    S.setT(0); f.reset(); let i = 0;
+    for (; i < 600 && !(f.info().tilt > 10); i++) f.step(1 / 60);
+    out.before = { steps: i, tilt: f.info().tilt, pitch: f.info().pitch, y: S.editCamPos()[1] };
+    /* the camera jumps 15 m behind the view (an edit, a loop) */
+    S.state.camera.base = { p: [10, 1.6, 45], tg: [10, 1.6, 40], f: 35, roll: 0, fd: 5 }; S.changed(true, true);
+    for (let k = 0; k < 360; k++) { f.step(1 / 60); const q = f.info(); out.y.push(S.editCamPos()[1]); out.pitch.push(q.pitch); out.tilt.push(q.tilt); out.depth.push(q.depth); }
+    out.end = f.info();
+    return out;
+  });
+  ok(r.before.tilt > 10 && r.before.pitch < 40, 'setup: no climb under way at the jump: ' + JSON.stringify(r.before));
+  ok(r.depth[0] < 0, 'setup: the camera is not behind the view after the jump (depth ' + r.depth[0] + ')');
+  let down = 0, prev = r.before.y; for (const y of r.y) { down = Math.max(down, prev - y); prev = y; }
+  ok(down <= 1e-9, 'a step took the view down by ' + down + ' m');
+  const sp = r.pitch.map((x, i) => (x - (i ? r.pitch[i - 1] : r.before.pitch)) * 60), peak = Math.max(r.before.tilt, ...sp), jump = biggestChange([r.before.tilt, ...sp]);
+  ok(Math.min(...sp) >= -1e-9, 'the view tilted down');
+  ok(jump <= 0.15 * peak, 'a tilt speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  ok(r.end.tilt === 0 && sp[sp.length - 1] === 0, 'the tilt did not come to rest: ' + JSON.stringify([r.end.tilt, sp[sp.length - 1]]));
+  ok(Math.max(...r.pitch) < r.before.pitch + 15, 'the tilt went on to ' + Math.max(...r.pitch).toFixed(2) + ' degrees from ' + r.before.pitch.toFixed(2));
+  noErrors(p);
+});
+
+check('follow: the vertical glide never takes the view under the floor, and never lifts or lowers a view the user put lower', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view looks 20 degrees down; the camera sinks out of the bottom of the picture (into a pit), so the view glides down after it */
+  const sn = Math.sin(20 * DEG), cs = Math.cos(20 * DEG), run = async y => {
+    const L = d => [0, y - d * sn, 20 - d * cs];
+    await climbScene(p, [[0, L(10)], [3, [0, -30, L(10)[2]]]], [], [0, y, 20], L(10), { duration: 3 }); await settle(p, 400);
+    const r = await farRun(p, followTimes(180, 3), true), h = await farRun(p, Array(240).fill(3));
+    return [...r.y, ...h.y];
+  };
+  const a = await run(1.5), low = Math.min(...a);
+  ok(low >= 0.3 - 1e-9, 'the view went down to ' + low);
+  ok(low <= 0.3 + 1e-3, 'setup: the view never reached the floor (lowest ' + low + ')');
+  const b = await run(0.1), off = Math.max(...b.map(y => Math.abs(y - 0.1)));
+  ok(off <= 1e-9, 'the view the user put at 0.1 m was moved to ' + Math.min(...b) + ' .. ' + Math.max(...b) + ' m');
+  noErrors(p);
+});
+
+/* ---- Play again keeps the starting distance unless the view was moved since following last left it (follow.play() is what a Play press does) ---- */
+check('follow: Play again after the end with an untouched view keeps the starting distance and comes back like a loop', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const [drive, dur, deg] of [[drive30, 10, 30], [drive40, 5, 40]]) {
+    await drive(p, false);
+    const a = await lapRun(p, dur, 1, 300);
+    ok(a.info.vel.every(v => v === 0) && a.info.tilt === 0, deg + ': setup: the view is not at rest after the first play: ' + JSON.stringify(a.info.vel));
+    ok(a.ends[0][2] < a.pos0[2] - 25, deg + ': setup: the view did not keep up far (z ' + a.ends[0][2].toFixed(2) + ')');
+    await settle(p, 800); /* real frames: the orbit controls update the untouched view */
+    const b = await lapRun(p, dur, 1, 300, { first: 'play' });
+    ok(b.d0start === a.info.depth0 && b.info.depth0 === a.info.depth0, deg + ': the starting distance changed: ' + JSON.stringify([a.info.depth0, b.d0start, b.info.depth0]));
+    ok(b.pre[0] < 0, deg + ': setup: the camera was not behind the view at the Play press (depth ' + b.pre[0] + ')');
+    /* like a loop, Play again goes back to the first play's starting framing (one glide), and from the end of that glide on the second play's
+       path is the first one's, step for step, within 1 cm */
+    const e = b.owe.findIndex((x, i) => i > 0 && x === 0);
+    ok(b.owe[0] > 20 && e > 0, deg + ': setup: no glide back after the Play press: ' + JSON.stringify([b.owe[0], e]));
+    let off = 0; for (let i = e; i < Math.round(dur * 60); i++) off = Math.max(off, Math.hypot(...sub3(b.pos[i], a.pos[i])));
+    ok(off <= 0.01, deg + ': after the glide the second play was ' + off.toFixed(4) + ' m off the first play\'s path');
+    ok(same3(b.ends[0], a.ends[0], 0.01), deg + ': the second play ended elsewhere: ' + JSON.stringify([a.ends[0], b.ends[0]]));
+    if (deg === 30) { const off = Math.max(...[...a.y, ...b.y].map(y => Math.abs(y - 5))); ok(off <= 1e-6, '30: the height of the view changed by ' + off + ' m'); }
+    else ok(Math.min(...b.y) >= a.y0 - 1e-3, '40: the view went down to ' + Math.min(...b.y).toFixed(3) + ' m, lower than it started (' + a.y0 + ')');
+    const d = [...a.d, ...b.d], peak = Math.max(...d), jump = biggestChange([0, ...d]);
+    ok(jump <= 0.15 * peak, deg + ': a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step (at step ' + jumpAt(d, jump) + ')');
+    ok(pitchDown(a) <= 1e-9 && pitchDown(b) <= 1e-9, deg + ': the view tilted down');
+  }
+  noErrors(p);
+});
+
+check('follow: an orbit or a pan between two plays makes Play measure the starting distance afresh', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 2, 22]], [3, [0, 2, -26]]], [], [0, 2, 40], [0, 2, 0], { duration: 3, loop: false }); await settle(p, 400);
+  const a = await lapRun(p, 3, 1, 240);
+  ok(a.info.depth0 > 17 && a.info.depth0 < 19, 'setup: the starting distance is ' + a.info.depth0);
+  /* orbit by hand while the shot is not playing (no follow code runs), and let the damping settle */
+  const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.04, r.top + r.height * 0.08]; });
+  const pos = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.mouse.move(vp[0], vp[1]); await p.mouse.down(); await p.mouse.move(vp[0] + 60, vp[1] + 10, { steps: 6 }); await p.mouse.up(); await settle(p, 2500);
+  /* after the keep-up the camera starts behind the view: it is fetched back, and the distance is measured once it is in front */
+  const b = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, pos = S.editCamPos(); S.setT(0); f.play(); const at = f.info().depth0; let depth = null;
+    for (let i = 0; i < 180 && f.info().depth0 == null; i++) { depth = f.info().depth; f.step(1 / 60); }
+    return { pos, at, depth, d0: f.info().depth0 };
+  });
+  ok(!same3(b.pos, pos, 1e-3), 'setup: the orbit did not move the view');
+  ok(b.at === null, 'Play kept the starting distance ' + b.at + ' after an orbit');
+  ok(b.d0 != null && Math.abs(b.d0 - Math.max(6, b.depth)) <= 1e-9 && b.d0 !== a.info.depth0, 'the starting distance ' + b.d0 + ' is not the new distance ' + b.depth + ' (it was ' + a.info.depth0 + ')');
+  /* a pan (both the eye and the pivot moved) */
+  const c = await lapRun(p, 3, 1, 240, { first: 'play' });
+  ok(c.info.depth0 === b.d0, 'setup: the starting distance changed during the play: ' + JSON.stringify([b.d0, c.info.depth0]));
+  const e = await p.evaluate(() => { const S = window.__shotref, f = S.follow, q = S.editCamPos(), t = S.editTarget(); S.setEditCam([q[0] + 2, q[1], q[2]], [t[0] + 2, t[1], t[2]]); S.setT(0); f.play(); return f.info().depth0; });
+  ok(e === null, 'Play kept the starting distance ' + e + ' after a pan');
+  noErrors(p);
+});
+
+check('follow: a shot switch between two plays still clears the starting distance', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 2, 22]], [3, [0, 2, -26]]], [], [0, 2, 40], [0, 2, 0], { duration: 3, loop: false }); await settle(p, 400);
+  const a = await lapRun(p, 3, 1, 240);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, out = { before: f.info().depth0, pos: S.editCamPos() };
+    const first = S.state.shotId || null; S.newShot(false); const a = S.state.shots[0].id; S.switchShot(first || a);
+    out.pos2 = S.editCamPos(); S.setT(0); f.play(); out.after = f.info().depth0;
+    return out;
+  });
+  ok(r.before === a.info.depth0 && r.before > 17, 'setup: ' + JSON.stringify([r.before, a.info.depth0]));
+  ok(same3(r.pos, r.pos2, 1e-9), 'setup: the shot switch moved the editor view');
+  ok(r.after === null, 'Play kept the starting distance ' + r.after + ' after a shot switch');
+  noErrors(p);
+});
+
+/* ---- the look-ahead: each later place of the camera is checked from the view swung to the height tried around that place itself ---- */
+check('follow: a camera that will drive behind a building is climbed for from the right height', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the view looks down -z; the camera is 10 m in front now and drives 35 m further in 1 s, to behind a 5.4 m building (z -3 to 7) */
+  await climbScene(p, [[0, [0, 1.6, 30]], [1, [0, 1.6, -5]]], [['building', [0, 0, 2], [1, 0.3, 1]]], [0, 6, 40], [0, 1.6, 0], { duration: 3 }); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, E = S.editCamPos(), icons = [0, 0.5, 1].map(t => S.evalCam(t).p);
+    const out = { hidden: icons.map(q => S.follow.sight(E, q)) };
+    /* the first check's answer (a check only asks at its end; a later one would start from a view already swung around the present icon) */
+    S.setT(0); f.reset(); const p0 = f.info().pitch; let i = 0;
+    for (; i < 300 && f.info().climbTo == null; i++) f.step(1 / 60);
+    out.climbTo = f.info().climbTo; out.steps = i; out.p0 = p0;
+    /* the lowest height the search can find, each view swung (about the level x axis: this view looks down -z) around one icon */
+    const swing = (e, c, deg) => { const a = deg * Math.PI / 180, y = e[1] - c[1], z = e[2] - c[2]; return [e[0], c[1] + y * Math.cos(a) + z * Math.sin(a), c[2] - y * Math.sin(a) + z * Math.cos(a)]; };
+    const lowest = own => { for (let c = p0 + 3; ; c += 3) { const cc = Math.min(c, 85); if (icons.every(q => !S.follow.sight(swing(E, own ? q : icons[0], cc - p0), q))) return Math.min(85, cc + 3); if (cc >= 85) return null; } };
+    out.own = lowest(true); out.present = lowest(false);
+    return out;
+  });
+  ok(r.hidden[0] === false && r.hidden[1] === false && r.hidden[2] === true, 'setup: only the place 1 s ahead should be hidden: ' + JSON.stringify(r.hidden));
+  ok(r.own != null && (r.present == null || r.present > r.own + 3), 'setup: turning about the present icon would ask the same height: ' + JSON.stringify([r.own, r.present]));
+  ok(r.climbTo != null && Math.abs(r.climbTo - r.own) <= 1e-6, 'the climb asked ' + r.climbTo + ' degrees, the lowest clear height is ' + r.own + ' (from ' + r.p0.toFixed(2) + ')');
+  noErrors(p);
+});
+
+/* the level move shifts the icon in the picture; the vertical axis must work from where the icon lands in the same step, or the icon passes the firm limit */
+check('follow: a camera rising past a 30 degree view while it backs away level never passes the firm limit at the top', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* still for 1 s (the grip fills), then the camera rises 10 m in 1 s while it comes 6 m at the view and passes over it */
+  await climbScene(p, [[0, [0, 3.5, 36]], [1, [0, 3.5, 36]], [2, [0, 13.5, 42]]], [], [0, 5, 40], [0, 0, 40 - 5 / Math.tan(30 * DEG)], { duration: 2 }); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, z0 = S.editCamPos()[2], out = { n: [], grip: [], depth: [] };
+    S.setT(0); f.reset();
+    for (let i = 1; i <= 180; i++) { S.setT(i / 60); f.step(1 / 60); const q = f.info(); out.n.push(q.n); out.grip.push(q.grip); out.depth.push(q.depth); }
+    out.back = S.editCamPos()[2] - z0;
+    return out;
+  });
+  const held = r.grip.map((g, i) => i >= 60 ? g : 1);
+  ok(held.every(g => g === 1), 'setup: the grip was not full after the first second: ' + Math.min(...held));
+  ok(r.back > 1 && Math.min(...r.depth) >= 1, 'setup: the view did not back away (' + r.back.toFixed(2) + ' m) or the camera got behind it');
+  const top = Math.max(...r.n.slice(60).map(n => n[1]));
+  ok(top > 0.6, 'setup: the icon did not rise towards the top (' + top.toFixed(3) + ')');
+  const worst = Math.max(...r.n.slice(60).map(n => Math.max(Math.abs(n[0]), Math.abs(n[1]))));
+  ok(worst <= 0.9 + 1e-6, 'the icon went to ' + worst.toFixed(4) + ' half-pictures from the middle');
+  noErrors(p);
+});
+
+check('follow: an edit between two plays (the camera start moved) makes Play measure the starting distance afresh', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await climbScene(p, [[0, [0, 2, 30]]], [], [0, 2, 40], [0, 2, 0], { duration: 3, loop: false }); await settle(p, 400);
+  const a = await lapRun(p, 3, 1, 60);
+  ok(Math.abs(a.info.depth0 - 10) < 1e-6, 'setup: the starting distance is ' + a.info.depth0);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, f = S.follow, pos = S.editCamPos();
+    S.state.camera.base = { p: [0, 2, 10], tg: [0, 2, 5], f: 35, roll: 0, fd: 5 }; S.changed(true, true); /* a dolly out of 20 m, an undo step */
+    S.setT(0); f.play(); const at = f.info().depth0;
+    for (let i = 1; i <= 60; i++) { S.setT(i / 60); f.step(1 / 60); }
+    return { pos, at, pos1: S.editCamPos(), d0: f.info().depth0, depth: f.info().depth };
+  });
+  ok(r.at === null, 'Play kept the starting distance ' + r.at + ' after the camera was moved');
+  ok(Math.abs(r.d0 - 30) < 1e-6, 'the starting distance ' + r.d0 + ' is not the new 30 m');
+  ok(same3(r.pos1, r.pos, 1e-9), 'the untouched view moved in the first second of play: ' + JSON.stringify([r.pos, r.pos1]));
+  noErrors(p);
+});
+
+/* a car driving about 42 m away and turning sideways at the end (a quadratic curve sampled every 0.25 s), a 6 s shot, looped: the view still slides
+   sideways at the end of the shot when the loop puts the camera behind it */
+check('follow: a looped drive that turns at the end: no sideways or vertical speed of the view stops or starts in one step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const turn of [30, 50]) {
+    const keys = Array.from({ length: 25 }, (_, i) => { const u = i / 24, w0 = (1 - u) ** 2, w1 = 2 * u * (1 - u), w2 = u * u; return [u * 6, [w2 * turn, 1.6, 40 - (w0 * 18 + w1 * 60 + w2 * 60)]]; });
+    await climbScene(p, keys, [], [0, 2, 40], [0, 2, 0], { duration: 6, loop: true }); await settle(p, 400);
+    const r = await p.evaluate(() => {
+      const S = window.__shotref, f = S.follow, out = { dx: [], dy: [], pre: [], lap: [] }; let prev = S.editCamPos();
+      const step = (t, L) => { S.setT(t); out.pre.push(f.info().depth); f.step(1 / 60); const q = S.editCamPos(); out.dx.push(q[0] - prev[0]); out.dy.push(q[1] - prev[1]); out.lap.push(L); prev = q; };
+      S.setT(0); f.reset();
+      for (let L = 0; L < 3; L++) { if (L) step(0, L); for (let i = 1; i <= 360; i++) step(i / 60, L); }
+      return out;
+    });
+    const first2 = r.lap.indexOf(1), sx = r.dx.map(Math.abs), px = Math.max(...sx);
+    ok(r.pre[first2] < 0, turn + ': setup: the loop did not put the camera behind the view (depth ' + r.pre[first2] + ')');
+    ok(sx[first2 - 1] > 0.1, turn + ': setup: the view was not sliding sideways at the end of the shot (' + sx[first2 - 1].toFixed(4) + ' m a step, 6 m/s at least)');
+    const jx = biggestChange([0, ...r.dx]);
+    ok(jx <= 0.15 * px, turn + ': a sideways speed change of ' + (jx / px * 100).toFixed(1) + ' % of its top speed in one step (at step ' + jumpAt(r.dx, jx) + ', the loop at ' + first2 + ')');
+    const py = Math.max(...r.dy.map(Math.abs)), jy = biggestChange([0, ...r.dy]);
+    ok(py < 1e-3 || jy <= 0.15 * py, turn + ': a vertical speed change of ' + (jy / py * 100).toFixed(1) + ' % of its top speed in one step (at step ' + jumpAt(r.dy, jy) + ')');
+  }
+  noErrors(p);
+});
+
+/* after a loop, or a fresh start, that leaves the camera behind the view, the shot begins with the camera holding still for 7 s (or moving only
+   sideways, so its depth does not change) at a place off to the side, then drives away and turns. After a loop the view pays the camera's jump
+   with one glide; after a fresh start the camera is fetched back (the latch, follow.behind) and the sideways glide must then take over */
+check('follow: a camera behind the view after a loop or a fresh start, then holding still or moving sideways, is brought into the picture, eased', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const curve = (x0, turn) => Array.from({ length: 25 }, (_, i) => { const u = i / 24, w0 = (1 - u) ** 2, w1 = 2 * u * (1 - u), w2 = u * u; return [7 + u * 6, [x0 + w2 * turn, 1.6, 40 - (w0 * 18 + w1 * 60 + w2 * 60)]]; });
+  for (const how of ['loop', 'fresh start']) for (const [hold0, lead] of [['holding still', [[0, [0, 1.6, 22]], [6.9, [0, 1.6, 22]]]], ['moving sideways', [[0, [0, 1.6, 22]], [6.9, [8, 1.6, 22]]]]]) {
+    const x0 = lead[1][1][0], what = how + ', ' + hold0, fresh = how === 'fresh start';
+    await climbScene(p, [...lead, ...curve(x0, 30)], [], [0, 2, 40], [0, 2, 0], { duration: 13, loop: true }); await settle(p, 400);
+    const r = await p.evaluate(fresh => {
+      const S = window.__shotref, f = S.follow, out = { dx: [], d: [], n: [], pre: [], lap: [], t: [] }; let prev = S.editCamPos();
+      const step = (t, L) => { S.setT(t); out.pre.push(f.info().depth); f.step(1 / 60); const q = S.editCamPos(), i = f.info(); out.dx.push(q[0] - prev[0]); out.d.push(Math.hypot(q[0] - prev[0], q[1] - prev[1], q[2] - prev[2])); out.n.push(i.n); out.lap.push(L); out.t.push(t); prev = q; };
+      S.setT(0); f.reset();
+      for (let L = 0; L < 2; L++) { if (L && fresh) { S.setT(0); f.reset(); } else if (L) step(0, L); for (let i = 1; i <= 780; i++) step(i / 60, L); }
+      return out;
+    }, fresh);
+    const a = r.lap.indexOf(1), hold = r.t.map((t, i) => i >= a && t <= 6.9);
+    const end = hold.lastIndexOf(true), nx = r.n[end][0];
+    ok(r.pre[a] < 0, what + ': setup: the camera was not behind the view (depth ' + r.pre[a] + ')');
+    const out0 = Math.max(...r.n.filter((n, i) => hold[i] && r.t[i] > 1).map(n => Math.abs(n[0])));
+    ok(!fresh || out0 > 0.55 || Math.abs(r.n[a + 30][0]) > 0.55, what + ': setup: the camera was not off to the side once it was back in front'); /* after a loop the view goes back to where the lap started instead */
+    ok(Math.abs(nx) <= 0.9 + 1e-6, what + ': the icon is still at ' + nx.toFixed(3) + ' half-pictures at ' + r.t[end].toFixed(2) + ' s, outside the picture');
+    /* the glide after a loop: the icon is inside the firm limit 1.3 s after it; the fetch after a fresh start (from rest; the latch lets go within
+       FOLLOW.fetchShare of the distance, as the swoop ends): 2.4 s. And it stays */
+    const inside = i => Math.abs(r.n[i][0]) <= 0.9 + 1e-6 && Math.abs(r.n[i][1]) <= 0.9 + 1e-6, back = r.n.findIndex((q, i) => i >= a && inside(i));
+    ok(back >= 0 && r.t[back] <= (fresh ? 2.4 : 1.3), what + ': the icon was back inside the firm limit only ' + (back < 0 ? 'never' : r.t[back].toFixed(3) + ' s') + ' after the ' + how);
+    ok(r.n.every((q, i) => i < back || i > end || inside(i)), what + ': the icon left the picture again during the hold');
+    const lastSec = r.d.slice(end - 30, end + 1);
+    ok(hold0 === 'moving sideways' || Math.max(...lastSec) < 1e-3, what + ': the view is still moving at the end of the hold: ' + Math.max(...lastSec));
+    const seg = r.dx.slice(a, end + 1), px = Math.max(...seg.map(Math.abs)), jx = biggestChange([fresh ? 0 : r.dx[a - 1], ...seg]); /* a fresh start starts from rest */
+    ok(px > 0.05, what + ': setup: the view did not glide sideways (' + px + ' m a step)');
+    ok(jx <= 0.15 * px, what + ': a sideways speed change of ' + (jx / px * 100).toFixed(1) + ' % of its top speed in one step (at step ' + (a + jumpAt(seg, jx)) + ')');
+    const ds = fresh ? r.d.slice(a) : r.d, peak = Math.max(...ds), jump = biggestChange([0, ...ds]);
+    ok(jump <= 0.15 * peak, what + ': a speed change of ' + (jump / peak * 100).toFixed(1) + ' % of the top speed in one step');
+  }
+  noErrors(p);
+});
+
+
+/* ---- part 3: when the camera jumps (the shot loops, or Play starts again where following left the view) the editor view owes the same jump and
+   pays it with one straight, eased glide (follow.js payStep). JUMP_RUN steps the follow 60 times a second through the times ts (null = keep T),
+   after a fresh start (start 'reset'), a Play press ('play') or neither. Per step: the view's place and pivot, the debt (owe, metres), the icon's
+   place n and depth, the pitch, depth0, T, the following speeds and the grip.
+   twin: what following does by itself, as if each jump were made at once: at every loop step (T 0) the view is first put, with its pivot, where
+   the loop's glide takes it (the place that puts the camera's start where it was in the view at the first step, with the view's angle as it is
+   now), so nothing is owed; tele[i] is that place ---- */
+const JUMP_RUN = `(ts, start, twin) => {
+  const S = window.__shotref, f = S.follow, out = { pos: [], tg: [], owe: [], n: [], depth: [], pitch: [], depth0: [], t: [], vel: [], grip: [], tele: {} };
+  const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], nrm = a => a.map(v => v / Math.hypot(...a));
+  const basis = (E, G) => { const fw = nrm(sub(G, E)), r = nrm([-fw[2], 0, fw[0]]), u = [r[1] * fw[2] - r[2] * fw[1], r[2] * fw[0] - r[0] * fw[2], r[0] * fw[1] - r[1] * fw[0]]; return [r, u, fw]; };
+  if (start) { S.setT(0); if (start === 'play') f.play(); else f.reset(); }
+  const i0 = f.info(), E0 = S.editCamPos(), G0 = S.editTarget(), v0 = basis(E0, G0).map(x => dot(x, sub(S.evalCam(0).p, E0)));
+  Object.assign(out, { pos0: E0, tg0: G0, pitch0: i0.pitch, owe0: i0.owe, vel0: i0.vel, grip0: i0.grip, depth00: i0.depth0, v0 });
+  for (const t of ts) {
+    if (t != null) S.setT(t);
+    if (twin && t === 0) {
+      const E = S.editCamPos(), G = S.editTarget(), b = basis(E, G), c0 = S.evalCam(0).p, at = c0.map((v, k) => v - v0[0] * b[0][k] - v0[1] * b[1][k] - v0[2] * b[2][k]);
+      S.setEditCam(at, G.map((v, k) => v + at[k] - E[k])); out.tele[out.pos.length] = S.editCamPos();
+    }
+    f.step(1 / 60);
+    const i = f.info();
+    out.pos.push(S.editCamPos()); out.tg.push(S.editTarget()); out.owe.push(i.owe); out.n.push(i.n); out.depth.push(i.depth); out.pitch.push(i.pitch); out.depth0.push(i.depth0); out.t.push(S.T); out.vel.push(i.vel); out.grip.push(i.grip);
+  }
+  out.info = f.info();
+  return out;
+}`;
+const jumpRun = (p, ts, start = null, twin = false) => p.evaluate(([src, ts, start, twin]) => (0, eval)(src)(ts, start, twin), [JUMP_RUN, ts, start, twin]);
+/* the times of `laps` plays of a dur-second looped shot (the step after the end is at T 0, as frame() does), then `hold` steps at the end */
+const lapTimes = (dur, laps, hold = 0) => { const n = Math.round(dur * 60), ts = []; for (let L = 0; L < laps; L++) { if (L) ts.push(0); for (let i = 1; i <= n; i++) ts.push(i / 60); } for (let i = 0; i < hold; i++) ts.push(null); return ts; };
+/* the step of lapTimes for lap L (0 = the first) at step k of the lap (k 0: the loop step, at T 0; k 1..n: T k / 60) */
+const lapStep = (n, L, k) => L ? n + (L - 1) * (n + 1) + k : k - 1;
+/* a place in the view's own space (x right, y up, z forward, metres) from the view's eye E and pivot G (the view never rolls) */
+const inView = (q, E, G) => { const f = sub3(G, E), l = Math.hypot(...f), fw = f.map(v => v / l), rl = Math.hypot(fw[0], fw[2]), r = [-fw[2] / rl, 0, fw[0] / rl], u = [r[1] * fw[2] - r[2] * fw[1], r[2] * fw[0] - r[0] * fw[2], r[0] * fw[1] - r[1] * fw[0]], d = sub3(q, E); return [r, u, fw].map(a => a[0] * d[0] + a[1] * d[1] + a[2] * d[2]); };
+/* every step's velocity of the view (m/s, a vector; the first from pos0), the biggest change between two steps (and its step) and the top speed */
+const velsOf = r => r.pos.map((q, i) => sub3(q, i ? r.pos[i - 1] : r.pos0).map(v => v * 60));
+const velJump = v => { let j = 0, at = -1; v.forEach((x, i) => { const c = Math.hypot(...sub3(x, i ? v[i - 1] : [0, 0, 0])); if (c > j) { j = c; at = i; } }); return { j, at }; };
+const topSpeed = v => Math.max(...v.map(x => Math.hypot(...x)));
+const segDist = (q, a, b) => { const ab = sub3(b, a), aq = sub3(q, a), L2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2, s = L2 > 0 ? Math.max(0, Math.min(1, (aq[0] * ab[0] + aq[1] * ab[1] + aq[2] * ab[2]) / L2)) : 0; return Math.hypot(aq[0] - s * ab[0], aq[1] - s * ab[1], aq[2] - s * ab[2]); };
+/* a path's largest distance from the straight line between its ends, how far its height leaves the range of its ends' heights, and its length */
+const lineOff = pts => { const A = pts[0], B = pts[pts.length - 1], lo = Math.min(A[1], B[1]), hi = Math.max(A[1], B[1]); return { off: Math.max(...pts.map(q => segDist(q, A, B))), out: Math.max(0, ...pts.map(q => Math.max(lo - q[1], q[1] - hi))), len: Math.hypot(...sub3(B, A)) }; };
+/* a drive 18 m in front of the view (z 22), 62 m straight away and 30 m to the side at the end (a quadratic curve, sampled every 0.25 s).
+   held: it waits 4 s at the start (the glide after a loop is over before it sets off) and 3 s at the end (the view is at rest at the loop) and
+   drives in between with an eased speed, 12 s in all; else it drives the whole 6 s */
+const turnDrive = held => {
+  const A = [0, 1.6, 22], B = [0, 1.6, -40], C = [30, 1.6, -40], dur = held ? 12 : 6, keys = [];
+  for (let k = 0; k <= dur * 4; k++) {
+    const t = k / 4, s = held ? Math.min(1, Math.max(0, (t - 4) / 5)) : t / dur, u = held ? s * s * (3 - 2 * s) : s, w0 = (1 - u) ** 2, w1 = 2 * u * (1 - u), w2 = u * u;
+    keys.push([t, A.map((v, i) => w0 * v + w1 * B[i] + w2 * C[i])]);
+  }
+  return keys;
+};
+/* the two views, both looking at the camera's start: behind it 12 degrees down, and 60 degrees down from 20 m up */
+const JUMP_VIEWS = [['12 degrees', [0, 1.6 + 18 * Math.tan(12 * Math.PI / 180), 40]], ['60 degrees 20 m up', [0, 20, 22 + 18.4 / Math.tan(60 * Math.PI / 180)]]];
+const jumpScene = (p, keys, eye, loop = true) => climbScene(p, keys, [], eye, [0, 1.6, 22], { duration: keys[keys.length - 1][0], loop }).then(() => settle(p, 400));
+/* the icon inside the firm limit (in front, within 0.9 half-pictures) at step i */
+const iconIn = (r, i) => r.depth[i] >= 1 && Math.abs(r.n[i][0]) <= 0.9 + 1e-6 && Math.abs(r.n[i][1]) <= 0.9 + 1e-6;
+/* the undo history and the unsaved mark, to see that following added nothing */
+const undoMarks = p => p.evaluate(() => { const S = window.__shotref, h = S.history; return [h.length, h.at, S.docInfo().dirty].join(); });
+
+check('follow: at a loop the view glides straight to the camera\'s new place', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const held of [true, false]) for (const [name, eye] of JUMP_VIEWS) {
+    const keys = turnDrive(held), dur = keys[keys.length - 1][0], n = Math.round(dur * 60), what = (held ? 'at rest at the loop, ' : 'moving at the loop, ') + name;
+    await jumpScene(p, keys, eye); const r = await jumpRun(p, lapTimes(dur, 3), 'reset');
+    await jumpScene(p, keys, eye); const w = await jumpRun(p, lapTimes(dur, 3), 'reset', true);
+    const v = velsOf(r), top = topSpeed(v), jj = velJump(v);
+    ok(jj.j <= 0.15 * top, what + ': a speed change of ' + (jj.j / top * 100).toFixed(1) + ' % of the top speed ' + top.toFixed(1) + ' m/s in one step (at step ' + jj.at + ', the loops at ' + n + ' and ' + (2 * n + 1) + ')');
+    ok(r.pitch.every(x => Math.abs(x - r.pitch0) <= 1e-6), what + ': the pitch changed: ' + r.pitch0 + ' to ' + Math.min(...r.pitch) + ' .. ' + Math.max(...r.pitch));
+    for (const a of [n, 2 * n + 1]) { /* the loop steps (T 0) */
+      const at = what + ', the loop at step ' + a, pos = i => i < 0 ? r.pos0 : r.pos[i], tw = i => i < 0 ? w.pos0 : w.pos[i];
+      ok(r.owe[a] > 20, at + ': setup: the loop owes only ' + r.owe[a] + ' m');
+      const e = r.owe.findIndex((x, i) => i > a && x === 0);
+      ok(e > a && e - a < 4 * 60, at + ': the glide did not end within 4 s (' + (e - a) + ' steps)');
+      /* the view less what following did by itself since the loop (the twin's move from where it was put): one straight line, its height between its ends' */
+      const pts = [pos(a - 1)]; for (let i = a; i <= Math.min(r.pos.length - 1, Math.max(e, a + 150)); i++) pts.push(sub3(pos(i), sub3(tw(i), w.tele[a])));
+      const g = lineOff(pts);
+      ok(g.len > 20, at + ': setup: the glide is only ' + g.len.toFixed(2) + ' m long');
+      ok(g.off <= 0.5, at + ': the glide left the straight line by ' + g.off.toFixed(3) + ' m (it is ' + g.len.toFixed(1) + ' m long)');
+      ok(g.out <= 0.2, at + ': the height left the range of its ends by ' + g.out.toFixed(3) + ' m');
+      const back = r.n.findIndex((q, i) => i >= a && iconIn(r, i));
+      ok(back >= a && (back - (a - 1)) / 60 <= 1.3, at + ': the icon was back inside the firm limit only after ' + (back < 0 ? 'never' : ((back - (a - 1)) / 60).toFixed(3) + ' s'));
+      if (held) { const raw = []; for (let i = a - 1; i <= e; i++) raw.push(pos(i)); const q = lineOff(raw); ok(q.off <= 0.5 && q.out <= 0.2, at + ': the view itself left the straight line by ' + q.off.toFixed(3) + ' m, or its height range by ' + q.out.toFixed(3) + ' m'); }
+    }
+  }
+  noErrors(p);
+});
+
+/* the drive of the climb checks held at both ends: 4 s at its start, 6 s past a building that hides it, 3 s at its end (13 s) */
+const climbDriveHeld = () => { const keys = []; for (let k = 0; k <= 52; k++) { const t = k / 4, s = Math.min(1, Math.max(0, (t - 4) / 6)), u = s * s * (3 - 2 * s); keys.push([t, [10, 1.6, -60 * u]]); } return keys; };
+
+check('follow: laps settle into the same path', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const cases = [];
+  for (const held of [true, false]) for (const [name, eye] of JUMP_VIEWS) cases.push({ what: (held ? 'at rest at the loop, ' : 'moving at the loop, ') + name, keys: turnDrive(held), eye, held, items: [], tg: [0, 1.6, 22] });
+  cases.push({ what: 'at rest at the loop, past a building (a climb)', keys: climbDriveHeld(), eye: [-6, 25, 30], held: true, items: [['building', [2, 0, -25]]], tg: [10, 1.6, 0], climb: true });
+  for (const c of cases) {
+    const dur = c.keys[c.keys.length - 1][0], n = Math.round(dur * 60), what = c.what;
+    await climbScene(p, c.keys, c.items, c.eye, c.tg, { duration: dur, loop: true }); await settle(p, 400);
+    const r = await jumpRun(p, lapTimes(dur, 4), 'reset'), at = (L, k) => lapStep(n, L, k);
+    if (c.climb) ok(Math.max(...r.pitch) > r.pitch0 + 5, what + ': setup: no climb (pitch ' + r.pitch0.toFixed(2) + ' to ' + Math.max(...r.pitch).toFixed(2) + ')');
+    else ok(r.pitch.every(x => Math.abs(x - r.pitch0) <= 1e-6), what + ': setup: the pitch changed');
+    /* each glide's end (the first step with nothing owed after the loop), and the places of laps 2 to 4 at the same playhead times */
+    const ends = [1, 2, 3].map(L => { const i = r.owe.findIndex((x, j) => j > at(L, 0) && x === 0); return i - at(L, 0); });
+    ok(ends.every(k => k > 0 && k < n), what + ': setup: a glide did not end in its lap: ' + ends);
+    const k0 = Math.max(...ends), ks = [k0, Math.round((k0 + n) / 2), n];
+    for (const k of ks) for (const L of [2, 3]) {
+      const a = r.pos[at(1, k)], b = r.pos[at(L, k)], dp = Math.abs(r.pitch[at(1, k)] - r.pitch[at(L, k)]);
+      ok(Math.hypot(...sub3(a, b)) <= 0.01 && dp <= 0.01, what + ': lap ' + (L + 1) + ' at ' + (k / 60).toFixed(2) + ' s is ' + Math.hypot(...sub3(a, b)).toFixed(4) + ' m and ' + dp.toFixed(4) + ' degrees off lap 2');
+    }
+    /* right after each glide: the lap's first starting place (or, after a climb, the camera's start where it was in the picture and at its distance) */
+    if (c.held) for (const L of [1, 2, 3]) {
+      const i = at(L, ends[L - 1]), cam = c.keys[0][1];
+      if (c.climb) { const q = inView(cam, r.pos[i], r.tg[i]), q0 = inView(cam, r.pos0, r.tg0); ok(Math.hypot(...sub3(q, q0)) <= 0.01, what + ': after the glide of loop ' + L + ' the camera is ' + Math.hypot(...sub3(q, q0)).toFixed(4) + ' m from its starting place in the view'); }
+      else ok(Math.hypot(...sub3(r.pos[i], r.pos0)) <= 0.01, what + ': after the glide of loop ' + L + ' the view is ' + Math.hypot(...sub3(r.pos[i], r.pos0)).toFixed(4) + ' m from where it started');
+    }
+    const d0 = r.depth0.find(x => x != null), from = r.depth0.indexOf(d0);
+    ok(d0 > 10 && r.depth0.every((x, i) => i < from || x === d0), what + ': the starting distance changed: ' + [...new Set(r.depth0)].join(', '));
+  }
+  noErrors(p);
+});
+
+check('follow: Play again after the end is the same straight glide', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const [name, eye] of JUMP_VIEWS) {
+    const keys = turnDrive(true), dur = keys[keys.length - 1][0];
+    await jumpScene(p, keys, eye, false);
+    const a = await jumpRun(p, lapTimes(dur, 1, 120), 'reset');
+    await settle(p, 800); /* real frames: the orbit controls update the untouched view */
+    const b = await jumpRun(p, lapTimes(dur, 1, 120), 'play');
+    ok(b.owe0 > 20, name + ': setup: Play again owes only ' + b.owe0 + ' m');
+    const e = b.owe.findIndex(x => x === 0), g = lineOff([b.pos0, ...b.pos.slice(0, e + 1)]);
+    ok(e > 0, name + ': the glide did not end in the play');
+    ok(g.off <= 0.5 && g.out <= 0.2, name + ': the glide left the straight line by ' + g.off.toFixed(3) + ' m, or its height range by ' + g.out.toFixed(3) + ' m');
+    const v = velsOf(b), top = topSpeed(v), jj = velJump(v);
+    ok(jj.j <= 0.15 * top, name + ': a speed change of ' + (jj.j / top * 100).toFixed(1) + ' % of the top speed in one step (at step ' + jj.at + ')');
+    const back = b.n.findIndex((q, i) => iconIn(b, i));
+    ok(back >= 0 && (back + 1) / 60 <= 1.3, name + ': the icon was back inside the firm limit only after ' + (back < 0 ? 'never' : ((back + 1) / 60).toFixed(3) + ' s'));
+    ok(b.info.depth0 === a.info.depth0, name + ': the starting distance changed: ' + [a.info.depth0, b.info.depth0]);
+    ok(b.pitch.every(x => Math.abs(x - b.pitch0) <= 1e-6), name + ': the pitch changed');
+    /* the glide ends where the first play started, and from there the second play's path is the first one's */
+    ok(Math.hypot(...sub3(b.pos[e], a.pos0)) <= 0.01, name + ': the glide ended ' + Math.hypot(...sub3(b.pos[e], a.pos0)).toFixed(4) + ' m from where the first play started');
+    let off = 0; for (let i = e; i < a.pos.length; i++) off = Math.max(off, Math.hypot(...sub3(b.pos[i], a.pos[i])));
+    ok(off <= 0.01, name + ': after the glide the second play was ' + off.toFixed(4) + ' m off the first play\'s path');
+    /* a pan between two plays, or an edit: nothing owed, and following starts from rest */
+    for (const how of ['pan', 'edit']) {
+      await jumpRun(p, lapTimes(dur, 1, 120), 'play'); await settle(p, 300);
+      const c = await p.evaluate(how => {
+        const S = window.__shotref, f = S.follow, q = S.editCamPos(), t = S.editTarget();
+        if (how === 'pan') S.setEditCam([q[0] + 2, q[1], q[2]], [t[0] + 2, t[1], t[2]]); else { S.state.camera.keys[0].p[0] += 0.01; S.changed(true, true); }
+        S.setT(0); f.play(); const i = f.info(), out = { owe: i.owe, vel: i.vel, grip: i.grip, owes: [] };
+        for (let k = 1; k <= 60; k++) { S.setT(k / 60); f.step(1 / 60); out.owes.push(f.info().owe); }
+        return out;
+      }, how);
+      ok(c.owe === 0 && c.owes.every(x => x === 0), name + ', ' + how + ': a debt after Play: ' + JSON.stringify([c.owe, Math.max(...c.owes)]));
+      ok(c.vel.every(x => x === 0) && c.grip === 0, name + ', ' + how + ': following did not start from rest: ' + JSON.stringify([c.vel, c.grip]));
+    }
+  }
+  noErrors(p);
+});
+
+check('follow: a second jump in mid-glide, a pause in mid-glide and a held pointer in mid-glide', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* a short fast shot looped, 100 m in front of the view: 50 m sideways in 0.8 s, so following slides the view each lap and the second loop's way
+     back lands in the glide of the first; then the shot stops */
+  await climbScene(p, [[0, [0, 1.6, -60]], [0.8, [50, 1.6, -60]]], [], JUMP_VIEWS[0][1], [0, 1.6, -60], { duration: 0.8, loop: true }); await settle(p, 400);
+  let m0 = await undoMarks(p);
+  const r = await jumpRun(p, lapTimes(0.8, 3, 300), 'reset'), v = velsOf(r), top = topSpeed(v), jj = velJump(v);
+  ok(await undoMarks(p) === m0, 'jumps in mid-glide: following changed the history or the unsaved mark');
+  ok(r.owe[48] > 5 && r.owe[96] > 0.5 && r.owe[97] > r.owe[96] + 5, 'setup: the second loop did not land in mid-glide: ' + [r.owe[48], r.owe[96], r.owe[97]]);
+  ok(jj.j <= 0.15 * top, 'jumps in mid-glide: a speed change of ' + (jj.j / top * 100).toFixed(1) + ' % of the top speed ' + top.toFixed(2) + ' m/s in one step (at step ' + jj.at + ')');
+  ok(r.info.owe === 0 && Math.hypot(...v[v.length - 1]) === 0 && r.info.vel.every(x => x === 0), 'jumps in mid-glide: not at rest at the end: ' + JSON.stringify([r.info.owe, v[v.length - 1], r.info.vel]));
+  /* a real Pause in mid-glide (the frames' own tick, stepped here), 5 steps after the loop (the glide needs longer than FOLLOW.settleMax) and with
+     40 % of it paid: the glide finishes in the settle, eased, and only then does following stop */
+  const keys = turnDrive(false), dur = keys[keys.length - 1][0], n = Math.round(dur * 60);
+  for (const when of [5, 0.6]) {
+    await jumpScene(p, keys, JUMP_VIEWS[0][1]);
+    m0 = await undoMarks(p);
+    const s = await p.evaluate(([dur, when]) => {
+      const S = window.__shotref, f = S.follow, n = Math.round(dur * 60), out = { pos: [], owe: [], act: [] };
+      S.setT(0); f.reset(); out.pos0 = S.editCamPos(); document.querySelector('#bPlay').click(); out.playing = S.playing;
+      const rec = () => { const i = f.info(); out.pos.push(S.editCamPos()); out.owe.push(i.owe); out.act.push(i.active); };
+      let k = 0, peak = 0, after = 0;
+      for (let g = 0; g < 2 * n; g++) { k = k >= n ? 0 : k + 1; S.setT(k / 60); f.tick(1 / 60, true); rec(); const o = f.info().owe; peak = Math.max(peak, o); if (peak > 20 && (when < 1 ? o < when * peak : ++after >= when)) break; }
+      out.peak = peak; out.at = out.pos.length; document.querySelector('#bPlay').click(); out.paused = !S.playing;
+      for (let g = 0; g < 600; g++) { f.tick(1 / 60, false); rec(); if (!f.info().active) break; } /* the tick starts the settle */
+      out.end = f.info(); return out;
+    }, [dur, when]);
+    const at = 'pause ' + (when < 1 ? 'with ' + (100 - when * 100) + ' % paid' : when + ' steps after the loop');
+    ok(await undoMarks(p) === m0, at + ': following changed the history or the unsaved mark');
+    ok(s.playing && s.paused && s.peak > 20, at + ': setup: no pause in mid-glide: ' + JSON.stringify([s.playing, s.paused, s.peak, s.at]));
+    const sv = velsOf(s), st = topSpeed(sv), sj = velJump(sv), last = s.owe.findIndex((x, i) => i >= s.at && x === 0);
+    ok(sj.j <= 0.15 * st, at + ': a speed change of ' + (sj.j / st * 100).toFixed(1) + ' % of the top speed in one step (at step ' + sj.at + ', the pause at ' + s.at + ')');
+    ok(last > s.at && s.owe[last - 1] < 1e-3, at + ': the glide did not end paid: ' + JSON.stringify([last, s.owe[last - 1]]));
+    ok(s.act.every((a, i) => a || s.owe[i] === 0), at + ': following stopped with ' + s.owe[s.act.findIndex((a, i) => !a && s.owe[i] > 0)] + ' m owed');
+    ok(!s.end.active && s.end.owe === 0 && Math.hypot(...sv[sv.length - 1]) === 0, at + ': not at rest at the end: ' + JSON.stringify([s.end.active, s.end.owe, sv[sv.length - 1]]));
+  }
+  /* a held pointer in mid-glide: nothing moves while it is held; the release drops the debt and leaves the view where it is */
+  await jumpScene(p, keys, JUMP_VIEWS[0][1]);
+  m0 = await undoMarks(p);
+  const m = await jumpRun(p, lapTimes(dur, 2).slice(0, n + 21), 'reset');
+  ok(m.info.owe > 5, 'setup: nothing owed before the hold: ' + m.info.owe);
+  const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.04, r.top + r.height * 0.08]; });
+  await p.mouse.move(vp[0], vp[1]); await p.mouse.down();
+  const hd = await jumpRun(p, Array.from({ length: 30 }, (_, i) => (21 + i) / 60));
+  await p.mouse.up();
+  const rl = await jumpRun(p, Array.from({ length: 60 }, (_, i) => (51 + i) / 60));
+  ok(hd.pos.every(q => same3(q, hd.pos0, 1e-9)), 'held: the view moved while the pointer was held');
+  ok(rl.owe.every(x => x === 0), 'held: a debt after the release: ' + Math.max(...rl.owe));
+  ok(Math.hypot(...sub3(rl.pos[0], rl.pos0)) < 0.05, 'held: the release moved the view ' + Math.hypot(...sub3(rl.pos[0], rl.pos0)).toFixed(3) + ' m in one step');
+  ok(await undoMarks(p) === m0, 'held: following changed the history or the unsaved mark');
+  noErrors(p);
+});
+
+/* a small move in the middle of the picture (1.5 m sideways in 2 s, 18 m in front of the view), looped */
+const smallMove = [[0, [0, 1.6, 22]], [2, [1.5, 1.6, 22]]];
+
+check('follow: a looped small move inside the still middle leaves the view exactly still', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await jumpScene(p, smallMove, JUMP_VIEWS[0][1]);
+  const r = await jumpRun(p, lapTimes(2, 5), 'reset');
+  ok(r.n.slice(0, 120).every(q => Math.abs(q[0]) < 0.55 && Math.abs(q[1]) < 0.55), 'setup: the icon left the still middle in the first lap');
+  ok(r.pos.every(q => q.every((v, i) => v === r.pos0[i])) && r.tg.every(q => q.every((v, i) => v === r.tg0[i])), 'the view or its pivot moved: ' + JSON.stringify([r.pos0, r.pos.find(q => q.some((v, i) => v !== r.pos0[i]))]));
+  ok(r.owe.every(x => x === 0), 'a loop owed ' + Math.max(...r.owe) + ' m');
+  noErrors(p);
+});
+
+check('follow: a play that begins in mid-shot with a small looped move shifts the view once, at the first loop, and never again', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const keys = [[0, [0, 1.6, 22]], [4, [1.5, 1.6, 22]]], n = 240;
+  await jumpScene(p, keys, JUMP_VIEWS[0][1]);
+  await p.evaluate(() => { const S = window.__shotref; S.setT(2); S.follow.reset(); });
+  const ts = Array.from({ length: 120 }, (_, i) => 2 + (i + 1) / 60); for (let L = 0; L < 4; L++) { ts.push(0); for (let i = 1; i <= n; i++) ts.push(i / 60); }
+  const r = await jumpRun(p, ts), a = 120;
+  ok(r.pos.slice(0, a).every(q => same3(q, r.pos0, 0)), 'setup: the view moved before the first loop');
+  ok(Math.abs(r.owe[a] - 1.5) < 0.01, 'the first loop (no starting framing: the play began in mid-shot) owes ' + r.owe[a] + ' m, not the camera\'s 1.5 m jump');
+  const e = r.owe.findIndex((x, i) => i > a && x === 0);
+  ok(e > a, 'setup: the glide did not end');
+  ok(r.pos.slice(e).every(q => same3(q, r.pos[e], 0)) && r.owe.slice(e).every(x => x === 0), 'the view moved again after the first glide (laps 2 to 5): ' + Math.max(...r.owe.slice(e)) + ' m owed, ' + Math.max(...r.pos.slice(e).map(q => Math.hypot(...sub3(q, r.pos[e])))) + ' m moved');
+  noErrors(p);
+});
+
+check('follow: a lap that begins with the camera outside the picture keeps the framing the first lap ended with', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the camera 40 m to the side (outside the picture) for 4 s, then 2 m further in 2 s; four laps */
+  const keys = [[0, [40, 1.6, 22]], [4, [40, 1.6, 22]], [6, [42, 1.6, 22]]], n = 360, at = (L, k) => lapStep(n, L, k);
+  await jumpScene(p, keys, JUMP_VIEWS[0][1]);
+  const r = await jumpRun(p, lapTimes(6, 4), 'reset');
+  ok(r.n[0][0] > 1.2, 'setup: the camera is not outside the picture at the start (' + r.n[0][0] + ')');
+  const jumpLen = await p.evaluate(() => { const S = window.__shotref, a = S.evalCam(0).p, b = S.evalCam(6).p; return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); });
+  ok(Math.abs(r.owe[at(1, 0)] - jumpLen) < 0.01, 'the first loop owes ' + r.owe[at(1, 0)] + ' m, not the camera\'s ' + jumpLen.toFixed(3) + ' m jump (the framing the lap ended with)');
+  const ends = [1, 2, 3].map(L => r.owe.findIndex((x, j) => j > at(L, 0) && x === 0));
+  ok(ends.every((i, L) => i > at(L + 1, 0) && i < at(L + 1, n)), 'setup: a glide did not end in its lap');
+  const c0 = keys[0][1], fr = i => inView(c0, r.pos[i], r.tg[i]);
+  ok(Math.hypot(...sub3(fr(ends[1]), fr(ends[0]))) <= 0.01 && Math.hypot(...sub3(fr(ends[2]), fr(ends[0]))) <= 0.01, 'the later loops framed the camera\'s start elsewhere: ' + JSON.stringify([fr(ends[0]), fr(ends[1]), fr(ends[2])]));
+  for (const k of [Math.max(...ends.map((i, L) => i - at(L + 1, 0))), 300, n]) for (const L of [2, 3]) ok(Math.hypot(...sub3(r.pos[at(1, k)], r.pos[at(L, k)])) <= 0.01, 'lap ' + (L + 1) + ' at ' + (k / 60).toFixed(2) + ' s is off lap 2');
+  const f = r.n.findIndex((q, i) => iconIn(r, i)), bad = r.n.findIndex((q, i) => i > f && !iconIn(r, i));
+  ok(f >= 0 && f < n && bad < 0, 'the icon was outside the firm limit at step ' + bad + ' after the first fetch (step ' + f + '): ' + JSON.stringify(r.n[bad]));
+  noErrors(p);
+});
+
+/* ---- a jump is only the shot looping by itself, or Play at the shot's start: real play stepped here through the frames' own tick (TICK_PLAY:
+   Play pressed, then steps of 1/60 s with the playhead moved on as frame() does; a step back with the key, a Pause, a scrub and Play again on
+   the way, as the plan says). Per step: the view's place and pivot and the debt ---- */
+const TICK_PLAY = `(plan) => {
+  const S = window.__shotref, f = S.follow, out = { pos: [], tg: [], owe: [], t: [], playing: [], marks: {} }, end = S.state.settings.duration;
+  const rec = () => { out.pos.push(S.editCamPos()); out.tg.push(S.editTarget()); out.owe.push(f.info().owe); out.t.push(S.T); out.playing.push(S.playing); };
+  S.setT(0); f.reset(); out.pos0 = S.editCamPos(); out.tg0 = S.editTarget();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  for (const [what, n] of plan) {
+    out.marks[what + out.pos.length] = out.pos.length;
+    if (what === 'play' || what === 'pause') document.querySelector('#bPlay').click();
+    if (what === 'back') window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', bubbles: true }));
+    if (what === 'scrub') S.setT(n);
+    const steps = what === 'scrub' ? 30 : n;
+    for (let i = 0; i < steps; i++) { if (S.playing) { let t = S.T + 1 / 60; if (t > end + 1e-9) t = 0; S.setT(t); } f.tick(1 / 60, S.playing); rec(); }
+  }
+  if (S.playing) document.querySelector('#bPlay').click();
+  out.T = S.T; out.d0 = Math.hypot(...out.pos0.map((v, i) => v - out.pos[out.pos.length - 1][i]));
+  return out;
+}`;
+const tickPlay = (p, plan) => p.evaluate(([src, plan]) => (0, eval)(src)(plan), [TICK_PLAY, plan]);
+
+check('follow: stepping the playhead back with the key during play owes nothing and does not swoop to the lap\'s start', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const keys = turnDrive(false);
+  await jumpScene(p, keys, JUMP_VIEWS[0][1]);
+  const r = await tickPlay(p, [['play', 240], ['back', 1], ['go', 60], ['back', 1], ['go', 60]]), b = r.marks.back240;
+  const far = Math.hypot(...sub3(r.pos[b - 1], r.pos0));
+  ok(far > 20, 'setup: the view was only ' + far.toFixed(2) + ' m from the lap\'s starting place before the step back');
+  ok(r.t[b] < r.t[b - 1] && r.playing.every(Boolean), 'setup: the key did not step the playhead back during play: ' + JSON.stringify([r.t[b - 1], r.t[b], r.playing.indexOf(false)]));
+  ok(r.owe.every(x => x === 0), 'a step back owed ' + Math.max(...r.owe) + ' m');
+  const nearer = Math.max(...r.pos.slice(b).map(q => far - Math.hypot(...sub3(q, r.pos0))));
+  ok(nearer < 1, 'after the step back the view travelled ' + nearer.toFixed(3) + ' m towards the lap\'s starting place');
+  const v = velsOf(r), top = topSpeed(v), jj = velJump(v);
+  ok(jj.j <= 0.15 * top, 'a speed change of ' + (jj.j / top * 100).toFixed(1) + ' % of the top speed in one step (at step ' + jj.at + ', the steps back at ' + b + ')');
+  noErrors(p);
+});
+
+check('follow: Pause and Play in mid-shot, or a scrub while paused and Play, owe nothing; a view in the still middle stays exactly still', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await jumpScene(p, smallMove, JUMP_VIEWS[0][1]);
+  for (const [what, plan] of [['Pause and Play', [['play', 60], ['pause', 20], ['play', 30]]], ['a scrub and Play', [['play', 90], ['pause', 20], ['scrub', 0.5], ['play', 30]]]]) {
+    const r = await tickPlay(p, plan);
+    const ps = Object.entries(r.marks).find(([k]) => k.startsWith('pause'))[1], pl = Object.entries(r.marks).filter(([k]) => k.startsWith('play')).pop()[1];
+    ok(r.T > 0.3 && r.T < 2 && !r.playing[ps] && r.playing[pl] && r.t[pl] < 1.9, what + ': setup: no Pause then Play in mid-shot: ' + JSON.stringify([r.T, r.playing[ps], r.playing[pl], r.t[pl]]));
+    ok(r.owe.every(x => x === 0), what + ': owed ' + Math.max(...r.owe) + ' m');
+    ok(r.pos.every(q => q.every((v, i) => v === r.pos0[i])) && r.tg.every(q => q.every((v, i) => v === r.tg0[i])), what + ': the view or its pivot moved by ' + Math.max(...r.pos.map(q => Math.hypot(...sub3(q, r.pos0)))) + ' m');
+  }
+  noErrors(p);
+});
+
+/* Ali, 2026-11-28: "once I zoom out too far, I can no longer zoom back in". Zooming back in did work, but the editor view had no outer
+   limit: past the far plane (3000 m) the whole scene is gone and many wheel turns show nothing but sky. The view now stops while the
+   scene is still in the picture. */
+check('editor view: the wheel cannot zoom out until the scene is lost, and zooming back in answers at once', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const far = () => p.evaluate(() => { const S = window.__shotref, e = S.editCamPos(), t = S.editCamTarget(); return Math.hypot(e[0] - t[0], e[1] - t[1], e[2] - t[2]); });
+  const b = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.4, r.top + r.height * 0.5]; });
+  await p.mouse.move(b[0], b[1]);
+  const d0 = await far();
+  for (let i = 0; i < 150; i++) { await p.mouse.wheel(0, 120); if (i % 10 === 9) await p.waitForTimeout(40); }
+  await settle(p, 500);
+  const out = await far();
+  ok(out > d0 * 5, 'setup: the wheel did not zoom out (from ' + d0.toFixed(1) + ' to ' + out.toFixed(1) + ' m)');
+  ok(out <= 400 + 1e-6, 'the view went ' + out.toFixed(0) + ' m out: the scene is lost past the far plane');
+  for (let i = 0; i < 3; i++) await p.mouse.wheel(0, -120);
+  await settle(p, 500);
+  const back = await far();
+  ok(back < out * 0.95, 'three wheel turns in moved the view from ' + out.toFixed(1) + ' to ' + back.toFixed(1) + ' m');
+  noErrors(p);
+});
+
+/* Ali, 2026-11-28: "please make it so zooming with the scroll wheel zooms towards the mouse pointer." The point of the scene under the
+   pointer stays under the pointer while the wheel turns, in the editor view (alone and in split view) and in the top view. */
+check('wheel zoom: the point under the pointer stays under it, in and out, in the editor, split and top views', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  let W = [6, 0, -4]; /* a point on the floor, well away from the middle of the picture */
+  ok(await p.evaluate(w => { const S = window.__shotref, xy = S.project(...w); return !S.pickAtScreen(xy[0], xy[1]); }, W), 'setup: an item stands between the view and the floor point');
+  const at = () => p.evaluate(w => { const S = window.__shotref, e = S.editCamPos(); return { xy: S.project(...w), eye: e, d: Math.hypot(e[0] - w[0], e[1] - w[1], e[2] - w[2]), zoom: S.topZoom(), r: Math.hypot(...e.map((v, i) => v - S.editCamTarget()[i])) }; }, W);
+  const turn = async (n, dy) => { for (let i = 0; i < n; i++) { await p.mouse.wheel(0, dy); await p.waitForTimeout(25); } await settle(p, 400); };
+  const run = async (what, top) => {
+    const a = await at();
+    await p.mouse.move(a.xy[0], a.xy[1]);
+    await turn(12, -120);
+    const b = await at(), off1 = Math.hypot(b.xy[0] - a.xy[0], b.xy[1] - a.xy[1]);
+    ok(top ? b.zoom > a.zoom * 1.5 : b.d < a.d * 0.7, what + ': setup: the wheel did not zoom in: ' + JSON.stringify(top ? [a.zoom, b.zoom] : [a.d, b.d]));
+    ok(off1 <= 2, what + ': zooming in, the point slid ' + off1.toFixed(1) + ' px away from the pointer');
+    /* towards THAT point, not just along its ray: the distance to it shrinks by the same share as the pivot's distance */
+    if (!top) ok(Math.abs((b.d / a.d) / (b.r / a.r) - 1) < 0.02, what + ': the view closed ' + (b.d / a.d).toFixed(3) + ' of the way to the point, the zoom was ' + (b.r / a.r).toFixed(3));
+    await turn(12, 120);
+    const c = await at(), off2 = Math.hypot(c.xy[0] - a.xy[0], c.xy[1] - a.xy[1]);
+    ok(off2 <= 2, what + ': zooming back out, the point slid ' + off2.toFixed(1) + ' px away from the pointer');
+    ok(top ? Math.abs(c.zoom / a.zoom - 1) < 0.01 : Math.abs(c.d / a.d - 1) < 0.01 && Math.hypot(...c.eye.map((v, i) => v - a.eye[i])) < 0.05 * a.d, what + ': twelve turns in and twelve out did not come back to the start: ' + JSON.stringify(top ? [a.zoom, c.zoom] : [a.eye, c.eye]));
+  };
+  await run('editor view', false);
+  await p.click('#bSplit'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.layout() === 'split'), 'setup: not in split view');
+  /* the build half is narrow: a floor point that is inside it, with no item between it and the view */
+  W = await p.evaluate(() => { const S = window.__shotref, r = document.querySelector('canvas').getBoundingClientRect();
+    return [[4, 0, 2], [-2, 0, 3], [3, 0, 4], [-4, 0, 1], [1, 0, 5]].find(w => { const xy = S.project(...w); return xy[0] > r.left + 20 && xy[0] < r.left + r.width / 2 - 20 && xy[1] > r.top + 20 && xy[1] < r.bottom - 20 && !S.pickAtScreen(xy[0], xy[1]); }) || null; });
+  ok(W, 'setup: no free floor point inside the build half');
+  await run('split view, build half', false);
+  await p.click('#bSplit'); await settle(p, 400);
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400);
+  await run('top view', true);
+  noErrors(p);
+});
+
+/* an item under the pointer is the thing zoomed towards (not the floor behind it), and the far limit still holds with the pointer anywhere */
+check('wheel zoom: an item under the pointer is zoomed towards, and the view still cannot be lost', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('building'); o.base.p = [20, 0, -30]; o.base.r = [0, 0, 0]; S.changed(true, true); S.select(null); S.setView('editor'); S.setEditCam([0, 9, 30], [0, 1, 0]); }); await settle(p, 500);
+  const Wp = [20, 12, -25]; /* on the building's near face (10 x 18 x 10 m, centred at x 20, z -30) */
+  const at = () => p.evaluate(w => { const S = window.__shotref, e = S.editCamPos(); return { xy: S.project(...w), eye: e, len: Math.hypot(...e), d: Math.hypot(...e.map((v, i) => v - w[i])), r: Math.hypot(...e.map((v, i) => v - S.editCamTarget()[i])) }; }, Wp);
+  const a = await at(); await p.mouse.move(a.xy[0], a.xy[1]);
+  for (let i = 0; i < 10; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(25); } await settle(p, 400);
+  const b = await at(), off = Math.hypot(b.xy[0] - a.xy[0], b.xy[1] - a.xy[1]);
+  ok(off <= 3, 'the point on the building slid ' + off.toFixed(1) + ' px away from the pointer');
+  /* the building, not the floor behind it or a point in the air: the distance to that point on its wall shrinks by the zoom's own share */
+  ok(Math.abs((b.d / a.d) / (b.r / a.r) - 1) < 0.03, 'the view closed ' + (b.d / a.d).toFixed(3) + ' of the way to the wall, the zoom was ' + (b.r / a.r).toFixed(3));
+  /* zooming out with the pointer on a wall a hand's width away is not a crawl (a plain share of 0.25 m would leave it under 1 m away after twenty turns) */
+  await p.evaluate(() => window.__shotref.setEditCam([20, 12, -24.7], [20, 12, -33])); await settle(p, 400);
+  const n0 = await at(); await p.mouse.move(n0.xy[0], n0.xy[1]); await settle(p, 500);
+  ok(n0.d < 0.4, 'setup: the view is ' + n0.d.toFixed(2) + ' m from the wall');
+  for (let i = 0; i < 20; i++) { await p.mouse.wheel(0, 120); await p.waitForTimeout(25); } await settle(p, 400);
+  const n1 = await at();
+  ok(n1.d > 2, 'twenty turns out moved the view only ' + (n1.d - n0.d).toFixed(2) + ' m away from the wall');
+  await p.evaluate(() => window.__shotref.setEditCam([0, 9, 30], [0, 1, 0])); await settle(p, 500);
+  await p.mouse.move(a.xy[0], a.xy[1]); await settle(p, 500);
+  for (let i = 0; i < 200; i++) { await p.mouse.wheel(0, 120); if (i % 10 === 9) await p.waitForTimeout(40); } await settle(p, 500);
+  const c = await at();
+  ok(c.r <= 400 + 1e-6 && c.len <= 1500, 'the view went ' + c.len.toFixed(0) + ' m from the middle of the stage (pivot ' + c.r.toFixed(0) + ' m away): the scene is lost');
+  const o = await p.evaluate(() => { const S = window.__shotref, r = document.querySelector('#vp').getBoundingClientRect(), xy = S.project(0, 0, 0); return xy[0] >= r.left && xy[0] <= r.right && xy[1] >= r.top && xy[1] <= r.bottom; });
+  ok(o, 'the middle of the stage is no longer in the picture after zooming all the way out');
   noErrors(p);
 });
