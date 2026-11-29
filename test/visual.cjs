@@ -22,6 +22,39 @@ function browserPath() {
   return found;
 }
 
+/* Still mode: four pictures of the starter scene (one person, a tree, a box) that differ clearly at tile size. Each picture is the starter
+   person and camera changed by its own numbers, in this order: 1 from above, 2 from the left with the person moved and in a red shirt,
+   3 a close-up of the person turned away, 4 the starter's own clear front view, so the live set left on screen is the readable one.
+   Every small picture is drawn before the screenshot. Returns the four picture ids. */
+async function stillFour(p) {
+  await p.evaluate(() => { const S = window.__shotref, q = S.state.objects.find(o => o.type === 'person'); window.__v0 = { id: q.id, base: JSON.parse(JSON.stringify(q.base)), color: q.color, cam: JSON.parse(JSON.stringify(S.state.camera.base)) }; });
+  const shots = [
+    { cam: { p: [0.5, 4.5, 4.5], tg: [0, 0.8, 0], f: 28 } },
+    { cam: { p: [-4.5, 1.7, 3.5], tg: [0, 1.2, 0], f: 35 }, dx: 1.8, dz: 0.6, color: '#d03030' },
+    { cam: { p: [0.3, 1.6, 2.4], tg: [0, 1.4, 0], f: 50 }, ry: 180 },
+    { cam: null },
+  ];
+  const ids = [];
+  for (const sh of shots) {
+    ids.push(await p.evaluate(sh => {
+      const S = window.__shotref, v = window.__v0, q = S.state.objects.find(o => o.id === v.id);
+      S.state.camera.keys = []; q.base = JSON.parse(JSON.stringify(v.base)); q.color = v.color;
+      if (sh.dx) { q.base.p[0] += sh.dx; q.base.p[2] += sh.dz; }
+      if (sh.ry) q.base.r[1] += sh.ry;
+      if (sh.color) q.color = sh.color;
+      S.state.camera.base = sh.cam ? { ...v.cam, ...sh.cam, fd: Math.hypot(sh.cam.p[0] - sh.cam.tg[0], sh.cam.p[1] - sh.cam.tg[1], sh.cam.p[2] - sh.cam.tg[2]) } : JSON.parse(JSON.stringify(v.cam));
+      S.changed(true, true); S.setT(0);
+      return S.still.take().id;
+    }, sh));
+    await p.waitForFunction(() => window.__shotref.still.thumbsLeft() === 0, null, { timeout: 20000 });
+  }
+  await p.waitForFunction(() => [...document.querySelectorAll('#stripTiles .ftile img')].every(i => (i.getAttribute('src') || '').startsWith('data:image/')), null, { timeout: 20000 });
+  /* the "Picture 4 taken" message and the new tile's highlight fade by themselves: wait for both so the picture is the same every run */
+  await p.waitForFunction(() => !document.querySelector('#toast').classList.contains('show') && !document.querySelector('#stripTiles .ftile.new'), null, { timeout: 15000 });
+  return ids;
+}
+const stillOn = p => p.evaluate(() => { const s = window.__shotref; s.select(null); s.still.set(true); s.setView('camera'); });
+
 /* Each screen: name, viewport, and what to do on a fresh starter scene before the picture. */
 const S = fn => p => p.evaluate(fn);
 const SCREENS = [
@@ -72,6 +105,24 @@ const SCREENS = [
     const b = JSON.parse(JSON.stringify(S.evalObj(o, 0))), at = (t, dx, dz) => ({ t, p: [b.p[0] + dx, b.p[1], b.p[2] + dz], r: b.r, s: b.s });
     o.keys = [at(0, 0, 0), at(2, 1.5, 1.5), at(4, 3, 0)]; S.changed(true, true); S.setView('editor'); S.setT(0); S.select(o.id, 'single');
   }) },
+  { name: '14-still-empty', note: 'Still mode, camera view, empty strip', run: stillOn },
+  { name: '15-still-strip', note: 'Still mode, camera view, four pictures with different setups on the strip', run: async p => { await stillOn(p); await stillFour(p); } },
+  { name: '16-still-looking', note: 'Still mode, looking at picture 2 (large, with its three buttons)', run: async p => {
+    await stillOn(p); const ids = await stillFour(p);
+    await p.evaluate(id => window.__shotref.still.look(id), ids[1]);
+    await p.waitForFunction(id => { const im = document.querySelector('#lookImg'); return window.__shotref.still.looking() === id && !!im && im.dataset.full === '1' && im.complete && im.naturalWidth > 300; }, ids[1], { timeout: 20000 });
+  } },
+  { name: '17-still-narrow', note: 'small window 1100 x 700, Still mode, camera view, four pictures', viewport: { width: 1100, height: 700 }, run: async p => { await stillOn(p); await stillFour(p); } },
+  { name: '18-keys-selected', note: 'small window 1100 x 700, Walk and talk, tracks open, three keys picked on the timeline (Shift-click)', viewport: { width: 1100, height: 700 }, run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); const [a, b] = S.state.objects.filter(o => o.type === 'person'); for (const o of [a, b]) S.setKey(o.keys, 2.5, S.evalObj(o, 2.5)); S.setT(0); S.select(a.id, 'single'); S.changed(true, true); });
+    await p.waitForFunction(() => document.querySelectorAll('#tlRows .dia').length >= 6); await p.waitForTimeout(500);
+    const at = (id, t) => p.evaluate(([id, t]) => { const r = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelector('.lane').getBoundingClientRect(), st = window.__shotref.state.settings; return { x: r.left + t / ((st.duration * st.fps - 1) / st.fps) * r.width, y: r.top + r.height / 2 }; }, [id, t]);
+    const ids = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').map(o => o.id));
+    await p.keyboard.down('Shift');
+    for (const [id, t] of [[ids[0], 2.5], [ids[1], 0], [ids[1], 2.5]]) { const q = await at(id, t); await p.mouse.click(q.x, q.y); }
+    await p.keyboard.up('Shift'); await p.mouse.move(700, 300);
+    const n = await p.evaluate(() => window.__shotref.keySel().length); if (n !== 3) throw new Error('three keys should be picked, got ' + n);
+  } },
 ];
 
 async function main() {

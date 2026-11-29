@@ -168,6 +168,19 @@ export function normalizeProject(raw, defaults = {}) {
   /* the active take is the live scene: a copy kept in its snap (the artifact leaves a stale one) is dropped */
   if (st.takes) for (const x of st.takes) if (x.id === st.takeId) x.snap = null;
 
+  /* Still mode and the film strip: only repaired when present. still is true or absent; frames[] = { id, snap, t } with snap a JSON
+     string of the scene (kept exactly as written, even when it can't be read, like a take's copy); fromFrame names a frame or is absent */
+  if ('still' in src && src.still !== true) delete st.still;
+  if ('frames' in src) {
+    const fid = new Set();
+    const frames = (Array.isArray(src.frames) ? src.frames : []).filter(x => isObj(x) && typeof x.snap === 'string').map(x => {
+      let id = str(x.id, uid()); while (fid.has(id)) id = uid(); fid.add(id);
+      return { ...x, id, t: num(x.t, 0) };
+    });
+    if (frames.length) st.frames = frames; else delete st.frames;
+  }
+  if ('fromFrame' in src && !(st.frames && st.frames.some(x => x.id === src.fromFrame))) delete st.fromFrame;
+
   /* sun and shadows */
   const ss = st.settings;
   if ('shadows' in ss && typeof ss.shadows !== 'boolean') delete ss.shadows;
@@ -188,10 +201,24 @@ export function normalizeProject(raw, defaults = {}) {
 /* Short plain-English name for the change between two state snapshots (JSON strings),
    for the undo/redo toast: "move Person 1", "delete Box 1", "add Car 1", "camera change".
    Returns '' when it can't tell. */
-export function describeChange(beforeJSON, afterJSON) {
+export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   let a, b;
   try { a = JSON.parse(beforeJSON); b = JSON.parse(afterJSON); } catch (e) { return ''; }
   if (!a || !b) return '';
+  /* pictures on the film strip: taken, deleted, reordered, replaced, or one's setup loaded (a picture's copy is a reference in the step, so this comes first).
+     Two different projects (an Open or a starter set between them) are not a picture edit, whatever their strips hold. */
+  const otherProject = otherDoc || !!(a.meta && b.meta && a.meta.id && b.meta.id && a.meta.id !== b.meta.id);
+  if (!otherProject) {
+    const FR = s => (Array.isArray(s.frames) ? s.frames : []).filter(x => x && typeof x === 'object');
+    const fa = FR(a), fb = FR(b);
+    if (fa.length !== fb.length) return fb.length > fa.length ? 'take picture' : 'delete picture';
+    const ida = fa.map(x => x.id), idb = fb.map(x => x.id);
+    if (ida.join() !== idb.join()) return ida.slice().sort().join() === idb.slice().sort().join() ? 'reorder pictures' : 'scene change';
+    const ri = fb.findIndex((x, i) => x.snap !== fa[i].snap || x.t !== fa[i].t);
+    if (ri >= 0) return 'replace picture ' + (ri + 1);
+    const gi = a.fromFrame !== b.fromFrame ? idb.indexOf(b.fromFrame) : -1;
+    if (gi >= 0) return 'go back to picture ' + (gi + 1) + "'s setup";
+  }
   /* takes: made, deleted, switched to or renamed (a take's scene is not in the step, so this comes before the scene is compared) */
   const TK = s => (Array.isArray(s.takes) ? s.takes : []).filter(x => x && typeof x === 'object');
   const ta = TK(a), tb = TK(b);
@@ -216,6 +243,12 @@ export function describeChange(beforeJSON, afterJSON) {
   const seatOf = o => (o.opts && o.opts.seated) || null;
   const seatChanged = B.filter(o => seatOf(o) !== seatOf(inA.get(o.id)));
   if (seatChanged.length) return many(seatChanged, seatChanged.every(o => seatOf(o)) ? 'sit' : 'stand up');
+  /* several keys taken off the timeline at once (the objects and the shot are the same ones) */
+  const keyTotal = s => (Array.isArray(s.camera && s.camera.keys) ? s.camera.keys.length : 0) + list(s).reduce((n, o) => n + (Array.isArray(o.keys) ? o.keys.length : 0), 0);
+  const lost = keyTotal(a) - keyTotal(b);
+  /* only when the keys that are left are exactly some of the old ones: a move applied over a longer one, a new walk path or a recording also end with fewer keys, but those keys are new */
+  const onlyTaken = (xa, xb) => { const ka = Array.isArray(xa && xa.keys) ? xa.keys : [], kb = Array.isArray(xb && xb.keys) ? xb.keys : []; return kb.every(k => ka.some(q => same(q, k))); };
+  if (lost >= 2 && a.shotId === b.shotId && onlyTaken(a.camera, b.camera) && B.every(o => onlyTaken(inA.get(o.id), o))) return 'remove ' + lost + ' keys';
   /* turning only changes the angles (alone, or around the middle of several); moving anything else is a move */
   const turnedObj = (p, o) => {
     if (!same(p.base && p.base.r, o.base && o.base.r)) return true;

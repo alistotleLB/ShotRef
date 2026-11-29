@@ -673,6 +673,17 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('still: File > Export… opens the Export step in Still mode, with no video window', async () => {
+    const { app, page } = await launch();
+    await page.evaluate(() => window.__shotref.still.set(true));
+    await fileCmd(app, 'export');
+    await page.waitForFunction(() => window.__shotref.step === 'export', null, { timeout: 5000 });
+    await sleep(400);
+    const r = await page.evaluate(() => { const shown = e => !!e && e.getClientRects().length > 0; return { win: document.querySelector('#mExport').classList.contains('hidden'), save: shown(document.querySelector('#xsSave')), video: !!document.querySelector('#xoVideo'), still: window.__shotref.still.on() }; });
+    ok(r.win && r.save && !r.video && r.still, 'Export in Still mode: ' + JSON.stringify(r));
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;

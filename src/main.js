@@ -18,8 +18,24 @@ import { TOUR_COPY } from './tour-copy.js';
  * hist, hi                       undo snapshots and position: pushHistory, undo, redo, replaceProject, enterPractice/leavePractice
  * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
+ * tourStill                      true while a quick tour that started in Still mode shows the Video screen: stateForSave() writes still: true then (set and cleared in startTour; replaceProject reads it)
  * practicing                     null, or the user's own scene set aside in memory while the hands-on tour's practice stage shows: enterPractice, leavePractice
- * snapPool, snapById, snapLive   the take copies the undo steps refer to, and how many are in use: snapRef, pruneSnapPool
+ * snapPool, snapById, snapLive   the take and picture copies the undo steps refer to, and how many are in use: snapRef, pruneSnapPool
+ *                                (the mode, state.still, changes only through setStill or a project swapped in; restore and loadScene keep it)
+ * picLive                        the live set's content key and the edit count it was worked out at: liveInPicture (migrateGround forgets it)
+ * picSwap                        while withPic shows a picture's scene: the photos and models prepPic made ready (BUILD.model/image attach them at once)
+ * lockedRun                      whileLocked's own work is running (withPic may run under its page lock): whileLocked
+ * picAssetRev                    rises when photos and models arrive (boot restore, an Open, leaving practice): the small pictures are drawn again
+ * picFlash, picFlashTimer,       the tile just taken (highlighted for a moment) and its timer, and the tile to scroll into view: takePicture, renderStrip;
+ *   picScrollTo, stripPress,     a press or drag on a tile: wireStrip; the strip's copy texts when the prepared files were last pruned: renderStrip
+ *   stripSnaps                   (the small pictures and their prepared photos and models live in consts: picThumbs, picPlates, picImages, picModels)
+ * stripClickAt                   a tile drag just ended (the click that follows it is not a look): wireStrip
+ * looking, lookShown, lookTry    the picture shown large (an id, or null; never saved, never in undo): lookAt, stopLooking (and every guard that
+ *                                calls stopLooking); what #lookImg holds and how often drawing it failed: lookTick
+ * stillEdit                      the person's own words in the Still Export prompt box (the Video box has promptEdit): cleared by lookAt, stopLooking, loadScene,
+ *                                replaceProject, enterPractice; kept across the mode switch
+ * exStillKey                     what the Still Export panel was built for (its "not in a picture yet" line, Save all): propsExportStill, frame
+ *                                (the written prompts of pictures are kept in the const stillPromptCache)
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
@@ -45,6 +61,8 @@ import { TOUR_COPY } from './tour-copy.js';
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
  * simple                         Simple/Advanced mode: setSimple (gear menu)
  * tracksMode                      timeline tracks opened or closed by hand (null = open only while something is keyed): #bTracks
+ * keyBoxRun                       the Shift-drag box being drawn on the timeline, or null (one at a time; renderTimeline, a release or a lost pointer ends it): keyBoxOn, endKeyBox
+ * keySel                          the keys picked on the timeline, [{id, t}] (id is an object id or 'camera'; never saved, never in undo): toggleKeySel, keyBoxOn, clearKeySel (showState, loadShot, setDuration, setStill, enterPractice, syncTracks, Esc, a lane press, a retime drag), removeSelectedKeys
  * placing, pathMode, pathFit, rec  click-to-place, path drawing, path fit option, live recording: their start/commit/cancel functions
  * shotPerson                     person picked for shot sizes: propsCamera
  * menuBtn, menuClosedAt           button whose menu is open, when a menu last closed: showMenu, hideMenu, menuButton
@@ -56,7 +74,7 @@ import { TOUR_COPY } from './tour-copy.js';
  * recentSession, recentTimer       id of a project without meta.id (renewed by replaceProject), recent-list save timer: markRecentDirty / recentTick
  * focusPick, lastWorkView        picking focus in the view: start/finishFocusPick; last non-camera view: setView
  * exRenderer                     offscreen export renderer: getExportRenderer (dropped on context loss)
- * copyBlob                       last copied frame: copyFrame
+ * copyBlob, copyName               last copied frame or picture, and the file name Save as PNG gives it (null: a frame's own): copyImage
  * exCancel, exporting            export cancel request and export running: exportVideo, #exCancel
  * exFrom, exSaved                where a video export started ('panel' or 'options') and the files it saved: exportVideo (shown by exEnd, showExDone)
  * leftFold, vpDown              the left panel should be folded (null until boot decides): foldForStep (goStep, navView), openLeft, foldLeft;
@@ -466,6 +484,7 @@ function setMount(id) {
 
 /* ---- history ---- */
 let hist = [], hi = -1;
+let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
 let practicing = null; /* the set-aside real scene while the practice stage shows. While it is set nothing is written (autosave, Recent, unsaved mark, title): see enterPractice */
 let histDoc = []; /* the document id of each history step (platform.js maps it to the file), so undo across an Open can't make Save overwrite that file */
 /* Takes keep a full copy of the scene in take.snap (a JSON string) for every take that is not the one on screen. An undo step must not
@@ -486,42 +505,62 @@ function pruneSnapPool() {
   snapById.forEach((text, i) => { if (text !== null && !used.has(i)) { snapPool.delete(text); snapById[i] = null; snapLive--; snapPruned++; } });
   snapPruneAt = Math.max(12, snapLive * 2);
 }
-/* the undo step for the current project: the live scene in full, other takes by reference */
+/* the undo step for the current project: the live scene in full, other takes and the film strip's pictures by reference.
+   The mode (state.still) belongs to the screen, so it is left out; in Still mode the step carries the playhead as _t instead. */
 function snapshot() {
-  if (!state.takes) return JSON.stringify(state);
-  return JSON.stringify({ ...state, takes: state.takes.map(t => ({ ...t, snap: t.id !== state.takeId && typeof t.snap === 'string' ? snapRef(t.snap) : null })) });
+  const { still, ...st } = state;
+  if (st.takes) st.takes = st.takes.map(t => ({ ...t, snap: t.id !== state.takeId && typeof t.snap === 'string' ? snapRef(t.snap) : null }));
+  if (st.frames) st.frames = st.frames.map(f => ({ ...f, snap: typeof f.snap === 'string' ? snapRef(f.snap) : null }));
+  if (still === true) st._t = T;
+  return JSON.stringify(st);
 }
-/* read a step back: references become the take copies again. A reference that can't be found drops that take (never a wrong one). */
+/* read a step back: references become the take and picture copies again. A reference that can't be found drops that take or
+   picture (never a wrong one). */
 function parseStep(s) {
   const st = JSON.parse(s);
-  if (st.takes) st.takes = st.takes.filter(t => { if (typeof t.snap === 'string' && t.snap[0] === '@') t.snap = snapById[+t.snap.slice(1)] || null; return t.id === st.takeId || t.snap; });
+  const deref = x => { if (typeof x.snap === 'string' && x.snap[0] === '@') { const text = snapById[+x.snap.slice(1)]; x.snap = typeof text === 'string' ? text : null; } };
+  if (st.takes) st.takes = st.takes.filter(t => { deref(t); return t.id === st.takeId || t.snap; });
+  if (st.frames) { st.frames = st.frames.filter(f => { deref(f); return typeof f.snap === 'string'; }); if (!st.frames.length) delete st.frames; }
+  if (st.fromFrame && !(st.frames || []).some(f => f.id === st.fromFrame)) delete st.fromFrame; /* "from picture N" goes with a picture dropped here */
   return st;
 }
 function pushHistory() {
   const s = snapshot();
   if (hist[hi] === s) return;
+  const cut = hist.length > hi + 1; /* a new edit after undo drops the redo steps: the copies only they used can go */
   hist = hist.slice(0, hi + 1); hist.push(s);
   histDoc = histDoc.slice(0, hi + 1); histDoc.push(platform.getDoc());
   if (hist.length > 100) { hist.shift(); histDoc.shift(); }
   hi = hist.length - 1;
-  if (snapLive > snapPruneAt) pruneSnapPool();
+  if (snapLive > snapPruneAt || (cut && snapLive > 0)) pruneSnapPool();
   platform.setDirty(true);
   autosave();
 }
 function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
+/* the mode the screen shows is kept (undo never changes it); in Still mode the step's playhead comes back too */
 function restore(s) {
-  state = parseStep(s);
+  const still = !!state && state.still === true;
+  const st = parseStep(s), t = st._t;
+  delete st._t;
+  if (still) st.still = true; else delete st.still;
+  state = st;
+  if (still && typeof t === 'number' && Number.isFinite(t)) setTime(t);
   showState();
+}
+/* in Still mode the current undo step learns the playhead as it is now, so undoing the next step (going back to a picture's setup) returns this moment */
+function stampStepTime() {
+  if (!isStill() || hi < 0 || !hist[hi]) return;
+  const st = JSON.parse(hist[hi]); st._t = T; hist[hi] = JSON.stringify(st);
 }
 /* show the scene in `state` (the scene helpers read it) */
 function showState() {
-  sanitizeSel();
+  sanitizeSel(); clearKeySel(); /* undo, redo, a take or picture switch, an Open: the picked keys were of the scene that was on screen */
   syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI();
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
-const changeLabel = (word, before, after) => { const d = describeChange(before, after); return d ? word + ': ' + d : word; };
-function undo() { if (exporting) return; if (hi > 0) { hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1])); } }
-function redo() { if (exporting) return; if (hi < hist.length - 1) { hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi])); } }
+const changeLabel = (word, before, after, otherDoc = false) => { const d = describeChange(before, after, otherDoc); return d ? word + ': ' + d : word; }; /* otherDoc: the two steps are two documents (an Open or a starter set between them), so the strips' pictures are not compared */
+function undo() { if (exporting) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    localStorage 'shotref.autosave' = { state, assets: {}, assetIds: [...], v: 2 } (small).
    Photos and models go to IndexedDB (db 'shotref', store 'assets', key = asset id).
@@ -555,7 +594,7 @@ function takeAssetIds(text) {
   if (!r) {
     r = [];
     try { const st = JSON.parse(text); r = [...usedAssetIds({ plate: st.plate, objects: st.objects })]; } catch (e) { }
-    if (takeAssetCache.size > 40) takeAssetCache.clear();
+    if (takeAssetCache.size > 400) takeAssetCache.clear(); /* room for every take and picture copy of a big strip */
     takeAssetCache.set(text, r);
   }
   return r;
@@ -565,6 +604,7 @@ function usedAssetIds(st) {
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
   for (const o of st.objects || []) { const id = o.asset || (o.opts && o.opts.asset); if (id) ids.add(id); }
   for (const t of st.takes || []) if (t.id !== st.takeId && typeof t.snap === 'string') for (const id of takeAssetIds(t.snap)) ids.add(id); /* a photo only an inactive take uses is still part of the project */
+  for (const f of st.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) ids.add(id); /* and so is one only a picture on the strip uses */
   return ids;
 }
 /* noPrune: set when boot dropped a broken autosave, so its photos and models stay in IndexedDB this session.
@@ -1011,7 +1051,9 @@ const BUILD = {
     const g = new THREE.Group();
     const a = assets[o.asset]; const asp = o.opts.aspect || 1.5, H = 2;
     const mat = o.opts.unlit ? new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true }) : new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.9, transparent: true });
-    if (a) {
+    const ready = a && picSwap ? picSwap.images.get(o.asset) : null; /* a picture being drawn: the image prepPic decoded, attached at once */
+    if (ready) { const tex = new THREE.CanvasTexture(ready); tex.colorSpace = THREE.SRGBColorSpace; mat.map = tex; }
+    else if (a && !picSwap) {
       const img = new Image();
       const tex = new THREE.Texture(img); tex.colorSpace = THREE.SRGBColorSpace;
       img.onload = () => { tex.needsUpdate = true; requestRender(); };
@@ -1025,27 +1067,37 @@ const BUILD = {
   },
   model: o => {
     const g = new THREE.Group();
+    const ready = picSwap ? picSwap.models.get(o.asset) : null; /* a picture being drawn: the model prepPic parsed, attached at once */
+    if (ready) return { root: g, aimY: fitModel(g, ready) * 0.6 };
     const ph = mk(BOX(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, wireframe: true }), 0, 0.5, 0);
     g.add(ph);
+    if (picSwap) return { root: g }; /* nothing loads or speaks up while a picture is drawn */
     const res = { root: g, async: true };
     loadModel(o.asset).then(src => {
       if (!src) return;
-      const inner = src.clone(true);
-      const wrap = new THREE.Group(); wrap.add(inner);
-      const bb = new THREE.Box3().setFromObject(inner); const size = bb.getSize(new THREE.Vector3());
-      const mx = Math.max(size.x, size.y, size.z) || 1;
-      const k = (mx > 60 || mx < 0.02) ? 2 / mx : 1;
-      inner.scale.multiplyScalar(k);
-      const bb2 = new THREE.Box3().setFromObject(inner); const ctr = bb2.getCenter(new THREE.Vector3());
-      inner.position.sub(new THREE.Vector3(ctr.x, bb2.min.y, ctr.z));
-      inner.traverse(m => { if (m.isMesh) { m.castShadow = m.receiveShadow = true; m.userData.shared = true; } });
-      g.remove(ph); ph.geometry.dispose(); g.add(wrap);
-      const v = views.get(o.id); if (v) { v.aimY = (bb2.max.y - bb2.min.y) * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; } /* real bounds now: rest it (a new import) */
+      g.remove(ph); ph.geometry.dispose();
+      const hgt = fitModel(g, src);
+      const v = views.get(o.id); if (v) { v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; } /* real bounds now: rest it (a new import) */
       editRev++; requestRender();
     }).catch(err => { console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
     return res;
   },
 };
+/* a parsed model put in g: scaled to a sensible size if it is tiny or huge, centred and standing on the floor. Its meshes share the
+   parsed geometry and materials (never disposed with the view). Returns its height. */
+function fitModel(g, src) {
+  const inner = src.clone(true);
+  const wrap = new THREE.Group(); wrap.add(inner);
+  const bb = new THREE.Box3().setFromObject(inner); const size = bb.getSize(new THREE.Vector3());
+  const mx = Math.max(size.x, size.y, size.z) || 1;
+  const k = (mx > 60 || mx < 0.02) ? 2 / mx : 1;
+  inner.scale.multiplyScalar(k);
+  const bb2 = new THREE.Box3().setFromObject(inner); const ctr = bb2.getCenter(new THREE.Vector3());
+  inner.position.sub(new THREE.Vector3(ctr.x, bb2.min.y, ctr.z));
+  inner.traverse(m => { if (m.isMesh) { m.castShadow = m.receiveShadow = true; m.userData.shared = true; } });
+  g.add(wrap);
+  return bb2.max.y - bb2.min.y;
+}
 
 /* ---- GLB loading: embedded textures are decoded straight from bytes (no blob: URLs, which sandboxes can block) ---- */
 const GL_FILTER = { 9728: THREE.NearestFilter, 9729: THREE.LinearFilter, 9984: THREE.NearestMipmapNearestFilter, 9985: THREE.LinearMipmapNearestFilter, 9986: THREE.NearestMipmapLinearFilter, 9987: THREE.LinearMipmapLinearFilter };
@@ -1114,12 +1166,13 @@ function dropModel(id) {
   modelCache.delete(id);
   pr.then(src => { if (src) disposeModel(src); }, () => { });
 }
-/* drop parsed models that no object in the scene uses (undo parses them again from the stored file) */
+/* drop parsed models that no object in the scene and no picture on the strip uses (undo parses them again from the stored file) */
 function pruneModelCache() {
   for (const id of [...urlCache.keys()]) if (!assets[id]) urlCache.delete(id); /* data: URLs of files no longer kept (M6) */
   if (!modelCache.size) return;
   const used = new Set();
   for (const o of state.objects) if (o.type === 'model') { const id = o.asset || (o.opts && o.opts.asset); if (id) used.add(id); }
+  for (const f of state.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) used.add(id); /* a picture's models stay parsed for its small picture (prepPic) */
   for (const id of [...modelCache.keys()]) if (!used.has(id)) dropModel(id);
 }
 function loadModel(id) {
@@ -1344,6 +1397,7 @@ function posePerson(P, o, t, info, camPos) {
 
 /* ============================== scene sync ============================== */
 const views = new Map();
+let picSwap = null; /* while withPic shows a picture's scene: { models, images, plate } that prepPic made ready */
 function disposeTree(root) {
   root.traverse(m => {
     if (!m.isMesh || m.userData.shared) return;
@@ -1565,8 +1619,8 @@ function setPath(path, points, keyPoints) {
 function updatePaths() {
   if (pathRev === editRev) return; pathRev = editRev;
   const N = 140, L = lastT();
-  const c = state.camera;
-  if (c.keys.length > 1 || (c.follow && subject())) {
+  const c = state.camera, still = isStill(); /* no camera or walk path is drawn in Still mode */
+  if (!still && (c.keys.length > 1 || (c.follow && subject()))) {
     const pts = []; for (let i = 0; i <= N; i++) pts.push(new THREE.Vector3().fromArray(evalCam(i / N * L).p));
     setPath(camPath, pts, c.keys.map(k => new THREE.Vector3().fromArray(evalCam(k.t).p)));
     /* travel direction at each key: a small step either side along the path, else toward the neighbouring key */
@@ -1578,7 +1632,7 @@ function updatePaths() {
     });
   } else { setPath(camPath, [], []); ckDirs = []; }
   const o = selected && getObj(selected);
-  if (o && o.keys.length > 1) {
+  if (!still && o && o.keys.length > 1) {
     const pts = []; for (let i = 0; i <= N; i++) { const p = evalObj(o, i / N * L).p; pts.push(new THREE.Vector3(p[0], p[1] + 0.03, p[2])); }
     opKeys = o.keys.map(k => { const w = toWorldPose(o, k, k.t).p; return new THREE.Vector3(w[0], w[1] + 0.03, w[2]); });
     setPath(objPath, pts, opKeys);
@@ -1724,7 +1778,8 @@ function selBarButtons(list) {
     const o = list[0];
     if (o.type === 'person') {
       const eyeOn = o.opts.lookAt === 'camera';
-      out.push(btn('path', 'Draw walk path', () => startPath(o.id)), btn('frame', 'Frame with the camera (medium shot)', () => frameShot('medium', o.id)),
+      if (!isStill()) out.push(btn('path', 'Draw walk path', () => startPath(o.id)));
+      out.push(btn('frame', 'Frame with the camera (medium shot)', () => frameShot('medium', o.id)),
         btn('eye', eyeOn ? 'Stop looking at the camera' : 'Look at the camera', () => setLookAt(o, eyeOn ? null : 'camera'), eyeOn ? 'on' : ''));
       if (isSeated(o)) out.push(btn('stand', 'Stand up', () => standPerson(o)));
       else if (anySeat(o)) out.push(btn('sit', 'Sit on the nearest seat', () => {
@@ -1732,7 +1787,7 @@ function selBarButtons(list) {
         if (s) sitPerson(q, freeSeat(s.o, q)); else toast('No seat within ' + SIT_REACH + ' m of ' + o.name + '. Move them closer, or right-click a seat and choose Sit here.', 4000, 'bad');
       }));
     }
-    else if (o.type !== 'mark') out.push(btn('path', o.type === 'car' ? 'Draw drive path' : 'Draw path', () => startPath(o.id)), btn('target', 'Aim camera at this', () => keepCameraOn(o)));
+    else if (o.type !== 'mark') { if (!isStill()) out.push(btn('path', o.type === 'car' ? 'Draw drive path' : 'Draw path', () => startPath(o.id))); out.push(btn('target', 'Aim camera at this', () => keepCameraOn(o))); }
     out.push(sep());
   }
   if (list.length === 1 && preciseOk()) out.push(preciseBtn(), sep());
@@ -2105,10 +2160,15 @@ function frame(now) {
     renderer.shadowMap.needsUpdate = true;
     draw();
   }
-  if (uiDirty) { uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); }
+  if (uiDirty) {
+    uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); renderStrip();
+    if (selected === 'export' && isStill() && !(dragActive || vpDown || gizmo.dragging || pilotActive) && stillExportKey() !== exStillKey) propsDirty = true; /* "not in a picture yet", Save all */
+  }
   if (propsDirty) { propsDirty = false; renderProps(); }
   if (go) tickUI();
   peekTick(now); /* the move preview draws after the main view, offscreen */
+  picTick(); /* Still mode: the film strip's small pictures, a few per frame */
+  lookTick(); /* the picture being looked at, drawn large */
 }
 
 /* ============================== camera moves ============================== */
@@ -2167,7 +2227,7 @@ function planMove(kind, amt, from) {
   return { base: clone(k0), keys };
 }
 function applyMove(kind) {
-  const c = state.camera, plan = planMove(kind, moveAmt);
+  const c = state.camera, plan = planMove(kind, moveAmt); clearKeySel(); /* the keys are replaced: a pick would land on whatever new key sits at that time */
   if (!plan) { c.keys = []; c.base = clone(evalCamRaw(T)); changed(true, true); toast('Camera is now static'); return; }
   c.keys = plan.keys; c.base = plan.base;
   setTime(0);
@@ -2497,7 +2557,7 @@ function syncFold() {
 let foldNavs = 0; /* counts those deliberate navigations (a tour that ends because of another action checks whether that action navigated) */
 const foldForStep = () => { foldNavs++; leftFold = currentStep() !== 'build'; syncFold(); };
 /* a deliberate view change (View buttons, C, T, Look through camera, Back to editor) */
-function navView(v) { setView(v); foldForStep(); }
+function navView(v) { stopLooking(); setView(v); foldForStep(); }
 /* the strip's two buttons and « */
 function openLeft(tab) { leftFold = false; if (tab) setLeftTab(tab); syncFold(); }
 function foldLeft() { leftFold = true; syncFold(); }
@@ -2710,7 +2770,7 @@ function keySection(kind) {
     h('div', { class: 'btns' },
       h('button', { onclick: addKeySel, title: 'K' }, '◆ Add key'),
       h('button', { class: 'quiet', onclick: removeKeySel, disabled: !here }, 'Remove key'),
-      h('button', { class: 'quiet', onclick: () => { if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
+      h('button', { class: 'quiet', onclick: () => { clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
     h('p', { class: 'note' }, keys.length ? 'Move the playhead, then change anything. A key is added for you at that time.' : 'Press ◆ Add key to start animating. Then move the playhead and change position. A second key is added for you.'));
   if (keys.length) asec.dataset.inuse = '1';
   return asec;
@@ -2771,14 +2831,15 @@ function renderPropsInner() {
 function propsScene(p) {
   const s = state.settings;
   const set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
+  const still = isStill();
   /* an empty stage leads with what to do first */
   if (!state.objects.length) p.append(sec('Getting started', h('ol', { class: 'steps', style: 'font-size:12px;margin:0' },
     h('li', null, 'Add people and props from the left: click a tile, then click where it goes, or drag the tile onto the view.'),
-    h('li', null, 'Drag them on the floor, turn them with the orange ring, draw walk paths.'),
-    h('li', null, 'Frame the shot: Set start, reframe, Set end. Or use a shot size or move.'),
-    h('li', null, 'Export the video or frames.')),
+    h('li', null, still ? 'Drag them on the floor, turn them with the orange ring.' : 'Drag them on the floor, turn them with the orange ring, draw walk paths.'),
+    h('li', null, still ? 'Frame the shot: pick a shot size or a lens.' : 'Frame the shot: Set start, reframe, Set end. Or use a shot size or move.'),
+    h('li', null, still ? 'Save your pictures.' : 'Export the video or frames.')),
     h('button', { style: 'margin-top:8px', onclick: () => openModal('mHelp') }, 'Quick start and shortcuts')));
-  p.append(sec('Scene', h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Nothing selected. Click an object, or click Shot camera in the list or the timeline.'),
+  p.append(sec('Scene', h('p', { class: 'note', style: 'margin:0 0 8px' }, still ? 'Nothing selected. Click an object, or click Shot camera in the list.' : 'Nothing selected. Click an object, or click Shot camera in the list or the timeline.'),
     tileRow(Object.entries(ENV).map(([k, e]) => ({ key: 'env:' + k, label: e.label, title: e.label + ': sky and light', on: s.env === k, pick: () => pickEnv(k) })))));
   p.append(skySection(!simple));
   if (!state.objects.length) p.append(sec('Start from a set', h('p', { class: 'note', style: 'margin:0 0 6px' }, 'Ready-made layouts for common blocking situations.'),
@@ -2791,17 +2852,25 @@ function propsScene(p) {
 }
 /* ---- shot description and move detection (the camera view's top line, the Camera move card) ---- */
 /* "Medium shot · 50 mm · eye level": the size is worked out from the person nearest the middle of the frame */
-function describeShot() {
+function describeShot(still = false) { /* still: the info pill over the picture in Still mode names no move */
   const cs = camState, out = [], ar = arOf(state.settings.aspect), sv = ar >= 1 ? 36 / ar : 36, vfov = 2 * Math.atan(sv / (2 * cs.f));
   const P = new THREE.Vector3().fromArray(cs.p), o = new THREE.Vector3().fromArray(cs.tg).sub(P).normalize();
   let best = null, bs = Infinity;
-  for (const u of persons()) {
-    const v = views.get(u.id); if (!v || !v.group.visible) continue;
-    const g = personGeom(u), m = new THREE.Vector3(g.P.x, g.P.y + (g.top - g.P.y) * 0.6, g.P.z), d = m.clone().sub(P), along = d.dot(o);
-    if (along <= 0.2) continue;
-    const off = d.clone().sub(o.clone().multiplyScalar(along)).length() / along;
-    if (off > Math.tan(vfov / 2) * ar * 1.1) continue; /* not in the frame */
-    const score = off + along * 2e-3; if (score < bs) { bs = score; best = { g, along }; }
+  /* a person counts when the chest (0.6 of their height) is in the frame. A close-up frames the head and leaves the chest out, so when nobody
+     is found that way the head and the rest of the body are tried too: Close-up and Extreme close-up get their names */
+  for (const parts of [[0.6], [0.92, 1, 0.78, 0.4, 0.15]]) {
+    if (best) break;
+    for (const u of persons()) {
+      const v = views.get(u.id); if (!v || !v.group.visible) continue;
+      const g = personGeom(u);
+      for (const k of parts) {
+        const m = new THREE.Vector3(g.P.x, g.P.y + (g.top - g.P.y) * k, g.P.z), d = m.clone().sub(P), along = d.dot(o);
+        if (along <= 0.2) continue;
+        const off = d.clone().sub(o.clone().multiplyScalar(along)).length() / along;
+        if (off > Math.tan(vfov / 2) * ar * 1.1) continue; /* not in the frame */
+        const score = off + along * 2e-3; if (score < bs) { bs = score; best = { g, along }; }
+      }
+    }
   }
   if (best) {
     const ratio = 2 * best.along * Math.tan(vfov / 2) / (best.g.top - best.g.P.y); /* how much of the person's height the frame shows */
@@ -2812,7 +2881,7 @@ function describeShot() {
   out.push(ang < -60 ? 'overhead' : ang < -14 ? 'high angle' : ang > 12 || (cs.p[1] < 0.8 && ang > 3) ? 'low angle' : 'eye level');
   if (Math.abs(cs.roll || 0) > 3) out.push('dutch angle');
   const mv = detectMove().title.toLowerCase();
-  if (mv !== 'static camera') out.push(mv);
+  if (mv !== 'static camera' && !(still && isStill())) out.push(mv);
   return out.join(' · ');
 }
 /* names the camera move from its first and last key: dolly, truck, crane, orbit, pan, tilt, zoom, dolly zoom */
@@ -2893,14 +2962,14 @@ function skySection(adv) {
     h('div', { class: 'pictiles skytiles' }, COVER.map(e => { const lab = e[0] === 'mostly' ? 'Cloudy' : e[0] === 'overcast' ? 'Full cover' : e[2]; return h('button', { class: nearest === e[0] ? 'on' : '', title: lab, 'aria-label': lab, onclick: () => setC({ cover: e[1] }) }, h('i', { class: 'csw tpic ' + e[0] }), h('span', null, lab)); })),
     cover ? h('hr', { class: 'div', style: 'margin:0 0 8px' }) : null,
     cover ? seg('Look', LOOKS, cl().look, k => setC({ look: k })) : null,
-    cover ? seg('Drift', DRIFTS, cl().drift, k => setC({ drift: k })) : null,
+    cover && !isStill() ? seg('Drift', DRIFTS, cl().drift, k => setC({ drift: k })) : null, /* Drift moves the clouds during a shot */
     cover ? h('button', { class: 'shuffle', title: 'Try a different arrangement of clouds', onclick: () => {
       let n; do n = 1 + Math.floor(Math.random() * 9999); while (n === cl().seed); setC({ seed: n });
     } }, shuffleIcon(), 'Shuffle clouds') : null,
     h('div', { class: 'row' }, note),
     adv ? slider('Amount', () => cl().cover, (v, c) => setC({ cover: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' }) : null,
     adv && cover ? slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }) : null,
-    adv && cover && cl().drift !== 'still' ? slider('Wind', () => cl().dir, (v, c) => setC({ dir: v }, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '°' }) : null,
+    adv && cover && cl().drift !== 'still' && !isStill() ? slider('Wind', () => cl().dir, (v, c) => setC({ dir: v }, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '°' }) : null,
     adv ? h('hr', { class: 'div' }) : null,
     adv ? colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; set('sky', v, c); }) : null,
     adv ? check('Show ground', () => s.groundOn, v => set('groundOn', v)) : null,
@@ -2908,7 +2977,7 @@ function skySection(adv) {
     adv ? check('Grid in editor', () => s.gridOn, v => { set('gridOn', v); syncTopUI(); }) : null,
     adv ? check('Fog / haze', () => s.fog, v => set('fog', v)) : null,
     adv ? slider('Fog amount', () => s.fogDensity, (v, c) => set('fogDensity', v, c), { min: 0.002, max: 0.08, step: 0.001, fmt: v => v.toFixed(3) }) : null,
-    h('p', { class: 'note' }, 'Clouds also soften the sun. Drift moves them during the shot; set Still for a frozen sky.'));
+    h('p', { class: 'note' }, isStill() ? 'Clouds also soften the sun.' : 'Clouds also soften the sun. Drift moves them during the shot; set Still for a frozen sky.'));
 }
 /* "Sun & shadows": light the shot from a side, time of day, direction and height, shadows on or off, softness and depth */
 function sunSection(adv) {
@@ -2948,9 +3017,11 @@ function propsCamera(p) {
       h('button', { class: view === 'camera' ? 'quiet' : '', onclick: () => navView(view === 'camera' ? 'editor' : 'camera') }, view === 'camera' ? 'Back to editor' : 'Look through camera'),
       view === 'editor' ? h('button', { onclick: camToEditorView, title: 'Place the camera where the editor view is' }, 'Camera to editor view') : null),
   ));
-  const saved = getPref('camTab'), tab = saved === 'photo' || saved === 'output' ? 'shot' : CAM_TABS.some(t => t[0] === saved) ? saved : 'move';
+  /* Still mode has no Move tab: a remembered Move reads as Shot here, and the remembered choice itself is left alone */
+  const still = isStill(), tabList = still ? CAM_TABS.filter(t => t[0] !== 'move') : CAM_TABS;
+  const saved = getPref('camTab'), tab = saved === 'photo' || saved === 'output' ? 'shot' : tabList.some(t => t[0] === saved) ? saved : still ? 'shot' : 'move';
   const inUse = { shot: !!state.plate, move: c.keys.length > 0, lens: !!dof.on };
-  p.append(h('div', { class: 'tabs', role: 'tablist' }, CAM_TABS.map(([k, l]) =>
+  p.append(h('div', { class: 'tabs', role: 'tablist' }, tabList.map(([k, l]) =>
     h('button', { role: 'tab', 'aria-selected': String(tab === k), class: tab === k ? 'on' : '', onclick: () => { setPref('camTab', k); propsDirty = true; } }, l, inUse[k] ? h('i', { class: 'tdot' }) : null))));
   if (tab === 'shot') {
     const ps = persons();
@@ -2959,19 +3030,19 @@ function propsCamera(p) {
       p.append(sec('Shot size',
         ps.length > 1 ? selectRow('Person', ps.map(x => [x.id, x.name]), () => shotPerson, v => { shotPerson = v; }) : null,
         shotGrid(() => shotPerson),
-        h('p', { class: 'note' }, 'Uses the current lens. Try: Wide → Set start, Close-up → Set end.')));
+        h('p', { class: 'note' }, still ? 'Uses the current lens.' : 'Uses the current lens. Try: Wide → Set start, Close-up → Set end.')));
     } else p.append(sec('Shot size', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
       selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = evalCam(T).tg; } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
-      c.lookAtId ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
-      h('p', { class: 'note' }, c.lookAtId ? 'The camera keeps aiming at the subject while it moves.' : 'Pick a person or object to keep it centred automatically.')));
+      c.lookAtId && !still ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
+      h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.')));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
     const mountSel = selectRow('Mount on', [['', 'None'], ...state.objects.filter(o => o.type !== 'mark').map(o => [o.id, o.name])], () => c.mount || '', v => mountCamera(v || null));
     mountSel.querySelector('select').dataset.role = 'mount';
-    const msec = sec('Mount', mountSel, h('p', { class: 'note' }, 'The camera rides with it, like a car mount or a camera on a moving cart. Your camera moves still work on top.'));
+    const msec = sec('Mount', mountSel, h('p', { class: 'note' }, still ? 'The camera rides with it, like a car mount or a camera on a moving cart.' : 'The camera rides with it, like a car mount or a camera on a moving cart. Your camera moves still work on top.'));
     if (c.mount) msec.dataset.inuse = '1';
     p.append(msec);
     if (!simple) p.append(sec('Placement',
@@ -2997,7 +3068,7 @@ function propsCamera(p) {
     p.append(sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
       simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }),
-      slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' })));
+      still ? null : slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' })));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',
       check('Blur background', () => dof.on, v => { dof.on = v; changed(true, true); }),
@@ -3006,14 +3077,14 @@ function propsCamera(p) {
         h('div', { class: 'chips' }, fstops.map(n => h('button', { class: Math.abs(dof.fstop - n) < 0.05 ? 'on' : '', onclick: () => { dof.fstop = n; changed(true, true); } }, 'f/' + n))),
         slider('Strength', dofStrength, (v, cm) => { dof.strength = v; changed(cm); }, { min: 1, max: 4.5, step: 0.1, fmt: v => v.toFixed(1) + '×' }),
         h('div', { class: 'chips' }, [[1, 'Real lens'], [2, 'Soft'], [3, 'Cinematic'], [4.5, 'Dreamy']].map(([n, l]) => h('button', { class: Math.abs(dofStrength() - n) < 0.05 ? 'on' : '', title: 'Blur strength ' + n + '×', onclick: () => { dof.strength = n; changed(true, true); } }, l))),
-        selectRow('Focus', [['auto', 'Auto: on the subject / aim point'], ['manual', 'Manual distance (for focus pulls)']], () => dof.auto ? 'auto' : 'manual', v => {
+        selectRow('Focus', [['auto', 'Auto: on the subject / aim point'], ['manual', still ? 'Manual distance' : 'Manual distance (for focus pulls)']], () => dof.auto ? 'auto' : 'manual', v => {
           const cur = focusDist(camState); dof.auto = v === 'auto';
           if (!dof.auto) writeCam({ fd: cur }, true); else changed(true, true);
         }),
         dof.auto ? (() => { const sp = h('span', { class: 'note', style: 'margin:0' }); live.push(() => { sp.textContent = focusDist(camState).toFixed(2) + ' m (auto)'; }); return h('div', { class: 'row' }, h('label', null, 'Distance'), sp); })() : slider('Distance', () => camState.fd, (v, cm) => writeCam({ fd: v }, cm), { min: 0.2, max: 60, step: 0.05, fmt: v => v.toFixed(2) + ' m' }),
         h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: startFocusPick, title: 'Then click on anything in the camera view' }, 'Pick focus point')),
-        h('p', { class: 'note' }, dof.auto
-          ? 'Focus stays on the aim point or subject, even while it moves.'
+        still && !dof.auto ? null : h('p', { class: 'note' }, dof.auto
+          ? (still ? 'Focus stays on the aim point or subject.' : 'Focus stays on the aim point or subject, even while it moves.')
           : 'Set keys on the distance to rack focus between subjects.'),
         h('p', { class: 'note' }, 'Lower f-numbers and longer lenses give more blur. Not used in the Depth and Normals styles.')) : h('p', { class: 'note' }, 'Simulates a real lens: focal length, f-stop and focus distance.')));
   }
@@ -3059,6 +3130,7 @@ function propsMulti(p) {
     h('div', { class: 'btns' }, h('button', { onclick: duplicateSel }, 'Duplicate'), h('button', { class: 'danger', onclick: deleteSel }, 'Delete'))));
 }
 function propsObject(p, o) {
+  const still = isStill(); /* Still mode: no path, key or animation control (they stay stored; Video mode shows them) */
   const tr = () => evalObj(o, T);
   const setPart = (part) => (v, cm) => { const cur = clone(tr()); cur[part] = v; writeObj(o, cur, cm); };
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
@@ -3075,20 +3147,20 @@ function propsObject(p, o) {
     letter.addEventListener('change', () => { const L = letter.value.trim().toUpperCase() || 'A'; o.opts.letter = L; o.name = 'Mark ' + L; rebuild(); propsDirty = true; });
     p.append(sec('Floor mark', h('div', { class: 'row' }, h('label', null, 'Letter'), letter),
       colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
-      h('p', { class: 'note' }, 'Marks show in the editor and top view only, never in the shot. Select a person to send them to a mark.'),
+      h('p', { class: 'note' }, 'Marks show in the editor and top view only, never in the shot.' + (still ? '' : ' Select a person to send them to a mark.')),
       h('div', { class: 'btns' }, h('button', { onclick: duplicateSel }, 'Duplicate'), h('button', { class: 'danger', onclick: deleteSel }, 'Delete'))));
     return;
   }
   if (o.type === 'person') {
     const cur = poseAt(o, T), atStart = snapT(T) < 0.5 / state.settings.fps;
-    const pg = h('div', { class: 'posegrid' }, Object.entries(POSES).map(([k, d]) => peekHover(h('button', { class: cur === k ? 'on' : '', onclick: () => setPoseAt(o, k, T) }, d.label, d.anim ? h('i', null, d.loco ? 'moves' : 'animated') : null), 'pose', k))); /* hover: the pose preview */
+    const pg = h('div', { class: 'posegrid' }, Object.entries(POSES).map(([k, d]) => peekHover(h('button', { class: cur === k ? 'on' : '', onclick: () => setPoseAt(o, k, T) }, d.label, d.anim && !still ? h('i', null, d.loco ? 'moves' : 'animated') : null), 'pose', k))); /* hover: the pose preview */
     const def = POSES[cur] || POSES.stand;
-    p.append(sec('Pose', h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), atStart ? (o.acts ? 'Starting pose (at 0 s)' : 'Pose for the whole shot') : 'Pose from ' + snapT(T).toFixed(2) + ' s'), pg,
-      def.anim && !(def.loco && o.keys.length > 1) ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
-      h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
-      def.loco ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
+    p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), atStart ? (o.acts ? 'Starting pose (at 0 s)' : 'Pose for the whole shot') : 'Pose from ' + snapT(T).toFixed(2) + ' s'), pg,
+      def.anim && !(def.loco && o.keys.length > 1) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
+      still ? null : h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
+      def.loco && !still ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
       isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, 'Sitting on ' + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
-    if (o.acts) {
+    if (o.acts && !still) {
       const rows = o.acts.map(a => {
         const s = h('select', null, Object.entries(POSES).map(([k, d]) => h('option', { value: k }, d.label)));
         s.value = a.pose; s.onchange = () => { a.pose = s.value; if (a.pose !== 'sit') delete a.at; changed(true, true); };
@@ -3102,14 +3174,15 @@ function propsObject(p, o) {
   }
   // ---- movement
   const who = o.type === 'person' ? 'walk ' : '';
-  const moveKids = [
+  const moveKids = still ? [] : [
     h('div', { class: 'btns' }, h('button', { class: o.type === 'person' ? 'primary' : '', onclick: () => startPath(o.id), title: 'Click points on the floor; ' + (o.type === 'person' ? 'they walk' : 'it moves') + ' through them' }, h('span', { html: svgI('path'), class: 'bi' }), 'Draw ' + who + 'path')),
     slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: o.type === 'car' ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
     check('Fit path to shot length', () => pathFit, v => { pathFit = v; }, 'Ignore the speed: arrive exactly on the last frame'),
     h('p', { class: 'note' }, 'Starts at the playhead (' + snapT(T).toFixed(2) + ' s). Walking ≈ ' + pref('walkSpeed') + ' m/s, jogging ≈ 3 m/s.'),
   ];
   const marks = state.objects.filter(m => m.type === 'mark');
-  if (marks.length) {
+  if (still) { /* a walk to a mark takes time: not here */ }
+  else if (marks.length) {
     const sel = h('select', { class: 'grow' }, marks.map(m => h('option', { value: m.id }, m.name)));
     const tIn = h('input', { type: 'number', min: 0, step: 0.1, style: 'width:62px' });
     const suggest = () => { const m = getObj(sel.value); const a = evalObj(o, T).p, b = evalObj(m, T).p; tIn.value = Math.min(lastT(), snapT(T + Math.max(0.5, Math.hypot(a[0] - b[0], a[2] - b[2]) / pathSpeedOf(o)))).toFixed(2); };
@@ -3120,16 +3193,16 @@ function propsObject(p, o) {
   const fsel = h('select', { class: 'grow' }, h('option', { value: '' }, 'Face…'), others.map(x => h('option', { value: x.id }, x.name)));
   fsel.onchange = () => { const t = getObj(fsel.value); if (t) faceToward(o, evalObj(t, T).p, t.name); };
   moveKids.push(h('div', { class: 'row' }, h('button', { onclick: () => faceToward(o, camState.p, 'the camera') }, 'Face camera'), fsel));
-  if (o.keys.length > 1 || o.type === 'person' || o.type === 'car') moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
-  if (o.type === 'car') moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
+  if (!still && (o.keys.length > 1 || o.type === 'person' || o.type === 'car')) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
+  if (o.type === 'car' && !still) moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
   if (o.type === 'person') moveKids.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'frame-cam', title: 'Opens the shot camera, ready to frame ' + o.name, onclick: () => frameWithCamera(o) }, 'Frame with camera…')));
-  const moveSec = sec('Move & face', ...moveKids), staticProp = o.type !== 'person' && o.type !== 'car';
+  const moveSec = sec(still ? (o.type === 'person' ? 'Face & frame' : 'Face') : 'Move & face', ...moveKids), staticProp = o.type !== 'person' && o.type !== 'car';
   if (STILL_TYPES.includes(o.type)) { moveSec.dataset.fold = '1'; if (o.keys.length) moveSec.dataset.inuse = '1'; }
   if (!staticProp) p.append(moveSec);
   if (o.type === 'person') {
     const targets = [...state.objects.filter(x => x !== o && x.type === 'person'), ...state.objects.filter(x => x !== o && x.type !== 'person' && x.type !== 'mark')];
     p.append(sec('Eyeline', selectRow('Look at', [['', 'Ahead'], ['camera', 'Camera'], ...targets.map(x => [x.id, x.name])], () => o.opts.lookAt || '', v => setLookAt(o, v || null)),
-      h('p', { class: 'note' }, 'The head and upper body turn to keep looking, even while either of them moves.')));
+      h('p', { class: 'note' }, 'The head and upper body turn to keep looking' + (still ? '.' : ', even while either of them moves.'))));
   }
   // ---- look
   if (o.type === 'person') {
@@ -3157,7 +3230,7 @@ function propsObject(p, o) {
     grounded ? null : h('button', { onclick: dropToFloor }, 'Drop to floor'),
     h('button', { onclick: duplicateSel }, 'Duplicate'),
     h('button', { class: 'danger', onclick: deleteSel }, 'Delete'));
-  const travelNote = o.opts.faceTravel && o.keys.length > 1 ? h('p', { class: 'note' }, 'Turning follows the path. Untick "Face travel direction" to steer by hand.') : null;
+  const travelNote = o.opts.faceTravel && o.keys.length > 1 && !still ? h('p', { class: 'note' }, 'Turning follows the path. Untick "Face travel direction" to steer by hand.') : null;
   if (simple) {
     p.append(sec('Placement',
       slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
@@ -3181,11 +3254,11 @@ function propsObject(p, o) {
     ride.querySelector('select').dataset.role = 'ride';
     const asec = sec('Attach', ride,
       under ? h('div', { class: 'btns' }, h('button', { onclick: () => attachObj(o, under.id) }, 'Attach to ' + under.name + ' (underneath)')) : null,
-      h('p', { class: 'note' }, par ? o.name + ' moves and turns with ' + par.name + '. Its own moves happen relative to it.' : 'Attach it to something so it moves along: people riding in a car, a cup on a table, a bag on a cart.'));
+      h('p', { class: 'note' }, par ? o.name + ' moves and turns with ' + par.name + (still ? '.' : '. Its own moves happen relative to it.') : 'Attach it to something so it moves along: people riding in a car, a cup on a table, a bag on a cart.'));
     if (o.parent) asec.dataset.inuse = '1';
     p.append(asec);
   }
-  p.append(keySection(o.id));
+  if (!still) p.append(keySection(o.id));
 }
 /* "Frame with camera…" on a person: open the shot camera's Shot tab with this person picked */
 function frameWithCamera(o) {
@@ -3206,11 +3279,14 @@ function renderTimeline() {
     lane.append(tk);
   }
   const rows = $('#tlRows'), fid = focusedRowId(rows); rows.innerHTML = '';
+  endKeyBox(false); $('#keyBox').style.display = 'none'; /* a box being drawn ends with the rows it was drawn over */
+  keySel = keySel.filter(s => keyOf(s.id, s.t)); /* a picked key that is gone (undone, deleted, retimed) drops out */
   const mk = (id, name, keys, isCam) => {
     const laneEl = h('div', { class: 'lane' });
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i]; if (k.t > L + 1e-6) continue;
-      const d = h('div', { class: 'dia' + (isCam ? ' cam' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · right-click to delete` });
+      const d = h('div', { class: 'dia' + (isCam ? ' cam' : '') + (keySelHas(id, k.t) ? ' ksel' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · right-click to delete` });
+      d._id = id; d._k = k;
       keyDrag(d, id, k, laneEl);
       laneEl.append(d);
     }
@@ -3232,6 +3308,8 @@ function timeFromX(clientX, laneEl) { const r = laneEl.getBoundingClientRect(); 
 function scrubOn(laneEl) {
   laneEl.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
+    if (e.shiftKey) { keyBoxOn(laneEl, e); return; } /* Shift on empty track space draws a box round keys instead of scrubbing */
+    clearKeySel();
     if (playing) setPlaying(false);
     laneEl.setPointerCapture(e.pointerId); setTime(snapT(timeFromX(e.clientX, laneEl)));
     const mv = ev => { setTime(snapT(timeFromX(ev.clientX, laneEl)), false); };
@@ -3242,17 +3320,24 @@ function scrubOn(laneEl) {
 function keyDrag(d, id, k, laneEl) {
   d.addEventListener('contextmenu', e => {
     e.preventDefault(); e.stopPropagation();
+    if (keySelHas(id, k.t)) { /* a picked key: the menu offers all the picked keys */
+      const n = keySel.length;
+      showMenu(e.clientX, e.clientY, [{ id: 'delkeys', label: 'Delete ' + n + (n === 1 ? ' key' : ' keys'), danger: true, fn: removeSelectedKeys }]);
+      return;
+    }
     const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
     removeKey(id, keys.indexOf(k));
   });
   d.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
-    e.stopPropagation(); if (playing) setPlaying(false);
+    e.stopPropagation();
+    if (e.shiftKey) { toggleKeySel(id, k.t); return; } /* Shift-click picks or unpicks the key: no retime, the playhead stays */
+    if (playing) setPlaying(false);
     d.setPointerCapture(e.pointerId);
     const sx = e.clientX; let moved = false;
     const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
     const mv = ev => {
-      if (Math.abs(ev.clientX - sx) > 3) moved = true;
+      if (Math.abs(ev.clientX - sx) > 3) { if (!moved) clearKeySel(); moved = true; }
       if (!moved) return;
       const nt = snapT(timeFromX(ev.clientX, laneEl));
       k.t = nt; d.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
@@ -3307,14 +3392,83 @@ function addKeySel() {
   else { const o = getObj(id); setKey(o.keys, T, clone(evalLocal(o, T))); } /* keys are stored relative to the parent */
   changed(true, true); toast('◆ Key added at ' + fmtTime(snapT(T)));
 }
+/* takes out of a holder (an object or the camera) the keys `drop(key, index)` says yes to, and returns how many went. The one rule for every way of
+   removing keys: a holder left with none stays where it was at the playhead (that pose becomes its base). */
+function cutKeys(holder, isCam, drop) {
+  const before = clone(isCam ? evalCamRaw(T) : evalLocal(holder, T));
+  let n = 0;
+  for (let i = holder.keys.length - 1; i >= 0; i--) if (drop(holder.keys[i], i)) { holder.keys.splice(i, 1); n++; }
+  if (n && !holder.keys.length) holder.base = before;
+  return n;
+}
 function removeKey(id, idx) {
   const isCam = id === 'camera';
   const holder = isCam ? state.camera : getObj(id);
   if (!holder || idx < 0) return;
-  const before = clone(isCam ? evalCamRaw(T) : evalLocal(holder, T));
-  holder.keys.splice(idx, 1);
-  if (!holder.keys.length) holder.base = before;
+  if (!cutKeys(holder, isCam, (k, i) => i === idx)) return;
   changed(true, true); toast('Key removed');
+}
+/* ---- picked keys: Shift-click a diamond, or Shift-drag a box over empty track space; Delete, Backspace or the right-click item removes them together ---- */
+const keyHolder = id => id === 'camera' ? state.camera : getObj(id);
+const keyOf = (id, t) => { const hd = keyHolder(id); return hd ? hd.keys.find(k => Math.abs(k.t - t) < 1e-6) || null : null; };
+const keySelHas = (id, t) => keySel.some(s => s.id === id && Math.abs(s.t - t) < 1e-6);
+/* the diamonds on screen show the picked ones */
+function paintKeySel() { for (const d of $$('#tlRows .dia')) d.classList.toggle('ksel', keySelHas(d._id, d._k.t)); }
+function toggleKeySel(id, t) {
+  if (isStill()) return;
+  if (keySelHas(id, t)) keySel = keySel.filter(s => !(s.id === id && Math.abs(s.t - t) < 1e-6)); else keySel.push({ id, t });
+  paintKeySel(); requestRender();
+}
+function clearKeySel() { if (!keySel.length) return; keySel = []; paintKeySel(); requestRender(); }
+/* Shift-drag on empty track space: a box over any rows; on release every diamond it touches is added to the picked keys. The playhead stays.
+   Only diamonds that can be seen count: the sticky ruler covers the top of the tracks, so the box stops at the ruler's bottom edge and a diamond whose middle is under it is not picked. */
+let keyBoxRun = null;
+const endKeyBox = apply => { if (keyBoxRun) keyBoxRun.end(apply); }; /* apply false: the drag's partial picks are dropped */
+function keyBoxOn(laneEl, e) {
+  if (isStill()) return;
+  endKeyBox(false); /* never two at once */
+  laneEl.setPointerCapture(e.pointerId);
+  const body = $('#tlBody'), box = $('#keyBox'), x0 = e.clientX, y0 = e.clientY; let x1 = x0, y1 = y0;
+  const seen = () => { const r = body.getBoundingClientRect(); return { left: r.left, right: r.right, top: Math.max(r.top, $('#tlRuler').getBoundingClientRect().bottom), bottom: r.bottom }; };
+  const still = ev => ev.preventDefault(); /* the rows do not scroll under a box that is being drawn */
+  const mv = ev => {
+    const r = body.getBoundingClientRect(), v = seen();
+    x1 = clamp(ev.clientX, v.left, v.right); y1 = clamp(ev.clientY, v.top, v.bottom);
+    if (Math.hypot(x1 - x0, y1 - y0) < 5) return;
+    Object.assign(box.style, { display: 'block', left: Math.min(x0, x1) - r.left + 'px', top: Math.min(y0, y1) - r.top + body.scrollTop + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px' });
+  };
+  const run = { end: apply => {
+    if (keyBoxRun !== run) return;
+    keyBoxRun = null;
+    laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) laneEl.removeEventListener(ev, up);
+    body.removeEventListener('wheel', still);
+    box.style.display = 'none';
+    if (!apply || Math.hypot(x1 - x0, y1 - y0) < 5) return;
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1), ya = Math.min(y0, y1), yb = Math.max(y0, y1), v = seen();
+    for (const d of $$('#tlRows .dia')) {
+      const r = d.getBoundingClientRect(), cy = (r.top + r.bottom) / 2;
+      if (cy < v.top || cy > v.bottom) continue; /* scrolled out of sight: under the ruler or below the tracks */
+      if (r.right >= xa && r.left <= xb && r.bottom >= ya && r.top <= yb && !keySelHas(d._id, d._k.t)) keySel.push({ id: d._id, t: d._k.t });
+    }
+    paintKeySel(); requestRender();
+  } };
+  /* a release or a cancel picks what the box covers; losing the pointer without a release (the rows were rebuilt under it) picks nothing */
+  const up = ev => run.end(ev.type !== 'lostpointercapture');
+  keyBoxRun = run;
+  body.addEventListener('wheel', still, { passive: false });
+  laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) laneEl.addEventListener(ev, up);
+}
+/* removes every picked key in one undo step */
+function removeSelectedKeys() {
+  if (isStill() || !keySel.length) return;
+  let n = 0;
+  for (const id of new Set(keySel.map(s => s.id))) {
+    const holder = keyHolder(id); if (!holder) continue;
+    n += cutKeys(holder, id === 'camera', k => keySelHas(id, k.t));
+  }
+  clearKeySel();
+  if (!n) return;
+  changed(true, true); toast(n === 1 ? '1 key removed' : n + ' keys removed', null, 'ok');
 }
 function removeKeySel() {
   const id = selKeysTarget(); if (!id) return;
@@ -3391,6 +3545,10 @@ function tickUI() {
   const ov = state.plate && plateURL ? (state.plate.overlay || 0) : 0;
   $$('.plateImg').forEach(i => { putStyle(i, 'opacity', String(ov)); putStyle(i, 'display', ov > 0 ? 'block' : 'none'); });
   const camUI = view === 'camera' || splitOn();
+  { /* Take picture sits above the picture when a pane shows the camera, else on the strip (a strip scrolled to its end stays there) */
+    const st = $('#strip'), tl = $('#stripTiles');
+    if (st.classList.contains('camup') !== camUI) { const end = tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 2; st.classList.toggle('camup', camUI); if (end) tl.scrollLeft = tl.scrollWidth; }
+    syncReplace(); }
   if (camUI) { const en = camEnds(); $('#cbStart').classList.toggle('on', en.s); $('#cbEnd').classList.toggle('on', en.e); putText($('#cbStart'), (en.s ? '✓ ' : '') + 'Set start'); putText($('#cbEnd'), (en.e ? '✓ ' : '') + 'Set end'); $('#cbRec').classList.toggle('on', !!rec); }
   const L = lastT(), W = laneW();
   putStyle($('#tlHead'), 'left', (168 + T / L * W) + 'px');
@@ -3400,7 +3558,7 @@ function tickUI() {
   const hint = $('#hint');
   putStyle(hint, 'display', pref('showHints') ? '' : 'none');
   if (camUI) {
-    putHTML($('#hud'), `<span><b>CAMERA</b></span><span class="shotdesc">${describeShot()}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing ? '<span class="rec">● PLAY</span>' : ''}`);
+    putHTML($('#hud'), `<span><b>${isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${describeShot(true)}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="rec">● PLAY</span>' : ''}`);
     putStyle($('#hud'), 'display', 'flex');
   } else putStyle($('#hud'), 'display', 'none');
   /* the overlays sit over the half they belong to */
@@ -3447,6 +3605,7 @@ function tickUI() {
 const currentStep = () => selected === 'export' || openModals().some(m => m.id === 'mExport') ? 'export' : view === 'camera' || selected === 'camera' || selected === 'target' ? 'frame' : 'build';
 function goStep(s) {
   if (exporting || rec) return;
+  if (s !== 'export') stopLooking(); /* the Export step acts on the picture being looked at */
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
   if (s === 'build') { if (view === 'camera') setView(lastWorkView); if (selected === 'camera' || selected === 'target' || selected === 'export') select(null); setLeftTab('add'); }
@@ -3457,9 +3616,10 @@ function goStep(s) {
 }
 /* timeline tracks: open while something is keyed, unless you opened or closed them by hand */
 let tracksMode = null;
+let keySel = [];
 const anyKeys = () => state.camera.keys.length > 0 || state.objects.some(o => o.keys.length > 0 || actList(o));
 const tracksOpen = () => tracksMode ? tracksMode === 'open' : anyKeys();
-function syncTracks() { const open = tracksOpen(); $('#tl').classList.toggle('closed', !open); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
+function syncTracks() { const open = tracksOpen(); if (!open) clearKeySel(); /* keys that can't be seen are not picked */ $('#tl').classList.toggle('closed', !open); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
 /* the undo and redo buttons say which step they would undo or redo (worked out only when the history changes) */
 let ttKey = null;
 function undoTitles() {
@@ -3582,7 +3742,7 @@ function addCamPoint(t) {
   changed(true, true); toast('Camera point added at ' + t.toFixed(2) + ' s. Drag it to reshape the path.', 3500);
 }
 function makeCameraStatic() {
-  const c = state.camera; c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared: it now stays where it is');
+  const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared: it now stays where it is');
 }
 /* focus the lens on a world point (double-click, or the menu): depth of field on, auto off, keyed if the camera already has keys */
 function focusLensAt(pt, name) {
@@ -3593,7 +3753,7 @@ function focusLensAt(pt, name) {
   const dof = ensureDof(), wasOff = !dof.on, keyed = state.camera.keys.length > 0;
   dof.on = true; dof.auto = false;
   writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
-  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
+  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
 }
 function mountCamera(id) {
   const o = id && getObj(id); if (id && !o) return;
@@ -3605,8 +3765,9 @@ function ctxItems(hit, floor) {
   const items = [], sel = selected && getObj(selected), selP = sel && sel.type === 'person' ? sel : null;
   if (hit && (hit.id === 'camera' || hit.id === 'target')) {
     select('camera');
-    items.push({ head: 'Shot camera' }, { label: 'Look through camera', fn: () => navView('camera'), key: 'C' }, { label: 'Set start frame', fn: () => setShotEnd('start') }, { label: 'Set end frame', fn: () => setShotEnd('end') });
-    if (state.camera.keys.length) items.push({ label: 'Clear move', fn: makeCameraStatic });
+    items.push({ head: 'Shot camera' }, { label: 'Look through camera', fn: () => navView('camera'), key: 'C' });
+    if (!isStill()) items.push({ label: 'Set start frame', fn: () => setShotEnd('start') }, { label: 'Set end frame', fn: () => setShotEnd('end') });
+    if (state.camera.keys.length && !isStill()) items.push({ label: 'Clear move', fn: makeCameraStatic });
     return items;
   }
   if (hit && hit.id.startsWith('ck:')) {
@@ -3642,19 +3803,19 @@ function ctxItems(hit, floor) {
     items.push({ head: o.name });
     if (o.type === 'mark') {
       const w = selP || persons()[0];
-      if (w) {
+      if (w && !isStill()) {
         const a = evalObj(w, T).p, m = evalObj(o, T).p;
         const arrive = Math.min(lastT(), snapT(T + Math.max(0.5, Math.hypot(a[0] - m[0], a[2] - m[2]) / pathSpeedOf(w))));
         items.push({ label: `Walk ${w.name} here (arrive ${arrive.toFixed(1)} s)`, fn: () => walkToMark(w, o.id, arrive) });
       }
     } else {
       if (o.type === 'person') {
-        items.push({ label: 'Draw walk path', fn: () => startPath(o.id) });
+        if (!isStill()) items.push({ label: 'Draw walk path', fn: () => startPath(o.id) });
         if (isSeated(o)) items.push({ label: 'Stand up', fn: () => standPerson(o) });
         items.push({ label: 'Frame: Medium shot', fn: () => frameShot('medium', o.id) }, { label: 'Frame: Close-up', fn: () => frameShot('cu', o.id) },
           { label: o.opts.lookAt === 'camera' ? 'Stop looking at the camera' : 'Look at the camera', fn: () => setLookAt(o, o.opts.lookAt === 'camera' ? null : 'camera') });
         if (selP && selP !== o) items.push({ label: `${o.name} looks at ${selP.name}`, fn: () => setLookAt(o, selP.id) });
-      } else items.push({ label: 'Draw path', fn: () => startPath(o.id) });
+      } else if (!isStill()) items.push({ label: 'Draw path', fn: () => startPath(o.id) });
       items.push({ label: 'Face camera', fn: () => faceToward(o, camState.p, 'the camera') });
       if (seatsOf(o).length) {
         const who = persons().length ? (selP && selP !== o ? selP : persons().find(q => q.opts.seated !== o.id) || persons()[0]) : null;
@@ -3678,7 +3839,7 @@ function ctxItems(hit, floor) {
   if (floor) {
     const at = [snapV(floor.x), 0, snapV(floor.z)];
     items.push({ head: 'On the floor here' }, ...Object.entries(BODIES).map(([k, b]) => ({ label: 'Add a ' + b.label.toLowerCase() + ' here', fn: () => addPerson(k, false, at) })), { label: 'Add floor mark here', fn: () => addObject('mark', null, false, at) });
-    if (selP) items.push({ label: `Walk ${selP.name} here`, fn: () => { const c = evalObj(selP, T).p; pathMode = { id: selP.id, pts: [[c[0], c[2]], [at[0], at[2]]], y: c[1], cursor: null }; finishPath(); } });
+    if (selP && !isStill()) items.push({ label: `Walk ${selP.name} here`, fn: () => { const c = evalObj(selP, T).p; pathMode = { id: selP.id, pts: [[c[0], c[2]], [at[0], at[2]]], y: c[1], cursor: null }; finishPath(); } });
     if (sel && !isMulti()) items.push({ label: `Move ${sel.name} here`, fn: () => { const cur = clone(evalObj(sel, T)); cur.p = [at[0], cur.p[1], at[2]]; writeObj(sel, cur, true); propsDirty = true; toast(sel.name + ' moved'); } });
     items.push({ label: 'Aim the camera here', fn: () => writeCam({ tg: [at[0], 1, at[2]] }, true) });
     if (view === 'top') items.push({ label: 'Move the camera here', fn: () => writeCam({ p: [at[0], camState.p[1], at[2]] }, true) });
@@ -3872,7 +4033,7 @@ function finishPath() {
   let speed = pathSpeedOf(o);
   if (pathFit) { const avail = lastT() - t0; if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
   const cur = clone(evalObj(o, t0)), eps = 0.5 / state.settings.fps;
-  o.keys = o.keys.filter(k => k.t < t0 - eps);
+  clearKeySel(); o.keys = o.keys.filter(k => k.t < t0 - eps);
   pm.pts.forEach((pt, i) => { const tk = t0 + cum[i] / speed, l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tk); setKey(o.keys, tk, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); });
   if (o.type === 'person') { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; }
   o.opts.faceTravel = true;
@@ -3892,7 +4053,7 @@ function walkToMark(o, markId, arrive) {
   const t0 = snapT(T), tA = snapT(arrive), eps = 0.5 / state.settings.fps;
   if (!(tA > t0 + eps)) { toast('The arrival time must be after the playhead (' + t0.toFixed(2) + ' s)', null, 'bad'); return; }
   const cur = clone(evalObj(o, t0)), mp = evalObj(m, t0).p;
-  o.keys = o.keys.filter(k => k.t < t0 - eps || k.t > tA + eps);
+  clearKeySel(); o.keys = o.keys.filter(k => k.t < t0 - eps || k.t > tA + eps);
   const loc = (tr, tt) => { const l = toLocalPose(o, tr, tt); return { p: l.p.map(r4), r: l.r.map(r4), s: l.s }; };
   setKey(o.keys, t0, loc(cur, t0));
   setKey(o.keys, tA, loc({ ...cur, p: [r4(mp[0]), cur.p[1], r4(mp[2])] }, tA));
@@ -3985,7 +4146,7 @@ function setPoseAt(o, pose, t = T) {
     }
   }
   list.push(act); setActs(o, list); changed(true, true);
-  toast(o.name + ' switches to ' + label.toLowerCase() + ' at ' + t.toFixed(2) + ' s' + (act.at ? ' (on the nearest seat)' : ''), 3500);
+  toast(o.name + ' switches to ' + label.toLowerCase() + (isStill() ? '' : ' at ' + t.toFixed(2) + ' s') + (act.at ? ' (on the nearest seat)' : ''), 3500);
 }
 function removeAct(o, act) { setActs(o, o.acts.filter(a => a !== act)); changed(true, true); toast('Action removed'); }
 
@@ -4102,7 +4263,7 @@ function migrateGround() {
     groundMigrate.delete(id);
     if ((o.keys.length ? o.keys : [o.base]).some(k => Math.abs(groundYFor(o, v, k) - k.p[1]) > 2e-3)) { o.opts.free = true; n++; }
   }
-  if (n) { hist[hi] = snapshot(); autosave(); uiDirty = true; propsDirty = true; if (!floatQuiet) toast(n === 1 ? 'A raised item was set to "Can float", so it stays where it is.' : n + ' raised items were set to "Can float", so they stay where they are.', 4500); }
+  if (n) { hist[hi] = snapshot(); autosave(); uiDirty = true; propsDirty = true; picLive.rev = -1; /* the scene changed without an edit count: the live set's content key is worked out again */ if (!floatQuiet) toast(n === 1 ? 'A raised item was set to "Can float", so it stays where it is.' : n + ' raised items were set to "Can float", so they stay where they are.', 4500); }
   if (!groundMigrate.size) floatQuiet = false; /* the starter's own items are settled: later migrations (a take switch, an older file) may speak */
 }
 function settleGround() {
@@ -4183,7 +4344,7 @@ function frameShot(kind, pid) {
   const o = r.o;
   writeCam({ p: r.p, tg: r.tg }, true);
   propsDirty = true;
-  toast((SHOTS.find(x => x[0] === kind) || [, kind])[1] + ' on ' + o.name + (state.camera.keys.length ? ' (keyed at ' + snapT(T).toFixed(2) + ' s)' : ''));
+  toast((SHOTS.find(x => x[0] === kind) || [, kind])[1] + ' on ' + o.name + (state.camera.keys.length && !isStill() ? ' (keyed at ' + snapT(T).toFixed(2) + ' s)' : ''));
 }
 
 /* ---- start / end frames ---- */
@@ -4213,9 +4374,9 @@ function recSample() {
   if (!rec) return;
   rec.samples.push({ t: T, p: shotCam.position.toArray(), tg: camControls.target.toArray(), f: rec.f });
 }
-function cancelRecord() { rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
+function cancelRecord() { clearKeySel(); rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
 function finishRecord() {
-  const r = rec; rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = '';
+  const r = rec; rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; clearKeySel();
   const S = r.samples; if (S.length < 4) { toast('Recording too short', null, 'bad'); return; }
   const W = 4, sm = S.map((x, i) => {
     const o = { t: x.t, p: [0, 0, 0], tg: [0, 0, 0], f: 0 }; let n = 0;
@@ -4268,7 +4429,7 @@ const resnapAll = map => { resnapKeys(state.camera.keys, map); state.objects.for
 function setDuration(v) {
   if (exporting) return;
   v = clamp(v, 1, 120);
-  const old = lastT(); state.settings.duration = v; const nw = lastT(), k = old > 0 ? nw / old : 1;
+  clearKeySel(); const old = lastT(); state.settings.duration = v; const nw = lastT(), k = old > 0 ? nw / old : 1;
   if (Math.abs(k - 1) > 1e-6) {
     /* with several shots the action is shared: only this shot's camera is re-timed */
     if (state.shots && state.shots.length > 1) resnapKeys(state.camera.keys, t => t * k); else resnapAll(t => t * k);
@@ -4490,6 +4651,8 @@ function buildState(fill) {
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false) {
   floatQuiet = quiet;
+  stopLooking(); /* the picture being looked at belongs to the project being left */
+  const stillBack = tourStill; /* a quick tour had switched this project to Video: if the swap fails, Still goes back */
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
   if (practicing) endPracticeFirst(() => {}); /* every caller asks first; this keeps a missed one from mixing the two scenes */
   recentFlush(); /* the project being left, if it has edits the list does not have */
@@ -4497,8 +4660,8 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), doc: platform.getDoc(), hi };
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
-    assets = { ...assets, ...newAssets };
-    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0); migrateAll();
+    assets = { ...assets, ...newAssets }; picAssetRev++;
+    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon();
     snapHold = false; if (snapLive > snapPruneAt) pruneSnapPool();
@@ -4507,6 +4670,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
     snapHold = false;
     state = prev.state; assets = prev.assets; selected = prev.selected; selIds = prev.selIds; setTime(prev.T); hist = prev.hist; histDoc = prev.histDoc; platform.restoreDoc(prev.doc); hi = prev.hi;
     try { restore(snapshot()); } catch (e2) { console.error('ShotRef: could not put the previous scene back', e2); }
+    if (stillBack) { try { setStill(true); } catch (e3) { console.error('ShotRef: could not put Still back', e3); } }
     throw e;
   }
 }
@@ -4789,15 +4953,15 @@ function ensureShots() {
 const activeShot = () => hasShots() ? state.shots.find(s => s.id === state.shotId) || state.shots[0] : null;
 /* the project as it is written to a file or an autosave: the active shot's own copy matches the live camera (the state itself is left alone) */
 function stateForSave() {
-  if (!hasShots()) return state;
-  return { ...state, shots: state.shots.map(s => s.id === state.shotId ? { ...s, camera: state.camera, duration: state.settings.duration } : s) };
+  const out = hasShots() ? { ...state, shots: state.shots.map(s => s.id === state.shotId ? { ...s, camera: state.camera, duration: state.settings.duration } : s) } : state;
+  return tourStill && out.still !== true ? { ...out, still: true } : out; /* a quick tour's temporary Video screen is never written (state itself stays as it is) */
 }
 function syncShot() { const s = activeShot(); if (s) { s.camera = clone(state.camera); s.duration = state.settings.duration; } }
 /* the active shot's name, for file names and the summary: only when there is more than one */
 const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name : null;
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
-  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration;
+  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; clearKeySel();
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
@@ -4911,9 +5075,9 @@ function frameOf(pt, t) {
   const v = new THREE.Vector3().fromArray(pt).project(cam);
   return { x: v.x, y: v.y, inFront: v.z < 1, inFrame: v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.1 };
 }
-/* the middle of a person or thing, for "is it in shot" */
-function bodyPoint(o, t) {
-  const tr = shownObj(o, t), v = views.get(o.id), k = o.type === 'person' ? (o.opts.height || 1.75) * 0.55 : v && v.aimY != null ? v.aimY : 0.5;
+/* the middle of a person or thing, for "is it in shot" (frac: a point at that share of a person's height instead) */
+function bodyPoint(o, t, frac = 0.55) {
+  const tr = shownObj(o, t), v = views.get(o.id), k = o.type === 'person' ? (o.opts.height || 1.75) * frac : v && v.aimY != null ? v.aimY : 0.5;
   return [tr.p[0], tr.p[1] + k * tr.s[1], tr.p[2]];
 }
 const placeWord = x => x < -0.35 ? 'the left of frame' : x > 0.35 ? 'the right of frame' : 'the centre of frame';
@@ -4935,13 +5099,48 @@ const pluralWord = (label, n) => {
   const words = ['', 'a', 'two', 'three', 'four', 'five', 'six'];
   return (words[n] || n) + ' ' + (label === 'cactus' ? 'cacti' : label.endsWith('s') ? label : label.replace(/y$/, 'ie') + 's');
 };
-function writePrompt() {
-  const st = state.settings, cam = state.camera, end = lastT(), out = [];
-  const first = atTime(0, describeShot).split(' · '), c0 = evalCam(0), mm = Math.round(c0.f);
+/* the sentence that opens a prompt, worked out at time t: shot size, who it is of, lens, angle. Also the camera at t, the subject and the size word. */
+function shotLead(t) {
+  const first = atTime(t, describeShot).split(' · '), c0 = evalCam(t), mm = Math.round(c0.f);
   const lens = mm < 20 ? 'ultra-wide' : mm < 40 ? 'wide' : mm < 70 ? 'normal' : 'telephoto';
   const sizes = first.filter(x => /shot|close|wide/i.test(x)).map(x => x.toLowerCase());
   const angle = first.find(x => /angle|overhead|eye level/.test(x)) || 'eye level', subj = subject();
-  out.push(`${sizes[0] ? sizes[0][0].toUpperCase() + sizes[0].slice(1) : 'Shot'}${subj ? ' of ' + theOf(describeObj(subj)) : ''}, ${mm}mm ${lens} lens, ${angle}${Math.abs(c0.roll || 0) > 3 ? ', dutch angle' : ''}.`);
+  return { c0, subj, size: sizes[0], text: `${sizes[0] ? sizes[0][0].toUpperCase() + sizes[0].slice(1) : 'Shot'}${subj ? ' of ' + theOf(describeObj(subj)) : ''}, ${mm}mm ${lens} lens, ${angle}${Math.abs(c0.roll || 0) > 3 ? ', dutch angle' : ''}.` };
+}
+/* "In the scene: a tree, a wall." for what is in shot at any of the times, or '' */
+function sceneLine(times) {
+  const counts = {};
+  for (const o of state.objects) {
+    if (o.visible === false || ['person', 'car', 'mark', 'plane', 'image', 'model'].includes(o.type) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
+    const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
+  }
+  const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
+  return props.length ? 'In the scene: ' + props.join(', ') + '.' : '';
+}
+/* the sky and light sentence, for the camera c0 */
+function lightLine(c0, still = false) { /* still: no "clouds drifting" (a drift is a motion) */
+  const st = state.settings;
+  const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
+  const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
+  const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
+  const sky = skyPhrase(still ? { ...st.clouds, drift: 'slow' } : st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
+  return `${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}.`;
+}
+/* ", looking into the camera", ", looking at the man in a red top", or (facing: no eyeline set) ", facing the man in a red top" for a person at time t */
+function faceWords(o, t, facing) {
+  if (o.opts.lookAt) {
+    const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
+    return o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
+  }
+  if (!facing) return '';
+  const me = shownObj(o, t), yaw = me.r[1];
+  const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, t).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
+  return near ? `, facing ${theOf(describeObj(near.q))}` : '';
+}
+function writePrompt() {
+  const st = state.settings, cam = state.camera, end = lastT(), out = [];
+  const lead = shotLead(0), { c0, subj } = lead;
+  out.push(lead.text);
   const mv = atTime(0, detectMove);
   let line = 'The camera ' + mv.title.split(' + ').map(part => { const x = part.toLowerCase(); return x.startsWith('tracking ') && subj ? 'tracks with ' + theOf(describeObj(subj)) : MOVE_WORDS[x] || x; }).join(' and ');
   if (mv.title !== 'Static camera' && cam.keys.length > 1) {
@@ -4949,7 +5148,7 @@ function writePrompt() {
     line += speed < 0.35 ? ' slowly' : speed > 2 ? ' quickly' : '';
     line += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
     const endSize = atTime(end, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
-    if (endSize && sizes[0] && endSize.toLowerCase() !== sizes[0]) line += `, ending on a ${endSize.toLowerCase()}`;
+    if (endSize && lead.size && endSize.toLowerCase() !== lead.size) line += `, ending on a ${endSize.toLowerCase()}`;
   }
   if (mountObj()) line += `, mounted on ${theOf(describeObj(mountObj()))}`;
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
@@ -4972,35 +5171,45 @@ function writePrompt() {
         if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
       } else s += ` ${DOES[pose] || 'stands'}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
       for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || act.pose}`;
-      if (o.opts.lookAt) {
-        const tgt = o.opts.lookAt === 'camera' ? null : getObj(o.opts.lookAt);
-        s += o.opts.lookAt === 'camera' ? ', looking into the camera' : tgt ? `, looking at ${theOf(describeObj(tgt))}` : '';
-      } else if (!moves && !par) {
-        const me = shownObj(o, 0), yaw = me.r[1];
-        const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, 0).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
-        if (near) s += `, facing ${theOf(describeObj(near.q))}`;
-      }
+      s += faceWords(o, 0, !moves && !par);
     }
     out.push(s + '.');
   }
-  const counts = {};
-  for (const o of state.objects) {
-    if (o.visible === false || ['person', 'car', 'mark', 'plane', 'image', 'model'].includes(o.type) || (!frameOf(bodyPoint(o, 0), 0).inFrame && !frameOf(bodyPoint(o, end), end).inFrame)) continue;
-    const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
-  }
-  const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
-  if (props.length) out.push('In the scene: ' + props.join(', ') + '.');
+  const scene = sceneLine([0, end]); if (scene) out.push(scene);
   if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
-  const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
-  const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
-  const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
-  const sky = skyPhrase(st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
-  out.push(`${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}.`);
+  out.push(lightLine(c0));
   out.push(`${st.aspect}, ${st.duration % 1 ? st.duration.toFixed(1) : st.duration} seconds.`);
   return out.join(' ');
 }
+/* The prompt for a still: what the picture shows at time t, with no camera move, no travel and no length. People and cars are described
+   where they are, and doing what, at t. Runs inside withPic for a picture, or on the live set at the playhead. */
+function writeStillPrompt(t) {
+  const st = state.settings, out = [], lead = shotLead(t);
+  out.push(lead.text);
+  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
+  for (const o of state.objects) {
+    if (o.visible === false || (o.type !== 'person' && o.type !== 'car')) continue;
+    const a = frameOf(bodyPoint(o, t), t);
+    if (!a.inFrame && !(o.type === 'person' && [0.08, 0.2, 0.35, 0.7, 0.85, 0.97].some(k => frameOf(bodyPoint(o, t, k), t).inFrame))) continue; /* a still shows only what is in shot: a tight crop of a chest or a face has no middle point in it, but is still the person */
+    const d = describeObj(o), par = parentOf(o);
+    let s = d[0].toUpperCase() + d.slice(1);
+    if (o.type === 'car') s += (o.keys.length > 1 ? ' is' : ' is parked') + ' in ' + placeWord(a.x);
+    else {
+      const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
+      if (par) s += ` sits in ${theOf(describeObj(par))}`;
+      else s += ' ' + (walking ? (pose === 'run' ? 'runs' : 'walks') : DOES[pose] || 'stands') + ' in ' + placeWord(a.x);
+      s += faceWords(o, t, !walking && !par);
+    }
+    out.push(s + '.');
+  }
+  const scene = sceneLine([t]); if (scene) out.push(scene);
+  if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
+  out.push(lightLine(lead.c0, true));
+  out.push(st.aspect + '.');
+  return out.join(' ');
+}
 /* the written prompt is worked out again only after an edit */
-let promptEdit = null, promptCache = { rev: -1, text: '' };
+let promptEdit = null, stillEdit = null, promptCache = { rev: -1, text: '' };
 function promptText() {
   if (promptCache.rev !== editRev) promptCache = { rev: editRev, text: writePrompt() };
   return promptCache.text;
@@ -5021,20 +5230,27 @@ async function copyPromptText(text, box) {
 
 /* ============================== export panel ============================== */
 let exportFmtOpen = false; /* the Export panel's format settings: folded behind the summary line until Change is pressed */
-function propsExport(p) {
-  const s = state.settings, { w, h: hh } = exportSize(), sn = shotName();
-  const asp = (ASPECTS.find(a => a[0] === s.aspect) || ASPECTS[0])[0], sty = (STYLES.find(x => x[0] === s.style) || STYLES[0])[1];
+/* the summary line with Change, and the settings it opens. `aspect` set: that shape is shown and the Aspect row is disabled (a picture keeps its own shape). */
+function exportChange(aspect = null) {
+  const s = state.settings, a = aspect || s.aspect, { w, h: hh } = exportSize(a);
+  const asp = (ASPECTS.find(x => x[0] === a) || ASPECTS[0])[0], sty = (STYLES.find(x => x[0] === s.style) || STYLES[0])[1];
+  const aspRow = selectRow('Aspect', ASPECTS.map(x => [x[0], x[2]]), () => a, v => { s.aspect = v; changed(true, true); syncTopUI(); });
+  if (aspect) { const sel = $('select', aspRow); sel.disabled = true; sel.title = 'A picture keeps the shape it was framed in.'; }
   const fmt = h('div', { class: 'xofmt' + (exportFmtOpen ? '' : ' hidden'), id: 'xoFormat' },
-    selectRow('Aspect', ASPECTS.map(a => [a[0], a[2]]), () => s.aspect, v => { s.aspect = v; changed(true, true); syncTopUI(); }),
+    aspRow,
     selectRow('Size', SIZES.map(([v, l]) => [String(v), l]), () => String(s.size), v => { s.size = +v; changed(true, true); }),
     h('div', { class: 'lbl', style: 'width:auto;margin:8px 0 5px' }, 'Render style'),
     h('div', { class: 'stylechips' }, STYLES.map(([k, l, d, bg]) => h('button', { class: s.style === k ? 'on' : '', title: d, onclick: () => { s.style = k; changed(true, true); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), l))),
     check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
-  p.append(sec('Export',
-    h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}`), tog),
+  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}`), tog), fmt };
+}
+function propsExport(p) {
+  if (isStill()) return propsExportStill(p);
+  const s = state.settings, sn = shotName(), ch = exportChange();
+  p.append(sec('Export', ch.row,
     h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
-    fmt));
+    ch.fmt));
   p.append(sec('Export video', h('div', { class: 'expgrid' },
     h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)'), /* opens the small "Exporting video…" window by itself */
     h('button', { id: 'xoOptions', onclick: () => openModal('mExport') }, 'Video options…'))));
@@ -5082,9 +5298,10 @@ function zipStore(files) {
 /* the page is locked (as during a video export) while frames are being made, and always unlocked afterwards */
 async function whileLocked(fn) {
   if (practicing) return endPracticeFirst(() => whileLocked(fn));
-  exporting = true; setExportLock(true);
-  try { return await fn(); } finally { exporting = false; setExportLock(false); requestRender(); }
+  exporting = true; lockedRun = true; setExportLock(true);
+  try { return await fn(); } finally { exporting = false; lockedRun = false; setExportLock(false); requestRender(); }
 }
+let lockedRun = false; /* whileLocked's own work is running: withPic may show a picture under its lock */
 /* the first, middle and last frame as PNG plus the prompt, in one zip */
 async function exportFramePack() {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
@@ -5114,7 +5331,7 @@ let sheetBlob = null;
 async function makeContactSheet() {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   const url = await whileLocked(buildContactSheet);
-  if (url) { $('#toast').classList.remove('show'); $('#sheetImg').src = url; openModal('mSheet'); }
+  if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
 }
 async function buildContactSheet() {
   setPlaying(false);
@@ -5198,15 +5415,22 @@ function takeReadable(t) {
   }
   return r;
 }
-/* the live scene as the text kept in a take (everything except the takes themselves and the project name) */
-function takeSceneJSON() { syncShot(); const { takes, takeId, meta, ...scene } = state; return JSON.stringify(scene); }
+/* what a copy never owns: the project's takes, name, strip and mode (a copy written by 1.8.0 may still carry them) */
+const PIC_NOT_OWN = ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame'];
+/* the live scene as the text kept in a take or a picture (everything except the takes themselves, the project name, the film strip and the mode) */
+function takeSceneJSON() { syncShot(); const scene = { ...state }; for (const k of PIC_NOT_OWN) delete scene[k]; return JSON.stringify(scene); }
 /* a take's copy read back through the one loader (copies made by the claude.ai version get the same repairs as an opened file) */
 function takeState(text) { return normalizeProject({ app: 'ShotRef', state: JSON.parse(text) }, projectDefaults()).state; }
-/* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step. */
-function loadScene(ns) {
+/* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step.
+   The takes, the project name, the film strip and the mode stay the project's own (a copy written by 1.8.0 may carry a strip or a mode:
+   they are ignored). `from` is the picture the scene was loaded from ("from picture 2"), null for anything else. */
+function loadScene(ns, from = null) {
   setPlaying(false);
   ns.takes = state.takes; ns.takeId = state.takeId; if (state.meta) ns.meta = state.meta; else delete ns.meta;
-  state = ns; selected = null; selIds = []; promptEdit = null; shotEditId = null; shotBarKey = '';
+  if (state.frames) ns.frames = state.frames; else delete ns.frames;
+  if (state.still === true) ns.still = true; else delete ns.still;
+  if (from != null) ns.fromFrame = from; else delete ns.fromFrame;
+  state = ns; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; shotBarKey = '';
   migrateAll(); restore(snapshot());
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
   pathRev = -1; requestRender();
@@ -5233,6 +5457,7 @@ function nextTakeName() {
 function newTake(go) {
   if (exporting || rec) return;
   ensureTakes(); const from = activeTake(), text = takeSceneJSON();
+  if (go) clearKeySel(); /* New take moves to a copy without showState */
   const t = { id: uid(), name: nextTakeName(), snap: go ? null : text };
   state.takes.push(t);
   if (go) { from.snap = text; state.takeId = t.id; } /* the scene on screen is already the copy */
@@ -5361,9 +5586,667 @@ function wireTakes() {
   $('#cmpUseB').onclick = () => { if (!cmp || exporting) return; const id = cmp.idB; closeModal($('#cmpUseB')); switchTake(id); };
 }
 
+/* ============================== still mode and the film strip ============================== */
+/* Still mode (state.still === true, absent in Video mode) belongs to the screen, not to the scene: it is saved with the project and the
+   autosave, but switching is not an undo step and does not mark the project unsaved, and undo, a take switch or going back to a picture
+   never change it (restore, loadScene). Switching only hides and shows.
+   The film strip, state.frames[] = { id, snap, t }, holds the pictures: each a full copy of the live scene made like a take's copy
+   (takeSceneJSON: no takes, project name, strip or mode) plus the playhead time. Undo steps hold the copies by reference (snapshot).
+   state.fromFrame is the picture the live set was loaded from. A project that never took a picture has no state.frames. */
+const isStill = () => state.still === true;
+/* applies the mode to the page: the class on #app and the switch's pressed state */
+function syncMode() {
+  const on = isStill();
+  $('#app').classList.toggle('still', on);
+  $$('#modeSeg button').forEach(b => { const chosen = (b.dataset.mode === 'still') === on; b.setAttribute('aria-pressed', String(chosen)); b.classList.toggle('on', chosen); b.disabled = !!practicing; });
+  /* the step pills say what the step is for in this mode */
+  const tips = on ? { frame: 'Frame the shot (2)', export: 'Pictures to save (3)' } : { frame: 'Frame the shot and set the camera move (2)', export: 'Video, frames and images to export (3)' };
+  $$('#stepSeg button').forEach(b => { const t = tips[b.dataset.step]; if (t && b.dataset.tip !== t) b.setAttribute('title', t); });
+  putText($('#cbCopy'), on ? 'Copy picture' : 'Copy frame');
+  { const t = on ? 'Copy this picture to the clipboard (Ctrl+C)' : 'Copy this frame to the clipboard (Ctrl+C)'; if ($('#cbCopy').dataset.tip !== t) $('#cbCopy').setAttribute('title', t); }
+  pathRev = -1; selBarKey = null; /* the camera and walk paths drawn in the 3D view and the selection toolbar are rebuilt */
+}
+/* switches the mode. No undo step and no unsaved mark; the autosave records it. */
+function setStill(on) {
+  on = !!on;
+  if (practicing) return false; /* the practice stage is always the Video screen: a switch made there would be lost when it ends */
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
+  if (on !== isStill()) {
+    setPlaying(false); if (pathMode) cancelPath(); stopLooking(); clearKeySel();
+    if (on) state.still = true; else delete state.still;
+    if (on && !anyKeys() && T !== 0) setTime(0); /* a set that never changes over time is one moment, 0 s, whatever the playhead was left at in Video */
+    { const t = $('#toast'); if (t.classList.contains('show') && !t.classList.contains('bad')) { clearTimeout(toastTimer); t.classList.remove('show'); } } /* the other mode's message goes; a problem message stays */
+    uiDirty = true; propsDirty = true; requestRender(); autosave();
+  }
+  syncMode();
+  return true;
+}
+const pics = () => state.frames || [];
+const picIndex = id => pics().findIndex(f => f.id === id);
+/* settings that are output choices, not part of a picture: every picture is drawn with the current ones */
+const PIC_OUTPUT = ['size', 'style', 'exportGrid', 'guides', 'depthAuto', 'depthNear', 'depthFar', 'gridOn'];
+/* a picture's scene read through the one loader, with the live output choices written over its own; null when its copy can't be read */
+function picState(f) {
+  let ns;
+  try { ns = takeState(f.snap); } catch (e) { return null; }
+  for (const k of PIC_NOT_OWN) delete ns[k];
+  for (const k of PIC_OUTPUT) { if (k in state.settings) ns.settings[k] = state.settings[k]; else delete ns.settings[k]; }
+  return ns;
+}
+/* "Is the live set in a picture?" compares content, never an edit counter, so undo, delete and replace need no special cases.
+   A copy's key is its scene read back through the one loader, without the output choices, written with its object keys sorted. */
+const sortedKeys = v => Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortedKeys(v[k])])) : v;
+function sceneKey(text) {
+  try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const x of PIC_OUTPUT) delete st.settings[x]; return JSON.stringify(sortedKeys(st)); }
+  catch (e) { return null; }
+}
+const picKeyCache = new Map(); /* a picture's copy text -> its key (null when the copy can't be read); the live set's key is never kept here */
+function picKey(text) {
+  let k = picKeyCache.get(text);
+  if (k === undefined) {
+    k = sceneKey(text);
+    if (picKeyCache.size > 400) picKeyCache.clear();
+    picKeyCache.set(text, k);
+  }
+  return k;
+}
+let picLive = { rev: -1, key: null }; /* the live set's key, worked out once per edit */
+function liveInPicture() {
+  const list = pics();
+  if (!list.length) return -1;
+  if (picLive.rev !== editRev) picLive = { rev: editRev, key: sceneKey(takeSceneJSON()) };
+  const live = picLive.key;
+  return live === null ? -1 : list.findIndex(f => Math.abs(f.t - T) < 1e-6 && picKey(f.snap) === live);
+}
+/* the strip edits: one undo step each, nothing to settle or move */
+function takePicture() {
+  if (exporting || practicing) return null;
+  let id; do id = uid(); while (picIndex(id) >= 0);
+  const f = { id, snap: takeSceneJSON(), t: T };
+  if (!state.frames) state.frames = [];
+  state.frames.push(f); delete state.fromFrame;
+  takeChanged();
+  picFlash = picScrollTo = f.id; clearTimeout(picFlashTimer); /* the new tile is highlighted for a moment and scrolled into view */
+  picFlashTimer = setTimeout(() => { picFlash = null; renderStrip(); }, 1200);
+  toast('Picture ' + state.frames.length + ' taken', null, 'ok');
+  return f;
+}
+function replacePicture(id) {
+  if (exporting || practicing) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  state.frames[i] = { ...state.frames[i], snap: takeSceneJSON(), t: T }; delete state.fromFrame;
+  takeChanged();
+  toast('Picture ' + (i + 1) + ' replaced', null, 'ok');
+  return true;
+}
+function deletePicture(id) {
+  if (exporting || practicing) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  if (looking === id) stopLooking();
+  state.frames = state.frames.filter(f => f.id !== id);
+  if (!state.frames.length) delete state.frames;
+  if (state.fromFrame === id) delete state.fromFrame;
+  takeChanged();
+  toast('Picture ' + (i + 1) + ' deleted. Ctrl+Z brings it back.');
+  return true;
+}
+function movePicture(id, toIndex) {
+  if (exporting || practicing) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  const j = clamp(Math.round(+toIndex) || 0, 0, state.frames.length - 1);
+  if (i === j) return false;
+  const list = state.frames.slice(), [f] = list.splice(i, 1);
+  list.splice(j, 0, f); state.frames = list;
+  takeChanged();
+  return true;
+}
+/* makes the picture's copy the live scene, at its time, without asking (the question is the caller's). An undo step: in Still mode
+   the step before it learns the playhead first, so undo returns the moment the user left. The output choices stay as they are. */
+function loadPicture(id) {
+  if (exporting || practicing || rec) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  const f = state.frames[i], ns = picState(f);
+  if (!ns) { toast(PIC_UNREAD, null, 'bad'); return false; }
+  stampStepTime();
+  loadScene(ns, f.id); setTime(f.t);
+  pushHistory(); syncTopUI();
+  toast('Back to picture ' + (i + 1) + "'s setup");
+  return true;
+}
+const PIC_UNREAD = "That picture's setup couldn't be opened.";
+/* "Go back to this setup": loads the picture's copy. When the live set is in no picture, the app's own dialog asks first: Take picture
+   first (two undo steps, so undoing the go-back keeps the new picture), Don't keep it, or Cancel. Looking ends once it has loaded.
+   Returns true when it loaded, false when refused, null while the question is open. */
+function goBack(id) {
+  if (exporting || practicing || rec) return false;
+  const i = picIndex(id); if (i < 0) return false;
+  if (!picReadable(state.frames[i]) || !picState(state.frames[i])) { toast(PIC_UNREAD, null, 'bad'); return false; } /* read once here, so "Take picture first" never adds a picture and then fails to load */
+  const load = () => { if (picIndex(id) < 0 || !loadPicture(id)) return false; stopLooking(); return true; };
+  if (liveInPicture() >= 0) return load();
+  confirmBox('You changed the set since your last picture.', 'Going back to picture ' + (i + 1) + ' replaces the set on stage.',
+    () => { if (picIndex(id) >= 0 && takePicture()) load(); }, 'Take picture first', { label: "Don't keep it", cb: load });
+  return null;
+}
+
+/* ---- looking at a picture: #lookView covers the whole 3D view (both halves in split view) with the picture drawn large, one label and
+   three buttons. The live set does not change while looking: the left panel is inert and dimmed, the right one too unless the Export
+   step shows (it acts on the picture being looked at), the key handler lets only a few keys through, and everything that changes what
+   is on stage or which screen shows calls stopLooking() first. An export's page lock does not end it. ---- */
+let looking = null, lookShown = null, lookTry = { key: '', snap: null, fails: 0, prep: null, size: '', since: 0 };
+function lookAt(id) {
+  if (!isStill() || exporting || practicing || rec) return false;
+  const f = pics()[picIndex(id)];
+  if (!f || !picReadable(f)) return false;
+  if (placing) cancelPlacing();
+  if (pathMode) cancelPath();
+  if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
+  if (looking !== id) { looking = id; picScrollTo = id; stillEdit = null; propsDirty = true; }
+  lookTry.key = ''; /* a draw that failed three times is tried again */
+  syncLook(); uiDirty = true; requestRender();
+  return true;
+}
+function stopLooking() {
+  if (looking === null) return;
+  looking = null; lookShown = null; stillEdit = null; propsDirty = true; /* the Export step's prompt is the live set's again */
+  const im = $('#lookImg'), ae = document.activeElement, inLook = !!(ae && ae.closest && ae.closest('#lookView'));
+  im.removeAttribute('src'); delete im.dataset.pic; delete im.dataset.full;
+  for (const el of $$('#stripTiles .ftile.on')) el.classList.remove('on'); /* now: the strip is not rebuilt in Video mode */
+  syncLook(); uiDirty = true; requestRender();
+  if (inLook) { try { canvas.focus({ preventScroll: true }); } catch (e) { } } /* its button is gone: the keyboard stays on the page */
+}
+/* Left and Right: the neighbouring picture that can be opened; nothing past the ends */
+function lookStep(d) {
+  const list = pics();
+  for (let j = picIndex(looking) + d; j >= 0 && j < list.length; j += d) if (picReadable(list[j])) { lookAt(list[j].id); return; }
+}
+/* applies `looking` to the page; a picture that went away (deleted, undone, another project, Video mode, practice) ends it */
+function syncLook() {
+  if (looking !== null) { const f = pics()[picIndex(looking)]; if (!isStill() || practicing || !f || !picReadable(f)) { stopLooking(); return; } }
+  const on = looking !== null, rOff = on && selected !== 'export', L = $('#left'), R = $('#right'), lv = $('#lookView');
+  if (lv.hidden === on) lv.hidden = !on;
+  if ($('#app').classList.contains('looking') !== on) $('#app').classList.toggle('looking', on); /* Take picture and Replace beside the label give way */
+  if (L.inert !== on) { L.inert = on; L.classList.toggle('dim', on); }
+  if (R.inert !== rOff) { R.inert = rOff; R.classList.toggle('dim', rOff); }
+  if (on) putText($('#lookLabel'), 'Looking at picture ' + (picIndex(looking) + 1));
+}
+/* once per animation frame: the large picture is drawn at the size it is shown (device pixels, long side at most 1920) through withPic,
+   after prepPic, and again when the picture, the window size or an output choice changes. Until it is drawn (files still loading, or
+   withPic can't run now) the tile's small picture stands in; never a picture of another frame. A resize waits for the size to settle. */
+function lookTick() {
+  syncLook();
+  if (looking === null) return;
+  const f = pics()[picIndex(looking)], im = $('#lookImg');
+  const bw = im.clientWidth - 32, bh = im.clientHeight - 16; /* the image box inside its padding (CSS) */
+  if (bw < 8 || bh < 8) return;
+  const dpr = window.devicePixelRatio || 1, pw = Math.round(bw * dpr), ph = Math.round(bh * dpr), out = picOutKey(), size = pw + 'x' + ph, now = performance.now();
+  const s = lookShown, same = !!s && s.id === f.id && s.snap === f.snap && s.t === f.t;
+  if (same && s.out === out && s.size === size) return;
+  if (!same) {
+    const url = picThumb(f) || '';
+    if (im.dataset.pic !== f.id || im.dataset.full !== '0' || (im.getAttribute('src') || '') !== url) { if (url) im.setAttribute('src', url); else im.removeAttribute('src'); im.dataset.pic = f.id; im.dataset.full = '0'; }
+  }
+  if (lookTry.size !== size) { lookTry.size = size; lookTry.since = now; }
+  if (same && s.out === out && now - lookTry.since < 150) return; /* only the size changed: wait until it settles */
+  const key = f.id + '|' + f.t + '|' + out + '|' + size;
+  if (lookTry.key !== key || lookTry.snap !== f.snap) { lookTry.key = key; lookTry.snap = f.snap; lookTry.fails = 0; }
+  if (lookTry.fails >= 3) return; /* drawing failed: the small picture stays */
+  if ((exporting && !lockedRun) || cmpBusy || swapping || practicing || rec || pilotActive) return; /* withPic can't run now: a later frame tries again */
+  const n = picNeeds(f.snap), ready = n && picReady(n);
+  if (!ready) {
+    if (n && lookTry.prep !== f.snap) { const sn = f.snap; lookTry.prep = sn; prepPic(f).finally(() => { if (lookTry.prep === sn) lookTry.prep = null; }); }
+    return;
+  }
+  const url = withPic(f, () => lookDraw(pw, ph));
+  if (!url) { lookTry.fails++; return; }
+  im.setAttribute('src', url); im.dataset.pic = f.id; im.dataset.full = '1';
+  lookShown = { id: f.id, snap: f.snap, t: f.t, out, size };
+}
+/* inside withPic: the picture in its own frame shape, fitted whole in bw x bh device pixels */
+function lookDraw(bw, bh) {
+  const ar = arOf(state.settings.aspect);
+  let w = Math.min(bw, bh * ar), hh = w / ar;
+  const k = Math.min(1, 1920 / Math.max(w, hh)); w *= k; hh *= k;
+  w = Math.max(2, Math.round(w / 2) * 2); hh = Math.max(2, Math.round(hh / 2) * 2);
+  const r = getExportRenderer(w, hh);
+  renderExportFrame(r, T, w, hh);
+  return r.domElement.toDataURL('image/jpeg', 0.92);
+}
+/* "Live set" above the picture, "Live set · from picture 2" after going back; Replace picture 2 beside Take picture while that lasts */
+const fromIndex = () => state.fromFrame ? picIndex(state.fromFrame) : -1;
+const liveLabel = () => { const i = fromIndex(); return i >= 0 ? 'Live set · from picture ' + (i + 1) : 'Live set'; };
+function syncReplace() {
+  const i = isStill() ? fromIndex() : -1, app = $('#app');
+  if (app.classList.contains('rep') !== i >= 0) app.classList.toggle('rep', i >= 0);
+  if (i < 0) return;
+  const text = 'Replace picture ' + (i + 1), tip = 'Put this setup in place of picture ' + (i + 1);
+  for (const b of [$('#cbReplace'), $('#stripReplace')]) { putText(b, text); if (b.dataset.tip !== tip && b.getAttribute('title') !== tip) b.setAttribute('title', tip); }
+}
+
+/* ---- drawing a picture's scene ----
+   withPic(f, fn) shows the picture's scene to the export renderer for the length of fn() and puts the live one back, the way the Start
+   window draws its starter pictures: the live views are hidden and set aside, the picture's are built, drawn and disposed. It never
+   yields while the picture is in place, so no input, autosave or undo step can land on it. Photos and models load asynchronously, so
+   prepPic(f) decodes and parses what the picture needs ahead, into caches keyed by asset id (picPlates, picImages, picModels); inside
+   the swap BUILD.model and BUILD.image attach those at once (picSwap) and the picture's photo stands in for plateTex. The live
+   photo texture, its parsed models and its views are never disposed or reloaded by this. */
+const picPlates = new Map(), picImages = new Map(); /* asset id -> { b64, wait, c: the decoded canvas (null if it failed), tex: a photo's own texture } */
+const picModels = new Map(); /* asset id -> { pr: the modelCache entry it came from, wait, src: the parsed model (null if it failed) } */
+let picAssetRev = 0; /* rises when photos and models arrive, so small pictures drawn without them are drawn again */
+const picReadable = f => !!f && typeof f.snap === 'string' && picKey(f.snap) !== null;
+/* the photo, image cards and models a copy uses (read once per copy) */
+const picNeedCache = new Map();
+function picNeeds(text) {
+  let n = picNeedCache.get(text);
+  if (n === undefined) {
+    n = null;
+    try {
+      const st = JSON.parse(text), objs = Array.isArray(st.objects) ? st.objects.filter(o => o && typeof o === 'object' && typeof o.asset === 'string') : [];
+      const ids = type => [...new Set(objs.filter(o => o.type === type).map(o => o.asset))];
+      n = { plate: st.plate && typeof st.plate.asset === 'string' ? st.plate.asset : null, models: ids('model'), images: ids('image') };
+    } catch (e) { }
+    if (picNeedCache.size > 400) picNeedCache.clear();
+    picNeedCache.set(text, n);
+  }
+  return n;
+}
+/* decodes a photo or an image card's picture once per file (no object URLs); a photo also gets its own texture. The live photo's
+   decoded picture is shared when it is the same file (its texture never is). */
+function picDecode(map, id, side, photo) {
+  const a = assets[id]; let e = map.get(id);
+  if (e && e.b64 === a.b64) return e.wait;
+  if (e && e.tex) e.tex.dispose();
+  e = { b64: a.b64, c: undefined, tex: null }; map.set(id, e);
+  const live = photo && plateKey === id && plateTex && plateTex.image && plateTex.image.width ? plateTex.image : null;
+  e.wait = Promise.resolve().then(() => live || decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }), side)).then(c => c, () => null).then(c => { /* a file that can't be read is left out */
+    if (map.get(id) !== e) return c; /* replaced or dropped meanwhile */
+    e.c = c;
+    if (c && photo) { e.tex = new THREE.CanvasTexture(c); e.tex.colorSpace = THREE.SRGBColorSpace; }
+    return c;
+  });
+  return e.wait;
+}
+/* a picture's model comes from the same parse the live scene uses (modelCache keeps it while a picture uses it) */
+function picModel(id) {
+  const pr = loadModel(id); let e = picModels.get(id);
+  if (e && e.pr === pr) return e.wait;
+  e = { pr, src: undefined }; picModels.set(id, e);
+  e.wait = pr.then(s => s || null, () => null).then(s => { e.src = s; return s; });
+  return e.wait;
+}
+/* resolves once the photos and models the picture needs are decoded and parsed (false when its copy can't be read) */
+async function prepPic(f) {
+  if (!picReadable(f)) return false;
+  const n = picNeeds(f.snap); if (!n) return false;
+  const jobs = [];
+  if (n.plate && assets[n.plate]) jobs.push(picDecode(picPlates, n.plate, 2560, true));
+  for (const id of n.images) if (assets[id]) jobs.push(picDecode(picImages, id, 2048, false));
+  for (const id of n.models) if (assets[id]) jobs.push(picModel(id));
+  await Promise.all(jobs);
+  return true;
+}
+/* what withPic attaches, or null while something the picture needs is not prepared (a file that failed counts as prepared: it is left out) */
+function picReady(n) {
+  const out = { models: new Map(), images: new Map(), plate: null };
+  const decoded = (map, id) => { const e = map.get(id); return e && e.b64 === assets[id].b64 && e.c !== undefined ? e : null; };
+  if (n.plate && assets[n.plate]) { const e = decoded(picPlates, n.plate); if (!e) return null; out.plate = e.tex; }
+  for (const id of n.images) if (assets[id]) { const e = decoded(picImages, id); if (!e) return null; if (e.c) out.images.set(id, e.c); }
+  for (const id of n.models) if (assets[id]) { const e = picModels.get(id); if (!e || e.pr !== modelCache.get(id) || e.src === undefined) return null; if (e.src) out.models.set(id, e.src); }
+  return out;
+}
+/* forget prepared files no picture uses any more */
+function prunePicCaches() {
+  const used = new Set();
+  for (const f of pics()) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) used.add(id);
+  for (const [id, e] of [...picPlates]) if (!used.has(id) || !assets[id]) { if (e.tex) e.tex.dispose(); picPlates.delete(id); }
+  for (const id of [...picImages.keys()]) if (!used.has(id) || !assets[id]) picImages.delete(id);
+  for (const [id, e] of [...picModels]) if (!used.has(id) || e.pr !== modelCache.get(id)) picModels.delete(id);
+}
+/* Synchronous: shows the picture's scene (at its own time, with the live output choices) to the export renderer, runs fn() and puts the
+   live scene back exactly: state, views, the playhead, the photo texture, the depth range and the shot camera. Returns fn's result, or
+   null when it can't run now (an export, Compare takes, another swap, practice, a recording or the camera being steered), when the
+   copy can't be read or its photos and models are not prepared (prepPic), or when fn fails. */
+function withPic(f, fn) {
+  if ((exporting && !lockedRun) || cmpBusy || swapping || practicing || rec || pilotActive || !picReadable(f)) return null;
+  const n = picNeeds(f.snap), ready = n && picReady(n), ns = ready && picState(f);
+  if (!ns) return null;
+  const keep = { state, T, plateTex, depthCache }, mine = new Map(views), shown = new Map([...views].map(([id, v]) => [id, v.group.visible]));
+  let out = null;
+  swapping = true;
+  try {
+    for (const v of mine.values()) v.group.visible = false;
+    views.clear();
+    picSwap = ready; plateTex = ready.plate; depthCache = { v: -1, near: 0.5, far: 25 };
+    state = ns; T = f.t;
+    syncScene(false); applyEnv();
+    out = fn();
+  } catch (e) { console.error('ShotRef: could not draw the picture', e); out = null; }
+  finally {
+    for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); }
+    views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
+    picSwap = null; state = keep.state; T = keep.T; plateTex = keep.plateTex; depthCache = keep.depthCache; swapping = false;
+    applyAll(T); prepRenderCam(T); applyEnv();
+  }
+  return out;
+}
+
+/* ---- small pictures: 240 px wide JPEG data: URLs in the picture's own shape, kept for the session (never saved), drawn a few at a
+   time (picTick) and drawn again when the copy, its time, an output choice that shows in the picture, or the files it uses change ---- */
+const PIC_THUMB_W = 240;
+/* copy text -> Map(time -> { key: the output it was drawn for, url: data: URL ('' when drawing failed), fails, rb: the list rebuild it
+   failed at }). Only the latest output is kept per picture; past 150 copies the least recently used goes first. */
+const picThumbs = new Map();
+const picPrepping = new Set(); /* copy texts whose files are being prepared */
+const picOutKey = () => { const s = state.settings; return [s.style, !!s.exportGrid, !!s.depthAuto, s.depthNear, s.depthFar, picAssetRev].join('|'); };
+/* the drawn picture for this output, '' when it failed for good, undefined while it is to be drawn (a failure is tried again on a later
+   list rebuild, at most 3 times in all) */
+function picThumbAt(f) {
+  const m = picThumbs.get(f.snap), e = m && m.get(f.t);
+  if (!e || e.key !== picOutKey()) return undefined;
+  if (!e.url && e.fails < 3 && e.rb !== rebuilds) return undefined;
+  picThumbs.delete(f.snap); picThumbs.set(f.snap, m); /* most recently used last */
+  return e.url;
+}
+/* the cached small picture, null while it is not drawn yet (or could not be drawn) */
+const picThumb = f => (f && typeof f.snap === 'string' && picThumbAt(f)) || null;
+const picThumbsLeft = () => pics().filter(f => picThumbAt(f) === undefined && picReadable(f)).length;
+function picDraw(f) {
+  const w = PIC_THUMB_W, hh = Math.max(2, Math.round(w / arOf(state.settings.aspect) / 2) * 2), r = getExportRenderer(w, hh);
+  renderExportFrame(r, f.t, w, hh);
+  return r.domElement.toDataURL('image/jpeg', 0.8);
+}
+/* once per animation frame in Still mode: at most 2 small pictures (the second only if the first was quick), never while playing,
+   exporting, dragging, steering the camera or while a pointer is down in the 3D view or on the strip */
+function picTick() {
+  if (!isStill() || exporting || playing || dragActive || vpDown || swapping || cmpBusy || practicing || rec || pilotActive || flyKeys.size || gizmo.dragging || stripPress) return;
+  const t0 = performance.now(); let drawn = 0, started = 0;
+  for (const f of pics()) {
+    if (picThumbAt(f) !== undefined || !picReadable(f)) continue;
+    const n = picNeeds(f.snap), ready = n && picReady(n);
+    if (!ready) {
+      if (n && !picPrepping.has(f.snap) && started < 4) { started++; picPrepping.add(f.snap); prepPic(f).finally(() => picPrepping.delete(f.snap)); }
+      continue;
+    }
+    if (drawn >= 2 || (drawn && performance.now() - t0 > 12)) break;
+    const url = withPic(f, () => picDraw(f)) || '', key = picOutKey(), m = picThumbs.get(f.snap) || new Map(), old = m.get(f.t);
+    const fails = url ? 0 : (old && old.key === key && !old.url ? old.fails : 0) + 1;
+    m.set(f.t, { key, url, fails, rb: rebuilds });
+    picThumbs.delete(f.snap); picThumbs.set(f.snap, m);
+    if (picThumbs.size > 150) picThumbs.delete(picThumbs.keys().next().value);
+    drawn++;
+  }
+  if (drawn) renderStrip();
+}
+
+/* ---- the film strip: #strip in the footer, shown only in Still mode. #stripTake (only while no pane shows the camera; #cbTake above the
+   picture otherwise), #stripTiles and #stripEmpty. A tile is the picture's number and small picture, with a menu button that comes
+   forward on hover and focus; drag a tile along the strip to reorder (under 5 px is a click). ---- */
+let picFlash = null, picFlashTimer = 0, picScrollTo = null, stripPress = null, stripSnaps = [], stripClickAt = 0;
+const MORE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>';
+function picMenu(id) {
+  const f = pics()[picIndex(id)]; if (!f) return [];
+  const del = { id: 'picdel', label: 'Delete', danger: true, fn: () => deletePicture(id) };
+  if (!picReadable(f)) return [del];
+  return [{ id: 'picback', label: 'Go back to this setup', fn: () => goBack(id) },
+    { id: 'picsave', label: 'Save picture', fn: () => savePicture(id) },
+    '-', del];
+}
+const picTile = id => h('div', { class: 'ftile', 'data-id': id, role: 'listitem' },
+  h('button', { class: 'pick' }, h('span', { class: 'num' }), h('img', { alt: '', draggable: 'false' }), h('span', { class: 'na' }, "Can't be opened")),
+  h('button', { class: 'more', html: MORE_SVG }));
+function renderStrip() {
+  const list = pics();
+  if (list.length !== stripSnaps.length || list.some((f, i) => f.snap !== stripSnaps[i])) { /* a picture came, went or was replaced: forget files no picture uses */
+    stripSnaps = list.map(f => f.snap); if (!practicing) prunePicCaches();
+  }
+  if (!isStill() || (stripPress && stripPress.moved)) return; /* Video mode hides it; a tile being dragged keeps its place */
+  const box = $('#stripTiles');
+  $('#strip').classList.toggle('empty', !list.length);
+  $('#stripAll').hidden = list.length < 2; /* Save all: two or more pictures */
+  const have = new Map([...box.children].map(el => [el.dataset.id, el]));
+  list.forEach((f, i) => {
+    let el = have.get(f.id); have.delete(f.id);
+    if (!el) el = picTile(f.id);
+    const good = picReadable(f), url = good ? picThumb(f) : null, n = String(i + 1), img = $('img', el), pick = $('.pick', el), more = $('.more', el);
+    putText($('.num', el), n);
+    el.classList.toggle('bad', !good); el.classList.toggle('new', f.id === picFlash); el.classList.toggle('on', f.id === looking);
+    if (url) { if (img.getAttribute('src') !== url) img.setAttribute('src', url); } else if (img.hasAttribute('src')) img.removeAttribute('src');
+    const label = good ? 'Picture ' + n : 'Picture ' + n + ", can't be opened", tip = good ? 'Go back, save or delete' : 'Delete it';
+    if (pick.getAttribute('aria-label') !== label) pick.setAttribute('aria-label', label);
+    if (more.dataset.tip !== tip) more.setAttribute('title', tip);
+    if (more.getAttribute('aria-label') !== label + ': more') more.setAttribute('aria-label', label + ': more');
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+  });
+  for (const el of have.values()) el.remove();
+  if (picScrollTo) {
+    const el = [...box.children].find(x => x.dataset.id === picScrollTo); picScrollTo = null;
+    if (el) { const l = el.offsetLeft, r = l + el.offsetWidth; if (r > box.scrollLeft + box.clientWidth) box.scrollLeft = r - box.clientWidth + 4; else if (l < box.scrollLeft) box.scrollLeft = Math.max(0, l - 4); }
+  }
+}
+function wireStrip() {
+  /* Take picture and Replace act on the live set, so they show it (a picture being looked at gives way first) */
+  const box = $('#stripTiles'), take = () => { if (isStill()) { stopLooking(); takePicture(); } };
+  const rep = () => { if (isStill() && state.fromFrame) { stopLooking(); replacePicture(state.fromFrame); } };
+  $('#cbTake').onclick = take; $('#stripTake').onclick = take;
+  $('#cbReplace').onclick = rep; $('#stripReplace').onclick = rep;
+  $('#lookBack').onclick = () => { if (looking !== null) goBack(looking); };
+  $('#lookSave').onclick = () => { if (looking !== null) savePicture(looking); };
+  $('#stripAll').onclick = saveAllPictures;
+  $('#lookLive').onclick = stopLooking;
+  box.addEventListener('pointerdown', e => {
+    const el = e.target.closest('.ftile');
+    if (e.button !== 0 || !el || e.target.closest('.more')) return;
+    stripPress = { id: el.dataset.id, el, x0: e.clientX, pid: e.pointerId, moved: false };
+  });
+  box.addEventListener('pointermove', e => {
+    const s = stripPress; if (!s || e.pointerId !== s.pid) return;
+    if (!(e.buttons & 1)) { stripEnd(s, false); return; } /* the button was let go somewhere this strip did not hear */
+    if (!s.moved) {
+      if (Math.abs(e.clientX - s.x0) < 5) return;
+      s.moved = true; s.el.classList.add('lift'); hideMenu();
+      try { box.setPointerCapture(e.pointerId); } catch (_) { } /* on the strip, so moving the tile in the list keeps the drag */
+    }
+    const at = [...box.children].find(x => { if (x === s.el) return false; const r = x.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; }) || null;
+    if (s.el.nextElementSibling !== at) box.insertBefore(s.el, at);
+    const r = box.getBoundingClientRect(); /* near an end: the strip scrolls */
+    if (e.clientX < r.left + 28) box.scrollLeft -= 14; else if (e.clientX > r.right - 28) box.scrollLeft += 14;
+  });
+  const stripEnd = (s, drop) => {
+    if (stripPress !== s) return;
+    stripPress = null; if (!s.moved) return;
+    stripClickAt = performance.now(); /* the click that may follow a drag is not a look */
+    s.el.classList.remove('lift');
+    if (!drop || !movePicture(s.id, [...box.children].indexOf(s.el))) renderStrip(); /* not moved after all: the tiles go back in strip order */
+  };
+  const end = (e, drop) => { const s = stripPress; if (s && e.pointerId === s.pid) stripEnd(s, drop); };
+  box.addEventListener('pointerup', e => end(e, true));
+  box.addEventListener('pointercancel', e => end(e, false));
+  box.addEventListener('lostpointercapture', e => end(e, false));
+  /* a press that never became a drag may end anywhere on the page: it is forgotten there (a drag holds the pointer, so its own end comes here) */
+  for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => { const s = stripPress; if (s && !s.moved && e.pointerId === s.pid) stripPress = null; }, true);
+  box.addEventListener('wheel', e => { /* a mouse wheel scrolls the strip sideways when it holds more than it shows */
+    if (e.shiftKey || box.scrollWidth <= box.clientWidth + 1 || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault(); box.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? box.clientWidth : 1);
+  }, { passive: false });
+  box.addEventListener('contextmenu', e => {
+    const el = e.target.closest('.ftile'); if (!el) return;
+    if (stripPress && stripPress.moved) { e.preventDefault(); return; } /* not while a tile is being dragged */
+    e.preventDefault(); showMenu(e.clientX, e.clientY, picMenu(el.dataset.id), $('.pick', el));
+  });
+  box.addEventListener('click', e => {
+    const more = e.target.closest('.more');
+    if (!more) { /* a click on the picture shows it large */
+      const pick = e.target.closest('.pick');
+      if (pick && performance.now() - stripClickAt > 300) lookAt(pick.closest('.ftile').dataset.id);
+      return;
+    }
+    if (menuBtn === more && performance.now() - menuClosedAt < 250) { menuBtn = null; return; }
+    const r = more.getBoundingClientRect();
+    showMenu(r.left, r.top, picMenu(more.closest('.ftile').dataset.id), more);
+    const m = $('#ctxMenu'); m.style.top = Math.max(4, r.top - m.offsetHeight - 4) + 'px'; /* the strip sits at the bottom: the menu opens above the button */
+  });
+}
+
+/* ============================== still mode: the Export step ============================== */
+/* Save picture, Copy picture and the prompt act on the picture on screen: the one being looked at, otherwise the live set. */
+const picOnScreen = () => looking;
+const PIC_FAIL = 'Could not make that picture. Try a smaller export size.';
+const picNo = i => String(i + 1).padStart(2, '0');
+const picFileName = id => nameFrom([id == null ? 'picture' : 'picture-' + picNo(picIndex(id)), state.settings.style]) + '.png';
+/* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
+const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
+let exStillKey = null;
+const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + (pics().length > 1 ? 'a' : '-') + (looking || '') : null;
+
+/* the written prompt of a picture (its id) or of the live set (null); null when that picture can't be drawn right now (its files are still loading) */
+const stillPromptCache = new Map(), stillPrepped = new Set();
+function stillPrompt(id = null) {
+  const f = id == null ? null : pics()[picIndex(id)];
+  if (id != null && !f) return null;
+  const key = f ? f.snap + '|' + f.t + '|' + picAssetRev : 'live|' + editRev + '|' + T;
+  let text = stillPromptCache.get(key);
+  if (text === undefined) {
+    text = f ? withPic(f, () => writeStillPrompt(f.t)) : writeStillPrompt(T);
+    if (text == null) return null;
+    if (stillPromptCache.size > 60) stillPromptCache.clear();
+    stillPromptCache.set(key, text);
+  }
+  return text;
+}
+/* what the prompt box shows: the person's edit, else the picture on screen's written prompt (empty for a moment while its files load) */
+function stillBoxText() {
+  if (stillEdit != null) return stillEdit;
+  const id = picOnScreen(), text = stillPrompt(id);
+  if (text == null && id) {
+    const f = pics()[picIndex(id)];
+    if (f && !stillPrepped.has(f.snap)) { if (stillPrepped.size > 100) stillPrepped.clear(); stillPrepped.add(f.snap); prepPic(f).then(() => { if (looking === id) { propsDirty = true; requestRender(); } }); }
+  }
+  return text == null ? '' : text;
+}
+function propsExportStill(p) {
+  const id = picOnScreen(), f = id ? pics()[picIndex(id)] : null, own = f && picState(f), many = pics().length > 1;
+  const ch = exportChange(own ? own.settings.aspect : null); /* a picture keeps its own shape */
+  p.append(sec('Export', ch.row, ch.fmt));
+  exStillKey = stillExportKey();
+  const due = exNoteDue() ? h('div', { class: 'row', style: 'gap:6px 8px;flex-wrap:wrap;margin:0 0 8px' }, h('span', { id: 'xsNote', class: 'note grow', style: 'margin:0' }, 'The set on stage is not in a picture yet.'), h('button', { id: 'xsTake', style: 'flex:none', onclick: () => takePicture() }, 'Take picture')) : null;
+  p.append(sec('Pictures', due, h('div', { class: 'expgrid' },
+    many ? h('button', { id: 'xsAll', class: 'primary wide', onclick: saveAllPictures, title: 'Every picture as a PNG, plus the prompts, in one zip' }, 'Save all pictures (zip)') : null,
+    h('button', { id: 'xsSave', class: many ? '' : 'primary', onclick: () => savePicture(picOnScreen()) }, 'Save picture'),
+    h('button', { id: 'xsCopy', onclick: copyPicture }, 'Copy picture'),
+    many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
+  const box = h('textarea', { class: 'promptbox', spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
+  box.value = stillBoxText();
+  box.addEventListener('input', () => { stillEdit = box.value; });
+  box.addEventListener('keydown', e => e.stopPropagation());
+  p.append(sec('Prompt for the AI model', box,
+    h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
+      h('button', { id: 'xoRewrite', onclick: () => { stillEdit = null; box.value = stillBoxText(); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
+    h('p', { class: 'note' }, 'Written from the picture: framing, lens, who is where, and the light. Edit it freely; your edits stay until the picture changes or you press Rewrite.')));
+}
+/* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
+async function picRender(f) {
+  if (!(await prepPic(f))) return null;
+  const r = withPic(f, () => { const { w, h: hh } = exportSize(), rr = getExportRenderer(w, hh); renderExportFrame(rr, f.t, w, hh); return { w, h: hh, blobP: canvasBlob(rr.domElement) }; });
+  if (!r) return null;
+  const blob = await r.blobP;
+  return blob ? { blob, w: r.w, h: r.h } : null;
+}
+/* Save picture: the live set (id null) or that picture, as a PNG */
+async function savePicture(id = null) {
+  if (practicing) return endPracticeFirst(() => savePicture(id));
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  let blob = null;
+  if (id == null) { try { blob = await renderFrameBlob(T); } catch (e) { console.error(e); } }
+  else {
+    const f = pics()[picIndex(id)]; if (!f) return false;
+    if (!picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
+    const r = await picRender(f); blob = r && r.blob;
+  }
+  if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return false; }
+  await saveFile(picFileName(id), blob);
+  return true;
+}
+/* Copy picture: the picture on screen (Ctrl+C and the Copy button of the picture) */
+function copyPicture() {
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  const id = picOnScreen(); let size = exportSize(), blobP;
+  if (id == null) { try { blobP = renderFrameBlob(T); } catch (e) { toast('Could not render the picture', null, 'bad'); return; } }
+  else {
+    const f = pics()[picIndex(id)]; if (!f) return;
+    blobP = picRender(f).then(r => { if (r) size = { w: r.w, h: r.h }; return r && r.blob; });
+  }
+  copyImage(blobP, 'Picture', () => size, picFileName(id));
+}
+/* Save all pictures (zip): the strip in order as picture-01.png, picture-02.png… plus prompts.txt (the written prompts, never an edit) */
+async function saveAllPictures() {
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  if (!pics().length) return false;
+  const liveOut = liveInPicture() < 0; /* asked at the press: the newest setup is not in the zip */
+  const r = await whileLocked(buildPictureZip);
+  if (!r) return false;
+  const res = await saveFile(nameFrom(['pictures']) + '.zip', r.blob, true);
+  if (res.ok) toast([`Saved ${res.name || nameFrom(['pictures']) + '.zip'}`, r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok');
+  else if (!res.canceled) toast("Couldn't save the file. Try again.", 4000, 'bad');
+  return true;
+}
+const skippedWords = (s, where) => s.length === 1 ? `Picture ${s[0]} could not be made, so it is not in the ${where}.` : `Pictures ${s.slice(0, -1).join(', ')} and ${s[s.length - 1]} could not be made, so they are not in the ${where}.`;
+async function buildPictureZip() {
+  toast('Rendering the pictures…', 8000);
+  const list = pics().slice(), files = [], texts = [], skipped = [];
+  for (const [i, f] of list.entries()) {
+    let r = null, prompt = null;
+    let data = null;
+    try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; if (r && prompt != null) data = new Uint8Array(await r.blob.arrayBuffer()); } catch (e) { console.error(e); }
+    if (!data) { skipped.push(i + 1); continue; } /* named in the red message at the end */
+    files.push({ name: 'picture-' + picNo(i) + '.png', data });
+    texts.push(`Picture ${i + 1}\n${prompt}\n`);
+  }
+  if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
+  files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
+  return { blob: zipStore(files), skipped };
+}
+/* the contact sheet: every picture in its own shape, fitted in a cell, with its number and shot size */
+async function makeStillSheet() {
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (!pics().length) return;
+  const r = await whileLocked(buildStillSheet);
+  if (!r) return;
+  $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'Every picture, in strip order.'; $('#sheetImg').src = r.url; openModal('mSheet');
+  if (r.skipped.length) toast(skippedWords(r.skipped, 'sheet'), null, 'bad');
+}
+async function buildStillSheet() {
+  const list = pics().slice(), cw = 360, ch = 203, pad = 16, top = 34, cap = 28, cols = Math.min(list.length, 3), rows = Math.ceil(list.length / cols), skipped = [];
+  toast('Building the contact sheet…', 8000);
+  await new Promise(r => setTimeout(r, 30));
+  const W = pad * (cols + 1) + cols * cw, H = top + pad + rows * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
+  g.fillText(((state.meta && state.meta.name) || 'Scene') + ' · contact sheet', pad, 24); /* no take name: takes are hidden in Still mode and the pictures may come from several */
+  for (const [i, f] of list.entries()) {
+    const x = pad + (i % cols) * (cw + pad), y = top + pad + Math.floor(i / cols) * (ch + cap + pad);
+    let info = null;
+    try {
+      if (await prepPic(f)) info = withPic(f, () => { /* inside the picture: its own shape, fitted whole in the cell */
+        const ar = arOf(state.settings.aspect), w = Math.max(2, Math.round(Math.min(cw, ch * ar))), hh = Math.max(2, Math.round(w / ar)), rr = getExportRenderer(w, hh);
+        renderExportFrame(rr, f.t, w, hh);
+        g.drawImage(rr.domElement, x + Math.round((cw - w) / 2), y + Math.round((ch - hh) / 2), w, hh);
+        return atTime(f.t, describeShot).split(' · ').slice(0, 2).join(' · ');
+      });
+    } catch (e) { console.error(e); }
+    g.fillStyle = '#e7e9ec'; g.font = '600 16px Segoe UI, Arial, sans-serif'; g.fillText(String(i + 1), x, y + ch + 19);
+    if (info == null) { skipped.push(i + 1); g.fillStyle = '#8f959e'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText("Can't be made", x + 28, y + ch + 19); }
+    else { g.fillStyle = '#c9cdd3'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText(info, x + 28, y + ch + 19); }
+    await new Promise(res => setTimeout(res, 0));
+  }
+  if (skipped.length === list.length) { toast('None of the pictures could be made. Try a smaller export size.', null, 'bad'); return null; }
+  sheetBlob = await canvasBlob(c);
+  if (!sheetBlob) { toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); return null; }
+  return { url: c.toDataURL('image/png'), skipped };
+}
+
 /* ============================== export ============================== */
-function exportSize() {
-  const ar = arOf(state.settings.aspect), L = state.settings.size;
+function exportSize(aspect = state.settings.aspect) {
+  const ar = arOf(aspect), L = state.settings.size;
   let w, hh; if (ar >= 1) { w = L; hh = L / ar; } else { hh = L; w = L * ar; }
   const ev = x => Math.max(2, Math.round(x / 2) * 2);
   return { w: ev(w), h: ev(hh) };
@@ -5421,6 +6304,11 @@ function copyFrame() {
   setPlaying(false);
   let blobP;
   try { blobP = renderFrameBlob(T); } catch (e) { toast('Could not render the frame', null, 'bad'); return; }
+  copyImage(blobP, 'Frame', exportSize, null);
+}
+/* the clipboard part of Copy frame and Copy picture: blobP resolves to the PNG, size() gives its width and height for the message, saveName
+   is the file name "Save as PNG instead" uses (null: a frame's own). word: 'Frame' or 'Picture'. */
+function copyImage(blobP, word, size, saveName) {
   // ClipboardItem is created synchronously inside the click so the browser keeps the user gesture
   let writeP;
   try {
@@ -5428,15 +6316,16 @@ function copyFrame() {
     writeP = navigator.clipboard.write([new ClipboardItem({ 'image/png': blobP })]);
   } catch (e) { writeP = Promise.reject(e); }
   writeP.then(() => {
-    const { w, h: hh } = exportSize();
-    toast(`Frame copied (${w}×${hh}, ${(STYLES.find(x => x[0] === state.settings.style) || STYLES[0])[1]}). Paste it anywhere with Ctrl+V.`, 3500, 'ok');
+    const { w, h: hh } = size();
+    toast(`${word} copied (${w}×${hh}, ${(STYLES.find(x => x[0] === state.settings.style) || STYLES[0])[1]}). Paste it anywhere with Ctrl+V.`, 3500, 'ok');
   }).catch(async () => {
-    const blob = await blobP; if (!blob) { toast('Could not copy the frame', null, 'bad'); return; }
+    const blob = await blobP; if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
     const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-    $('#copyImg').src = url; copyBlob = blob; openModal('mCopy');
+    $('#copyImg').src = url; copyBlob = blob; copyName = saveName; $('#mCopyT').textContent = 'Copy this ' + word.toLowerCase(); $('#copyImg').alt = word === 'Picture' ? 'Current picture' : 'Current camera frame'; openModal('mCopy');
   });
 }
-let copyBlob = null;
+let copyBlob = null, copyName = null;
+const copyOnScreen = () => isStill() ? copyPicture() : copyFrame(); /* Ctrl+C and the Copy button above the picture */
 let exCancel = false, exporting = false;
 async function pickCodec(w, hh, fps) {
   if (typeof VideoEncoder === 'undefined') return null;
@@ -5608,19 +6497,20 @@ function enterPractice(force) {
   catch (e) { console.error('ShotRef: could not make the practice stage', e); return false; }
   flushAutosave(); /* the real scene's pending autosave goes out now: a reload during practice reopens it */
   if (menuOpen()) hideMenu();
-  focusPick = false; canvas.style.cursor = ''; setPlaying(false);
+  stopLooking();
+  focusPick = false; canvas.style.cursor = ''; setPlaying(false); clearKeySel();
   const lt = $('#leftTabs .on');
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
     state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), hi, doc: platform.getDoc(),
-    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', promptEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
+    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', promptEdit, stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
     ed: { p: edCam.position.clone(), tg: edControls.target.clone() },
     top: { init: topInit, p: topCam.position.clone(), zoom: topCam.zoom, tg: topControls.target.clone() },
   };
   platform.hold(true);
   snapHold = true; /* the undo pool must keep the real history's take copies: the practice history refers to none of them */
   try {
-    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; shotEditId = null; setTime(0);
+    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0);
     groundDirty = false; groundMigrate.clear();
     hist = [snapshot()]; histDoc = [practicing.doc]; hi = 0; /* undo stops here */
     resetEditorCam(); topInit = false;
@@ -5637,7 +6527,7 @@ function leavePractice() {
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
   focusPick = false; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
-  state = p.state; assets = p.assets; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; shotEditId = p.shotEditId; setTime(p.T);
+  state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T);
   hist = p.hist; histDoc = p.histDoc; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
   edCam.position.copy(p.ed.p); edControls.target.copy(p.ed.tg);
@@ -5671,7 +6561,7 @@ function runStops(stops, opts = {}) {
   if (openModals().length) { toast('Close the open window first.', null, 'bad'); return null; }
   const { onEnd, canKey, ui, interactive } = opts;
   /* Esc goes to the app first when it has something to cancel */
-  const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || (canKey ? canKey(e) : false));
+  const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || !!looking || (canKey ? canKey(e) : false));
   tourHandle = runTour({ stops, ui: ui || TOUR_COPY.ui, interactive: !!interactive, canKey: appCanEsc, paused: () => openModals().length > 0, onEnd: reason => { tourHandle = null; requestRender(); if (onEnd) onEnd(reason); } });
   requestRender();
   return tourHandle;
@@ -5743,8 +6633,12 @@ const tourRefusal = () => exporting ? 'Wait for the export to finish.' : openMod
 /* The one way to start a tour: 'basic' or 'hands'. opts.firstRun: the Start a shot picker follows the tour. */
 function startTour(kind, opts = {}) {
   const firstRun = !!opts.firstRun;
+  stopLooking(); /* a tour shows the live screen */
   /* a tour is already running: leave it exactly as it is */
   if (tourActive() || practicing) { toast(TOUR_COPY.ui.busy, null, 'bad'); if (firstRun) openStarters(true); return null; }
+  /* the quick tour describes the Video screen: in Still mode it runs there and puts Still back when it ends (not after Open, New...: that project has its own mode) */
+  const wasStill = kind !== 'hands' && isStill();
+  if (wasStill) { tourStill = true; if (!setStill(false)) { tourStill = false; if (firstRun) openStarters(true); return null; } }
   if (kind === 'hands') {
     if (!enterPractice()) { toast(tourRefusal(), null, 'bad'); if (firstRun) openStarters(true); return null; }
     const tab = getPref('leftTab', undefined); /* the tour's Add and Scene steps save the remembered tab: put it back */
@@ -5765,6 +6659,8 @@ function startTour(kind, opts = {}) {
   const handle = runStops(basicStops(), {
     ui: TOUR_COPY.ui,
     onEnd: reason => {
+      tourStill = false; /* cleared on every way the tour ends */
+      if (wasStill && reason !== 'external') setStill(true);
       setLeftTab(tab, false);
       if (reason !== 'external' || foldNavs === navsWas) { leftFold = foldWas; syncFold(); } /* an outside action that navigated decides the fold itself */
       setPref('tourBasicDone', true);
@@ -5773,7 +6669,7 @@ function startTour(kind, opts = {}) {
     },
   });
   /* refused (a dialog is open, an export runs): a first run must still get its picker */
-  if (!handle && firstRun) openStarters(true);
+  if (!handle) { tourStill = false; if (wasStill) setStill(true); if (firstRun) openStarters(true); }
   return handle;
 }
 /* the first-run question and the buttons that start a tour from a dialog: close the dialog first, since a tour will not start over one */
@@ -6186,6 +7082,7 @@ function syncTopUI() {
   $('#bGrid').classList.toggle('on', !!state.settings.gridOn);
   $('#bPip').classList.toggle('on', pipOn);
   $('#bSnapGrid').classList.toggle('on', snapOn);
+  syncMode();
   drawGuides();
 }
 function wire() {
@@ -6200,12 +7097,13 @@ function wire() {
   for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, e => { if (ev === 'blur' && e.target !== window) return; if (vpDown) { vpDown = false; requestRender(); } }, true);
   menuButton($('#bAspect'), aspectMenuItems); menuButton($('#bGuides'), guidesMenuItems);
   $$('#stepSeg button').forEach(b => b.onclick = () => goStep(b.dataset.step));
+  $$('#modeSeg button').forEach(b => b.onclick = () => setStill(b.dataset.mode === 'still'));
   if (platform.kind === 'desktop') { /* the Windows File menu does this job, and Help lives in the Windows menu bar */
     $('#bFile').style.display = 'none';
     $('#bMenu').setAttribute('aria-label', 'Settings and Advanced mode'); $('#bMenu').setAttribute('title', 'Settings and Advanced mode');
   }
   $$('[data-where]').forEach(e => { e.textContent = whereSaved(); });
-  menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes();
+  menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes(); wireStrip();
   $('#bTracks').onclick = () => { tracksMode = tracksOpen() ? 'closed' : 'open'; syncTracks(); uiDirty = true; requestRender(); };
   const pn = $('#projName');
   pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = (state.meta && state.meta.name) || ''; pn.blur(); } });
@@ -6222,14 +7120,14 @@ function wire() {
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
   $('#stHelp').onclick = () => { closeModal($('#stHelp')); openModal('mHelp'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
-  $('#cbCopy').onclick = copyFrame; $('#exCopy').onclick = copyFrame;
-  $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
+  $('#cbCopy').onclick = copyOnScreen; $('#exCopy').onclick = copyFrame;
+  $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(copyName || outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
   $('#bFocus').onclick = focusSel;
   $('#bCamHere').onclick = camToEditorView;
   $('#bPip').onclick = () => { pipOn = !pipOn; syncTopUI(); };
-  $('#bSplit').onclick = () => setLayout(layout === 'split' ? 'single' : 'split');
+  $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
   $('#pipFrame').onclick = () => navView('camera');
   $('#bPlay').onclick = () => { if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
@@ -6245,7 +7143,7 @@ function wire() {
     else if (v > 120) toast('120 s is the maximum shot length, so it was set to 120 s.', 3500);
     setDuration(v);
   };
-  $('#inFps').onchange = e => { if (exporting) return; state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); changed(true, true); };
+  $('#inFps').onchange = e => { if (exporting) return; clearKeySel(); state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); changed(true, true); };
   for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') e.target.blur(); });
   // files
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };
@@ -6266,6 +7164,7 @@ function wire() {
   vpEl.addEventListener('drop', async e => {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
+    if (hasFiles(e)) stopLooking(); /* it lands on the live set, which then shows */
     for (const f of e.dataTransfer.files) {
       if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f);
       else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f); else await importImage(f); }
@@ -6348,7 +7247,7 @@ function wire() {
       drag = { kind: 'rot', id: selected, multi: isMulti(), items: dragItems(), py: y, cx: ringGrp.position.x, cz: ringGrp.position.z, a0: Math.atan2(g.x - ringGrp.position.x, g.z - ringGrp.position.z), yaw0: v.group.rotation.y * R2D };
       let off = 0;
       for (const it of drag.items) { const q = getObj(it.id); if (q.opts.faceTravel && q.keys.length > 1) { q.opts.faceTravel = false; off++; } }
-      if (off) toast('Turning by hand, so "face the way they travel" is now off');
+      if (off && !isStill()) toast('Turning by hand, so "face the way they travel" is now off');
     } else if (hit.id === 'lift') {
       /* the white arrow raises what floats (or the shot camera): a vertical plane facing the viewer through it turns mouse height into metres */
       if (selected === 'camera') {
@@ -6597,6 +7496,14 @@ function wire() {
     /* a focused dropdown outside dialogs: the shortcut runs, but the browser's type-ahead must not change its choice */
     if (ae && ae.tagName === 'SELECT' && e.key.length === 1 && !e.ctrlKey && !e.metaKey) e.preventDefault();
     const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+    /* looking at a picture: only Esc, Left, Right, undo, redo, save, copy and the step keys work, so no key edits the hidden live set.
+       Esc closes an open dialog first (above), then an open menu, then leaves looking (placing and path drawing ended when looking began). */
+    if (looking) {
+      if (ctrl) { if (!(k === 'z' || k === 'y' || k === 's' || (k === 'c' && !e.shiftKey))) { if ('odagl'.includes(k)) e.preventDefault(); return; } }
+      else if (k === 'escape') { if (menuOpen()) hideMenu(true); else stopLooking(); return; }
+      else if (k === 'arrowleft' || k === 'arrowright') { e.preventDefault(); lookStep(k === 'arrowright' ? 1 : -1); return; }
+      else if (!((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey)) return;
+    }
     if (ctrl) {
       if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
@@ -6606,7 +7513,7 @@ function wire() {
       else if (k === 'a') { e.preventDefault(); selectAll(); }
       else if (k === 'g') { e.preventDefault(); if (e.shiftKey) ungroupSel(); else groupSel(); }
       else if (k === 'l') { e.preventDefault(); const l = targetObjs(); if (l.length) lockObjs(l, !l.every(o => o.locked)); }
-      else if (k === 'c' && !e.shiftKey && !(window.getSelection && String(window.getSelection()))) { e.preventDefault(); copyFrame(); }
+      else if (k === 'c' && !e.shiftKey && !(window.getSelection && String(window.getSelection()))) { e.preventDefault(); copyOnScreen(); }
       return;
     }
     if (camPane() && 'wasdqe'.includes(k) && k.length === 1) { flyKeys.add(k); if (e.shiftKey) flyKeys.add('shift'); e.preventDefault(); return; }
@@ -6614,6 +7521,8 @@ function wire() {
     if (pathMode && (k === 'enter')) { finishPath(); return; }
     if (pathMode && (k === 'backspace' || k === 'delete')) { e.preventDefault(); removePathPoint(); return; }
     if (rec && k !== ' ') return;
+    /* Still mode has no time: play, key, start, end and the frame steps do nothing */
+    if (isStill() && (k === ' ' || k === 'k' || k === 'home' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
     if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); }
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
@@ -6623,9 +7532,9 @@ function wire() {
     else if ((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey) goStep(['build', 'frame', 'export'][+k - 1]);
     else if (k === 'k') addKeySel();
     else if (k === 'f') focusSel();
-    else if (k === 'p') exportPNG(T);
-    else if (k === 'delete' || k === 'backspace') deleteSel();
-    else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else select(null); }
+    else if (k === 'p') { if (isStill()) savePicture(picOnScreen()); else exportPNG(T); }
+    else if (k === 'delete' || k === 'backspace') { if (keySel.length) { e.preventDefault(); removeSelectedKeys(); } else deleteSel(); } /* picked keys go; the selected item is only deleted when no key is picked */
+    else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else if (keySel.length) clearKeySel(); else select(null); }
     else if (k === 'home') setTime(0);
     else if (k === 'end') setTime(lastT());
     else if (k === 'arrowright' || k === '.') { e.preventDefault(); setTime(clamp(snapT(T + (e.shiftKey ? 10 : 1) / state.settings.fps), 0, lastT())); }
@@ -6706,7 +7615,7 @@ function boot() {
       /* a hands-on tour may be running: the files belong to the real scene it set aside, not to the practice stage */
       if (practicing) practicing.assets = { ...practicing.assets, ...got };
       else {
-        assets = { ...assets, ...got };
+        assets = { ...assets, ...got }; picAssetRev++;
         try { syncScene(); } catch (e) { console.error('ShotRef: could not rebuild the restored photos and models', e); }
         editRev++; uiDirty = true; propsDirty = true; requestRender();
       }
@@ -6727,12 +7636,17 @@ function boot() {
   });
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
-  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null }; }, ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null }; }, ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
+    /* still mode and the film strip */
+    still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture,
+      thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft, look: lookAt, looking: () => looking, stopLooking, goBack,
+      prompt: stillPrompt, save: savePicture, saveAll: saveAllPictures, copy: copyPicture, sheet: makeStillSheet, onScreen: picOnScreen },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
+    keySel: () => keySel.map(s => ({ ...s })),
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },
     /* batch F (camera UX and light) hooks for the smoke test */
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },

@@ -2070,7 +2070,7 @@ check('top bar: brand mark and wordmark stay, the artifact dot does not come bac
 
 check('File menu has New, Open, Save, Save as and Export, and the old top bar buttons are gone', async ({ open }) => {
   const p = await open();
-  for (const id of ['bNew', 'bOpen', 'bSave', 'bHelp', 'bCopy', 'bSnap', 'modeSeg', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
+  for (const id of ['bNew', 'bOpen', 'bSave', 'bHelp', 'bCopy', 'bSnap', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
   await p.click('#bFile');
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent));
   for (const w of ['new=New', 'open=Open', 'save=Save', 'saveas=Save as', 'export=Export']) ok(items.some(i => i.startsWith(w)), 'File menu lacks ' + w + ' (has ' + items.join(', ') + ')');
@@ -7958,5 +7958,2182 @@ check('handles: paths say start and end (green dot, white dots between, red arro
   await p.evaluate(i => window.__shotref.select(i), box); await settle(p, 300);
   h = await handles(p);
   ok(h.op.length === 3 && h.op[0].kind === 'dot' && h.op[0].color === '#4cd964' && h.op[1].kind === 'dot' && h.op[1].color === '#ffffff' && h.op[2].kind === 'arrow' && h.op[2].color === '#ff4d4d', 'the box path has the same markers: ' + JSON.stringify(h.op));
+  noErrors(p);
+});
+
+/* ---- still mode: the data (mode field, pictures, undo by reference, used assets) ---- */
+const stillMode = p => p.evaluate(() => { const S = window.__shotref; return { on: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), field: 'still' in S.state }; });
+const picList = p => p.evaluate(() => (window.__shotref.state.frames || []).map(f => ({ id: f.id, snap: f.snap, t: f.t })));
+const keyZ = async (p, redo) => { await blurAll(p); await p.keyboard.press(redo ? 'Control+y' : 'Control+z'); await p.waitForTimeout(80); };
+const histAt = p => p.evaluate(() => { const S = window.__shotref; return { at: S.history.at, n: S.history.length, dirty: S.docInfo().dirty }; });
+const nudgeCam = p => p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f += 5; S.changed(true, true); });
+check('still: the mode is saved with the project and is never an undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 900);
+  const h0 = await histAt(p);
+  ok(!h0.dirty, 'setup: a fresh project is marked unsaved');
+  ok(await p.evaluate(() => window.__shotref.still.set(true)) === true, 'set(true) was refused');
+  const h1 = await histAt(p);
+  ok(h1.at === h0.at && h1.n === h0.n && !h1.dirty, 'switching made an undo step or an unsaved mark: ' + JSON.stringify([h0, h1]));
+  let m = await stillMode(p);
+  ok(m.on && m.cls && m.field, 'not in Still mode: ' + JSON.stringify(m));
+  ok(await p.evaluate(() => window.__shotref.stateForSave().still === true), 'the mode is not in the saved project');
+  await addBoxes(p, 1); await keyZ(p);
+  m = await stillMode(p); ok(m.on && m.cls, 'undo changed the mode: ' + JSON.stringify(m));
+  await keyZ(p, true);
+  m = await stillMode(p); ok(m.on && m.cls, 'redo changed the mode: ' + JSON.stringify(m));
+  await settle(p, 900);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500);
+  m = await stillMode(p); ok(m.on && m.cls, 'the autosave did not bring Still mode back: ' + JSON.stringify(m));
+  ok(await p.evaluate(() => window.__shotref.still.set(false)) === true, 'set(false) was refused');
+  m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'Video mode keeps the field: ' + JSON.stringify(m));
+  await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.loadStarter('dialogue'); }); await settle(p, 400);
+  m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'a starter set opened in Still mode: ' + JSON.stringify(m));
+  await p.evaluate(() => window.__shotref.still.set(true));
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind="empty"]');
+  await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length === 0), 'setup: File > New did not open the empty stage');
+  m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'File > New opened in Still mode: ' + JSON.stringify(m));
+  noErrors(p);
+});
+check('still: switching modes changes nothing in the project besides the mode field', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.newShot(); S.setT(1.5); S.still.take(); }); await settle(p, 300);
+  const text = () => p.evaluate(() => { const { still, ...rest } = window.__shotref.stateForSave(); return JSON.stringify(rest); });
+  const before = await text(), h0 = await histAt(p);
+  ok(await p.evaluate(() => window.__shotref.state.takes.length === 2 && window.__shotref.state.shots.length === 2 && window.__shotref.state.frames.length === 1), 'setup: no second take, shot or picture');
+  await p.click('#bPlay'); await settle(p, 150);
+  ok(await p.evaluate(() => window.__shotref.playing), 'setup: playback did not start');
+  ok(await p.evaluate(() => window.__shotref.still.set(true)), 'set(true) was refused');
+  ok(!(await p.evaluate(() => window.__shotref.playing)), 'switching did not stop playback');
+  await settle(p, 300);
+  ok(await text() === before, 'Still mode changed the project');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  ok(await text() === before, 'switching back changed the project');
+  const h1 = await histAt(p);
+  ok(h1.at === h0.at && h1.n === h0.n, 'switching made undo steps: ' + JSON.stringify([h0, h1]));
+  noErrors(p);
+});
+check('still: the switch is refused during an export and during a recording', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 640; s.duration = 1; window.__shotref.changed(true); });
+  const r = await p.evaluate(() => { const S = window.__shotref; S.exportVideo(); const ok = S.still.set(true); const t = document.querySelector('#toast'); return { ok, text: t.textContent, bad: t.classList.contains('bad'), on: S.still.on() }; });
+  ok(r.ok === false && !r.on, 'switched during an export: ' + JSON.stringify(r));
+  ok(r.text === 'Wait for the export to finish.' && r.bad, 'export message: ' + JSON.stringify(r));
+  await p.waitForFunction(() => window.__shotref.still.set(true), null, { timeout: 50000, polling: 300 });
+  ok(await p.evaluate(() => window.__shotref.still.on() && window.__shotref.still.set(false)), 'the switch did not work after the export');
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300);
+  const q = await p.evaluate(() => { const S = window.__shotref; document.querySelector('#cbRec').click(); const ok = S.still.set(true); const t = document.querySelector('#toast'); return { ok, text: t.textContent, bad: t.classList.contains('bad'), on: S.still.on() }; });
+  ok(q.ok === false && !q.on, 'switched during a recording: ' + JSON.stringify(q));
+  ok(q.text === 'Finish the recording first.' && q.bad, 'recording message: ' + JSON.stringify(q));
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  noErrors(p);
+}, { timeout: 80000 });
+check('still: take, replace, delete and reorder are undo steps and undo, redo return each exactly', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const steps = [{ frames: await picList(p), label: null, from: null }];
+  const step = async (fn, label) => {
+    const at0 = (await histAt(p)).at;
+    await p.evaluate(fn); await settle(p, 120);
+    ok((await histAt(p)).at === at0 + 1, (label || 'edit') + ' is not one undo step');
+    steps.push({ frames: await picList(p), label, from: await p.evaluate(() => window.__shotref.state.fromFrame || null) });
+  };
+  const moveBox = () => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'box'); o.base.p = [o.base.p[0] + 0.7, o.base.p[1], o.base.p[2]]; S.changed(true, true); };
+  await step(() => window.__shotref.still.take(), 'take picture');
+  await step(moveBox, null);
+  await step(() => { window.__shotref.setT(0.5); window.__shotref.still.take(); }, 'take picture');
+  await step(moveBox, null);
+  await step(() => window.__shotref.still.replace(window.__shotref.state.frames[1].id), 'replace picture 2');
+  await step(() => window.__shotref.still.take(), 'take picture');
+  await step(() => { const f = window.__shotref.state.frames; window.__shotref.still.move(f[2].id, 0); }, 'reorder pictures');
+  await step(() => window.__shotref.still.del(window.__shotref.state.frames[1].id), 'delete picture');
+  await step(() => window.__shotref.still.load(window.__shotref.state.frames[1].id), "go back to picture 2's setup");
+  const fin = steps[steps.length - 1];
+  ok(fin.frames.length === 2 && fin.from === fin.frames[1].id, 'setup: ' + JSON.stringify(fin.frames.map(f => f.id)) + ' from ' + fin.from);
+  ok(steps[5].frames[1].snap !== steps[4].frames[1].snap && steps[5].frames[1].id === steps[4].frames[1].id, 'replace did not change the copy');
+  ok(steps[7].frames.map(f => f.id).join() === [steps[6].frames[2], steps[6].frames[0], steps[6].frames[1]].map(f => f.id).join(), 'reorder: wrong order');
+  for (let i = steps.length - 1; i > 0; i--) {
+    await keyZ(p);
+    ok(canon(await picList(p)) === canon(steps[i - 1].frames), 'undo of step ' + i + ' (' + steps[i].label + ') gives other pictures');
+    ok((await p.evaluate(() => window.__shotref.state.fromFrame || null)) === steps[i - 1].from, 'undo of step ' + i + ': wrong "from picture"');
+    if (steps[i].label) { const t = await toastText(p); ok(t === 'Undo: ' + steps[i].label, 'undo toast: ' + t + ', want ' + steps[i].label); }
+  }
+  for (let i = 1; i < steps.length; i++) {
+    await keyZ(p, true);
+    ok(canon(await picList(p)) === canon(steps[i].frames), 'redo of step ' + i + ' (' + steps[i].label + ') gives other pictures');
+    if (steps[i].label) { const t = await toastText(p); ok(t === 'Redo: ' + steps[i].label, 'redo toast: ' + t + ', want ' + steps[i].label); }
+  }
+  ok((await p.evaluate(() => window.__shotref.state.fromFrame)) === fin.from, 'redo lost "from picture"');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: an undo step holds picture copies by reference (60 pictures of a 50-object scene stay small)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  /* the 50 boxes come in one step (a file), so the history has room for 60 more */
+  const boxes = Array.from({ length: 50 }, (_, i) => ({ id: 'b' + i, type: 'box', name: 'Box ' + (i + 1), color: '#888888', opts: {}, base: { p: [i * 0.5, 0, i * 0.3], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true }));
+  await openFile(p, 'boxes.shotref', projectText({ objects: boxes }));
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 50);
+  await settle(p, 200);
+  const at0 = (await histAt(p)).at;
+  /* every picture differs (one box moved a little each time), so the pool holds 60 copies */
+  await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 60; i++) { S.state.objects[3].base.p[0] = 10 + i * 0.01; S.still.take(); } });
+  const m = await p.evaluate(() => { const S = window.__shotref; return { step: S.history.bytes, full: JSON.stringify(S.state).length, live: JSON.stringify({ ...S.state, frames: undefined }).length, n: S.state.frames.length, pool: S.snapPoolSize() }; });
+  ok(m.n === 60 && m.full > 20 * m.live && m.pool >= 60, 'setup: ' + JSON.stringify(m));
+  ok(m.step < 1.5 * m.live, 'an undo step holds the picture copies: ' + JSON.stringify(m));
+  const at1 = (await histAt(p)).at;
+  ok(at1 === at0 + 60, 'not one step per picture: ' + (at1 - at0));
+  for (let i = 0; i < 60; i++) await keyZ(p);
+  ok(await p.evaluate(() => !window.__shotref.state.frames), 'undoing all 60 left pictures');
+  const pruned0 = await p.evaluate(() => window.__shotref.snapPruned());
+  await addBoxes(p, 1);
+  const pruned1 = await p.evaluate(() => window.__shotref.snapPruned());
+  ok(pruned1 > pruned0, 'the cut-off pictures stay in the undo pool: ' + pruned0 + ' -> ' + pruned1);
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: loading a picture\'s setup keeps the strip, the takes, the project name and the mode; nothing moves', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.fill('#projName', 'Chase'); await blurAll(p); await settle(p, 100);
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.still.set(true); S.setT(1); });
+  const poseAll = () => p.evaluate(() => { const S = window.__shotref; return { T: S.T, objs: Object.fromEntries(S.state.objects.map(o => [o.id, S.evalObj(o, S.T)])), cam: S.evalCam(S.T) }; });
+  const shot = await poseAll();
+  const id = await p.evaluate(() => window.__shotref.still.take().id);
+  await p.evaluate(() => { const S = window.__shotref; S.still.take(); S.state.objects[0].base.p[0] += 2; S.state.objects.pop(); S.addObject('box'); S.changed(true, true); S.setT(2.5); });
+  await settle(p, 300);
+  const before = await stateOf(p);
+  ok(await p.evaluate(i => window.__shotref.still.load(i), id), 'load refused');
+  await settle(p, 300);
+  const after = await stateOf(p), now = await poseAll();
+  ok(Math.abs(now.T - 1) < 1e-9, 'the playhead is not at the picture\'s time: ' + now.T);
+  ok(Object.keys(now.objs).sort().join() === Object.keys(shot.objs).sort().join(), 'other items than in the picture');
+  for (const [k, v] of Object.entries(shot.objs)) ok(canon(now.objs[k]) === canon(v), 'item ' + k + ' moved: ' + JSON.stringify([v.p, now.objs[k].p]));
+  ok(canon(now.cam) === canon(shot.cam), 'the camera moved');
+  ok(canon(after.frames) === canon(before.frames), 'the strip changed');
+  ok(canon(after.takes) === canon(before.takes) && after.takeId === before.takeId, 'the takes changed');
+  ok(after.meta && after.meta.name === 'Chase' && canon(after.meta) === canon(before.meta), 'the project name changed: ' + JSON.stringify(after.meta));
+  ok(after.still === true && (await stillMode(p)).cls, 'the mode changed');
+  ok(after.fromFrame === id, 'fromFrame: ' + after.fromFrame);
+  ok(await p.evaluate(() => window.__shotref.selection.length === 0 && !window.__shotref.selected), 'the selection was kept');
+  noErrors(p);
+});
+check('still: the live set is "in a picture" by content, not by an edit counter', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const inPic = () => p.evaluate(() => window.__shotref.still.inPicture());
+  for (const kind of ['dialogue', 'walktalk', 'room', 'cafe', 'street', 'marks', 'empty']) {
+    await p.evaluate(k => window.__shotref.loadStarter(k), kind); await settle(p, 300);
+    ok(await inPic() === -1, kind + ': in a picture with no pictures');
+    const a = await p.evaluate(() => window.__shotref.still.take().id);
+    ok(await inPic() === 0, kind + ': not in the picture just taken');
+    await nudgeCam(p); await settle(p, 100);
+    ok(await inPic() === -1, kind + ': still in a picture after an edit');
+    await keyZ(p); await settle(p, 100);
+    ok(await inPic() === 0, kind + ': undo did not bring the picture back');
+    await nudgeCam(p); await p.evaluate(() => window.__shotref.setT(0.25));
+    const b = await p.evaluate(() => window.__shotref.still.take().id);
+    ok(await inPic() === 1, kind + ': not in the second picture');
+    await p.evaluate(() => window.__shotref.setT(0.5));
+    ok(await inPic() === -1, kind + ': in a picture at another time');
+    await p.evaluate(i => window.__shotref.still.load(i), a); await settle(p, 200);
+    ok(await inPic() === 0, kind + ': after going back to picture 1: ' + await inPic());
+    await p.evaluate(i => window.__shotref.still.load(i), b); await settle(p, 200);
+    ok(await inPic() === 1, kind + ': after going back to picture 2: ' + await inPic());
+  }
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.size = s.size === 1280 ? 1920 : 1280; s.style = 'clay'; s.guides = 'center'; s.exportGrid = !s.exportGrid; s.gridOn = !s.gridOn; S.changed(true, true); S.still.set(true); S.setT(0.25); /* a set that never changes is at 0 s in Still mode, so the picture's moment is put back by hand */ });
+  ok(await inPic() === 1, 'output settings or the mode count as a change');
+  await p.evaluate(() => window.__shotref.still.set(false));
+  ok(await inPic() === 1, 'the mode counts as a change');
+  await p.evaluate(() => window.__shotref.still.del(window.__shotref.state.frames[1].id));
+  ok(await inPic() === -1, 'still in a deleted picture');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: in Still mode undo also returns the playhead a setup was loaded from', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const at = () => p.evaluate(() => window.__shotref.T);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  const id = await p.evaluate(() => { const S = window.__shotref; S.setT(1); return S.still.take().id; });
+  await p.evaluate(() => window.__shotref.setT(3));
+  await p.evaluate(() => window.__shotref.still.set(true));
+  await p.evaluate(i => window.__shotref.still.load(i), id); await settle(p, 150);
+  ok(Math.abs(await at() - 1) < 1e-9, 'going back did not move the playhead to 1: ' + await at());
+  await keyZ(p);
+  ok(Math.abs(await at() - 3) < 1e-9, 'undo did not return the playhead to 3: ' + await at());
+  await keyZ(p, true);
+  ok(Math.abs(await at() - 1) < 1e-9, 'redo did not return the playhead to 1: ' + await at());
+  ok(await p.evaluate(() => !('_t' in window.__shotref.state)), 'the playhead is left in the state');
+  /* Video mode: undo never moves the playhead, as before */
+  await p.evaluate(() => window.__shotref.still.set(false));
+  await p.evaluate(() => window.__shotref.setT(2)); await nudgeCam(p);
+  await p.evaluate(() => window.__shotref.setT(0.5));
+  await keyZ(p);
+  ok(Math.abs(await at() - 0.5) < 1e-9, 'undo moved the playhead in Video mode: ' + await at());
+  await keyZ(p);
+  ok(Math.abs(await at() - 0.5) < 1e-9, 'undo of a Still mode step moved the playhead in Video mode: ' + await at());
+  noErrors(p);
+});
+check('still: switching takes and undo never change the strip\'s owner or the mode', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.still.take(); S.setT(0.5); S.still.take(); S.still.set(true); return S.state.frames.map(f => f.id); });
+  const strip0 = await picList(p);
+  await p.evaluate(i => window.__shotref.still.load(i), ids[0]);
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'setup: no "from picture"');
+  await p.evaluate(() => window.__shotref.newTake(true)); await settle(p, 200);
+  await addBoxes(p, 2);
+  let s = await stateOf(p);
+  ok(canon(await picList(p)) === canon(strip0) && s.still === true, 'a new take changed the strip or the mode');
+  await p.evaluate(id => window.__shotref.switchTake(id), s.takes[0].id); await settle(p, 200);
+  s = await stateOf(p);
+  ok(canon(await picList(p)) === canon(strip0) && s.still === true && (await stillMode(p)).cls, 'a take switch changed the strip or the mode');
+  ok(!('fromFrame' in s), 'a take switch kept "from picture"');
+  for (const t of s.takes) if (typeof t.snap === 'string') { const c = JSON.parse(t.snap); ok(!('frames' in c) && !('still' in c) && !('fromFrame' in c), 'a take copy holds ' + Object.keys(c).filter(k => ['frames', 'still', 'fromFrame'].includes(k)).join()); }
+  for (const f of strip0) { const c = JSON.parse(f.snap); ok(!('frames' in c) && !('still' in c) && !('fromFrame' in c) && !('takes' in c) && !('meta' in c), 'a picture copy holds more than the scene'); }
+  for (let i = 0; i < 5; i++) {
+    await keyZ(p);
+    ok(canon(await picList(p)) === canon(strip0) && (await stillMode(p)).on && (await stillMode(p)).cls, 'undo ' + (i + 1) + ' changed the strip or the mode');
+  }
+  noErrors(p);
+});
+check('still: save then open keeps every picture exactly', async ({ open, freshContext, downloads }) => {
+  const a = await open(); await settle(a, 300);
+  await a.evaluate(() => { const S = window.__shotref; S.still.take(); S.setT(0.75); S.state.camera.base.f = 50; S.changed(true, true); S.still.take(); S.setT(1.25); S.still.take(); const f = S.state.frames; S.still.move(f[2].id, 0); S.still.load(S.state.frames[1].id); S.still.set(true); });
+  await settle(a, 200);
+  const before = await stateOf(a);
+  ok(before.frames.length === 3 && before.fromFrame && before.still === true, 'setup: ' + JSON.stringify([before.frames.length, before.fromFrame, before.still]));
+  await fileCmd(a, 'save');
+  const file = await downloads(a).wait('.shotref');
+  const fc = await freshContext(); const b = await fc.open(); await settle(b, 300);
+  await openFile(b, file.name, file.text());
+  await b.waitForFunction(() => window.__shotref.state.frames && window.__shotref.state.frames.length === 3);
+  const after = await stateOf(b);
+  ok(canon(after.frames) === canon(before.frames), 'the pictures changed: ' + JSON.stringify(after.frames.map(f => [f.id, f.t])));
+  ok(after.fromFrame === before.fromFrame, 'fromFrame lost');
+  ok(after.still === true && (await stillMode(b)).cls, 'the mode was not opened');
+  ok(canon(after) === canon(before), 'saved and reopened project differs');
+  noErrors(b);
+});
+check('still: a photo or model only a picture uses is saved with the project and kept in the autosave', async ({ open, downloads, fixtures }) => {
+  const p = await open(); await settle(p, 900);
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
+  await p.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset);
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+  const ids = await p.evaluate(png => { const S = window.__shotref; S.assets.photo1 = { kind: 'image', name: 'a.png', b64: png, mime: 'image/png' }; S.addObject('image', { asset: 'photo1' }); S.changed(true, true); return [S.state.plate.asset, 'photo1']; }, PNG);
+  await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.still.take(); S.state.plate = null; S.state.objects = S.state.objects.filter(o => !(o.opts && o.opts.asset === 'photo1') && o.asset !== 'photo1'); S.changed(true, true); });
+  ok(await p.evaluate(() => !window.__shotref.state.plate && !window.__shotref.state.objects.some(o => o.type === 'image')), 'setup: the live set still uses them');
+  await fileCmd(p, 'save');
+  const f = JSON.parse((await downloads(p).wait('.shotref')).text());
+  for (const id of ids) ok(f.assets[id], 'the file lost ' + id + ': ' + Object.keys(f.assets));
+  await settle(p, 900);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForFunction(ids => ids.every(id => window.__shotref.assets[id]), ids, { timeout: 8000 }).catch(() => { throw new Error('the autosave did not keep them: ' + ids.join()); });
+  noErrors(p);
+});
+check('still: damaged or foreign frame data is repaired on load', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, N = st => S.normalize({ app: 'ShotRef', state: { camera: { base: JSON.parse(CB), keys: [] }, objects: [], ...st } }).state;
+    const good = { id: 'f1', snap: '{"objects":[]}', t: 1 };
+    return {
+      notList: N({ frames: 'x' }),
+      mixed: N({ frames: [1, null, 'x', [], good, { id: 'f2', snap: 5, t: 0 }, { id: 'f1', snap: 'not json', t: 'soon' }, { snap: '{}', t: NaN }, { id: 'f3', snap: '{}', t: Infinity }] }),
+      stillYes: N({ still: 'yes' }), stillOn: N({ still: true }), stillOff: N({ still: false }),
+      badFrom: N({ frames: [good], fromFrame: 'nope' }), goodFrom: N({ frames: [good], fromFrame: 'f1' }), fromNoFrames: N({ fromFrame: 'f1' }),
+      empty: N({ frames: [] }), plain: N({}),
+    };
+  }, CAM_BASE);
+  ok(!('frames' in r.notList), 'frames: "x" kept');
+  const m = r.mixed.frames;
+  ok(Array.isArray(m) && m.length === 4, 'mixed entries: ' + JSON.stringify(m));
+  ok(new Set(m.map(f => f.id)).size === 4 && m.every(f => typeof f.id === 'string' && f.id), 'ids not unique: ' + JSON.stringify(m.map(f => f.id)));
+  ok(m[0].id === 'f1' && m[0].snap === '{"objects":[]}' && m[0].t === 1, 'a good entry changed: ' + JSON.stringify(m[0]));
+  ok(m[1].snap === 'not json' && m[1].id !== 'f1' && m[1].t === 0, 'unreadable copy: ' + JSON.stringify(m[1]));
+  ok(m[2].t === 0 && m[3].t === 0 && m[3].id === 'f3', 'bad times: ' + JSON.stringify(m.slice(2)));
+  ok(!('still' in r.stillYes) && r.stillOn.still === true && !('still' in r.stillOff), 'still: ' + JSON.stringify([r.stillYes.still, r.stillOn.still, r.stillOff.still]));
+  ok(!('fromFrame' in r.badFrom) && r.goodFrom.fromFrame === 'f1' && !('fromFrame' in r.fromNoFrames), 'fromFrame: ' + JSON.stringify([r.badFrom.fromFrame, r.goodFrom.fromFrame, r.fromNoFrames.fromFrame]));
+  ok(!('frames' in r.empty), 'an empty strip is kept as a field');
+  ok(!['still', 'frames', 'fromFrame'].some(k => k in r.plain), 'a plain file gained fields: ' + Object.keys(r.plain).join());
+  noErrors(p);
+});
+check('still: a take or picture copy written by 1.8.0 that carries frames inside is read without them', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const cam = { base: JSON.parse(CAM_BASE), keys: [], feel: 'gentle', shake: 0, lookAtId: null, follow: false, dof: { on: false, fstop: 2.8, auto: true } };
+  const scene = n => ({ settings: {}, camera: cam, objects: Array.from({ length: n }, (_, i) => ({ id: 'o' + n + i, type: 'box', name: 'Box ' + i, color: '#888888', opts: {}, base: { p: [i, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true })), plate: null });
+  const foreign = n => JSON.stringify({ ...scene(n), frames: [{ id: 'z1', snap: JSON.stringify(scene(1)), t: 0 }, { id: 'z2', snap: JSON.stringify(scene(2)), t: 0 }], still: true, fromFrame: 'z1' });
+  const file = { app: 'ShotRef', version: 2, state: { ...scene(2), v: 2, frames: [{ id: 'p1', snap: foreign(3), t: 0 }], takes: [{ id: 'ta', name: 'Hero', snap: null }, { id: 'tb', name: 'Alt', snap: foreign(4) }], takeId: 'ta' }, assets: {} };
+  await openFile(p, 'old.shotref', JSON.stringify(file));
+  const own = () => p.evaluate(() => { const S = window.__shotref, st = S.state; return { ids: (st.frames || []).map(f => f.id).join(), still: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), from: st.fromFrame || null, n: st.objects.length }; });
+  let s = await own();
+  ok(s.ids === 'p1' && !s.still && s.n === 2, 'setup: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => window.__shotref.switchTake('tb')), 'the take did not open');
+  s = await own();
+  ok(s.n === 4 && s.ids === 'p1' && !s.still && !s.cls && s.from === null, 'a take copy brought its own strip or mode: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => window.__shotref.still.load('p1')), 'the picture did not open');
+  s = await own();
+  ok(s.n === 3 && s.ids === 'p1' && !s.still && !s.cls && s.from === 'p1', 'a picture copy brought its own strip or mode: ' + JSON.stringify(s));
+  noErrors(p);
+});
+
+/* ---- still mode: the Video | Still switch and what Still mode hides ---- */
+check('still: the Video | Still switch is in the top bar, shows the mode, and fits at 1100 px', async ({ freshContext }) => {
+  for (const [w, h] of [[1440, 900], [1100, 700]]) {
+    const fc = await freshContext({ viewport: { width: w, height: h } });
+    const p = await fc.open(); await settle(p, 600);
+    for (const desktop of [false, true]) { /* the Windows app has no File button */
+      if (desktop) await p.evaluate(() => { document.querySelector('#bFile').style.display = 'none'; });
+      for (const mode of ['video', 'still', 'video']) {
+        await p.click('#modeSeg [data-mode="' + mode + '"]'); await settle(p, 250);
+        const r = await p.evaluate(() => {
+          const S = window.__shotref, seg = document.querySelector('#modeSeg');
+          const rect = el => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
+          const shown = el => !!el && el.getClientRects().length > 0;
+          const parts = ['.brand', '#projName', '#bTake', '#bFile', '.topL .grp', '#stepSeg', '#modeSeg', '#bMenu'].map(s => ({ s, el: document.querySelector(s) })).filter(x => shown(x.el)).map(x => ({ s: x.s, ...rect(x.el) }));
+          const top = rect(document.querySelector('#top')), overlaps = [], cut = [];
+          for (let i = 0; i < parts.length; i++) {
+            const a = parts[i];
+            if (a.l < top.l - 0.5 || a.r > top.r + 0.5 || a.t < top.t - 0.5 || a.b > top.b + 0.5) cut.push(a.s);
+            for (let j = i + 1; j < parts.length; j++) { const b = parts[j]; if (a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5) overlaps.push(a.s + ' x ' + b.s); }
+          }
+          const btns = [...seg.querySelectorAll('button')];
+          return { vis: shown(seg), on: S.still.on(), cls: document.querySelector('#app').classList.contains('still'),
+            pressed: btns.map(b => b.dataset.mode + '=' + b.getAttribute('aria-pressed') + (b.classList.contains('on') ? '+on' : '')).join(),
+            clipped: btns.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.dataset.mode), labels: btns.map(b => b.textContent.trim()).join('|'),
+            icons: btns.map(b => b.querySelectorAll('svg').length).join(), tips: btns.map(b => b.dataset.tip).join('|'), overlaps, cut, parts: parts.map(x => x.s + ':' + Math.round(x.l) + '-' + Math.round(x.r)).join(' '), W: innerWidth };
+        });
+        const where = w + 'x' + h + (desktop ? ' desktop' : ' web') + ' ' + mode + ': ';
+        ok(r.vis, where + '#modeSeg is not visible');
+        ok(r.on === (mode === 'still') && r.cls === (mode === 'still'), where + 'clicking did not switch: ' + JSON.stringify(r));
+        ok(r.pressed === (mode === 'still' ? 'video=false,still=true+on' : 'video=true+on,still=false'), where + 'aria-pressed / the chosen look does not follow: ' + r.pressed);
+        ok(r.labels === 'Video|Still' && r.icons === '1,1', where + 'each segment needs its word and one drawn icon: ' + r.labels + ' ' + r.icons);
+        ok(r.tips === 'Video: blocking and camera moves over time|Still: single pictures, no timeline', where + 'tips: ' + r.tips);
+        ok(!r.clipped.length, where + 'a segment is cut off: ' + r.clipped);
+        ok(!r.overlaps.length && !r.cut.length, where + 'the top bar overlaps or is cut off: ' + JSON.stringify({ o: r.overlaps, c: r.cut, parts: r.parts }));
+      }
+    }
+  }
+});
+check('still: Still mode hides every time control and Video mode shows them again', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setClouds({ cover: 0.5 }); }); await settle(p, 500);
+  const hidden = ['#tlBar', '#tlBody', '#shotBar', '#shotSide', '#bTake', '#cbStart', '#cbEnd', '#cbRec'];
+  const shownNow = () => p.evaluate(ids => Object.fromEntries(ids.map(s => [s, document.querySelector(s).offsetParent !== null])), hidden);
+  const tabs = () => p.evaluate(() => ({ all: [...document.querySelectorAll('#props > .tabs button')].map(b => b.textContent.trim()).join(','), on: [...document.querySelectorAll('#props > .tabs button.on')].map(b => b.textContent.trim()).join(',') }));
+  const panel = () => p.evaluate(() => document.querySelector('#props').innerText);
+  const camTab = async (tab) => { await p.evaluate(t => { const S = window.__shotref; S.setPref('camTab', t); S.select('camera'); }, tab); await settle(p, 350); };
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 400);
+  await camTab('move');
+  let s = await shownNow();
+  ok(hidden.every(k => s[k]), 'setup: Video mode does not show them all: ' + JSON.stringify(s));
+  let t = await tabs(); ok(t.all === 'Shot,Move,Lens' && t.on === 'Move', 'setup: Video tabs ' + JSON.stringify(t));
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  s = await shownNow(); ok(hidden.every(k => !s[k]), 'Still mode still shows: ' + hidden.filter(k => s[k]).join());
+  t = await tabs(); ok(t.all === 'Shot,Lens' && t.on === 'Shot', 'Still camera tabs: ' + JSON.stringify(t));
+  ok(await p.evaluate(() => window.__shotref.getPref('camTab')) === 'move', 'Still mode changed the remembered tab');
+  await camTab('lens'); t = await tabs(); ok(t.on === 'Lens', 'the Lens tab did not open in Still: ' + JSON.stringify(t));
+  ok(!/Handheld/.test(await panel()), 'Handheld is on the Lens tab in Still mode');
+  /* the step pills and the info pill */
+  const pills = () => p.evaluate(() => [...document.querySelectorAll('#stepSeg button')].map(b => b.dataset.tip).join(' | '));
+  ok(await pills() === 'Add and place people and props (1) | Frame the shot (2) | Pictures to save (3)', 'Still pill tips: ' + await pills());
+  const hud = await p.evaluate(() => document.querySelector('#hud').textContent);
+  ok(hud && !/Dolly|Truck|Crane|Orbit|Pan |Tilt|Zoom|Tracking|move|PLAY|Static/i.test(hud), 'the info pill names a move: ' + hud);
+  /* people and props: no path, key or animation control */
+  const BAD = /path|\bkeys?\b|Animation|Action speed|Actions over time|Arrive|timeline|playhead|\d s\b/i;
+  const ids = await p.evaluate(() => { const S = window.__shotref; const o = S.addObject('box'); S.changed(true); return { person: S.state.objects.find(x => x.type === 'person' && x.keys.length > 1).id, prop: o.id }; });
+  await p.evaluate(() => window.__shotref.setView('editor'));
+  for (const [kind, id] of Object.entries(ids)) {
+    await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, id); await settle(p, 450);
+    const txt = await panel(); ok(!BAD.test(txt), kind + ' panel in Still mode carries a time control: ' + (BAD.exec(txt) || [])[0]);
+    const sb = await p.evaluate(() => [...document.querySelectorAll('#selBar button')].map(b => b.dataset.tip).join('|'));
+    ok(sb && !/path/i.test(sb), kind + ' selection toolbar: ' + sb);
+    const pos = await p.evaluate(i => { const S = window.__shotref, v = S.viewOf(i); return S.project(v.p[0], v.p[1] + 0.8, v.p[2]); }, id);
+    await p.mouse.click(pos[0], pos[1], { button: 'right' }); await settle(p, 250);
+    const menu = await p.evaluate(() => document.querySelector('#ctxMenu').innerText);
+    ok(menu && !/path/i.test(menu), kind + ' right-click menu: ' + menu.replace(/\n/g, ' / '));
+    await p.keyboard.press('Escape'); await settle(p, 100);
+  }
+  /* the Items list shows no key counts */
+  await p.evaluate(() => { document.querySelector('#leftTabs [data-lt="scene"]').click(); }); await settle(p, 300);
+  const kd = await p.evaluate(() => ({ any: !!document.querySelector('#outliner .kd'), shown: [...document.querySelectorAll('#outliner .kd')].filter(e => e.getClientRects().length).length }));
+  ok(kd.any && kd.shown === 0, 'the Items list shows key counts in Still mode (or setup: none exist): ' + JSON.stringify(kd));
+  /* the sky panel */
+  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.setClouds({ cover: 0.5 }); }); await settle(p, 400);
+  ok(!/Drift|frozen sky/.test(await panel()), 'the sky panel names Drift in Still mode');
+  /* back to Video: everything is shown again and the Move tab is back */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.setView('camera'); S.setPref('camTab', 'move'); S.select('camera'); }); await settle(p, 500);
+  s = await shownNow(); ok(hidden.every(k => s[k]), 'Video mode does not show them again: ' + hidden.filter(k => !s[k]).join());
+  t = await tabs(); ok(t.all === 'Shot,Move,Lens' && t.on === 'Move', 'Video tabs after Still: ' + JSON.stringify(t));
+  ok(await pills() === 'Add and place people and props (1) | Frame the shot and set the camera move (2) | Video, frames and images to export (3)', 'Video pill tips: ' + await pills());
+  await camTab('lens'); ok(/Handheld/.test(await panel()), 'Handheld did not come back in Video');
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
+  ok(/Drift/.test(await panel()), 'Drift did not come back in Video');
+  await p.evaluate(i => window.__shotref.select(i), ids.person); await settle(p, 400);
+  ok(/Draw walk path/.test(await panel()), 'Draw walk path did not come back in Video');
+  noErrors(p);
+});
+check('still: no animation word is on screen in Still mode', async ({ open }) => {
+  const WORDS = /\b(Key|Keys|Length|Loop|Play|Record|Tracks|Motion feel|Set start|Set end|Camera move|Walk path|Draw path|Drift|Handheld|fps|\d+(\.\d+)? s)\b/;
+  const p = await open(); await settle(p, 300);
+  const text = () => p.evaluate(() => document.body.innerText);
+  const look = async (what) => { await settle(p, 450); const t = await text(), m = WORDS.exec(t); ok(!m, what + ': "' + (m && m[0]) + '" is on screen: ...' + (m ? t.slice(Math.max(0, m.index - 50), m.index + 40).replace(/\n/g, ' / ') : '')); };
+  const go = (fn, arg) => p.evaluate(fn, arg);
+  for (const project of ['starter', 'walktalk', 'empty']) {
+    if (project === 'walktalk') await go(() => window.__shotref.loadStarter('walktalk'));
+    if (project === 'empty') await go(() => window.__shotref.loadStarter('empty'));
+    await go(() => { const S = window.__shotref; S.still.set(true); S.setClouds({ cover: 0.5 }); S.setView('editor'); S.select(null); });
+    await look(project + ' nothing selected');
+    if (project === 'empty') { await go(() => { const S = window.__shotref; S.setView('camera'); S.select('camera'); }); await look('empty stage, camera'); continue; }
+    const person = await go(() => window.__shotref.state.objects.find(o => o.type === 'person').id);
+    const prop = await go(() => { const S = window.__shotref; const o = S.addObject('box'); S.changed(true); return o.id; });
+    for (const [what, id] of [['person', person], ['prop', prop]]) { await go(i => window.__shotref.select(i), id); await look(project + ' ' + what); }
+    await go(() => window.__shotref.select('sun')); await look(project + ' sun');
+    await go(() => document.querySelector('#leftTabs [data-lt="scene"]').click()); await look(project + ' Items list');
+    await go(() => document.querySelector('#leftTabs [data-lt="add"]').click());
+    await go(() => { const S = window.__shotref; S.select(null); S.setView('top'); }); await look(project + ' top view');
+    for (const tab of ['shot', 'lens']) { await go(t => { const S = window.__shotref; S.setPref('camTab', t); S.setView('camera'); S.select('camera'); }, tab); await look(project + ' camera ' + tab); }
+    await go(() => { const S = window.__shotref; S.select('target'); }); await look(project + ' aim point');
+    await go(() => { const S = window.__shotref; S.still.set(false); S.setView('editor'); S.select(null); });
+  }
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: time shortcuts do nothing in Still mode', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 400);
+  const info = () => p.evaluate(() => { const S = window.__shotref; return { T: S.T, playing: S.playing, keys: S.state.objects.reduce((n, o) => n + o.keys.length, 0) + S.state.camera.keys.length, n: S.state.objects.length, step: S.step, view: S.view, hi: S.history.at }; });
+  const press = async k => { await blurAll(p); await p.keyboard.press(k); await settle(p, 120); };
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setT(1); S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
+  const a = await info(); ok(a.T === 1, 'setup: the playhead is at ' + a.T);
+  for (const k of ['Space', 'k', 'K', 'Home', 'End', 'ArrowRight', 'ArrowLeft', '.', ',', 'Shift+ArrowRight', 'Shift+ArrowLeft']) {
+    await press(k); const b = await info();
+    ok(b.T === a.T && !b.playing && b.keys === a.keys && b.hi === a.hi, k + ' did something in Still mode: ' + JSON.stringify([a, b]));
+  }
+  /* Video mode: the same keys still work */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
+  await press('End'); let c = await info(); ok(c.T > 1, 'setup: End does nothing in Video mode: ' + JSON.stringify(c));
+  await press('Home'); c = await info(); ok(c.T === 0, 'Home does not work in Video mode');
+  await p.evaluate(() => window.__shotref.setT(0.7));
+  await press('K'); c = await info(); ok(c.keys === a.keys + 1, 'K does not set a key in Video mode: ' + JSON.stringify([a, c]));
+  /* the rest still work in Still mode */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); S.select(null); }); await settle(p, 200);
+  await press('2'); ok((await info()).step === 'frame', '2 does not go to Frame in Still mode');
+  await press('3'); ok((await info()).step === 'export', '3 does not go to Export in Still mode');
+  await press('1'); ok((await info()).step === 'build', '1 does not go to Build in Still mode');
+  await press('c'); ok((await info()).view === 'camera', 'C does not open the camera view in Still mode');
+  await press('c'); ok((await info()).view !== 'camera', 'C does not leave the camera view in Still mode');
+  await press('t'); ok((await info()).view === 'top', 'T does not open the top view in Still mode');
+  await press('t');
+  const n0 = (await info()).n;
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[S.state.objects.length - 1].id); }); await blurAll(p);
+  await press('Delete'); ok((await info()).n === n0 - 1, 'Delete does not remove the selection in Still mode');
+  await press('Control+z'); ok((await info()).n === n0, 'Ctrl+Z does not undo in Still mode');
+  ok(await p.evaluate(() => window.__shotref.still.on()), 'the mode changed on the way');
+  noErrors(p);
+});
+check('still: an animated project switched to Still shows the playhead moment and an edit lands as a key there', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
+  const w = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person' && x.keys.length > 1); S.setT(2); return { id: o.id, keys: o.keys.map(k => k.t), at2: S.evalObj(o, 2).p, at0: S.evalObj(o, 0).p }; });
+  ok(Math.abs(w.at2[0] - w.at0[0]) + Math.abs(w.at2[2] - w.at0[2]) > 0.2, 'setup: the walker does not move between 0 and 2 s: ' + JSON.stringify(w));
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state.objects.map(o => o.keys)) + JSON.stringify(window.__shotref.state.camera.keys));
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 500);
+  const shown = await p.evaluate(id => { const S = window.__shotref; return { v: S.viewOf(id).p, e: S.evalObj(S.state.objects.find(o => o.id === id), 2).p, T: S.T }; }, w.id);
+  ok(shown.T === 2 && shown.v.every((x, i) => Math.abs(x - shown.e[i]) < 1e-3), 'the walker is not shown at the playhead moment: ' + JSON.stringify(shown));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state.objects.map(o => o.keys)) + JSON.stringify(window.__shotref.state.camera.keys)) === before, 'switching changed the animation');
+  const moved = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), n = o.keys.length, cur = JSON.parse(JSON.stringify(S.evalObj(o, 2))); cur.p[0] += 1.5; S.writeObj(o, cur, true); S.applyAll(2);
+    return { n, now: o.keys.length, has2: o.keys.some(k => Math.abs(k.t - 2) < 0.02), x: S.evalObj(o, 2).p[0], want: cur.p[0], oldTimes: o.keys.map(k => k.t) }; }, w.id);
+  ok(moved.has2 && moved.now >= moved.n && w.keys.every(t => moved.oldTimes.some(u => Math.abs(u - t) < 1e-6)), 'an edit in Still mode did not land as a key at 2 s: ' + JSON.stringify(moved));
+  ok(Math.abs(moved.x - moved.want) < 0.01, 'the edit did not show at 2 s: ' + JSON.stringify(moved));
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 500);
+  const tl = await p.evaluate(id => { const row = document.querySelector('#tlRows .lab[data-id="' + id + '"]'); const lane = row && row.parentElement.querySelector('.lane'); return { body: document.querySelector('#tlBody').offsetParent !== null, bar: document.querySelector('#tlBar').offsetParent !== null, dias: lane ? lane.querySelectorAll('.dia').length : -1, keys: window.__shotref.state.objects.find(o => o.id === id).keys.length }; }, w.id);
+  ok(tl.body && tl.bar && tl.dias === tl.keys && tl.keys >= moved.now, 'back in Video the timeline does not show the key: ' + JSON.stringify(tl));
+  noErrors(p);
+});
+
+/* ---- still mode: drawing a frame, the film strip, Take picture ---- */
+const shownEl = (p, sel) => p.evaluate(s => { const el = document.querySelector(s); return !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'; }, sel);
+const tilesOf = p => p.evaluate(() => [...document.querySelectorAll('#stripTiles .ftile')].map(t => { const im = t.querySelector('img'), b = t.getBoundingClientRect(); return { id: t.dataset.id, num: (t.querySelector('.num') || {}).textContent, src: im && im.getAttribute('src') || '', cls: t.className, x: b.left + b.width / 2, y: b.top + b.height / 2, l: b.left, r: b.right }; }));
+const thumbOf = (p, id) => p.evaluate(i => window.__shotref.still.thumb(i), id);
+/* every readable picture has its small picture (an unreadable copy has none) */
+const waitThumbs = (p, ms = 20000) => p.waitForFunction(() => { const S = window.__shotref; return S.still.thumbsLeft() === 0 && [...document.querySelectorAll('#stripTiles .ftile:not(.bad) img')].every(i => (i.getAttribute('src') || '').startsWith('data:image/')); }, null, { timeout: ms, polling: 100 });
+/* the colour of one pixel of a data: picture (u, v from 0 to 1) */
+const pixelOf = (p, url, u = 0.5, v = 0.5) => p.evaluate(async ([s, x, y]) => { const im = new Image(); im.src = s; await im.decode(); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0); return [...g.getImageData(Math.min(c.width - 1, Math.floor(c.width * x)), Math.min(c.height - 1, Math.floor(c.height * y)), 1, 1).data].slice(0, 3); }, [url, u, v]);
+const colourGap = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+const menuItems = p => p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.textContent.trim()));
+check('still: Take picture sits above the picture when a pane shows the camera, else at the left end of the strip, never both', async ({ freshContext }) => {
+  for (const [w, h] of [[1440, 900], [1100, 700]]) {
+    const fc = await freshContext({ viewport: { width: w, height: h } });
+    const p = await fc.open(); await settle(p, 500);
+    const put = async (v, split) => {
+      await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 100);
+      if ((await p.evaluate(() => window.__shotref.layout() === 'split')) !== split) await p.click('#bSplit');
+      await p.evaluate(x => window.__shotref.setView(x), v); await settle(p, 350);
+    };
+    for (const mode of [false, true]) {
+      await p.evaluate(m => window.__shotref.still.set(m), mode); await settle(p, 200);
+      for (const [v, split, cam] of [['camera', false, true], ['editor', true, true], ['editor', false, false], ['top', false, false], ['top', true, true]]) {
+        await put(v, split);
+        const where = w + 'x' + h + ' ' + (mode ? 'Still' : 'Video') + ' ' + v + (split ? ' split' : '') + ': ';
+        const cb = await shownEl(p, '#cbTake'), st = await shownEl(p, '#stripTake'), copy = await p.evaluate(() => document.querySelector('#cbCopy').textContent.trim());
+        ok(copy === (mode ? 'Copy picture' : 'Copy frame'), where + 'the copy button reads ' + copy);
+        const copyTip = await p.evaluate(() => document.querySelector('#cbCopy').dataset.tip);
+        ok(copyTip === 'Copy this ' + (mode ? 'picture' : 'frame') + ' to the clipboard (Ctrl+C)', where + 'the copy button\'s tip: ' + copyTip);
+        if (!mode) { ok(!cb && !st, where + 'Take picture is on screen in Video mode: ' + JSON.stringify({ cb, st })); continue; }
+        ok(cb === cam && st === !cam, where + 'want ' + (cam ? '#cbTake' : '#stripTake') + ', got ' + JSON.stringify({ cb, st }));
+        const r = await p.evaluate(() => {
+          const R = s => { const el = document.querySelector(s); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
+          const hit = (a, b) => !!a && !!b && a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
+          const take = R('#cbTake') || R('#stripTake'), strip = R('#strip');
+          return { primaries: [...document.querySelectorAll('#strip .primary, #camBar .primary')].map(e => e.id).sort().join(), both: ['#cbTake', '#stripTake'].every(s => document.querySelector(s).classList.contains('primary')),
+            tools: hit(R('#cbTake'), R('#camTools')), hud: hit(R('#cbTake'), R('#hud')), inWin: !!take && take.l >= 0 && take.t >= 0 && take.r <= innerWidth && take.b <= innerHeight,
+            inStrip: !R('#stripTake') || (take.t >= strip.t - 0.5 && take.b <= strip.b + 0.5), cut: [...document.querySelectorAll('#cbTake, #stripTake')].filter(e => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).length };
+        });
+        ok(r.both && r.primaries === 'cbTake,stripTake', where + 'only the two Take picture buttons may be orange: ' + r.primaries);
+        ok(!r.tools && !r.hud && r.inWin && r.inStrip && !r.cut, where + 'Take picture overlaps or is cut off: ' + JSON.stringify(r));
+      }
+    }
+    noErrors(p);
+  }
+}, { timeout: 90000 });
+check('still: taking a picture adds a numbered tile with its small picture, highlighted for a moment, and says "Picture 3 taken"', async ({ open }) => {
+  const p = await open('app.html'); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); }); await settle(p, 300);
+  for (let i = 0; i < 3; i++) { await p.click('#stripTake'); await settle(p, 120); }
+  const t = await tilesOf(p);
+  ok(t.length === 3 && t.map(x => x.num).join(' ') === '1 2 3', 'tiles: ' + JSON.stringify(t.map(x => x.num)));
+  ok(/\bnew\b/.test(t[2].cls) && !/\bnew\b/.test(t[0].cls), 'the new tile is not the highlighted one: ' + t.map(x => x.cls).join(' | '));
+  const toast = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') }));
+  ok(toast.text === 'Picture 3 taken' && toast.ok, 'toast: ' + JSON.stringify(toast));
+  await p.waitForFunction(() => ![...document.querySelectorAll('#stripTiles .ftile')].some(e => e.classList.contains('new')), null, { timeout: 2000 }).catch(() => { throw new Error('the highlight stays longer than 2 s'); });
+  await p.waitForFunction(() => { const im = [...document.querySelectorAll('#stripTiles .ftile img')]; return im.length === 3 && im.every(i => (i.getAttribute('src') || '').startsWith('data:image/')); }, null, { timeout: 3000 }).catch(() => { throw new Error('the small pictures are not drawn within 3 s'); });
+  ok(await p.evaluate(() => [...document.querySelectorAll('[src], [href]')].every(e => !/^\s*blob:/i.test(e.getAttribute('src') || e.getAttribute('href') || ''))), 'a blob: URL is in the page');
+  noErrors(p, 'strict policy page');
+});
+check('still: an empty strip says "Pictures you take appear here." and nothing else', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const said = () => p.evaluate(() => [...document.querySelector('#strip').children].filter(c => c.id !== 'stripTake' && c.getClientRects().length).map(c => c.innerText.trim()).filter(Boolean));
+  for (const v of ['camera', 'editor']) {
+    await p.evaluate(x => { const S = window.__shotref; S.still.set(true); S.setView(x); }, v); await settle(p, 400);
+    ok(JSON.stringify(await said()) === '["Pictures you take appear here."]', v + ': the empty strip says ' + JSON.stringify(await said()));
+    if (v === 'camera') ok(await p.evaluate(() => document.querySelector('#strip').innerText.trim()) === 'Pictures you take appear here.', 'camera view: the strip shows more than the line');
+  }
+  ok((await tilesOf(p)).length === 0, 'tiles on an empty strip');
+  const id = await p.evaluate(() => window.__shotref.still.take().id); await settle(p, 300);
+  ok(!(await shownEl(p, '#stripEmpty')) && (await tilesOf(p)).length === 1, 'the empty line stays beside a picture');
+  await p.evaluate(i => window.__shotref.still.del(i), id); await settle(p, 300);
+  ok(JSON.stringify(await said()) === '["Pictures you take appear here."]', 'the line did not come back: ' + JSON.stringify(await said()));
+  noErrors(p);
+});
+check('still: small pictures show their own frame, not the live set', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  const ids = await p.evaluate(() => {
+    const S = window.__shotref, o = S.addObject('person', null, false, [0, 0, 0], x => { x.color = '#ff2020'; });
+    const c = S.state.camera; c.base = { p: [0, 1.2, 1.4], tg: [0, 1.2, 0], f: 85, roll: 0, fd: 1.4 }; c.keys = []; S.changed(true, true);
+    S.still.set(true); S.setView('editor');
+    const a = S.still.take().id; o.color = '#2040ff'; S.changed(true, true); const b = S.still.take().id;
+    return { o: o.id, a, b };
+  });
+  await waitThumbs(p);
+  const ta = await thumbOf(p, ids.a), tb = await thumbOf(p, ids.b);
+  ok(ta && tb && ta !== tb, 'the two small pictures are the same');
+  const ca = await pixelOf(p, ta), cb = await pixelOf(p, tb);
+  ok(ca[0] > ca[1] + 60 && ca[0] > ca[2] + 60, 'picture 1 is not red at the centre: ' + ca);
+  ok(cb[2] > cb[0] + 60 && cb[2] > cb[1] + 30, 'picture 2 is not blue at the centre: ' + cb);
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).color = '#20ff20'; S.state.camera.base.f = 24; S.changed(true, true); }, ids.o); await settle(p, 700);
+  ok(await thumbOf(p, ids.a) === ta && await thumbOf(p, ids.b) === tb, 'changing the live set changed a small picture');
+  ok((await tilesOf(p)).every(x => x.src === (x.id === ids.a ? ta : tb)), 'the tiles do not show the small pictures');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'clay'; S.changed(true, true); });
+  await settle(p, 100); await waitThumbs(p);
+  const ra = await thumbOf(p, ids.a), rb = await thumbOf(p, ids.b);
+  ok(ra && rb && ra !== ta && rb !== tb, 'changing the render style did not redraw both');
+  const cc = await pixelOf(p, ra); ok(Math.abs(cc[0] - cc[2]) < 30, 'the clay picture is still coloured: ' + cc);
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: a picture\'s small picture shows a photo and a model only that picture uses', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 900);
+  const b64m = fs.readFileSync(path.join(fixtures, 'cube.glb')).toString('base64'), b64p = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  const file = { app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: { p: [0, 3, 14], tg: [0, 1, 0], f: 35, roll: 0, fd: 14 }, keys: [] },
+    objects: [{ id: 'mod1', type: 'model', name: 'Cube', color: '#ffffff', asset: 'a1', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }], plate: { asset: 'ph1', overlay: 0, export: true, ground: 'shadow' } },
+    assets: { a1: { kind: 'model', name: 'cube.glb', b64: b64m, mime: 'model/gltf-binary' }, ph1: { kind: 'image', name: 'location.jpg', b64: b64p, mime: 'image/jpeg' } } };
+  await openFile(p, 'pm.shotref', JSON.stringify(file));
+  await p.waitForFunction(() => window.__shotref.state.objects.some(o => o.id === 'mod1')); await settle(p, 1500);
+  const ids = await p.evaluate(() => {
+    const S = window.__shotref, P = S.still.take().id;
+    S.state.plate = null; S.changed(true, true); const M = S.still.take().id;
+    S.state.objects = []; S.changed(true, true); const N = S.still.take().id;
+    return { P, M, N };
+  });
+  await settle(p, 1500); /* the autosave and its photos and models are written */
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForFunction(() => window.__shotref.assets.a1 && window.__shotref.assets.ph1, null, { timeout: 8000 }).catch(() => { throw new Error('the photo and model were not restored'); });
+  await settle(p, 600);
+  const live = () => p.evaluate(() => { const S = window.__shotref; return { urls: S.urlCacheIds().sort().join(), state: JSON.stringify(S.state, (k, v) => k === 'still' ? undefined : v), plate: S.state.plate, n: S.state.objects.length }; });
+  const before = await live();
+  ok(before.plate === null && before.n === 0, 'setup: the live set still uses the photo or the model: ' + JSON.stringify([before.plate, before.n]));
+  ok(await p.evaluate(() => window.__shotref.still.thumbsLeft()) === 3, 'setup: small pictures were drawn in Video mode');
+  await p.evaluate(() => window.__shotref.still.set(true));
+  await waitThumbs(p);
+  const th = {}; for (const k of ['P', 'M', 'N']) th[k] = await thumbOf(p, ids[k]);
+  ok(th.P && th.M && th.N, 'a small picture is missing: ' + JSON.stringify(Object.keys(th).filter(k => !th[k])));
+  /* the photo replaces the sky and the floor all round the cube; the cube stands in the middle of the picture */
+  const around = async u => { const out = []; for (const [x, y] of [[0.1, 0.15], [0.3, 0.2], [0.7, 0.2], [0.9, 0.15], [0.1, 0.85], [0.9, 0.85]]) out.push(await pixelOf(p, u, x, y)); return out; };
+  const aP = await around(th.P), aM = await around(th.M), gap = aP.reduce((n, c, i) => n + colourGap(c, aM[i]), 0) / aP.length;
+  ok(gap > 40, 'the photo is not behind picture 1: ' + Math.round(gap) + ' ' + JSON.stringify([aP, aM]));
+  const mid = { M: await pixelOf(p, th.M, 0.5, 0.4), N: await pixelOf(p, th.N, 0.5, 0.4) }; /* the solid 2 m cube, above where its loading placeholder (a 1 m wire box) would be */
+  ok(colourGap(mid.M, mid.N) > 60, 'the model is not in picture 2: ' + JSON.stringify(mid));
+  const after = await live();
+  ok(after.urls === before.urls, 'drawing changed the cached data: URLs: ' + before.urls + ' -> ' + after.urls);
+  ok(after.state === before.state && after.plate === null && after.n === 0, 'drawing changed the live set');
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: drawing small pictures never touches the live scene, undo or autosave', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('camera'); for (let i = 0; i < 8; i++) { S.state.camera.base.f = 30 + i * 3; S.changed(true, true); S.setT(i * 0.4); S.still.take(); } S.setT(1.3); });
+  await waitThumbs(p); await settle(p, 1000);
+  await p.evaluate(() => { window.__collect = () => { const S = window.__shotref; return JSON.stringify({ at: S.history.at, n: S.history.length, dirty: S.docInfo().dirty, rebuilds: S.rebuilds, auto: localStorage.getItem('shotref.autosave'), state: S.state, T: S.T, sel: S.selected, view: S.view,
+    poses: S.state.objects.map(o => ({ id: o.id, v: S.viewOf(o.id), rig: S.rig(o.id) })), seen: [S.project(0, 1, 0), S.project(2, 0.5, -1)], lights: S.lights(), sky: S.sky() }); }; });
+  /* the render style changes without an edit, so every small picture is drawn again and nothing else happens */
+  const r0 = await p.evaluate(() => { const S = window.__shotref, old = S.still.pics().map(f => S.still.thumb(f.id)); S.state.settings.style = 'clay'; return { old, before: window.__collect(), left: S.still.thumbsLeft() }; });
+  ok(r0.left === 8, 'setup: ' + r0.left + ' small pictures to draw, want 8');
+  await waitThumbs(p);
+  const r1 = await p.evaluate(() => { const S = window.__shotref; return { now: S.still.pics().map(f => S.still.thumb(f.id)), after: window.__collect() }; });
+  ok(r1.now.every((u, i) => u && u !== r0.old[i]), 'not every small picture was drawn again');
+  if (r1.after !== r0.before) {
+    const a = JSON.parse(r0.before), b = JSON.parse(r1.after);
+    throw new Error('drawing changed: ' + Object.keys(a).filter(k => JSON.stringify(a[k]) !== JSON.stringify(b[k])).join(', '));
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: twenty pictures scroll sideways and the page stays responsive', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); }); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref;
+    for (let i = 0; i < 20; i++) { S.setT(i * 0.2); S.still.take(); }
+    const seq = [S.still.thumbsLeft()], gaps = []; let last = performance.now();
+    while (S.still.thumbsLeft() > 0 && seq.length < 900) { await new Promise(res => requestAnimationFrame(res)); const now = performance.now(); gaps.push(now - last); last = now; seq.push(S.still.thumbsLeft()); }
+    return { seq, maxGap: Math.max(...gaps) };
+  });
+  const drops = r.seq.slice(1).map((v, i) => r.seq[i] - v);
+  ok(r.seq[0] === 20 && r.seq[r.seq.length - 1] === 0, 'not all drawn: ' + r.seq.slice(0, 5) + ' … ' + r.seq.slice(-3));
+  ok(Math.max(...drops) <= 2, 'more than 2 small pictures were drawn in one frame: ' + Math.max(...drops));
+  ok(r.maxGap < 1000, 'a frame took ' + Math.round(r.maxGap) + ' ms while the small pictures were drawn');
+  await settle(p, 300);
+  const s = await p.evaluate(() => { const b = document.querySelector('#stripTiles'), last = b.lastElementChild.getBoundingClientRect(), box = b.getBoundingClientRect(); return { sw: b.scrollWidth, cw: b.clientWidth, l: last.left, r: last.right, bl: box.left, br: box.right, n: b.children.length }; });
+  ok(s.n === 20 && s.sw > s.cw, 'the strip does not scroll: ' + JSON.stringify(s));
+  ok(s.l >= s.bl - 1 && s.r <= s.br + 1, 'the newest tile is not in view: ' + JSON.stringify(s));
+  /* a mouse wheel over the strip scrolls it sideways */
+  const sl0 = await p.evaluate(() => document.querySelector('#stripTiles').scrollLeft);
+  await p.mouse.move(s.bl + (s.br - s.bl) / 2, (await p.locator('#stripTiles').boundingBox()).y + 30); await p.mouse.wheel(0, -300); await settle(p, 200);
+  const sl1 = await p.evaluate(() => document.querySelector('#stripTiles').scrollLeft);
+  ok(sl1 < sl0 - 100, 'the wheel does not scroll the strip: ' + sl0 + ' -> ' + sl1);
+  ok(await p.evaluate(() => { const b = document.querySelector('#strip').getBoundingClientRect(), t = document.querySelector('#tl').getBoundingClientRect(); return b.bottom <= t.bottom + 0.5 && document.querySelector('#strip').scrollHeight <= document.querySelector('#strip').clientHeight + 1; }), 'the strip grew out of its row');
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: dragging a tile reorders the strip (an undo step); the tile\'s menu and right-click give Go back to this setup, Save picture, Delete', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); return [0, 1, 2].map(i => { S.setT(i); return S.still.take().id; }); });
+  await waitThumbs(p); await settle(p, 300);
+  const order = async () => (await picList(p)).map(f => f.id).join();
+  let t = await tilesOf(p);
+  const h0 = await histAt(p);
+  /* under 5 px is a click: nothing moves */
+  await p.mouse.move(t[0].x, t[0].y); await p.mouse.down(); await p.mouse.move(t[0].x + 3, t[0].y); await p.mouse.up(); await settle(p, 200);
+  ok(await order() === ids.join() && (await histAt(p)).at === h0.at, 'a 3 px drag moved a picture');
+  await p.mouse.move(t[0].x, t[0].y); await p.mouse.down();
+  for (let i = 1; i <= 12; i++) { await p.mouse.move(t[0].x + (t[2].r + 12 - t[0].x) * i / 12, t[0].y); await p.waitForTimeout(16); }
+  await p.mouse.up(); await settle(p, 300);
+  ok(await order() === [ids[1], ids[2], ids[0]].join(), 'dragging picture 1 past picture 3: ' + await order());
+  ok((await histAt(p)).at === h0.at + 1, 'the reorder is not one undo step');
+  t = await tilesOf(p);
+  ok(t.map(x => x.num).join() === '1,2,3' && t.map(x => x.id).join() === [ids[1], ids[2], ids[0]].join(), 'the tiles are not renumbered: ' + JSON.stringify(t.map(x => [x.num, x.id])));
+  await keyZ(p); await settle(p, 100); ok(await order() === ids.join(), 'undo did not bring the order back');
+  await keyZ(p, true); await settle(p, 100); ok(await order() === [ids[1], ids[2], ids[0]].join(), 'redo lost the reorder');
+  const WANT = '["Go back to this setup","Save picture","Delete"]';
+  t = await tilesOf(p);
+  await p.mouse.click(t[1].x, t[1].y, { button: 'right' }); await settle(p, 150);
+  ok(JSON.stringify(await menuItems(p)) === WANT, 'right-click menu: ' + JSON.stringify(await menuItems(p)));
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  await p.mouse.move(t[0].x, t[0].y); await settle(p, 250);
+  const more = p.locator('#stripTiles .ftile').nth(0).locator('button.more');
+  ok(await more.evaluate(b => getComputedStyle(b).opacity) === '1', 'the menu button does not come forward on hover');
+  await more.click(); await settle(p, 150);
+  ok(JSON.stringify(await menuItems(p)) === WANT, 'menu button: ' + JSON.stringify(await menuItems(p)));
+  const s0 = await stateOf(p), h1 = await histAt(p);
+  await p.click('#ctxMenu [data-cmd="picsave"]'); await settle(p, 200);
+  ok(canon(await stateOf(p)) === canon(s0) && (await histAt(p)).at === h1.at, 'Save picture changed the project or made an undo step'); /* it saves a PNG (the Export step's checks read it) */
+  await p.mouse.click(t[2].x, t[2].y, { button: 'right' }); await settle(p, 150);
+  await p.click('#ctxMenu [data-cmd="picback"]'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'Go back to this setup did not load picture 3');
+  t = await tilesOf(p); /* Replace picture 3 now sits beside Take picture, so the tiles moved along */
+  await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
+  await p.click('#ctxMenu [data-cmd="picdel"]'); await settle(p, 300);
+  ok(await order() === [ids[2], ids[0]].join(), 'Delete did not remove picture 1: ' + await order());
+  ok(!(await shownEl(p, '#mConfirm')), 'Delete asked a question');
+  ok(/^Picture 1 deleted/.test(await toastText(p)), 'delete toast: ' + await toastText(p));
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: a picture whose copy can\'t be read shows as unavailable and can only be deleted', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const good = JSON.stringify({ settings: {}, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [], plate: null });
+  await openFile(p, 'bad.shotref', projectText({ still: true, frames: [{ id: 'fbad', snap: 'not json', t: 0 }, { id: 'fgood', snap: good, t: 0 }] }));
+  await p.waitForFunction(() => (window.__shotref.state.frames || []).length === 2); await settle(p, 300);
+  await waitThumbs(p);
+  const t = await tilesOf(p);
+  ok(t.length === 2 && /\bbad\b/.test(t[0].cls) && !t[0].src && !/\bbad\b/.test(t[1].cls) && t[1].src.startsWith('data:image/'), 'tiles: ' + JSON.stringify(t.map(x => [x.cls, x.src.slice(0, 12)])));
+  ok(await p.evaluate(() => window.__shotref.still.thumbsLeft()) === 0, 'the unreadable picture waits to be drawn');
+  const s0 = await stateOf(p);
+  await p.mouse.click(t[0].x, t[0].y); await settle(p, 200);
+  ok(canon(await stateOf(p)) === canon(s0), 'clicking the unavailable tile changed something');
+  await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
+  ok(JSON.stringify(await menuItems(p)) === '["Delete"]', 'menu of the unavailable tile: ' + JSON.stringify(await menuItems(p)));
+  await p.click('#ctxMenu [data-cmd="picdel"]'); await settle(p, 300);
+  ok((await picList(p)).map(f => f.id).join() === 'fgood', 'the unavailable picture was not deleted');
+  noErrors(p);
+});
+check('still: undoing an Open between projects with different picture counts is not named take or delete picture', async ({ open }) => {
+  const p = await open(); await settle(p, 200);
+  const r = await p.evaluate(() => {
+    const D = window.__shotref.describeChange, A = { meta: { id: 'm1', name: 'A' }, objects: [], frames: [{ id: 'f1', snap: '@1', t: 0 }] };
+    return { open: D(JSON.stringify(A), JSON.stringify({ meta: { id: 'm2', name: 'B' }, objects: [] })), same: D(JSON.stringify(A), JSON.stringify({ ...A, frames: [] })) };
+  });
+  ok(!/picture/.test(r.open) && r.same === 'delete picture', JSON.stringify(r));
+});
+check('still: a press on a tile that leaves the strip and ends elsewhere leaves nothing behind', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); return [0, 1, 2].map(i => { S.setT(i); return S.still.take().id; }); });
+  await waitThumbs(p); await settle(p, 300);
+  const order = async () => (await picList(p)).map(f => f.id).join();
+  let t = await tilesOf(p);
+  const h0 = await histAt(p), vp = await p.locator('#c').boundingBox();
+  /* press on picture 1, leave the strip straight up (under 5 px sideways) and let go over the 3D view */
+  await p.mouse.move(t[0].x, t[0].y); await p.mouse.down();
+  for (let i = 1; i <= 8; i++) { await p.mouse.move(t[0].x + (i % 2), t[0].y - (t[0].y - (vp.y + vp.height / 2)) * i / 8); await p.waitForTimeout(16); }
+  await p.mouse.up(); await settle(p, 200);
+  /* a new picture still gets its small picture */
+  const id4 = await p.evaluate(() => { const S = window.__shotref; S.setT(2.5); return S.still.take().id; });
+  await p.waitForFunction(i => !!window.__shotref.still.thumb(i), id4, { timeout: 5000 }).catch(() => { throw new Error('small pictures stopped after the press ended outside the strip'); });
+  /* the mouse passes over the strip with no button held: nothing is lifted or moved */
+  await settle(p, 1500); t = await tilesOf(p);
+  for (let i = 0; i <= 10; i++) { await p.mouse.move(t[0].x + (t[2].x - t[0].x) * i / 10, t[0].y); await p.waitForTimeout(16); }
+  ok(!(await p.evaluate(() => !!document.querySelector('#stripTiles .ftile.lift'))), 'a tile follows the mouse with no button held');
+  const h1 = await histAt(p);
+  await p.evaluate(() => { window.__tileClicks = 0; document.querySelector('#stripTiles').addEventListener('click', e => { if (e.target.closest('.ftile .pick')) window.__tileClicks++; }); });
+  await p.mouse.click(t[1].x, t[1].y); await settle(p, 300);
+  ok(await p.evaluate(() => window.__tileClicks) === 1, 'a plain click does not arrive on the tile as a click');
+  ok(await order() === [...ids, id4].join(), 'a plain click reordered the strip: ' + await order());
+  ok((await histAt(p)).at === h1.at && h1.at === h0.at + 1, 'an undo step was made: ' + JSON.stringify([h0, h1, await histAt(p)]));
+  noErrors(p);
+});
+/* ---- still mode, task 4: looking at a picture, going back to its setup, Replace ---- */
+/* three pictures of one person filling the frame: red, blue, green; the live set is the green one (picture 3) */
+const lookSetup = async (p, v = 'camera') => {
+  await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  const ids = await p.evaluate(x => {
+    const S = window.__shotref, o = S.addObject('person', null, false, [0, 0, 0], q => { q.color = '#ff2020'; });
+    const c = S.state.camera; c.base = { p: [0, 1.2, 1.4], tg: [0, 1.2, 0], f: 85, roll: 0, fd: 1.4 }; c.keys = []; S.changed(true, true);
+    S.still.set(true); S.setView(x); S.select(null);
+    const a = S.still.take().id; o.color = '#2040ff'; S.changed(true, true); const b = S.still.take().id; o.color = '#20ff20'; S.changed(true, true); const g = S.still.take().id;
+    return { o: o.id, a, b, c: g };
+  }, v);
+  await waitThumbs(p); await settle(p, 200);
+  return ids;
+};
+const lookInfo = p => p.evaluate(() => {
+  const S = window.__shotref, lv = document.querySelector('#lookView'), im = document.querySelector('#lookImg'), L = document.querySelector('#left'), R = document.querySelector('#right');
+  const shown = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  return { shown: shown(lv), looking: S.still.looking ? S.still.looking() : undefined, label: shown(lv) ? document.querySelector('#lookLabel').textContent : null,
+    buttons: lv ? [...lv.querySelectorAll('button')].filter(shown).map(b => b.textContent.trim()) : [], orange: lv ? lv.querySelectorAll('.primary').length : -1,
+    src: im ? im.getAttribute('src') || '' : '', nw: im ? im.naturalWidth : 0, nh: im ? im.naturalHeight : 0, pic: im ? im.dataset.pic || '' : '', full: im ? im.dataset.full === '1' : false,
+    leftInert: L.inert, rightInert: R.inert, leftDim: L.classList.contains('dim'), rightDim: R.classList.contains('dim'), leftOp: +getComputedStyle(L).opacity, rightOp: +getComputedStyle(R).opacity,
+    on: [...document.querySelectorAll('#stripTiles .ftile.on')].map(t => t.dataset.id) };
+});
+/* the large picture of that frame is drawn and shown */
+const waitBig = (p, id) => p.waitForFunction(i => { const S = window.__shotref, im = document.querySelector('#lookImg'); return !!im && S.still.looking() === i && im.dataset.pic === i && im.dataset.full === '1' && (im.getAttribute('src') || '').startsWith('data:image/') && im.complete && im.naturalWidth > 300; }, id, { timeout: 15000, polling: 100 }).catch(() => { throw new Error('the large picture of ' + id + ' was not shown within 15 s'); });
+const notLooking = (i, what) => { ok(!i.shown && i.looking === null, what + ': still looking ' + JSON.stringify([i.shown, i.looking])); ok(!i.leftInert && !i.rightInert && !i.leftDim && !i.rightDim, what + ': a panel stays inert or dimmed ' + JSON.stringify([i.leftInert, i.rightInert, i.leftDim, i.rightDim])); ok(!i.on.length, what + ': a tile stays chosen'); };
+const liveText = p => p.evaluate(() => JSON.stringify({ s: window.__shotref.state, T: window.__shotref.T }));
+const isRed = c => c[0] > c[1] + 60 && c[0] > c[2] + 60, isBlue = c => c[2] > c[0] + 60 && c[2] > c[1] + 30, isGreen = c => c[1] > c[0] + 60 && c[1] > c[2] + 60;
+const clickTile = async (p, n) => { const t = await tilesOf(p); await p.mouse.click(t[n].x, t[n].y + 8); await settle(p, 150); };
+check('still: clicking a tile shows that picture large with "Looking at picture 2" and three buttons; the live set does not change', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  const s0 = await liveText(p), h0 = await histAt(p);
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  let i = await lookInfo(p);
+  ok(i.shown && i.looking === ids.b, 'not looking at picture 2: ' + JSON.stringify([i.shown, i.looking]));
+  ok(i.label === 'Looking at picture 2', 'label: ' + i.label);
+  ok(JSON.stringify(i.buttons) === '["Go back to this setup","Save picture","Back to live set"]' && i.orange === 0, 'buttons: ' + JSON.stringify(i.buttons) + ', orange ' + i.orange);
+  ok(i.src.startsWith('data:image/') && isBlue(await pixelOf(p, i.src)), 'the large picture is not picture 2 (blue): ' + await pixelOf(p, i.src));
+  ok(JSON.stringify(i.on) === JSON.stringify([ids.b]), 'the looked-at tile is not chosen: ' + JSON.stringify(i.on));
+  const g = await p.evaluate(() => { const R = s => document.querySelector(s).getBoundingClientRect(), a = R('#lookView'), v = R('#vp'), m = R('#lookImg'); return { cover: Math.abs(a.left - v.left) < 1 && Math.abs(a.top - v.top) < 1 && Math.abs(a.right - v.right) < 1 && Math.abs(a.bottom - v.bottom) < 1, inside: m.left >= v.left - 0.5 && m.right <= v.right + 0.5 && m.bottom <= v.bottom + 0.5, dpr: devicePixelRatio, mw: m.width - 32, mh: m.height - 16 }; });
+  ok(g.cover && g.inside, 'the looking view does not cover the 3D view: ' + JSON.stringify(g));
+  ok(Math.abs(i.nw / i.nh - 16 / 9) < 0.02 && Math.max(i.nw, i.nh) <= 1920 && (Math.abs(i.nw - g.mw * g.dpr) < 3 || Math.abs(i.nh - g.mh * g.dpr) < 3), 'the picture is not drawn at the size it is shown: ' + JSON.stringify([i.nw, i.nh, g]));
+  ok(await liveText(p) === s0, 'looking changed the live set');
+  await p.keyboard.press('ArrowRight'); await waitBig(p, ids.c);
+  i = await lookInfo(p); ok(i.label === 'Looking at picture 3' && isGreen(await pixelOf(p, i.src)), 'Right did not show picture 3: ' + i.label);
+  await p.keyboard.press('ArrowRight'); await settle(p, 200);
+  ok((await lookInfo(p)).looking === ids.c, 'Right went past the last picture');
+  for (let n = 0; n < 3; n++) { await p.keyboard.press('ArrowLeft'); await settle(p, 120); }
+  await waitBig(p, ids.a);
+  i = await lookInfo(p); ok(i.label === 'Looking at picture 1' && isRed(await pixelOf(p, i.src)), 'Left did not stop at picture 1: ' + i.label);
+  /* a window resize draws it again at the new size */
+  const nw0 = i.nw; await p.setViewportSize({ width: 1100, height: 700 });
+  await p.waitForFunction(w => { const im = document.querySelector('#lookImg'); return im.dataset.full === '1' && im.complete && im.naturalWidth > 300 && Math.abs(im.naturalWidth - w) > 20; }, nw0, { timeout: 15000 }).catch(() => { throw new Error('the resize did not draw the picture again'); });
+  ok((await lookInfo(p)).looking === ids.a, 'the resize ended looking');
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'Esc');
+  await clickTile(p, 2); await waitBig(p, ids.c);
+  await p.click('#lookLive'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'Back to live set');
+  ok(await liveText(p) === s0, 'the live set changed');
+  const h1 = await histAt(p); ok(h1.at === h0.at && h1.n === h0.n, 'looking made an undo step');
+  ok(await p.evaluate(() => !('looking' in window.__shotref.state) && !JSON.stringify(window.__shotref.stateForSave()).includes('looking')), 'looking is saved');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: while looking, nothing edits the hidden live set', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(i => window.__shotref.select(i), ids.o); await settle(p, 200);
+  const gizmoOn = () => p.evaluate(() => { const b = document.querySelector('#vpRight [data-g].on'); return b ? b.dataset.g : null; });
+  const s0 = await liveText(p), h0 = await histAt(p), gm0 = await gizmoOn();
+  await clickTile(p, 0); await waitBig(p, ids.a);
+  let i = await lookInfo(p);
+  ok(i.leftInert && i.leftDim && i.leftOp < 0.75, 'the left panel is not inert and dimmed: ' + JSON.stringify([i.leftInert, i.leftDim, i.leftOp]));
+  ok(i.rightInert && i.rightDim && i.rightOp < 0.75, 'the right panel is not inert and dimmed: ' + JSON.stringify([i.rightInert, i.rightDim, i.rightOp]));
+  for (const k of ['Delete', 'Backspace', 'ArrowUp', 'ArrowDown', 'w', 'e', 'r', 'k', 'f', 'g', 't', 'c', 'p', 'Control+d', 'Control+v', 'Control+a', 'Control+g', 'Control+l', ' ']) { await p.keyboard.press(k); await settle(p, 60); }
+  const vp = await p.locator('#vp').boundingBox(), pos = await p.evaluate(i => { const S = window.__shotref, v = S.viewOf(i); return S.project(v.p[0], v.p[1] + 0.8, v.p[2]); }, ids.o);
+  for (const [x, y] of [[vp.x + vp.width / 2, vp.y + vp.height / 2], pos, [vp.x + vp.width - 30, vp.y + 20], [vp.x + 40, vp.y + vp.height - 20]]) {
+    await p.mouse.click(x, y); await p.mouse.dblclick(x, y); await p.mouse.click(x, y, { button: 'right' }); await settle(p, 80);
+    ok(!(await p.evaluate(() => document.querySelector('#ctxMenu').style.display === 'block')), 'a right-click on the 3D view opened its menu');
+    await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 60, y + 30, { steps: 4 }); await p.mouse.up(); await p.mouse.wheel(0, 200); await settle(p, 60);
+  }
+  i = await lookInfo(p);
+  ok(i.looking === ids.a && i.shown, 'a key or a click ended looking: ' + JSON.stringify([i.looking, i.shown]));
+  ok(await liveText(p) === s0, 'a key or a click edited the hidden live set');
+  const gm1 = await gizmoOn();
+  ok(gm1 === gm0 && (await histAt(p)).at === h0.at, 'W, E or R changed the arrows, or an undo step was made: ' + JSON.stringify([gm0, gm1]));
+  /* the Export step keeps looking and leaves the right panel live; Build and Frame end it */
+  await p.keyboard.press('3'); await settle(p, 300);
+  i = await lookInfo(p);
+  ok(i.looking === ids.a && i.shown && !i.rightInert && !i.rightDim && i.leftInert && i.leftDim, 'the Export step: ' + JSON.stringify([i.looking, i.rightInert, i.rightDim, i.leftInert]));
+  await p.keyboard.press('1'); await settle(p, 200); notLooking(await lookInfo(p), 'key 1');
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  await p.keyboard.press('2'); await settle(p, 200); notLooking(await lookInfo(p), 'key 2');
+  await clickTile(p, 1); await p.click('#stepSeg [data-step="build"]'); await settle(p, 200); notLooking(await lookInfo(p), 'the Build pill');
+  for (const sel of ['#viewSeg [data-v="editor"]', '#viewSeg [data-v="top"]', '#viewSeg [data-v="camera"]', '#bSplit']) {
+    await clickTile(p, 1); ok((await lookInfo(p)).looking === ids.b, 'setup: not looking before ' + sel);
+    await p.click(sel); await settle(p, 200); notLooking(await lookInfo(p), sel);
+  }
+  /* Ctrl+Z works and leaves looking */
+  await clickTile(p, 1); const h1 = await histAt(p);
+  await keyZ(p); await settle(p, 200);
+  notLooking(await lookInfo(p), 'Ctrl+Z');
+  ok((await histAt(p)).at === h1.at - 1, 'Ctrl+Z did not undo while looking');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: looking ends cleanly when its picture or the project goes away', async ({ open }) => {
+  const p = await open(); await settle(p, 900);
+  let ids = await lookSetup(p);
+  await clickTile(p, 1);
+  await p.evaluate(i => window.__shotref.still.del(i), ids.b); await settle(p, 200);
+  notLooking(await lookInfo(p), 'deleting that picture');
+  /* deleting another picture keeps looking and renumbers the label */
+  await clickTile(p, 1); ok((await lookInfo(p)).label === 'Looking at picture 2', 'setup: not looking at the green picture as 2');
+  await p.evaluate(i => window.__shotref.still.del(i), ids.a); await settle(p, 200);
+  let i = await lookInfo(p); ok(i.looking === ids.c && i.label === 'Looking at picture 1', 'deleting another picture: ' + JSON.stringify([i.looking, i.label]));
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  /* undo past its taking: look at the newest picture, then undo its taking from the Undo button */
+  const id4 = await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 70; S.changed(true, true); return S.still.take().id; });
+  await settle(p, 300); await clickTile(p, 1); ok((await lookInfo(p)).looking === id4, 'setup: not looking at the newest picture');
+  await p.click('#bUndo'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'undo of its taking');
+  ok(!(await picList(p)).some(f => f.id === id4), 'setup: the undo did not remove the picture');
+  /* the mode switch */
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before the mode switch');
+  await p.click('#modeSeg [data-mode="video"]'); await settle(p, 200);
+  notLooking(await lookInfo(p), 'switching to Video');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before set(false)');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
+  notLooking(await lookInfo(p), 'set(false)');
+  /* a starter set, a tour and the practice stage */
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before the starter set');
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 300);
+  notLooking(await lookInfo(p), 'opening a starter set');
+  ids = await lookSetup(p);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before the tour');
+  await p.evaluate(() => window.__shotref.startTour('basic')); await settle(p, 300);
+  notLooking(await lookInfo(p), 'starting the quick tour');
+  await p.evaluate(() => window.__shotref.tour.end('skip')); await settle(p, 300);
+  await clickTile(p, 0); ok((await lookInfo(p)).shown, 'setup: not looking before practice');
+  ok(await p.evaluate(() => window.__shotref.practice.enter()), 'setup: practice did not start');
+  await settle(p, 200); notLooking(await lookInfo(p), 'the practice stage');
+  ok(await p.evaluate(i => window.__shotref.still.look(i), ids.a) === false, 'looking started on the practice stage');
+  await p.evaluate(() => window.__shotref.practice.leave()); await settle(p, 300);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: going back with nothing untaken asks nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 2, 'setup: the live set is not picture 3');
+  await clickTile(p, 0); await waitBig(p, ids.a);
+  await p.click('#lookBack'); await settle(p, 300);
+  ok(!(await shownEl(p, '#mConfirm')), 'going back asked a question');
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids.a && await p.evaluate(() => window.__shotref.still.inPicture()) === 0, 'Go back to this setup did not load picture 1');
+  notLooking(await lookInfo(p), 'after going back');
+  ok(await p.evaluate(i => window.__shotref.still.goBack(i), ids.b) === true, 'goBack(picture 2) did not load at once');
+  ok(!(await shownEl(p, '#mConfirm')) && await p.evaluate(() => window.__shotref.state.fromFrame) === ids.b, 'goBack(picture 2) asked or did not load');
+  noErrors(p);
+});
+check('still: going back with an untaken set asks, and each of the three answers does what it says', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  await nudgeCam(p); await settle(p, 200);
+  const before = await stateOf(p), T0 = await p.evaluate(() => window.__shotref.T), strip0 = await picList(p), live0 = await liveText(p);
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === -1, 'setup: the live set is in a picture');
+  const ask = async () => {
+    await clickTile(p, 1); await waitBig(p, ids.b);
+    await p.click('#lookBack'); await p.waitForSelector('#mConfirm:not(.hidden)');
+    const d = await p.evaluate(() => ({ title: document.querySelector('#cfTitle').textContent, text: document.querySelector('#cfText').textContent, buttons: [...document.querySelectorAll('#mConfirm .btns button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim()) }));
+    ok(d.title === 'You changed the set since your last picture.', 'title: ' + d.title);
+    ok(d.text === 'Going back to picture 2 replaces the set on stage.', 'text: ' + d.text);
+    ok(JSON.stringify(d.buttons) === '["Cancel","Don\'t keep it","Take picture first"]', 'buttons: ' + JSON.stringify(d.buttons));
+  };
+  /* Cancel */
+  await ask(); const h0 = await histAt(p);
+  await p.click('#mConfirm [data-close]'); await settle(p, 200);
+  ok(await liveText(p) === live0 && (await histAt(p)).at === h0.at, 'Cancel changed something');
+  const i = await lookInfo(p); ok(i.looking === ids.b && i.shown, 'Cancel ended looking');
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  /* Don't keep it */
+  await ask();
+  await p.click('#cfAlt'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids.b && await p.evaluate(() => window.__shotref.still.inPicture()) === 1, "Don't keep it did not load picture 2");
+  ok(canon(await picList(p)) === canon(strip0), "Don't keep it changed the strip");
+  notLooking(await lookInfo(p), "after Don't keep it");
+  await keyZ(p); await settle(p, 200);
+  ok(canon(await stateOf(p)) === canon(before) && await p.evaluate(() => window.__shotref.T) === T0, 'Ctrl+Z did not return the untaken set exactly');
+  /* Take picture first */
+  await ask(); const h1 = await histAt(p);
+  await p.click('#cfOk'); await settle(p, 300);
+  const strip1 = await picList(p);
+  ok(strip1.length === 4 && canon(strip1.slice(0, 3)) === canon(strip0), 'Take picture first: the strip is not one longer: ' + strip1.length);
+  const want = { ...before }; for (const k of ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame']) delete want[k];
+  ok(canon(JSON.parse(strip1[3].snap)) === canon(want) && strip1[3].t === T0, 'the new picture is not the set that was live');
+  ok(await p.evaluate(() => window.__shotref.state.fromFrame) === ids.b && await p.evaluate(() => window.__shotref.still.inPicture()) === 1, 'Take picture first did not then load picture 2');
+  ok((await histAt(p)).at === h1.at + 2, 'take and go back are not two undo steps');
+  notLooking(await lookInfo(p), 'after Take picture first');
+  await keyZ(p); await settle(p, 200);
+  const s2 = await stateOf(p);
+  ok((s2.frames || []).length === 4 && !('fromFrame' in s2), 'one Ctrl+Z did not keep the new picture: ' + JSON.stringify([(s2.frames || []).length, s2.fromFrame]));
+  const a = { ...s2 }, b = { ...before }; delete a.frames; delete b.frames;
+  ok(canon(a) === canon(b) && await p.evaluate(() => window.__shotref.T) === T0 && await p.evaluate(() => window.__shotref.still.inPicture()) === 3, 'one Ctrl+Z did not return the previous set');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: after going back the label reads "Live set · from picture 2" and Replace picture 2 sits beside Take picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = await lookSetup(p);
+  const rep = () => p.evaluate(() => { const b = document.querySelector('#cbReplace'), s = document.querySelector('#stripReplace'), on = e => !!e && e.getClientRects().length > 0;
+    return { cb: on(b), st: on(s), text: b ? b.textContent.trim() : '', stText: s ? s.textContent.trim() : '', tip: b ? b.dataset.tip || b.title : '', primary: !!(b && b.classList.contains('primary')) || !!(s && s.classList.contains('primary')), hud: document.querySelector('#hud').textContent, take: on(document.querySelector('#cbTake')), stake: on(document.querySelector('#stripTake')) }; });
+  let r = await rep();
+  ok(!r.cb && !r.st && /^Live set(?! ·)/.test(r.hud), 'before going back: ' + JSON.stringify(r));
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.b); await settle(p, 300);
+  r = await rep();
+  ok(r.cb && r.take && r.text === 'Replace picture 2' && !r.primary && r.tip === 'Put this setup in place of picture 2', 'Replace picture 2: ' + JSON.stringify(r));
+  ok(r.hud.startsWith('Live set · from picture 2'), 'the label: ' + r.hud);
+  const g = await p.evaluate(() => { const a = document.querySelector('#cbTake').getBoundingClientRect(), b = document.querySelector('#cbReplace').getBoundingClientRect(); return { a: [a.left, a.right, a.top], b: [b.left, b.right, b.top], next: document.querySelector('#cbTake').nextElementSibling.id }; });
+  ok(g.next === 'cbReplace' && g.b[0] >= g.a[1] - 0.5, 'Replace does not sit beside Take picture: ' + JSON.stringify(g));
+  /* no pane shows the camera: it sits beside the strip's Take picture */
+  await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300);
+  r = await rep(); ok(!r.cb && r.st && r.stake && r.stText === 'Replace picture 2', 'editor view: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300);
+  /* Replace swaps that picture's copy for the live set */
+  await nudgeCam(p); await settle(p, 150);
+  const old = (await picList(p))[1].snap;
+  await p.click('#cbReplace'); await settle(p, 300);
+  r = await rep();
+  ok((await picList(p))[1].snap !== old && await p.evaluate(() => window.__shotref.still.inPicture()) === 1, 'Replace did not swap picture 2');
+  ok(!r.cb && !r.st && !/from picture/.test(r.hud), 'the button stays after Replace: ' + JSON.stringify(r));
+  /* loading another setup renames it; Take picture adds a new one and the button goes */
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.a); await settle(p, 200);
+  ok((await rep()).text === 'Replace picture 1', 'setup: ' + (await rep()).text);
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.c); await settle(p, 200);
+  ok((await rep()).text === 'Replace picture 3', 'loading another setup did not rename it: ' + (await rep()).text);
+  await p.click('#cbTake'); await settle(p, 300);
+  ok((await picList(p)).length === 4 && !(await rep()).cb, 'Take picture did not take or the button stays');
+  /* deleting picture 2 removes it; undo and redo of the go-back */
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids.b); await settle(p, 200);
+  ok((await rep()).cb, 'setup: no Replace after going back');
+  await p.evaluate(i => window.__shotref.still.del(i), ids.b); await settle(p, 200);
+  r = await rep(); ok(!r.cb && !/from picture/.test(r.hud), 'deleting picture 2 kept the button: ' + JSON.stringify(r));
+  await keyZ(p); await settle(p, 200); ok((await rep()).text === 'Replace picture 2' && (await rep()).cb, 'undoing the delete did not bring it back');
+  await keyZ(p); await settle(p, 200); ok(!(await rep()).cb, 'undoing the go-back kept the button');
+  await keyZ(p, true); await settle(p, 200); ok((await rep()).cb && (await rep()).text === 'Replace picture 2', 'redo did not bring the button back');
+  /* the label follows a reorder */
+  await p.evaluate(i => window.__shotref.still.move(i, 2), ids.b); await settle(p, 200);
+  r = await rep(); ok(r.text === 'Replace picture 3' && r.hud.startsWith('Live set · from picture 3') && r.tip === 'Put this setup in place of picture 3', 'after a reorder: ' + JSON.stringify(r));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: undo and redo through take, go back, edit, replace, delete, reorder return every state exactly', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 500);
+  await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.setView('camera'); }); await settle(p, 200);
+  const snap = async () => canon(await stateOf(p));
+  const states = [await snap()], names = [];
+  const step = async (name, fn) => {
+    const at0 = (await histAt(p)).at;
+    await p.evaluate(fn); await settle(p, 150);
+    const asked = await shownEl(p, '#mConfirm');
+    ok(asked === /asks/.test(name), name + (asked ? ' asked a question' : ' did not ask'));
+    if (asked) { await p.click('#cfAlt'); await settle(p, 200); }
+    ok((await histAt(p)).at === at0 + 1, name + ' is not one undo step: ' + ((await histAt(p)).at - at0));
+    states.push(await snap()); names.push(name);
+  };
+  const edit = () => { const S = window.__shotref; S.state.camera.base.f += 4; S.state.camera.base.p[0] += 0.3; S.changed(true, true); };
+  await step('take', () => window.__shotref.still.take());
+  await step('edit', edit);
+  await step('take', () => window.__shotref.still.take());
+  await step('go back (nothing untaken)', () => window.__shotref.still.goBack(window.__shotref.state.frames[0].id));
+  await step('edit', edit);
+  await step('replace', () => window.__shotref.still.replace(window.__shotref.state.fromFrame));
+  await step('edit the light', () => { const S = window.__shotref; S.state.settings.tod = 9; S.changed(true, true); });
+  await step('take', () => window.__shotref.still.take());
+  await step('reorder', () => window.__shotref.still.move(window.__shotref.state.frames[2].id, 0));
+  await step('edit', edit);
+  await step("go back (asks: don't keep it)", () => window.__shotref.still.goBack(window.__shotref.state.frames[1].id));
+  await step('delete', () => window.__shotref.still.del(window.__shotref.state.frames[2].id));
+  ok(states.length === 13 && new Set(states).size === 13, 'setup: the 12 steps do not give 13 different states: ' + new Set(states).size);
+  for (let i = 12; i > 0; i--) { await keyZ(p); await settle(p, 60); ok(await snap() === states[i - 1], 'undo of step ' + i + ' (' + names[i - 1] + ') gives another state'); }
+  for (let i = 1; i <= 12; i++) { await keyZ(p, true); await settle(p, 60); ok(await snap() === states[i], 'redo of step ' + i + ' (' + names[i - 1] + ') gives another state'); }
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: an animated project used in Still and switched back is unchanged', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.newShot(); S.setT(0.5); }); await settle(p, 300);
+  const rest = () => p.evaluate(() => { const s = window.__shotref.stateForSave(); for (const k of ['frames', 'still', 'fromFrame']) delete s[k]; return JSON.stringify(s); });
+  const o = JSON.parse(await rest());
+  ok(o.takes.length === 2 && o.shots.length === 2 && o.objects.some(x => x.keys.length > 1), 'setup: no second take, shot or animation');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 200);
+  const ids = await p.evaluate(() => { const S = window.__shotref; S.setT(1); const a = S.still.take().id; S.setT(2.5); const b = S.still.take().id; S.setT(3.5); return [a, b]; });
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === -1, 'setup: the live set at 3.5 s is in a picture');
+  await p.evaluate(i => window.__shotref.still.goBack(i), ids[0]); await p.waitForSelector('#mConfirm:not(.hidden)');
+  await p.click('#cfAlt'); await settle(p, 300);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - 1) < 1e-9 && await p.evaluate(() => window.__shotref.state.fromFrame) === ids[0], 'going back did not load picture 1');
+  await keyZ(p); await settle(p, 200);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - 3.5) < 1e-9, 'undo did not return the playhead');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  const now = JSON.parse(await rest());
+  for (const k of new Set([...Object.keys(o), ...Object.keys(now)])) ok(canon(now[k]) === canon(o[k]), 'Still mode changed ' + k);
+  ok((await picList(p)).length === 2, 'the strip is not kept in Video mode');
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: going back to or loading a picture whose copy can\'t be read is refused and changes nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const good = JSON.stringify({ settings: {}, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [], plate: null });
+  await openFile(p, 'bad.shotref', projectText({ still: true, frames: [{ id: 'fbad', snap: 'not json', t: 0 }, { id: 'fgood', snap: good, t: 0 }] }));
+  await p.waitForFunction(() => (window.__shotref.state.frames || []).length === 2); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 200);
+  await nudgeCam(p); await settle(p, 200); /* the live set is in no picture, so a question would come if it were not refused */
+  for (const how of ['goBack', 'load', 'look']) {
+    const s0 = await liveText(p), strip0 = await picList(p), h0 = await histAt(p);
+    await p.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    const r = await p.evaluate(h => window.__shotref.still[h]('fbad'), how); await settle(p, 200);
+    const t = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, bad: document.querySelector('#toast').classList.contains('bad') }));
+    ok(r === false, how + ' returned ' + r);
+    if (how !== 'look') ok(t.text === "That picture's setup couldn't be opened." && t.bad, how + ' message: ' + JSON.stringify(t));
+    ok(!(await shownEl(p, '#mConfirm')), how + ' asked a question');
+    ok(await liveText(p) === s0 && canon(await picList(p)) === canon(strip0) && (await histAt(p)).at === h0.at && (await histAt(p)).n === h0.n, how + ' changed the scene, the strip or undo');
+    notLooking(await lookInfo(p), how);
+  }
+  noErrors(p);
+});
+check('still: take, replace, delete, reorder and load do nothing while an export runs or the practice stage shows', async ({ open }) => {
+  const p = await open(); await settle(p, 900);
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.size = 640; s.duration = 1; S.changed(true); S.still.set(true); S.still.take(); S.setT(0.5); S.still.take(); S.state.camera.base.f += 3; S.changed(true, true); window.__realIds = S.state.frames.map(x => x.id); }); await settle(p, 300);
+  const tryAll = () => p.evaluate(() => {
+    const S = window.__shotref, real = window.__realIds;
+    const now = () => JSON.stringify({ s: S.state, T: S.T, h: S.history.at, n: S.history.length });
+    const before = now();
+    const out = [S.still.take(), S.still.replace(real[0]), S.still.del(real[0]), S.still.move(real[0], 1), S.still.load(real[1]), S.still.goBack(real[1]), S.still.look(real[1])].map(v => v && typeof v === 'object' ? 'frame' : v);
+    return { out, same: before === now(), dialog: !document.querySelector('#mConfirm').classList.contains('hidden') };
+  });
+  await p.evaluate(() => { window.__shotref.exportVideo(); });
+  const r = await tryAll();
+  ok(r.out.every(v => !v) && r.same && !r.dialog, 'during an export: ' + JSON.stringify(r));
+  await p.waitForFunction(() => window.__shotref.still.set(true), null, { timeout: 50000, polling: 300 });
+  await p.keyboard.press('Escape'); await settle(p, 300);
+  const real0 = await liveText(p), h0 = await histAt(p);
+  ok(await p.evaluate(() => window.__shotref.practice.enter()), 'setup: practice did not start'); await settle(p, 300);
+  const q = await tryAll();
+  ok(q.out.every(v => !v) && q.same && !q.dialog, 'on the practice stage: ' + JSON.stringify(q));
+  await p.evaluate(() => window.__shotref.practice.leave()); await settle(p, 300);
+  ok(await liveText(p) === real0 && (await histAt(p)).at === h0.at, 'the real scene or its undo changed');
+  noErrors(p);
+}, { timeout: 90000 });
+/* ---- still mode, task 5: the Export step ---- */
+const exProps = p => p.evaluate(() => {
+  const R = document.querySelector('#props');
+  const shown = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  return { text: R.innerText, heads: [...R.querySelectorAll('.sec > h3')].map(h => h.firstChild.textContent.trim()), btns: [...R.querySelectorAll('button')].filter(shown).map(b => b.textContent.trim()),
+    primary: [...R.querySelectorAll('.primary')].map(b => b.id || b.textContent.trim()), box: (R.querySelector('textarea.promptbox') || {}).value, ids: [...R.querySelectorAll('[id]')].map(e => e.id).join() };
+});
+const exStep = async p => { await p.click('#bExport'); await settle(p, 300); };
+/* a saved PNG as a data: URL for pixelOf */
+const pngUrl = buf => 'data:image/png;base64,' + buf.toString('base64');
+const dlClear = p => p.evaluate(() => { window.__dl.length = 0; });
+/* writes into window.__clip (data: URLs) instead of the system clipboard */
+const stubClipboard = p => p.evaluate(() => { window.__clip = []; navigator.clipboard.write = async items => { const b = await items[0].getType('image/png'); window.__clip.push(await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); })); }; });
+const isOrange = c => c[0] > 180 && c[1] > 70 && c[1] < 190 && c[2] < 90;
+/* the live person in a colour, views rebuilt as the Colour button does it (lookSetup recolours the state only) */
+const paintLive = (p, id, c) => p.evaluate(([i, col]) => { const S = window.__shotref; S.state.objects.find(o => o.id === i).color = col; S.syncScene(); S.changed(true, true); }, [id, c]);
+check('still: the Export step shows only picture actions', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await exStep(p);
+  const video0 = await exProps(p);
+  ok(video0.btns.includes('Export video (MP4)') && video0.heads.includes('Frame pack'), 'setup: the Video panel is not the Video panel: ' + video0.heads.join());
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  const s = await exProps(p);
+  for (const id of ['xoVideo', 'xoOptions', 'xoPack', 'xoPng', 'xoAll', 'xoCopy']) ok(!(await p.evaluate(i => !!document.getElementById(i), id)), '#' + id + ' is in the Still panel');
+  ok(!/video|fps|\d s\b|Frame pack|Every shot/i.test(s.text), 'a Video word in the Still panel: ' + (s.text.match(/video|fps|\d s\b|Frame pack|Every shot/i) || [])[0]);
+  ok(await p.evaluate(() => !!document.getElementById('xoSummary') && !!document.getElementById('xoChange') && document.getElementById('xoChange').textContent === 'Change'), 'no summary line or Change');
+  ok(/^1920×1080 · 16:9 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
+  ok(JSON.stringify(s.heads) === '["Export","Pictures","Prompt for the AI model"]', 'sections: ' + s.heads.join());
+  ok(JSON.stringify(s.btns) === '["Change","Save picture","Copy picture","Copy prompt","Rewrite from scene"]', 'buttons: ' + JSON.stringify(s.btns));
+  ok(s.box && s.box.length > 20, 'the prompt box is empty');
+  /* back in Video: the panel is exactly what it was */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 400);
+  const back = await exProps(p);
+  ok(back.text === video0.text && back.ids === video0.ids && back.box === video0.box, 'the Video panel changed after a visit to Still');
+  noErrors(p);
+});
+check('still: with 0 or 1 picture Save picture is the main button; with 2 or more Save all pictures (zip) is, and appears', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await lookSetup(p, 'editor');
+  await p.evaluate(() => { const S = window.__shotref; for (const f of [...S.state.frames]) S.still.del(f.id); }); await settle(p, 200);
+  await p.keyboard.press('3'); await settle(p, 300);
+  const seen = async () => {
+    const s = await exProps(p), all = await shownEl(p, '#xsAll'), sheet = await shownEl(p, '#xsSheet'), strip = await shownEl(p, '#stripAll');
+    return { primary: s.primary.join(), all, sheet, strip, btns: s.btns };
+  };
+  let r = await seen();
+  ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '0 pictures: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.still.take()); await settle(p, 300);
+  r = await seen();
+  ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '1 picture: ' + JSON.stringify(r));
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 60; S.changed(true, true); S.still.take(); }); await settle(p, 300);
+  r = await seen();
+  ok(r.primary === 'xsAll' && r.all && r.sheet && r.strip, '2 pictures: ' + JSON.stringify(r));
+  ok(r.btns.includes('Save all pictures (zip)') && r.btns.includes('Contact sheet') && r.btns.includes('Save picture') && r.btns.includes('Copy picture'), 'buttons: ' + JSON.stringify(r.btns));
+  ok(await p.evaluate(() => document.querySelector('#stripAll').textContent.trim() === 'Save all' && !document.querySelector('#stripAll').classList.contains('primary')), '#stripAll is not a quiet "Save all"');
+  /* an untaken set adds a line and a button, never a second orange one */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 90; S.changed(true, true); }); await settle(p, 400);
+  r = await seen();
+  ok(r.primary === 'xsAll' && await shownEl(p, '#xsTake'), 'untaken set: ' + JSON.stringify(r));
+  await p.evaluate(i => window.__shotref.still.del(i), (await picList(p))[0].id); await settle(p, 400);
+  r = await seen();
+  ok(r.primary === 'xsSave' && !r.all && !r.strip, 'one picture again: ' + JSON.stringify(r));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: Save picture, Copy picture and the prompt act on the picture on screen', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await paintLive(p, ids.o, '#20ff20');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); }); await settle(p, 200);
+  await p.keyboard.press('3'); await settle(p, 400);
+  /* nothing looked at: the live set (green), at the export size */
+  await p.click('#xsSave');
+  let f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'live file name: ' + f.name);
+  let s = pngSize(f.bytes); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, 'live picture size ' + JSON.stringify(s));
+  ok(isGreen(await pixelOf(p, pngUrl(f.bytes))), 'the live picture is not green: ' + await pixelOf(p, pngUrl(f.bytes)));
+  const liveBox = (await exProps(p)).box;
+  /* the live set now differs from every picture */
+  await paintLive(p, ids.o, '#ff8000'); await settle(p, 400);
+  const orangeBox = (await exProps(p)).box;
+  ok(/orange top/.test(orangeBox) && !/orange top/.test(liveBox), 'the prompt does not follow the live set: ' + orangeBox);
+  await p.evaluate(i => window.__shotref.still.look(i), ids.b); await waitBig(p, ids.b); await settle(p, 300);
+  const look = await exProps(p);
+  ok(/blue top/.test(look.box) && !/orange/.test(look.box), 'the prompt is not picture 2\'s: ' + look.box);
+  ok(look.box === await p.evaluate(i => window.__shotref.still.prompt(i), ids.b), 'the box is not stillPrompt(picture 2)');
+  await dlClear(p);
+  await p.click('#xsSave');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-picture-02-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
+  s = pngSize(f.bytes); ok(s.w === 1280 && s.h === 720, 'picture 2 size ' + JSON.stringify(s));
+  ok(isBlue(await pixelOf(p, pngUrl(f.bytes))), 'picture 2 is not blue: ' + await pixelOf(p, pngUrl(f.bytes)));
+  ok((await lookInfo(p)).looking === ids.b, 'saving ended looking');
+  /* the button above the large picture, and the tile's menu, save the picture they belong to */
+  await dlClear(p); await p.click('#lookSave');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/-picture-02-shaded-/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await dlClear(p);
+  const t = await tilesOf(p); await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
+  await p.click('#ctxMenu [data-cmd="picsave"]');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/-picture-01-shaded-/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
+  /* Copy picture and Ctrl+C: the live set, then the picture being looked at */
+  await stubClipboard(p);
+  await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 1, null, { timeout: 8000 });
+  let clip = await p.evaluate(() => window.__clip[0]);
+  ok(isOrange(await pixelOf(p, clip)), 'Copy picture did not copy the live set (orange): ' + await pixelOf(p, clip));
+  ok(await toastText(p) === 'Picture copied (1280×720, Shaded). Paste it anywhere with Ctrl+V.', 'copy toast: ' + await toastText(p));
+  await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a); await settle(p, 200);
+  await blurAll(p); await p.keyboard.press('Control+c');
+  await p.waitForFunction(() => window.__clip.length === 2, null, { timeout: 8000 });
+  clip = await p.evaluate(() => window.__clip[1]);
+  ok(isRed(await pixelOf(p, clip)), 'Ctrl+C while looking did not copy picture 1 (red): ' + await pixelOf(p, clip));
+  await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 3, null, { timeout: 8000 });
+  ok(isRed(await pixelOf(p, await p.evaluate(() => window.__clip[2]))), 'Copy picture while looking did not copy picture 1');
+  /* an edit in the box lasts until the picture on screen changes */
+  await p.fill('#props textarea.promptbox', 'My own words.');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'clay'; S.changed(true, true); }); await settle(p, 400);
+  ok((await exProps(p)).box === 'My own words.', 'an output change lost the edit');
+  await p.keyboard.press('ArrowRight'); await settle(p, 400);
+  const next = (await exProps(p)).box; ok(next !== 'My own words.' && /blue top/.test(next), 'the next picture shows ' + next);
+  await p.keyboard.press('Escape'); await settle(p, 400);
+  ok((await exProps(p)).box === orangeBox, 'back on the live set the prompt is ' + (await exProps(p)).box);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the Export step says when the live set is in no picture, with a Take picture button', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.keyboard.press('3'); await settle(p, 400);
+  const note = () => p.evaluate(() => { const n = document.querySelector('#xsNote'); return n && n.getClientRects().length ? n.textContent : null; });
+  ok(await note() === null && !(await shownEl(p, '#xsTake')), 'the line shows although the live set is picture 3');
+  await paintLive(p, ids.o, '#ff8000'); await settle(p, 500);
+  ok(await note() === 'The set on stage is not in a picture yet.', 'the line: ' + await note());
+  ok(await p.evaluate(() => { const b = document.querySelector('#xsTake'); return b.textContent === 'Take picture' && !b.classList.contains('primary'); }), '#xsTake is not a quiet "Take picture"');
+  await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a); await settle(p, 300);
+  ok(await note() === null, 'the line shows while looking at a picture');
+  await p.click('#lookLive'); await settle(p, 400);
+  ok(await note() !== null, 'the line did not come back after looking');
+  const n0 = (await picList(p)).length;
+  await p.click('#xsTake'); await settle(p, 400);
+  ok((await picList(p)).length === n0 + 1, 'Take picture did not take one');
+  ok(await note() === null && !(await shownEl(p, '#xsTake')), 'the line stays after taking');
+  /* undo brings it back; an empty strip never shows it */
+  await keyZ(p); await settle(p, 400);
+  ok(await note() !== null, 'the line is not back after undoing the picture');
+  await p.evaluate(() => { const S = window.__shotref; for (const f of [...S.state.frames]) S.still.del(f.id); }); await settle(p, 400);
+  ok(await note() === null, 'the line shows with an empty strip');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: Save all makes a zip of numbered PNGs in strip order plus one prompt file', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); }); await settle(p, 200);
+  await p.keyboard.press('3'); await settle(p, 300);
+  await p.fill('#props textarea.promptbox', 'Hand written words, not for the zip.');
+  await p.evaluate(i => window.__shotref.still.look(i), ids.b); await waitBig(p, ids.b);
+  await p.evaluate(() => { window.__locks = []; const o = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function () { window.__locks.push([...document.body.children].some(e => e.inert)); return o.apply(this, arguments); }; });
+  await p.click('#xsAll');
+  const z = await downloads(p).wait('.zip', 40000);
+  ok(/^shotref-pictures-\d{8}-\d{4}\.zip$/.test(z.name), 'zip name ' + z.name);
+  const files = readZip(z.bytes), names = files.map(f => f.name);
+  ok(names.join() === 'picture-01.png,picture-02.png,picture-03.png,prompts.txt', 'files: ' + names.join());
+  for (const [i, w] of [isRed, isBlue, isGreen].entries()) {
+    const d = files[i].data, sz = pngSize(d);
+    ok(sz.sig === '89504e47' && sz.w === 1280 && sz.h === 720, files[i].name + ' ' + JSON.stringify(sz));
+    ok(w(await pixelOf(p, pngUrl(d))), files[i].name + ' has the wrong frame: ' + await pixelOf(p, pngUrl(d)));
+  }
+  const txt = files[3].data.toString('utf8');
+  ok(!/Hand written/.test(txt), 'an edit went into prompts.txt');
+  const heads = [...txt.matchAll(/^Picture (\d)$/gm)].map(m => m[1]).join();
+  ok(heads === '1,2,3', 'headings: ' + heads);
+  for (const [i, id] of [ids.a, ids.b, ids.c].entries()) {
+    const written = await p.evaluate(x => window.__shotref.still.prompt(x), id);
+    ok(txt.includes('Picture ' + (i + 1) + '\n' + written + '\n'), 'prompt ' + (i + 1) + ' is not in the file: ' + txt.slice(0, 200));
+  }
+  const lk = await p.evaluate(() => window.__locks);
+  ok(lk.length >= 3 && lk.every(Boolean), 'the page was not locked while the pictures were made: ' + JSON.stringify(lk));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked');
+  ok((await lookInfo(p)).looking === ids.b, 'the page lock ended looking');
+  /* the current style, even for pictures taken earlier */
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'clay'; S.changed(true, true); }); await settle(p, 400);
+  await dlClear(p); await p.click('#xsAll');
+  const f2 = readZip((await downloads(p).wait('.zip', 40000)).bytes);
+  for (const f of f2.filter(x => x.name.endsWith('.png'))) { const c = await pixelOf(p, pngUrl(f.data)); ok(Math.abs(c[0] - c[2]) < 30 && Math.abs(c[0] - c[1]) < 30, f.name + ' is not clay: ' + c); }
+  /* a reorder changes the numbering */
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = 'shaded'; S.changed(true, true); }); await settle(p, 300);
+  await p.evaluate(i => window.__shotref.still.move(i, 0), ids.c); await settle(p, 400);
+  await dlClear(p); await p.click('#xsAll');
+  const z3 = readZip((await downloads(p).wait('.zip', 40000)).bytes);
+  ok(z3.map(f => f.name).join() === 'picture-01.png,picture-02.png,picture-03.png,prompts.txt', 'after the reorder: ' + z3.map(f => f.name).join());
+  const reorder = [await pixelOf(p, pngUrl(z3[0].data)), await pixelOf(p, pngUrl(z3[1].data)), await pixelOf(p, pngUrl(z3[2].data))];
+  ok(isGreen(reorder[0]) && isRed(reorder[1]) && isBlue(reorder[2]), 'after the reorder the pictures are not green, red, blue: ' + JSON.stringify(reorder));
+  const t3 = z3.find(f => f.name === 'prompts.txt').data.toString('utf8');
+  ok(t3.indexOf('Picture 1\n' + await p.evaluate(x => window.__shotref.still.prompt(x), ids.c)) === 0, 'prompts.txt does not follow the reorder');
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: Save all skips a picture that fails and says so; nothing is saved when none can be made; the page unlocks', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await lookSetup(p, 'editor');
+  await p.evaluate(TOAST_LOG);
+  await p.keyboard.press('3'); await settle(p, 300);
+  /* the second picture's PNG fails */
+  await p.evaluate(() => { window.__n = 0; const o = HTMLCanvasElement.prototype.toBlob; window.__tb = o; HTMLCanvasElement.prototype.toBlob = function (cb) { if (++window.__n === 2) { cb(null); return; } return o.apply(this, arguments); }; });
+  await p.click('#xsAll');
+  const z = await downloads(p).wait('.zip', 40000);
+  const files = readZip(z.bytes), names = files.map(f => f.name);
+  ok(names.join() === 'picture-01.png,picture-03.png,prompts.txt', 'files: ' + names.join());
+  const txt = files[2].data.toString('utf8');
+  ok(/Picture 1\n/.test(txt) && /Picture 3\n/.test(txt) && !/Picture 2\n/.test(txt), 'prompts.txt: ' + txt.slice(0, 120));
+  await settle(p, 400);
+  const bad = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, bad: document.querySelector('#toast').classList.contains('bad'), all: window.__toasts.filter(t => /picture 2/i.test(t)).length }));
+  ok(bad.bad && /picture 2/i.test(bad.text) && bad.all === 1, 'the red toast: ' + JSON.stringify(bad));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after a failed picture');
+  /* every picture fails: no zip */
+  await dlClear(p);
+  await p.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (cb) { cb(null); }; });
+  await p.click('#xsAll'); await settle(p, 1500);
+  ok(await p.evaluate(() => window.__dl.length) === 0, 'a zip was saved although no picture could be made');
+  ok(await p.evaluate(() => document.querySelector('#toast').classList.contains('bad')), 'no red message when every picture failed');
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after every picture failed');
+  noPageErrors(p);
+}, { timeout: 90000 });
+/* the picture blocks of a contact sheet along its busiest row: [{ x0, x1 }], the vertical extent of the last one, and the ink under each cell */
+const sheetBlocks = (p, url) => p.evaluate(async src => {
+  const im = new Image(); im.src = src; await im.decode();
+  const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+  const W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data, bi = ((H - 3) * W + 3) * 4, bg = [d[bi], d[bi + 1], d[bi + 2]];
+  const off = (x, y) => Math.abs(d[(y * W + x) * 4] - bg[0]) + Math.abs(d[(y * W + x) * 4 + 1] - bg[1]) + Math.abs(d[(y * W + x) * 4 + 2] - bg[2]) > 24;
+  const runs = y => { const out = []; let s = -1; for (let x = 0; x <= W; x++) { const on = x < W && off(x, y); if (on && s < 0) s = x; else if (!on && s >= 0) { if (x - s >= 24) out.push({ x0: s, x1: x }); s = -1; } } return out; };
+  let top = 36; while (top < H - 3 && !runs(top).length) top++; /* the first row with a picture in it */
+  const best = { n: runs(top + 2).length, y: top + 2, r: runs(top + 2) };
+  const last = best.r[best.r.length - 1];
+  const rowIn = y => { let n = 0; for (let x = last.x0; x < last.x1; x++) if (off(x, y)) n++; return n > (last.x1 - last.x0) * 0.4; }; /* a picture row is mostly not the sheet's colour; the gap and the number under it are not */
+  let y0 = best.y, y1 = best.y; while (y0 > 0 && rowIn(y0 - 1)) y0--; while (y1 < H - 1 && rowIn(y1 + 1)) y1++;
+  const first = best.r[0], cw = first.x1 - first.x0, pad = best.r.length > 1 ? best.r[1].x0 - first.x1 : 16;
+  const ink = best.r.map((r, i) => { const cx0 = first.x0 + i * (cw + pad); let n = 0; for (let y = y1 + 2; y < Math.min(H, y1 + 34); y++) for (let x = cx0; x < Math.min(W, cx0 + cw); x++) if (off(x, y)) n++; return n; });
+  return { W, H, n: best.n, blocks: best.r, vert: [y0, y1], ink, bg };
+}, url);
+check('still: the contact sheet has every picture with its number and fits frames of different shapes', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.still.set(true); S.setView('editor');
+    S.still.take(); S.state.camera.base.f = 60; S.changed(true, true); S.still.take();
+    S.state.settings.aspect = '9:16'; S.changed(true, true); S.still.take(); S.state.settings.aspect = '16:9'; S.changed(true, true);
+  });
+  await waitThumbs(p); await p.keyboard.press('3'); await settle(p, 400);
+  await p.click('#xsSheet');
+  await p.waitForFunction(() => !document.querySelector('#mSheet').classList.contains('hidden') && (document.querySelector('#sheetImg').getAttribute('src') || '').startsWith('data:image/png') && document.querySelector('#sheetImg').naturalWidth > 100, null, { timeout: 30000 });
+  const note = await p.evaluate(() => document.querySelector('#mSheet .note').textContent);
+  ok(!/shot/i.test(note), 'the sheet window talks about shots: ' + note);
+  await p.click('#sheetSave');
+  const f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-contact-sheet-\d{8}-\d{4}\.png$/.test(f.name), 'sheet file name: ' + f.name);
+  const r = await sheetBlocks(p, pngUrl(f.bytes));
+  ok(r.n === 3, 'the sheet does not show three pictures side by side: ' + JSON.stringify([r.n, r.blocks]));
+  const [A, B, C] = r.blocks.map(b => b.x1 - b.x0), hC = r.vert[1] - r.vert[0] + 1;
+  ok(Math.abs(A - B) <= 3 && C < A * 0.6, 'the vertical picture is not fitted in its cell: widths ' + [A, B, C]);
+  ok(Math.abs(C / hC - 9 / 16) < 0.04, 'the vertical picture is stretched: ' + C + ' x ' + hC);
+  ok(Math.abs(hC - A * 9 / 16) < 5, 'the cells are not as tall as a 16:9 picture: ' + [A, hC]);
+  ok(r.ink.every(n => n > 25), 'a picture has no number under it: ' + JSON.stringify(r.ink));
+  ok(r.bg[0] < 40 && r.bg[1] < 40 && r.bg[2] < 40, 'the bars are not the sheet background: ' + r.bg);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the still prompt has no move or duration words', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setClouds({ drift: 'breezy' }); }); await settle(p, 400); /* a breezy sky: the Video prompt says the clouds drift, the still one must not */
+  const v1 = await p.evaluate(() => window.__shotref.promptText());
+  ok(/clouds drifting/.test(v1), 'setup: no drifting clouds in the Video prompt: ' + v1);
+  ok(/seconds\.$/.test(v1) && /camera/.test(v1), 'setup: the Video prompt lost its move and length: ' + v1);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setT(2); }); await settle(p, 300);
+  const t = await p.evaluate(() => window.__shotref.still.prompt(null));
+  const bad = /\b(seconds?|slowly|quickly|constant speed|eas(e|ing)|then at|pushes|pulls|pans|tilts|tracks|dollies|trucks|orbits|handheld|static camera|drift(ing)?|the camera (moves|is static))\b/i.exec(t) || /\d\s?s\b/.exec(t);
+  ok(!bad, 'a move or duration word in the still prompt: "' + (bad && bad[0]) + '": ' + t);
+  ok(/\b(shot|close-up|wide)\b/i.test(t) && /\d+mm/.test(t) && /\b(man|woman)\b/.test(t) && /\b(light|sun|overcast|daylight)\b/i.test(t), 'the still prompt misses the shot size, lens, people or light: ' + t);
+  ok(/16:9\.$/.test(t), 'the still prompt does not end with the aspect ratio: ' + t.slice(-40));
+  ok(/\bwalks\b/.test(t), 'the walkers are not described: ' + t);
+  /* Video mode keeps its own prompt */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.promptText()) === v1, 'the Video prompt changed after a visit to Still');
+  /* an empty stage */
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); S.still.set(true); }); await settle(p, 300);
+  const e = await p.evaluate(() => window.__shotref.still.prompt(null));
+  ok(/^[A-Z]/.test(e) && /16:9\.$/.test(e) && !/seconds/.test(e), 'the empty stage prompt: ' + e);
+  /* a picture's prompt is written at the picture's own time */
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true);
+    const o = S.state.objects.find(q => q.type === 'person'), tr = x => ({ p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+    S.setKey(o.keys, 0, tr(-2.5)); S.setKey(o.keys, 4, tr(2.5)); S.state.settings.duration = 5; S.changed(true, true);
+    S.setT(0); const a = S.still.take().id; S.setT(4); const b = S.still.take().id;
+    S.setT(0); const live0 = S.still.prompt(null); S.setT(4); const live4 = S.still.prompt(null);
+    return { pa: S.still.prompt(a), pb: S.still.prompt(b), live0, live4 };
+  });
+  ok(r.pa === r.live0 && r.pb === r.live4 && r.pa !== r.pb, 'a picture\'s prompt does not use its own time: ' + JSON.stringify(r));
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: a press-drag across the large picture starts no native drag, shows no drop hint and changes nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  ok(await p.evaluate(() => document.querySelector('#lookImg').getAttribute('draggable') === 'false' && document.querySelector('#lookImg').draggable === false), '#lookImg can be dragged');
+  const s0 = await liveText(p), h0 = await histAt(p), n0 = await p.evaluate(() => Object.keys(window.__shotref.assets).length);
+  const b = await p.locator('#lookImg').boundingBox();
+  await p.evaluate(() => { window.__hint = 0; new MutationObserver(() => { if (getComputedStyle(document.querySelector('#drop')).display !== 'none') window.__hint++; }).observe(document.querySelector('#drop'), { attributes: true, attributeFilter: ['style'] }); });
+  await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await p.mouse.down();
+  for (let i = 1; i <= 8; i++) { await p.mouse.move(b.x + b.width / 2 + i * 25, b.y + b.height / 2 + i * 6); await p.waitForTimeout(25); }
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector('#drop')).display === 'none'), 'the drop hint shows during a drag across the large picture');
+  await p.mouse.up(); await settle(p, 300);
+  ok(await p.evaluate(() => window.__hint) === 0 && await p.evaluate(() => getComputedStyle(document.querySelector('#drop')).display === 'none'), 'the drop hint appeared');
+  ok(await liveText(p) === s0 && (await histAt(p)).at === h0.at && await p.evaluate(() => Object.keys(window.__shotref.assets).length) === n0, 'the drag changed the project');
+  ok((await lookInfo(p)).looking === ids.b, 'the drag ended looking');
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: after three failed draws, looking at the picture again draws it', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(() => { const o = HTMLCanvasElement.prototype.toDataURL; window.__tdu = o; HTMLCanvasElement.prototype.toDataURL = function () { if (this.width > 300) throw new Error('no big pictures today'); return o.apply(this, arguments); }; });
+  await clickTile(p, 1); await settle(p, 1200);
+  const i = await lookInfo(p);
+  ok(i.looking === ids.b && !i.full, 'setup: the large picture was drawn although every draw fails: ' + JSON.stringify([i.looking, i.full]));
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => { HTMLCanvasElement.prototype.toDataURL = window.__tdu; });
+  await clickTile(p, 1); await waitBig(p, ids.b);
+  noPageErrors(p);
+}, { timeout: 60000 });
+check('still: while looking, Take picture and Replace beside the label are hidden, and come back after', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(i => { window.__shotref.still.goBack(i); }, ids.a); await settle(p, 400);
+  ok(await p.evaluate(() => document.querySelector('#app').classList.contains('rep')), 'setup: no Replace button');
+  for (const v of ['editor', 'top']) {
+    await p.evaluate(x => window.__shotref.setView(x), v); await settle(p, 300);
+    ok(await shownEl(p, '#stripTake') && await shownEl(p, '#stripReplace'), v + ': setup: the strip buttons are not on screen');
+    const before = (await tilesOf(p)).map(x => Math.round(x.l));
+    await p.evaluate(i => window.__shotref.still.look(i), ids.b); await settle(p, 300);
+    ok(!(await shownEl(p, '#stripTake')) && !(await shownEl(p, '#stripReplace')), v + ': Take picture or Replace is on screen while looking');
+    ok(JSON.stringify((await tilesOf(p)).map(x => Math.round(x.l))) === JSON.stringify(before), v + ': the tiles moved when looking began: ' + JSON.stringify(before) + ' -> ' + JSON.stringify((await tilesOf(p)).map(x => Math.round(x.l))));
+    await p.evaluate(() => window.__shotref.still.stopLooking()); await settle(p, 300);
+    ok(await shownEl(p, '#stripTake') && await shownEl(p, '#stripReplace'), v + ': the strip buttons did not come back');
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: while looking, the Aspect row is disabled and shows the picture\'s shape; Size and style stay live', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 300);
+  const id = await p.evaluate(() => {
+    const S = window.__shotref; S.still.set(true); S.setView('editor');
+    S.state.settings.aspect = '9:16'; S.changed(true, true); const a = S.still.take().id; S.state.settings.aspect = '16:9'; S.changed(true, true);
+    return a;
+  });
+  await waitThumbs(p); await p.keyboard.press('3'); await settle(p, 300);
+  await p.click('#xoChange'); await settle(p, 100);
+  const aspect = () => p.evaluate(() => { const s = [...document.querySelectorAll('#xoFormat .row')].find(r => r.textContent.startsWith('Aspect')).querySelector('select'); return { v: s.value, dis: s.disabled }; });
+  let a = await aspect(); ok(a.v === '16:9' && !a.dis, 'the live Aspect row: ' + JSON.stringify(a));
+  await p.evaluate(i => window.__shotref.still.look(i), id); await waitBig(p, id); await settle(p, 300);
+  a = await aspect(); ok(a.v === '9:16' && a.dis, 'the Aspect row while looking: ' + JSON.stringify(a));
+  ok(/^1080×1920 · 9:16 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary while looking: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
+  ok(await p.evaluate(() => [...document.querySelectorAll('#xoFormat select, #xoFormat input, #xoFormat .stylechips button')].filter(e => e.disabled).length) === 1, 'something besides Aspect is disabled');
+  const big0 = (await lookInfo(p)).src;
+  await p.evaluate(() => [...document.querySelectorAll('#xoFormat .stylechips button')].find(b => /Clay/.test(b.textContent)).click());
+  await p.waitForFunction(b => { const im = document.querySelector('#lookImg'); return im.dataset.full === '1' && (im.getAttribute('src') || '') !== b; }, big0, { timeout: 10000 }).catch(() => { throw new Error('the large picture was not drawn again in the new style'); });
+  const c = await pixelOf(p, (await lookInfo(p)).src); ok(Math.abs(c[0] - c[2]) < 30, 'the large picture is not clay: ' + c);
+  ok(await p.evaluate(() => document.getElementById('xoSummary').textContent.endsWith('Clay')), 'the summary does not say Clay');
+  await p.evaluate(() => window.__shotref.still.stopLooking()); await settle(p, 300);
+  a = await aspect(); ok(a.v === '16:9' && !a.dis, 'the Aspect row after looking: ' + JSON.stringify(a));
+  noErrors(p);
+}, { timeout: 60000 });
+/* ---- still mode, task 5 fix round 1 ---- */
+check('still: a Video prompt edit survives a visit to Still, and the Still box never shows it', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  await exStep(p);
+  await p.fill('#props textarea.promptbox', 'My Video words for Kling.');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  let box = (await exProps(p)).box;
+  ok(box !== 'My Video words for Kling.' && box === await p.evaluate(() => window.__shotref.still.prompt(null)), 'the Still box shows the Video edit or no written prompt: ' + box);
+  await p.fill('#props textarea.promptbox', 'My Still words.');
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 400);
+  ok((await exProps(p)).box === 'My Video words for Kling.', 'the Video box lost its edit: ' + (await exProps(p)).box);
+  await p.click('#xoPack');
+  const z = await downloads(p).wait('.zip', 30000);
+  ok(readZip(z.bytes).find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8') === 'My Video words for Kling.\n', 'currentPrompt() is not the Video edit');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  ok((await exProps(p)).box === 'My Still words.', 'the Still edit was lost by the switch: ' + (await exProps(p)).box);
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: Rewrite from scene is in the Still prompt section and brings back the written prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); }); await settle(p, 400);
+  await exStep(p);
+  const written = await p.evaluate(() => window.__shotref.still.prompt(null));
+  ok((await exProps(p)).btns.includes('Rewrite from scene'), 'no Rewrite from scene: ' + (await exProps(p)).btns.join());
+  const q = await p.evaluate(() => (document.querySelector('#props .promptbox').closest('.sec').querySelector('.qtip') || {}).dataset.q);
+  ok(/Edit it freely; your edits stay until the picture changes or you press Rewrite\.$/.test(q || ''), 'the note: ' + q);
+  for (const typed of ['Typed words.', '']) {
+    await p.fill('#props textarea.promptbox', typed);
+    await p.evaluate(() => { const S = window.__shotref; S.state.settings.style = S.state.settings.style === 'clay' ? 'shaded' : 'clay'; S.changed(true, true); }); await settle(p, 300);
+    ok((await exProps(p)).box === typed, 'an output change lost the edit "' + typed + '"');
+    await p.click('#xoRewrite'); await settle(p, 200);
+    ok((await exProps(p)).box === written && await toastText(p) === 'Prompt rewritten from the scene', 'Rewrite did not bring the written prompt back: ' + (await exProps(p)).box.slice(0, 60));
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+check('still: the sky in the still prompt never drifts; the Video prompt still says so', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.setClouds({ cover: 0.4, drift: 'breezy' }); }); await settle(p, 300);
+  const v = await p.evaluate(() => window.__shotref.promptText());
+  ok(/clouds drifting/.test(v), 'setup: the Video prompt does not say the clouds drift: ' + v);
+  for (const d of ['breezy', 'fast']) {
+    const t = await p.evaluate(d => { const S = window.__shotref; S.setClouds({ drift: d }); S.still.set(true); return S.still.prompt(null); }, d);
+    ok(!/drift/i.test(t) && /cloud|sky/i.test(t), d + ': the still prompt: ' + t);
+  }
+  noErrors(p);
+});
+check('still: Save all says in its one saved message when the live set is not in a picture, wherever it is pressed', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  const ids = await lookSetup(p, 'editor');
+  await p.evaluate(TOAST_LOG);
+  await p.evaluate(() => window.__shotref.state.settings.size = 1280);
+  const press = async () => { await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; }); await p.click('#stripAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600); return p.evaluate(() => ({ all: window.__toasts.filter(t => /^Saved |not in a picture/.test(t)), now: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') })); };
+  let r = await press();
+  ok(r.all.length === 1 && /^Saved shotref-pictures-.*\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
+  await paintLive(p, ids.o, '#ff8000'); await settle(p, 300);
+  r = await press();
+  ok(r.all.length === 1 && /^Saved shotref-pictures-\S+\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
+  await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a);
+  r = await press();
+  ok(r.all.length === 1 && /not in the zip\.$/.test(r.all[0]) && (await lookInfo(p)).looking === ids.a, 'while looking: ' + JSON.stringify(r));
+  await p.keyboard.press('3'); await settle(p, 300); await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; });
+  await p.click('#xsAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600);
+  ok((await p.evaluate(() => window.__toasts.filter(t => /not in a picture/.test(t)))).length === 1, 'the panel\'s Save all does not say it');
+  noErrors(p);
+}, { timeout: 120000 });
+check('still: the P key saves the picture on screen in Still mode and the frame in Video mode', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); S.newShot(false); S.still.set(true); S.setView('editor'); }); await settle(p, 400);
+  await blurAll(p); await p.keyboard.press('p');
+  let f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'Still mode: ' + f.name);
+  await p.evaluate(() => { window.__shotref.still.set(false); window.__dl.length = 0; }); await settle(p, 300);
+  await blurAll(p); await p.keyboard.press('p');
+  f = await downloads(p).wait('.png', 30000);
+  ok(/^shotref-Shot_2-frame0001-shaded-/.test(f.name), 'Video mode: ' + f.name);
+  noErrors(p);
+});
+check('still: a person in a car "sits in" it in the still prompt, and "rides in" it in the Video prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('empty');
+    const car = S.addObject('car', null, false, [0, 0, 0]), man = S.addObject('person', null, false, [0, 0, 0]);
+    S.attachTo(man.id, car.id);
+    const c = S.state.camera; c.base = { p: [0, 1.6, 6], tg: [0, 0.9, 0], f: 35, roll: 0, fd: 6 }; c.keys = []; S.changed(true, true);
+    const v = S.promptText(); S.still.set(true);
+    return { v, s: S.still.prompt(null) };
+  });
+  ok(/rides in the .*car/.test(r.v), 'Video prompt: ' + r.v);
+  ok(/sits in the .*car/.test(r.s) && !/rides/.test(r.s), 'still prompt: ' + r.s);
+  noErrors(p);
+});
+check('still: copying a picture to the window fallback says picture, and Copy frame still says frame', async ({ open }) => {
+  const p = await open(); await settle(p, 600);
+  await p.evaluate(() => { navigator.clipboard.write = async () => { throw new Error('refused'); }; window.__shotref.still.set(true); }); await settle(p, 300);
+  await p.keyboard.press('Control+c');
+  await p.waitForFunction(() => !document.querySelector('#mCopy').classList.contains('hidden'), null, { timeout: 8000 });
+  let r = await p.evaluate(() => ({ t: document.querySelector('#mCopyT').textContent, alt: document.querySelector('#copyImg').alt }));
+  ok(r.t === 'Copy this picture' && r.alt === 'Current picture', 'Still: ' + JSON.stringify(r));
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
+  await p.keyboard.press('Control+c');
+  await p.waitForFunction(() => !document.querySelector('#mCopy').classList.contains('hidden'), null, { timeout: 8000 });
+  r = await p.evaluate(() => ({ t: document.querySelector('#mCopyT').textContent, alt: document.querySelector('#copyImg').alt }));
+  ok(r.t === 'Copy this frame' && r.alt === 'Current camera frame', 'Video: ' + JSON.stringify(r));
+  noErrors(p);
+});
+check('still: a failure while making the zip or the sheet gives a plain message, never a silent stop', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 600);
+  await lookSetup(p, 'editor');
+  await p.evaluate(TOAST_LOG);
+  await p.keyboard.press('3'); await settle(p, 300);
+  /* the second picture's bytes can't be read */
+  await p.evaluate(() => { window.__n = 0; const o = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { return ++window.__n === 2 ? Promise.reject(new Error('no bytes')) : o.call(this); }; });
+  await p.click('#xsAll');
+  const z = await downloads(p).wait('.zip', 40000);
+  ok(readZip(z.bytes).map(f => f.name).join() === 'picture-01.png,picture-03.png,prompts.txt', 'files: ' + readZip(z.bytes).map(f => f.name).join());
+  await settle(p, 500);
+  ok(await p.evaluate(() => /Picture 2 could not be made/.test(document.querySelector('#toast').textContent) && document.querySelector('#toast').classList.contains('bad')), 'no red message naming picture 2: ' + await toastText(p));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked');
+  /* the sheet's PNG can't be made */
+  await p.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (cb) { cb(null); }; });
+  await p.click('#xsSheet'); await settle(p, 1500);
+  ok(await p.evaluate(() => document.querySelector('#mSheet').classList.contains('hidden') && /Could not make the contact sheet/.test(document.querySelector('#toast').textContent) && document.querySelector('#toast').classList.contains('bad')), 'the sheet: ' + await toastText(p));
+  ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'the page stays locked after the sheet');
+  noPageErrors(p);
+}, { timeout: 90000 });
+/* ---- still mode, task 6: the tours, the practice stage, the claude.ai policy, wording that points at hidden things ---- */
+const tourStillSetup = async p => { /* Still mode with two different pictures */
+  await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); S.still.take();
+    const o = S.state.objects.find(q => q.type === 'person'); o.base.p = [1.5, 0, 0.5]; S.changed(true, true); S.still.take();
+  });
+  await waitThumbs(p); await settle(p, 200);
+};
+const tourStillInfo = p => p.evaluate(() => { const S = window.__shotref; return { still: S.still.on(), cls: document.querySelector('#app').classList.contains('still'), pressed: document.querySelector('#modeSeg [data-mode=still]').getAttribute('aria-pressed'), n: S.still.pics().length, frames: (t => t.length + ':' + [...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7))(JSON.stringify(S.state.frames || null)), tiles: [...document.querySelectorAll('#stripTiles .ftile')].filter(t => t.getClientRects().length).length, hist: S.history.length + ':' + S.history.at, dirty: S.docInfo().dirty, T: S.T }; });
+check('still: the quick tour started in Still mode runs on the Video screen and returns to Still when it ends', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await tourStillSetup(p);
+  const before = await tourStillInfo(p);
+  ok(before.still && before.cls && before.n === 2, 'set-up: ' + JSON.stringify(before));
+  for (const how of ['finish', 'esc']) {
+    ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), how + ': the tour did not start'); await settle(p, 400);
+    let i = await tourStillInfo(p);
+    ok(!i.still && !i.cls && i.pressed === 'false' && i.frames === before.frames, how + ': during the tour: ' + JSON.stringify(i));
+    ok(i.hist === before.hist && i.dirty === before.dirty && i.T === before.T, how + ': history, unsaved mark or playhead changed during the tour: ' + JSON.stringify([before.hist, before.dirty, before.T, i.hist, i.dirty, i.T]));
+    if (how === 'finish') { for (let n = 0; n < 12 && await p.evaluate(() => window.__shotref.tour.active()); n++) { await p.click('#tourNext'); await settle(p, 60); } }
+    else await p.keyboard.press('Escape');
+    await settle(p, 400);
+    ok(await noTour(p), how + ': the tour is still on screen');
+    i = await tourStillInfo(p);
+    ok(i.still && i.cls && i.pressed === 'true' && i.frames === before.frames && i.tiles === 2, how + ': after the tour: ' + JSON.stringify(i));
+    ok(i.hist === before.hist && i.dirty === before.dirty && i.T === before.T, how + ': history, unsaved mark or playhead differ after the tour: ' + JSON.stringify([before.hist, before.dirty, before.T, i.hist, i.dirty, i.T]));
+  }
+  /* another project opened during the tour: it keeps its own mode, the tour does not put Still back */
+  ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the tour did not start'); await settle(p, 400);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  ok(await noTour(p), 'the tour is still on screen after a project was opened');
+  const e = await tourStillInfo(p);
+  ok(!e.still && !e.cls && e.n === 0, 'a project opened during the tour was changed to Still: ' + JSON.stringify(e));
+  noErrors(p);
+}, { timeout: 90000 });
+check("still: the practice stage is always the Video screen and the real project's mode and strip come back exactly", async ({ open }) => {
+  const p = await open(); await settle(p, 800);
+  await p.evaluate(() => window.__shotref.setHandsTour(true));
+  await tourStillSetup(p); await settle(p, 1000);
+  const before = await tourStillInfo(p), saved = await p.evaluate(() => JSON.stringify(window.__shotref.stateForSave()));
+  ok(await p.evaluate(() => !!window.__shotref.startTour('hands')), 'the hands-on tour did not start'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.practicing()), 'not practising');
+  const r = await p.evaluate(() => { const S = window.__shotref, off = [...document.querySelectorAll('#modeSeg button')].map(b => b.disabled); const set = S.still.set(true); return { off, set, on: S.still.on(), cls: document.querySelector('#app').classList.contains('still') }; });
+  ok(r.off.length === 2 && r.off.every(Boolean), 'the switch is not disabled on the practice stage: ' + JSON.stringify(r.off));
+  ok(r.set === false && !r.on && !r.cls, 'the switch worked on the practice stage: ' + JSON.stringify(r));
+  const d = await tourStillInfo(p);
+  ok(!d.still && !d.cls && d.n === 0 && d.tiles === 0, 'during practice: ' + JSON.stringify(d));
+  await p.keyboard.press('Escape'); await settle(p, 500);
+  ok(await noTour(p) && !(await p.evaluate(() => window.__shotref.practicing())), 'practice did not end');
+  const after = await tourStillInfo(p);
+  ok(JSON.stringify(after) === JSON.stringify(before), 'the real mode and strip differ: ' + JSON.stringify(before) + ' vs ' + JSON.stringify(after));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.stateForSave())) === saved, 'the saved state changed');
+  ok(await p.evaluate(() => [...document.querySelectorAll('#modeSeg button')].every(b => !b.disabled)), 'the switch stays disabled');
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the page under the claude.ai policy takes, looks at and saves a picture with no blocked request', async ({ open }) => {
+  const p = await open('app.html'); await settle(p, 300);
+  /* the claude.ai way of saving: the page asks window.claude for the downloads capability (a blob: link is not allowed there) */
+  await p.addInitScript(() => { window.claude = { use: async () => ({ save: async ({ filename, data }) => { window.__saved = { filename, size: data.size }; } }) }; });
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 600);
+  const bad = []; p.on('requestfailed', r => bad.push(r.url().slice(0, 80)));
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.state.settings.size = 1280; S.changed(true, true); S.still.set(true); });
+  const id = await p.evaluate(() => window.__shotref.still.take().id);
+  await waitThumbs(p); await settle(p, 200);
+  await p.evaluate(i => window.__shotref.still.look(i), id); await waitBig(p, id);
+  await p.evaluate(i => window.__shotref.still.save(i), id);
+  await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }).catch(() => { throw new Error('the picture was not handed to the downloads capability'); });
+  const f = await p.evaluate(() => window.__saved);
+  ok(/^shotref-picture-.*\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
+  ok(bad.length === 0, 'blocked requests: ' + bad.join(' | '));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: in Still mode the mark note, the turn ring message and the Eyeline and Attach notes do not point at hidden things', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); const m = S.addObject('mark'); const o = S.addObject('person', null, false, [0, 0, 0]); o.opts.faceTravel = true; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [2, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); window.__m = m.id; window.__o = o.id; });
+  await p.evaluate(TOAST_LOG);
+  const notes = id => p.evaluate(i => { window.__shotref.select(i); return new Promise(r => setTimeout(() => r([...document.querySelectorAll('#props p.note, #props .qtip')].map(n => n.dataset.q || n.textContent).join(' | ')), 300)); }, id);
+  const ids = await p.evaluate(() => ({ m: window.__m, o: window.__o }));
+  ok(/Select a person to send them to a mark/.test(await notes(ids.m)), 'Video mark note changed');
+  const vt = await notes(ids.o);
+  ok(/even while either of them moves/.test(vt), 'Video Eyeline note changed: ' + vt);
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300);
+  const mt = await notes(ids.m);
+  ok(/never in the shot\./.test(mt) && !/send them to a mark/.test(mt), 'Still mark note: ' + mt);
+  const st = await notes(ids.o);
+  ok(!/even while/.test(st) && /keep looking/.test(st), 'Still Eyeline note: ' + st);
+  const at = await p.evaluate(() => { const S = window.__shotref, c = S.addObject('box', null, false, [3, 0, 0]); S.attachTo(window.__o, c.id); S.select(window.__o); return new Promise(r => setTimeout(() => r([...document.querySelectorAll('#props p.note, #props .qtip')].map(n => n.dataset.q || n.textContent).join(' | ')), 300)); });
+  ok(/moves and turns with/.test(at) && !/Its own moves/.test(at), 'Still Attach note: ' + at);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.select(window.__o); }); await settle(p, 300);
+  ok(/Its own moves happen relative to it\./.test(await p.evaluate(() => [...document.querySelectorAll('#props p.note, #props .qtip')].map(n => n.dataset.q || n.textContent).join(' | '))), 'Video Attach note changed');
+  /* the turn ring: no message in Still mode, the option still switches off; Video mode says it as before */
+  const turn = async still => {
+    await p.evaluate(([s, id]) => { const S = window.__shotref; S.state.objects.find(o => o.id === id).opts.faceTravel = true; S.still.set(s); S.setView('editor'); S.select(id); window.__toasts.length = 0; }, [still, ids.o]);
+    await settle(p, 400);
+    const k = await p.evaluate(() => { const k = window.__shotref.ringKnob(); return k ? window.__shotref.project(k[0], k[1], k[2]) : null; });
+    ok(k, 'no turn ring knob (still=' + still + ')');
+    await p.mouse.move(...k); await p.mouse.down(); await p.mouse.move(k[0] + 5, k[1] + 30, { steps: 5 }); await p.mouse.move(k[0] - 70, k[1] + 70, { steps: 8 }); await p.mouse.up(); await settle(p, 300);
+    return p.evaluate(id => ({ msg: window.__toasts.filter(t => /Turning by hand/.test(t)).length, ft: window.__shotref.state.objects.find(o => o.id === id).opts.faceTravel }), ids.o);
+  };
+  let t = await turn(true);
+  ok(t.msg === 0 && t.ft === false, 'Still mode: ' + JSON.stringify(t));
+  t = await turn(false);
+  ok(t.msg === 1 && t.ft === false, 'Video mode: ' + JSON.stringify(t));
+  noErrors(p);
+});
+check('still: the quick tour switch to Video is never written: autosave, Save, Recent and a reload mid-tour all keep Still', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await tourStillSetup(p); await settle(p, 800);
+  const stored = () => p.evaluate(() => { const r = JSON.parse(localStorage.getItem('shotref.autosave') || 'null'); return r && r.state ? { still: r.state.still === true, n: (r.state.frames || []).length } : null; });
+  ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the tour did not start'); await settle(p, 900); /* longer than the autosave timer */
+  const d = await p.evaluate(() => { const S = window.__shotref; S.flushAutosave && S.flushAutosave(); return { live: S.state.still === true, save: S.stateForSave().still === true, text: JSON.parse(S.projectText()).state.still === true }; });
+  ok(!d.live && d.save && d.text, 'during the tour: ' + JSON.stringify(d));
+  const a = await stored();
+  ok(a && a.still && a.n === 2, 'the autosave during the tour: ' + JSON.stringify(a));
+  ok(await p.evaluate(() => window.__shotref.state.still !== true), 'a writer changed the live state');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1200);
+  const r = await tourStillInfo(p);
+  ok(r.still && r.cls && r.n === 2 && r.tiles === 2, 'after a reload mid-tour: ' + JSON.stringify(r));
+  /* a normal end keeps Still in the autosave too, and the flag is gone */
+  ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the second tour did not start'); await settle(p, 400);
+  await p.keyboard.press('Escape'); await settle(p, 900);
+  const b = await stored();
+  ok(b && b.still, 'the autosave after the tour: ' + JSON.stringify(b));
+  ok(await p.evaluate(() => { const S = window.__shotref; S.state.still = undefined; const x = S.stateForSave().still; S.state.still = true; return x !== true; }), 'the tour flag is still set after the tour');
+  noErrors(p);
+}, { timeout: 90000 });
+
+/* ---- still mode: whole-branch review fixes ---- */
+check('still: a project with no animation is always at time 0 in Still mode', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 500);
+  const anim = () => p.evaluate(() => { const S = window.__shotref, st = S.state; return st.camera.keys.length + st.objects.reduce((n, o) => n + o.keys.length + (o.acts ? o.acts.length : 0), 0); });
+  ok(await anim() === 0, 'setup: dialogue has animation');
+  const histBefore = await p.evaluate(() => { const S = window.__shotref; S.setT(2); return S.history.length + ':' + S.history.at + ':' + S.docInfo().dirty; });
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'Still mode on a project with no animation did not go to 0: T=' + await p.evaluate(() => window.__shotref.T));
+  ok(await p.evaluate(() => window.__shotref.history.length + ':' + window.__shotref.history.at + ':' + window.__shotref.docInfo().dirty) === histBefore, 'switching added an undo step or marked the project unsaved');
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.setView('editor'); S.select(o.id, 'single'); return o.id; }); await settle(p, 500);
+  await p.evaluate(TOAST_LOG);
+  await p.click(poseBtn('Wave')); await settle(p, 300);
+  const w = await p.evaluate(i => { const o = window.__shotref.state.objects.find(q => q.id === i); return { pose: o.opts.pose, acts: o.acts || null }; }, id);
+  ok(w.pose === 'wave' && !(w.acts && w.acts.length), 'the Wave pose was not the starting pose: ' + JSON.stringify(w));
+  const a = await p.evaluate(() => window.__shotref.still.take().id);
+  ok(await p.evaluate(() => window.__shotref.still.pics()[0].t) === 0, 'the picture was not taken at time 0');
+  await nudgeCam(p); await p.evaluate(() => window.__shotref.still.take());
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1200);
+  ok(await p.evaluate(() => window.__shotref.still.on()), 'the reload lost Still mode');
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 1, 'after a reload the set is not in picture 2: ' + await p.evaluate(() => window.__shotref.still.inPicture()));
+  ok(await p.evaluate(i => window.__shotref.still.goBack(i), a) === true && !(await shownEl(p, '#mConfirm')), 'going back to picture 1 asked after a reload');
+  /* an animated project keeps its moment */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.loadStarter('walktalk'); }); await settle(p, 500);
+  const t2 = await p.evaluate(() => { const S = window.__shotref; S.setT(2); S.still.set(true); return S.T; });
+  ok(t2 === 2, 'an animated project lost its moment on the switch: T=' + t2);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: messages in Still mode name no key and no time', async ({ open }) => {
+  const p = await open(); await settle(p, 500);
+  await p.evaluate(TOAST_LOG);
+  const bad = t => /\b(key|keyed|keys)\b/i.test(t) || /\d(\.\d+)?\s?s\b/.test(t);
+  const run = async still => {
+    await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); const c = S.state.camera; if (!c.keys.length) { c.keys = [0, 3].map(t => ({ ...JSON.parse(JSON.stringify(c.base)), t })); S.changed(true, true); } }); await settle(p, 500);
+    await p.evaluate(s => { const S = window.__shotref; S.still.set(s); S.setT(1.5); S.setView('camera'); S.select(null); window.__toasts.length = 0; }, still);
+    await settle(p, 500);
+    const out = {};
+    const [x, y] = await personPt(p); await p.mouse.dblclick(x, y); await settle(p, 400);
+    out.focus = await p.evaluate(() => window.__toasts.filter(t => /^Focus on/.test(t)).pop() || null);
+    await camTab(p, 'Shot');
+    await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300);
+    out.shot = await p.evaluate(() => window.__toasts.filter(t => /^Medium on/.test(t)).pop() || null);
+    await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.select(o.id, 'single'); }); await settle(p, 500);
+    await p.click(poseBtn('Wave')); await settle(p, 300);
+    out.pose = await p.evaluate(() => window.__toasts.filter(t => /switches to|Wave/i.test(t)).pop() || null);
+    return out;
+  };
+  const s = await run(true);
+  ok(s.focus && s.shot && s.pose, 'a message did not show in Still mode: ' + JSON.stringify(s));
+  ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
+  const v = await run(false);
+  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: the editor grid is not part of a picture', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); S.still.take(); });
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 0, 'setup: not in the picture');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.gridOn = !S.state.settings.gridOn; S.changed(true, true); });
+  ok(await p.evaluate(() => window.__shotref.still.inPicture()) === 0, 'the editor grid counts as a change to the set');
+  noErrors(p);
+});
+check('still: the Still contact sheet heading names no take', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.newTake(); S.still.set(true); S.still.take(); S.still.take(); window.__txt = []; const f = CanvasRenderingContext2D.prototype.fillText; CanvasRenderingContext2D.prototype.fillText = function (t, ...r) { window.__txt.push(String(t)); return f.call(this, t, ...r); }; });
+  ok(await p.evaluate(() => window.__shotref.state.takes.length) > 1, 'setup: one take only');
+  await waitThumbs(p);
+  await p.evaluate(() => window.__shotref.still.sheet()); await p.waitForFunction(() => window.__txt.some(t => /contact sheet/.test(t)), null, { timeout: 30000 });
+  const head = await p.evaluate(() => window.__txt.find(t => /contact sheet/.test(t)));
+  ok(!/take/i.test(head), 'the Still sheet heading names a take: ' + head);
+  noErrors(p);
+}, { timeout: 90000 });
+check('still: undoing an Open from Still mode with pictures is not named after pictures', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('dialogue'); S.still.set(true); S.still.take(); S.still.take(); });
+  await p.evaluate(TOAST_LOG);
+  await p.evaluate(() => window.__shotref.loadStarter('room')); await settle(p, 400);
+  await keyZ(p); await settle(p, 300);
+  const u = await p.evaluate(() => window.__toasts.filter(t => /^Undo/.test(t)).pop());
+  ok(u && !/picture/i.test(u), 'the undo of a starter set is named: ' + u);
+  await keyZ(p, true); await settle(p, 300);
+  const r = await p.evaluate(() => window.__toasts.filter(t => /^Redo/.test(t)).pop());
+  ok(r && !/picture/i.test(r), 'the redo of a starter set is named: ' + r);
+  noErrors(p);
+});
+check('still: a Video message does not linger into Still mode, a problem message stays', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const shown = () => p.evaluate(() => { const t = document.querySelector('#toast'); return t.classList.contains('show') ? t.textContent : null; });
+  await p.evaluate(() => window.__shotref.toast('Shot 2 starts from the current framing. Frame it and set its move.'));
+  ok(await shown(), 'setup: no message');
+  await p.evaluate(() => window.__shotref.still.set(true));
+  ok(await shown() === null, 'a Video message stayed in Still mode: ' + await shown());
+  await p.evaluate(() => window.__shotref.toast('Something to fix', null, 'bad'));
+  await p.evaluate(() => window.__shotref.still.set(false));
+  ok(await shown() === 'Something to fix', 'a problem message was hidden by the switch');
+  await p.evaluate(() => window.__shotref.toast('Saved it', null, 'ok'));
+  await p.evaluate(() => window.__shotref.still.set(true));
+  ok(await shown() === null, 'an ok message stayed in Still mode');
+  noErrors(p);
+});
+/* ---- keys: select several keys on the timeline and delete them together (Video mode) ----
+   Setup: the starter person has keys at 0, 1, 2 and 3 s, the box at 0 and 2 s, the shot camera at 0, 1 and 3 s; the person is selected. */
+async function keysSetup(p) {
+  const ids = await p.evaluate(() => {
+    const S = window.__shotref, st = S.state, per = st.objects.find(o => o.type === 'person'), box = st.objects.find(o => o.type === 'box');
+    const pose = (o, x) => ({ p: [x, o.base.p[1], o.base.p[2]], r: [0, 0, 0], s: [1, 1, 1] });
+    for (const t of [0, 1, 2, 3]) S.setKey(per.keys, t, pose(per, t * 0.5));
+    for (const t of [0, 2]) S.setKey(box.keys, t, pose(box, 2.2 + t * 0.4));
+    const b = JSON.parse(JSON.stringify(st.camera.base));
+    for (const t of [0, 1, 3]) S.setKey(st.camera.keys, t, { ...b, p: [b.p[0] + t * 0.3, b.p[1], b.p[2]] });
+    S.select(per.id, 'single'); S.changed(true, true);
+    return { pid: per.id, bid: box.id };
+  });
+  await settle(p, 500);
+  await p.waitForFunction(() => document.querySelectorAll('#tlRows .dia').length === 9);
+  return ids;
+}
+const keysLane = (p, id) => p.evaluate(id => {
+  const lane = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelector('.lane'), r = lane.getBoundingClientRect(), st = window.__shotref.state.settings;
+  return { left: r.left, top: r.top, w: r.width, h: r.height, L: (st.duration * st.fps - 1) / st.fps };
+}, id);
+const laneXY = async (p, id, t) => { const l = await keysLane(p, id); return { x: l.left + t / l.L * l.w, y: l.top + l.h / 2 }; };
+const shiftClickKey = async (p, id, t) => { const q = await laneXY(p, id, t); await p.keyboard.down('Shift'); await p.mouse.click(q.x, q.y); await p.keyboard.up('Shift'); };
+const keySelNow = p => p.evaluate(() => window.__shotref.keySel());
+const kselCount = p => p.evaluate(() => document.querySelectorAll('#tlRows .dia.ksel').length);
+const keyCounts = (p, pid, bid) => p.evaluate(([pid, bid]) => { const st = window.__shotref.state; return [st.objects.find(o => o.id === pid).keys.length, st.objects.find(o => o.id === bid).keys.length, st.camera.keys.length]; }, [pid, bid]);
+const hasSel = (s, id, t) => s.some(k => k.id === id && Math.abs(k.t - t) < 1e-6);
+check('keys: Shift-click adds a key to the selection and Shift-click again removes it; a plain click and a plain drag still retime and scrub as before', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  ok((await keySelNow(p)).length === 0, 'the selection does not start empty');
+  const h0 = await histAt(p);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0); await shiftClickKey(p, 'camera', 1);
+  let s = await keySelNow(p);
+  ok(s.length === 3 && hasSel(s, pid, 1) && hasSel(s, bid, 0) && hasSel(s, 'camera', 1), 'three keys across three rows: ' + JSON.stringify(s));
+  ok(await kselCount(p) === 3, 'three diamonds have the ksel class: ' + await kselCount(p));
+  ok(await p.evaluate(id => { const d = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelectorAll('.dia'); return d[1].classList.contains('ksel') && !d[0].classList.contains('ksel'); }, pid), 'the second diamond of the person row (1 s) is the selected one');
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'Shift-click moved the playhead');
+  ok((await histAt(p)).n === h0.n, 'a selection made an undo step');
+  await shiftClickKey(p, pid, 1);
+  s = await keySelNow(p);
+  ok(s.length === 2 && !hasSel(s, pid, 1) && await kselCount(p) === 2, 'Shift-click again did not take the key out: ' + JSON.stringify(s));
+  /* a plain click on empty track space moves the playhead and clears the selection */
+  const q = await laneXY(p, bid, 3.5);
+  await p.mouse.click(q.x, q.y); await settle(p, 150);
+  const T = await p.evaluate(() => window.__shotref.T);
+  ok(Math.abs(T - 3.5) < 0.1, 'a plain lane click scrubs to about 3.5 s: ' + T);
+  ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'a plain lane click kept the selection');
+  /* a plain drag on a diamond retimes that one key */
+  const a = await laneXY(p, pid, 1), b = await laneXY(p, pid, 1.5);
+  await p.mouse.move(a.x, a.y); await p.mouse.down(); await p.mouse.move(a.x + 12, a.y, { steps: 3 }); await p.mouse.move(b.x, b.y, { steps: 5 }); await p.mouse.up(); await settle(p, 200);
+  const times = await p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).keys.map(k => k.t), pid);
+  ok(times.length === 4 && times.some(t => Math.abs(t - 1.5) < 0.05) && !times.some(t => Math.abs(t - 1) < 1e-6), 'a plain drag retimes the key: ' + JSON.stringify(times));
+  ok((await keySelNow(p)).length === 0, 'the drag made a selection');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: Shift-drag over the tracks selects the diamonds inside the box, across rows', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  const h0 = await histAt(p);
+  const lp = await keysLane(p, pid), lb = await keysLane(p, bid), x = t => lp.left + t / lp.L * lp.w;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.5), lp.top + 3); await p.mouse.down();
+  await p.mouse.move(x(1.5), lp.top + 20, { steps: 4 }); await p.mouse.move(x(2.5), lb.top + lb.h - 3, { steps: 4 });
+  const live = await p.evaluate(() => { const b = document.querySelector('#keyBox'), r = b.getBoundingClientRect(); return { show: getComputedStyle(b).display, w: r.width, h: r.height, T: window.__shotref.T }; });
+  ok(live.show === 'block' && live.w > 50 && live.h > 20, 'the box is drawn while dragging: ' + JSON.stringify(live));
+  ok(live.T === 0, 'the playhead moved during a Shift-drag: ' + live.T);
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  let s = await keySelNow(p);
+  ok(s.length === 3 && hasSel(s, pid, 1) && hasSel(s, pid, 2) && hasSel(s, bid, 2), 'the box took the person keys at 1 and 2 s and the box key at 2 s: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector('#keyBox')).display) === 'none', 'the box stays after release');
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'the playhead moved');
+  ok((await histAt(p)).n === h0.n, 'a box made an undo step');
+  /* a second box adds to the first, and reaches the camera row */
+  const lc = await keysLane(p, 'camera');
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.5), lc.top + 3); await p.mouse.down(); await p.mouse.move(x(1.4), lc.top + lc.h - 3, { steps: 6 }); await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  s = await keySelNow(p);
+  ok(s.length === 4 && hasSel(s, 'camera', 1) && hasSel(s, pid, 1) && !hasSel(s, 'camera', 0) && !hasSel(s, 'camera', 3), 'the second box is added to the first: ' + JSON.stringify(s));
+  ok(await kselCount(p) === 4, 'four ksel diamonds: ' + await kselCount(p));
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: Delete removes the selected keys in one undo step and never the selected item', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await p.evaluate(TOAST_LOG);
+  for (const key of ['Delete', 'Backspace']) {
+    await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0); await shiftClickKey(p, 'camera', 1);
+    ok((await keySelNow(p)).length === 3, 'three keys selected before ' + key);
+    const h0 = await histAt(p), c0 = await keyCounts(p, pid, bid);
+    await blurAll(p); await p.keyboard.press(key); await settle(p, 250);
+    const c1 = await keyCounts(p, pid, bid);
+    ok(c1.join() === c0.map(n => n - 1).join(), key + ' removed the wrong keys: ' + c0 + ' -> ' + c1);
+    ok(await p.evaluate(id => !!window.__shotref.state.objects.find(o => o.id === id) && window.__shotref.selection.includes(id), pid), key + ' deleted or deselected the selected item');
+    ok(await toastText(p) === '3 keys removed', key + ' toast: ' + await toastText(p));
+    ok((await histAt(p)).at === h0.at + 1 && (key !== 'Delete' || (await histAt(p)).n === h0.n + 1), key + ' made ' + ((await histAt(p)).at - h0.at) + ' undo steps (history length ' + h0.n + ' -> ' + (await histAt(p)).n + ')');
+    ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'the selection stays after ' + key);
+    await keyZ(p); await settle(p, 250);
+    ok((await keyCounts(p, pid, bid)).join() === c0.join(), 'undo brought the keys back: ' + await keyCounts(p, pid, bid));
+    ok(await toastText(p) === 'Undo: remove 3 keys', 'undo toast: ' + await toastText(p));
+  }
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: removing every key of an item leaves it where it was at the playhead', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  const want = await p.evaluate(bid => { const S = window.__shotref; S.setT(1); return { box: S.evalObj(S.state.objects.find(o => o.id === bid), 1).p, cam: S.evalCam(1).p }; }, bid);
+  await shiftClickKey(p, bid, 0); await shiftClickKey(p, bid, 2);
+  for (const t of [0, 1, 3]) await shiftClickKey(p, 'camera', t);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  const got = await p.evaluate(bid => { const st = window.__shotref.state; return { bk: st.objects.find(o => o.id === bid).keys.length, box: st.objects.find(o => o.id === bid).base.p, ck: st.camera.keys.length, cam: st.camera.base.p }; }, bid);
+  ok(got.bk === 0 && got.ck === 0, 'every key of the box and the camera is gone: ' + JSON.stringify(got));
+  const near = (u, v) => u.every((n, i) => Math.abs(n - v[i]) < 1e-6);
+  ok(near(got.box, want.box), 'the box stays where it was at 1 s: ' + got.box + ' want ' + want.box);
+  ok(near(got.cam, want.cam), 'the camera stays where it was at 1 s: ' + got.cam + ' want ' + want.cam);
+  ok(await toastText(p) === '5 keys removed', 'toast: ' + await toastText(p));
+  ok(await p.evaluate(() => window.__shotref.T) === 1, 'the playhead moved');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: right-clicking a selected key offers "Delete 3 keys"; right-clicking an unselected key deletes just that one as before', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, pid, 2); await shiftClickKey(p, bid, 0);
+  const c0 = await keyCounts(p, pid, bid), h0 = await histAt(p);
+  let q = await laneXY(p, pid, 1);
+  await rightClick(p, q.x, q.y); await settle(p, 200);
+  ok(JSON.stringify(await menuLabels(p)) === '["Delete 3 keys"]', 'the menu: ' + JSON.stringify(await menuLabels(p)));
+  ok((await keyCounts(p, pid, bid)).join() === c0.join(), 'opening the menu removed keys');
+  await clickItem(p, 'Delete 3 keys'); await settle(p, 250);
+  ok((await keyCounts(p, pid, bid)).join() === [c0[0] - 2, c0[1] - 1, c0[2]].join(), 'the menu item removed the wrong keys: ' + await keyCounts(p, pid, bid));
+  ok(await toastText(p) === '3 keys removed' && (await histAt(p)).n === h0.n + 1, 'toast ' + await toastText(p) + ', steps ' + ((await histAt(p)).n - h0.n));
+  /* one selected key says "Delete 1 key" */
+  await shiftClickKey(p, 'camera', 3);
+  q = await laneXY(p, 'camera', 3);
+  await rightClick(p, q.x, q.y); await settle(p, 200);
+  ok(JSON.stringify(await menuLabels(p)) === '["Delete 1 key"]', 'one key: ' + JSON.stringify(await menuLabels(p)));
+  await clickItem(p, 'Delete 1 key'); await settle(p, 250);
+  ok(await toastText(p) === '1 key removed' && (await keyCounts(p, pid, bid))[2] === c0[2] - 1, 'one key: toast ' + await toastText(p));
+  /* an unselected key: no menu, that one key goes */
+  await shiftClickKey(p, pid, 0);
+  const c1 = await keyCounts(p, pid, bid);
+  q = await laneXY(p, pid, 3);
+  await rightClick(p, q.x, q.y); await settle(p, 250);
+  ok(await menuLabels(p) === null, 'a menu opened on an unselected key');
+  ok((await keyCounts(p, pid, bid)).join() === [c1[0] - 1, c1[1], c1[2]].join(), 'the right-click did not remove just that key: ' + await keyCounts(p, pid, bid));
+  ok(await toastText(p) === 'Key removed', 'toast: ' + await toastText(p));
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: Esc clears the key selection; so do undo, a take switch and a retime drag', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  const pick = async () => { await shiftClickKey(p, pid, 0); await shiftClickKey(p, bid, 2); ok((await keySelNow(p)).length === 2, 'two keys selected'); };
+  const empty = async what => { await settle(p, 200); ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, what + ' did not clear the key selection: ' + JSON.stringify(await keySelNow(p))); };
+  await pick(); await blurAll(p); await p.keyboard.press('Escape'); await empty('Esc');
+  ok(await p.evaluate(id => window.__shotref.selection.includes(id), pid), 'the first Esc also deselected the item');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  ok(await p.evaluate(() => window.__shotref.selection.length) === 0, 'a second Esc no longer deselects the item');
+  await p.evaluate(bid => { const S = window.__shotref; S.state.objects.find(o => o.id === bid).base.r = [0, 45, 0]; S.changed(true, true); }, bid);
+  await pick(); await keyZ(p); await empty('undo');
+  await pick(); await keyZ(p, true); await empty('redo');
+  /* a take switch */
+  await p.evaluate(() => window.__shotref.newTake(false)); await settle(p, 200);
+  await pick();
+  await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes.find(t => t.id !== S.state.takeId).id); }); await empty('a take switch');
+  /* a retime drag of a third key */
+  await settle(p, 300);
+  await pick();
+  const a = await laneXY(p, 'camera', 1), b = await laneXY(p, 'camera', 1.5);
+  await p.mouse.move(a.x, a.y); await p.mouse.down(); await p.mouse.move(a.x + 12, a.y, { steps: 3 }); await p.mouse.move(b.x, b.y, { steps: 4 });
+  ok((await keySelNow(p)).length === 0, 'the selection stayed while a key was being dragged');
+  await p.mouse.up(); await empty('a retime drag');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: with no key selected, Delete still deletes the selected item', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await p.evaluate(TOAST_LOG);
+  const c0 = await keyCounts(p, pid, bid);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  ok(await p.evaluate(id => !window.__shotref.state.objects.some(o => o.id === id), pid), 'Delete did not delete the selected person');
+  ok(await p.evaluate(() => window.__toasts.some(t => /deleted/.test(t))), 'toast: ' + await p.evaluate(() => window.__toasts.join(' / ')));
+  const c1 = await p.evaluate(([bid]) => [window.__shotref.state.objects.find(o => o.id === bid).keys.length, window.__shotref.state.camera.keys.length], [bid]);
+  ok(c1.join() === [c0[1], c0[2]].join(), 'other keys were removed: ' + c1);
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: a key selection never acts in Still mode', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0);
+  ok((await keySelNow(p)).length === 2, 'two keys selected');
+  ok(await p.evaluate(() => window.__shotref.still.set(true)), 'the switch to Still was refused');
+  ok((await keySelNow(p)).length === 0, 'Still mode kept the key selection: ' + JSON.stringify(await keySelNow(p)));
+  await p.evaluate(TOAST_LOG);
+  const c0 = await keyCounts(p, pid, bid);
+  await p.evaluate(id => window.__shotref.select(id, 'single'), pid);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  ok(await p.evaluate(id => !window.__shotref.state.objects.some(o => o.id === id), pid), 'Delete did not delete the selected person in Still mode');
+  const c1 = await p.evaluate(([bid]) => [window.__shotref.state.objects.find(o => o.id === bid).keys.length, window.__shotref.state.camera.keys.length], [bid]);
+  ok(c1.join() === [c0[1], c0[2]].join(), 'a hidden key was removed in Still mode: ' + c1);
+  ok(await p.evaluate(() => !window.__toasts.some(t => /key/i.test(t))), 'a key message in Still mode: ' + await p.evaluate(() => window.__toasts.join(' / ')));
+  /* back in Video mode the timeline starts with nothing selected */
+  await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 300);
+  ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'back in Video mode something is selected');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: a box never picks a key hidden under the ruler when the tracks are scrolled', async ({ freshContext }) => {
+  const fc = await freshContext({ viewport: { width: 1100, height: 700 } }), p = await fc.open(); await settle(p, 400);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('walktalk');
+    for (const o of S.state.objects.slice(0, 6)) { S.setKey(o.keys, 1, S.evalObj(o, 1)); S.setKey(o.keys, 3, S.evalObj(o, 3)); }
+    S.setKey(S.state.camera.keys, 1, JSON.parse(JSON.stringify(S.evalCam(1)))); S.setT(0); S.select(null); S.changed(true, true);
+  });
+  await settle(p, 800);
+  const room = await p.evaluate(() => { const b = document.querySelector('#tlBody'); b.scrollTop = 30; return b.scrollHeight - b.clientHeight; });
+  ok(room > 35, 'the rows need room to scroll: ' + room);
+  await settle(p, 200);
+  const geo = await p.evaluate(() => {
+    const body = document.querySelector('#tlBody').getBoundingClientRect(), ruler = document.querySelector('#tlRuler').getBoundingClientRect(), st = window.__shotref.state.settings;
+    return { top: body.top, bottom: body.bottom, ruler: ruler.bottom, L: (st.duration * st.fps - 1) / st.fps,
+      rows: [...document.querySelectorAll('#tlRows .tlr')].map(r => { const b = r.getBoundingClientRect(), l = r.querySelector('.lane').getBoundingClientRect(); return { id: r.querySelector('.lab').dataset.id, top: b.top, bottom: b.bottom, left: l.left, w: l.width }; }) };
+  });
+  const vis = geo.rows.filter(r => r.top >= geo.ruler && r.bottom <= geo.bottom), start = vis[vis.length - 1];
+  ok(geo.rows[0].id === 'camera' && geo.rows[0].bottom <= geo.ruler + 1, 'the camera row is under the ruler: ' + JSON.stringify([geo.rows[0], geo.ruler]));
+  const x = t => start.left + t / geo.L * start.w;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.6), (start.top + start.bottom) / 2); await p.mouse.down();
+  await p.mouse.move(x(1.4), (start.top + start.bottom) / 2 - 20, { steps: 4 });
+  const wheel = () => p.evaluate(() => { const e = new WheelEvent('wheel', { deltaY: 40, cancelable: true, bubbles: true }); document.querySelector('#tlRows').dispatchEvent(e); return e.defaultPrevented; }); /* (a real wheel does not scroll while a button is held in headless Chrome, so the event itself is checked) */
+  ok(await wheel() === true, 'the wheel can scroll the rows under a box being drawn');
+  await p.mouse.move(x(1.4), geo.top + 2, { steps: 6 });
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  ok(await wheel() === false, 'the wheel is still blocked after the box');
+  const sel = await keySelNow(p);
+  ok(sel.length >= 2, 'the box picked the visible keys: ' + JSON.stringify(sel));
+  ok(!sel.some(k => k.id === 'camera'), 'the camera key under the ruler was picked: ' + JSON.stringify(sel));
+  const seen = await p.evaluate(sel => sel.map(k => { const d = [...document.querySelectorAll('#tlRows .dia')].find(q => q._id === k.id && Math.abs(q._k.t - k.t) < 1e-6), r = d.getBoundingClientRect(), ruler = document.querySelector('#tlRuler').getBoundingClientRect(), body = document.querySelector('#tlBody').getBoundingClientRect(); return (r.top + r.bottom) / 2 >= ruler.bottom && (r.top + r.bottom) / 2 <= body.bottom; }), sel);
+  ok(seen.every(Boolean), 'a picked key is not visible: ' + JSON.stringify(seen));
+  ok(await kselCount(p) === sel.length, 'the outlined diamonds are the picked ones');
+  const n0 = await p.evaluate(() => window.__shotref.state.objects.reduce((n, o) => n + o.keys.length, 0)), c0 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  const n1 = await p.evaluate(() => window.__shotref.state.objects.reduce((n, o) => n + o.keys.length, 0)), c1 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  ok(n0 - n1 === sel.length && c1 === c0, 'Delete removed ' + (n0 - n1) + ' object keys and ' + (c0 - c1) + ' camera keys, picked ' + sel.length);
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: a pick is cleared when keys are replaced (a camera move, a frame rate change); "remove N keys" names only keys that were taken away', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { pid, bid } = await keysSetup(p);
+  await p.evaluate(() => window.__shotref.applyMove('orbitL')); await settle(p, 300);
+  const n0 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  ok(n0 >= 4, 'the first move has several keys: ' + n0);
+  await p.evaluate(TOAST_LOG);
+  await shiftClickKey(p, pid, 1); await shiftClickKey(p, bid, 0);
+  ok((await keySelNow(p)).length === 2, 'two keys picked');
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 300);
+  ok((await keySelNow(p)).length === 0 && await kselCount(p) === 0, 'applying a camera move kept a pick: ' + JSON.stringify(await keySelNow(p)));
+  const n1 = await p.evaluate(() => window.__shotref.state.camera.keys.length);
+  ok(n1 < n0, 'the second move has fewer keys: ' + n0 + ' -> ' + n1);
+  await keyZ(p); await settle(p, 250);
+  const t = await toastText(p);
+  ok(/^Undo: camera (move|change)$/.test(t), 'undo of a move over a longer move reads "' + t + '"');
+  await keyZ(p, true); await settle(p, 250);
+  await shiftClickKey(p, pid, 2);
+  ok((await keySelNow(p)).length === 1, 'one key picked');
+  await p.evaluate(() => { const e = document.querySelector('#inFps'); e.value = e.value === '30' ? '25' : '30'; e.dispatchEvent(new Event('change')); }); await settle(p, 250);
+  ok((await keySelNow(p)).length === 0, 'a frame rate change kept a pick');
+  /* the same keys taken away by hand are still named as keys removed */
+  await settle(p, 300);
+  const d = await p.evaluate(() => { const S = window.__shotref, k = t => ({ t, p: [t, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }), o = keys => ({ id: 'o1', name: 'Box', base: { p: [0, 0, 0] }, keys }), st = (keys, ck) => JSON.stringify({ objects: [o(keys)], camera: { base: {}, keys: ck } });
+    return [S.describeChange(st([k(0), k(1), k(2), k(3)], []), st([k(0)], [])), S.describeChange(st([k(0), k(1), k(2), k(3)], []), st([k(0), { ...k(2), p: [9, 9, 9] }], []))]; });
+  ok(d[0] === 'remove 3 keys', 'taking three keys away reads "' + d[0] + '"');
+  ok(!/^remove/.test(d[1]), 'two keys replaced by a different one reads "' + d[1] + '"');
+  noErrors(p);
+}, { timeout: 90000 });
+check('keys: a timeline rebuild during a box drag leaves the wheel working', async ({ freshContext }) => {
+  const fc = await freshContext({ viewport: { width: 1100, height: 700 } }), p = await fc.open(); await settle(p, 400);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('walktalk');
+    for (const o of S.state.objects.slice(0, 6)) { S.setKey(o.keys, 1, S.evalObj(o, 1)); S.setKey(o.keys, 3, S.evalObj(o, 3)); }
+    S.setKey(S.state.camera.keys, 1, JSON.parse(JSON.stringify(S.evalCam(1)))); S.setT(0); S.select(null); S.changed(true, true);
+  });
+  await settle(p, 800);
+  const wheelPrevented = () => p.evaluate(() => { const e = new WheelEvent('wheel', { deltaY: 40, cancelable: true, bubbles: true }); document.querySelector('#tlRows').dispatchEvent(e); return e.defaultPrevented; });
+  const rowsGeo = () => p.evaluate(() => {
+    const body = document.querySelector('#tlBody').getBoundingClientRect(), ruler = document.querySelector('#tlRuler').getBoundingClientRect(), st = window.__shotref.state.settings;
+    return { top: body.top, ruler: ruler.bottom, L: (st.duration * st.fps - 1) / st.fps, rows: [...document.querySelectorAll('#tlRows .tlr')].map(r => { const b = r.getBoundingClientRect(), l = r.querySelector('.lane').getBoundingClientRect(); return { id: r.querySelector('.lab').dataset.id, top: b.top, bottom: b.bottom, left: l.left, w: l.width }; }) };
+  });
+  /* one key already picked, then a box drag in a row, and Delete in the middle of it: the rows are rebuilt under the pointer */
+  await shiftClickKey(p, 'camera', 1);
+  ok((await keySelNow(p)).length === 1, 'the camera key is picked');
+  let g = await rowsGeo(); const row = g.rows[2], x = t => row.left + t / g.L * row.w, y = (row.top + row.bottom) / 2;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x(0.5), y); await p.mouse.down(); await p.mouse.move(x(1.5), y + 8, { steps: 4 });
+  ok(await wheelPrevented() === true, 'the wheel is blocked while the box is drawn');
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 0, 'Delete removed the picked camera key');
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  ok(await wheelPrevented() === false, 'the wheel stays blocked after a rebuild during the drag');
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector('#keyBox')).display) === 'none', 'the box stays on screen');
+  ok((await keySelNow(p)).length === 0, 'the drag whose rows were rebuilt picked keys: ' + JSON.stringify(await keySelNow(p)));
+  const p0 = await p.evaluate(() => { const b = document.querySelector('#tlBody'); return { top: b.scrollTop, room: b.scrollHeight - b.clientHeight }; });
+  ok(p0.room > 20, 'the rows can scroll: ' + p0.room);
+  await p.mouse.move(x(2), y); await p.mouse.wheel(0, 40); await settle(p, 400);
+  ok(await p.evaluate(() => document.querySelector('#tlBody').scrollTop) > p0.top, 'the rows do not scroll with the wheel');
+  /* a new box drag still works, and lets go of the wheel too */
+  await p.evaluate(() => { document.querySelector('#tlBody').scrollTop = 0; }); await settle(p, 200);
+  g = await rowsGeo(); const r2 = g.rows[1], x2 = t => r2.left + t / g.L * r2.w, y2 = (r2.top + r2.bottom) / 2;
+  await p.keyboard.down('Shift');
+  await p.mouse.move(x2(0.6), y2 - 4); await p.mouse.down(); await p.mouse.move(x2(1.4), y2 + 4, { steps: 5 });
+  ok(await wheelPrevented() === true, 'the new box does not block the wheel');
+  await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 200);
+  ok((await keySelNow(p)).length >= 1, 'the new box picked a key: ' + JSON.stringify(await keySelNow(p)));
+  ok(await wheelPrevented() === false, 'the wheel is blocked after the new box');
+  noErrors(p);
+}, { timeout: 90000 });
+
+/* ---- shot size names ---- */
+check('shot sizes: Close-up and Extreme close are named in the info line and in both prompts', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.click('#stepSeg [data-step=frame]'); await settle(p, 300);
+  await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await settle(p, 300);
+  const press = async label => { await p.locator('#props button', { hasText: new RegExp('^' + label + '$') }).first().click(); await settle(p, 450); };
+  const want = { 'Wide': 'Wide shot', 'Full body': 'Full shot', 'Medium': 'Medium shot', 'Medium close': 'Medium close-up', 'Close-up': 'Close-up', 'Extreme close': 'Extreme close-up' };
+  for (const [label, name] of Object.entries(want)) {
+    await press(label);
+    const d = await p.evaluate(() => window.__shotref.describeShot());
+    ok(d.split(' · ')[0] === name, label + ' is described as "' + d + '", wanted "' + name + '" first');
+    const hud = await p.evaluate(() => document.querySelector('#hud .shotdesc').textContent);
+    ok(hud.startsWith(name), label + ': the info line reads "' + hud + '"');
+  }
+  /* the prompt names the size too (it used to start with a bare "Shot,") */
+  await press('Close-up');
+  await p.click('#bExport'); await settle(p, 400);
+  const video = await p.evaluate(() => document.querySelector('#props .promptbox').value);
+  ok(/^Close-up\b/.test(video) && !/^Shot,/.test(video), 'the Video prompt for a close-up starts: ' + video.slice(0, 60));
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
+  const still = await p.evaluate(() => window.__shotref.still.prompt(null));
+  ok(/^Close-up\b/.test(still) && !/^Shot,/.test(still), 'the Still prompt for a close-up starts: ' + still.slice(0, 60));
+  /* no person in the scene: no size is named, as before */
+  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.changed(true, true); }); await settle(p, 500);
+  const none = await p.evaluate(() => window.__shotref.describeShot());
+  ok(/^\d+ mm/.test(none), 'with no person in the scene the line should name no size, but reads: ' + none);
   noErrors(p);
 });
