@@ -8,7 +8,7 @@ import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX } from './pro
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
-import { NATURAL_MAX, floatOffsets, weightOffsets, lagOffset, springKernel } from './motion.js';
+import { NATURAL_MAX, floatOffsets, weightOffsets, lagOffset, springKernel, rideOffsets } from './motion.js';
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
@@ -293,38 +293,41 @@ const BODY_SHAPE = {
 };
 const bodyOf = o => BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
 const isVehicle = o => o.type === 'car' || o.type === 'van'; /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
+/* every type: label, Add panel category, starting colour and opts, and mountable (yes or no, written on every entry: can the camera be
+   mounted on it, see MOUNT_SPOTS). A new type has to say. */
 const CATALOG = {
-  person: { label: 'Person', cat: 'People', color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
-  box: { label: 'Box', cat: 'Shapes', color: '#d6d0c4' },
-  sphere: { label: 'Sphere', cat: 'Shapes', color: '#d9cbb7' },
-  cylinder: { label: 'Cylinder', cat: 'Shapes', color: '#c9d3d6' },
-  cone: { label: 'Cone', cat: 'Shapes', color: '#e0b88f' },
-  torus: { label: 'Ring', cat: 'Shapes', color: '#c7b6d9' },
-  capsule: { label: 'Capsule', cat: 'Shapes', color: '#b9d3c0' },
-  plane: { label: 'Floor tile', cat: 'Shapes', color: '#a5a09a' },
-  wall: { label: 'Wall', cat: 'Shapes', color: '#e5e0d6' },
-  stairs: { label: 'Stairs', cat: 'Shapes', color: '#bdb6aa' },
-  table: { label: 'Table', cat: 'Props', color: '#8a5f3c' },
-  chair: { label: 'Chair', cat: 'Props', color: '#6f4b31' },
-  sofa: { label: 'Sofa', cat: 'Props', color: '#5c6f88' },
-  bed: { label: 'Bed', cat: 'Props', color: '#7a6a5a' },
-  car: { label: 'Car', cat: 'Props', color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
-  van: { label: 'Van', cat: 'Props', color: '#e9e6df' },
-  trafficlight: { label: 'Traffic light', cat: 'Props', color: '#2f3237', opts: { light: 'red' } },
-  tcone: { label: 'Traffic cone', cat: 'Props', color: '#f26a1b' },
-  barrier: { label: 'Road barrier', cat: 'Props', color: '#d8362f' },
-  road: { label: 'Road', cat: 'Props', color: '#3a3d42' },
-  tree: { label: 'Tree', cat: 'Props', color: '#4c8a3f' },
-  cactus: { label: 'Cactus', cat: 'Props', color: '#6f8a52' },
-  house: { label: 'House', cat: 'Props', color: '#e8dcc6' },
-  building: { label: 'Building', cat: 'Props', color: '#a9b0b8' },
-  lamp: { label: 'Street lamp', cat: 'Props', color: '#2f3237' },
-  rock: { label: 'Rock', cat: 'Props', color: '#8a8780' },
-  ball: { label: 'Ball', cat: 'Props', color: '#f2f2f2' },
-  mark: { label: 'Floor mark', cat: 'Blocking', color: '#ffd23f', opts: { letter: 'A' } },
-  image: { label: 'Image card', cat: 'Import', color: '#ffffff', opts: { unlit: true, aspect: 1.5 } },
-  model: { label: '3D model', cat: 'Import', color: '#ffffff', opts: {} },
+  person: { label: 'Person', cat: 'People', mountable: true, color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
+  box: { label: 'Box', cat: 'Shapes', mountable: false, color: '#d6d0c4' },
+  sphere: { label: 'Sphere', cat: 'Shapes', mountable: false, color: '#d9cbb7' },
+  cylinder: { label: 'Cylinder', cat: 'Shapes', mountable: false, color: '#c9d3d6' },
+  cone: { label: 'Cone', cat: 'Shapes', mountable: false, color: '#e0b88f' },
+  torus: { label: 'Ring', cat: 'Shapes', mountable: false, color: '#c7b6d9' },
+  capsule: { label: 'Capsule', cat: 'Shapes', mountable: false, color: '#b9d3c0' },
+  plane: { label: 'Floor tile', cat: 'Shapes', mountable: false, color: '#a5a09a' },
+  wall: { label: 'Wall', cat: 'Shapes', mountable: false, color: '#e5e0d6' },
+  stairs: { label: 'Stairs', cat: 'Shapes', mountable: false, color: '#bdb6aa' },
+  table: { label: 'Table', cat: 'Props', mountable: false, color: '#8a5f3c' },
+  chair: { label: 'Chair', cat: 'Props', mountable: false, color: '#6f4b31' },
+  sofa: { label: 'Sofa', cat: 'Props', mountable: false, color: '#5c6f88' },
+  bed: { label: 'Bed', cat: 'Props', mountable: false, color: '#7a6a5a' },
+  car: { label: 'Car', cat: 'Props', mountable: true, color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
+  van: { label: 'Van', cat: 'Props', mountable: true, color: '#e9e6df' },
+  trafficlight: { label: 'Traffic light', cat: 'Props', mountable: false, color: '#2f3237', opts: { light: 'red' } },
+  tcone: { label: 'Traffic cone', cat: 'Props', mountable: false, color: '#f26a1b' },
+  barrier: { label: 'Road barrier', cat: 'Props', mountable: false, color: '#d8362f' },
+  road: { label: 'Road', cat: 'Props', mountable: false, color: '#3a3d42' },
+  tree: { label: 'Tree', cat: 'Props', mountable: false, color: '#4c8a3f' },
+  cactus: { label: 'Cactus', cat: 'Props', mountable: false, color: '#6f8a52' },
+  house: { label: 'House', cat: 'Props', mountable: false, color: '#e8dcc6' },
+  building: { label: 'Building', cat: 'Props', mountable: false, color: '#a9b0b8' },
+  lamp: { label: 'Street lamp', cat: 'Props', mountable: false, color: '#2f3237' },
+  rock: { label: 'Rock', cat: 'Props', mountable: false, color: '#8a8780' },
+  ball: { label: 'Ball', cat: 'Props', mountable: false, color: '#f2f2f2' },
+  mark: { label: 'Floor mark', cat: 'Blocking', mountable: false, color: '#ffd23f', opts: { letter: 'A' } },
+  image: { label: 'Image card', cat: 'Import', mountable: false, color: '#ffffff', opts: { unlit: true, aspect: 1.5 } },
+  model: { label: '3D model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
 };
+const isMountable = o => !!(o && CATALOG[o.type] && CATALOG[o.type].mountable === true);
 
 /* ============================== state ============================== */
 function defaultState() {
@@ -446,12 +449,109 @@ function followOffset(t) {
   const a = shownObj(o, t0).p, b = shownObj(o, t).p;
   return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
 }
-/* ---- camera mount (camera.mount = an object's id): the camera's base and keys are stored relative to that object,
-   so the camera rides along; its own moves still apply on top. A mount wins over "follow the subject". ---- */
+/* ---- camera mount (camera.mount = an object's id): the camera's base and keys are stored relative to that object's mount frame,
+   so the camera rides along; its own moves still apply on top. A mount wins over "follow the subject".
+   camera.mountSpot says where on the item it sits: 'eyes' (a person's point of view), 'dash' (a vehicle's dashboard) or 'top'
+   (anything else mountable), put there by mountCamera; null is the older free ride, set by setMount, which keeps the camera wherever
+   it was. The mount frame is the item's frame as drawn (shownObj); on 'eyes' times how the head has moved (headDelta). ---- */
 const mountObj = () => state.camera.mount ? getObj(state.camera.mount) : null;
-function mountFrame(t) { const m = mountObj(); if (!m) return null; const s = shownObj(m, t); return { p: new THREE.Vector3().fromArray(s.p), q: eulerQ(s.r) }; }
-function camToWorld(pt, t) {
-  const f = mountFrame(t);
+/* the one spot of each mountable type, in the item's own space before its scale (metres, +Z forward): p the lens, aim a point it looks
+   at, f the focal length (mm). A mountable type without an entry gets the camera on top (topSpot) */
+const MOUNT_SPOTS = {
+  /* just in front of the face at eye height (the head joint as buildPerson places it: a child's head is bigger), looking 6 m ahead */
+  person: o => {
+    const H = clamp(o.opts.height || 1.75, 0.5, 2.6), b = BODY_SHAPE[bodyOf(o)].head;
+    const y = r4(0.84 * H + 0.085 * H * (0.6 + 0.4 * b) + 0.01 * H * b), z = r4(0.07 * H * b);
+    return { spot: 'eyes', p: [0, y, z], aim: [0, y, r4(z + 6)], f: 24 };
+  },
+  /* behind the windscreen above the dashboard, in the middle (the steering wheel is on the left): the bonnet in the bottom of the picture */
+  car: o => o.opts.convertible ? { spot: 'dash', p: [0, 1.28, 0.2], aim: [0, 1.28, 6.2], f: 22 } : { spot: 'dash', p: [0, 1.3, 0.25], aim: [0, 1.3, 6.25], f: 22 },
+  /* high in the cab, behind the windscreen (left out of the shot: it is dark glass) */
+  van: () => ({ spot: 'dash', p: [0, 1.78, 1.3], aim: [0, 1.78, 7.3], f: 22 }),
+};
+/* the generic spot: the middle of the top of the item's bounds (as built, before its turn and scale), a little above, looking along +Z */
+function topSpot(o) {
+  const v = views.get(o.id), root = v && v.group.children[0];
+  let box = null;
+  if (root) {
+    const g = v.group, keep = [g.position.clone(), g.quaternion.clone(), g.scale.clone()];
+    g.position.set(0, 0, 0); g.quaternion.identity(); g.scale.set(1, 1, 1); g.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(root);
+    g.position.copy(keep[0]); g.quaternion.copy(keep[1]); g.scale.copy(keep[2]); g.updateMatrixWorld(true);
+  }
+  if (!box || box.isEmpty() || !isFinite(box.max.y)) box = new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1, 0.5));
+  const x = r4((box.min.x + box.max.x) / 2), y = r4(box.max.y + 0.12), z = r4((box.min.z + box.max.z) / 2);
+  return { spot: 'top', p: [x, y, z], aim: [x, y, r4(z + 6)], f: 24 };
+}
+/* where the camera goes on o: its type's spot, the generic top for a mountable type without one, or null when o is not mountable */
+function mountSpotFor(o) { if (!isMountable(o)) return null; const f = MOUNT_SPOTS[o.type]; return f ? f(o) : topSpot(o); }
+/* is the camera this person's eyes? (then they never look at the camera: it is where they look from) */
+const isPovOf = o => state.camera.mount === o.id && state.camera.mountSpot === 'eyes';
+/* ---- the eyes: a hidden mannequin, never added to the scene, is posed for any time t exactly as the drawn one would be (posePerson),
+   and the head's move from its standing rest (the stand pose, looking ahead) is the delta. evalCam asks for any t (the camera path,
+   thumbnails, camHistory, motion blur), so each result is cached by time for the current edit (editRev) and person: a pure function of
+   the state and t, evaluated at t rounded to the microsecond. One rig, for the mounted person; rebuilt when their build changes and
+   dropped when the camera leaves their eyes. ---- */
+let headRig = null; /* { sig, P, rest: { p, q } } */
+const headCache = new Map(); let headCacheRev = -1, headCacheId = null;
+const HEAD_CACHE_MAX = 4096; /* about 2 minutes of camHistory steps; cleared whole when full */
+const STILL = { yaw: null, speed: 0, dist: null, moving: false };
+const _hm = new THREE.Matrix4(), _hp = new THREE.Vector3(), _hq = new THREE.Quaternion(), _hs = new THREE.Vector3(), _hv = new THREE.Vector3();
+function dropHeadRig() { if (headRig) { disposeTree(headRig.P.root); headRig = null; } headCache.clear(); headCacheId = null; }
+/* the head joint relative to the mannequin's root (its own space, without the root's scale) */
+function headPose(P) { P.root.updateWorldMatrix(true, true); _hm.copy(P.root.matrixWorld).invert().multiply(P.head.matrixWorld); _hm.decompose(_hp, _hq, _hs); return { p: _hp.clone(), q: _hq.clone() }; }
+function headRigFor(o) {
+  const sig = JSON.stringify([o.id, o.opts.height, o.opts.body]);
+  if (headRig && headRig.sig === sig) return headRig;
+  dropHeadRig();
+  const P = buildPerson(o).person;
+  posePerson(P, { opts: { pose: 'stand' }, keys: [] }, 0, STILL, null);
+  headRig = { sig, P, rest: headPose(P) };
+  return headRig;
+}
+/* how person o's head has moved at time t from its standing rest, in their own space before their scale: a rest point x goes to q x + p;
+   hp is where the head joint itself is, and soft the same delta as the point of view rides it (see below) */
+function headDelta(o, t) {
+  const key = Math.round(t * 1e6), tq = key / 1e6;
+  if (headCacheRev !== editRev || headCacheId !== o.id) { headCache.clear(); headCacheRev = editRev; headCacheId = o.id; }
+  let d = headCache.get(key); if (d) return d;
+  const rig = headRigFor(o), P = rig.P, tr = shownObj(o, tq), info = personMotion(o, tq);
+  const at = inf => {
+    P.root.position.fromArray(tr.p); P.root.quaternion.copy(eulerQ(tr.r)); P.root.scale.fromArray(tr.s); /* where the drawn one stands: their Look at is a point in the world */
+    posePerson(P, o, tq, inf, null);
+    const h = headPose(P), q = h.q.multiply(rig.rest.q.clone().invert());
+    return { hp: h.p.clone(), p: h.p.sub(rig.rest.p.clone().applyQuaternion(q)), q };
+  };
+  d = at(info);
+  /* softened: the stride's own sway taken out, everything else kept. A walk or a run is periodic in the distance walked (its phase,
+     poseValues): the side-to-side turn of the head goes one way on one step and the other way on the next, while the bob comes twice
+     a stride. So the head is posed again half a stride on and a quarter stride on, at the same moment:
+     - rotation: halfway between now and half a stride on. The wobble cancels exactly at any pace; a turn to what they look at, a pose
+       change or Look around is the same in both, so it arrives in full and on time.
+     - position: three quarters now, one quarter a quarter stride on. The bob comes out at half its size (a walk's 6 cm gives about 3),
+       the sway a little less; sitting, ducking and standing are not periodic and move the eyes in full.
+     Not walking, it is the head itself. A pure function of t, no time window: the lens stays at the drawn head. */
+  const def = POSES[actLayer(o, tq).cur.pose];
+  if (def && def.loco && info.moving && info.dist != null) {
+    const step = def.stride * P.H / 1.75, half = at({ ...info, dist: info.dist + step / 2 }), quarter = at({ ...info, dist: info.dist + step / 4 });
+    const q = d.q.clone(), s = half.q.dot(q) < 0 ? -1 : 1;
+    q.set(q.x + half.q.x * s, q.y + half.q.y * s, q.z + half.q.z * s, q.w + half.q.w * s).normalize();
+    const hp = d.hp.clone().lerp(quarter.hp, 0.25);
+    d.soft = { p: hp.sub(rig.rest.p.clone().applyQuaternion(q)), q };
+  } else d.soft = { p: d.p, q: d.q };
+  if (headCache.size >= HEAD_CACHE_MAX) headCache.clear();
+  headCache.set(key, d);
+  return d;
+}
+/* where the camera's own space is at time t: { p: Vector3, q: Quaternion }, or null when it is not mounted */
+function mountFrame(t) {
+  const m = mountObj(); if (!m) { if (headRig) dropHeadRig(); return null; }
+  const s = shownObj(m, t), p = new THREE.Vector3().fromArray(s.p), q = eulerQ(s.r);
+  if (state.camera.mountSpot === 'eyes' && m.type === 'person') { const d = headDelta(m, t).soft; p.add(_hv.copy(d.p).multiply(_hs.fromArray(s.s)).applyQuaternion(q)); q.multiply(d.q); }
+  else if (headRig) dropHeadRig();
+  return { p, q };
+}
+function camToWorld(pt, t, f = mountFrame(t)) {
   if (f) return new THREE.Vector3().fromArray(pt).applyQuaternion(f.q).add(f.p).toArray();
   if (state.camera.follow && subject()) { const off = followOffset(t); return pt.map((v, i) => v + off[i]); }
   return pt.slice();
@@ -463,23 +563,60 @@ function camToLocal(pt, t) {
   return pt.slice();
 }
 function evalCam(t) {
-  const r = evalCamRaw(t), o = subject(), m = mountObj();
-  const p = camToWorld(r.p, t), tg = o ? aimPoint(o, t) : m ? camToWorld(r.tg, t) : r.tg.slice();
+  const r = evalCamRaw(t), o = subject(), f = mountFrame(t); /* one frame for both ends (null when not mounted) */
+  const p = camToWorld(r.p, t, f), tg = o ? aimPoint(o, t) : f ? camToWorld(r.tg, t, f) : r.tg.slice();
   return { p, tg, f: r.f, roll: r.roll, fd: r.fd };
 }
-/* mount the camera on an object (or free it with null) without moving it at the playhead */
+/* low level: mount the camera on an object (or free it with null) without moving it at the playhead or at any key: the older free
+   ride (mountSpot null). mountCamera is the one way onto a spot */
 function setMount(id) {
   const c = state.camera, subj = !!subject();
   if (id && !getObj(id)) return;
   const keys = c.keys.map(k => ({ k, p: camToWorld(k.p, k.t), tg: subj ? null : camToWorld(k.tg, k.t) }));
   const bp = camToWorld(c.base.p, T), bt = subj ? null : camToWorld(c.base.tg, T);
-  c.mount = id || null; if (id) c.follow = false;
+  c.mount = id || null; c.mountSpot = null; if (id) c.follow = false;
   c.base.p = camToLocal(bp, T).map(r4); if (bt) c.base.tg = camToLocal(bt, T).map(r4);
   for (const r of keys) { r.k.p = camToLocal(r.p, r.k.t).map(r4); if (r.tg) r.k.tg = camToLocal(r.tg, r.k.t).map(r4); }
+}
+/* the aim at the playhead as the camera stores it: relative to the mount while it rides on something (Look at and "Aim camera at
+   this" keep it, so None brings the view back where it was) */
+function aimStored() { const w = evalCam(T).tg; return mountObj() ? camToLocal(w, T).map(r4) : w; }
+/* where o's spot is in the camera's mount space: the spot times o's size at the playhead, as mountCamera puts it (null: not mountable) */
+function spotPoint(o) { const sp = o && mountSpotFor(o); if (!sp) return null; const s = shownObj(o, T).s; return sp.p.map((v, i) => v * s[i]); }
+/* re-seat: an edit to o that moves its spot (a person's height or body type, a car's top, its size) shifts every camera on that spot by
+   the same amount (base and keys, position and aim, in mount space): the live camera and every other shot's saved one, so the point of
+   view stays at the eyes and the dashcam on the dashboard. fn makes the edit and must not commit it: settleSpot then finds the camera
+   still on its spot, in the same undo step */
+function reseatSpot(o, fn) {
+  const was = spotPoint(o); fn(); const now = spotPoint(getObj(o.id));
+  if (!was || !now) return;
+  const d = now.map((v, i) => v - was[i]); if (Math.hypot(d[0], d[1], d[2]) < 1e-9) return;
+  const by = q => q.map((v, i) => r4(v + d[i]));
+  const move = c => { if (!c || c.mount !== o.id || !c.mountSpot) return; c.base.p = by(c.base.p); c.base.tg = by(c.base.tg); for (const k of c.keys) { k.p = by(k.p); k.tg = by(k.tg); } };
+  move(state.camera); for (const s of state.shots || []) if (s.id !== state.shotId) move(s.camera);
+}
+/* "on a spot" means the lens is at the spot (the frame, Natural motion and lag, the wording and the road shake all read mountSpot). A
+   committed change that leaves the stored position (the base, or every key once it has a move) farther from the spot than its limit
+   makes the camera the older free ride on the same item from where it now is: setMount keeps the world pose at the playhead and at
+   every key. Limits: the eyes HEAD_NEAR x height x size (where the head stops being left out), a dashboard or the top SPOT_FAR x size.
+   Runs inside changed(true), before the undo step is pushed, so the tool that moved the camera and the switch are one step. Only after
+   a change to the camera or its spot (spotSeen): a shot or take switch, undo, redo, an open or the autosave restore never switch by
+   themselves. The softened head, Handheld and the ride move the picture, not the stored position, so they never count. */
+const SPOT_FAR = 0.5;
+function spotSig() { const c = state.camera, o = c.mountSpot ? mountObj() : null, pt = o && spotPoint(o); return pt ? JSON.stringify([c.mount, c.mountSpot, c.keys.length ? c.keys.map(k => k.p) : c.base.p, pt]) : ''; }
+function settleSpot() {
+  const sig = spotSig(); if (!sig || sig === spotSeen || exporting) return;
+  const c = state.camera, o = mountObj(), pt = spotPoint(o), s = Math.max(...shownObj(o, T).s.map(Math.abs));
+  const lim = (c.mountSpot === 'eyes' ? HEAD_NEAR * clamp(o.opts.height || 1.75, 0.5, 2.6) : SPOT_FAR) * s;
+  if (!(c.keys.length ? c.keys.map(k => k.p) : [c.base.p]).some(q => dist3(q, pt) > lim)) return;
+  const spot = c.mountSpot; setMount(o.id); propsDirty = true;
+  const msg = (spot === 'eyes' ? `The camera left ${o.name}'s eyes` : spot === 'dash' ? `The camera left ${o.name}'s dashboard` : `The camera left the top of ${o.name}`) + ', so it now rides along from where it is.';
+  queueMicrotask(() => toast(msg)); /* after the tool's own message (a shot size or a move says what it did first) */
 }
 
 /* ---- history ---- */
 let hist = [], hi = -1;
+let spotSeen = ''; /* spotSig() of the state last accepted (pushed, restored or switched to): settleSpot looks only at a change from it */
 let practicing = null; /* the set-aside real scene while the practice stage shows. While it is set nothing is written (autosave, Recent, unsaved mark, title): see enterPractice */
 let histDoc = []; /* the document id of each history step (platform.js maps it to the file), so undo across an Open can't make Save overwrite that file */
 /* Takes keep a full copy of the scene in take.snap (a JSON string) for every take that is not the one on screen. An undo step must not
@@ -512,6 +649,7 @@ function parseStep(s) {
   return st;
 }
 function pushHistory() {
+  spotSeen = spotSig();
   const s = snapshot();
   if (hist[hi] === s) return;
   hist = hist.slice(0, hi + 1); hist.push(s);
@@ -522,7 +660,7 @@ function pushHistory() {
   platform.setDirty(true);
   autosave();
 }
-function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
+function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
 function restore(s) {
   state = parseStep(s);
   showState();
@@ -530,7 +668,7 @@ function restore(s) {
 /* show the scene in `state` (the scene helpers read it) */
 function showState() {
   sanitizeSel();
-  syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI();
+  syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI(); spotSeen = spotSig();
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
 const changeLabel = (word, before, after) => { const d = describeChange(before, after); return d ? word + ': ' + d : word; };
@@ -1080,7 +1218,7 @@ const BUILD = {
     const sh = new THREE.Shape(); sh.moveTo(0.6, 1.45); sh.lineTo(2.2, 1.45); sh.lineTo(1.5, 2.35); sh.lineTo(0.6, 2.35); sh.lineTo(0.6, 1.45);
     const cg = new THREE.ExtrudeGeometry(sh, { depth: 1.94, bevelEnabled: false }); cg.translate(0, 0, -0.97); cg.rotateY(-Math.PI / 2); /* the cab roof line, seen from the side */
     g.add(mk(cg, body));
-    const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35) */
+    const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; ws.userData.windscreen = true; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35); left out of a dashcam's shot (mountHidden) */
     for (const x of [-0.975, 0.975]) { g.add(mk(BOX(0.03, 0.62, 0.8), glass, x, 1.92, 1.1)); g.add(mk(BOX(0.12, 0.3, 0.08), dark, x * 1.14, 1.8, 2.0)); } /* side windows and mirrors */
     g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, 2.74)); g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, -2.74)); /* bumpers */
     g.add(mk(BOX(1.0, 0.28, 0.03), dark, 0, 1.0, 2.71)); /* grille */
@@ -1463,7 +1601,7 @@ function poseValues(def, P, o, t, info) {
 const _lookV = new THREE.Vector3();
 function lookPoint(o, t, camPos) {
   const id = o.opts.lookAt; if (!id) return null;
-  if (id === 'camera') return _lookV.fromArray(camPos || camState.p);
+  if (id === 'camera') return isPovOf(o) ? null : _lookV.fromArray(camPos || camState.p); /* the camera is their own eyes: they look straight ahead */
   const s = getObj(id); if (!s || s === o) return null;
   const tr = shownObj(s, t); /* where it is drawn in the world, including what it rides on */
   if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (sitPose(poseAt(s, t)) ? 0.66 : 0.93), tr.p[2]);
@@ -1525,6 +1663,7 @@ function buildVisual(o) {
   return res;
 }
 function syncScene(prune = true) {
+  headCacheRev = -1; /* the point-of-view head is worked out again (tests set opts directly, then call this) */
   const ids = new Set(state.objects.map(o => o.id));
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
@@ -1642,10 +1781,37 @@ function subjectHistory(t) {
   const acc = []; for (let j = 0; j < LAG_N; j++) acc.push(at(j));
   return { dt: h, acc };
 }
+/* is the camera sitting on an item's spot (a point of view, a dashcam, on top)? Then Natural motion and operator lag are not applied
+   (a bolted camera does not float, and nobody operates its aim); the saved values stay, so freeing the camera brings them back */
+const onSpot = () => !!(state.camera.mountSpot && mountObj());
+/* how the vehicle the dashcam is on is moving at t, for the ride: { speed (m/s), fwdAcc (m/s²) }, from its own drawn path, looking back
+   1.1 s every 0.1 s (14 shownObj per frame, cheap for a vehicle). speed: over the last 0.1 s. fwdAcc: the change of speed along the way
+   it is going, as the body feels it: the recent values through a soft spring (1 Hz, damping 0.8, unit gain), so it nods a moment after
+   the brakes bite, eases back as it comes to rest and is still once a second has passed with no change of speed. A corner taken at a steady
+   speed gives none. Before 0 s the vehicle is taken to have been moving as it moves at 0 s. */
+const RIDE_DT = 0.1, RIDE_N = 10, RIDE_HZ = 1, RIDE_DAMP = 0.8;
+const RIDE_K = springKernel(RIDE_HZ, RIDE_DAMP, RIDE_DT, RIDE_N), RIDE_UNIT = (2 * Math.PI * RIDE_HZ) ** 2;
+function rideMotion(m, t) {
+  const h = RIDE_DT, p0 = shownObj(m, 0).p; let v0 = null;
+  const at = s => {
+    if (s >= 0) return shownObj(m, s).p;
+    if (!v0) { const q = shownObj(m, h).p; v0 = q.map((v, i) => (v - p0[i]) / h); }
+    return p0.map((v, i) => v + v0[i] * s);
+  };
+  const P = []; for (let k = 0; k <= RIDE_N + 1; k++) P.push(at(t - k * h));
+  const yaw = shownObj(m, t).r[1] * D2R;
+  let acc = 0;
+  for (let k = 0; k < RIDE_N; k++) {
+    const a = P[k], b = P[k + 1], c = P[k + 2], dx = a[0] - c[0], dz = a[2] - c[2], l = Math.hypot(dx, dz);
+    const fx = l > 1e-6 ? dx / l : Math.sin(yaw), fz = l > 1e-6 ? dz / l : Math.cos(yaw); /* along its own way at that moment */
+    acc += RIDE_K[k] * ((a[0] - 2 * b[0] + c[0]) * fx + (a[2] - 2 * b[2] + c[2]) * fz) / (h * h);
+  }
+  return { speed: Math.hypot(P[0][0] - P[1][0], P[0][2] - P[1][2]) / h, fwdAcc: acc * RIDE_UNIT };
+}
 function prepRenderCam(t) {
   renderCam.copy(shotCam);
-  const k = state.camera.shake || 0, nat = state.camera.natural || 0;
-  const sh = pilotActive ? null : subjectHistory(t);
+  const spot = onSpot() ? state.camera.mountSpot : null, k = state.camera.shake || 0, nat = spot ? 0 : state.camera.natural || 0;
+  const sh = pilotActive || spot ? null : subjectHistory(t);
   if (sh) { /* operator lag, first: the picture aims at the point trailing the subject (the camera stays where it is) */
     const e = lagOffset(state.camera.lag, sh), g = camState.tg;
     renderCam.up.set(0, 1, 0); renderCam.lookAt(g[0] + e[0], g[1] + e[1], g[2] + e[2]);
@@ -1660,6 +1826,10 @@ function prepRenderCam(t) {
     const hst = rec ? null : camHistory(t), o = floatOffsets(t, nat, hst ? hst.load : 0), w = weightOffsets(nat, hst);
     renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch);
     renderCam.rotateY(w.yaw); renderCam.rotateX(w.pitch); natRoll = o.roll + w.roll;
+  }
+  if (spot === 'dash') { /* the ride, in Natural motion's place: road shake and the braking nod of the vehicle the dashcam is on */
+    const mv = rideMotion(mountObj(), t), o = rideOffsets(t, mv.speed, mv.fwdAcc);
+    renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch); natRoll = o.roll;
   }
   renderCam.rotateZ((camState.roll || 0) * D2R + (k > 0 ? noise(t, 5) * 0.006 * k : 0) + natRoll);
   renderCam.aspect = arOf(state.settings.aspect); renderCam.filmGauge = 36; renderCam.setFocalLength(camState.f);
@@ -2071,6 +2241,32 @@ function fitPlate() {
   else { plateTex.repeat.set(1, ia / fa); plateTex.offset.set(0, (1 - ia / fa) / 2); }
   plateTex.updateMatrix();
 }
+/* what a mounted camera would see from the inside and must not, while its lens really is there: the mounted person's head, neck, hair
+   and nose while the lens is at their head, or a van's dark windscreen while the lens is in its cab. Decided from the camera about to
+   render (after Handheld, Natural motion and the rest), so a camera moved off the spot by hand sees them again. Every shot render moves
+   them to SHOT_HIDE, a layer the shot camera does not draw but the sun's shadow camera does, so their shadow stays; the editor and top
+   view draw them as always */
+const SHOT_HIDE = 1;
+sun.shadow.camera.layers.enable(SHOT_HIDE);
+const HEAD_NEAR = 0.14; /* times the person's height (x their scale): the lens counts as at their head within this of the head joint (0.25 m for 1.78 m; the eyes are 0.13 m from it) */
+/* the van's cab in its own space: between the doors, from the cab floor to the roof, behind the windscreen (its slope runs from z 2.2,
+   y 1.45 up to z 1.5, y 2.35) and in front of the cargo box */
+const inVanCab = q => Math.abs(q.x) < 1 && q.y > 0.65 && q.y < 2.35 && q.z > 0.6 && q.z < (q.y < 1.45 ? 2.7 : 2.2 - (q.y - 1.45) * 0.7 / 0.9);
+let shotLeftOut = []; /* tests: the meshes the last shot render left out */
+const _lens = new THREE.Vector3(), _headW = new THREE.Vector3();
+function mountHidden(cam) {
+  const c = state.camera, m = c.mountSpot ? mountObj() : null, v = m && views.get(m.id), out = [];
+  if (!v || !v.group.visible) return out;
+  _lens.copy(cam.position);
+  if (c.mountSpot === 'eyes' && v.person) {
+    const P = v.person, s = Math.max(Math.abs(v.group.scale.x), Math.abs(v.group.scale.y), Math.abs(v.group.scale.z));
+    if (_lens.distanceTo(P.head.getWorldPosition(_headW)) <= HEAD_NEAR * P.H * s) P.neck.traverse(x => { if (x.isMesh) out.push(x); });
+  } else if (c.mountSpot === 'dash' && m.type === 'van') { /* only the van's glass is opaque today: a future vehicle with opaque glass needs the same userData.windscreen tag (and its own cab test) */
+    v.group.updateWorldMatrix(true, false);
+    if (inVanCab(v.group.worldToLocal(_lens))) v.group.traverse(x => { if (x.isMesh && x.userData.windscreen) out.push(x); });
+  }
+  return out;
+}
 function withShotStyle(style, fn) {
   const bg = scene.background, fog = scene.fog, gv = gizmoHelper.visible, dv = skyDome.mesh.visible;
   helpers.visible = false; gizmoHelper.visible = false;
@@ -2087,7 +2283,9 @@ function withShotStyle(style, fn) {
     const gm = state.plate.ground || 'shadow';
     if (gm === 'shadow') { ground.material = shadowMat; ground.visible = true; } else if (gm === 'hide') ground.visible = false;
   }
-  try { fn(); } finally {
+  let leftOut = []; shotLeftOut = [];
+  try { leftOut = mountHidden(renderCam); shotLeftOut = leftOut.map(m => m.uuid); leftOut.forEach(m => m.layers.set(SHOT_HIDE)); fn(); } finally {
+    leftOut.forEach(m => m.layers.set(0));
     ground.material = gMat; ground.visible = gVis;
     scene.overrideMaterial = null; scene.background = bg; scene.fog = fog; skyDome.mesh.visible = dv;
     marks.forEach(v => { v.group.visible = true; }); glass.forEach(m => { m.visible = true; });
@@ -3078,17 +3276,31 @@ function propsCamera(p) {
     } else p.append(sec('Shot size', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
-      selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = evalCam(T).tg; } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
-      c.lookAtId ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
-      c.lookAtId ? slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }) : null,
+      selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
+      c.lookAtId && !mountObj() ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
+      !c.lookAtId ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
+        : slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       h('p', { class: 'note' }, c.lookAtId ? 'The camera keeps aiming at the subject while it moves.' : 'Pick a person or object to keep it centred automatically.'),
-      c.lookAtId ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
+      c.lookAtId && !onSpot() ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
-    const mountSel = selectRow('Mount on', [['', 'None'], ...state.objects.filter(o => o.type !== 'mark').map(o => [o.id, o.name])], () => c.mount || '', v => mountCamera(v || null));
-    mountSel.querySelector('select').dataset.role = 'mount';
-    const msec = sec('Mount', mountSel, h('p', { class: 'note' }, 'The camera rides with it, like a car mount or a camera on a moving cart. Your camera moves still work on top.'));
+    /* only people and vehicles can take the camera; an old project's free ride on anything else stays in the list, said honestly */
+    const rider = mountObj(), mountOpts = state.objects.filter(o => isMountable(o) || o === rider);
+    let msec;
+    if (!mountOpts.length) msec = sec('Mount', h('p', { class: 'note' }, 'Add a person or a car to mount the camera on.'));
+    else {
+      const mountSel = selectRow('Mount on', [['', 'None'], ...mountOpts.map(o => [o.id, o.name + (o === rider && !isMountable(o) ? ' (rides along)' : '')])], () => c.mount || '', v => mountCamera(v || null));
+      mountSel.querySelector('select').dataset.role = 'mount';
+      const spot = rider && c.mountSpot, rs = rider && !spot && mountSpotFor(rider), nm = rider ? rider.name : '';
+      const word = !rider ? 'Put the camera on a person for their point of view, or on a car for a dashcam view.'
+        : spot === 'eyes' ? `The camera sits at ${nm}'s eyes and sees what they see. You can still turn it to look around.`
+        : spot === 'dash' ? `The camera sits on ${nm}'s dashboard, looking out through the windscreen. You can still turn it to look around.`
+        : spot === 'top' ? `The camera sits on top of ${nm}. You can still turn it to look around.`
+        : `The camera rides along with ${nm} from where it was placed.`;
+      const move = rs ? h('div', { class: 'btns' }, h('button', { onclick: () => mountCamera(rider.id) }, rs.spot === 'eyes' ? 'Put it at their eyes' : rs.spot === 'dash' ? 'Put it on the dashboard' : 'Put it on top')) : null;
+      msec = sec('Mount', mountSel, h('p', { class: rider && !spot ? 'note keep' : 'note' }, word), move); /* an old ride's line stays in view: it says what the camera is doing and goes with the button */
+    }
     if (c.mount) msec.dataset.inuse = '1';
     p.append(msec);
     if (!simple) p.append(sec('Placement',
@@ -3114,10 +3326,12 @@ function propsCamera(p) {
     p.append(sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
       simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' })));
+    const rider = onSpot() ? mountObj() : null; /* on a spot the rig is the movement: one line in view in place of Natural motion */
     p.append(sec('Steadiness',
-      slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+      rider ? h('p', { class: 'note keep' }, 'Mounted: the camera moves with ' + (rider.type === 'person' ? 'them' : rider.type === 'car' || rider.type === 'van' ? 'the ' + rider.type : 'it') + '.')
+        : slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
-      h('p', { class: 'note' }, 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
+      h('p', { class: 'note' }, rider ? 'Handheld: the slow sway of a camera on the shoulder.' : 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',
       check('Blur background', () => dof.on, v => { dof.on = v; changed(true, true); }),
@@ -3181,6 +3395,8 @@ function propsMulti(p) {
 function propsObject(p, o) {
   const tr = () => evalObj(o, T);
   const setPart = (part) => (v, cm) => { const cur = clone(tr()); cur[part] = v; writeObj(o, cur, cm); };
+  /* Size: an item with no move of its own re-seats a camera on its spot (a keyed size is left to settleSpot) */
+  const sizeTo = (cur, cm) => { if (o.keys.length) { writeObj(o, cur, cm); return; } reseatSpot(o, () => writeObj(o, cur, false)); if (cm) changed(true); };
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
@@ -3255,10 +3471,10 @@ function propsObject(p, o) {
   if (o.type === 'person') {
     p.append(sec('Appearance',
       h('div', { class: 'seg feel', style: 'margin-bottom:6px' }, Object.entries(BODIES).map(([k, b]) => h('button', { class: bodyOf(o) === k ? 'on' : '', 'data-body': k, onclick: () => {
-        o.opts.body = k; o.opts.height = b.height; if (k === 'woman' && o.opts.hair === BODIES.man.hair) o.opts.hair = b.hair;
+        reseatSpot(o, () => { o.opts.body = k; o.opts.height = b.height; if (k === 'woman' && o.opts.hair === BODIES.man.hair) o.opts.hair = b.hair; }); /* a point of view stays at their eyes */
         syncScene(); updateGizmo(); changed(true, true);
       } }, b.label))),
-      slider('Height', () => o.opts.height || 1.75, (v, cm) => { o.opts.height = v; rebuild(cm); }, { min: 0.8, max: 2.2, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
+      slider('Height', () => o.opts.height || 1.75, (v, cm) => { reseatSpot(o, () => { o.opts.height = v; }); rebuild(cm); }, { min: 0.8, max: 2.2, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
       colorRow('Top', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       colorRow('Trousers', () => o.opts.pants, (v, cm) => { o.opts.pants = v; rebuild(cm); }),
       simple ? null : colorRow('Skin', () => o.opts.skin, (v, cm) => { o.opts.skin = v; rebuild(cm); }),
@@ -3268,7 +3484,7 @@ function propsObject(p, o) {
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
-      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); o.opts.convertible = v; o.opts.cockpit = 1; reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
+      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); reseatSpot(o, () => { o.opts.convertible = v; o.opts.cockpit = 1; }); reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
       o.type === 'car' ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
@@ -3283,11 +3499,11 @@ function propsObject(p, o) {
   if (simple) {
     p.append(sec('Placement',
       slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
-      slider('Size', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); writeObj(o, cur, cm); }, { min: 0.1, max: 5, step: 0.01, fmt: v => v.toFixed(2) + '×' }),
+      slider('Size', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); sizeTo(cur, cm); }, { min: 0.1, max: 5, step: 0.01, fmt: v => v.toFixed(2) + '×' }),
       grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
       floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the green arrow to raise it.'), tools));
   } else {
-    const uni = numField('×', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); writeObj(o, cur, cm); }, { step: 0.01, min: 0.01, dec: 2 });
+    const uni = numField('×', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); sizeTo(cur, cm); }, { step: 0.01, min: 0.01, dec: 2 });
     p.append(sec('Transform',
       vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
       vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }),
@@ -3530,7 +3746,7 @@ function tickUI() {
     if (showEmpty) { putStyle(eh, 'left', (R.work.x + R.work.w / 2) + 'px'); putStyle(eh, 'maxWidth', (R.work.w - 32) + 'px'); } }
   if (camPane()) {
     putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>Esc</kbd>: cancel' : 'Get ready…')
-      : 'Drag: orbit · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly');
+      : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly'); /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || pathMode ? pathMode ? 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
@@ -3706,12 +3922,21 @@ function focusLensAt(pt, name) {
   writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
   toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
 }
+/* the user's way to mount (the panel and the right-click menu), one undo step: the camera goes onto the item's spot (mountSpotFor,
+   scaled with the item at the playhead), level and looking straight ahead, on that spot's lens; its own move, subject and follow are
+   cleared. An item that is not mountable is refused (false, nothing changes). null frees it where it is */
 function mountCamera(id) {
-  const o = id && getObj(id); if (id && !o) return;
-  setMount(id || null); changed(true, true);
-  toast(o ? 'The camera now rides on ' + o.name : 'The camera is free again');
+  if (!id) { setMount(null); changed(true, true); toast('The camera is free again'); return true; }
+  const o = getObj(id), sp = o && mountSpotFor(o); if (!sp) return false;
+  const c = state.camera, s = shownObj(o, T).s, at = v => v.map((x, i) => r4(x * s[i])), p = at(sp.p), tg = at(sp.aim);
+  const had = c.keys.length > 0 || !!c.lookAtId; /* what mounting wipes is said, not done silently */
+  c.keys = []; c.lookAtId = null; c.follow = false; c.mount = o.id; c.mountSpot = sp.spot;
+  c.base = { p, tg, f: sp.f, roll: 0, fd: r4(dist3(p, tg)) };
+  changed(true, true);
+  toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s dashboard` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
+  return true;
 }
-function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = evalCam(T).tg; changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
+function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = aimStored(); changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
 function ctxItems(hit, floor) {
   const items = [], sel = selected && getObj(selected), selP = sel && sel.type === 'person' ? sel : null;
   if (hit && (hit.id === 'camera' || hit.id === 'target')) {
@@ -3771,8 +3996,9 @@ function ctxItems(hit, floor) {
         const who = persons().length ? (selP && selP !== o ? selP : persons().find(q => q.opts.seated !== o.id) || persons()[0]) : null;
         if (who) items.push({ label: `Sit ${who.name} here`, fn: () => sitPerson(who, freeSeat(o, who)) });
       }
-      items.push({ label: 'Aim camera at this', fn: () => keepCameraOn(o) },
-        state.camera.mount === o.id ? { label: 'Unmount camera', fn: () => mountCamera(null) } : { label: 'Mount camera on this', fn: () => mountCamera(o.id) });
+      items.push({ label: 'Aim camera at this', fn: () => keepCameraOn(o) });
+      if (state.camera.mount === o.id) items.push({ label: 'Unmount camera', fn: () => mountCamera(null) });
+      else if (isMountable(o)) items.push({ label: 'Mount camera on this', fn: () => mountCamera(o.id) });
       const par = parentOf(o), under = !par && underneath(o);
       if (par) items.push({ label: 'Detach from ' + par.name, fn: () => attachObj(o, null) });
       else if (under) items.push({ label: 'Attach to ' + under.name + ' (rides with it)', fn: () => attachObj(o, under.id) });
@@ -3826,7 +4052,9 @@ function pickAt(rc, noRing = false) {
     targets.push(camBody); if (targetMarker.visible) targets.push(targetMarker); if (ringGrp.visible && !noRing) targets.push(ringPick, ringKnob); if (liftGrp.visible && !noRing) targets.push(liftPick);
   }
   const hits = rc.intersectObjects(targets, true);
+  const out = camPane() ? new Set(mountHidden(renderCam)) : null; /* what the picture leaves out (their own head, a van's dark windscreen) can't be clicked through it */
   for (const hit of hits) {
+    if (out && out.has(hit.object)) continue;
     let ob = hit.object;
     while (ob) { if (ob.userData.pick) return { id: ob.userData.pick, point: hit.point }; if (ob.userData.objId) return { id: ob.userData.objId, point: hit.point }; ob = ob.parent; }
   }
@@ -4423,7 +4651,7 @@ function finishFocusPick(rc) {
   focusPick = false; canvas.style.cursor = '';
   const targets = [...views.values()].filter(v => v.group.visible).map(v => v.group);
   if (state.settings.groundOn) targets.push(ground);
-  const hit = rc.intersectObjects(targets, true)[0];
+  const out = new Set(mountHidden(renderCam)), hit = rc.intersectObjects(targets, true).find(x => !out.has(x.object)); /* through a left-out windscreen, as pickAt */
   if (!hit) { toast('Nothing there to focus on', null, 'bad'); return; }
   const fwd = new THREE.Vector3(); renderCam.getWorldDirection(fwd);
   const d = hit.point.clone().sub(renderCam.position).dot(fwd);
@@ -4468,7 +4696,7 @@ function freeCamera(gone) {
     const aim = [{ k: c.base, t: T }, ...c.keys.map(k => ({ k, t: k.t }))].map(r => ({ r, tg: aimPoint(subj, r.t) }));
     if (mGone) setMount(null);
     else if (c.follow) { c.base.p = camToWorld(c.base.p, T).map(r4); for (const k of c.keys) k.p = camToWorld(k.p, k.t).map(r4); }
-    for (const a of aim) a.r.k.tg = a.tg.map(r4);
+    for (const a of aim) a.r.k.tg = (!mGone && mountObj() ? camToLocal(a.tg, a.r.t) : a.tg).map(r4); /* the mount stays: stored relative to it */
     c.lookAtId = null; c.follow = false;
   } else if (mGone) setMount(null);
 }
@@ -4964,7 +5192,7 @@ const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
   state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration;
-  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
+  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); spotSeen = spotSig(); /* a switch is not a move: settleSpot leaves it be */
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
 const realShotId = id => id === '_' ? ensureShots()[0].id : id;
@@ -5119,9 +5347,12 @@ function writePrompt() {
     const endSize = atTime(end, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
     if (endSize && sizes[0] && endSize.toLowerCase() !== sizes[0]) line += `, ending on a ${endSize.toLowerCase()}`;
   }
-  if (mountObj()) line += `, mounted on ${theOf(describeObj(mountObj()))}`;
+  if (mountObj()) {
+    const who = theOf(describeObj(mountObj())), sp = cam.mountSpot;
+    line += sp === 'eyes' ? `, a point-of-view shot through the eyes of ${who}` : sp === 'dash' ? `, a dashcam view from inside ${who}` : sp === 'top' ? `, camera mounted on top of ${who}` : `, mounted on ${who}`;
+  }
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
-  else if ((cam.natural || 0) > 0.05) line += ', with the slight natural float and tremor of a real camera';
+  else if ((cam.natural || 0) > 0.05 && !onSpot()) line += ', with the slight natural float and tremor of a real camera'; /* not applied on a spot */
   out.push(line + '.');
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   for (const o of state.objects) {
@@ -6820,8 +7051,21 @@ function wire() {
     }
   }, { capture: true, passive: false });
   let wheelTimer;
-  camControls.addEventListener('start', () => { pilotActive = true; if (playing && !rec) setPlaying(false); });
-  camControls.addEventListener('change', () => { if (pilotActive && !rec) writeCam({ p: shotCam.position.toArray(), tg: camControls.target.toArray() }, false); });
+  /* On a spot (with no subject holding the aim) a drag in the picture turns the camera about the lens, a pan and tilt in place. The
+     controls orbit the lens about the aim point; that same turn is given to the view from where the lens was instead: the lens goes
+     back and the aim point moves, as far ahead as it was. A step that is not a pure orbit (a scroll's dolly, a right-drag's pan) moves
+     the camera as before, and settleSpot then makes it a free ride. Recording keeps the old orbit. */
+  let turnAt = null; /* the lens and the aim point while a drag turns in place */
+  camControls.addEventListener('start', () => { pilotActive = true; if (playing && !rec) setPlaying(false); turnAt = onSpot() && !subject() && !rec ? { p: shotCam.position.clone(), tg: camControls.target.clone() } : null; });
+  camControls.addEventListener('change', () => {
+    if (!pilotActive || rec) return;
+    if (turnAt) {
+      const r = turnAt.p.distanceTo(turnAt.tg), orbit = camControls.target.distanceTo(turnAt.tg) < 1e-6 && Math.abs(shotCam.position.distanceTo(turnAt.tg) - r) < 1e-6 * Math.max(1, r);
+      if (orbit) { const tg = turnAt.p.clone().add(turnAt.tg).sub(shotCam.position); shotCam.position.copy(turnAt.p); camControls.target.copy(tg); shotCam.lookAt(tg); turnAt.tg = tg; }
+      else turnAt = null;
+    }
+    writeCam({ p: shotCam.position.toArray(), tg: camControls.target.toArray() }, false);
+  });
   camControls.addEventListener('end', () => { if (rec) return; pilotActive = false; changed(true); });
 
   // keyboard
@@ -6974,7 +7218,12 @@ function boot() {
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
   /* test hooks. syncScene is only for tests that set opts directly (a normal edit goes through changed()) */
-  window.__shotref = { floatOffsets, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+  window.__shotref = { floatOffsets, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, shownObj: (id, t) => shownObj(getObj(id), t),
+    /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
+    mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
+    headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },
+    viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
     clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
       const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }

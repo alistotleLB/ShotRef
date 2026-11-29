@@ -21,6 +21,7 @@ const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const vec3 = (v, d) => (Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x)) ? v.slice() : d.slice());
 const copy = v => JSON.parse(JSON.stringify(v));
 const FEELS = ['constant', 'gentle', 'strong'];
+export const MOUNT_SPOT_NAMES = ['eyes', 'dash', 'top']; /* camera.mountSpot: a person's eyes, a vehicle's dashboard, on top of anything else */
 let n = 0;
 const fallbackUid = () => 'o' + Date.now().toString(36) + (n++).toString(36);
 
@@ -71,6 +72,8 @@ function cleanCamera(c, defaults, ids) {
     follow: c.follow === true,
   };
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
+  /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
+  if ('mount' in c || 'mountSpot' in c) out.mountSpot = out.mount && MOUNT_SPOT_NAMES.includes(c.mountSpot) ? c.mountSpot : null;
   return out;
 }
 

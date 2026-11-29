@@ -9447,3 +9447,924 @@ check('camera weight: none while a move is being recorded', async ({ open }) => 
   ok(r.diff < 1e-12, 'while recording, the old keys still move the picture: ' + JSON.stringify(r));
   noErrors(p);
 });
+
+/* ---------------- a real camera mount: the camera goes onto the item (a person's eyes, a car's or van's dashboard) ---------------- */
+/* window.__rm in the page: a clean stage, items, keys, angles, the drawn head's eyes and a world point in an item's own space */
+const rmKit = p => p.evaluate(() => {
+  const S = window.__shotref, R = 180 / Math.PI, obj = id => S.state.objects.find(o => o.id === id);
+  window.__rm = {
+    obj,
+    clear(dur = 6) {
+      const st = S.state, c = st.camera; st.objects.length = 0;
+      Object.assign(c, { keys: [], lookAtId: null, follow: false, mount: null, mountSpot: null, shake: 0, natural: 0, lag: 0, feel: 'constant' });
+      c.base = { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }; st.settings.duration = dur; st.settings.interp = 'linear'; S.changed(true, true); S.setT(0);
+    },
+    add(type, at, yaw = 0, init) { const o = type === 'man' || type === 'woman' || type === 'child' ? S.addPerson(type, false, at) : S.addObject(type, null, false, at); o.base.r = [0, yaw, 0]; if (init) init(o); S.changed(true, true); return o.id; },
+    keys(id, list) { const o = obj(id); o.keys = []; for (const [t, q, yaw] of list) S.setKey(o.keys, t, { p: q, r: [0, yaw || 0, 0], s: o.base.s.slice() }); S.changed(true, true); },
+    heading: c => Math.atan2(c.tg[0] - c.p[0], c.tg[2] - c.p[2]) * R,
+    pitch: c => Math.atan2(c.tg[1] - c.p[1], Math.hypot(c.tg[0] - c.p[0], c.tg[2] - c.p[2])) * R,
+    dAng(a, b) { let d = a - b; while (d > 180) d -= 360; while (d < -180) d += 360; return Math.abs(d); },
+    /* the drawn head at time t and the point just in front of the face, along the way the person faces */
+    eyes(id, t) { S.applyAll(t); const j = S.joints(id), y = S.shownObj(id, t).r[1] / R, f = 0.07 * j.H; S.applyAll(S.T); return { head: j.head, eye: [j.head[0] + f * Math.sin(y), j.head[1], j.head[2] + f * Math.cos(y)] }; },
+    /* a world point in an item's own space as it is drawn at t (turned about +Y only: everything here stands on flat ground) */
+    local(id, q, t) { const s = S.shownObj(id, t), y = s.r[1] / R, dx = q[0] - s.p[0], dz = q[2] - s.p[2]; return [dx * Math.cos(y) - dz * Math.sin(y), q[1] - s.p[1], dx * Math.sin(y) + dz * Math.cos(y)]; },
+    /* the camera's aim direction in an item's own space: the angle (degrees) to its +Z */
+    offAxis(id, t) { const c = S.evalCam(t), a = this.local(id, c.p, t), b = this.local(id, c.tg, t), d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = Math.hypot(...d); return Math.acos(Math.max(-1, Math.min(1, d[2] / l))) * R; },
+    dist: (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]),
+    finite: v => !JSON.stringify(v).includes('null'),
+  };
+});
+const RM_CAR = q => Math.abs(q[0]) < 0.8 && q[1] > 0.96 && q[1] < 1.5 && q[2] > -1.6 && q[2] < 0.9;
+/* the van's cab: between its doors, above the bonnet line, under the roof and behind the windscreen (its slope runs from z 2.2, y 1.45 up to z 1.5, y 2.35) */
+const RM_VAN = q => Math.abs(q[0]) < 0.95 && q[1] > 1.45 && q[1] < 2.35 && q[2] > 0.6 && q[2] < 2.2 - (q[1] - 1.45) * 0.7 / 0.9;
+
+check('real mount: every item type says whether the camera can be mounted on it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const f = await p.evaluate(() => window.__shotref.mountFlags());
+  const bad = Object.entries(f).filter(([, v]) => typeof v !== 'boolean').map(([k]) => k);
+  ok(Object.keys(f).length > 20 && !bad.length, 'types without a yes or no: ' + JSON.stringify(bad));
+  const yes = Object.keys(f).filter(k => f[k]).sort();
+  ok(JSON.stringify(yes) === JSON.stringify(['car', 'person', 'van']), 'mountable types: ' + JSON.stringify(yes));
+  const r = await p.evaluate(() => { const S = window.__shotref; return ['person', 'car', 'van', 'lamp', 'box', 'mark', 'no-such-type'].map(t => S.isMountable(t)); });
+  ok(JSON.stringify(r) === JSON.stringify([true, true, true, false, false, false, false]), 'isMountable: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('real mount: mounting on a person puts the camera at their eyes, looking where they face', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, c = S.state.camera; W.clear();
+    const id = W.add('man', [2, 0, 1], 90);
+    c.keys = [{ t: 0, p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, { t: 3, p: [1, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }]; S.changed(true, true);
+    const okMount = S.mountCamera(id), cam = S.evalCam(0), e = W.eyes(id, 0);
+    return { okMount, spot: c.mountSpot, mount: c.mount === id, keys: c.keys.length, gap: W.dist(cam.p, e.eye), off: W.dAng(W.heading(cam), 90), pitch: W.pitch(cam), f: cam.f, cam, e };
+  });
+  ok(r.okMount === true && r.mount && r.spot === 'eyes' && r.keys === 0, 'mounted: ' + JSON.stringify(r));
+  ok(r.gap < 0.12, 'the camera is ' + r.gap.toFixed(3) + ' m from their eyes: ' + JSON.stringify(r));
+  ok(r.off < 3 && Math.abs(r.pitch) < 3, 'the camera does not look where they face: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('real mount: the point of view bobs with the walk, drops when they sit and turns with their look', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(6);
+    const id = W.add('man', [0, 0, 0]); W.obj(id).opts.pose = 'walk'; W.keys(id, [[0, [0, 0, 0]], [4, [0, 0, 6]]]);
+    S.mountCamera(id);
+    let lo = Infinity, hi = -Infinity; for (let i = 0; i <= 60; i++) { const y = S.evalCam(1 + i / 30).p[1]; lo = Math.min(lo, y); hi = Math.max(hi, y); }
+    const rides = S.evalCam(3).p[2] - S.evalCam(1).p[2];
+    W.clear(6); const s = W.add('man', [0, 0, 0]); S.setPoseAt(W.obj(s), 'sit', 2); S.mountCamera(s);
+    const drop = S.evalCam(1).p[1] - S.evalCam(3).p[1], sitEye = W.dist(S.evalCam(3).p, W.eyes(s, 3).eye);
+    W.clear(6); const l = W.add('man', [0, 0, 0]), box = W.add('box', [5 * Math.sin(Math.PI / 3), 0, 5 * Math.cos(Math.PI / 3)]); S.mountCamera(l);
+    const h0 = W.heading(S.evalCam(0)); S.setLookAt(W.obj(l), box); const h1 = W.heading(S.evalCam(0));
+    return { bob: hi - lo, rides, drop, sitEye, turn: W.dAng(h1, h0) };
+  });
+  ok(r.rides > 2.5, 'the point of view does not travel with the walk: ' + JSON.stringify(r));
+  ok(r.bob >= 0.015 && r.bob <= 0.04, 'the eye height varies by ' + (r.bob * 100).toFixed(2) + ' cm over 2 s of walking (1.5 to 4 cm)');
+  ok(r.drop > 0.3 && r.sitEye < 0.12, 'sitting down: ' + JSON.stringify(r));
+  ok(r.turn > 25, 'looking at something 60 degrees to the side turns the picture by ' + r.turn.toFixed(1) + ' degrees');
+  noErrors(p);
+});
+
+check('real mount: someone told to look at the camera looks straight ahead when the camera is their eyes', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const id = W.add('man', [1, 0, 2], 40); S.setLookAt(W.obj(id), 'camera'); S.mountCamera(id);
+    const cams = [0, 1, 2].map(t => S.evalCam(t)), shot = S.renderCamAt(1); S.applyAll(1); const rig = S.rig(id), j = S.joints(id); S.applyAll(S.T);
+    return { off: Math.max(...cams.map(c => W.dAng(W.heading(c), 40))), pitch: Math.max(...cams.map(c => Math.abs(W.pitch(c)))), finite: W.finite([cams, shot, rig, j]), neck: rig.neck };
+  });
+  ok(r.finite, 'numbers that are not finite: ' + JSON.stringify(r));
+  ok(r.off < 3 && r.pitch < 3, 'they do not look straight ahead: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('real mount: the mounted person\'s head is left out of the picture, not of the editor', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const id = W.add('man', [0, 0, 0]); S.mountCamera(id);
+    const out = {};
+    for (const st of ['shaded', 'clay']) { S.state.settings.style = st; S.changed(true, true); S.shotPixels(0, 160); out[st] = { hidden: S.shotHidden(), back: S.headShown(id) }; }
+    /* their shadow keeps its head: the sun behind them, the lens still at their eyes, aimed down at the ground where the head's shadow
+       falls (the middle of the picture). Mounted (head left out) it sees the same picture as the same camera freed (head drawn, but behind
+       the lens); without the person the middle of the picture is clearly lighter */
+    const st = S.state.settings; st.style = 'shaded'; st.shadows = true; st.sunEl = 35; st.sunAz = 180; S.changed(true, true);
+    const el = 35 * Math.PI / 180, az = 180 * Math.PI / 180, d = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
+    const hd = W.eyes(id, 0).head, k = hd[1] / d[1], g = [hd[0] - d[0] * k, 0, hd[2] - d[2] * k];
+    S.writeCam({ tg: g, f: 50 }, true);
+    const diff = (x, y) => { let n = 0; for (let i = 0; i < x.length; i += 4) if (Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2]) > 6) n++; return n; };
+    const mid = x => { const w = 160, hh = x.length / 4 / w; let v = 0; for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const q = ((Math.round(hh / 2) + j) * w + 80 + i) * 4; v += x[q] + x[q + 1] + x[q + 2]; } return v / 75; };
+    const on = S.shotPixels(0, 160), onHid = S.shotHidden().length; S.setMount(null); S.changed(true, true);
+    const free = S.shotPixels(0, 160); W.obj(id).visible = false; S.syncScene(); S.changed(true, true); const none = S.shotPixels(0, 160); W.obj(id).visible = true; S.syncScene(); S.changed(true, true);
+    out.shadow = { onHid, same: diff(on, free), person: diff(free, none), midFree: mid(free), midNone: mid(none) };
+    S.mountCamera(id);
+    S.mountCamera(null); S.shotPixels(0, 160); out.free = S.shotHidden();
+    return out;
+  });
+  ok(r.shaded.hidden.length > 0 && r.clay.hidden.length > 0, 'nothing was left out of the shot: ' + JSON.stringify(r));
+  ok(r.shaded.back && r.clay.back, 'the head is not back in the editor after the shot render: ' + JSON.stringify(r));
+  ok(r.shadow.onHid > 0 && r.shadow.person > 40 && r.shadow.midNone - r.shadow.midFree > 20, 'test set-up: the head was not left out, or its shadow is not in the middle of the picture: ' + JSON.stringify(r.shadow));
+  ok(r.shadow.same < 4, 'the shadow changes when the head is left out of the shot (' + r.shadow.same + ' pixels differ): ' + JSON.stringify(r.shadow));
+  ok(r.free.length === 0, 'with the camera free something is still left out: ' + JSON.stringify(r.free));
+  await p.evaluate(() => { const S = window.__shotref; S.mountCamera(S.state.objects[0].id); S.setView('editor'); }); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.headShown(window.__shotref.state.objects[0].id)), 'the editor does not show the head');
+  noErrors(p);
+});
+
+check('real mount: mounting on a car gives a dashcam that rides rigidly', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, out = {};
+    for (const kind of ['car', 'van', 'convertible']) {
+      W.clear(4);
+      const id = W.add(kind === 'convertible' ? 'car' : kind, [0, 0, 0], 0, o => { o.opts.faceTravel = true; if (kind === 'convertible') o.opts.convertible = true; });
+      W.keys(id, [[0, [0, 0, 0]], [2, [4, 0, 6]], [4, [10, 0, 8]]]);
+      S.mountCamera(id);
+      const at = [0, 2, 4].map(t => W.local(id, S.evalCam(t).p, t));
+      out[kind] = { spot: S.state.camera.mountSpot, at, drift: Math.max(...at.map(q => W.dist(q, at[0]))), off: Math.max(...[0, 2, 4].map(t => W.offAxis(id, t))), turned: W.dAng(W.heading(S.evalCam(0)), W.heading(S.evalCam(4))) };
+    }
+    return out;
+  });
+  for (const k of ['car', 'van', 'convertible']) {
+    const x = r[k];
+    ok(x.spot === 'dash', k + ': mountSpot ' + x.spot);
+    ok((k === 'van' ? RM_VAN : RM_CAR)(x.at[0]), k + ': the camera is not inside the cabin: ' + JSON.stringify(x.at[0]));
+    ok(x.drift < 0.001, k + ': the camera moves about inside the vehicle by ' + x.drift + ' m');
+    ok(x.off < 2, k + ': the camera does not look along the vehicle: ' + x.off.toFixed(2) + ' degrees off');
+    ok(x.turned > 20, k + ': the camera does not turn with the vehicle on the curve: ' + JSON.stringify(x));
+  }
+  noErrors(p);
+});
+
+check('real mount: a scaled item, a rider in a car and a seated person keep the camera on the spot', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, out = {};
+    /* a driver: seated in a car that drives 10 m along +Z, in the Drive pose */
+    W.clear(4); const car = W.add('car', [0, 0, 0], 0, o => { o.opts.faceTravel = true; }); W.keys(car, [[0, [0, 0, 0]], [4, [0, 0, 10]]]);
+    const man = W.add('man', [0.4, 0, -0.3]); S.sitPerson(W.obj(man), S.freeSeat(W.obj(car), W.obj(man))); S.setPoseAt(W.obj(man), 'drive', 0);
+    S.mountCamera(man);
+    const e0 = W.eyes(man, 0), e4 = W.eyes(man, 4), c0 = S.evalCam(0).p, c4 = S.evalCam(4).p;
+    out.driver = { parent: W.obj(man).parent === car, g0: W.dist(c0, e0.eye), g4: W.dist(c4, e4.eye), moved: c4[2] - c0[2], inCar: W.local(car, c0, 0) };
+    /* seated on a chair */
+    W.clear(4); const chair = W.add('chair', [3, 0, 0]), sit = W.add('man', [3, 0, 0.3]); S.sitPerson(W.obj(sit), S.freeSeat(W.obj(chair), W.obj(sit)));
+    S.mountCamera(sit); const cs = S.evalCam(0).p;
+    out.seated = { seated: W.obj(sit).opts.seated === chair, gap: W.dist(cs, W.eyes(sit, 0).eye), y: cs[1] };
+    /* a car scaled 1.3: the spot is 1.3 times as far from the car's origin */
+    W.clear(4); const big = W.add('car', [1, 0, 2], 30, o => { o.base.s = [1.3, 1.3, 1.3]; }); S.mountCamera(big);
+    const spot = S.mountSpotFor(big).p, q = W.local(big, S.evalCam(0).p, 0);
+    out.scaled = { spot, q, err: W.dist(q, spot.map(v => v * 1.3)) };
+    return out;
+  });
+  ok(r.driver.parent && r.driver.g0 < 0.12 && r.driver.g4 < 0.12, 'the driver\'s point of view is not at their eyes: ' + JSON.stringify(r.driver));
+  ok(Math.abs(r.driver.moved - 10) < 0.05 && RM_CAR(r.driver.inCar), 'the driver\'s point of view does not ride in the car: ' + JSON.stringify(r.driver));
+  ok(r.seated.seated && r.seated.gap < 0.12 && r.seated.y < 1.4, 'the seated person\'s point of view: ' + JSON.stringify(r.seated));
+  ok(r.scaled.err < 0.001, 'the scaled car\'s dashcam is not at 1.3 times the spot: ' + JSON.stringify(r.scaled));
+  noErrors(p);
+});
+
+check('real mount: mounting replaces the camera\'s own move, and one undo brings it back', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const before = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, c = S.state.camera; W.clear(4);
+    const car = W.add('car', [0, 0, 0]), man = W.add('man', [3, 0, 0]);
+    c.keys = [{ t: 0, p: [3, 1.6, 6], tg: [0, 1, 0], f: 50, roll: 0, fd: 7 }, { t: 3, p: [1, 1.2, 5], tg: [0, 1, 0], f: 50, roll: 0, fd: 6 }];
+    c.base = { p: [3, 1.6, 6], tg: [0, 1, 0], f: 50, roll: 4, fd: 7 }; c.lookAtId = man; S.changed(true, true);
+    const was = JSON.parse(JSON.stringify(c));
+    S.mountCamera(car);
+    return { was, car, now: JSON.parse(JSON.stringify(S.state.camera)) };
+  });
+  const c = before.now;
+  ok(c.mount === before.car && c.mountSpot === 'dash' && c.keys.length === 0 && c.lookAtId === null && c.base.roll === 0 && c.base.f !== 50, 'mounted: ' + JSON.stringify(c));
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  const un = await p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+  ok(canon(un) === canon(before.was), 'one undo did not bring the camera back: ' + JSON.stringify(un));
+  await p.keyboard.press('Control+y'); await settle(p, 300);
+  ok(canon(await p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)))) === canon(c), 'redo did not mount it again');
+  noErrors(p);
+});
+
+check('real mount: freeing or deleting keeps the camera where it is', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const a = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const id = W.add('man', [0, 0, 0]); W.obj(id).opts.pose = 'walk'; W.keys(id, [[0, [0, 0, 0]], [4, [0, 0, 5]]]);
+    S.mountCamera(id); S.setT(1.5);
+    const here = S.evalCam(1.5).p; S.mountCamera(null);
+    const freed = { gap: W.dist(S.evalCam(1.5).p, here), spot: S.state.camera.mountSpot, mount: S.state.camera.mount };
+    /* two shots that both see through their eyes, then the person is deleted */
+    S.mountCamera(id); S.newShot(true); S.setT(1.5);
+    const live = S.evalCam(1.5).p; S.switchShot(S.state.shots[0].id); S.setT(1.5); const other = S.evalCam(1.5).p; S.switchShot(S.state.shots[1].id); S.setT(1.5);
+    S.select(id); return { id, freed, live, other, shots: S.state.shots.map(s => s.id) };
+  });
+  ok(a.freed.gap < 0.02 && a.freed.spot === null && a.freed.mount === null, 'freeing moved the camera or kept its spot: ' + JSON.stringify(a.freed));
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 300);
+  const b = await p.evaluate(a => {
+    const S = window.__shotref, W = window.__rm, c = S.state.camera;
+    const live = { gap: W.dist(S.evalCam(1.5).p, a.live), spot: c.mountSpot, mount: c.mount };
+    const saved = S.state.shots.find(s => s.id === a.shots[0]).camera;
+    S.switchShot(a.shots[0]); S.setT(1.5);
+    return { gone: !W.obj(a.id), live, other: { gap: W.dist(S.evalCam(1.5).p, a.other), spot: saved.mountSpot, mount: saved.mount } };
+  }, a);
+  ok(b.gone, 'test set-up: the person was not deleted');
+  ok(b.live.gap < 0.02 && b.live.spot === null && b.live.mount === null, 'deleting moved the live camera or kept its spot: ' + JSON.stringify(b.live));
+  ok(b.other.gap < 0.02 && b.other.spot === null && b.other.mount === null, 'deleting moved the other shot\'s camera or kept its spot: ' + JSON.stringify(b.other));
+  noErrors(p);
+});
+
+check('real mount: a non-mountable item is refused, and an old free ride is untouched', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, c = S.state.camera; W.clear(4);
+    const lamp = W.add('lamp', [0, 0, 0]); W.keys(lamp, [[0, [0, 0, 0]], [4, [6, 0, 0]]]);
+    const was = JSON.stringify(c), rev = S.history.at;
+    const refused = S.mountCamera(lamp);
+    const same = JSON.stringify(c) === was && S.history.at === rev;
+    const c0 = S.evalCam(0); S.setMount(lamp);
+    const ride = { mount: c.mount === lamp, spot: c.mountSpot, still: W.dist(S.evalCam(0).p, c0.p), moved: S.evalCam(4).p.map((v, i) => v - c0.p[i]) };
+    /* files: a mount without a spot, junk spots, a spot without a mount, and good spots per shot */
+    const cam = x => ({ base: { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [], ...x });
+    const objs = [{ id: 'm', type: 'person', base: { p: [0, 0, 0] } }, { id: 'v', type: 'car', base: { p: [3, 0, 0] } }];
+    const n = x => S.normalize({ app: 'ShotRef', version: 2, state: { camera: cam(x), objects: objs }, assets: {} }).state.camera.mountSpot;
+    const files = { old: n({ mount: 'm' }), junk: n({ mount: 'm', mountSpot: 'nose' }), num: n({ mount: 'm', mountSpot: 3 }), alone: n({ mountSpot: 'eyes' }), gone: n({ mount: 'zz', mountSpot: 'eyes' }), good: n({ mount: 'v', mountSpot: 'dash' }) };
+    const two = S.normalize({ app: 'ShotRef', version: 2, state: { camera: cam({ mount: 'm', mountSpot: 'eyes' }), objects: objs, shotId: 'a', shots: [{ id: 'a', name: 'Shot 1', camera: cam({ mount: 'm', mountSpot: 'eyes' }), duration: 4 }, { id: 'b', name: 'Shot 2', camera: cam({ mount: 'v', mountSpot: 'dash' }), duration: 4 }, { id: 'c', name: 'Shot 3', camera: cam({ mount: 'v', mountSpot: 'wing' }), duration: 4 }] }, assets: {} }).state;
+    files.shots = two.shots.map(s => s.camera.mountSpot);
+    return { refused, same, ride, files };
+  });
+  ok(r.refused === false && r.same, 'mounting on a street lamp was not refused, or it changed something: ' + JSON.stringify(r));
+  ok(r.ride.mount && r.ride.spot === null && r.ride.still < 0.001 && Math.abs(r.ride.moved[0] - 6) < 0.01 && Math.abs(r.ride.moved[1]) < 0.01, 'the old free ride changed: ' + JSON.stringify(r.ride));
+  const f = r.files;
+  ok(f.old === null && f.junk === null && f.num === null && f.alone === null && f.gone === null && f.good === 'dash', 'files: ' + JSON.stringify(f));
+  ok(JSON.stringify(f.shots) === JSON.stringify(['eyes', 'dash', null]), 'per shot: ' + JSON.stringify(f.shots));
+  /* a good spot survives a real save and open, in the live shot and in the other one */
+  const text = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4); const man = W.add('man', [0, 0, 0]), car = W.add('car', [3, 0, 0]);
+    S.mountCamera(man); S.newShot(false); S.mountCamera(car);
+    return JSON.stringify({ app: 'ShotRef', version: 2, state: S.stateForSave(), assets: {} });
+  });
+  await openFile(p, 'spots.shotref', text);
+  const back = await p.evaluate(() => { const st = window.__shotref.state; return { live: st.camera.mountSpot, shots: st.shots.map(s => s.id === st.shotId ? st.camera.mountSpot : s.camera.mountSpot) }; });
+  ok(back.live === 'dash' && JSON.stringify(back.shots) === JSON.stringify(['eyes', 'dash']), 'after save and open: ' + JSON.stringify(back));
+  noErrors(p);
+});
+
+check('real mount: a new mountable type without its own spot gets the camera on top', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const lamp = W.add('lamp', [1, 0, 2], 30); S.setMountable('lamp', true);
+    const done = S.mountCamera(lamp), c = S.evalCam(0), v = S.viewOf(lamp), top = v.p[1] + v.size[1];
+    S.setMountable('lamp', false);
+    return { done, spot: S.state.camera.mountSpot, above: c.p[1] - top, flat: Math.hypot(c.p[0] - 1, c.p[2] - 2), size: v.size, pitch: W.pitch(c), off: W.dAng(W.heading(c), 30) };
+  });
+  ok(r.done === true && r.spot === 'top', 'mounted: ' + JSON.stringify(r));
+  ok(r.above > 0 && r.above < 0.3 && r.flat < Math.max(r.size[0], r.size[2]) / 2 + 0.01, 'the camera is not just above the lamp\'s top: ' + JSON.stringify(r));
+  ok(Math.abs(r.pitch) < 1 && r.off < 1, 'the camera is not level along the lamp\'s +Z: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('real mount: a point of view shot costs about what a plain shot costs', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(10);
+    const id = W.add('man', [0, 0, 0]); W.obj(id).opts.pose = 'walk'; W.keys(id, [[0, [0, 0, 0]], [10, [0, 0, 14]]]);
+    /* three cameras on the same walk, each made the way a user makes it: plain with Natural motion, the point of view (Natural motion is
+       set but not applied on a spot) and an old free ride on the same person with Natural motion (its history runs through the mount frame) */
+    S.state.camera.natural = 1; S.changed(true, true); const plainCam = JSON.stringify(S.state.camera);
+    S.mountCamera(id); S.state.camera.natural = 1; S.changed(true, true); const povCam = JSON.stringify(S.state.camera), spot = S.state.camera.mountSpot;
+    S.mountCamera(null); S.setMount(id); S.state.camera.natural = 1; S.changed(true, true); const rideCam = JSON.stringify(S.state.camera);
+    const rideSpot = S.state.camera.mountSpot, rideMount = S.state.camera.mount === id;
+    /* every frame of a 10 s shot at 30 fps, from a cold start (an edit just before, as when playback starts after a change; the head rig
+       itself is built once per person, so it is built before the clock starts) */
+    const loop = cam => { S.state.camera = JSON.parse(cam); S.evalCam(0); S.changed(false); const t0 = performance.now(); for (let i = 0; i < 300; i++) S.renderCamAt(i / 30); return performance.now() - t0; };
+    /* like with like on a busy machine: the three take turns, three rounds, and each keeps its best */
+    loop(plainCam); loop(povCam); loop(rideCam);
+    let plain = Infinity, pov = Infinity, ride = Infinity;
+    for (let k = 0; k < 3; k++) { plain = Math.min(plain, loop(plainCam)); pov = Math.min(pov, loop(povCam)); ride = Math.min(ride, loop(rideCam)); }
+    return { plain, pov, ride, spot, rideSpot, rideMount };
+  });
+  console.log('    300 frames: plain ' + r.plain.toFixed(1) + ' ms, point of view ' + r.pov.toFixed(1) + ' ms (' + (r.pov / r.plain).toFixed(2) + 'x), old free ride ' + r.ride.toFixed(1) + ' ms (' + (r.ride / r.plain).toFixed(2) + 'x)');
+  ok(r.spot === 'eyes' && r.rideSpot === null && r.rideMount, 'test set-up: ' + JSON.stringify(r));
+  ok(r.pov < 3 * r.plain, 'a point of view shot costs ' + (r.pov / r.plain).toFixed(2) + ' times a plain one: ' + JSON.stringify(r));
+  ok(r.ride < 3 * r.plain, 'an old free ride costs ' + (r.ride / r.plain).toFixed(2) + ' times a plain shot: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('real mount: each shot and take keeps its own mount', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  /* in the page: what the live camera is on, and whether it is really there (at that person's eyes, or inside that car) */
+  await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm;
+    window.__rm.where = () => {
+      const c = S.state.camera, T = S.T, e = S.evalCam(T).p, o = c.mount && W.obj(c.mount);
+      return { on: o ? o.name : null, spot: c.mountSpot, eyes: o && c.mountSpot === 'eyes' ? W.dist(e, W.eyes(o.id, T).eye) < 0.12 : null, local: o && c.mountSpot === 'dash' ? W.local(o.id, e, T) : null };
+    };
+  });
+  /* really there: at that person's eyes, or inside that car (RM_CAR) */
+  const where = async () => { const w = await p.evaluate(() => window.__rm.where()); return { on: w.on, spot: w.spot, there: w.spot === 'eyes' ? w.eyes : w.spot === 'dash' ? RM_CAR(w.local) : null }; };
+  const ids = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const a = W.add('man', [0, 0, 0], 0, o => { o.name = 'Ann'; }), b = W.add('woman', [3, 0, 2], 200, o => { o.name = 'Bea'; }), car = W.add('car', [-3, 0, 3], 0, o => { o.name = 'Cab'; });
+    W.keys(a, [[0, [0, 0, 0]], [4, [0, 0, 4]]]); W.obj(a).opts.pose = 'walk'; S.changed(true, true); S.setT(2);
+    S.mountCamera(a); S.newShot(false); S.mountCamera(car);
+    return { shots: S.state.shots.map(s => s.id), a, b, car };
+  });
+  const seen = [];
+  const expect = async (on, spot, what) => { const w = await where(); seen.push(what + ': ' + JSON.stringify(w)); ok(w.on === on && w.spot === spot && w.there === true, what + ': ' + JSON.stringify(w)); };
+  await expect('Cab', 'dash', 'shot 2 on the car');
+  await p.evaluate(i => { window.__shotref.switchShot(i); window.__shotref.setT(2); }, ids.shots[0]); await expect('Ann', 'eyes', 'back on shot 1');
+  await p.evaluate(i => { window.__shotref.switchShot(i); window.__shotref.setT(2); }, ids.shots[1]); await expect('Cab', 'dash', 'shot 2 again');
+  /* a second take: shot 2 sees through Bea's eyes there */
+  await p.evaluate(i => { const S = window.__shotref; S.newTake(); S.setT(2); S.mountCamera(i); S.setT(2); }, ids.b); await expect('Bea', 'eyes', 'take 2, shot 2 on Bea');
+  await p.evaluate(i => { window.__shotref.switchShot(i); window.__shotref.setT(2); }, ids.shots[0]); await expect('Ann', 'eyes', 'take 2, shot 1');
+  await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); S.setT(2); });
+  { const w = await where(); ok(w.spot !== null && w.there === true, 'take 1: ' + JSON.stringify(w)); }
+  /* undo back through it all, then redo forward: every step is on something, and really there */
+  await blurAll(p);
+  for (let i = 0; i < 8; i++) { await p.keyboard.press('Control+z'); await settle(p, 150); await p.evaluate(() => window.__shotref.setT(2)); const w = await where(); seen.push('undo ' + (i + 1) + ': ' + JSON.stringify(w)); ok(w.spot === null ? w.there === null : w.there === true, 'undo ' + (i + 1) + ': ' + JSON.stringify(w)); }
+  for (let i = 0; i < 8; i++) { await p.keyboard.press('Control+y'); await settle(p, 150); await p.evaluate(() => window.__shotref.setT(2)); const w = await where(); seen.push('redo ' + (i + 1) + ': ' + JSON.stringify(w)); ok(w.spot === null ? w.there === null : w.there === true, 'redo ' + (i + 1) + ': ' + JSON.stringify(w)); }
+  { const w = await where(); ok(w.spot !== null && w.there === true, 'after redo all the way: ' + JSON.stringify(w) + ' | ' + seen.join(' / ')); }
+  noErrors(p);
+});
+
+check('real mount: the left-out head stays out in every style and with a location photo, and comes back after an export, a failed one and a lost context', async ({ open, fixtures, downloads }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const id = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(1); const id = W.add('man', [0, 0, 0]); S.mountCamera(id); return id; });
+  const styles = await p.evaluate(id => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; S.changed(true, true); S.shotPixels(0, 160); out[st] = S.shotHidden().length > 0 && S.headShown(id); } S.state.settings.style = 'shaded'; S.changed(true, true); return out; }, id);
+  ok(Object.values(styles).every(Boolean), 'styles: ' + JSON.stringify(styles));
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
+  await p.waitForFunction(() => { const i = document.querySelector('.plateImg'); return i && i.getAttribute('src'); });
+  const plate = await p.evaluate(id => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay']) { S.state.settings.style = st; S.changed(true, true); S.shotPixels(0, 160); out[st] = S.shotHidden().length > 0 && S.headShown(id); } S.state.settings.style = 'shaded'; S.changed(true, true); return out; }, id);
+  ok(plate.shaded && plate.clay, 'with a location photo: ' + JSON.stringify(plate));
+  const failed = await p.evaluate(id => {
+    const S = window.__shotref, protos = [window.WebGL2RenderingContext, window.WebGLRenderingContext].filter(Boolean).map(k => k.prototype), saved = protos.map(q => q.drawElements);
+    let threw = false;
+    protos.forEach(q => { q.drawElements = function () { throw new Error('test: the graphics card gave up'); }; });
+    try { S.shotPixels(0, 160); } catch (e) { threw = true; } finally { protos.forEach((q, i) => { q.drawElements = saved[i]; }); }
+    return { threw, back: S.headShown(id) };
+  }, id);
+  ok(failed.threw && failed.back, 'after a failed render: ' + JSON.stringify(failed));
+  await p.evaluate(() => { const c = window.__shotref._exportCanvas(); const gl = c.getContext('webgl2') || c.getContext('webgl'); gl.getExtension('WEBGL_lose_context').loseContext(); });
+  await settle(p, 300);
+  const lost = await p.evaluate(id => { const S = window.__shotref; S.shotPixels(0, 160); return { hidden: S.shotHidden().length, back: S.headShown(id) }; }, id);
+  ok(lost.hidden > 0 && lost.back, 'after a lost context: ' + JSON.stringify(lost));
+  await startExport(p, 320, 0.5);
+  await downloads(p).wait('.mp4', 50000);
+  ok(await p.evaluate(id => window.__shotref.headShown(id) && window.__shotref.shotHidden().length > 0, id), 'after a video export the head is not back, or was not left out');
+  noPageErrors(p);
+}, { timeout: 120000 });
+
+/* the Mount section, the right-click menu, the toasts and the prompt: the words and states of the real mount */
+const rmPanel = async p => { await p.evaluate(() => { const S = window.__shotref; S.setPref('camTab', 'shot'); S.select(null); S.select('camera'); }); await settle(p, 300); };
+const rmMountUi = p => p.evaluate(() => {
+  const s = document.querySelector('#props select[data-role="mount"]');
+  const notes = [...document.querySelectorAll('#props .note'), ...document.querySelectorAll('#props .qtip')].map(n => n.dataset.q || n.textContent), msec = [...document.querySelectorAll('#props .sec')].find(x => /^Mount/.test(x.querySelector(':scope > h3').textContent)), btns = msec ? [...msec.querySelectorAll('.btns button')].map(b => b.textContent) : [];
+  return { opts: s ? [...s.options].map(o => o.textContent) : null, value: s ? s.options[s.selectedIndex].textContent : null, notes, btns };
+});
+
+check('real mount: Mount on lists only people and vehicles', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const names = await p.evaluate(() => { const W = window.__rm; W.clear(4); const a = W.add('man', [0, 0, 0]), b = W.add('car', [4, 0, 0]), c = W.add('van', [8, 0, 0]); W.add('lamp', [-4, 0, 0]); W.add('chair', [-6, 0, 0]); W.add('mark', [-8, 0, 0]); return [a, b, c].map(i => W.obj(i).name); });
+  await rmPanel(p);
+  const u = await rmMountUi(p);
+  ok(JSON.stringify(u.opts) === JSON.stringify(['None', ...names]), 'Mount on lists ' + JSON.stringify(u.opts) + ', wanted None and ' + JSON.stringify(names));
+  noErrors(p);
+});
+
+check('real mount: with nothing to mount on, the section says what to add', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  await p.evaluate(() => { const W = window.__rm; W.clear(4); W.add('lamp', [0, 0, 0]); W.add('chair', [2, 0, 0]); });
+  await rmPanel(p);
+  const u = await rmMountUi(p);
+  ok(u.opts === null, 'there is still a Mount on dropdown: ' + JSON.stringify(u));
+  ok(u.notes.includes('Add a person or a car to mount the camera on.'), 'the line is missing: ' + JSON.stringify(u.notes));
+  noErrors(p);
+});
+
+check('real mount: the note names the rig', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const W = window.__rm; W.clear(4); return { man: W.add('man', [0, 0, 0]), car: W.add('car', [4, 0, 0]), lamp: W.add('lamp', [-4, 0, 0]) }; });
+  const names = await p.evaluate(i => ({ man: window.__rm.obj(i.man).name, car: window.__rm.obj(i.car).name, lamp: window.__rm.obj(i.lamp).name }), ids);
+  await rmPanel(p);
+  const has = (u, s) => ok(u.notes.includes(s), 'the note should read "' + s + '", the notes are ' + JSON.stringify(u.notes));
+  has(await rmMountUi(p), 'Put the camera on a person for their point of view, or on a car for a dashcam view.');
+  await p.selectOption('#props select[data-role="mount"]', ids.man); await settle(p, 300);
+  has(await rmMountUi(p), `The camera sits at ${names.man}'s eyes and sees what they see. You can still turn it to look around.`);
+  await p.selectOption('#props select[data-role="mount"]', ids.car); await settle(p, 300);
+  has(await rmMountUi(p), `The camera sits on ${names.car}'s dashboard, looking out through the windscreen. You can still turn it to look around.`);
+  /* a type that has no spot of its own gets the camera on top */
+  await p.evaluate(i => { const S = window.__shotref; S.setMountable('lamp', true); S.mountCamera(i); }, ids.lamp); await rmPanel(p);
+  const top = await rmMountUi(p);
+  await p.evaluate(() => window.__shotref.setMountable('lamp', false));
+  has(top, `The camera sits on top of ${names.lamp}. You can still turn it to look around.`);
+  noErrors(p);
+});
+
+check('real mount: an old free ride stays in the list and can be moved onto the spot', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const W = window.__rm; W.clear(4); return { man: W.add('man', [0, 0, 0]), car: W.add('car', [4, 0, 0]), lamp: W.add('lamp', [-4, 0, 0]) }; });
+  const names = await p.evaluate(i => ({ man: window.__rm.obj(i.man).name, car: window.__rm.obj(i.car).name, lamp: window.__rm.obj(i.lamp).name }), ids);
+  await p.evaluate(i => window.__shotref.setMount(i), ids.lamp); await rmPanel(p);
+  let u = await rmMountUi(p);
+  ok(u.opts.includes(names.lamp + ' (rides along)') && u.value === names.lamp + ' (rides along)', 'the lamp is not listed and chosen: ' + JSON.stringify(u));
+  ok(u.notes.includes(`The camera rides along with ${names.lamp} from where it was placed.`) && u.btns.length === 0, 'old ride on a lamp: ' + JSON.stringify(u));
+  await p.evaluate(i => window.__shotref.setMount(i), ids.car); await rmPanel(p);
+  u = await rmMountUi(p);
+  ok(u.value === names.car && !u.opts.some(o => /rides along/.test(o)), 'the car is not chosen plainly: ' + JSON.stringify(u));
+  ok(u.notes.includes(`The camera rides along with ${names.car} from where it was placed.`) && JSON.stringify(u.btns) === JSON.stringify(['Put it on the dashboard']), 'old ride on a car: ' + JSON.stringify(u));
+  await p.click('#props .btns button:has-text("Put it on the dashboard")'); await settle(p, 300);
+  ok(await p.evaluate(i => window.__shotref.state.camera.mountSpot === 'dash' && window.__shotref.state.camera.mount === i, ids.car), 'the button did not put it on the dashboard');
+  u = await rmMountUi(p); ok(u.btns.length === 0, 'the button is still there once mounted: ' + JSON.stringify(u.btns));
+  await p.evaluate(i => window.__shotref.setMount(i), ids.man); await rmPanel(p);
+  u = await rmMountUi(p);
+  ok(JSON.stringify(u.btns) === JSON.stringify(['Put it at their eyes']), 'old ride on a person: ' + JSON.stringify(u));
+  /* a very long name still fits the panel */
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).name = 'A very long name for a man who rides the camera along for the whole of the shot and then some more'; S.changed(true, true); }, ids.man); await rmPanel(p);
+  ok(await p.evaluate(() => { const e = document.querySelector('#props'); return e.scrollWidth <= e.clientWidth + 1; }), 'a long name makes the panel scroll sideways');
+  noErrors(p);
+});
+
+check('real mount: the right-click menu offers mounting only on people and vehicles', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); const r = { man: W.add('man', [-3, 0, 0]), car: W.add('car', [2, 0, 0]), lamp: W.add('lamp', [-6, 0, 0]) }; S.setView('editor'); return r; });
+  await settle(p, 300);
+  const labelsAt = async pt => { const xy = await p.evaluate(q => window.__shotref.project(q[0], q[1], q[2]), pt); await rightClick(p, ...xy); await settle(p, 200); const l = await menuLabels(p); await p.keyboard.press('Escape'); await settle(p, 100); return l; };
+  const man = await labelsAt([-3, 0.9, 0]);
+  ok(man && man.includes('Mount camera on this'), 'menu on a man: ' + JSON.stringify(man));
+  const car = await labelsAt([2, 0.6, 1.3]);
+  ok(car && car.includes('Mount camera on this'), 'menu on a car: ' + JSON.stringify(car));
+  const lamp = await labelsAt([-6, 1, 0]);
+  ok(lamp && lamp.includes('Aim camera at this') && !lamp.some(l => /Mount camera|Unmount/.test(l)), 'menu on a lamp: ' + JSON.stringify(lamp));
+  await p.evaluate(i => window.__shotref.mountCamera(i), ids.car);
+  const on = await labelsAt([2, 0.6, 1.3]);
+  ok(on && on.includes('Unmount camera') && !on.includes('Mount camera on this'), 'menu on the mounted car: ' + JSON.stringify(on));
+  noErrors(p);
+});
+
+check('real mount: messages and the prompt say point of view or dashcam', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const man = W.add('man', [0, 0, 0]), car = W.add('car', [4, 0, 0]), lamp = W.add('lamp', [-4, 0, 0]), out = {};
+    const say = fn => { fn(); return document.querySelector('#toast').textContent; };
+    out.names = { man: W.obj(man).name, car: W.obj(car).name };
+    out.t1 = say(() => S.mountCamera(man)); out.p1 = S.promptText();
+    out.t2 = say(() => S.mountCamera(car)); out.p2 = S.promptText();
+    out.t3 = say(() => S.mountCamera(null));
+    S.setMount(lamp); out.p3 = S.promptText();
+    return out;
+  });
+  ok(r.t1 === `The camera is now ${r.names.man}'s eyes`, 'toast on a person: ' + r.t1);
+  ok(r.t2 === `The camera is now on ${r.names.car}'s dashboard`, 'toast on a car: ' + r.t2);
+  ok(r.t3 === 'The camera is free again', 'toast on freeing: ' + r.t3);
+  ok(r.p1.includes('point-of-view shot through the eyes of'), 'prompt for a person: ' + r.p1);
+  ok(r.p2.includes('dashcam view from inside'), 'prompt for a car: ' + r.p2);
+  ok(r.p3.includes('mounted on') && !/point-of-view|dashcam/.test(r.p3), 'prompt for an old free ride: ' + r.p3);
+  noErrors(p);
+});
+
+check('real mount: once the camera is moved off the eyes the head is back in the picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const id = W.add('man', [0, 0, 0]); S.mountCamera(id);
+    const diff = (x, y) => { let n = 0; for (let i = 0; i < x.length; i += 4) if (Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2]) > 6) n++; return n; };
+    const out = { atEyes: (S.shotPixels(0, 160), S.shotHidden().length) };
+    /* 2 m behind them, looking at their head, still mounted on their eyes (a drag not yet let go: once committed it would be a free
+       ride): the same picture as the same camera freed */
+    S.writeCam({ p: [0, 1.7, -2], tg: [0, 1.5, 0] }, false);
+    const behind = S.shotPixels(0, 160); out.behind = { spot: S.state.camera.mountSpot, hidden: S.shotHidden().length, back: S.headShown(id) };
+    S.setMount(null); S.changed(true, true); const free = S.shotPixels(0, 160); out.behind.same = diff(behind, free);
+    W.obj(id).visible = false; S.syncScene(); S.changed(true, true); out.behind.person = diff(free, S.shotPixels(0, 160)); W.obj(id).visible = true; S.syncScene(); S.changed(true, true);
+    /* back at the eyes (with Handheld shaking the lens): left out again */
+    S.mountCamera(id); S.state.camera.shake = 1; S.changed(true, true);
+    const e = W.eyes(id, 0).eye; S.writeCam({ p: e, tg: [e[0], e[1], e[2] + 6] }, true);
+    out.again = { spot: S.state.camera.mountSpot, hidden: (S.shotPixels(0.7, 160), S.shotHidden().length) };
+    return out;
+  });
+  ok(r.atEyes > 0, 'test set-up: the head was not left out at the eyes: ' + JSON.stringify(r));
+  ok(r.behind.spot === 'eyes' && r.behind.hidden === 0 && r.behind.back, 'moved off the eyes, the head is still left out: ' + JSON.stringify(r.behind));
+  ok(r.behind.person > 40 && r.behind.same < 4, 'moved off the eyes, the picture is not the freed camera\'s: ' + JSON.stringify(r.behind));
+  ok(r.again.spot === 'eyes' && r.again.hidden > 0, 'back at the eyes, the head is not left out: ' + JSON.stringify(r.again));
+  noErrors(p);
+});
+
+check('real mount: a van\'s windscreen is left out only while the dashcam is inside the cab', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(4);
+    const id = W.add('van', [0, 0, 0]); S.mountCamera(id);
+    const diff = (x, y) => { let n = 0; for (let i = 0; i < x.length; i += 4) if (Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2]) > 6) n++; return n; };
+    const out = { inCab: (S.shotPixels(0, 160), S.shotHidden().length) };
+    /* in front of the van, looking at its windscreen, still on its dash (a drag not yet let go: once committed it would be a free
+       ride): the same picture as the same camera freed */
+    S.writeCam({ p: [0.5, 2.2, 6], tg: [0, 1.9, 1.9] }, false);
+    const front = S.shotPixels(0, 160); out.front = { spot: S.state.camera.mountSpot, hidden: S.shotHidden().length };
+    S.setMount(null); S.changed(true, true); out.front.same = diff(front, S.shotPixels(0, 160));
+    /* moved elsewhere inside the cab: left out again */
+    S.mountCamera(id); S.writeCam({ p: [0, 1.85, 1.1], tg: [0.3, 1.8, 7] }, true);
+    out.back = { spot: S.state.camera.mountSpot, hidden: (S.shotPixels(0, 160), S.shotHidden().length) };
+    return out;
+  });
+  ok(r.inCab === 1, 'test set-up: the windscreen was not left out from the dashcam: ' + JSON.stringify(r));
+  ok(r.front.spot === 'dash' && r.front.hidden === 0 && r.front.same < 4, 'seen from outside, the windscreen is left out: ' + JSON.stringify(r.front));
+  ok(r.back.spot === 'dash' && r.back.hidden === 1, 'moved elsewhere inside the cab, the windscreen is not left out: ' + JSON.stringify(r.back));
+  noErrors(p);
+});
+
+/* movement that fits the rig: window.__rm gets the clean camera's rotation and the angle between two rotations */
+const rmRide = p => p.evaluate(() => {
+  const W = window.__rm, R = 180 / Math.PI;
+  /* the quaternion [x, y, z, w] of a camera at p looking at tg with +Y up and no roll (three.js: the lens looks down its own -Z) */
+  W.quat = c => {
+    const n = v => { const l = Math.hypot(v[0], v[1], v[2]); return v.map(x => x / l); }, X = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const z = n([c.p[0] - c.tg[0], c.p[1] - c.tg[1], c.p[2] - c.tg[2]]), x = n(X([0, 1, 0], z)), y = X(z, x);
+    const m00 = x[0], m11 = y[1], m22 = z[2], tr = m00 + m11 + m22;
+    if (tr > 0) { const s = 0.5 / Math.sqrt(tr + 1); return [(y[2] - z[1]) * s, (z[0] - x[2]) * s, (x[1] - y[0]) * s, 0.25 / s]; }
+    if (m00 > m11 && m00 > m22) { const s = 2 * Math.sqrt(1 + m00 - m11 - m22); return [0.25 * s, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s]; }
+    if (m11 > m22) { const s = 2 * Math.sqrt(1 + m11 - m00 - m22); return [(y[0] + x[1]) / s, 0.25 * s, (z[1] + y[2]) / s, (z[0] - x[2]) / s]; }
+    const s = 2 * Math.sqrt(1 + m22 - m00 - m11); return [(z[0] + x[2]) / s, (z[1] + y[2]) / s, 0.25 * s, (x[1] - y[0]) / s];
+  };
+  W.qAng = (a, b) => 2 * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]))) * R;
+  /* the lens's tilt (degrees, + up) from a rotation: its -Z axis's height */
+  W.qPitch = q => { const [x, y, z, w] = q, fy = -2 * (y * z - w * x); return Math.asin(Math.max(-1, Math.min(1, fy))) * R; };
+  /* how far the picture is from the clean camera at t: metres, degrees, and the tilt against the clean tilt */
+  W.off = t => { const r = window.__shotref.renderCamAt(t), c = window.__shotref.evalCam(t); return { d: W.dist(r.p, c.p), a: W.qAng(r.q, W.quat(c)), pitch: W.qPitch(r.q) - W.pitch(c), r }; };
+});
+
+check('real mount: a parked dashcam is still, a driving one shakes a little', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p); await rmRide(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, out = {};
+    W.clear(6); const car = W.add('car', [0, 0, 0]); S.mountCamera(car);
+    S.state.camera.natural = 1; S.state.camera.lag = 1; S.changed(true, true);
+    const still = [0, 0.4, 1.1, 1.7, 2.2, 2.9, 3.3, 4.05, 4.8, 5.5].map(t => S.renderCamAt(t)), a = still[0];
+    out.parked = Math.max(...still.map(x => Math.max(...x.p.map((v, i) => Math.abs(v - a.p[i])), ...x.q.map((v, i) => Math.abs(v - a.q[i])))));
+    out.check = W.off(2).a; /* the clean rotation helper agrees with the picture when nothing shakes */
+    for (const v of [15, 30]) {
+      W.clear(6); const c = W.add('car', [0, 0, 0], 0, o => { o.opts.faceTravel = true; }); W.keys(c, [[0, [0, 0, 0]], [6, [0, 0, 6 * v]]]); S.mountCamera(c);
+      let maxD = 0, maxA = 0, moving = 0, prev = null;
+      for (let i = 0; i < 90; i++) {
+        const o = W.off(1 + i / 30); maxD = Math.max(maxD, o.d); maxA = Math.max(maxA, o.a);
+        if (prev && Math.abs(o.d - prev.d) + Math.abs(o.a - prev.a) > 1e-6) moving++;
+        prev = o;
+      }
+      const t1 = S.renderCamAt(2.345); S.renderCamAt(1.2); S.renderCamAt(3.9); const t2 = S.renderCamAt(2.345);
+      out['v' + v] = { maxD, maxA, moving, same: Math.max(...t1.p.map((x, i) => Math.abs(x - t2.p[i])), ...t1.q.map((x, i) => Math.abs(x - t2.q[i]))) };
+    }
+    return out;
+  });
+  ok(r.parked < 1e-6, 'the parked car\'s dashcam moves by ' + r.parked);
+  ok(r.check < 1e-3, 'test set-up: the clean rotation is off by ' + r.check + ' degrees');
+  for (const k of ['v15', 'v30']) {
+    const x = r[k];
+    ok(x.moving > 80, k + ': the picture does not change frame to frame: ' + JSON.stringify(x));
+    ok(x.maxD <= 0.015 && x.maxA <= 0.6, k + ': the shake goes past 1.5 cm or 0.6 degrees: ' + JSON.stringify(x));
+    ok(x.same < 1e-12, k + ': the same moment twice gives a different picture: ' + JSON.stringify(x));
+  }
+  noErrors(p);
+});
+
+check('real mount: braking nods the dashcam forward', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p); await rmRide(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm; W.clear(6);
+    /* 15 m/s for 2 s, then a stop at about 10 m/s² over 1.5 s, then parked */
+    const c = W.add('car', [0, 0, 0], 0, o => { o.opts.faceTravel = true; });
+    W.keys(c, [[0, [0, 0, 0]], [2, [0, 0, 30]], [2.5, [0, 0, 36.25]], [3, [0, 0, 40]], [3.5, [0, 0, 41.25]], [6, [0, 0, 41.25]]]); S.mountCamera(c);
+    const at = (a, b) => { const l = []; for (let t = a; t <= b + 1e-9; t += 1 / 30) l.push(W.off(t)); return l; };
+    const cruise = at(1, 1.9).map(o => o.pitch), stop = at(2.1, 3.6).map(o => o.pitch), after = at(4.5, 6).map(o => o.a), still = at(4.7, 6).map(o => o.d + o.a);
+    const mean = l => l.reduce((s, v) => s + v, 0) / l.length;
+    return { cruise: mean(cruise), stop: mean(stop), low: Math.min(...stop), after: Math.max(...after), still: Math.max(...still) };
+  });
+  ok(r.stop < -0.1 && r.low < -0.15 && r.stop < r.cruise - 0.1, 'braking does not tip the dashcam forward (degrees): ' + JSON.stringify(r));
+  /* a second after it stops the nod is gone (under 0.01 degrees), and once the body's spring has nothing left to answer it is exactly still */
+  ok(r.after < 0.01 && r.still < 1e-5, 'after the stop the dashcam is still moving: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('real mount: on a spot, Natural motion and operator lag are not applied', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, c = S.state.camera, out = {};
+    const pics = () => [0.5, 1.3, 2.2, 3.1].map(t => S.renderCamAt(t));
+    const gap = (a, b) => Math.max(...a.map((x, i) => Math.max(...x.p.map((v, j) => Math.abs(v - b[i].p[j])), ...x.q.map((v, j) => Math.abs(v - b[i].q[j])))));
+    const same = () => { c.natural = 1; c.lag = 1; S.changed(true, true); const on = pics(); c.natural = 0; c.lag = 0; S.changed(true, true); const off = pics(); c.natural = 1; c.lag = 1; S.changed(true, true); return gap(on, off); };
+    W.clear(4);
+    const car = W.add('car', [0, 0, 0], 0, o => { o.opts.faceTravel = true; }); W.keys(car, [[0, [0, 0, 0]], [1, [0, 0, 8]], [2, [6, 0, 14]], [3, [6, 0, 15]]]);
+    const man = W.add('man', [4, 0, 0]); W.obj(man).opts.pose = 'walk'; W.keys(man, [[0, [4, 0, 0]], [2, [4, 0, 2]], [4, [7, 0, 3]]]);
+    const box = W.add('box', [0, 0, 12]); W.keys(box, [[0, [0, 0, 12]], [1.5, [5, 0, 12]], [3, [-3, 0, 14]]]);
+    S.mountCamera(car); c.lookAtId = box; out.car = same();
+    S.mountCamera(man); c.lookAtId = box; out.man = same();
+    /* an old free ride on the car keeps both */
+    S.mountCamera(null); S.setMount(car); c.lookAtId = box; out.ride = same();
+    S.mountCamera(car); c.lookAtId = box; c.natural = 1; c.lag = 1; S.changed(true, true);
+    out.prompt = S.promptText(); out.kept = { natural: c.natural, lag: c.lag };
+    return { ...out, ids: { car, man, box } };
+  });
+  ok(r.car < 1e-12, 'on the dashboard Natural motion or operator lag still moves the picture: ' + r.car);
+  ok(r.man < 1e-12, 'at their eyes Natural motion or operator lag still moves the picture: ' + r.man);
+  ok(r.ride > 1e-4, 'test set-up: on an old free ride Natural motion and operator lag do nothing: ' + r.ride);
+  ok(!/natural float|lag/i.test(r.prompt), 'the prompt for a dashcam mentions the float or lag: ' + r.prompt);
+  ok(r.kept.natural === 1 && r.kept.lag === 1, 'the saved values changed: ' + JSON.stringify(r.kept));
+  /* the panels: what replaces each slider, in view */
+  const panel = (sec, text) => p.evaluate(a => {
+    const s = [...document.querySelectorAll('#props .sec')].find(x => x.querySelector('h3').textContent.replace(/\?$/, '') === a[0]);
+    if (!s) return null;
+    const n = [...s.querySelectorAll('.note')].find(x => x.textContent === a[1]), b = n && n.getBoundingClientRect();
+    return { rows: [...s.querySelectorAll('.row label')].map(l => l.textContent.trim()), line: !!n, shown: !!(b && b.height > 0 && b.width > 0) };
+  }, [sec, text]);
+  const lens = async () => { await camTab(p, 'Shot'); await camTab(p, 'Lens'); };
+  await lens();
+  let x = await panel('Steadiness', 'Mounted: the camera moves with the car.');
+  ok(x && x.rows.join('|') === 'Handheld' && x.line && x.shown, 'the Lens tab on a car: ' + JSON.stringify(x));
+  await camTab(p, 'Shot');
+  x = await panel('Subject', 'Mounted: the aim does not lag.');
+  ok(x && !x.rows.includes('Operator lag') && x.line && x.shown, 'the Subject section on a car: ' + JSON.stringify(x));
+  await p.evaluate(id => { window.__shotref.mountCamera(id); }, r.ids.man); await lens();
+  x = await panel('Steadiness', 'Mounted: the camera moves with them.');
+  ok(x && x.rows.join('|') === 'Handheld' && x.line && x.shown, 'the Lens tab on a person: ' + JSON.stringify(x));
+  await p.evaluate(() => { const W = window.__rm, S = window.__shotref; S.mountCamera(W.add('van', [-6, 0, 0])); }); await lens();
+  x = await panel('Steadiness', 'Mounted: the camera moves with the van.');
+  ok(x && x.line && x.shown, 'the Lens tab on a van: ' + JSON.stringify(x));
+  /* freed: the slider is back and works */
+  await p.evaluate(() => { const S = window.__shotref; S.mountCamera(null); S.state.camera.natural = 0; S.changed(true, true); }); await lens();
+  x = await panel('Steadiness', 'Mounted: the camera moves with the van.');
+  ok(x && x.rows.join('|') === 'Natural motion|Handheld' && !x.line, 'freed, the Lens tab: ' + JSON.stringify(x));
+  const before = await p.evaluate(() => window.__shotref.renderCamAt(2.2));
+  await setRange(p, 'Natural motion', 1); await settle(p, 200);
+  const after = await p.evaluate(() => ({ n: window.__shotref.state.camera.natural, r: window.__shotref.renderCamAt(2.2) }));
+  ok(after.n === 1 && Math.max(...after.r.q.map((v, i) => Math.abs(v - before.q[i]))) > 1e-6, 'freed, Natural motion does not move the picture: ' + JSON.stringify([before, after]));
+  noErrors(p);
+});
+
+check('real mount: a straight walk does not wobble the point of view', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__rm, R = 180 / Math.PI, out = { far: [] };
+    /* the lens stays at the drawn head (well inside the distance at which the head is left out of the picture), as a share of their height */
+    const near = (id, t) => { const c = S.renderCamAt(t); S.applyAll(t); const j = S.joints(id); S.applyAll(S.T); const d = W.dist(c.p, j.head) / j.H; if (d > 0.08) out.far.push([+t.toFixed(3), +d.toFixed(4)]); return d; };
+    let worst = 0;
+    W.clear(6); const id = W.add('man', [0, 0, 0]); W.obj(id).opts.pose = 'walk'; W.keys(id, [[0, [0, 0, 0]], [4, [0, 0, 6]]]); S.mountCamera(id);
+    /* peak to peak over 3 s (the stride alone turns the head about 2 degrees from one side to the other) */
+    let lo = Infinity, hi = -Infinity; for (let i = 0; i <= 90; i++) { const h = W.heading(S.evalCam(0.5 + i / 30)); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    out.wobble = hi - lo;
+    for (let i = 0; i <= 180; i++) worst = Math.max(worst, near(id, i / 30));
+    /* a run at 4 m/s */
+    W.clear(6); const run = W.add('man', [0, 0, 0]); W.obj(run).opts.pose = 'run'; W.keys(run, [[0, [0, 0, 0]], [6, [0, 0, 24]]]); S.mountCamera(run);
+    for (let i = 0; i <= 180; i++) worst = Math.max(worst, near(run, i / 30));
+    /* sitting down at 1 s and standing up again at 3.5 s, where they stand */
+    W.clear(6); const s = W.add('man', [0, 0, 0]); S.setPoseAt(W.obj(s), 'sit', 1); S.setPoseAt(W.obj(s), 'stand', 3.5); S.mountCamera(s);
+    for (let i = 0; i <= 180; i++) worst = Math.max(worst, near(s, i / 30));
+    out.sat = S.evalCam(0).p[1] - S.evalCam(2.5).p[1];
+    /* a deliberate head turn: what they look at swings 60 degrees to their left between 1 and 1.4 s */
+    W.clear(6); const l = W.add('man', [0, 0, 0]), a = 60 / R, box = W.add('box', [0, 0, 5]);
+    W.keys(box, [[0, [0, 0, 5]], [1, [0, 0, 5]], [1.4, [5 * Math.sin(a), 0, 5 * Math.cos(a)]], [6, [5 * Math.sin(a), 0, 5 * Math.cos(a)]]]);
+    S.setLookAt(W.obj(l), box); S.mountCamera(l);
+    for (let i = 0; i <= 180; i++) worst = Math.max(worst, near(l, i / 30));
+    const yawOf = q => { const [x, y, z, w] = q; return Math.atan2(2 * (x * z + w * y), 1 - 2 * (x * x + y * y)) * R; }; /* where the head's +Z points */
+    const own = W.dAng(yawOf(S.headDelta(l, 3).q), yawOf(S.headDelta(l, 0.5).q)), cam = W.dAng(W.heading(S.evalCam(3)), W.heading(S.evalCam(0.5)));
+    out.turn = { own, cam, share: cam / own };
+    out.worst = worst;
+    return out;
+  });
+  ok(r.wobble < 1, 'on a straight walk the heading wanders by ' + r.wobble.toFixed(2) + ' degrees peak to peak (under 1)');
+  ok(r.turn.own > 40 && r.turn.share >= 0.8, 'a deliberate head turn does not arrive: ' + JSON.stringify(r.turn));
+  ok(r.sat > 0.3, 'sitting down does not lower the point of view: ' + JSON.stringify(r));
+  ok(r.worst <= 0.08 && !r.far.length, 'the lens leaves the drawn head (times the height): ' + r.worst.toFixed(4) + ' ' + JSON.stringify(r.far.slice(0, 6)));
+  noErrors(p);
+});
+
+/* the fix wave: "on a spot" means the lens is at the spot. Edits that keep it there (the item's build, turning, the lens, focus) keep
+   the spot; a tool that moves the camera away makes it a free ride on the same item, in the same undo step */
+const rmCam = p => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+const rmToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
+const rmLookAt = (p, v) => p.evaluate(v => {
+  const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Look at');
+  if (!row) throw new Error('no Look at row'); const s = row.querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true }));
+}, v);
+
+check('real mount: changing the mounted person\'s height or body keeps the camera at their eyes', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const id = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); const id = W.add('man', [2, 0, 1], 30); S.mountCamera(id); S.newShot(true); S.select(id); return id; });
+  await settle(p, 300);
+  /* the live camera against the drawn eyes, and how far the live and the other shot's stored point of view are from the spot */
+  const at = () => p.evaluate(id => {
+    const S = window.__shotref, W = window.__rm, st = S.state, sp = S.mountSpotFor(id).p, o = W.obj(id), other = st.shots.find(s => s.id !== st.shotId).camera;
+    return { body: o.opts.body, h: o.opts.height, spot: st.camera.mountSpot, otherSpot: other.mountSpot, gap: W.dist(S.evalCam(S.T).p, W.eyes(id, S.T).eye), live: W.dist(st.camera.base.p, sp), saved: W.dist(other.base.p, sp), hist: S.history.at };
+  }, id);
+  const expect = async what => { const r = await at(); ok(r.spot === 'eyes' && r.otherSpot === 'eyes' && r.gap < 0.12 && r.live < 0.002 && r.saved < 0.002, what + ': ' + JSON.stringify(r)); return r; };
+  await expect('mounted');
+  await p.click('#props [data-body="child"]'); await settle(p, 300);
+  const child = await expect('a man made a child');
+  ok(child.body === 'child' && child.h < 1.4, 'test set-up: not a child: ' + JSON.stringify(child));
+  await p.click('#props [data-body="man"]'); await settle(p, 300); await expect('back to a man');
+  await setRange(p, 'Height', 1.6); await settle(p, 300); const was = await expect('1.6 m');
+  const before = await rmCam(p);
+  await setRange(p, 'Height', 1.9); await settle(p, 300); const tall = await expect('1.9 m');
+  ok(Math.abs(tall.h - 1.9) < 1e-9 && tall.hist === was.hist + 1, 'one height change, one undo step: ' + JSON.stringify([was, tall]));
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  const un = await at();
+  ok(Math.abs(un.h - 1.6) < 1e-9 && canon(await rmCam(p)) === canon(before) && un.saved < 0.002, 'one undo did not bring back 1.6 m and the camera: ' + JSON.stringify(un));
+  noErrors(p);
+});
+
+check('real mount: switching the mounted car\'s top keeps the camera on the dashboard', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const id = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); const id = W.add('car', [-2, 0, 3], 40); S.mountCamera(id); S.newShot(true); S.select(id); return id; });
+  await settle(p, 300);
+  const at = () => p.evaluate(id => {
+    const S = window.__shotref, W = window.__rm, st = S.state, sp = S.mountSpotFor(id).p, other = st.shots.find(s => s.id !== st.shotId).camera;
+    return { open: !!W.obj(id).opts.convertible, spot: st.camera.mountSpot, err: W.dist(W.local(id, S.evalCam(S.T).p, S.T), sp), saved: W.dist(other.base.p, sp), aim: W.offAxis(id, S.T), sp };
+  }, id);
+  for (const want of [true, false]) {
+    await p.click('#props label:has-text("Convertible")'); await settle(p, 300);
+    const r = await at();
+    ok(r.open === want && r.spot === 'dash' && r.err < 0.002 && r.saved < 0.002 && r.aim < 0.5, (want ? 'opened' : 'closed') + ', the camera is not on the dashboard: ' + JSON.stringify(r));
+  }
+  noErrors(p);
+});
+
+check('real mount: Look at and back to None returns the view to where it was', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const W = window.__rm; W.clear(4); return { man: W.add('man', [4, 0, -3], 50), car: W.add('car', [-5, 0, 6], -30), box: W.add('box', [1, 0, 9]) }; });
+  const pose = () => p.evaluate(() => { const S = window.__shotref, W = window.__rm, c = S.evalCam(S.T); return { p: c.p, tg: c.tg, h: W.heading(c), pitch: W.pitch(c), spot: S.state.camera.mountSpot }; });
+  const same = (a, b) => Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1], a.p[2] - b.p[2]) < 0.002 && Math.abs(((a.h - b.h + 540) % 360) - 180) < 0.2 && Math.abs(a.pitch - b.pitch) < 0.2;
+  for (const k of ['man', 'car']) {
+    await p.evaluate(i => window.__shotref.mountCamera(i), ids[k]); await rmPanel(p);
+    const a = await pose();
+    await rmLookAt(p, ids.box); await settle(p, 250);
+    const on = await p.evaluate(b => window.__shotref.state.camera.lookAtId === b, ids.box);
+    await rmLookAt(p, ''); await settle(p, 250);
+    const b = await pose();
+    ok(on && b.spot === a.spot && same(a, b), k + ': after Look at and None the view moved: ' + JSON.stringify({ on, a, b }));
+  }
+  /* the subject is deleted while the camera stays on the car: the aim stays where the subject was */
+  await p.evaluate(i => window.__shotref.mountCamera(i), ids.car); await rmPanel(p);
+  await rmLookAt(p, ids.box); await settle(p, 250);
+  const aim = (await pose()).tg;
+  await p.evaluate(i => window.__shotref.select(i), ids.box); await settle(p, 200);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 300);
+  const d = await p.evaluate(i => ({ gone: !window.__rm.obj(i), mount: window.__shotref.state.camera.mount, look: window.__shotref.state.camera.lookAtId }), ids.box), after = await pose();
+  ok(d.gone && d.mount === ids.car && after.spot === 'dash' && d.look === null, 'test set-up: ' + JSON.stringify([d, after]));
+  ok(Math.hypot(after.tg[0] - aim[0], after.tg[1] - aim[1], after.tg[2] - aim[2]) < 0.002, 'deleting the subject swung the aim: ' + JSON.stringify({ aim, after: after.tg }));
+  noErrors(p);
+});
+
+check('real mount: on a van\'s dashboard a click or double-click in the picture does not land on the left-out windscreen', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); const van = W.add('van', [0, 0, 0]), man = W.add('man', [0, 0, 9]); S.mountCamera(van); S.select(null); S.setView('camera'); return { van, man }; });
+  await settle(p, 500);
+  const xy = await p.evaluate(() => window.__shotref.project(0, 1.5, 9));
+  const left = await p.evaluate(() => { const S = window.__shotref; S.shotPixels(S.T, 160); return S.shotHidden().length; });
+  ok(left === 1, 'test set-up: the windscreen is not left out of the picture: ' + left);
+  const hit = await pickScr(p, xy);
+  ok(hit === ids.man, 'a click through the windscreen picks ' + hit + ', not the man behind it');
+  await p.mouse.click(xy[0], xy[1]); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.selected) === ids.man, 'a click selects ' + await p.evaluate(() => window.__shotref.selected));
+  await p.mouse.dblclick(xy[0], xy[1]); await settle(p, 300);
+  const fd = await p.evaluate(() => ({ fd: window.__shotref.state.camera.base.fd, spot: window.__shotref.state.camera.mountSpot }));
+  ok(fd.fd > 6.5 && fd.fd < 9 && fd.spot === 'dash', 'a double-click focuses at ' + JSON.stringify(fd) + ', not on the man about 7.7 m away');
+  noErrors(p);
+});
+
+check('real mount: dragging the picture on a spot turns the camera in place', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); W.add('box', [0, 0, 8]); const id = W.add('man', [1, 0, 2], 20); S.mountCamera(id); S.select(null); S.setView('camera'); });
+  await settle(p, 500);
+  const pose = () => p.evaluate(() => { const S = window.__shotref, W = window.__rm, c = S.evalCam(S.T); S.shotPixels(S.T, 160); return { p: c.p, h: W.heading(c), pitch: W.pitch(c), reach: W.dist(c.p, c.tg), spot: S.state.camera.mountSpot, hidden: S.shotHidden().length, hist: S.history.at, cam: JSON.parse(JSON.stringify(S.state.camera)) }; });
+  const a = await pose();
+  const xy = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(S.T); return S.project(c.tg[0], c.tg[1], c.tg[2]); });
+  await dragMouse(p, xy, [xy[0] + 160, xy[1] + 40]); await settle(p, 300);
+  const b = await pose();
+  const moved = Math.hypot(b.p[0] - a.p[0], b.p[1] - a.p[1], b.p[2] - a.p[2]), turned = Math.abs(((b.h - a.h + 540) % 360) - 180);
+  ok(moved < 0.01, 'the lens moved ' + moved.toFixed(3) + ' m: ' + JSON.stringify({ a: a.p, b: b.p }));
+  ok(turned > 10, 'the heading changed by only ' + turned.toFixed(1) + ' degrees');
+  ok(Math.abs(b.reach - a.reach) < 0.3, 'the aim point is not about as far ahead: ' + JSON.stringify([a.reach, b.reach]));
+  ok(b.spot === 'eyes' && b.hidden > 0, 'after the turn the camera is not on their eyes, or the head is in the picture: ' + JSON.stringify({ spot: b.spot, hidden: b.hidden }));
+  ok(b.hist === a.hist + 1, 'one drag made ' + (b.hist - a.hist) + ' undo steps');
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(canon(await rmCam(p)) === canon(a.cam), 'one undo did not bring the camera back: ' + JSON.stringify(await rmCam(p)));
+  noErrors(p);
+});
+
+check('real mount: a tool that moves the camera off the spot makes it a free ride in the same undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const W = window.__rm; W.clear(4); const man = W.add('man', [1, 0, 2], 20), car = W.add('car', [-4, 0, 4], -25); W.keys(car, [[0, [-4, 0, 4]], [4, [-4, 0, 12]]]); return { man, car, names: { man: W.obj(man).name, car: W.obj(car).name } }; });
+  const left = (n, w) => `The camera left ${w === 'eyes' ? n + "'s eyes" : n + "'s dashboard"}, so it now rides along from where it is.`;
+  const state = () => p.evaluate(() => { const S = window.__shotref, c = S.state.camera, e = S.evalCam(S.T); return { mount: c.mount, spot: c.mountSpot, p: e.p, tg: e.tg, hist: S.history.at }; });
+  const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  /* a shot size: the camera goes in front of the person it was the eyes of */
+  await p.evaluate(i => window.__shotref.mountCamera(i), ids.man); await rmPanel(p);
+  const s0 = await state(), cam0 = await rmCam(p);
+  await p.evaluate(() => { const b = [...document.querySelectorAll('#props .posegrid button')].find(x => x.textContent === 'Medium'); if (!b) throw new Error('no Medium button'); b.click(); }); await settle(p, 300);
+  const s1 = await state();
+  ok(s1.spot === null && s1.mount === ids.man && s1.hist === s0.hist + 1, 'after a shot size: ' + JSON.stringify([s0, s1]));
+  ok(await rmToast(p) === left(ids.names.man, 'eyes'), 'the message: ' + await rmToast(p));
+  await rmPanel(p);
+  const u = await rmMountUi(p);
+  ok(u.notes.includes(`The camera rides along with ${ids.names.man} from where it was placed.`) && JSON.stringify(u.btns) === JSON.stringify(['Put it at their eyes']), 'the panel: ' + JSON.stringify(u));
+  const nat = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; c.natural = 0; const a = S.renderCamAt(1.3); c.natural = 1; const b = S.renderCamAt(1.3); c.natural = 0; return Math.max(...a.q.map((v, i) => Math.abs(v - b.q[i])), ...a.p.map((v, i) => Math.abs(v - b.p[i]))); });
+  ok(nat > 1e-6, 'Natural motion does not apply on the free ride: ' + nat);
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(canon(await rmCam(p)) === canon(cam0), 'one undo did not bring back the camera on their eyes: ' + JSON.stringify(await rmCam(p)));
+  /* the same shot size on the same camera freed first lands in the same place: the world pose was kept */
+  await p.evaluate(() => window.__shotref.mountCamera(null)); await rmPanel(p);
+  await p.evaluate(() => { [...document.querySelectorAll('#props .posegrid button')].find(x => x.textContent === 'Medium').click(); }); await settle(p, 300);
+  const s2 = await state();
+  ok(s2.mount === null && gap(s2.p, s1.p) < 0.002 && gap(s2.tg, s1.tg) < 0.002, 'the free ride is not where the shot size put the camera: ' + JSON.stringify([s1, s2]));
+  /* a move preset that travels, on a car that drives: every key keeps its place in the world */
+  const mv = await p.evaluate(i => {
+    const S = window.__shotref; S.mountCamera(i); S.setT(0);
+    const plan = S.planMove('dollyIn', 1), want = plan.keys.map(k => ({ t: k.t, p: S.camToWorld(k.p, k.t), tg: S.camToWorld(k.tg, k.t) })), h0 = S.history.at;
+    S.applyMove('dollyIn');
+    const c = S.state.camera;
+    return { spot: c.mountSpot, mount: c.mount === i, steps: S.history.at - h0, err: Math.max(...want.map(w => { const e = S.evalCam(w.t); return Math.max(Math.hypot(...e.p.map((v, j) => v - w.p[j])), Math.hypot(...e.tg.map((v, j) => v - w.tg[j]))); })), keys: c.keys.length };
+  }, ids.car);
+  await settle(p, 200);
+  ok(mv.spot === null && mv.mount && mv.steps === 1 && mv.keys === 2 && mv.err < 0.002, 'after a dolly in: ' + JSON.stringify(mv));
+  ok(await rmToast(p) === left(ids.names.car, 'dash'), 'the message: ' + await rmToast(p));
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.camera.mountSpot) === 'dash', 'one undo did not put the camera back on the dashboard');
+  /* writeCam 2 m away from a walking person's eyes */
+  const wr = await p.evaluate(i => {
+    const S = window.__shotref, W = window.__rm, o = W.obj(i); o.opts.pose = 'walk'; W.keys(i, [[0, [1, 0, 2]], [4, [1, 0, 8]]]);
+    S.mountCamera(i); S.setT(1.5); const h0 = S.history.at, e = S.evalCam(1.5), to = [e.p[0] + 2, e.p[1], e.p[2]], tg = [e.p[0] + 2, e.p[1], e.p[2] + 6];
+    S.writeCam({ p: to, tg }, true);
+    const c = S.state.camera, now = S.evalCam(1.5);
+    return { spot: c.mountSpot, mount: c.mount === i, steps: S.history.at - h0, err: Math.max(W.dist(now.p, to), W.dist(now.tg, tg)) };
+  }, ids.man);
+  await settle(p, 200);
+  ok(wr.spot === null && wr.mount && wr.steps === 1 && wr.err < 0.002, 'after a write 2 m away: ' + JSON.stringify(wr));
+  ok(await rmToast(p) === left(ids.names.man, 'eyes'), 'the message: ' + await rmToast(p));
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.camera.mountSpot) === 'eyes', 'one undo did not put the camera back at their eyes');
+  noErrors(p);
+});
+
+check('real mount: turning, lens and focus changes keep the camera on its spot', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); const man = W.add('man', [0, 0, 0]), car = W.add('car', [-4, 0, 2], 15); W.obj(man).opts.pose = 'walk'; W.keys(man, [[0, [0, 0, 0]], [4, [0, 0, 6]]]); W.keys(car, [[0, [-4, 0, 2]], [4, [-4, 0, 30]]]); S.setT(1.3); return { man, car }; });
+  for (const k of ['man', 'car']) {
+    const r = await p.evaluate(i => {
+      const S = window.__shotref, c = S.state.camera, log = [];
+      S.mountCamera(i); c.shake = 1; S.setT(1.3); S.changed(true, true); document.querySelector('#toast').textContent = '';
+      /* the aim turned by deg about the lens, and 1 m higher */
+      const turn = deg => { const e = S.evalCam(S.T), a = deg * Math.PI / 180, d = [e.tg[0] - e.p[0], e.tg[2] - e.p[2]]; return [e.p[0] + d[0] * Math.cos(a) + d[1] * Math.sin(a), e.tg[1] + 1, e.p[2] - d[0] * Math.sin(a) + d[1] * Math.cos(a)]; };
+      const step = (what, fn) => { fn(); log.push([what, c.mountSpot]); };
+      step('turn', () => S.writeCam({ tg: turn(35) }, true));
+      step('lens', () => S.writeCam({ f: 50 }, true));
+      step('roll', () => S.writeCam({ roll: 4 }, true));
+      step('focus', () => S.writeCam({ fd: 3 }, true));
+      step('depth of field', () => { S.ensureDof().on = true; S.changed(true, true); });
+      step('where it already is (the softened head, the shake)', () => S.writeCam({ p: S.evalCam(S.T).p }, true));
+      step('a pan', () => S.applyMove('panL'));
+      step('a tilt', () => S.applyMove('tiltUp'));
+      return { log, keys: c.keys.length, toast: document.querySelector('#toast').textContent };
+    }, ids[k]);
+    await settle(p, 100);
+    const after = await p.evaluate(() => ({ spot: window.__shotref.state.camera.mountSpot, toast: document.querySelector('#toast').textContent }));
+    const want = k === 'man' ? 'eyes' : 'dash';
+    ok(r.log.every(x => x[1] === want) && r.keys > 1 && after.spot === want && !/left/.test(after.toast), k + ': ' + JSON.stringify([r, after]));
+  }
+  /* Set start and Set end above the picture, with a pan between */
+  await p.evaluate(i => { const S = window.__shotref; S.mountCamera(i); S.setT(0); S.select(null); S.setView('camera'); }, ids.man); await settle(p, 400);
+  await p.click('#camBar button:has-text("Set start")'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); S.writeCam({ tg: [e.tg[0] + 3, e.tg[1], e.tg[2]] }, true); }); await settle(p, 200);
+  await p.click('#camBar button:has-text("Set end")'); await settle(p, 300);
+  const se = await p.evaluate(() => ({ spot: window.__shotref.state.camera.mountSpot, keys: window.__shotref.state.camera.keys.length, toast: document.querySelector('#toast').textContent }));
+  ok(se.spot === 'eyes' && se.keys === 2 && !/left/.test(se.toast), 'Set start and Set end: ' + JSON.stringify(se));
+  noErrors(p);
+});
+
+check('real mount: mounting over a move or a subject says so, and Follow subject is hidden while mounted', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await rmKit(p);
+  const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm, c = S.state.camera; W.clear(4); const r = { man: W.add('man', [0, 0, 0]), car: W.add('car', [4, 0, 0]), box: W.add('box', [2, 0, 6]) }; c.lookAtId = r.box; S.changed(true, true); r.names = { man: W.obj(r.man).name, car: W.obj(r.car).name }; return r; });
+  const follow = async () => { await rmPanel(p); return p.evaluate(() => [...document.querySelectorAll('#props label')].some(l => l.textContent.trim() === 'Follow subject')); };
+  ok(await follow(), 'test set-up: no Follow subject box with a subject and no mount');
+  const t1 = await p.evaluate(i => { window.__shotref.mountCamera(i); return document.querySelector('#toast').textContent; }, ids.man);
+  ok(t1 === `The camera is now ${ids.names.man}'s eyes. Its own move was cleared; undo brings it back.`, 'mounting over a subject: ' + t1);
+  await p.evaluate(b => { const S = window.__shotref; S.state.camera.lookAtId = b; S.changed(true, true); }, ids.box);
+  ok(!(await follow()), 'Follow subject is offered while the camera is mounted');
+  await p.evaluate(() => window.__shotref.mountCamera(null));
+  ok(await follow(), 'Follow subject is not back once the camera is free');
+  const t2 = await p.evaluate(i => { const S = window.__shotref, c = S.state.camera; c.lookAtId = null; c.keys = [{ t: 0, p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, { t: 3, p: [1, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }]; S.changed(true, true); S.mountCamera(i); return document.querySelector('#toast').textContent; }, ids.car);
+  ok(t2 === `The camera is now on ${ids.names.car}'s dashboard. Its own move was cleared; undo brings it back.`, 'mounting over a move: ' + t2);
+  const t3 = await p.evaluate(i => { window.__shotref.mountCamera(i); return document.querySelector('#toast').textContent; }, ids.man);
+  ok(t3 === `The camera is now ${ids.names.man}'s eyes`, 'mounting with nothing to clear: ' + t3);
+  noErrors(p);
+});
+
+check('real mount: the hint under the picture says a drag looks around while the camera is on a spot', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const hint = () => p.evaluate(() => document.querySelector('#hint').textContent);
+  const man = await mkObj(p, 'person', [2, 0, 1]);
+  await p.evaluate(() => { const S = window.__shotref; S.select('camera', 'single'); S.setView('camera'); }); await settle(p, 300);
+  ok(/^Drag: orbit/.test(await hint()), 'a free camera orbits: ' + await hint());
+  await p.evaluate(i => window.__shotref.mountCamera(i), man); await settle(p, 300);
+  ok(/^Drag: look around/.test(await hint()), 'on the eyes a drag looks around: ' + await hint());
+  await p.evaluate(() => window.__shotref.mountCamera(null)); await settle(p, 300);
+  ok(/^Drag: orbit/.test(await hint()), 'freed, it orbits again: ' + await hint());
+  noErrors(p);
+});
