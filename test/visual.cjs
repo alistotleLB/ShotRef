@@ -105,15 +105,15 @@ const SCREENS = [
     const b = JSON.parse(JSON.stringify(S.evalObj(o, 0))), at = (t, dx, dz) => ({ t, p: [b.p[0] + dx, b.p[1], b.p[2] + dz], r: b.r, s: b.s });
     o.keys = [at(0, 0, 0), at(2, 1.5, 1.5), at(4, 3, 0)]; S.changed(true, true); S.setView('editor'); S.setT(0); S.select(o.id, 'single');
   }) },
-  { name: '14-still-empty', note: 'Still mode, camera view, empty strip', run: stillOn },
-  { name: '15-still-strip', note: 'Still mode, camera view, four pictures with different setups on the strip', run: async p => { await stillOn(p); await stillFour(p); } },
-  { name: '16-still-looking', note: 'Still mode, looking at picture 2 (large, with its three buttons)', run: async p => {
+  { name: '16-still-empty', note: 'Still mode, camera view, empty strip', run: stillOn },
+  { name: '17-still-strip', note: 'Still mode, camera view, four pictures with different setups on the strip', run: async p => { await stillOn(p); await stillFour(p); } },
+  { name: '18-still-looking', note: 'Still mode, looking at picture 2 (large, with its three buttons)', run: async p => {
     await stillOn(p); const ids = await stillFour(p);
     await p.evaluate(id => window.__shotref.still.look(id), ids[1]);
     await p.waitForFunction(id => { const im = document.querySelector('#lookImg'); return window.__shotref.still.looking() === id && !!im && im.dataset.full === '1' && im.complete && im.naturalWidth > 300; }, ids[1], { timeout: 20000 });
   } },
-  { name: '17-still-narrow', note: 'small window 1100 x 700, Still mode, camera view, four pictures', viewport: { width: 1100, height: 700 }, run: async p => { await stillOn(p); await stillFour(p); } },
-  { name: '18-keys-selected', note: 'small window 1100 x 700, Walk and talk, tracks open, three keys picked on the timeline (Shift-click)', viewport: { width: 1100, height: 700 }, run: async p => {
+  { name: '19-still-narrow', note: 'small window 1100 x 700, Still mode, camera view, four pictures', viewport: { width: 1100, height: 700 }, run: async p => { await stillOn(p); await stillFour(p); } },
+  { name: '20-keys-selected', note: 'small window 1100 x 700, Walk and talk, tracks open, three keys picked on the timeline (Shift-click)', viewport: { width: 1100, height: 700 }, run: async p => {
     await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); const [a, b] = S.state.objects.filter(o => o.type === 'person'); for (const o of [a, b]) S.setKey(o.keys, 2.5, S.evalObj(o, 2.5)); S.setT(0); S.select(a.id, 'single'); S.changed(true, true); });
     await p.waitForFunction(() => document.querySelectorAll('#tlRows .dia').length >= 6); await p.waitForTimeout(500);
     const at = (id, t) => p.evaluate(([id, t]) => { const r = document.querySelector('#tlRows .lab[data-id="' + id + '"]').parentElement.querySelector('.lane').getBoundingClientRect(), st = window.__shotref.state.settings; return { x: r.left + t / ((st.duration * st.fps - 1) / st.fps) * r.width, y: r.top + r.height / 2 }; }, [id, t]);
@@ -122,6 +122,30 @@ const SCREENS = [
     for (const [id, t] of [[ids[0], 2.5], [ids[1], 0], [ids[1], 2.5]]) { const q = await at(id, t); await p.mouse.click(q.x, q.y); }
     await p.keyboard.up('Shift'); await p.mouse.move(700, 300);
     const n = await p.evaluate(() => window.__shotref.keySel().length); if (n !== 3) throw new Error('three keys should be picked, got ' + n);
+  } },
+  { name: '21-lens', note: 'camera Lens tab: Lens, Steadiness (Natural motion above Handheld), Depth of field', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
+  } },
+  { name: '22-first-run', note: 'first launch: "Watch what you can do with ShotRef!"', firstRun: true, run: async p => {
+    await p.waitForSelector('#mTour:not(.hidden)', { timeout: 8000 });
+  } },
+  { name: '23-gear-menu', note: 'gear menu open: Car chase demo under Settings', run: async p => { await p.click('#bMenu'); } },
+  { name: '24-demo', note: 'the car chase demo opened from the gear menu, stopped at 14.9 s (inside the police car)', run: async p => {
+    await p.click('#bMenu'); await p.locator('#ctxMenu button', { hasText: 'Car chase demo' }).click();
+    await p.waitForTimeout(500);
+    if (await p.evaluate(() => { const m = document.querySelector('#mConfirm'); return !!m && !m.classList.contains('hidden'); })) await p.click('#cfOk');
+    await p.waitForFunction(() => window.__shotref.demoWatching(), null, { timeout: 20000 });
+    await p.waitForTimeout(1200); await p.click('#bPlay'); /* pause, the way a user would */
+    await p.evaluate(() => window.__shotref.setT(14.9));
+  } },
+  { name: '25-operator-lag', note: 'camera Shot tab with a subject chosen: Operator lag in the Subject section', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.state.camera.lookAtId = o.id; S.state.camera.lag = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Shot$/ }).first().click();
+  } },
+  { name: '26-export-blur', note: 'Export panel, video settings opened with Change: Motion blur ticked', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); S.select('export', 'single'); }); await p.waitForTimeout(400);
+    await p.click('#xoChange');
   } },
 ];
 
@@ -140,7 +164,7 @@ async function main() {
   let bad = 0;
   for (const s of SCREENS.filter(x => !only || x.name.includes(only))) {
     const ctx = await browser.newContext({ viewport: s.viewport || { width: 1440, height: 900 } });
-    await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
+    if (!s.firstRun) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } }); /* a firstRun screen keeps the first-launch window */
     const p = await ctx.newPage();
     const errors = [];
     p.on('pageerror', e => errors.push(e.message));

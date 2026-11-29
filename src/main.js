@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import { normalizeProject, FORMAT_VERSION, describeChange } from './project.js';
+import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
+import { NATURAL_MAX, floatOffsets, tremor, weightOffsets, lagOffset, springKernel } from './motion.js';
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
@@ -20,6 +22,9 @@ import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMov
  * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
  * tourStill                      true while a quick tour that started in Still mode shows the Video screen: stateForSave() writes still: true then (set and cleared in startTour; replaceProject reads it)
+ * demoQueued, demoWatching,      the car chase demo was just opened and starts playing after its first draw: openDemo, startDemoPlay (frame);
+ *   demoRev                      it is playing untouched since then, so its end says so (demoRev: editRev at that Play): startDemoPlay, endDemo,
+ *                                cleared by a pause, an edit, another view (frame), a click or key (wire) and replaceProject
  * practicing                     null, or the user's own scene set aside in memory while the hands-on tour's practice stage shows: enterPractice, leavePractice
  * snapPool, snapById, snapLive   the take and picture copies the undo steps refer to, and how many are in use: snapRef, pruneSnapPool
  *                                (the mode, state.still, changes only through setStill or a project swapped in; restore and loadScene keep it)
@@ -242,7 +247,7 @@ function pickEnv(k) { setEnv(state.settings, k); applyEnv(); changed(true, true)
 const DEFAULT_SETTINGS = {
   duration: 5, fps: 24, aspect: '16:9', size: 1920, interp: 'smooth', loop: true,
   env: 'day', ...envFields(ENV.day), groundOn: true, gridOn: true, fogDensity: 0.018,
-  style: 'shaded', exportGrid: false, guides: 'thirds', depthAuto: true, depthNear: 0.5, depthFar: 25, shadowSoft: 0.3,
+  style: 'shaded', exportGrid: false, motionBlur: false, guides: 'thirds', depthAuto: true, depthNear: 0.5, depthFar: 25, shadowSoft: 0.3,
   clouds: { ...CLOUDS_NEW },
 };
 
@@ -268,6 +273,11 @@ const IC = {
   sofa: '<path d="M3 11v7h18v-7M3 11a2 2 0 014 0v3h10v-3a2 2 0 014 0M6 11V7h12v4M5 18v2M19 18v2"/>',
   bed: '<path d="M3 6v14M3 14h18v6M21 14v-3a2 2 0 00-2-2h-9v5M5 11.5h3"/>',
   car: '<path d="M3 15v-3l2-5h11l3 5h2v3z"/><circle cx="7.5" cy="16" r="2"/><circle cx="16.5" cy="16" r="2"/>',
+  van: '<path d="M2 17V7h12v10M14 10h4l4 4v3M2 17h20"/><circle cx="7" cy="17.5" r="2"/><circle cx="18" cy="17.5" r="2"/><path d="M15.5 11.5h2.2l1.5 2.5h-3.7z"/>',
+  trafficlight: '<rect x="8" y="2.5" width="8" height="14" rx="2"/><circle cx="12" cy="6.2" r="1.3"/><circle cx="12" cy="9.5" r="1.3"/><circle cx="12" cy="12.8" r="1.3"/><path d="M12 16.5V21.5M9 21.5h6"/>',
+  tcone: '<path d="M12 3l-4.5 14h9z"/><path d="M9.6 10h4.8M4 17h16v3.5H4z"/>',
+  barrier: '<path d="M3 6h18v4H3zM3 12h18v4H3zM6 16v5M18 16v5M4 21h4M16 21h4M7 6l-2 4M12 6l-2 4M17 6l-2 4M7 12l-2 4M12 12l-2 4M17 12l-2 4"/>',
+  road: '<path d="M8 3L3 21M16 3l5 18M12 4v3M12 10v3M12 16v4"/>',
   tree: '<path d="M12 21v-5M12 3l6 9h-3l4 4H5l4-4H6z"/>',
   cactus: '<path d="M12 21V4a2 2 0 014 0v17M12 13H8a2 2 0 01-2-2V8M16 15h2a2 2 0 002-2v-2M8 21h12"/>',
   house: '<path d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-5h4v5"/>',
@@ -306,6 +316,7 @@ const BODY_SHAPE = {
   child: { sh: 0.112, tsx: 1.28, hip: 0.06, pel: 1, head: 1.32, hairLong: false },
 };
 const bodyOf = o => BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
+const isVehicle = o => o.type === 'car' || o.type === 'van'; /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
 const CATALOG = {
   person: { label: 'Person', cat: 'People', color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
   box: { label: 'Box', cat: 'Shapes', color: '#d6d0c4' },
@@ -321,7 +332,12 @@ const CATALOG = {
   chair: { label: 'Chair', cat: 'Props', color: '#6f4b31' },
   sofa: { label: 'Sofa', cat: 'Props', color: '#5c6f88' },
   bed: { label: 'Bed', cat: 'Props', color: '#7a6a5a' },
-  car: { label: 'Car', cat: 'Props', color: '#b3262b' },
+  car: { label: 'Car', cat: 'Props', color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
+  van: { label: 'Van', cat: 'Props', color: '#e9e6df' },
+  trafficlight: { label: 'Traffic light', cat: 'Props', color: '#2f3237', opts: { light: 'red' } },
+  tcone: { label: 'Traffic cone', cat: 'Props', color: '#f26a1b' },
+  barrier: { label: 'Road barrier', cat: 'Props', color: '#d8362f' },
+  road: { label: 'Road', cat: 'Props', color: '#3a3d42' },
   tree: { label: 'Tree', cat: 'Props', color: '#4c8a3f' },
   cactus: { label: 'Cactus', cat: 'Props', color: '#6f8a52' },
   house: { label: 'House', cat: 'Props', color: '#e8dcc6' },
@@ -338,7 +354,7 @@ const CATALOG = {
 function defaultState() {
   const s = {
     v: FORMAT_VERSION, settings: clone(DEFAULT_SETTINGS),
-    camera: { base: { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 }, keys: [], shake: 0, lookAtId: null, follow: false, feel: 'gentle', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } },
+    camera: { base: { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 }, keys: [], shake: 0, natural: 0, lag: 0, lookAtId: null, follow: false, feel: 'gentle', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } },
     objects: [],
   };
   /* a new scene starts with the length, frame rate, shape and size chosen in Settings (an opened file never does: it has its own) */
@@ -934,7 +950,41 @@ function shotPass(rd, pxW, pxH) {
 function M(color, o = {}) { return new THREE.MeshStandardMaterial({ color, roughness: o.r ?? 0.72, metalness: o.m ?? 0, flatShading: !!o.flat, emissive: o.e || 0x000000, emissiveIntensity: o.ei ?? 1 }); }
 function mk(geo, mat, x = 0, y = 0, z = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); return m; }
 const BOX = (w, hh, d) => new THREE.BoxGeometry(w, hh, d);
+/* wheels for a vehicle: a pivot (front ones steer) holding a spinning tyre, rim and hub; updateWheels turns them. xs and zs are the axle positions, r the tyre radius (the rim and hub scale with it) */
+function addWheels(g, xs, zs, r) {
+  const tyre = M('#151515', { r: 0.8 }), rim = M('#a7abb2', { r: 0.4, m: 0.6 }), k = r / 0.36, kw = Math.min(k, 1.1), tg = new THREE.CylinderGeometry(r, r, 0.26 * kw, 28), rg = new THREE.CylinderGeometry(0.2 * k, 0.2 * k, 0.275 * kw, 20), hub = BOX(0.28 * kw, 0.52 * k, 0.07), list = [];
+  for (const x of xs) for (const z of zs) {
+    const piv = new THREE.Group(); piv.position.set(x, r, z);
+    const spin = new THREE.Group(); piv.add(spin);
+    const w = mk(tg, tyre); w.rotation.z = Math.PI / 2;
+    const rm = mk(rg, rim); rm.rotation.z = Math.PI / 2;
+    spin.add(w, rm, mk(hub, rim)); g.add(piv); list.push({ piv, spin, front: z > 0 });
+  }
+  return list;
+}
+/* flat rectangles [x0, z0, x1, z1] lying at height y, as one mesh geometry (road paint) */
+function flatQuads(rects, y) {
+  const pos = [], idx = [];
+  for (const [x0, z0, x1, z1] of rects) { const n = pos.length / 3; pos.push(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1); idx.push(n, n + 3, n + 2, n, n + 2, n + 1); }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3)); geo.setIndex(idx);
+  return geo;
+}
 
+/* the convertible's cockpit, in car space (front +Z): the windscreen's bottom edge sits on the bonnet at y 0.93, z; it is h tall and
+   leans back by rake radians; top() is the middle of its frame's top edge, where a police bar sits. The steering wheel is in front of
+   the driver's seat (CAR_SEATS x -0.4), r its rim radius and tilt how far its top tips forward (radians) */
+const CAR_SCREEN = { z: 0.55, h: 0.52, rake: 0.6, top() { return { y: 0.93 + this.h * Math.cos(this.rake) + 0.02, z: this.z - this.h * Math.sin(this.rake) }; } };
+const CAR_WHEEL = { x: -0.4, y: 1.07, z: 0.22, r: 0.17, tilt: 0.4 };
+const GLASS_OPACITY = 0.3; /* the windscreen: the riders' faces show through it */
+/* the closed car's cabin, in car space: its glass runs up from the belt line (y belt: on the bonnet at z front, on the boot at z back,
+   on the doors at x ±beltX) to the roof (the lining's underside at y roof, x ±roofX, from z roofBack to roofFront); the roof panel's
+   top is roofTop. Its seats are lower than the convertible's (cushion top seat) so a driver's head clears the lining, and the middle
+   (|x| <= 0.24, y 1.16 to 1.40) is kept clear from the rear window to the windscreen, for a camera to fly through */
+const CAR_CABIN = { belt: 0.93, front: 0.9, back: -1.6, beltX: 0.8, roof: 1.51, roofTop: 1.54, roofFront: 0.05, roofBack: -1.0, roofX: 0.74, seat: 0.48 };
+const CLOSED_WHEEL = { ...CAR_WHEEL, y: CAR_WHEEL.y - (0.7 - CAR_CABIN.seat) }; /* where the convertible's is, seen from the driver's hips */
+/* see-through glass is there to frame riders through: every ray goes straight through it (clicks, hover, double-click and
+   menu focus, Attach to, and the ground rule's resting), so what is behind it is what gets picked, focused on or rested on */
+const seeThrough = m => { m.userData.seeThrough = true; m.raycast = () => {}; return m; };
 const BUILD = {
   mark: o => {
     const g = new THREE.Group(), c = document.createElement('canvas'); c.width = c.height = 128;
@@ -990,27 +1040,136 @@ const BUILD = {
     return { root: g };
   },
   car: o => {
-    const g = new THREE.Group();
-    g.add(mk(BOX(1.8, 0.62, 4.3), M(o.color, { r: 0.35, m: 0.3 }), 0, 0.62, 0));
-    if (o.opts.convertible) { /* open top: a dark floor, a low windscreen, two seats and a rear deck */
-      const seat = M('#e6dfcd', { r: 0.8 }), dark = M('#2a2c30', { r: 0.9 });
-      g.add(mk(BOX(1.6, 0.06, 1.9), dark, 0, 0.94, -0.35));
-      const ws = mk(BOX(1.56, 0.4, 0.05), M('#3a4654', { r: 0.1, m: 0.3 }), 0, 1.12, 0.62); ws.rotation.x = -0.5; g.add(ws);
-      for (const x of [-0.4, 0.4]) { g.add(mk(BOX(0.52, 0.18, 0.5), seat, x, 1.02, -0.3)); g.add(mk(BOX(0.52, 0.48, 0.12), seat, x, 1.2, -0.58)); }
-      g.add(mk(BOX(1.64, 0.16, 0.55), seat, 0, 1, -1.25));
-      g.add(mk(new THREE.TorusGeometry(0.17, 0.025, 8, 24), dark, -0.4, 1.12, 0.3));
-    } else g.add(mk(BOX(1.62, 0.56, 2.2), M('#27313d', { r: 0.15, m: 0.4 }), 0, 1.2, -0.25));
-    /* wheels: a pivot (front ones steer) holding a spinning tyre, rim and hub; updateWheels turns them */
-    const tyre = M('#151515', { r: 0.8 }), rim = M('#a7abb2', { r: 0.4, m: 0.6 }), tg = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 28), rg = new THREE.CylinderGeometry(0.2, 0.2, 0.275, 20), hub = BOX(0.28, 0.52, 0.07), list = [];
-    for (const x of [-0.84, 0.84]) for (const z of [-1.35, 1.35]) {
-      const piv = new THREE.Group(); piv.position.set(x, 0.36, z);
-      const spin = new THREE.Group(); piv.add(spin);
-      const w = mk(tg, tyre); w.rotation.z = Math.PI / 2;
-      const r = mk(rg, rim); r.rotation.z = Math.PI / 2;
-      spin.add(w, r, mk(hub, rim)); g.add(piv); list.push({ piv, spin, front: z > 0 });
+    const g = new THREE.Group(), body = M(o.color, { r: 0.35, m: 0.3 }), conv = !!o.opts.convertible;
+    /* one body for both: bonnet and boot (door line y 0.93) with a cabin between them (doors, a dashboard, two front seats, a steering
+       wheel, door mirrors); the convertible is open on top behind a raked windscreen, the closed car has a roof on pillars, glass all
+       round, a rear bench and a cabin sealed underneath (a camera inside sees a surface or a window in every direction). A closed car
+       is drawn many times in a street, so its parts are merged into one mesh per material */
+    const dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), seat = conv ? M('#e6dfcd', { r: 0.8 }) : M('#9b958a', { r: 0.85 });
+    const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : -1.38, top = conv ? 0.7 : CAR_CABIN.seat, wheel = conv ? CAR_WHEEL : CLOSED_WHEEL;
+    const merge = new Map(); /* closed: material -> geometries, baked into one mesh each at the end */
+    let glass = null;
+    const put = (geo, mat, x, y, z, rx = 0) => { /* rotates and moves the geometry it is given: relies on BOX() returning a new one each call */
+      if (conv) { const m = mk(geo, mat, x, y, z); m.rotation.x = rx; g.add(m); return; }
+      if (rx) geo.rotateX(rx);
+      geo.translate(x, y, z); if (!merge.has(mat)) merge.set(mat, []); merge.get(mat).push(geo);
+    };
+    put(BOX(1.8, 0.62, 2.15 - front), body, 0, 0.62, (2.15 + front) / 2); put(BOX(1.8, 0.62, back + 2.15), body, 0, 0.62, (back - 2.15) / 2); /* bonnet and boot */
+    for (const s of [-1, 1]) put(BOX(0.14, 0.62, front - back), body, s * 0.83, 0.62, (front + back) / 2); /* doors (their inner faces at x ±0.76) */
+    for (const s of [-1, 1]) put(BOX(0.14, 0.09, 0.05), trim, s * 0.96, 1.0, conv ? 0.36 : 0.76); /* door mirrors */
+    for (const x of [-0.4, 0.4]) { /* front seats: cushions (top: the seat height) and backs leaned back a little */
+      if (conv) put(BOX(0.5, 0.16, 0.5), seat, x, 0.62, -0.3); else put(BOX(0.46, top - 0.1, 0.5), seat, x, (top + 0.1) / 2, -0.3); /* closed: down to the floor */
+      put(BOX(conv ? 0.5 : 0.46, 0.62, 0.12), seat, x, top + (conv ? 0.22 : 0.31), -0.52, -0.14);
     }
+    if (conv) { /* open top: a floor at 0.35 (top), a dashboard on the door line, a shelf behind the seats and the rear deck lip */
+      put(BOX(1.52, 0.04, 1.45), dark, 0, 0.33, -0.275); put(BOX(1.52, 0.26, 0.24), dark, 0, 0.8, 0.33); put(BOX(0.42, 0.1, 0.2), dark, wheel.x, 0.97, 0.36); /* ... and the instrument hood the steering column comes out of */
+      put(BOX(1.52, 0.04, 0.38), dark, 0, 0.9, -0.8); put(BOX(1.6, 0.06, 0.12), body, 0, 0.96, -1.0);
+    } else { /* closed: the cabin floor is low (top 0.10) so a driver's feet reach it; its sides, the footwell's front and the rear wheel arches close it off from the road */
+      put(BOX(1.52, 0.04, 2.2), dark, 0, 0.08, -0.48); /* floor (z -1.58 to 0.62), under the rear bench too */
+      for (const s of [-1, 1]) { put(BOX(0.14, 0.17, 1.9), body, s * 0.83, 0.225, 0); put(BOX(0.04, 0.1, 1.57), dark, s * 0.75, 0.1, -0.165); } /* the doors' sills (bottom 0.14, between the wheels) and a dark strip under them down to the floor */
+      put(BOX(1.52, 0.56, 0.04), dark, 0, 0.34, 0.62); /* the footwell's front wall */
+      put(BOX(1.52, 0.34, 0.48), dark, 0, 0.79, 0.54); put(BOX(0.42, 0.07, 0.18), dark, wheel.x, 0.985, 0.4); /* dashboard (top 0.96, z 0.30 to 0.78) and instrument hood */
+      for (const s of [-1, 1]) { put(BOX(0.14, 0.47, 0.82), dark, s * 0.69, 0.545, -1.34); put(BOX(0.14, 0.27, 0.02), dark, s * 0.69, 0.195, -0.94); put(BOX(0.02, 0.6, front - back), dark, s * 0.755, 0.62, (front + back) / 2); } /* rear wheel arches (their tops are armrests by the bench; a plate closes them below) and door panels */
+      put(BOX(1.52, 0.02, 0.19), dark, 0, 0.94, -1.475); /* the parcel shelf under the rear window */
+      for (const x of [-0.4, 0.4]) put(BOX(0.26, 0.2, 0.1), seat, x, 1.21, -0.57); /* headrests: inner edges at |x| 0.27, clear of the middle */
+      put(BOX(1.24, 0.21, 0.33), dark, 0, 0.205, -1.085); put(BOX(1.24, 0.17, 0.33), seat, 0, 0.395, -1.085); put(BOX(1.52, 0.74, 0.13), seat, 0, 0.68, -1.315); /* the rear bench on a dark base (cushion top 0.48) and its back (top 1.05) */
+      const C = CAR_CABIN, b = [[-C.beltX, C.belt, C.front], [C.beltX, C.belt, C.front], [C.beltX, C.belt, C.back], [-C.beltX, C.belt, C.back]], t = [[-C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofBack], [-C.roofX, C.roof, C.roofBack]];
+      const pillar = (a, c, w, d) => { /* a bar from a up to c, w wide across the car and d deep; a sloping bar is cut short so its top corner stays inside the roof panel */
+        const A = new THREE.Vector3(...a), dir = new THREE.Vector3(...c).sub(A), cos = dir.y / dir.length(), sin = Math.sqrt(1 - cos * cos);
+        dir.setLength(dir.length() - Math.max(0, (d / 2 * sin - 0.02) / cos));
+        const geo = BOX(w, dir.length(), d);
+        geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize()));
+        put(geo, body, A.x + dir.x / 2, A.y + dir.y / 2, A.z + dir.z / 2);
+      };
+      for (const i of [0, 1]) pillar(b[i], t[i], 0.07, 0.06); /* A pillars */
+      for (const i of [2, 3]) pillar(b[i], t[i], 0.07, 0.1); /* C pillars */
+      for (const s of [-1, 1]) pillar([s * C.beltX, C.belt, -0.55], [s * C.roofX, C.roof, -0.55], 0.06, 0.08); /* B pillars, behind the front seats */
+      put(BOX(2 * C.roofX + 0.04, C.roofTop - C.roof - 0.01, C.roofFront - C.roofBack + 0.04), body, 0, (C.roofTop + C.roof + 0.01) / 2, (C.roofFront + C.roofBack) / 2); /* the roof panel */
+      put(BOX(2 * C.roofX + 0.01, 0.01, C.roofFront - C.roofBack + 0.02), M('#cfcac0', { r: 0.95 }), 0, C.roof + 0.005, (C.roofFront + C.roofBack) / 2); /* the roof lining: its underside is C.roof */
+      /* the glass: windscreen, side windows and rear window as one see-through band of four panes from the belt line to the roof */
+      const pos = [], quad = (p0, p1, p2, p3) => pos.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3), lo = v => [v[0], v[1] - 0.005, v[2]];
+      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; quad(lo(b[i]), lo(b[j]), t[j], t[i]); }
+      const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); gg.computeVertexNormals();
+      const gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false; gm.side = THREE.DoubleSide;
+      glass = new THREE.Mesh(gg, gm); glass.userData.noShadow = true; seeThrough(glass); g.add(glass);
+    }
+    if (conv) { /* the windscreen: a see-through pane in a thin dark frame, raked back from its bottom edge on the bonnet */
+      const ws = new THREE.Group(); ws.position.set(0, 0.93, CAR_SCREEN.z); ws.rotation.x = -CAR_SCREEN.rake;
+      const H = CAR_SCREEN.h, gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false;
+      glass = mk(BOX(1.5, H, 0.012), gm, 0, H / 2, 0); glass.userData.noShadow = true; seeThrough(glass); ws.add(glass);
+      ws.add(mk(BOX(1.58, 0.04, 0.04), trim, 0, H, 0), mk(BOX(1.58, 0.035, 0.04), trim, 0, 0.0175, 0));
+      for (const s of [-1, 1]) ws.add(mk(BOX(0.04, H, 0.04), trim, s * 0.77, H / 2, 0));
+      g.add(ws);
+    }
+    for (const [mat, geos] of merge) g.add(new THREE.Mesh(mergeGeometries(geos), mat));
+    const sw = new THREE.Group(); sw.position.set(wheel.x, wheel.y, wheel.z); sw.rotation.x = wheel.tilt; /* the steering wheel faces the driver, its top tipped forward; its column runs down into the instrument hood */
+    const steer = mk(new THREE.TorusGeometry(wheel.r, 0.022, 10, 32), dark); sw.add(steer);
+    sw.add(mk(BOX(2 * wheel.r, 0.03, 0.015), dark), mk(BOX(0.03, wheel.r, 0.015), dark, 0, -wheel.r / 2, 0));
+    const col = mk(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 10), dark, 0, 0, 0.08); col.rotation.x = Math.PI / 2; sw.add(col);
+    g.add(sw);
+    const list = addWheels(g, [-0.84, 0.84], [-1.35, 1.35], 0.36);
     for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78, -2.16)); }
-    return { root: g, wheels: { list, r: 0.36 } };
+    let lights = null;
+    if (o.opts.police) { /* a slim roof light bar: a dark base and two lamp halves with a small gap, red on the left and blue on the right */
+      const bar = new THREE.Group(), dk = '#15171a', frame = CAR_SCREEN.top();
+      bar.position.set(0, conv ? frame.y + 0.07 : CAR_CABIN.roofTop + 0.02, conv ? frame.z : -0.4); /* closed: the base sits on the roof panel; convertible: on two short posts on the windscreen frame's top edge */
+      if (conv) for (const x of [-0.45, 0.45]) bar.add(mk(BOX(0.04, 0.05, 0.05), M(dk, { r: 0.5, m: 0.3 }), x, -0.045, 0));
+      bar.add(mk(BOX(1.15, 0.04, 0.3), M(dk, { r: 0.5, m: 0.4 }), 0, 0, 0)); bar.add(mk(BOX(0.08, 0.13, 0.28), M(dk, { r: 0.5, m: 0.3 }), 0, 0.04, 0)); /* base and a centre block between the lamps */
+      lights = [[-1, '#ff1010', '#200404'], [1, '#1040ff', '#04081f']].map(([s, c, d]) => { const lamp = mk(BOX(0.535, 0.11, 0.26), M(d, { r: 0.4, e: c, ei: POLICE_OFF }), s * 0.3075, 0.075, 0); bar.add(lamp); return lamp; }); /* near-black lens, pure glow: it stays saturated after tone mapping */
+      g.add(bar);
+    }
+    return { root: g, wheels: { list, r: 0.36 }, lights, steer, glass: glass ? [glass] : null };
+  },
+  van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights */
+    const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 });
+    g.add(mk(BOX(1.8, 0.4, 5.4), dark, 0, 0.45, 0)); /* the dark underside the wheels sit in */
+    g.add(mk(BOX(2.0, 1.85, 3.4), body, 0, 1.575, -1.1)); /* cargo box */
+    g.add(mk(BOX(2.0, 0.8, 2.1), body, 0, 1.05, 1.65)); /* cab and bonnet */
+    const sh = new THREE.Shape(); sh.moveTo(0.6, 1.45); sh.lineTo(2.2, 1.45); sh.lineTo(1.5, 2.35); sh.lineTo(0.6, 2.35); sh.lineTo(0.6, 1.45);
+    const cg = new THREE.ExtrudeGeometry(sh, { depth: 1.94, bevelEnabled: false }); cg.translate(0, 0, -0.97); cg.rotateY(-Math.PI / 2); /* the cab roof line, seen from the side */
+    g.add(mk(cg, body));
+    const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35) */
+    for (const x of [-0.975, 0.975]) { g.add(mk(BOX(0.03, 0.62, 0.8), glass, x, 1.92, 1.1)); g.add(mk(BOX(0.12, 0.3, 0.08), dark, x * 1.14, 1.8, 2.0)); } /* side windows and mirrors */
+    g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, 2.74)); g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, -2.74)); /* bumpers */
+    g.add(mk(BOX(1.0, 0.28, 0.03), dark, 0, 1.0, 2.71)); /* grille */
+    for (const x of [-0.72, 0.72]) { g.add(mk(BOX(0.4, 0.2, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 1.12, 2.72)); g.add(mk(BOX(0.16, 0.5, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x * 1.22, 1.0, -2.8)); }
+    g.add(mk(BOX(0.03, 1.7, 0.02), dark, 0, 1.55, -2.805)); /* rear door seam */
+    return { root: g, wheels: { list: addWheels(g, [-0.9, 0.9], [-1.7, 1.7], 0.42), r: 0.42 } };
+  },
+  trafficlight: o => { /* pole and a three-lamp head facing +Z; opts.light is the lamp that glows */
+    const g = new THREE.Group(), m = M(o.color, { r: 0.5, m: 0.5 }), lit = ['red', 'amber', 'green'].includes(o.opts.light) ? o.opts.light : 'red';
+    g.add(mk(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 20), m, 0, 0.04, 0)); g.add(mk(new THREE.CylinderGeometry(0.06, 0.08, 3.65, 14), m, 0, 1.825, 0));
+    g.add(mk(BOX(0.4, 1.1, 0.28), M('#1d1f23', { r: 0.6, m: 0.2 }), 0, 3.0, 0.22)); /* the housing */
+    const hood = M('#1d1f23', { r: 0.6, m: 0.2 }); hood.side = THREE.DoubleSide;
+    [['red', 3.3, 0xff1208, '#ff2a22', '#3d1b19'], ['amber', 3.0, 0xffa31a, '#ffb52e', '#3d3115'], ['green', 2.7, 0x22e06a, '#2fe27a', '#153b26']].forEach(([k, y, em, on, off]) => {
+      const lamp = mk(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 24), k === lit ? M(on, { r: 0.3, e: em, ei: 1.3 }) : M(off, { r: 0.4 }), 0, y, 0.375); lamp.rotation.x = Math.PI / 2; g.add(lamp);
+      const v = mk(new THREE.CylinderGeometry(0.15, 0.15, 0.17, 20, 1, true, Math.PI / 2, Math.PI), hood, 0, y, 0.45); v.rotation.x = Math.PI / 2; g.add(v); /* visor hood: the top half of a tube */
+    });
+    return { root: g };
+  },
+  tcone: o => { /* orange, a dark square foot and one white reflective band */
+    const g = new THREE.Group();
+    g.add(mk(BOX(0.4, 0.04, 0.4), M('#26282b', { r: 0.9 }), 0, 0.02, 0));
+    g.add(mk(new THREE.CylinderGeometry(0.04, 0.17, 0.66, 24), M(o.color, { r: 0.6 }), 0, 0.37, 0));
+    g.add(mk(new THREE.CylinderGeometry(0.103, 0.131, 0.14, 24), M('#f2f2ee', { r: 0.35, e: 0x444444, ei: 0.4 }), 0, 0.33, 0));
+    return { root: g };
+  },
+  barrier: o => { /* two striped rails on two white posts with dark feet */
+    const g = new THREE.Group(), c = document.createElement('canvas'); c.width = 512; c.height = 64;
+    const x = c.getContext('2d'); x.fillStyle = '#f4f2ee'; x.fillRect(0, 0, 512, 64); x.fillStyle = o.color;
+    for (let i = -2; i < 18; i++) { x.beginPath(); x.moveTo(i * 32, 64); x.lineTo(i * 32 + 16, 64); x.lineTo(i * 32 + 48, 0); x.lineTo(i * 32 + 32, 0); x.closePath(); x.fill(); }
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const rail = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55 }), post = M('#ecebe6', { r: 0.6 }), foot = M('#2a2c30', { r: 0.8 });
+    g.add(mk(BOX(2.0, 0.3, 0.05), rail, 0, 0.85, 0)); g.add(mk(BOX(2.0, 0.3, 0.05), rail, 0, 0.5, 0));
+    for (const px of [-0.82, 0.82]) { g.add(mk(BOX(0.07, 0.72, 0.07), post, px, 0.36, -0.06)); g.add(mk(BOX(0.07, 0.05, 0.7), foot, px, 0.025, -0.06)); }
+    return { root: g };
+  },
+  road: o => { /* an asphalt strip, 8 across and 20 long, a dashed centre line and solid edge lines; stretch it with scale */
+    const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, 20), M(o.color, { r: 0.95 }), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
+    const paintMat = M('#ecece6', { r: 0.7 }); paintMat.polygonOffset = true; paintMat.polygonOffsetFactor = -2; paintMat.polygonOffsetUnits = -4; /* wins the depth test against the asphalt, even from far away */
+    const paint = [[-3.82, -10, -3.68, 10], [3.68, -10, 3.82, 10]]; for (let z = -9; z < 10; z += 4) paint.push([-0.07, z, 0.07, z + 2]);
+    const lines = mk(flatQuads(paint, 0.016), paintMat); lines.renderOrder = 1; g.add(lines);
+    return { root: g };
   },
   cactus: o => {
     const g = new THREE.Group(), m = M(o.color, { r: 0.85 });
@@ -1265,7 +1424,17 @@ const POSES = {
   phone: { label: 'On phone', f: () => ({ rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0], lSh: [3, 7], lEl: [12] }) },
   arms: { label: 'Arms out', f: () => ({ lSh: [0, 88], rSh: [0, 88], lEl: [0], rEl: [0] }) },
   look: { label: 'Look around', anim: true, cadence: 0.25, f: ph => ({ neck: [-4, 55 * Math.sin(ph), 0], spine: [2, 14 * Math.sin(ph), 0] }) },
+  /* at the wheel: legs as Sit, sitting nearly upright, both hands on the rim at a quarter to three (the convertible's wheel is CAR_WHEEL) */
+  drive: { label: 'Drive', seat: true, f: () => ({ spine: [6, 0, 0], neck: [-4, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [35, -6], rSh: [35, -6], lEl: [61], rEl: [61] }) },
+  /* a flinch: knees bent, folded forward, forearms over the head */
+  duck: { label: 'Duck', f: () => ({ spine: [36, 0, 0], neck: [10, 0, 0], lHip: [52, 6], rHip: [52, 6], lKnee: 62, rKnee: 62, lSh: [136, -5], rSh: [136, -5], lEl: [108, -24], rEl: [108, -24] }) },
+  /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
+  film: { label: 'Film', f: () => ({ rSh: [80, -15, 0], rEl: [87, -12], lSh: [3, 7], lEl: [20], neck: [3, 0, 0] }) },
+  /* Walk with the phone at the ear (the head tilt of On phone); standing still it settles into On phone */
+  walkphone: { label: 'Walk on phone', anim: true, loco: true, cadence: 0.9, stride: 1.45, minSpeed: 0.4, rest: () => POSES.phone.f(), f: ph => ({ ...POSES.walk.f(ph), rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0] }) },
 };
+/* poses that are sat in: a seated person keeps their seat (and the car they ride in) when they switch between them */
+const sitPose = p => p === 'sit' || !!(POSES[p] && POSES[p].seat);
 function fullPose(p) { const o = clone(STAND); for (const k in p) o[k] = p[k]; return o; }
 function mixPose(a, b, w) {
   const o = {};
@@ -1348,7 +1517,7 @@ function poseValues(def, P, o, t, info) {
     w = clamp(info.speed / def.minSpeed, 0, 1);
   } else ph = t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2;
   let a = fullPose(def.f(ph));
-  if (w < 1) a = mixPose(fullPose({}), a, w);
+  if (w < 1) a = mixPose(fullPose(def.rest ? def.rest() : {}), a, w); /* a loco pose that is hardly moving settles into its rest pose (Walk on phone keeps the phone up) */
   return a;
 }
 /* ---- eyeline: where a person looks (o.opts.lookAt = 'camera' | another object's id) ---- */
@@ -1358,7 +1527,7 @@ function lookPoint(o, t, camPos) {
   if (id === 'camera') return _lookV.fromArray(camPos || camState.p);
   const s = getObj(id); if (!s || s === o) return null;
   const tr = shownObj(s, t); /* where it is drawn in the world, including what it rides on */
-  if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (poseAt(s, t) === 'sit' ? 0.66 : 0.93), tr.p[2]);
+  if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (sitPose(poseAt(s, t)) ? 0.66 : 0.93), tr.p[2]);
   const v = views.get(s.id);
   return _lookV.set(tr.p[0], tr.p[1] + (v && v.aimY != null ? v.aimY : 0.5) * tr.s[1], tr.p[2]);
 }
@@ -1413,7 +1582,7 @@ function disposeTree(root) {
 }
 function buildVisual(o) {
   const res = o.type === 'person' ? buildPerson(o) : (BUILD[o.type] || BUILD.box)(o);
-  res.root.traverse(m => { if (m.isMesh) { m.castShadow = !res.isMark; m.receiveShadow = !res.isMark; } });
+  res.root.traverse(m => { if (m.isMesh) { m.castShadow = !res.isMark && !m.userData.noShadow; m.receiveShadow = !res.isMark; } }); /* noShadow: see-through glass */
   if (res.aimY == null) { res.root.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(res.root); res.aimY = isFinite(bb.max.y) ? (bb.min.y + bb.max.y) / 2 : 0.5; }
   return res;
 }
@@ -1422,12 +1591,12 @@ function syncScene(prune = true) {
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
     let v = views.get(o.id);
-    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible]);
+    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light]);
     if (!v) { const g = new THREE.Group(); g.userData.objId = o.id; g.rotation.order = 'YXZ'; scene.add(g); v = { group: g, sig: null }; views.set(o.id, v); }
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
       const b = buildVisual(o);
-      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
+      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
     }
     v.group.visible = o.visible !== false;
   }
@@ -1450,6 +1619,7 @@ function applyAll(t) {
       if (v.person) posePerson(v.person, o, t, info, camPos);
       if (v.wheels) updateWheels(v, o, t, info);
     }
+    if (v.lights) flashLights(v, t);
   }
   if (!pilotActive) {
     shotCam.position.fromArray(c.p); shotCam.up.set(0, 1, 0); shotCam.lookAt(c.tg[0], c.tg[1], c.tg[2]);
@@ -1472,15 +1642,93 @@ function updateWheels(v, o, t, info) {
   const spin = info.dist != null ? info.dist / w.r : 0;
   for (const x of w.list) { x.spin.rotation.x = spin; if (x.front) x.piv.rotation.y = steer; }
 }
+/* the police bar: which lamp is lit (0 left and red, 1 right and blue), four times a second, read from shot time and never from the clock */
+const POLICE_ON = 1.3, POLICE_OFF = 0.2; /* emissive intensity of the lit and the resting lamp */
+const policeFlash = t => ((Math.floor(t * 4) % 2) + 2) % 2;
+function flashLights(v, t) { const on = policeFlash(t); v.lights.forEach((m, i) => { m.material.emissiveIntensity = i === on ? POLICE_ON : POLICE_OFF; }); }
 function noise(t, s) { return Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 3.13 + s * 2.1) * 0.3 + Math.sin(t * 7.37 + s * 3.7) * 0.2; }
+/* how the clean camera has moved over the last 1.25 s before shot time t, read from evalCam in world space (a camera riding a car feels the car),
+   sampled every 1/30 s and looking back only. Index 0 is t, index k is k/30 s earlier:
+   yawAcc, pitchAcc  angular acceleration of the heading (+ turning left, times cos(tilt): as the picture sees it) and of the tilt (+ up), rad/s²
+   latAcc, fwdAcc    acceleration along the camera's right and its level forward, m/s²
+   speed, accel, turn  averages over the last half second (m/s, m/s², degrees a second), and load, the float's L from them.
+   near              the speed as the picture shows it (m/s, the same average): all of it while something in view is within NEAR_M metres, less in
+                     proportion beyond (a camera 80 m from what it looks at shows a tenth of its speed). "Something in view" is the nearer of the
+                     aim point and the floor at the bottom of the frame (about 4 times the camera's height). The load counts this, not the bare
+                     speed: a fast camera high over a distant street has a calm picture, and a tremor there is all the eye sees.
+   Before 0 s the camera is taken to have been moving just as it moves at 0 s (the same velocity, acceleration and turn), so a shot that
+   starts mid-move has no start-up kick. Not cached: a preview plan swaps the keys without an edit. 39 evalCam calls, 42 in the first 1.3 s. */
+const HIST_DT = 1 / 30, HIST_N = 38, HIST_LOAD = 15; /* 38 samples: 1.25 s; 15 steps: half a second */
+const NEAR_M = 8, FLOOR_VIEW = 4; /* metres; the floor at the bottom of a level frame is about 4 camera heights away */
+function camHistory(t) {
+  const h = HIST_DT, N = HIST_N, last = Math.min(N, Math.floor(t / h + 1e-6)); /* samples 0..last are at or after 0 s */
+  const look = s => {
+    const c = evalCam(s), d = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], l = Math.hypot(d[0], d[1], d[2]) || 1, f = [d[0] / l, d[1] / l, d[2] / l];
+    const lv = Math.hypot(f[0], f[2]);
+    return { p: c.p, f, show: Math.min(1, NEAR_M / Math.max(1e-6, Math.min(l, FLOOR_VIEW * Math.abs(c.p[1])))), yaw: lv > 1e-6 ? Math.atan2(f[0], f[2]) : null, tilt: Math.asin(clamp(f[1], -1, 1)), right: lv > 1e-6 ? [-f[2] / lv, 0, f[0] / lv] : [1, 0, 0], ahead: lv > 1e-6 ? [f[0] / lv, 0, f[2] / lv] : [0, 0, -1] };
+  };
+  /* heading unwrapped across ±180°, and held where the camera looks straight up or down */
+  const unwrap = list => { for (let i = 0; i < list.length; i++) { const y = list[i].yaw, prev = i ? list[i - 1].yaw : null; if (y == null) list[i].yaw = prev == null ? 0 : prev; else if (prev != null) { let d = y - prev; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; list[i].yaw = prev + d; } } return list; };
+  const smp = unwrap(Array.from({ length: last + 1 }, (_, j) => look(t - j * h)));
+  /* what a sample's neighbours say: a, b, c are later, this one and earlier */
+  const acc2 = (a, b, c) => [(a.p[0] - 2 * b.p[0] + c.p[0]) / (h * h), (a.p[1] - 2 * b.p[1] + c.p[1]) / (h * h), (a.p[2] - 2 * b.p[2] + c.p[2]) / (h * h)];
+  /* the heading's acceleration is weighted by the cosine of the tilt: the turn seen in the picture is the heading's turn times cos(tilt), so a
+     steep look down reacts less and a look straight down (heading undefined) not at all */
+  const motion = (a, b, c) => { const w = acc2(a, b, c); return { yaw: (a.yaw - 2 * b.yaw + c.yaw) / (h * h) * Math.cos(b.tilt), tilt: (a.tilt - 2 * b.tilt + c.tilt) / (h * h), lat: w[0] * b.right[0] + w[2] * b.right[2], fwd: w[0] * b.ahead[0] + w[2] * b.ahead[2], accel: Math.hypot(w[0], w[1], w[2]) }; };
+  const step = (a, b) => ({ speed: dist3(a.p, b.p) / h, near: dist3(a.p, b.p) / h * a.show, turn: Math.acos(clamp(a.f[0] * b.f[0] + a.f[1] * b.f[1] + a.f[2] * b.f[2], -1, 1)) * R2D / h });
+  let start = null; /* the motion at 0 s, held before it */
+  if (last < N) { const z = unwrap([2, 1, 0].map(j => look(j * h))); start = { ...motion(z[0], z[1], z[2]), ...step(z[1], z[2]) }; }
+  const at = j => j >= 1 && j + 1 <= last ? motion(smp[j - 1], smp[j], smp[j + 1]) : j === 0 && last >= 2 ? motion(smp[0], smp[1], smp[2]) : start;
+  const out = { dt: h, yawAcc: [], pitchAcc: [], latAcc: [], fwdAcc: [], speed: 0, near: 0, accel: 0, turn: 0, load: 0 };
+  for (let j = 0; j < N; j++) { const m = at(j); out.yawAcc.push(m.yaw); out.pitchAcc.push(m.tilt); out.latAcc.push(m.lat); out.fwdAcc.push(m.fwd); }
+  for (let j = 0; j < HIST_LOAD; j++) {
+    const s = j + 1 <= last ? step(smp[j], smp[j + 1]) : start, m = at(j + 1);
+    out.speed += s.speed / HIST_LOAD; out.near += s.near / HIST_LOAD; out.turn += s.turn / HIST_LOAD; out.accel += m.accel / HIST_LOAD;
+  }
+  out.load = 0.75 * Math.min(1, out.near / 15) + 0.5 * Math.min(1, out.accel / 8) + 0.35 * Math.min(1, out.turn / 90);
+  return out;
+}
+/* how the point the camera aims at (the subject, camera.lookAtId) has accelerated over the last 2 s before shot time t, in world metres per
+   second squared, sampled every 1/30 s: { dt, acc: [[x, y, z], ...] } with index 0 at t and index k at k/30 s earlier. Before 0 s the subject is taken to have
+   been moving just as it moves at 0 s (its acceleration there, held). Null with no subject, a subject that is gone or hidden, or lag 0.
+   While the camera rides on an object (camera.mount), the point is taken relative to the mount's world position, so a subject that brakes
+   or speeds up with the camera (its own driver, the car itself) gives no lag. Not cached. 62 aimPoint evaluations (one object each) per call,
+   up to 64 while t is under 2 s; as many of the mount's position while mounted. */
+const LAG_N = 61;
+function subjectHistory(t) {
+  const lag = state.camera.lag || 0, o = subject();
+  if (!(lag > 0) || !o || o.visible === false) return null;
+  const m = mountObj();
+  const pt = m ? s => { const a = aimPoint(o, s), q = shownObj(m, s).p; return [a[0] - q[0], a[1] - q[1], a[2] - q[2]]; } : s => aimPoint(o, s);
+  const h = HIST_DT, last = Math.min(LAG_N, Math.floor(t / h + 1e-6)); /* samples 0..last are at or after 0 s; at(LAG_N - 1) reads the last one */
+  const smp = Array.from({ length: last + 1 }, (_, j) => pt(t - j * h));
+  const acc2 = (a, b, c) => [0, 1, 2].map(i => (a[i] - 2 * b[i] + c[i]) / (h * h)); /* a, b, c: later, this and earlier */
+  let start = null;
+  if (last < LAG_N) start = acc2(pt(2 * h), pt(h), pt(0));
+  const at = j => j >= 1 && j + 1 <= last ? acc2(smp[j - 1], smp[j], smp[j + 1]) : j === 0 && last >= 2 ? acc2(smp[0], smp[1], smp[2]) : start;
+  const acc = []; for (let j = 0; j < LAG_N; j++) acc.push(at(j));
+  return { dt: h, acc };
+}
 function prepRenderCam(t) {
   renderCam.copy(shotCam);
-  const k = state.camera.shake || 0;
+  const k = state.camera.shake || 0, nat = state.camera.natural || 0;
+  const sh = pilotActive ? null : subjectHistory(t);
+  if (sh) { /* operator lag, first: the picture aims at the point trailing the subject (the camera stays where it is) */
+    const e = lagOffset(state.camera.lag, sh), g = camState.tg;
+    renderCam.up.set(0, 1, 0); renderCam.lookAt(g[0] + e[0], g[1] + e[1], g[2] + e[2]);
+  }
   if (k > 0) {
     renderCam.translateX(noise(t, 1) * 0.02 * k); renderCam.translateY(noise(t, 2) * 0.015 * k);
     renderCam.rotateY(noise(t, 3) * 0.014 * k); renderCam.rotateX(noise(t, 4) * 0.011 * k);
   }
-  renderCam.rotateZ((camState.roll || 0) * D2R + (k > 0 ? noise(t, 5) * 0.006 * k : 0));
+  let natRoll = 0;
+  if (nat > 0) { /* Natural motion, beside Handheld: the float (faster as the camera works harder), then the weight (rotation only).
+     While a move is being recorded the history would read the old keys, not the flying, so the float runs at load 0 and there is no weight. */
+    const hst = rec ? null : camHistory(t), o = floatOffsets(t, nat, hst ? hst.load : 0), w = weightOffsets(nat, hst);
+    renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch);
+    renderCam.rotateY(w.yaw); renderCam.rotateX(w.pitch); natRoll = o.roll + w.roll;
+  }
+  renderCam.rotateZ((camState.roll || 0) * D2R + (k > 0 ? noise(t, 5) * 0.006 * k : 0) + natRoll);
   renderCam.aspect = arOf(state.settings.aspect); renderCam.filmGauge = 36; renderCam.setFocalLength(camState.f);
   renderCam.updateMatrixWorld(true);
 }
@@ -1793,7 +2041,7 @@ function selBarButtons(list) {
         if (s) sitPerson(q, freeSeat(s.o, q)); else toast('No seat within ' + SIT_REACH + ' m of ' + o.name + '. Move them closer, or right-click a seat and choose Sit here.', 4000, 'bad');
       }));
     }
-    else if (o.type !== 'mark') { if (!isStill()) out.push(btn('path', o.type === 'car' ? 'Draw drive path' : 'Draw path', () => startPath(o.id))); out.push(btn('target', 'Aim camera at this', () => keepCameraOn(o))); }
+    else if (o.type !== 'mark') { if (!isStill()) out.push(btn('path', isVehicle(o) ? 'Draw drive path' : 'Draw path', () => startPath(o.id))); out.push(btn('target', 'Aim camera at this', () => keepCameraOn(o))); }
     out.push(sep());
   }
   if (list.length === 1 && preciseOk()) out.push(preciseBtn(), sep());
@@ -2033,6 +2281,8 @@ function withShotStyle(style, fn) {
   if (style === 'clay') { scene.overrideMaterial = clayMat; scene.background = clayBg; scene.fog = null; }
   else if (style === 'depth') { const r = depthRange(); depthMat.uniforms.uNear.value = r.near; depthMat.uniforms.uFar.value = r.far; scene.overrideMaterial = depthMat; scene.background = black; scene.fog = null; }
   else if (style === 'normal') { scene.overrideMaterial = normalMat; scene.background = normalBg; scene.fog = null; }
+  const glass = scene.overrideMaterial ? [...views.values()].flatMap(v => v.glass || []).filter(m => m.visible) : []; /* clay, depth and normal would draw see-through glass solid: they leave it out */
+  glass.forEach(m => { m.visible = false; });
   const usePlate = plateActive(style), gMat = ground.material, gVis = ground.visible;
   if (usePlate) {
     fitPlate(); skyDome.mesh.visible = false; scene.background = plateTex; scene.fog = null;
@@ -2042,7 +2292,7 @@ function withShotStyle(style, fn) {
   try { fn(); } finally {
     ground.material = gMat; ground.visible = gVis;
     scene.overrideMaterial = null; scene.background = bg; scene.fog = fog; skyDome.mesh.visible = dv;
-    marks.forEach(v => { v.group.visible = true; });
+    marks.forEach(v => { v.group.visible = true; }); glass.forEach(m => { m.visible = true; });
     helpers.visible = true; gizmoHelper.visible = gv; grid.visible = state.settings.gridOn;
   }
 }
@@ -2551,9 +2801,13 @@ function frame(now) {
   if (tourActive()) tourTick();
   if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording. Steer the camera until the shot ends.', [['Cancel', cancelRecord]]); } }
   const played = playing; /* for followTick: did this frame's play block run */
+  /* the demo stops being watched once it is paused, edited or left for another view (a click, a key or a scene swap clear it too) */
+  if (demoWatching && (!playing || editRev !== demoRev || view !== 'camera')) demoWatching = false;
+  if (demoQueued && view !== 'camera') demoQueued = false;
   if (playing) {
     setTime(T + dt, false);
     if (rec && rec.phase === 'rec' && T >= lastT()) { setTime(lastT(), false); recSample(); finishRecord(); }
+    else if (T > lastT() && demoWatching) endDemo(); /* plays once, even in a project that loops */
     else if (T > lastT()) { if (state.settings.loop) setTime(0, false); else { setTime(lastT(), false); setPlaying(false); } }
   }
   followTick(dt, played);
@@ -2574,6 +2828,7 @@ function frame(now) {
     if (edFramePending && vpEl.clientWidth > 0 && vpEl.clientHeight > 0 && viewRects(vpEl.clientWidth, vpEl.clientHeight).work) { edFramePending = false; frameEditorView(); updateHelpers(); } /* a scene just swapped in or restored; waits for a frame that shows the editor, so the panel's fold has settled */
     renderer.shadowMap.needsUpdate = true;
     draw();
+    if (demoQueued) startDemoPlay(); /* the demo's scene has been drawn once: play from here, so the first second is not eaten by the build */
   }
   if (uiDirty) {
     uiDirty = false; rebuilds++; renderOutliner(); renderTimeline(); renderShotBar(); renderStrip();
@@ -2804,11 +3059,12 @@ const PEEK_SRC = {
       const { scene: sc } = posePeekStage(), info = { yaw: null, speed: 0, dist: null, moving: false };
       posePerson(P, o, 0, info, null);
       let stool = null;
-      if (key === 'sit') { /* a stool under the seat: as high as the hips (about 0.45 m for an adult), from behind them to mid-thigh */
+      if (sitPose(key)) { /* a stool under the seat: as high as the hips (about 0.45 m for an adult), from behind them to mid-thigh */
         P.root.updateMatrixWorld(true);
         const hip = P.pelvis.getWorldPosition(new THREE.Vector3()), knee = P.lKnee.getWorldPosition(new THREE.Vector3());
         const top = Math.max(0.15, hip.y - 0.06 * H), z0 = hip.z - 0.13 * H, z1 = hip.z + 0.6 * (knee.z - hip.z);
         stool = mk(BOX(0.24 * H, top, z1 - z0), M('#8a6a4c', { r: 0.8 }), 0, top / 2, (z0 + z1) / 2);
+        if (key === 'drive') { const k = H / 1.75, wheel = mk(new THREE.TorusGeometry(CAR_WHEEL.r * k, 0.022 * k, 10, 32), M('#2a2c30', { r: 0.9 }), 0, hip.y + 0.24 * k - top / 2, hip.z + 0.5 * k - (z0 + z1) / 2); wheel.rotation.x = CAR_WHEEL.tilt; stool.add(wheel); } /* the steering wheel where the convertible's is: 0.24 m above and 0.5 m ahead of the driver's hips */
         sc.add(stool);
       }
       sc.add(b.root);
@@ -3005,8 +3261,8 @@ function buildAddPanel() {
   ));
 }
 /* the Items list sorts objects under these headings, in this order (empty ones are not shown) */
-const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Furniture', 'Nature', 'Shapes', 'Floor marks', 'Imported'];
-const OL_TYPE = { person: 'People', car: 'Vehicles', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
+const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Floor marks', 'Imported'];
+const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
 const olCat = o => OL_TYPE[o.type] || 'Shapes';
 function iconFor(o) { return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : o.type); }
 /* Shift/Ctrl-click toggles a row in the selection; Alt-click picks one inside a group */
@@ -3149,14 +3405,14 @@ function vecRow(label, get, set, o = {}) {
   }
   return row;
 }
-function slider(label, get, set, { min = 0, max = 1, step = 0.01, fmt = v => v.toFixed(2) } = {}) {
+function slider(label, get, set, { min = 0, max = 1, step = 0.01, fmt = v => v.toFixed(2), wide = false } = {}) { /* wide: room for a two-word label on one line */
   const val = h('span', { class: 'sval' });
   const r = h('input', { type: 'range', min, max, step, class: 'grow' });
   const show = () => { if (document.activeElement !== r) r.value = get(); val.textContent = fmt(+get()); };
   r.addEventListener('input', () => { set(+r.value, false); val.textContent = fmt(+r.value); });
   r.addEventListener('change', () => set(+r.value, true));
   show(); live.push(show);
-  return h('div', { class: 'row' }, h('label', null, label), r, val);
+  return h('div', { class: wide ? 'row wide' : 'row' }, h('label', null, label), r, val);
 }
 function colorRow(label, get, set) {
   const c = h('input', { type: 'color', value: get() });
@@ -3195,7 +3451,7 @@ function keySection(kind) {
 /* rare sections start folded; opening one is remembered (false) and wins over this default */
 const SECS_FOLDED = ['Animation', 'Attach', 'Save as set', 'Mount'];
 /* things that do not move by themselves: their "Move & face" section starts folded unless they already have a move (sec.dataset.fold) */
-const STILL_TYPES = ['tree', 'building', 'house', 'rock', 'wall', 'stairs', 'plane', 'lamp', 'cactus'];
+const STILL_TYPES = ['tree', 'building', 'house', 'rock', 'wall', 'stairs', 'plane', 'road', 'lamp', 'cactus', 'trafficlight', 'tcone', 'barrier'];
 function decorateSections(root) {
   const closed = getPref('closedSecs', {}) || {};
   for (const sc of root.querySelectorAll('.sec')) {
@@ -3451,7 +3707,9 @@ function propsCamera(p) {
     p.append(sec('Subject',
       selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = evalCam(T).tg; } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
       c.lookAtId && !still ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
-      h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.')));
+      c.lookAtId && !still ? slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }) : null,
+      h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
+      c.lookAtId && !still ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
@@ -3482,8 +3740,11 @@ function propsCamera(p) {
     const fr = slider('Focal length', () => camState.f, (v, cm) => writeCam({ f: v }, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
     p.append(sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
-      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }),
-      still ? null : slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off' })));
+      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' })));
+    if (!still) p.append(sec('Steadiness',
+      slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+      slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+      h('p', { class: 'note' }, 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',
       check('Blur background', () => dof.on, v => { dof.on = v; changed(true, true); }),
@@ -3574,11 +3835,11 @@ function propsObject(p, o) {
       def.anim && !(def.loco && o.keys.length > 1) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
       still ? null : h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
       def.loco && !still ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
-      isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, 'Sitting on ' + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
+      isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (cur === 'drive' && (getObj(o.opts.seated) || {}).type === 'car' ? 'Driving ' : 'Sitting on ') + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
     if (o.acts && !still) {
       const rows = o.acts.map(a => {
         const s = h('select', null, Object.entries(POSES).map(([k, d]) => h('option', { value: k }, d.label)));
-        s.value = a.pose; s.onchange = () => { a.pose = s.value; if (a.pose !== 'sit') delete a.at; changed(true, true); };
+        s.value = a.pose; s.onchange = () => { a.pose = s.value; if (!sitPose(a.pose)) delete a.at; changed(true, true); };
         return h('div', { class: 'actrow' }, h('span', { class: 't', title: 'Go to this moment', onclick: () => setTime(a.t) }, a.t.toFixed(2) + ' s'), s, a.at ? h('span', { title: 'Sits on the nearest seat', style: 'color:#6fc3ea' }, '⌂') : null,
           h('button', { title: 'Remove this action', 'aria-label': 'Remove this action', onclick: () => removeAct(o, a) }, '×'));
       });
@@ -3591,7 +3852,7 @@ function propsObject(p, o) {
   const who = o.type === 'person' ? 'walk ' : '';
   const moveKids = still ? [] : [
     h('div', { class: 'btns' }, h('button', { class: o.type === 'person' ? 'primary' : '', onclick: () => startPath(o.id), title: 'Click points on the floor; ' + (o.type === 'person' ? 'they walk' : 'it moves') + ' through them' }, h('span', { html: svgI('path'), class: 'bi' }), 'Draw ' + who + 'path')),
-    slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: o.type === 'car' ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
+    slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
     check('Fit path to shot length', () => pathFit, v => { pathFit = v; }, 'Ignore the speed: arrive exactly on the last frame'),
     h('p', { class: 'note' }, 'Starts at the playhead (' + snapT(T).toFixed(2) + ' s). Walking ≈ ' + pref('walkSpeed') + ' m/s, jogging ≈ 3 m/s.'),
   ];
@@ -3608,10 +3869,10 @@ function propsObject(p, o) {
   const fsel = h('select', { class: 'grow' }, h('option', { value: '' }, 'Face…'), others.map(x => h('option', { value: x.id }, x.name)));
   fsel.onchange = () => { const t = getObj(fsel.value); if (t) faceToward(o, evalObj(t, T).p, t.name); };
   moveKids.push(h('div', { class: 'row' }, h('button', { onclick: () => faceToward(o, camState.p, 'the camera') }, 'Face camera'), fsel));
-  if (!still && (o.keys.length > 1 || o.type === 'person' || o.type === 'car')) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
-  if (o.type === 'car' && !still) moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
+  if (!still && (o.keys.length > 1 || o.type === 'person' || isVehicle(o))) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
+  if (isVehicle(o) && !still) moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
   if (o.type === 'person') moveKids.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'frame-cam', title: 'Opens the shot camera, ready to frame ' + o.name, onclick: () => frameWithCamera(o) }, 'Frame with camera…')));
-  const moveSec = sec(still ? (o.type === 'person' ? 'Face & frame' : 'Face') : 'Move & face', ...moveKids), staticProp = o.type !== 'person' && o.type !== 'car';
+  const moveSec = sec(still ? (o.type === 'person' ? 'Face & frame' : 'Face') : 'Move & face', ...moveKids), staticProp = o.type !== 'person' && !isVehicle(o);
   if (STILL_TYPES.includes(o.type)) { moveSec.dataset.fold = '1'; if (o.keys.length) moveSec.dataset.inuse = '1'; }
   if (!staticProp) p.append(moveSec);
   if (o.type === 'person') {
@@ -3635,7 +3896,9 @@ function propsObject(p, o) {
     p.append(sec('Image card', check('Unlit (no shading, like a backdrop)', () => o.opts.unlit, v => { o.opts.unlit = v; rebuild(); })));
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
-      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { o.opts.convertible = v; rebuild(); propsDirty = true; }) : null));
+      o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
+      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); o.opts.convertible = v; o.opts.cockpit = 1; reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
+      o.type === 'car' ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
   const grounded = isGrounded(o);
@@ -4093,8 +4356,10 @@ function fileMenuItems() {
 }
 function gearMenuItems() {
   const shared = [{ id: 'advanced', label: 'Advanced mode', check: !simple, fn: () => setSimple(!simple) },
-    { id: 'settings', label: 'Settings\u2026', fn: openSettings }];
-  if (platform.kind === 'desktop') return shared; /* the Windows menu bar has File and Help: only these two live here */
+    { id: 'settings', label: 'Settings\u2026', fn: openSettings },
+    '-',
+    { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() }];
+  if (platform.kind === 'desktop') return shared; /* the Windows menu bar has File and Help: only these three live here */
   return [...shared,
     '-',
     { head: TOUR_COPY.menu.heading },
@@ -4464,7 +4729,7 @@ function wireTileDrag() {
 function pathSpeedOf(o) {
   if (o.opts.pathSpeed) return o.opts.pathSpeed;
   if (o.type === 'person') return o.opts.pose === 'run' ? 3.5 : pref('walkSpeed');
-  if (o.type === 'car') return 8;
+  if (isVehicle(o)) return 8;
   return 1.5;
 }
 function startPath(id) {
@@ -4539,9 +4804,10 @@ const SEATS = {
   sofa: [{ x: -0.55, z: 0.06, top: 0.52, yaw: 0 }, { x: 0, z: 0.06, top: 0.52, yaw: 0 }, { x: 0.55, z: 0.06, top: 0.52, yaw: 0 }],
   bed: [{ x: 0.7, z: 0.3, top: 0.57, yaw: 90 }, { x: -0.7, z: 0.3, top: 0.57, yaw: -90 }],
 };
-/* a convertible car has two seats; a closed one has none */
-const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 1.1, yaw: 0 }, { x: -0.4, z: -0.28, top: 1.1, yaw: 0 }];
-const seatsOf = o => o.type === 'car' ? (o.opts.convertible ? CAR_SEATS : []) : SEATS[o.type] || [];
+/* a car has two front seats: the convertible's, and the closed car's lower ones (under its roof) */
+const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 0.7, yaw: 0 }, { x: -0.4, z: -0.28, top: 0.7, yaw: 0 }]; /* down in the cockpit (they were 1.1 on the old flat deck: COCKPIT_DROP in project.js) */
+const CLOSED_SEATS = CAR_SEATS.map(s => ({ ...s, top: CAR_CABIN.seat }));
+const seatsOf = o => o.type === 'car' ? (o.opts.convertible ? CAR_SEATS : CLOSED_SEATS) : SEATS[o.type] || [];
 /* a seat in the world at time t, as the seat is drawn (turning with its path, riding on a parent): where a sitter's hips go and which way they face */
 function seatSpot(o, s, t = T) {
   const tr = shownObj(o, t), yaw = tr.r[1] * D2R, sx = s.x * tr.s[0], sz = s.z * tr.s[2];
@@ -4563,7 +4829,8 @@ function freeSeat(item, person) {
   return all.find(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3)) || all[0];
 }
 /* feet stay on the floor unless the seat is high (a bed's edge is still low enough to sit with feet down) */
-const seatY = (o, seat) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * evalObj(o, T).s[1]; return y < 0.25 ? 0 : y; };
+const seatHeight = (o, seat, sy) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * sy; return y < 0.25 && seat.o.type !== 'car' ? 0 : y; }; /* a car seat is always sat on: a tall rider does not drop to the car's floor */
+const seatY = (o, seat) => seatHeight(o, seat, evalObj(o, T).s[1]);
 function sitPerson(o, seat) {
   o = getObj(o.id); if (!o || !seat) return;
   const cur = clone(evalObj(o, T));
@@ -4580,7 +4847,23 @@ function standPerson(o) {
   o.opts.pose = 'stand'; o.opts.seated = null;
   writeObj(o, cur, false); changed(true, true); toast(o.name + ' stands up');
 }
-const isSeated = o => o.type === 'person' && !!o.opts.seated && o.opts.pose === 'sit';
+/* a car's seats changed height (its top was switched; `was` is its old seat list): everyone sitting in it moves up or down with the
+   cushion, so they stay on it. People seated in the car move whole (base and keys); a Sit or Drive action later in the shot whose seat
+   is in this car moves its seat point. Part of the caller's undo step */
+function reseatRiders(car, was) {
+  const now = seatsOf(car); if (!was.length || !now.length) return;
+  const dy = (now[0].top - was[0].top) * evalObj(car, T).s[1]; if (Math.abs(dy) < 1e-9) return;
+  const up = p => { p[1] = r4(p[1] + dy); };
+  for (const q of persons()) {
+    if (q.opts.seated === car.id) { up(q.base.p); for (const k of q.keys) up(k.p); }
+    for (const a of q.acts || []) {
+      if (!a.at || !sitPose(a.pose)) continue;
+      const w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
+      if (was.some(s => { const ws = seatSpot(car, s, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; })) up(a.at.p);
+    }
+  }
+}
+const isSeated = o => o.type === 'person' && !!o.opts.seated && sitPose(o.opts.pose);
 /* the seat a person would take if asked to sit: nearest free one in the scene */
 const SIT_REACH = 3; /* metres: how far away the toolbar's "Sit on the nearest seat" looks */
 function nearestSeatFor(o, reach = SIT_REACH) {
@@ -4599,12 +4882,12 @@ function setPoseAt(o, pose, t = T) {
   o = getObj(o.id); if (!o) return;
   t = snapT(t);
   const eps = 0.5 / state.settings.fps, label = poseLabel(pose);
-  if (t < eps) { o.opts.pose = pose; if (pose !== 'sit') o.opts.seated = null; changed(true, true); return; }
+  if (t < eps) { o.opts.pose = pose; if (!sitPose(pose)) o.opts.seated = null; changed(true, true); return; }
   const list = (o.acts || []).filter(a => Math.abs(a.t - t) > eps), act = { t, pose };
-  if (pose === 'sit') { /* sitting as an action goes to the nearest seat */
+  if (sitPose(pose)) { /* sitting as an action goes to the nearest seat */
     const tr = shownObj(o, t), seat = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t);
     if (seat) { /* stored in the parent's own frame, like the item's keys (the same as the world when it has no parent) */
-      const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * tr.s[1], l = toLocalPose(o, { p: [seat.w.x, y < 0.25 ? 0 : y, seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
+      const l = toLocalPose(o, { p: [seat.w.x, seatHeight(o, seat, tr.s[1]), seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
       act.at = { p: l.p.map(r4), yaw: r4(l.r[1]) };
     }
   }
@@ -4681,7 +4964,7 @@ function restOffset(v, r, s) {
 /* the height of the first surface facing up below (x, z), starting fromY. People only walk on floor tiles and stairs. */
 function surfaceUnder(x, z, fromY, skip, floorsOnly) {
   let list = restTargets(skip);
-  if (floorsOnly) list = list.filter(g => { const q = getObj(g.userData.objId); return q && (q.type === 'plane' || q.type === 'stairs'); });
+  if (floorsOnly) list = list.filter(g => { const q = getObj(g.userData.objId); return q && (q.type === 'plane' || q.type === 'road' || q.type === 'stairs'); });
   _gr.set(new THREE.Vector3(x, fromY, z), _down);
   const hit = firstUpFace(_gr.intersectObjects(list, true));
   return hit ? Math.max(0, hit.y) : 0;
@@ -4988,7 +5271,7 @@ function deleteSel() {
   keepCamerasPut(gone);
   releaseRiders(gone); /* what rode on a deleted item stays where it stood */
   state.objects = state.objects.filter(x => !gone.has(x.id));
-  for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (q.opts.pose === 'sit') q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
+  for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
   selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null;
   pruneGroups(); syncScene(); updateGizmo(); changed(true, true);
   toast((list.length === 1 ? list[0].name : list.length + ' items') + ' deleted' + (kept ? ' (' + kept + ' locked ' + (kept === 1 ? 'item' : 'items') + ' kept)' : ''));
@@ -5114,7 +5397,7 @@ function buildState(fill) {
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false) {
-  floatQuiet = quiet;
+  floatQuiet = quiet; demoQueued = demoWatching = false;
   stopLooking(); /* the picture being looked at belongs to the project being left */
   const stillBack = tourStill; /* a quick tour had switched this project to Video: if the swap fails, Still goes back */
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
@@ -5144,6 +5427,43 @@ function loadStarter(kind) {
   replaceProject(built, {}, (STARTERS.find(x => x[0] === kind) || [, kind])[1] + ' ready', true);
   platform.newProject();
   if (sel) { select(sel); }
+}
+/* ---- the car chase demo: samples/street-chase.shotref, put in the page by build.mjs (__DEMO__). Gear menu and the first-run window. ---- */
+const DEMO = typeof __DEMO__ !== 'undefined' ? __DEMO__ : null;
+const DEMO_END = "That was one 30-second shot. It's a normal project: press Play to watch it again, or go to Build and move anything.";
+let demoQueued = false, demoWatching = false, demoRev = 0;
+let firstRunRev = -1; /* editRev when the first-run window appeared: the scene is still ours only while it is unchanged and no file came in */
+/* The only way in. Asks like the starter sets do (not on the first run: that scene is ours), then opens a fresh copy the way a project
+   file opens, as a new untitled document with no unsaved mark, in the camera view; it plays once the new scene has been drawn. */
+function openDemo(opts = { firstRun: false }) {
+  const firstRun = !!(opts && opts.firstRun) && !launchFile && editRev === firstRunRev; /* otherwise the scene is not ours any more: ask like the gear menu */
+  if (practicing) return endPracticeFirst(() => openDemo(opts));
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  const go = () => {
+    try {
+      const d = normalizeProject(JSON.parse(JSON.stringify(DEMO)), projectDefaults());
+      d.state.meta = { ...(d.state.meta || {}), id: uid(), name: TOUR_COPY.menu.demo }; /* its own Recent projects entry, named "Car chase demo" */
+      replaceProject(d.state, d.assets);
+      platform.setCurrent(null, null); /* untitled and not unsaved: Save asks for a name */
+    } catch (e) { console.error('ShotRef: could not open the demo', e); toast("The demo couldn't be opened.", null, 'bad'); return; }
+    navView('camera'); setTime(0);
+    demoQueued = true; requestRender();
+  };
+  if (!firstRun && platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(go);
+  else if (!firstRun && (state.objects.length || state.plate)) confirmBox('Replace the current scene?', 'Open the car chase demo. You can undo this with Ctrl+Z.', go, 'Replace scene');
+  else go();
+}
+/* frame(), right after the first draw of the demo's scene */
+function startDemoPlay() {
+  demoQueued = false;
+  setTime(0, false); setPlaying(true);
+  demoWatching = true; demoRev = editRev;
+}
+/* frame(): the demo played to its end untouched */
+function endDemo() {
+  demoWatching = false;
+  setTime(lastT(), false); setPlaying(false);
+  toast(DEMO_END, null, 'info');
 }
 function fillStarter(kind, selectId) {
   const L = snapT(lastT());
@@ -5518,18 +5838,20 @@ function colorName(hex) {
   for (const [name, v] of COLOR_NAMES) { const o = new THREE.Color(v), d = (c.r - o.r) ** 2 + (c.g - o.g) ** 2 + (c.b - o.b) ** 2; if (d < bd) { bd = d; best = name; } }
   return best;
 }
+const aOr = w => (/^[aeiou]/.test(w) ? 'an ' : 'a ') + w; /* "an orange top", "a red car" */
 const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
 function describeObj(o) {
   if (o.type === 'person') {
-    const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in a ${colorName(o.color)} top`;
+    const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in ${aOr(colorName(o.color))} top`;
     return /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? e : `${o.name} (${e})`;
   }
-  if (o.type === 'car') return `a ${colorName(o.color)} ${o.opts.convertible ? 'convertible' : 'car'}`;
+  if (o.type === 'car') return o.opts.police ? `a police ${o.opts.convertible ? 'convertible' : 'car'}` : `${aOr(colorName(o.color))} ${o.opts.convertible ? 'convertible' : 'car'}`;
+  if (o.type === 'van') return `${aOr(colorName(o.color))} van`;
   return 'the ' + kindLabel(o);
 }
 const theOf = s => s.replace(/^an? /, 'the ');
-const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around' };
-const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around' };
+const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone' };
+const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone' };
 const MOVE_WORDS = { 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'subtle move': 'drifts subtly' };
 /* where a world point lands in the frame at time t: x and y from -1 to 1, in front of the lens or not, and whether it is in shot */
 function frameOf(pt, t) {
@@ -5575,7 +5897,7 @@ function shotLead(t) {
 function sceneLine(times) {
   const counts = {};
   for (const o of state.objects) {
-    if (o.visible === false || ['person', 'car', 'mark', 'plane', 'image', 'model'].includes(o.type) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
+    if (o.visible === false || ['person', 'car', 'van', 'mark', 'plane', 'road', 'image', 'model'].includes(o.type) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
     const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
   }
   const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
@@ -5616,25 +5938,26 @@ function writePrompt() {
   }
   if (mountObj()) line += `, mounted on ${theOf(describeObj(mountObj()))}`;
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
+  else if ((cam.natural || 0) > 0.05) line += ', with the slight natural float and tremor of a real camera';
   out.push(line + '.');
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   for (const o of state.objects) {
-    if (o.visible === false || (o.type !== 'person' && o.type !== 'car')) continue;
+    if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
     const a = frameOf(bodyPoint(o, 0), 0), b = frameOf(bodyPoint(o, end), end);
     if (!a.inFrame && !b.inFrame && !(o.keys.length > 1) && !(o.acts && o.acts.length)) continue;
     const d = describeObj(o), par = parentOf(o);
     let s = d[0].toUpperCase() + d.slice(1);
     const moves = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
-    if (o.type === 'car') s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
+    if (isVehicle(o)) s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else {
       const pose = o.opts.pose || 'stand';
-      if (par) s += ` rides in ${theOf(describeObj(par))}`;
+      if (par) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
-        const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t;
-        s += ` ${DOES[poseAt(o, (L + G) / 2)] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}`;
+        const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
+        s += ` ${DOES[mid] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${mid === 'walkphone' ? ', on the phone' : ''}`;
         if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
       } else s += ` ${DOES[pose] || 'stands'}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
-      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || act.pose}`;
+      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()}`;
       s += faceWords(o, 0, !moves && !par);
     }
     out.push(s + '.');
@@ -5705,9 +6028,11 @@ function exportChange(aspect = null) {
     selectRow('Size', SIZES.map(([v, l]) => [String(v), l]), () => String(s.size), v => { s.size = +v; changed(true, true); }),
     h('div', { class: 'lbl', style: 'width:auto;margin:8px 0 5px' }, 'Render style'),
     h('div', { class: 'stylechips' }, STYLES.map(([k, l, d, bg]) => h('button', { class: s.style === k ? 'on' : '', title: d, onclick: () => { s.style = k; changed(true, true); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), l))),
-    check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }));
+    check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }),
+    aspect ? null : check('Motion blur', () => s.motionBlur, v => { s.motionBlur = v; changed(true, true); }),
+    aspect ? null : h('p', { class: 'note keep', style: 'margin:2px 0 0' }, 'Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
-  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}`), tog), fmt };
+  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}` + (!aspect && s.motionBlur ? ' · Motion blur' : '')), tog), fmt };
 }
 function propsExport(p) {
   if (isStill()) return propsExportStill(p);
@@ -6735,6 +7060,87 @@ function renderExportFrame(r, t, w, hh) {
   exportingRender = true;
   try { shotPass(r, w, hh); } finally { exportingRender = false; }
 }
+/* ---- motion blur (settings.motionBlur; the offline MP4 and Every shot only): a frame is the average of BLUR_N full draws spread evenly over
+   half the frame's time (a 180 degree shutter), centred on the frame's time and kept inside the shot. Each moment is drawn onto the export
+   canvas exactly as a sharp frame is (people, cars, lights, the camera's layers, depth of field, tone mapping, the location photo), copied into
+   a texture, turned back into linear light and added into a half-float buffer on the graphics card; the average goes back onto the canvas in
+   its sRGB encoding, so a still scene comes out as the sharp frame. Without float render targets the same average is summed on the CPU from
+   the read-back pixels (slower, same picture). makeBlur's buffers live for one export: dispose() at its end, also on cancel, failure and a lost
+   context. Stills, the frame pack, the contact sheet and the real-time WebM fallback never use it. */
+const BLUR_N = 16, BLUR_SHUTTER = 0.5;
+const blurTimes = (t, fps) => { const end = lastT(); return Array.from({ length: BLUR_N }, (_, k) => clamp(t + ((k + 0.5) / BLUR_N - 0.5) * BLUR_SHUTTER / fps, 0, end)); };
+const SRGB_GLSL = `
+  vec3 toLin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+  vec3 toSrgb(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }`;
+const BLUR_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+/* one moment, from the canvas copy into the buffer (added, 1/BLUR_N each) */
+const blurAddMat = new THREE.ShaderMaterial({ uniforms: { tFrame: { value: null } }, vertexShader: BLUR_VS, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending,
+  fragmentShader: SRGB_GLSL + `uniform sampler2D tFrame; varying vec2 vUv; void main(){ gl_FragColor = vec4(toLin(texture2D(tFrame, vUv).rgb) * ${(1 / BLUR_N).toFixed(6)}, 1.0); }` });
+/* the result onto the canvas: the linear buffer encoded to sRGB, or (uRaw, the CPU path) already encoded bytes as they are */
+const blurOutMat = new THREE.ShaderMaterial({ uniforms: { tAcc: { value: null }, uRaw: { value: 0 } }, vertexShader: BLUR_VS, depthTest: false, depthWrite: false, toneMapped: false,
+  fragmentShader: SRGB_GLSL + 'uniform sampler2D tAcc; uniform float uRaw; varying vec2 vUv; void main(){ vec3 c = texture2D(tAcc, vUv).rgb; gl_FragColor = vec4(uRaw > 0.5 ? c : toSrgb(c), 1.0); }' });
+const blurQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blurAddMat); blurQuad.frustumCulled = false;
+const blurScene = new THREE.Scene(); blurScene.add(blurQuad);
+let blurForce = null, blurLast = '', blurLive = 0; /* tests: blurForce 'cpu' takes the fallback, 'incomplete' acts as a driver whose half-float target is not complete; blurLast is the path the last blurred frame took; blurLive counts buffers not yet disposed */
+const sRGBtoLin = Array.from({ length: 256 }, (_, i) => { const v = i / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+function makeBlur(r, w, hh) {
+  const ext = r.extensions;
+  let gpu = blurForce !== 'cpu' && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'));
+  const nearest = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
+  let acc = null, fb = null, sum = null, px = null, out = null, tex = null, live = true;
+  if (gpu) {
+    acc = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, depthBuffer: false, ...nearest });
+    /* the extension alone is not trusted: a driver may still refuse a half-float target, which would give black frames. Bind it once and
+       ask; if it is not complete, take the CPU path. blurForce 'incomplete' (tests) acts as such a driver. */
+    const gl = r.getContext(), keep = r.getRenderTarget(); let whole = false;
+    try { r.setRenderTarget(acc); whole = blurForce !== 'incomplete' && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; } catch (e) { whole = false; } finally { r.setRenderTarget(keep); }
+    if (whole) fb = new THREE.FramebufferTexture(w, hh);
+    else { try { acc.dispose(); } catch (e) { } acc = null; gpu = false; }
+  }
+  if (!gpu) { sum = new Float32Array(w * hh * 3); px = new Uint8Array(w * hh * 4); out = new Uint8Array(w * hh * 4); tex = new THREE.DataTexture(out, w, hh); Object.assign(tex, nearest); }
+  blurLive++;
+  const show = (t, raw) => {
+    try { blurOutMat.uniforms.tAcc.value = t; blurOutMat.uniforms.uRaw.value = raw; blurQuad.material = blurOutMat; r.setRenderTarget(null); r.setViewport(0, 0, w, hh); r.render(blurScene, dofCam); }
+    finally { blurQuad.material = blurAddMat; blurOutMat.uniforms.tAcc.value = null; }
+  };
+  return {
+    frame(t, fps) {
+      const times = blurTimes(t, fps);
+      if (gpu) {
+        const keepC = r.getClearColor(new THREE.Color()), keepA = r.getClearAlpha(), keepAuto = r.autoClear;
+        r.setRenderTarget(acc); r.setClearColor(0x000000, 0); r.clear(true, false, false); r.setClearColor(keepC, keepA); r.setRenderTarget(null);
+        try {
+          for (const tk of times) {
+            renderExportFrame(r, tk, w, hh);
+            r.setRenderTarget(null); r.copyFramebufferToTexture(fb);
+            blurAddMat.uniforms.tFrame.value = fb; r.autoClear = false; r.setRenderTarget(acc); r.render(blurScene, dofCam);
+            r.autoClear = keepAuto; r.setRenderTarget(null);
+          }
+        } finally { r.autoClear = keepAuto; r.setRenderTarget(null); }
+        show(acc.texture, 0);
+      } else {
+        const gl = r.getContext(), n = w * hh; sum.fill(0);
+        for (const tk of times) {
+          renderExportFrame(r, tk, w, hh); r.setRenderTarget(null);
+          gl.readPixels(0, 0, w, hh, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          for (let i = 0, j = 0; i < n; i++, j += 3) { const q = i * 4; sum[j] += sRGBtoLin[px[q]]; sum[j + 1] += sRGBtoLin[px[q + 1]]; sum[j + 2] += sRGBtoLin[px[q + 2]]; }
+        }
+        for (let i = 0, j = 0; i < n; i++, j += 3) {
+          const q = i * 4;
+          for (let c = 0; c < 3; c++) { const x = clamp(sum[j + c] / BLUR_N, 0, 1); out[q + c] = Math.round(255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)); }
+          out[q + 3] = 255;
+        }
+        tex.needsUpdate = true; show(tex, 1);
+      }
+      blurLast = gpu ? 'gpu' : 'cpu';
+    },
+    dispose() {
+      if (!live) return; live = false; blurLive--;
+      for (const x of [acc, fb, tex]) if (x) { try { x.dispose(); } catch (e) { } }
+      blurOutMat.uniforms.tAcc.value = null; blurAddMat.uniforms.tFrame.value = null;
+    },
+  };
+}
 function canvasBlob(c, type = 'image/png') { return new Promise(res => c.toBlob(res, type)); }
 const nameFrom = parts => [pref('filePrefix'), ...parts, pref('dateStamp') ? stamp() : null].filter(Boolean).join('-').replace(/[\\/:*?"<>|\s]+/g, '_');
 const outName = (...parts) => nameFrom([shotName(), ...parts]);
@@ -6862,7 +7268,7 @@ async function exportVideo(opts = {}) {
   const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '' }); return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   const saveT = T;
-  let enc = null, vf = null; /* closed in finally if the loop fails (C8) */
+  let enc = null, vf = null, blur = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only */
   try {
     setPlaying(false); setExportLock(true);
     const { w, h: hh } = exportSize(), fps = state.settings.fps, N = frames();
@@ -6874,14 +7280,15 @@ async function exportVideo(opts = {}) {
       let encErr = null;
       enc = new VideoEncoder({ output: (ch, meta) => muxer.addVideoChunk(ch, meta), error: e => { encErr = e; } });
       try { enc.configure(cfg); } catch (e) { e.mp4 = true; throw e; }
+      if (state.settings.motionBlur === true) blur = makeBlur(r, w, hh);
       for (let i = 0; i < N; i++) {
         if (exCancel) break; if (encErr) { encErr.mp4 = true; throw encErr; }
         if (r.getContext().isContextLost()) throw new Error('Graphics context lost');
-        renderExportFrame(r, i / fps, w, hh);
+        if (blur) blur.frame(i / fps, fps); else renderExportFrame(r, i / fps, w, hh);
         vf = new VideoFrame(r.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
         enc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); vf = null;
         while (enc.encodeQueueSize > 6) await new Promise(res => setTimeout(res, 2));
-        if (i % 2 === 0) { exProgress((i + 1) / N, `Rendering frame ${i + 1} of ${N}…`); await new Promise(res => setTimeout(res, 0)); }
+        if (blur || i % 2 === 0) { /* a blurred frame takes 16 draws: the count (frames, not moments) and Cancel get a turn after each */ exProgress((i + 1) / N, `Rendering frame ${i + 1} of ${N}…`); await new Promise(res => setTimeout(res, 0)); }
       }
       if (exCancel) { try { enc.close(); } catch (e) { } toast('Export cancelled'); outcome = 'cancel'; return; }
       exProgress(1, 'Finishing the MP4…');
@@ -6923,6 +7330,7 @@ async function exportVideo(opts = {}) {
   } finally {
     if (vf) { try { vf.close(); } catch (e) { } }
     if (enc && enc.state !== 'closed') { try { enc.close(); } catch (e) { } }
+    if (blur) blur.dispose();
     if (exCancel) exProgress(0, '');
     exporting = false; exCancel = false; $('#exCancel').hidden = true; setTime(saveT, false); applyAll(T); setExportLock(false);
     if (!$('#mExport').classList.contains('hidden')) exEnd(outcome, failMsg, !opts.batch || opts.batch.i === opts.batch.n - 1); /* focus stays in the window (M8) */
@@ -7147,7 +7555,8 @@ function tourFromDialog(modalId, kind, firstRun) {
 function wireTourDialogs() {
   const W = TOUR_COPY.welcome, H = TOUR_COPY.helpPage;
   $('#mTourT').textContent = W.title;
-  $('#tourQuick').textContent = W.quick; $('#tourHands').textContent = W.hands; $('#tourNo').textContent = W.notNow;
+  $('#tourDemo').textContent = W.demo; $('#tourQuick').textContent = W.quick; $('#tourHands').textContent = W.hands; $('#tourNo').textContent = W.notNow;
+  $('#tourDemo').onclick = () => { tourAsk = false; closeModal($('#mTour')); openDemo({ firstRun: true }); }; /* the demo takes the place of the starter picker */
   $('#tourQuick').onclick = () => tourFromDialog('mTour', 'basic', true);
   $('#tourHands').onclick = () => tourFromDialog('mTour', 'hands', true);
   $('#tourNo').onclick = () => closeModal($('#mTour'));
@@ -7376,7 +7785,7 @@ function writeLibrary(list) {
 function setItemOf(o, tr, cx, cz) {
   const opts = clone(o.opts || {});
   delete opts.seated; delete opts.asset; if (opts.lookAt && opts.lookAt !== 'camera') delete opts.lookAt;
-  if (opts.pose === 'sit' && o.opts.seated) opts.pose = 'stand';
+  if (sitPose(opts.pose) && o.opts.seated) opts.pose = 'stand';
   return { type: o.type, name: o.name, color: o.color, opts, base: { p: [r4(tr.p[0] - cx), r4(tr.p[1]), r4(tr.p[2] - cz)], r: tr.r.map(r4), s: tr.s.map(r4) } };
 }
 function saveSet(name, objs) {
@@ -7410,6 +7819,7 @@ function placeSet(set) {
     const o = makeObject(it.type, [at[0] + it.base.p[0], it.base.p[1], at[2] + it.base.p[2]]);
     o.color = typeof it.color === 'string' ? it.color : o.color; o.opts = clone(it.opts); o.base.r = it.base.r.slice(); o.base.s = it.base.s.slice();
     if (gid) o.grp = gid;
+    if (it.type === 'car') o.opts.cockpit = 1; /* a car from a set saved before the cockpit is a new car now (its riders were left out of the set) */
     if (it.type === 'mark') { o.opts.letter = nextMarkLetter(); o.name = 'Mark ' + o.opts.letter; }
     else if (it.type === 'person' && /^Person/.test(String(it.name || 'Person'))) o.name = nextName(BODIES[bodyOf(o)].label);
     else o.name = nextName(String(it.name || catalogOf(it.type).label).replace(/\s+\d+$/, '') || catalogOf(it.type).label);
@@ -7597,6 +8007,8 @@ function wire() {
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
   $('#pipFrame').onclick = () => navView('camera');
   $('#bPlay').onclick = () => { if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
+  /* the user touched something while the demo plays (a click, a key): it is just a project now, so its end says nothing */
+  for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { demoWatching = false; }, true);
   $('#bStart').onclick = () => setTime(0);
   $('#bEnd').onclick = () => setTime(lastT());
   $('#bPrevKey').onclick = () => jumpKey(-1); $('#bNextKey').onclick = () => jumpKey(1);
@@ -8072,7 +8484,7 @@ function boot() {
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
-  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { tourAsk = true; openModal('mTour'); } }, 400);
+  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { tourAsk = true; firstRunRev = editRev; openModal('mTour'); } }, 400);
   /* photos and models come from IndexedDB (async); legacy autosaves carry them inline */
   if (broken) idb.noPrune = true; /* the broken autosave's files may live only in IndexedDB */
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */
@@ -8106,7 +8518,13 @@ function boot() {
   });
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
-  window.__shotref = { toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null }; }, ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+  window.__shotref = { floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+    clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
+      const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
+      for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
+      return best;
+    },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, syncScene, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
@@ -8131,10 +8549,12 @@ function boot() {
         ck: marks(ckPts), op: marks(opPts), camPath: camPath.line.visible, camPathOpacity: camPath.line.material.opacity, pathLabels: Object.values(pathLbls).filter(e => e.style.display !== 'none').map(e => e.textContent) };
     },
     sunInfo: () => ({ castShadow: sun.castShadow, radius: sun.shadow.radius, intensity: sun.intensity, color: '#' + sun.color.getHexString(), gizmo: { visible: sunGrp.visible, pos: sunGrp.position.toArray() } }),
-    shotPixels: (t, w = 240) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
+    blurInfo: () => ({ path: blurLast, live: blurLive }), blurPath: force => { blurForce = force; },
+    shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
     addPerson, sitPerson, standPerson, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
+    joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     tiles: () => ({ n: Object.keys(TILE_PICS).length }),
     renderStats: () => ({ shadows: renderer.shadowMap.enabled, pixelRatio: renderer.getPixelRatio(), split: splitOn(), frame: renderer.info.render.frame, calls: renderer.info.render.calls, draws: drawCount, lastDraw, lastAsync, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }) };

@@ -9,8 +9,12 @@
  * Only ever adds or repairs fields, so files stay readable by older ShotRef builds.
  */
 import { cleanClouds } from './sky.js';
+import { NATURAL_MAX } from './motion.js';
+export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
+/* metres the convertible's seats went down when it got a cockpit; older riders are moved down by this once (see normalizeProject) */
+export const COCKPIT_DROP = 0.4;
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -61,6 +65,8 @@ function cleanCamera(c, defaults, ids) {
     feel: FEELS.includes(c.feel) ? c.feel : (dc.feel || 'gentle'),
     dof: cleanDof(c.dof, isObj(dc.dof) ? dc.dof : {}),
     shake: num(c.shake, 0),
+    natural: clampN(c.natural, 0, NATURAL_MAX, 0),
+    lag: clampN(c.lag, 0, LAG_MAX, 0),
     lookAtId: has(ids, c.lookAtId) ? String(c.lookAtId) : null,
     follow: c.follow === true,
   };
@@ -124,7 +130,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('body' in op && !BODIES.includes(op.body)) delete op.body;
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
-    for (const k of ['free', 'convertible']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
+    for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
   }
   /* a ride-with parent chain must not loop: cut the link that closes a loop */
   const byId = new Map(st.objects.map(o => [o.id, o]));
@@ -137,6 +143,19 @@ export function normalizeProject(raw, defaults = {}) {
     }
   }
   if ('groups' in src) st.groups = groups;
+  /* the convertible's seats went down into a cockpit (the seat top from 1.1 to 0.7): a car from before that gets the cockpit flag,
+     and if it is a convertible, the people sitting in it and riding on it come down by the same drop. Runs once: the flag stays. */
+  for (const car of st.objects) {
+    if (car.type !== 'car' || car.opts.cockpit === 1) continue;
+    if (car.opts.convertible === true) for (const o of st.objects) {
+      if (o.type !== 'person' || o.opts.seated !== car.id || o.parent !== car.id) continue;
+      const down = p => { p[1] = Math.round((p[1] - COCKPIT_DROP) * 1e4) / 1e4; };
+      down(o.base.p);
+      for (const k of o.keys) down(k.p);
+      if (o.acts) for (const a of o.acts) if (a.at) down(a.at.p); /* a seat taken through a pose change, stored like the keys */
+    }
+    car.opts.cockpit = 1;
+  }
 
   /* camera */
   st.camera = cleanCamera(src.camera, defaults, ids);
@@ -187,6 +206,8 @@ export function normalizeProject(raw, defaults = {}) {
   /* a file without softness keeps the old shadow edge (radius 2 = 1/6); a new scene uses 0.3 */
   ss.shadowSoft = clampN(isObj(src.settings) ? src.settings.shadowSoft : undefined, 0, 1, 1 / 6); /* read from the raw file: the defaults would fill in 0.3 */
   if ('tod' in ss) ss.tod = clampN(ss.tod, 5, 20, 14);
+  /* motion blur in video exports: only true turns it on (a file without it exports sharp, as before) */
+  ss.motionBlur = ss.motionBlur === true;
   /* clouds: read from the raw file, so an old file opens clear instead of taking the new-scene Few */
   ss.clouds = cleanClouds(isObj(src.settings) ? src.settings.clouds : undefined);
 
@@ -255,10 +276,12 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
     const at = new Map((Array.isArray(p.keys) ? p.keys : []).map(k => [k.t, k.r]));
     return (Array.isArray(o.keys) ? o.keys : []).some(k => at.has(k.t) && !same(at.get(k.t), k.r));
   };
-  const moved = B.filter(o => { const p = inA.get(o.id); return !same(p.base, o.base) || !same(p.keys, o.keys); });
+  /* a car whose settings changed (its top) moves the people sitting in it along: that is the car's change, not a move */
+  const carted = o => { const c = inB.get(seatOf(o)); return !!c && !same(inA.get(c.id).opts, c.opts); };
+  const moved = B.filter(o => { const p = inA.get(o.id); return (!same(p.base, o.base) || !same(p.keys, o.keys)) && !carted(o); });
   if (moved.length) return many(moved, moved.every(o => turnedObj(inA.get(o.id), o)) ? 'turn' : 'move');
   for (const o of B) {
-    const p = inA.get(o.id); if (same(p, o)) continue;
+    const p = inA.get(o.id); if (same(p, o) || carted(o)) continue;
     if (!same(p.acts, o.acts)) return 'pose change for ' + (o.name || 'item');
     if (!same(p.opts && p.opts.lookAt, o.opts && o.opts.lookAt)) return 'eyeline for ' + (o.name || 'item');
     return 'change ' + (o.name || 'item');

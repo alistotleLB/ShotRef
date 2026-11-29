@@ -3073,7 +3073,7 @@ check('mount: the Camera panel has Mount on; the object menu can mount the camer
   await p.selectOption('#props select[data-role="mount"]', car); await settle(p, 300);
   ok((await stateOf(p)).camera.mount === car, 'Mount on Taxi');
   await p.evaluate(i => { const S = window.__shotref; S.setMount(null); S.select(i); S.setView('editor'); }, car); await settle(p, 300);
-  const xy = await proj3(p, 0, 0.9, 0);
+  const xy = await proj3(p, 0, 0.6, 1.3); /* on the bonnet: the windows are see-through now, and a click on one reaches whoever is behind it (here the starter scene's man, who stands where the car was put) */
   await rightClick(p, ...xy); await settle(p, 200);
   const labels = await menuLabels(p);
   ok(labels && labels.some(l => /^Mount camera on this/.test(l)), 'menu: ' + JSON.stringify(labels));
@@ -3088,11 +3088,12 @@ check('cars: a convertible has two seats and an open top; sitting in it makes th
   const car = await mkObj(p, 'car', [3, 0, 3], { name: 'Roadster' });
   await p.evaluate(i => { const S = window.__shotref; S.select(i); }, car); await settle(p, 300);
   ok(/Convertible \(open top\)/.test(await p.textContent('#props')), 'the car panel offers Convertible (open top)');
-  ok(await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1)) === null, 'a closed car has no seats');
+  const closedSeat = await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1));
+  ok(closedSeat && Math.abs(closedSeat.w.top - 0.48) < 0.01, 'a closed car has its own lower seats (0.48): ' + JSON.stringify(closedSeat && closedSeat.w));
   await p.click('#props label:has-text("Convertible")'); await settle(p, 300);
   ok((await objOf(p, car)).opts.convertible === true, 'convertible on');
   const seat = await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1));
-  ok(seat && Math.abs(seat.w.x - 3.4) < 0.05 && Math.abs(seat.w.z - 2.72) < 0.05 && Math.abs(seat.w.top - 1.1) < 0.01, 'front-left seat: ' + JSON.stringify(seat && seat.w));
+  ok(seat && Math.abs(seat.w.x - 3.4) < 0.05 && Math.abs(seat.w.z - 2.72) < 0.05 && Math.abs(seat.w.top - 0.7) < 0.01, 'front-left seat (down in the cockpit): ' + JSON.stringify(seat && seat.w));
   await shotPng(p, 'e-convertible.png');
   await p.evaluate(a => { const S = window.__shotref, c = S.state.objects.find(x => x.id === a[1]), m = S.state.objects.find(x => x.id === a[0]); m.keys = []; S.sitPerson(m, S.freeSeat(c, m)); }, [man, car]);
   let o = await objOf(p, man);
@@ -3108,13 +3109,13 @@ check('cars: a convertible has two seats and an open top; sitting in it makes th
   noErrors(p);
 });
 
-check('cars: the right-click menu offers "Sit <person> here" on a convertible but not on a closed car', async ({ open }) => {
+check('cars: the right-click menu offers "Sit <person> here" on a convertible and on a closed car', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const car = await mkObj(p, 'car', [3, 0, 3]);
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
   const xy = await proj3(p, 3, 0.6, 3);
   await rightClick(p, ...xy); await settle(p, 200);
-  ok(!(await menuLabels(p)).some(l => /^Sit /.test(l)), 'a closed car has no Sit item');
+  ok((await menuLabels(p)).some(l => /^Sit /.test(l)), 'a closed car has no Sit item');
   await p.keyboard.press('Escape');
   await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(x => x.id === i).opts.convertible = true; S.changed(true, true); }, car); await settle(p, 300);
   await rightClick(p, ...xy); await settle(p, 200);
@@ -3198,7 +3199,7 @@ check('artifact files: parent, free, mount and convertible shapes open and rende
   ok(Math.abs(by('Cup').base.p[1] - 0.77) < 0.03, 'the cup rests on the table: ' + by('Cup').base.p);
   ok(Math.abs(by('Crate').base.p[1] - 2) < 0.01 && by('Crate').opts.free === true, 'a crate saved in the air stays there and becomes Can float (opening never moves things): ' + by('Crate').base.p);
   const dw = await p.evaluate(i => { const S = window.__shotref; S.setT(2); S.applyAll(2); return S.viewOf(i).p; }, by('Driver').id);
-  ok(near(dw, [5.72, 0.726, -0.4], 0.05), 'the driver is in the seat of the moving car at 2 s (car at 6,0,0 turned 90): ' + dw);
+  ok(near(dw, [5.72, 0.326, -0.4], 0.05), 'the driver is in the seat of the moving car at 2 s (car at 6,0,0 turned 90; saved at 0.726 on the old deck, moved down into the cockpit on opening): ' + dw);
   const cam = await p.evaluate(() => window.__shotref.evalCam(2));
   ok(near(cam.p, [10, 1.5, 3], 0.05), 'the mounted camera is with the car: ' + cam.p);
   ok(await p.evaluate(i => window.__shotref.viewOf(i).wheels.length, by('Roadster').id) === 4, 'the wheels are built');
@@ -5428,7 +5429,7 @@ check('Help heading in the gear menu starts both tours; Quick start page has bot
   await p.click('#bMenu');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
   ok(m.head.includes('Help'), 'no Help heading: ' + m.head);
-  ok(m.cmds.join() === 'advanced,settings,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(m.cmds.join() === 'advanced,settings,demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
@@ -11894,5 +11895,1670 @@ check('wheel zoom: an item under the pointer is zoomed towards, and the view sti
   ok(c.r <= 400 + 1e-6 && c.len <= 1500, 'the view went ' + c.len.toFixed(0) + ' m from the middle of the stage (pivot ' + c.r.toFixed(0) + ' m away): the scene is lost');
   const o = await p.evaluate(() => { const S = window.__shotref, r = document.querySelector('#vp').getBoundingClientRect(), xy = S.project(0, 0, 0); return xy[0] >= r.left && xy[0] <= r.right && xy[1] >= r.top && xy[1] <= r.bottom; });
   ok(o, 'the middle of the stage is no longer in the picture after zooming all the way out');
+  noErrors(p);
+});
+
+/* ---------------- street props: van, traffic light, cone, barrier, road ---------------- */
+check('new props: van, traffic light, cone, barrier and road can be added, saved and reopened', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  const want = [['van', 'Van', 2.5, 0.05], ['trafficlight', 'Traffic light', 3.6, 0.6], ['tcone', 'Traffic cone', 0.7, 0.05], ['barrier', 'Road barrier', 1.0, 0.05], ['road', 'Road', 0.016, 0.05]];
+  const ids = [];
+  for (let i = 0; i < want.length; i++) ids.push(await mkObj(p, want[i][0], [i * 8, 0, 0]));
+  await settle(p, 400);
+  for (let i = 0; i < want.length; i++) {
+    const [type, label, h, tol] = want[i], v = await viewOf(p, ids[i]), o = await objOf(p, ids[i]);
+    ok(o.name === label + ' 1', type + ' is named "' + o.name + '", want "' + label + ' 1"');
+    if (type === 'road') ok(v.size[1] < 0.05 && v.size[0] > 7.9 && v.size[2] > 19.9, 'road is a flat strip 8 x 20: ' + JSON.stringify(v.size));
+    else if (type === 'trafficlight') ok(v.size[1] >= h && v.size[1] < h + tol, 'traffic light is ' + v.size[1] + ' m high');
+    else ok(Math.abs(v.size[1] - h) < tol, type + ' is ' + v.size[1] + ' m high, want ' + h);
+  }
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'street.shotref.json', text);
+  const got = JSON.stringify((await stateOf(p)).objects.map(o => [o.type, o.name])), exp = JSON.stringify(want.map(w => [w[0], w[1] + ' 1']));
+  ok(got === exp, 'the five props did not survive: ' + got);
+  noErrors(p);
+});
+
+check('a van rolls its wheels and turns along its path', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const van = await mkObj(p, 'van', [0, 0, 0]);
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i); c.opts.faceTravel = true;
+    c.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [0, 0, 20], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, van);
+  const v0 = await viewOf(p, van, 0), v1 = await viewOf(p, van, 2);
+  ok(v0.wheels && v0.wheels.length === 4 && v0.wheels.filter(w => w.front).length === 2, 'four wheels, two of them front');
+  const rad = 0.42; /* the van's wheel radius */
+  ok(Math.abs(v1.wheels[0].spin - 20 / rad) < 20 / rad * 0.02, 'rolled 20 m: ' + v1.wheels[0].spin + ', want ' + 20 / rad);
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i);
+    c.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1, p: [0, 0, 10], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [10, 0, 20], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [30, 0, 22], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, van);
+  const a = await viewOf(p, van, 0.5), b = await viewOf(p, van, 2.8);
+  ok(Math.abs(a.yaw) < 15 && b.yaw > 50, 'the yaw follows the curve: ' + a.yaw + ' then ' + b.yaw);
+  noErrors(p);
+});
+
+check('people walk on a road at its height, stretched or not', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await mkObj(p, 'road', [0, 0, 0], { base: { s: [1.25, 1, 4] } });
+  const girl = await mkObj(p, 'person', [0, 0, -50]);
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i);
+    c.keys = [{ t: 0, p: [0, 0, -50], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [4, 0, 30], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [20, 0, 60], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, girl);
+  await settle(p, 800);
+  const ys = (await objOf(p, girl)).keys.map(k => k.p[1]);
+  ok(ys[0] === 0 && ys[3] === 0, 'off the road they stand on the floor: ' + JSON.stringify(ys));
+  ok(ys[1] >= 0.012 && ys[1] <= 0.02 && ys[2] >= 0.012 && ys[2] <= 0.02, 'on the road (even stretched) they stand at its height: ' + JSON.stringify(ys));
+  noErrors(p);
+});
+
+check('new props render in clay, depth and normal styles', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.base = { p: [0, 3, 18], tg: [0, 1, 0], f: 28, roll: 0, fd: 18 }; S.changed(true, true); });
+  const count = () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0); out[st] = Array.from(S.shotPixels(0, 240)); } return out; });
+  const empty = await count();
+  const at = [['van', -7.5], ['trafficlight', -3.5], ['tcone', 0], ['barrier', 2.5], ['road', 7]];
+  for (const [t, x] of at) await mkObj(p, t, [x, 0, 0]);
+  await settle(p, 300);
+  const full = await count();
+  for (const st of Object.keys(full)) {
+    let n = 0; for (let i = 0; i < full[st].length; i += 4) if (full[st][i] !== empty[st][i] || full[st][i + 1] !== empty[st][i + 1] || full[st][i + 2] !== empty[st][i + 2]) n++;
+    ok(n > 200, st + ': the props changed only ' + n + ' pixels');
+  }
+  noErrors(p);
+});
+
+/* ---------------- police lights on a car ---------------- */
+const lampsAt = (p, id, t) => p.evaluate(a => { const S = window.__shotref; S.setT(a[1]); S.applyAll(S.T); return S.viewOf(a[0]).lights; }, [id, t]);
+check('police lights: a roof bar that flashes with shot time, the same at the same time', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const car = await mkObj(p, 'car', [0, 0, 0]);
+  ok(await p.evaluate(i => window.__shotref.viewOf(i).lights, car) === null, 'a car has no lights bar until asked');
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  ok(/Police lights/.test(await p.textContent('#props')), 'the car panel offers Police lights');
+  await p.click('#props label:has-text("Police lights")'); await settle(p, 300);
+  ok((await objOf(p, car)).opts.police === true, 'police on');
+  const a = await lampsAt(p, car, 0.1), b = await lampsAt(p, car, 0.3);
+  ok(a && a.length === 2 && a[0] > 1 && a[1] < 0.5, 'at 0.1 s the left (red) lamp is lit: ' + JSON.stringify(a));
+  ok(b && b.length === 2 && b[1] > 1 && b[0] < 0.5, 'at 0.3 s the right (blue) lamp is lit: ' + JSON.stringify(b));
+  const px = () => p.evaluate(() => { const S = window.__shotref; S.setT(0.1); S.applyAll(0.1); return Array.from(S.shotPixels(0.1, 240)).join(','); });
+  const before = await px(); await lampsAt(p, car, 5); const again = await px();
+  ok(before === again, 'the picture at 0.1 s changed after seeking away and back');
+  ok((await lampsAt(p, car, 0.1))[0] === a[0], 'the same time gave a different lamp state');
+  noErrors(p);
+});
+
+check('police lights survive save and reopen, and undo removes the bar', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const car = await mkObj(p, 'car', [0, 0, 0], { opts: { police: true, convertible: true } });
+  await p.evaluate(() => window.__shotref.syncScene()); await settle(p, 300);
+  ok((await lampsAt(p, car, 0.1)).length === 2, 'the bar is built on a convertible');
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'police.shotref.json', text); await settle(p, 400);
+  const id = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  ok((await objOf(p, id)).opts.police === true, 'police did not survive reopening');
+  ok((await lampsAt(p, id, 0.1)).length === 2, 'the bar is gone after reopening');
+  const bad = text.replace('"police":true', '"police":"yes"');
+  ok(bad !== text, 'test setup: the saved file has no "police":true');
+  await openFile(p, 'police2.shotref.json', bad); await settle(p, 400);
+  const id2 = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  ok(!('police' in (await objOf(p, id2)).opts), 'a non-boolean police was kept');
+  await openFile(p, 'police3.shotref.json', text); await settle(p, 400);
+  const id3 = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  await p.evaluate(i => window.__shotref.select(i), id3); await settle(p, 300);
+  await p.click('#props label:has-text("Police lights")'); await settle(p, 300);
+  ok((await objOf(p, id3)).opts.police === false && await p.evaluate(i => window.__shotref.viewOf(i).lights, id3) === null, 'switching off did not remove the bar');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 400);
+  ok((await objOf(p, id3)).opts.police === true && (await lampsAt(p, id3, 0.1)).length === 2, 'undo did not bring the bar back');
+  noErrors(p);
+});
+
+check('police lights render in clay, depth and normal styles', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.base = { p: [0, 3, 9], tg: [0, 1.2, 0], f: 40, roll: 0, fd: 9 }; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0]); await settle(p, 300);
+  const all = () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['shaded', 'clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0.1); out[st] = Array.from(S.shotPixels(0.1, 240)); } return out; });
+  const plain = await all();
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).opts.police = true; S.syncScene(); S.changed(true, true); }, car); await settle(p, 300);
+  const lit = await all();
+  for (const st of Object.keys(lit)) {
+    let n = 0; for (let i = 0; i < lit[st].length; i += 4) if (lit[st][i] !== plain[st][i] || lit[st][i + 1] !== plain[st][i + 1] || lit[st][i + 2] !== plain[st][i + 2]) n++;
+    ok(n > 30, st + ': the light bar changed only ' + n + ' pixels');
+  }
+  noErrors(p);
+});
+
+/* ---- poses Drive, Duck, Film and Walk on phone ---- */
+const poseBtnL = (p, label) => p.locator('#props .posegrid button').filter({ hasText: new RegExp('^' + label + '(moves|animated)?$') });
+const jointsOf = (p, id, t) => p.evaluate(a => { const S = window.__shotref; S.applyAll(a[1]); return S.joints(a[0]); }, [id, t]);
+const sitDriver = async (p) => { /* a convertible at (3,0,3) with a man in its driver's seat (x -0.4 in car space) */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [3, 0, 3], { opts: { convertible: true } }), man = await mkObj(p, 'person', [3, 0, 3]);
+  await p.evaluate(a => { const S = window.__shotref, m = S.state.objects.find(x => x.id === a[0]); m.keys = []; const seat = S.nearestSeat(2.6, 2.72, null, 0.3); S.sitPerson(m, seat); }, [man, car]);
+  await settle(p, 300);
+  return { car, man };
+};
+check('drive pose: a seated rider stays seated and keeps riding in the car', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  let o = await objOf(p, man);
+  ok(o.parent === car && o.opts.seated === car && o.opts.pose === 'sit', 'test setup: ' + JSON.stringify([o.parent, o.opts.seated, o.opts.pose]));
+  const sat = await jointsOf(p, man, 0);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  ok(await poseBtnL(p, 'Drive').count() === 1, 'no Drive button in the pose list');
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  o = await objOf(p, man);
+  ok(o.opts.pose === 'drive' && o.opts.seated === car && o.parent === car, 'driving at 0 s lost the seat: ' + JSON.stringify([o.opts.pose, o.opts.seated, o.parent]));
+  ok(await p.locator('#props button:has-text("Stand up")').count() > 0, 'a driver should still offer Stand up');
+  const drv = await jointsOf(p, man, 0);
+  ok(Math.abs(drv.pelvis[1] - sat.pelvis[1]) < 0.02 && Math.hypot(drv.pelvis[0] - sat.pelvis[0], drv.pelvis[2] - sat.pelvis[2]) < 0.02, 'the hips moved off the seat: ' + sat.pelvis + ' -> ' + drv.pelvis);
+  ok(drv.pelvis[1] > 0.75 && drv.pelvis[1] < 0.9, 'hips are not at the seat height: ' + drv.pelvis[1]);
+  /* both hands are on the wheel (centre x 2.6, y 1.07, z 3.22, radius 0.17) */
+  for (const h of [drv.lHand, drv.rHand]) {
+    const r = Math.hypot(h[0] - 2.6, h[1] - 1.07);
+    ok(Math.abs(r - 0.17) < 0.07 && Math.abs(h[2] - 3.22) < 0.1, 'a hand is not on the wheel: ' + h + ' (rim distance ' + r.toFixed(3) + ')');
+  }
+  ok(Math.abs(drv.lHand[0] - drv.rHand[0]) > 0.2 && Math.abs(drv.lHand[0] - drv.rHand[0]) < 0.4, 'hands should be about 0.3 m apart: ' + (drv.lHand[0] - drv.rHand[0]));
+  /* Sit at 0 s, Drive from 2 s: the seat stays */
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.opts.pose = 'sit'; S.changed(true, true); S.setT(2); }, man); await settle(p, 300);
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  o = await objOf(p, man);
+  ok(o.opts.pose === 'sit' && o.acts && o.acts.length === 1 && o.acts[0].pose === 'drive', 'no Drive action at 2 s: ' + JSON.stringify(o.acts));
+  ok(o.opts.seated === car && o.parent === car && o.acts[0].at, 'the action at 2 s lost the seat: ' + JSON.stringify([o.opts.seated, o.parent, o.acts[0].at]));
+  const later = await jointsOf(p, man, 3);
+  ok(Math.abs(later.pelvis[1] - sat.pelvis[1]) < 0.03 && Math.hypot(later.pelvis[0] - sat.pelvis[0], later.pelvis[2] - sat.pelvis[2]) < 0.03, 'at 3 s the driver left the seat: ' + later.pelvis);
+  /* the note under Stand up follows the pose at the playhead: Sitting at 0 s, Driving from 2 s */
+  const note = async t => { await p.evaluate(a => { const S = window.__shotref; S.setT(a[0]); S.select(a[1]); }, [t, man]); await settle(p, 300); /* select: the panel is rebuilt at the new playhead */ return p.locator('#props .btns:has(button:has-text("Stand up")) .note').innerText(); };
+  ok(/^Sitting on /.test(await note(0)) && /^Driving /.test(await note(3)), 'the seat note does not follow the playhead: ' + JSON.stringify([await note(0), await note(3)]));
+  noErrors(p);
+});
+
+check('drive pose: deleting the car stands the driver up', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
+  await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, car);
+  await p.keyboard.press('Delete'); await settle(p, 500);
+  const o = await objOf(p, man);
+  ok(o && o.opts.pose === 'stand' && !o.opts.seated, 'the driver should stand up when the car goes: ' + JSON.stringify([o && o.opts.pose, o && o.opts.seated]));
+  ok(Math.abs((await worldP(p, man, 0))[1]) < 0.01, 'the driver should stand on the floor: y ' + (await worldP(p, man, 0))[1]);
+  noErrors(p);
+});
+
+check('duck and film poses show in the pose list, save and reopen', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
+  const man = await mkObj(p, 'person', [0, 0, 0]);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  for (const l of ['Drive', 'Duck', 'Film', 'Walk on phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
+  const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
+  for (const [label, key] of [['Duck', 'duck'], ['Film', 'film']]) {
+    await poseBtnL(p, label).click(); await settle(p, 300);
+    ok((await objOf(p, man)).opts.pose === key, label + ' did not set the pose');
+    ok(Math.abs(await lowest()) < 0.02, label + ': the feet are off the floor: ' + await lowest());
+  }
+  await poseBtnL(p, 'Film').click(); await settle(p, 300);
+  const j = await jointsOf(p, man, 0);
+  ok(j.rHand[1] > j.head[1] - 0.1 && j.rHand[1] < j.head[1] + 0.2 && j.rHand[2] > j.head[2] + 0.25 && j.rHand[2] < j.head[2] + 0.5, 'Film: the phone hand is not in front of the face: hand ' + j.rHand + ' head ' + j.head);
+  await poseBtnL(p, 'Duck').click(); await settle(p, 300);
+  const d = await jointsOf(p, man, 0);
+  ok(d.head[1] < 1.5 && d.lHand[1] > d.head[1] - 0.05 && d.rHand[1] > d.head[1] - 0.05, 'Duck: crouched with the hands over the head: head ' + d.head + ' hands ' + d.lHand + ' ' + d.rHand);
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'duck.shotref.json', text); await settle(p, 400);
+  const id = (await stateOf(p)).objects.find(o => o.type === 'person').id;
+  ok((await objOf(p, id)).opts.pose === 'duck', 'the Duck pose did not survive reopening');
+  ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id)))) < 0.02, 'after reopening the feet are off the floor');
+  await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
+  await poseBtnL(p, 'Film').click(); await settle(p, 300);
+  const text2 = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  await openFile(p, 'film.shotref.json', text2); await settle(p, 400);
+  const id2 = (await stateOf(p)).objects.find(o => o.type === 'person').id;
+  ok((await objOf(p, id2)).opts.pose === 'film', 'the Film pose did not survive reopening');
+  ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id2)))) < 0.02, 'Film: after reopening the feet are off the floor');
+  noErrors(p);
+});
+
+check('walk on phone pose: walks like Walk with the phone held at the ear', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
+  const a = await mkObj(p, 'person', [0, 0, 0], { opts: { pose: 'walk' } }), b = await mkObj(p, 'person', [3, 0, 0], { opts: { pose: 'walkphone' } });
+  await p.evaluate(ids => { const S = window.__shotref; ids.forEach((i, n) => { const m = S.state.objects.find(x => x.id === i); m.keys = [{ t: 0, p: [3 * n, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [3 * n, 0, 6], r: [0, 0, 0], s: [1, 1, 1] }]; }); S.changed(true, true); }, [a, b]);
+  await settle(p, 300);
+  const at = (id, t) => p.evaluate(x => { const S = window.__shotref; S.applyAll(x[1]); return { s: S.soles(x[0]), r: S.rig(x[0]) }; }, [id, t]);
+  for (const t of [0.5, 1.3, 2.2]) {
+    const w = await at(a, t), q = await at(b, t);
+    const dx = q.s.map((s, i) => Math.hypot(s[0] - w.s[i][0] - 3, s[1] - w.s[i][1], s[2] - w.s[i][2]));
+    ok(Math.max(...dx) < 0.01, 'at ' + t + ' s the feet differ from Walk by ' + Math.max(...dx).toFixed(3) + ' m');
+    ok(Math.abs(q.r.rEl[0] * 180 / Math.PI) > 100, 'at ' + t + ' s the right elbow is only bent ' + Math.abs(q.r.rEl[0] * 180 / Math.PI).toFixed(0) + ' degrees');
+    ok(Math.abs(w.r.rEl[0] * 180 / Math.PI) < 60, 'test setup: plain Walk bends its elbow ' + Math.abs(w.r.rEl[0] * 180 / Math.PI).toFixed(0));
+  }
+  /* hardly moving along a path: it settles into On phone, the phone stays up */
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.keys = [{ t: 0, p: [3, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [3, 0, 0.06], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, b);
+  const still = await at(b, 1.5);
+  ok(Math.abs(still.r.rEl[0] * 180 / Math.PI) > 100, 'standing still the phone dropped: elbow ' + (still.r.rEl[0] * 180 / Math.PI).toFixed(0));
+  await p.evaluate(i => window.__shotref.select(i), b); await settle(p, 300);
+  ok(await poseBtnL(p, 'Walk on phone').count() === 1, 'no "Walk on phone" button in the pose list');
+  noErrors(p);
+});
+
+/* ---------------- Stormy cloud look and the street chase sample ---------------- */
+check('sky: the Stormy look is a chip, changes the sky, saves and reopens, and has its own words', async ({ open }) => {
+  const p = await open();
+  const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
+  await sky.getByRole('button', { name: 'Scattered', exact: true }).click(); await p.evaluate(() => __shotref.setClouds({ cover: 0.7 }));
+  const fluffy = await p.evaluate(() => { __shotref.setClouds({ look: 'fluffy', seed: 3 }); return Array.from(__shotref.shotPixels(1, 160)); });
+  await sky.getByRole('button', { name: 'Stormy', exact: true }).click();
+  ok((await p.evaluate(() => __shotref.state.settings.clouds.look)) === 'storm', 'the Stormy chip did not set the look');
+  ok(/Storm clouds/.test(await sky.innerText()), 'the sky note does not say Storm clouds: ' + await sky.innerText());
+  const storm = await p.evaluate(() => Array.from(__shotref.shotPixels(1, 160)));
+  let diff = 0, bad = 0; for (let i = 0; i < storm.length; i += 4) { if (Math.abs(storm[i] - fluffy[i]) + Math.abs(storm[i + 1] - fluffy[i + 1]) + Math.abs(storm[i + 2] - fluffy[i + 2]) > 30) diff++; if (storm[i + 3] !== 255) bad++; }
+  ok(diff > 400, 'the stormy sky looks like the fluffy one: only ' + diff + ' pixels differ');
+  ok(bad === 0, bad + ' pixels of the stormy sky are not solid');
+  ok(/Dark storm clouds/.test(await p.evaluate(() => __shotref.promptText())), 'the prompt does not name the storm clouds');
+  /* a clear sky stays clear: with no cloud, Stormy and Fluffy draw the same sky */
+  const clearSky = await p.evaluate(() => { const out = []; for (const look of ['storm', 'fluffy']) { __shotref.setClouds({ cover: 0, look }); out.push(Array.from(__shotref.shotPixels(1, 160))); } __shotref.setClouds({ cover: 0.7, look: 'storm' }); return out; });
+  let clearDiff = 0; for (let i = 0; i < clearSky[0].length; i++) if (clearSky[0][i] !== clearSky[1][i]) clearDiff++;
+  ok(clearDiff === 0, 'at cover 0 the Stormy look still darkens the sky: ' + clearDiff + ' values differ from Fluffy');
+  /* the same frame shows the same storm, and a file keeps the look */
+  const again = await p.evaluate(() => { __shotref.setT(5); __shotref.setT(0); return Array.from(__shotref.shotPixels(1, 160)); });
+  ok(again.every((v, i) => v === storm[i]), 'the same frame drew a different storm sky');
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: __shotref.stateForSave(), assets: {} }));
+  const q = await open(); await openFile(q, 'storm.shotref', text);
+  ok((await q.evaluate(() => __shotref.state.settings.clouds.look)) === 'storm', 'the look did not survive save and reopen');
+  /* a look this build does not know falls back to Fluffy, as an older build does with Stormy */
+  ok((await q.evaluate(() => __shotref.normalize({ app: 'ShotRef', state: { camera: { base: { p: [0, 1, 5], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [], settings: { clouds: { cover: 0.5, look: 'tornado' } } } }).state.settings.clouds.look)) === 'fluffy', 'an unknown look was kept');
+  noErrors(p); noErrors(q);
+});
+
+check('street chase sample opens cleanly: 30 s, camera keyed, no repairs', async ({ open }) => {
+  const file = path.join(ROOT, 'samples', 'street-chase.shotref'), text = fs.readFileSync(file, 'utf8'), want = JSON.parse(text).state;
+  const p = await open(); await openFile(p, 'street-chase.shotref', text); await settle(p, 1500);
+  const got = await p.evaluate(() => JSON.parse(JSON.stringify(__shotref.stateForSave())));
+  ok(got.meta.name === 'Street chase', 'the sample did not open: ' + JSON.stringify(got.meta));
+  ok(got.settings.duration === 30 && got.settings.fps === 24, 'not 30 s at 24 fps: ' + got.settings.duration + ' s, ' + got.settings.fps);
+  ok(got.camera.keys.length >= 20, 'only ' + got.camera.keys.length + ' camera keys');
+  ok(got.objects.length <= 160 && got.objects.length === want.objects.length, got.objects.length + ' items (160 at most, ' + want.objects.length + ' in the file)');
+  /* the app changes nothing on load: the file is already what the app would save */
+  const diffs = []; (function walk(a, b, at) { if (diffs.length > 4) return; if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) { diffs.push(at); return; } if (a && typeof a === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at + '.' + k); } else if (typeof a === 'number' ? Math.abs(a - b) > 1e-6 : a !== b) diffs.push(at); })(want, got, 'state');
+  ok(!diffs.length, 'the app changed the sample on load (run scripts/check-street-chase.cjs --bake): ' + diffs.join(', '));
+  /* every item is a kind this build draws itself, and the shot renders */
+  const kinds = await p.evaluate(() => __shotref.state.objects.filter(o => !__shotref.viewOf(o.id)).map(o => o.id));
+  ok(!kinds.length, 'items with no view: ' + kinds.slice(0, 5).join(', '));
+  const px = await p.evaluate(() => Array.from(__shotref.shotPixels(12, 160))); let lit = 0; for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 60) lit++;
+  ok(lit > 3000, 'the shot at 12 s is almost black: ' + lit + ' lit pixels');
+  noErrors(p);
+}, { timeout: 120000 });
+
+/* ---- the convertible's cockpit: riders sit inside the car, not on top of it ---- */
+const rideTwo = async (p) => { /* a convertible at the origin with a man in the driver's seat (x -0.4) and a woman beside him (x 0.4) */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0], { opts: { convertible: true } });
+  const man = await mkObj(p, 'person', [-1.5, 0, 2]), woman = await mkObj(p, 'person', [1.5, 0, 2], { opts: { body: 'woman', height: 1.66 } });
+  await p.evaluate(a => { const S = window.__shotref; for (const [id, x] of [[a[0], -0.4], [a[1], 0.4]]) { const m = S.state.objects.find(o => o.id === id); m.keys = []; S.sitPerson(m, S.nearestSeat(x, -0.28, null, 0.3)); } S.syncScene(); }, [man, woman]);
+  await settle(p, 300);
+  return { car, man, woman };
+};
+const rimGap = (h, w) => { /* how far a point is from the steering wheel's rim (a circle: centre c, axis n, radius R) */
+  const d = [h[0] - w.c[0], h[1] - w.c[1], h[2] - w.c[2]], along = d[0] * w.n[0] + d[1] * w.n[1] + d[2] * w.n[2];
+  const side = Math.hypot(d[0] - along * w.n[0], d[1] - along * w.n[1], d[2] - along * w.n[2]);
+  return Math.hypot(side - w.R, along);
+};
+check('convertible: riders sit inside the car, hips below the door line and heads above it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man, woman } = await rideTwo(p);
+  for (const id of [man, woman]) {
+    const o = await objOf(p, id), j = await jointsOf(p, id, 0);
+    const soles = await p.evaluate(i => window.__shotref.soles(i), id), feet = Math.min(...soles.map(s => s[1])), top = j.head[1] + 0.08 * j.H;
+    ok(o.parent === car && o.opts.seated === car, o.name + ' does not ride in the car: ' + JSON.stringify([o.parent, o.opts.seated]));
+    ok(j.pelvis[1] < 0.93, o.name + ': the hips are above the door line: ' + j.pelvis[1].toFixed(3));
+    ok(top > 1.3 && top < 1.75, o.name + ': the head top is not between 1.3 and 1.75 m: ' + top.toFixed(3));
+    ok(feet > 0.33 - 0.03, o.name + ': the feet go through the cockpit floor: ' + feet.toFixed(3));
+  }
+  /* a very tall rider (2.3 m) still sits on the car seat; the chair rule (feet on the floor) is not for cars */
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(o => o.id === i); S.standPerson(m); m.opts.height = 2.3; S.changed(true, true); S.sitPerson(m, S.nearestSeat(0.4, -0.28, null, 0.3)); }, woman); await settle(p, 300);
+  const tall = await jointsOf(p, woman, 0), tallO = await objOf(p, woman);
+  ok(tallO.opts.seated === car && tall.pelvis[1] > 0.6 && tall.pelvis[1] < 1.0, 'a 2.3 m rider sank through the cockpit floor: hips at ' + tall.pelvis[1].toFixed(3) + ', base ' + tallO.base.p);
+  noErrors(p);
+});
+
+check('convertible: a project saved before the cockpit moves its riders down, once', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const O = (id, type, pp, extra = {}) => ({ id, type, name: id, color: '#cccccc', base: { p: pp, r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true, ...extra });
+  const rider = O('r', 'person', [0.4, 0.726, -0.28], { parent: 'cv', opts: { pose: 'sit', seated: 'cv' }, keys: [{ t: 0, p: [0.4, 0.726, -0.28], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [0.4, 0.726, -0.28], r: [0, 0, 0], s: [1, 1, 1] }] });
+  const sitter = O('a', 'person', [-0.4, 0.726, -0.28], { parent: 'cv', opts: { pose: 'sit', seated: 'cv' }, acts: [{ t: 1, pose: 'sit', at: { p: [-0.4, 0.726, -0.28], yaw: 0 } }] });
+  const camera = { base: JSON.parse(CAM_BASE), keys: [{ t: 0, p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, { t: 3, p: [2, 1.4, 5], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 }], mount: 'cv' };
+  const file = cockpit => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera, objects: [
+    O('cv', 'car', [0, 0, 0], { opts: cockpit === undefined ? { convertible: true } : { convertible: true, cockpit } }), O('cc', 'car', [6, 0, 0]), rider, sitter,
+    O('b', 'person', [1.6, 0, 0], { opts: { pose: 'stand' } }), O('s', 'person', [0.8, 0.5, 0], { opts: { pose: 'sit', seated: 'cv' } })] }, assets: {} });
+  const res = await p.evaluate(a => { const S = window.__shotref, one = S.normalize(a[0]).state, two = S.normalize({ app: 'ShotRef', version: 2, state: one, assets: {} }).state, flagged = S.normalize(a[1]).state, odd = S.normalize(a[2]).state; return { one, two, flagged, odd }; }, [file(), file(1), file(true)]);
+  const by = (st, id) => st.objects.find(o => o.id === id), r = by(res.one, 'r');
+  ok(Math.abs(r.base.p[1] - 0.326) < 1e-9 && r.keys.length === 2 && r.keys.every(k => Math.abs(k.p[1] - 0.326) < 1e-9), 'the rider did not come down 0.4 m: ' + JSON.stringify([r.base.p, r.keys.map(k => k.p)]));
+  const a = by(res.one, 'a');
+  ok(a.acts && a.acts.length === 1 && Math.abs(a.acts[0].at.p[1] - 0.326) < 1e-9 && Math.abs(a.base.p[1] - 0.326) < 1e-9, 'a seat taken by a Sit action did not come down 0.4 m: ' + JSON.stringify([a.base.p, a.acts]));
+  ok(res.one.camera.mount === 'cv' && JSON.stringify(res.one.camera.base.p) === JSON.stringify(camera.base.p) && JSON.stringify(res.one.camera.keys.map(k => [k.p, k.tg])) === JSON.stringify(camera.keys.map(k => [k.p, k.tg])), 'a camera mounted on the convertible was moved: ' + JSON.stringify(res.one.camera));
+  ok(by(res.odd, 'cv').opts.cockpit === 1 && Math.abs(by(res.odd, 'r').base.p[1] - 0.326) < 1e-9, 'cockpit: true is not the flag (riders moved, flag 1): ' + JSON.stringify([by(res.odd, 'cv').opts, by(res.odd, 'r').base.p]));
+  ok(by(res.one, 'cv').opts.cockpit === 1 && by(res.one, 'cc').opts.cockpit === 1, 'both cars should carry cockpit: 1');
+  ok(JSON.stringify(by(res.one, 'b').base.p) === '[1.6,0,0]' && JSON.stringify(by(res.one, 's').base.p) === '[0.8,0.5,0]', 'people not riding in the car were moved');
+  ok(JSON.stringify(res.two.objects) === JSON.stringify(res.one.objects), 'a second pass changed the objects again');
+  ok(Math.abs(by(res.flagged, 'r').base.p[1] - 0.726) < 1e-9, 'a file that already has the cockpit flag was moved: ' + by(res.flagged, 'r').base.p);
+  /* new cars carry the flag */
+  const car = await mkObj(p, 'car', [0, 0, 8]);
+  ok((await objOf(p, car)).opts.cockpit === 1, 'a new car has no cockpit: 1');
+  noErrors(p);
+});
+
+check('convertible: the driver holds the wheel sitting upright', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
+  const j = await jointsOf(p, man, 0), w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car);
+  ok(w && w.R > 0.15 && w.R < 0.19, 'the car has no steering wheel: ' + JSON.stringify(w));
+  for (const h of [j.lHand, j.rHand]) ok(rimGap(h, w) < 0.03, 'a hand is not on the rim: ' + h.map(v => v.toFixed(3)) + ' (' + rimGap(h, w).toFixed(3) + ' m off)');
+  const sh = [0, 1, 2].map(i => (j.lSh[i] + j.rSh[i]) / 2), up = [sh[0] - j.pelvis[0], sh[1] - j.pelvis[1], sh[2] - j.pelvis[2]];
+  const lean = Math.acos(up[1] / Math.hypot(...up)) * 180 / Math.PI;
+  ok(lean <= 8, 'the driver leans ' + lean.toFixed(1) + ' degrees (8 at most)');
+  ok(j.pelvis[1] < 0.93, 'the driver sits on top of the car: hips at ' + j.pelvis[1].toFixed(3));
+  noErrors(p);
+});
+
+check('convertible: the windscreen is see-through and the styles still render', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await rideTwo(p);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [0, 1.05, 4.2], tg: [0, 1.2, 0], f: 40, roll: 0, fd: 4.3 }; S.state.camera.dof.on = true; S.state.settings.style = 'shaded'; S.changed(true, true); });
+  const shot = () => p.evaluate(() => { const S = window.__shotref; S.applyAll(0); return Array.from(S.shotPixels(0, 240)); });
+  const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n; };
+  const car = (await stateOf(p)).objects.find(o => o.type === 'car').id;
+  ok(await p.evaluate(i => window.__shotref.viewOf(i).glass, car) === 1, 'the convertible has no windscreen glass');
+  const clear = await shot();
+  await p.evaluate(i => window.__shotref.setGlass(i, 1), car);
+  const opaque = await shot();
+  await p.evaluate(i => window.__shotref.setGlass(i, null), car);
+  ok(diff(clear, opaque) > 150, 'the riders do not show through the windscreen: ' + diff(clear, opaque) + ' pixels differ from opaque glass');
+  ok(diff(clear, await shot()) === 0, 'the glass did not go back to see-through');
+  const styles = async () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0); out[st] = Array.from(S.shotPixels(0, 240)); } S.state.settings.style = 'shaded'; return out; });
+  const full = await styles();
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); }); await settle(p, 300);
+  const empty = await styles();
+  for (const st of Object.keys(full)) ok(diff(full[st], empty[st]) > 300, st + ': the car and riders changed only ' + diff(full[st], empty[st]) + ' pixels');
+  noErrors(p);
+});
+
+/* ---- final fix round: the prompt's words for the new poses, and the windscreen does not get in the way ---- */
+check('prompt: the new poses read as plain words, never as ids', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { man } = await sitDriver(p);
+  await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.opts.pose = 'drive'; S.state.camera.base = { p: [0, 1.6, 12], tg: [0, 1, 0], f: 24, roll: 0, fd: 12 }; S.changed(true, true); }, man);
+  const walker = await mkObj(p, 'person', [-3, 0, 0], { opts: { pose: 'walkphone' } });
+  const ducker = await mkObj(p, 'person', [-1, 0, 1]), filmer = await mkObj(p, 'person', [1, 0, 1]), still = await mkObj(p, 'person', [-2, 0, 2], { opts: { pose: 'film' } });
+  await p.evaluate(a => {
+    const S = window.__shotref, by = i => S.state.objects.find(x => x.id === i);
+    by(a[0]).keys = [{ t: 0, p: [-3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, { t: 3, p: [3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }]; by(a[3]).keys = [];
+    S.changed(true, true); S.setPoseAt(by(a[1]), 'duck', 2); S.setPoseAt(by(a[2]), 'film', 2);
+  }, [walker, ducker, filmer, still]);
+  await settle(p, 300);
+  const t = await p.evaluate(() => window.__shotref.promptText());
+  ok(!/walkphone|then at [\d.]+ s (duck|film|drive)\b/.test(t), 'the prompt prints a pose id: ' + t);
+  ok(/drives the red convertible/.test(t), 'the driver does not drive the convertible: ' + t);
+  ok(/walks [^.]*, on the phone/.test(t), 'the walker is not on the phone: ' + t);
+  ok(/then at 2\.0 s ducks/.test(t) && /then at 2\.0 s films with a phone/.test(t), 'the pose changes have no words: ' + t);
+  ok(/films with a phone in /.test(t), 'a person standing still in Film reads as something else: ' + t);
+  /* the street chase sample's prompt has no ids either */
+  const q = await open(); await openFile(q, 'street-chase.shotref', fs.readFileSync(path.join(ROOT, 'samples', 'street-chase.shotref'), 'utf8')); await settle(q, 1500);
+  const s = await q.evaluate(() => window.__shotref.promptText());
+  ok(!/\b(walkphone|then at [\d.]+ s (duck|film|drive))\b/.test(s), 'the sample prompt prints a pose id: ' + s);
+  noErrors(p); noErrors(q);
+}, { timeout: 120000 });
+
+check('convertible: clicking and focusing through the windscreen reach the rider behind it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  /* a camera on the bonnet, low, looking back at the driver's face through the glass */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [2.6, 0.97, 4.2], tg: [2.6, 1.3, 2.7], f: 24, roll: 0, fd: 3 }; S.state.camera.lookAtId = null; S.changed(true, true); S.setView('camera'); });
+  await settle(p, 400);
+  const j = await jointsOf(p, man, 0), xy = await p.evaluate(h => window.__shotref.project(h[0], h[1], h[2]), j.head);
+  ok(await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), xy) === man, 'a click on the face through the windscreen does not pick the driver');
+  const want = await p.evaluate(h => { const c = window.__shotref.evalCam(0), f = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], n = Math.hypot(...f); return ((h[0] - c.p[0]) * f[0] + (h[1] - c.p[1]) * f[1] + (h[2] - c.p[2]) * f[2]) / n; }, j.head);
+  await p.mouse.dblclick(xy[0], xy[1]); await settle(p, 300);
+  const fd = await p.evaluate(() => window.__shotref.state.camera.base.fd);
+  ok(Math.abs(fd - want) < 0.15, 'focus through the windscreen landed at ' + fd.toFixed(2) + ' m, the face is at ' + want.toFixed(2) + ' m');
+  /* a small box dropped over the windscreen rests on the dashboard (top 0.93), not on the glass */
+  const box = await mkObj(p, 'box', [3, 0, 3.4], { base: { p: [3, 1.6, 3.4], r: [0, 0, 0], s: [0.2, 0.2, 0.2] } }); await settle(p, 400);
+  const y = (await objOf(p, box)).base.p[1];
+  ok(Math.abs(y - 0.93) < 0.03, 'the box rests at ' + y + ', not on the dashboard (0.93)');
+  /* the car's own parts behind the glass still pick the car: the steering wheel's hub */
+  const hub = await p.evaluate(i => { const S = window.__shotref, c = S.viewOf(i).steer.c; return S.project(c[0], c[1], c[2]); }, car);
+  ok(await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), hub) === car, 'the steering wheel behind the glass no longer picks the car');
+  noErrors(p);
+});
+
+/* ---- the closed car's cabin: see in, sit in, fly through ---- */
+const CLOSED = { cushion: 0.48, lining: 1.51, floor: 0.10, rearZ: -1.22, screenZ: 0.36 }; /* car space: the front seat cushion top, the roof lining's underside, the cabin floor top, and where the centre line at y 1.3 crosses the rear window and the windscreen */
+const rideClosed = async (p, opts = {}) => { /* a closed car at the origin: a 1.78 m man driving (x -0.4) and a 1.66 m woman sitting beside him (x 0.4) */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.mount = null; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0], { opts });
+  const man = await mkObj(p, 'person', [-1.5, 0, 2], { opts: { height: 1.78 } }), woman = await mkObj(p, 'person', [1.5, 0, 2], { opts: { body: 'woman', height: 1.66 } });
+  await p.evaluate(a => { const S = window.__shotref; for (const [id, x] of [[a[0], -0.4], [a[1], 0.4]]) { const m = S.state.objects.find(o => o.id === id); m.keys = []; S.sitPerson(m, S.nearestSeat(x, -0.28, null, 0.3)); } S.state.objects.find(o => o.id === a[0]).opts.pose = 'drive'; S.changed(true, true); S.syncScene(); }, [man, woman]);
+  await settle(p, 300);
+  return { car, man, woman };
+};
+check('closed car: a driver and a passenger sit inside, under the roof', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const seat = await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); S.addObject('car', null, false, [0, 0, 0]); S.changed(true, true); return S.nearestSeat(-0.4, -0.28, null, 0.3); });
+  ok(seat && Math.abs(seat.w.top - CLOSED.cushion) < 0.01, 'the closed car has no driver\'s seat at cushion height ' + CLOSED.cushion + ': ' + JSON.stringify(seat && seat.w));
+  const { car, man, woman } = await rideClosed(p);
+  const w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car);
+  ok(w && Math.abs(w.c[0] + 0.4) < 0.01, 'the closed car has no steering wheel on the driver\'s side: ' + JSON.stringify(w));
+  for (const id of [man, woman]) {
+    const o = await objOf(p, id), j = await jointsOf(p, id, 0);
+    const soles = await p.evaluate(i => window.__shotref.soles(i), id), feet = Math.min(...soles.map(s => s[1])), top = j.head[1] + 0.08 * j.H;
+    ok(o.parent === car && o.opts.seated === car, o.name + ' does not ride in the car: ' + JSON.stringify([o.parent, o.opts.seated]));
+    ok(top <= CLOSED.lining - 0.03 && top > 1.2, o.name + ': the head top (' + top.toFixed(3) + ') is not between 1.2 and 0.03 under the roof lining (' + CLOSED.lining + ')');
+    const sx = id === man ? -0.4 : 0.4;
+    ok(j.pelvis[1] - CLOSED.cushion > 0.08 && j.pelvis[1] - CLOSED.cushion < 0.18 && Math.hypot(j.pelvis[0] - sx, j.pelvis[2] + 0.28) < 0.06, o.name + ': the hips are not on the cushion: ' + j.pelvis.map(v => v.toFixed(3)));
+    ok(feet >= CLOSED.floor - 0.01, o.name + ': the feet go through the cabin floor: ' + feet.toFixed(3));
+  }
+  ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: the man is not driving');
+  const j = await jointsOf(p, man, 0);
+  for (const h of [j.lHand, j.rHand]) ok(rimGap(h, w) < 0.03, 'a hand is not on the rim: ' + h.map(v => v.toFixed(3)) + ' (' + rimGap(h, w).toFixed(3) + ' m off)');
+  const sh = [0, 1, 2].map(i => (j.lSh[i] + j.rSh[i]) / 2), up = [sh[0] - j.pelvis[0], sh[1] - j.pelvis[1], sh[2] - j.pelvis[2]];
+  const lean = Math.acos(up[1] / Math.hypot(...up)) * 180 / Math.PI;
+  ok(lean <= 8, 'the driver leans ' + lean.toFixed(1) + ' degrees (8 at most)');
+  /* the riders go with the car, and stand up out of it */
+  await p.evaluate(i => { const S = window.__shotref, c = S.state.objects.find(x => x.id === i); c.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [6, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, car);
+  const w0 = await worldP(p, woman, 0), w3 = await worldP(p, woman, 3);
+  ok(near(w3, [w0[0] + 6, w0[1], w0[2]], 0.05), 'the passenger does not ride along: ' + w0 + ' -> ' + w3);
+  await p.evaluate(i => { const S = window.__shotref; S.setT(3); S.standPerson(S.state.objects.find(x => x.id === i)); }, woman);
+  const o = await objOf(p, woman);
+  ok(!o.parent && !o.opts.seated && o.opts.pose === 'stand', 'standing up did not leave the car: ' + JSON.stringify([o.parent, o.opts.seated, o.opts.pose]));
+  noErrors(p);
+});
+
+check('closed car: the way through the middle is clear, rear window to windscreen', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man, woman } = await rideClosed(p, { police: true });
+  const ids = [car, man, woman];
+  const hit = (a, b) => p.evaluate(q => { const S = window.__shotref; S.applyAll(0); return S.clearLine(q[0], q[1], q[2]); }, [a, b, ids]);
+  /* the test can see: a line through the seats and the dashboard hits the car, one through the driver's head hits him */
+  const low = await hit([0, 0.7, CLOSED.rearZ - 0.5], [0, 0.7, CLOSED.screenZ + 0.5]);
+  ok(low && low.id === car, 'a line at seat height should hit the car: ' + JSON.stringify(low));
+  const head = await p.evaluate(i => window.__shotref.joints(i).head, man);
+  const face = await hit([head[0], head[1], CLOSED.rearZ - 0.5], [head[0], head[1], CLOSED.screenZ + 0.5]);
+  ok(face && face.id === man, 'a line through the driver\'s head should hit him: ' + JSON.stringify(face));
+  /* the corridor: |x| <= 0.24, y 1.16 to 1.40, from 0.5 m behind the rear glass to 0.5 m in front of the windscreen, glass ignored */
+  const blocked = [];
+  for (const x of [-0.24, -0.12, 0, 0.12, 0.24]) for (const y of [1.16, 1.22, 1.28, 1.34, 1.40]) {
+    const h = await hit([x, y, CLOSED.rearZ - 0.5], [x, y, CLOSED.screenZ + 0.5]);
+    if (h) blocked.push([x, y, h.id === car ? 'car' : h.id === man ? 'driver' : 'passenger', h.point.map(v => +v.toFixed(2))]);
+  }
+  ok(!blocked.length, 'the way through the middle is blocked: ' + JSON.stringify(blocked));
+  noErrors(p);
+});
+
+check('closed car: seen from inside, every direction has a surface or a window', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.mount = null; S.state.camera.dof.on = false; S.state.settings.style = 'shaded'; S.state.settings.shadows = false; S.changed(true, true); });
+  const car = await mkObj(p, 'car', [0, 0, 0]); await settle(p, 300);
+  await p.evaluate(i => window.__shotref.setGlass(i, 1), car);
+  const look = { forward: [0, 1.27, 2], back: [0, 1.27, -3], left: [2, 1.27, -0.38], right: [-2, 1.27, -0.38], up: [0, 3, -0.34], down: [0, -1, -0.36] };
+  const shot = tg => p.evaluate(q => { const S = window.__shotref; S.state.camera.base = { p: [0, 1.27, -0.38], tg: q, f: 18, roll: 0, fd: 1 }; S.changed(true, true); S.applyAll(0); return Array.from(S.shotPixels(0, 240)); }, tg);
+  const inside = {}; for (const k of Object.keys(look)) inside[k] = await shot(look[k]);
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).visible = false; S.changed(true, true); S.syncScene(); }, car); await settle(p, 200);
+  const holes = [];
+  for (const k of Object.keys(look)) {
+    const a = inside[k], b = await shot(look[k]); let n = 0;
+    for (let i = 0; i < a.length; i += 4) if (a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2]) n++;
+    if (n > 6) holes.push(k + ': ' + n + ' pixels');
+  }
+  ok(!holes.length, 'from inside the car the sky or the road shows through: ' + holes.join(', '));
+  noErrors(p);
+});
+
+check('closed car: the right-click menu offers Sit here, and the styles still render', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car } = await rideClosed(p, { police: true });
+  ok(await p.evaluate(i => window.__shotref.viewOf(i).glass, car) >= 1, 'the closed car has no see-through glass');
+  const meshes = await p.evaluate(i => window.__shotref.viewOf(i).meshes, car);
+  ok(meshes <= 45, 'a police car is ' + meshes + ' meshes (45 at most: a street draws many cars)');
+  const lone = await mkObj(p, 'person', [3, 0, 3]);
+  await p.evaluate(i => window.__shotref.select(i), lone); await settle(p, 300);
+  const xy = await proj3(p, 0, 0.6, 1.4);
+  await rightClick(p, ...xy); await settle(p, 200);
+  ok((await menuLabels(p) || []).some(l => /^Sit /.test(l)), 'a closed car has no Sit item: ' + JSON.stringify(await menuLabels(p)));
+  await p.keyboard.press('Escape');
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects = S.state.objects.filter(o => o.id !== i); S.changed(true, true); }, lone); await settle(p, 200);
+  /* the riders show through the glass, and the glass goes back to see-through */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [2.6, 1.4, 4.2], tg: [0, 1.15, -0.3], f: 35, roll: 0, fd: 4.8 }; S.state.camera.dof.on = false; S.state.settings.style = 'shaded'; S.changed(true, true); });
+  const shot = () => p.evaluate(() => { const S = window.__shotref; S.applyAll(0); return Array.from(S.shotPixels(0, 240)); });
+  const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n; };
+  const clear = await shot();
+  await p.evaluate(i => { const S = window.__shotref; for (const o of S.state.objects) if (o.type === 'person') o.visible = false; S.changed(true, true); S.syncScene(); }, car);
+  const nobody = await shot();
+  await p.evaluate(i => { const S = window.__shotref; for (const o of S.state.objects) if (o.type === 'person') o.visible = true; S.changed(true, true); S.syncScene(); }, car);
+  ok(diff(clear, nobody) > 150, 'the riders do not show through the windows: ' + diff(clear, nobody) + ' pixels differ from the empty car');
+  await p.evaluate(i => window.__shotref.setGlass(i, 1), car); await shot();
+  await p.evaluate(i => window.__shotref.setGlass(i, null), car);
+  ok(diff(clear, await shot()) === 0, 'the glass did not go back to see-through');
+  const styles = async () => p.evaluate(() => { const S = window.__shotref, out = {}; for (const st of ['clay', 'depth', 'normal']) { S.state.settings.style = st; S.applyAll(0); out[st] = Array.from(S.shotPixels(0, 240)); } S.state.settings.style = 'shaded'; return out; });
+  const full = await styles();
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); }); await settle(p, 300);
+  const empty = await styles();
+  for (const st of Object.keys(full)) ok(diff(full[st], empty[st]) > 300, st + ': the car and riders changed only ' + diff(full[st], empty[st]) + ' pixels');
+  noErrors(p);
+});
+
+check('closed car: a click on the driver through a side window picks the driver', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await rideClosed(p);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [-4, 1.35, -0.2], tg: [-0.4, 1.33, -0.22], f: 35, roll: 0, fd: 3.6 }; S.changed(true, true); S.setView('camera'); });
+  await settle(p, 400);
+  const j = await jointsOf(p, man, 0), xy = await p.evaluate(h => window.__shotref.project(h[0], h[1], h[2]), j.head);
+  const got = await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), xy);
+  ok(got === man, 'a click on the driver\'s head through the side window picks ' + (got === car ? 'the car' : got));
+  noErrors(p);
+});
+
+check('cars: switching the top with people seated keeps them on their seats, and undo puts everything back', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man, woman } = await rideClosed(p);
+  const kid = await mkObj(p, 'person', [1.3, 0, -0.28], { opts: { body: 'child', height: 1.2 } }), by = await mkObj(p, 'person', [4, 0, 4]);
+  await p.evaluate(a => {
+    const S = window.__shotref, f = i => S.state.objects.find(o => o.id === i), w = f(a[0]), k = f(a[1]);
+    w.keys = [{ t: 0, p: w.base.p.slice(), r: w.base.r.slice(), s: [1, 1, 1] }, { t: 4, p: w.base.p.slice(), r: w.base.r.slice(), s: [1, 1, 1] }]; k.keys = [];
+    S.changed(true, true); S.setPoseAt(k, 'sit', 2); S.setT(0);
+  }, [woman, kid]);
+  await settle(p, 300);
+  ok(await p.evaluate(i => { const k = window.__shotref.state.objects.find(o => o.id === i); return !!(k.acts && k.acts[0] && k.acts[0].at && !k.opts.seated); }, kid), 'test setup: the child has no Sit action with a seat');
+  const hips = async () => ({ man: (await jointsOf(p, man, 0)).pelvis[1], woman: (await jointsOf(p, woman, 0)).pelvis[1], kid: (await jointsOf(p, kid, 3)).pelvis[1] });
+  const people = () => p.evaluate(ids => JSON.stringify(ids.map(i => { const o = window.__shotref.state.objects.find(x => x.id === i); return [o.base.p, o.keys.map(k => k.p), (o.acts || []).map(a => a.at)]; })), [man, woman, kid, by]);
+  const h0 = await hips(), before = await people(), b0 = JSON.parse(before);
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  const toggle = async () => { await p.click('#props label:has-text("Convertible")'); await settle(p, 300); };
+  const stepName = async (id) => { /* what the undo step for switching this car's top is called */
+    const a = await p.evaluate(() => JSON.stringify(window.__shotref.state));
+    await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
+    await toggle();
+    return p.evaluate(([a, id]) => ({ name: window.__shotref.describeChange(a, JSON.stringify(window.__shotref.state)), car: window.__shotref.state.objects.find(o => o.id === id).name }), [a, id]);
+  };
+  const empty = await mkObj(p, 'car', [8, 0, 8]);
+  const loneStep = await stepName(empty);
+  ok(loneStep.name === 'change ' + loneStep.car, 'test setup: the empty car\'s step is called ' + loneStep.name);
+  await toggle(); /* the empty car is a closed car again */
+  const riddenStep = await stepName(car);
+  ok(riddenStep.name === 'change ' + riddenStep.car, 'switching the top with people in the car is called "' + riddenStep.name + '", not a change to the car');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 400);
+  ok(await people() === before, 'test setup: undoing the first switch did not put the riders back');
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  await toggle();
+  ok((await objOf(p, car)).opts.convertible === true, 'test setup: not a convertible');
+  const h1 = await hips();
+  for (const k of ['man', 'woman', 'kid']) ok(Math.abs(h1[k] - h0[k] - 0.22) < 0.01 && h1[k] - 0.7 > 0.03 && h1[k] - 0.7 < 0.18, k + ': the hips are not on the convertible\'s cushion: ' + h0[k].toFixed(3) + ' -> ' + h1[k].toFixed(3));
+  const w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car), j = await jointsOf(p, man, 0);
+  for (const h of [j.lHand, j.rHand]) ok(rimGap(h, w) < 0.03, 'a hand left the convertible\'s wheel: ' + rimGap(h, w).toFixed(3) + ' m off');
+  for (const id of [man, woman]) { const jj = await jointsOf(p, id, 0); ok(jj.head[1] > 0.93, 'a head is below the door line: ' + jj.head[1]); }
+  const wk = (await objOf(p, woman)).keys;
+  ok(wk.length === 2 && wk.every(k => Math.abs(k.p[1] - b0[1][1][0][1] - 0.22) < 1e-6), 'the passenger\'s keys did not move with the seat: ' + JSON.stringify(wk.map(k => k.p)));
+  ok(JSON.stringify(JSON.parse(await people())[3]) === JSON.stringify(b0[3]), 'a person not in the car was moved');
+  /* one undo puts the top and every rider back exactly */
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 400);
+  ok(!(await objOf(p, car)).opts.convertible, 'undo did not put the roof back');
+  ok(await people() === before, 'undo did not put the riders back exactly: ' + await people() + ' vs ' + before);
+  /* both ways: convertible, then closed again: the driver is back on his seat, his head under the roof lining */
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  await toggle(); await toggle();
+  ok((await objOf(p, car)).opts.convertible === false, 'test setup: not closed again');
+  const jb = await jointsOf(p, man, 0), top = jb.head[1] + 0.08 * jb.H;
+  ok(top <= CLOSED.lining - 0.03 && Math.abs(jb.pelvis[1] - h0.man) < 0.005, 'back in the closed car the driver is not on his seat: head top ' + top.toFixed(3) + ', hips ' + jb.pelvis[1].toFixed(3));
+  noErrors(p);
+});
+
+/* ======================= natural motion: a camera layer of micro-jitter and drift that grows with speed ======================= */
+check('natural motion: a file without it opens at 0, a saved value survives save and load, out of range is clamped', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, cam = extra => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CB), keys: [], ...extra }, objects: [] }, assets: {} });
+    const nat = extra => S.normalize(cam(extra)).state.camera.natural;
+    S.state.camera.natural = 0.8;
+    const saved = S.stateForSave().camera.natural, back = S.normalize({ app: 'ShotRef', version: 2, state: JSON.parse(JSON.stringify(S.stateForSave())), assets: {} }).state.camera.natural;
+    return { none: nat({}), saved, back, big: nat({ natural: 9 }), neg: nat({ natural: -1 }), str: nat({ natural: 'x' }) };
+  }, CAM_BASE);
+  ok(r.none === 0, 'a file without natural: ' + r.none);
+  ok(r.saved === 0.8 && r.back === 0.8, 'a saved value did not survive: ' + JSON.stringify(r));
+  ok(r.big === 2 && r.neg === 0 && r.str === 0, 'out of range: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('natural motion: off leaves the camera exactly on its key pose', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const d = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera; S.applyMove('dollyIn'); c.shake = 0; c.natural = 0; S.changed(true, true);
+    let worst = 0;
+    for (const t of [0, 0.7, 1.9, 3.21, ((S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps)]) { const a = S.renderCamAt(t).p, b = S.evalCam(t).p; worst = Math.max(worst, Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])); }
+    return worst;
+  });
+  ok(d < 1e-9, 'with natural and shake at 0 the camera is off its key pose by ' + d);
+  noErrors(p);
+});
+
+check('natural motion: the same time always gives the same camera, and it never repeats within the shot', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.applyMove('dollyIn'); S.state.camera.natural = 1; S.changed(true, true);
+    const a = JSON.stringify(S.renderCamAt(3.21)), b = JSON.stringify(S.renderCamAt(3.21));
+    const yaw = []; for (let i = 0; i < 1800; i++) yaw.push(S.floatOffsets(i / 60, 1, 1).yaw);
+    /* the first 30 samples (half a second) again at any lag from 5 s to 25 s: the lag at which they match within 1e-4 rad, or null */
+    const repeatLag = s => { for (let lag = 300; lag <= 1500; lag++) { let same = true; for (let k = 0; k < 30 && same; k++) if (Math.abs(s[k] - s[lag + k]) > 1e-4) same = false; if (same) return lag; } return null; };
+    const sine = []; for (let i = 0; i < 1800; i++) sine.push(Math.sin(2 * Math.PI * 0.35 * (i / 60)));
+    return { same: a === b, a, repeat: repeatLag(yaw), sineRepeat: repeatLag(sine) };
+  });
+  ok(r.same, 'the same time gave two different cameras: ' + r.a);
+  ok(r.sineRepeat !== null, 'test set-up: a pure sine was not reported as repeating');
+  ok(r.repeat === null, 'the yaw repeats (within 1e-4 rad) at a lag of ' + r.repeat + ' samples');
+  /* after the playhead has been somewhere else (the weight reads the clean camera's past, never a carried state) */
+  await p.evaluate(() => window.__shotref.setT(0.4)); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setT(3.21)); await settle(p, 200);
+  const c = await p.evaluate(() => JSON.stringify(window.__shotref.renderCamAt(3.21)));
+  ok(c === r.a, 'after scrubbing away and back the camera at 3.21 s differs: ' + r.a + ' -> ' + c);
+  noErrors(p);
+});
+
+check('natural motion: stays small', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, out = {};
+    for (const a of [1, 2]) { let ang = 0, mv = 0; for (let i = 0; i <= 7200; i++) { const o = S.floatOffsets(i / 120, a, 1.6); ang = Math.max(ang, Math.hypot(o.yaw, o.pitch, o.roll)); mv = Math.max(mv, Math.hypot(o.x, o.y)); } out[a] = { deg: ang * 180 / Math.PI, m: mv }; }
+    return out;
+  });
+  ok(r[1].deg <= 1.0 && r[1].m <= 0.02, 'at 1 it turns ' + r[1].deg.toFixed(3) + ' deg and moves ' + r[1].m.toFixed(4) + ' m');
+  ok(r[2].deg <= 2.0 && r[2].m <= 0.04, 'at 2 it turns ' + r[2].deg.toFixed(3) + ' deg and moves ' + r[2].m.toFixed(4) + ' m');
+  ok(r[1].deg > 0.05 && r[1].m > 0.001, 'test set-up: at 1 the float hardly moves: ' + JSON.stringify(r[1]));
+  noErrors(p);
+});
+
+check('natural motion: the float is red, and the load grows only its faster part', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, fs = 24, N = 60 * fs, D = 180 / Math.PI;
+    /* RMS (degrees) of the yaw in each band, from a plain DFT of 60 s at 24 samples a second */
+    const bands = load => {
+      const y = []; for (let i = 0; i < N; i++) y.push(S.floatOffsets(i / fs, 1, load).yaw);
+      const m = y.reduce((a, b) => a + b, 0) / N; for (let i = 0; i < N; i++) y[i] -= m;
+      return [[0.3, 1], [1, 2], [2, 4], [4, 8]].map(([lo, hi]) => {
+        let pw = 0;
+        for (let k = Math.ceil(lo * 60); k < hi * 60; k++) { let re = 0, im = 0; for (let i = 0; i < N; i++) { const a = 2 * Math.PI * k * i / N; re += y[i] * Math.cos(a); im -= y[i] * Math.sin(a); } pw += 2 * (re * re + im * im) / (N * N); }
+        return Math.sqrt(pw) * D;
+      });
+    };
+    return { b0: bands(0), b1: bands(1) };
+  });
+  const f = a => a.map(v => v.toFixed(4)).join(' ');
+  ok(r.b0[0] > r.b0[1] && r.b0[1] > r.b0[2] && r.b0[2] > r.b0[3] && r.b0[3] > 0, 'at load 0 the bands 0.3-1, 1-2, 2-4, 4-8 Hz do not fall: ' + f(r.b0));
+  ok([1, 2, 3].every(i => r.b1[i] > r.b0[i]), 'at load 1 a band from 1 Hz up is not larger: ' + f(r.b0) + ' -> ' + f(r.b1));
+  /* reworked on purpose, 2026-11-28 (the calm float): the slow layers have a small load part by design (0.10 -> 0.12 and 0.07 -> 0.10 degrees),
+     which alone is about 40%, so the old bound of 40% only measured the tables. What must hold is the contrast: the slow band grows by less
+     than 60% while each band from 2 Hz up grows at least five times */
+  ok(Math.abs(r.b1[0] / r.b0[0] - 1) < 0.6, 'the 0.3-1 Hz band changes by ' + Math.round((r.b1[0] / r.b0[0] - 1) * 100) + '% with the load: ' + f(r.b0) + ' -> ' + f(r.b1));
+  ok(r.b1[2] > 5 * r.b0[2] && r.b1[3] > 5 * r.b0[3], 'a band from 2 Hz up grows less than five times with the load: ' + f(r.b0) + ' -> ' + f(r.b1));
+  noErrors(p);
+});
+
+check('natural motion: a camera riding a moving car feels the car\'s speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const car = await mkObj(p, 'car', [0, 0, 0]);
+  const r = await p.evaluate(i => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === i);
+    o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [30, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }];
+    S.state.settings.interp = 'linear'; /* a steady 15 m/s; the default eases in and out, which is 22.5 m/s at the middle */
+    S.state.camera.base = { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }; S.state.camera.keys = []; S.changed(true, true);
+    S.setMount(i);
+    const m = S.camHistory(1), a = S.camHistory(0), b = S.camHistory(((S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps));
+    return { mid: m.speed, a, b };
+  }, car);
+  ok(r.mid >= 13 && r.mid <= 17, 'speed on the car at 1 s (the last half second): ' + r.mid);
+  const finite = h => Object.values(h).every(v => Array.isArray(v) ? v.every(Number.isFinite) : Number.isFinite(v));
+  ok(finite(r.a) && finite(r.b), 'the ends are not finite: ' + JSON.stringify([r.a, r.b]));
+  noErrors(p);
+});
+
+check('natural motion: the slider sits above Handheld in the Lens tab and one drag is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await camTab(p, 'Lens');
+  const rows = await p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => x.querySelector('h3').textContent.replace(/\?$/, '') === 'Steadiness'); return s ? [...s.querySelectorAll('.row label')].map(l => l.textContent.trim()) : null; });
+  ok(rows && rows.join('|') === 'Natural motion|Handheld', 'the Steadiness section: ' + JSON.stringify(rows));
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await setRange(p, 'Natural motion', 0.6); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.camera.natural) === 0.6, 'the slider did not write camera.natural');
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'not exactly one undo step');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.camera.natural) === 0, 'undo did not bring back 0');
+  noErrors(p);
+});
+
+check('natural motion: each shot keeps its own', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 0.6; S.changed(true, true); }); await settle(p, 200);
+  const nat = () => p.evaluate(() => window.__shotref.state.camera.natural);
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await nat() === 0, 'shot 1 picked up the value of shot 2: ' + await nat());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=1'); await settle(p, 200);
+  ok(await nat() === 0.6, 'shot 2 lost its value: ' + await nat());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await nat() === 0, 'back on shot 1 it is not 0: ' + await nat());
+  noErrors(p);
+});
+
+check('natural motion: the prompt says so, and Handheld\'s words win', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const words = 'with the slight natural float and tremor of a real camera';
+  const g = (nat, shake) => p.evaluate(a => { const S = window.__shotref; S.state.camera.natural = a[0]; S.state.camera.shake = a[1]; S.changed(true, true); return S.promptText(); }, [nat, shake]);
+  let t = await g(0.5, 0);
+  ok(t.includes(words), 'natural 0.5 alone is not in the prompt: ' + t);
+  t = await g(0.5, 0.5);
+  ok(t.includes('handheld with a slight shake') && !t.includes(words), 'with Handheld on, the words should be Handheld\'s only: ' + t);
+  t = await g(0.02, 0);
+  ok(!t.includes(words), 'a value of 0.02 should not be mentioned');
+  noErrors(p);
+});
+
+check('natural motion: an exported frame carries it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await personShot(p, { base: { p: [0.6, 1.5, 2.2], tg: [0, 1.4, 0], f: 85, roll: 0, fd: 2.2 } });
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera, grab = () => Array.from(S.shotPixels(1, 240));
+    c.natural = 0; S.changed(true); const off = grab();
+    c.natural = 1.5; S.changed(true); const on1 = grab(), on2 = grab();
+    return { off, on1, on2 };
+  });
+  ok(pixDiff(r.off, r.on1) > 0, 'natural motion at 1.5 left the exported frame as it was');
+  ok(pixDiff(r.on1, r.on2) === 0, 'two exports at 1.5 differ');
+  noErrors(p);
+});
+
+check('natural motion: a camera-move preview never changes the picture at the same time', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { window.__shotref.addObject('person'); window.__shotref.state.camera.natural = 1.5; window.__shotref.state.camera.keys = []; window.__shotref.state.camera.feel = 'constant'; window.__shotref.changed(true, true); window.__shotref.setT(0); }); await settle(p, 600);
+  const at0 = () => p.evaluate(() => JSON.stringify([window.__shotref.camHistory(0), window.__shotref.renderCamAt(0)])); /* the camera's measured motion and the picture's camera */
+  const before = await at0();
+  /* the preview's own path: it poses the shot at 0 s under the planned move, then puts the real camera back (hover timing is left out so the order is fixed) */
+  const after = await p.evaluate(() => { const S = window.__shotref; S.camHistory(1); S.peekHasSubject(S.planMove('dollyIn', 1)); return JSON.stringify([S.camHistory(0), S.renderCamAt(0)]); });
+  ok(after === before, 'the picture at 0 s changed after a move preview: ' + before + ' -> ' + after);
+  noErrors(p);
+});
+
+/* ======================= the car chase demo: offered on first launch, kept in the gear menu ======================= */
+const DEMO_FILE = path.join(ROOT, 'samples', 'street-chase.shotref');
+const DEMO_END = "That was one 30-second shot. It's a normal project: press Play to watch it again, or go to Build and move anything.";
+/* every toast shown, with whether it was a 'bad' one */
+const TOAST_KINDS = () => {
+  window.__toastKinds = [];
+  new MutationObserver(recs => { for (const r of recs) { const t = r.target; if (t.id === 'toast' && t.textContent && t.classList.contains('show')) window.__toastKinds.push({ text: t.textContent, bad: t.classList.contains('bad') }); } })
+    .observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+};
+const toastKinds = p => p.evaluate(() => window.__toastKinds || []);
+const emptyStage = p => p.evaluate(() => { const S = window.__shotref; S.state.objects = []; S.changed(true, true); });
+const demoPlaying = (p, what) => p.waitForFunction(() => window.__shotref.demoWatching() && window.__shotref.playing, null, { timeout: 10000 }).catch(() => { throw new Error((what || 'the demo') + ' did not start playing'); });
+/* the differences between two states, numbers within 1e-6 */
+const stateDiffs = (want, got) => { const diffs = []; (function walk(a, b, at) { if (diffs.length > 4) return; if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) { diffs.push(at); return; } if (a && typeof a === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at + '.' + k); } else if (typeof a === 'number' ? Math.abs(a - b) > 1e-6 : a !== b) diffs.push(at); })(want, got, 'state'); return diffs; };
+
+check('demo: the gear menu opens the car chase, in the camera view, playing from the start', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+  const p = await fc.open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await gearCmd(p, 'demo');
+  ok(!(await isOpen(p, 'mConfirm')), 'an empty stage asked before opening the demo');
+  await demoPlaying(p);
+  const r = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, dur: S.state.settings.duration, view: S.view, fold: document.querySelector('#app').classList.contains('lfold'), playing: S.playing, T: S.T, name: S.state.meta && S.state.meta.name, dirty: S.docInfo().dirty, file: S.docInfo().name }; });
+  ok(r.n >= 150, 'only ' + r.n + ' items');
+  ok(r.dur === 30, 'duration ' + r.dur);
+  ok(r.view === 'camera', 'view is ' + r.view);
+  ok(r.fold, 'the left panel is not folded');
+  ok(r.playing && r.T < 1.5, 'not playing from the start: ' + JSON.stringify({ playing: r.playing, T: r.T }));
+  ok(r.name === 'Car chase demo', 'project name: ' + r.name);
+  ok(!r.dirty && !r.file, 'the demo is marked unsaved or has a file: ' + JSON.stringify(r));
+  const bad = (await toastKinds(p)).filter(t => t.bad);
+  ok(!bad.length, 'an error message showed: ' + bad.map(t => t.text).join(' | '));
+  noErrors(p);
+});
+
+check('demo: it opens with no repairs and its camera is the one in the sample file', async ({ open }) => {
+  const file = JSON.parse(fs.readFileSync(DEMO_FILE, 'utf8'));
+  const p = await open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.openDemo());
+  await demoPlaying(p);
+  const r = await p.evaluate(f => { const S = window.__shotref; return { got: JSON.parse(JSON.stringify(S.stateForSave())), want: S.normalize(JSON.parse(JSON.stringify(f))).state }; }, file);
+  const fk = file.state.camera.keys, gk = r.got.camera.keys;
+  ok(gk.length === fk.length, gk.length + ' camera keys, ' + fk.length + ' in the file');
+  ok(!stateDiffs(fk[0], gk[0]).length && !stateDiffs(fk[fk.length - 1], gk[gk.length - 1]).length, 'the first or last camera key is not the file\'s: ' + JSON.stringify([gk[0], gk[gk.length - 1]]));
+  delete r.got.meta; delete r.want.meta;
+  const diffs = stateDiffs(r.want, r.got);
+  ok(!diffs.length, 'the demo is not what the file opens as: ' + diffs.join(', '));
+  noErrors(p);
+});
+
+check('demo: with a scene on the stage it asks first, Cancel keeps the scene, and undo brings the scene back', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const ids = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.id).join());
+  const before = await ids();
+  ok(before.length > 0, 'test set-up: the stage is empty');
+  await gearCmd(p, 'demo'); await waitOpen(p, 'mConfirm');
+  const q = await p.evaluate(() => ({ title: document.querySelector('#cfTitle').textContent, text: document.querySelector('#cfText').textContent, ok: document.querySelector('#cfOk').textContent }));
+  ok(q.title === 'Replace the current scene?' && q.text === 'Open the car chase demo. You can undo this with Ctrl+Z.' && q.ok === 'Replace scene', 'the question: ' + JSON.stringify(q));
+  await p.click('#mConfirm [data-close]'); await settle(p, 600);
+  ok(await ids() === before, 'Cancel did not keep the scene');
+  ok(await p.evaluate(() => !window.__shotref.playing && !window.__shotref.demoWatching()), 'Cancel started the demo');
+  await gearCmd(p, 'demo'); await waitOpen(p, 'mConfirm'); await p.click('#cfOk');
+  await demoPlaying(p);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) >= 150, 'Replace scene did not open the demo');
+  await blurAll(p); await p.keyboard.press('Control+z');
+  await p.waitForFunction(b => window.__shotref.state.objects.map(o => o.id).join() === b, before, { timeout: 5000 }).catch(() => { throw new Error('undo did not bring the scene back'); });
+  ok(await p.evaluate(() => !window.__shotref.demoWatching()), 'still watching the demo after undo');
+  noErrors(p);
+});
+
+check('demo: at the end it stops on the last frame and says it is a normal project', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+  const p = await fc.open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await gearCmd(p, 'demo'); await demoPlaying(p);
+  await p.evaluate(() => window.__shotref.setT(29.6));
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 5000 }).catch(() => { throw new Error('the demo did not stop at the end (the sample loops)'); });
+  await settle(p, 300);
+  const r = await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; return { playing: S.playing, T: S.T, last: (Math.round(s.duration * s.fps) - 1) / s.fps, toast: document.querySelector('#toast').textContent, shown: document.querySelector('#toast').classList.contains('show'), watching: S.demoWatching() }; });
+  ok(!r.playing && Math.abs(r.T - r.last) < 1e-6, 'not stopped on the last frame: ' + JSON.stringify(r));
+  ok(r.shown && r.toast === DEMO_END, 'the end message: ' + r.toast);
+  ok(!r.watching, 'still watching after the end');
+  ok((await toastKinds(p)).some(t => t.text === DEMO_END && !t.bad), 'the end message is not an info message');
+  noErrors(p);
+});
+
+check('demo: stopping it early says nothing', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+  const p = await fc.open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await gearCmd(p, 'demo'); await demoPlaying(p);
+  await p.waitForFunction(() => window.__shotref.T >= 2, null, { timeout: 10000 });
+  await p.click('#bPlay');
+  ok(await p.evaluate(() => !window.__shotref.playing && !window.__shotref.demoWatching()), 'pausing did not stop the demo');
+  await p.evaluate(() => window.__shotref.setT(29.6));
+  await p.click('#bPlay'); await settle(p, 1500);
+  await p.click('#bPlay'); await settle(p, 300);
+  ok(!(await toastKinds(p)).some(t => t.text === DEMO_END), 'the end message showed after the demo was stopped early');
+  noErrors(p);
+});
+
+check('demo: starting it during the quick tour and on the practice stage ends those first', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const confirmIfAsked = async () => { await settle(p, 300); if (await isOpen(p, 'mConfirm')) await p.click('#cfOk'); };
+  await p.evaluate(() => window.__shotref.startTour('basic')); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.tour.active()), 'test set-up: the quick tour did not start');
+  await p.evaluate(() => window.__shotref.openDemo()); await confirmIfAsked();
+  await demoPlaying(p, 'the demo from the quick tour');
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && !window.__shotref.practicing() && window.__shotref.state.objects.length >= 150), 'the quick tour half: the tour is still on or the demo is not on the stage');
+  await p.evaluate(() => { window.__shotref.setT(0); document.querySelector('#bPlay').click(); }); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.setHandsTour(true));
+  await p.evaluate(() => window.__shotref.startTour('hands')); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.practicing()), 'test set-up: the practice tour did not start');
+  await p.evaluate(() => window.__shotref.openDemo()); await confirmIfAsked();
+  await demoPlaying(p, 'the demo from the practice stage');
+  const r = await p.evaluate(() => ({ tour: window.__shotref.tour.active(), practicing: window.__shotref.practicing(), n: window.__shotref.state.objects.length, name: window.__shotref.state.meta.name }));
+  ok(!r.tour && !r.practicing && r.n >= 150 && r.name === 'Car chase demo', 'the practice half: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('first run: the window is headed "Watch what you can do with ShotRef!" and Watch the demo is the main button', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mTour'); await settle(p, 100);
+  const t = await p.evaluate(() => ({ title: document.querySelector('#mTourT').textContent, demo: document.querySelector('#tourDemo') && document.querySelector('#tourDemo').textContent, primary: [...document.querySelectorAll('#mTour .primary')].map(b => b.id), focus: document.activeElement && document.activeElement.id, first: document.querySelector('#mTour .btns button').id, body: document.querySelector('#mTourP').textContent }));
+  ok(t.title === 'Watch what you can do with ShotRef!', 'heading: ' + t.title);
+  ok(t.demo === 'Watch the demo' && t.first === 'tourDemo', 'the demo button: ' + JSON.stringify(t));
+  ok(t.primary.join() === 'tourDemo', 'main buttons: ' + t.primary.join());
+  ok(t.focus === 'tourDemo', 'focus is on ' + t.focus);
+  ok(t.body === 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.', 'body: ' + t.body);
+  noPageErrors(p);
+});
+
+check('first run: Watch the demo opens the car chase and no starter picker follows', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mTour');
+  await p.click('#tourDemo');
+  ok(!(await isOpen(p, 'mTour')), 'the window stayed open');
+  ok(!(await isOpen(p, 'mConfirm')), 'the first run asked before replacing its own scene');
+  await demoPlaying(p);
+  await settle(p, 1500);
+  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the demo');
+  ok(await p.evaluate(() => window.__shotref.playing && window.__shotref.state.objects.length >= 150 && window.__shotref.view === 'camera'), 'the demo is not playing in the camera view');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
+  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a reload asked again');
+  noPageErrors(p);
+});
+
+check('first run: Take the quick tour and Not now still lead to the starter picker', async ({ freshContext }) => {
+  const a = await (await freshContext({ firstLaunch: true })).open();
+  await waitOpen(a, 'mTour'); await a.click('#tourQuick'); await settle(a, 200);
+  ok(await a.evaluate(() => window.__shotref.tour.active()), 'the quick tour did not start');
+  await a.keyboard.press('Escape');
+  await waitOpen(a, 'mStart', 1500).catch(() => { throw new Error('no starter picker after the quick tour'); });
+  ok(await a.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
+  const b = await (await freshContext({ firstLaunch: true })).open();
+  await waitOpen(b, 'mTour'); await b.click('#tourNo');
+  await waitOpen(b, 'mStart', 1500).catch(() => { throw new Error('no starter picker after Not now'); });
+  ok(await b.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
+  noPageErrors(a); noPageErrors(b);
+});
+
+check('demo: it works on the claude.ai-like page', async ({ freshContext }) => {
+  const fc = await freshContext();
+  await fc.ctx.addInitScript(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI)); });
+  const p = await fc.open('app.html'); await settle(p, 400);
+  await gearCmd(p, 'demo'); await waitOpen(p, 'mConfirm'); await p.click('#cfOk');
+  await demoPlaying(p);
+  await settle(p, 1200);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) >= 150, 'the demo has no items');
+  const v = await p.evaluate(() => window.__csp);
+  ok(!v.length, 'policy violations: ' + v.join(' | '));
+  noErrors(p, 'app.html');
+});
+
+check('demo: pausing, editing or leaving the camera view without a click also ends the watching', async ({ freshContext }) => {
+  for (const how of ['pause', 'edit', 'view']) {
+    const fc = await freshContext(); await fc.ctx.addInitScript(TOAST_KINDS);
+    const p = await fc.open(); await settle(p, 300);
+    await emptyStage(p); await settle(p, 200);
+    await p.evaluate(() => window.__shotref.openDemo()); await demoPlaying(p, 'the demo (' + how + ')');
+    /* through the page only: no pointer or key event reaches the capture listener that also ends the watching */
+    await p.evaluate(h => {
+      const S = window.__shotref;
+      if (h === 'pause') document.querySelector('#bPlay').click();
+      else if (h === 'edit') { S.state.objects[0].color = '#123456'; S.changed(true, true); }
+      else S.setView('editor');
+    }, how);
+    await settle(p, 120); /* two frames or more */
+    ok(await p.evaluate(() => !window.__shotref.demoWatching()), how + ': still watching the demo');
+    await p.evaluate(() => { const S = window.__shotref; S.setT(29.6); if (!S.playing) document.querySelector('#bPlay').click(); });
+    await settle(p, 1500);
+    ok(!(await toastKinds(p)).some(t => t.text === DEMO_END), how + ': the end message showed');
+    noErrors(p);
+  }
+});
+
+check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mTour');
+  await mkObj(p, 'person', [0, 0, 0]); await settle(p, 200);
+  await p.click('#tourDemo');
+  await waitOpen(p, 'mConfirm', 1500).catch(() => { throw new Error('the first run replaced an edited scene without asking'); });
+  await p.click('#mConfirm [data-close]'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
+  noPageErrors(p);
+});
+
+/* ======================= camera weight: aim that trails and overshoots, bank into a turn, a nod on braking (rotation only) ======================= */
+/* window.__wt in the page: keyed(dur, f) keys the camera every 0.05 s from f(t) = {p, tg} (no subject, no mount, constant feel, no Handheld);
+   pic(t) = the picture camera's {p, fwd, up}; clean(t) = the clean camera's {p, fwd}; flt(t) = the float at t (taken out of what is measured) */
+const weightKit = p => p.evaluate(() => {
+  const S = window.__shotref;
+  const qrot = (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; };
+  const unit = v => { const l = Math.hypot(v[0], v[1], v[2]); return v.map(x => x / l); };
+  window.__wt = {
+    D: 180 / Math.PI,
+    keyed(dur, f) {
+      const c = S.state.camera, keys = [];
+      for (let i = 0; i <= Math.round(dur * 20); i++) { const t = i / 20, k = f(t); keys.push({ t, p: k.p, tg: k.tg, f: 35, roll: 0 }); }
+      S.state.settings.duration = dur; c.keys = keys; c.feel = 'constant'; c.shake = 0; c.lookAtId = null; c.mount = null; c.follow = false; S.changed(true, true);
+    },
+    pic(t) { const r = S.renderCamAt(t); return { p: r.p, fwd: qrot(r.q, [0, 0, -1]), up: qrot(r.q, [0, 1, 0]) }; },
+    clean(t) { const c = S.evalCam(t); return { p: c.p, fwd: unit([c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]]) }; },
+    flt(t) { return S.floatOffsets(t, S.state.camera.natural, S.camHistory(t).load); },
+  };
+});
+
+check('camera weight: a steady straight move gets none, even at 0 s', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    S.state.settings.duration = 4; c.keys = [{ t: 0, p: [0, 1.5, 0], tg: [0, 1.5, 10], f: 35, roll: 0 }, { t: 4, p: [0, 1.5, 40], tg: [0, 1.5, 50], f: 35, roll: 0 }];
+    c.feel = 'constant'; c.shake = 0; c.natural = 1; c.lookAtId = null; c.mount = null; S.changed(true, true);
+    const last = (S.state.settings.duration * S.state.settings.fps - 1) / S.state.settings.fps, out = [];
+    for (const t of [0, 0.5, 2, last]) { const w = S.weightOffsets(1, S.camHistory(t)); out.push({ t, w: Math.max(Math.abs(w.yaw), Math.abs(w.pitch), Math.abs(w.roll)) }); }
+    return out;
+  });
+  ok(r.every(x => x.w < 1e-6), 'a steady straight move has weight: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: a pan that stops carries on a little and comes back', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R = Math.PI / 180;
+    /* standing still, the aim turns 60 degrees to the left (heading up) between 1 s and 1.5 s, then holds */
+    W.keyed(4, t => { const a = 60 * R * Math.min(1, Math.max(0, (t - 1) / 0.5)); return { p: [0, 1.5, 0], tg: [10 * Math.sin(a), 1.5, 10 * Math.cos(a)] }; });
+    S.state.camera.natural = 1; S.changed(true, true);
+    const head = f => Math.atan2(f[0], f[2]);
+    /* the weight's part of the picture's heading, degrees, + in the direction of the pan */
+    const w = t => (head(W.pic(t).fwd) - head(W.clean(t).fwd) - W.flt(t).yaw) * W.D;
+    let big = 0, at = null; for (let t = 1.5 + 1 / 120; t <= 3; t += 1 / 120) { const v = w(t); if (Math.abs(v) > Math.abs(big)) { big = v; at = t; } }
+    let late = 0; for (let t = 3; t <= 3.5; t += 1 / 60) late = Math.max(late, Math.abs(w(t)));
+    let start = 0; for (let t = 1; t <= 1.5; t += 1 / 120) start = Math.min(start, w(t));
+    return { big, at, late, start };
+  });
+  ok(r.big >= 0.05 && r.big <= 2.5, 'after the pan stops the picture does not carry on past the keyed heading by 0.05 to 2.5 degrees: ' + JSON.stringify(r));
+  ok(r.late <= 0.02, 'by 3 s the picture is not back on the keyed heading: ' + JSON.stringify(r));
+  ok(r.start < 0, 'at the start of the pan the picture did not hang back: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: the camera banks into a turn and nods when it brakes', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R0 = 20, v = 10, T1 = 2, T2 = 2 + (Math.PI / 2) * R0 / v;
+    /* along +z at 10 m/s, a quarter circle of 20 m to the left (centre at x 20, z 20), then along +x */
+    const at = t => {
+      if (t < T1) return { p: [0, 1.5, v * t], d: [0, 0, 1] };
+      if (t < T2) { const f = v * (t - T1) / R0; return { p: [R0 - R0 * Math.cos(f), 1.5, 20 + R0 * Math.sin(f)], d: [Math.sin(f), 0, Math.cos(f)] }; }
+      return { p: [R0 + v * (t - T2), 1.5, 40], d: [1, 0, 0] };
+    };
+    W.keyed(7.5, t => { const a = at(t); return { p: a.p, tg: [a.p[0] + 10 * a.d[0], 1.5, a.p[2] + 10 * a.d[2]] }; });
+    S.state.camera.natural = 1; S.changed(true, true);
+    let bank = 0, against = 0;
+    for (let t = T1; t <= T2; t += 1 / 60) {
+      const c = W.pic(t), cl = W.clean(t), left = [cl.fwd[2], 0, -cl.fwd[0]], toC = [20 - c.p[0], 0, 20 - c.p[2]], l = Math.hypot(toC[0], toC[2]), u = [toC[0] / l, 0, toC[2] / l];
+      const roll = (Math.asin(c.up[0] * u[0] + c.up[2] * u[2]) - W.flt(t).roll * (left[0] * u[0] + left[2] * u[2])) * W.D; /* + is the top toward the centre */
+      bank = Math.max(bank, roll); against = Math.min(against, roll);
+    }
+    /* along +z, 16 m/s for 2 s, then braking to a stop in 2 s (8 m/s²), then still */
+    const z = t => t < 2 ? 16 * t : t < 4 ? 32 + 16 * (t - 2) - 4 * (t - 2) ** 2 : 48;
+    W.keyed(7, t => ({ p: [0, 1.5, z(t)], tg: [0, 1.5, z(t) + 10] }));
+    const nod = t => (Math.asin(W.pic(t).fwd[1]) - W.flt(t).pitch) * W.D; /* + tips up */
+    let down = 0; for (let t = 2; t <= 4.5; t += 1 / 60) down = Math.min(down, nod(t));
+    let after = 0; for (let t = 6; t <= 7; t += 1 / 60) after = Math.max(after, Math.abs(nod(t)));
+    return { bank, against, down, after };
+  });
+  ok(r.bank >= 0.8 && r.bank <= 1.6, 'the bank into the turn: ' + JSON.stringify(r));
+  ok(r.against > -0.1, 'the camera banked away from the centre: ' + JSON.stringify(r));
+  ok(r.down <= -0.6 && r.down >= -1.2, 'the nod when braking: ' + JSON.stringify(r));
+  ok(r.after <= 0.05, '2 s after the stop the view is not level again: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: never more than its caps', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt;
+    /* a violent zig-zag: three metres side to side and back and forth every 0.1 s, the aim swinging 40 degrees and tipping 30 */
+    W.keyed(4, t => { const s = Math.round(t * 20) % 2 ? 1 : -1, z = 20 * t + 2 * s; return { p: [3 * s, 1.5, z], tg: [3 * s + 10 * Math.sin(0.7 * s), 1.5 + 6 * s, z + 10 * Math.cos(0.7 * s)] }; });
+    const out = {};
+    for (const a of [1, 2]) {
+      let aim = 0, bank = 0, nod = 0;
+      for (let t = 0; t <= 4; t += 1 / 60) { const w = S.weightOffsets(a, S.camHistory(t)); aim = Math.max(aim, Math.hypot(w.yaw, w.pitch - w.nod)); bank = Math.max(bank, Math.abs(w.roll)); nod = Math.max(nod, Math.abs(w.nod)); }
+      out[a] = { aim: aim * W.D, bank: bank * W.D, nod: nod * W.D };
+    }
+    return out;
+  });
+  for (const a of [1, 2]) {
+    const m = r[a], e = 1e-6;
+    ok(m.aim <= 2.5 * a + e && m.bank <= 3 * a + e && m.nod <= 1.5 * a + e, 'at ' + a + ' over a cap (aim ' + 2.5 * a + ', bank ' + 3 * a + ', nod ' + 1.5 * a + '): ' + JSON.stringify(m));
+    ok(m.aim >= 2.4 * a && m.bank >= 2.9 * a && m.nod >= 1.4 * a, 'test set-up: at ' + a + ' the zig-zag did not reach the caps: ' + JSON.stringify(m));
+  }
+  noErrors(p);
+});
+
+check('camera weight: the path is never moved', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt;
+    /* a fast curve: 20 m/s round a circle of 12 m */
+    W.keyed(4, t => { const a = 20 * t / 12; return { p: [12 * Math.sin(a), 1.5, 12 * Math.cos(a)], tg: [12 * Math.sin(a) + 8 * Math.cos(a), 1.2, 12 * Math.cos(a) - 8 * Math.sin(a)] }; });
+    S.state.camera.natural = 2; S.changed(true, true);
+    let worst = 0, turned = 0;
+    for (let i = 0; i < 50; i++) { const t = i * 3.95 / 49, a = S.renderCamAt(t).p, b = S.evalCam(t).p; worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); const w = S.weightOffsets(2, S.camHistory(t)); turned = Math.max(turned, Math.abs(w.roll)); }
+    return { worst, turned: turned * W.D };
+  });
+  ok(r.worst <= 0.025, 'at natural 2 the picture camera is off the path by ' + r.worst.toFixed(4) + ' m');
+  ok(r.turned > 0.5, 'test set-up: the curve gave the camera no weight to show: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('natural motion: the tremor no longer jumps at a key', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    /* three keys: slow, then hard: the acceleration steps at the key at 2 s */
+    S.state.settings.duration = 4;
+    c.keys = [{ t: 0, p: [0, 1.5, 0], tg: [0, 1.5, 10], f: 35, roll: 0 }, { t: 2, p: [0, 1.5, 6], tg: [0, 1.5, 16], f: 35, roll: 0 }, { t: 3, p: [0, 1.5, 40], tg: [6, 1.5, 48], f: 35, roll: 0 }, { t: 4, p: [0, 1.5, 44], tg: [8, 1.5, 52], f: 35, roll: 0 }];
+    c.feel = 'constant'; c.shake = 0; c.natural = 1; c.lookAtId = null; c.mount = null; S.changed(true, true);
+    let jump = 0, lo = 9, hi = 0, prev = null;
+    for (let i = 0; i < 96; i++) { const L = S.camHistory(i / 24).load; lo = Math.min(lo, L); hi = Math.max(hi, L); if (prev != null) jump = Math.max(jump, Math.abs(L - prev)); prev = L; }
+    return { jump, lo, hi };
+  });
+  ok(r.jump < 0.15, 'the load jumps by ' + r.jump.toFixed(3) + ' between two frames: ' + JSON.stringify(r));
+  ok(r.hi - r.lo > 0.5, 'test set-up: the load hardly changes over the move: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('lagOffset: a steady 3 m/s² gives about 0.19 m at amount 1, opposite; nothing at constant velocity; never more than 1.5 m', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, dt = 1 / 30, n = 61, fill = a => Array.from({ length: n }, () => a.slice());
+    const K = S.springKernel(1.6, 0.5, dt, 38), w = 2 * Math.PI * 1.6;
+    return {
+      steady: S.lagOffset(1, { dt, acc: fill([3, 0, 0]) }),
+      still: S.lagOffset(1, { dt, acc: fill([0, 0, 0]) }),
+      big1: S.lagOffset(1, { dt, acc: fill([0, 0, -500]) }), big2: S.lagOffset(2, { dt, acc: fill([0, 0, -500]) }),
+      off: S.lagOffset(0, { dt, acc: fill([3, 0, 0]) }),
+      k0: K[0], kDc: Array.from(K).reduce((a, b) => a + b, 0) * w * w, kLen: K.length,
+    };
+  });
+  const len = v => Math.hypot(v[0], v[1], v[2]);
+  ok(r.steady[0] < 0 && Math.abs(r.steady[1]) < 1e-12 && Math.abs(r.steady[2]) < 1e-12, 'not opposite the acceleration: ' + JSON.stringify(r.steady));
+  ok(len(r.steady) >= 0.17 && len(r.steady) <= 0.2, 'a steady 3 m/s² gives ' + len(r.steady).toFixed(4) + ' m');
+  ok(len(r.still) === 0 && len(r.off) === 0, 'constant velocity or amount 0 gives ' + JSON.stringify([r.still, r.off]));
+  ok(len(r.big1) <= 1.5 + 1e-9 && len(r.big1) > 1.49 && len(r.big2) <= 3 + 1e-9 && len(r.big2) > 2.99, 'the cap: ' + JSON.stringify([r.big1, r.big2]));
+  ok(r.kLen === 38 && r.k0 === 0 && Math.abs(r.kDc - 1) < 0.02, 'springKernel: length ' + r.kLen + ', first ' + r.k0 + ', steady gain x ω² ' + r.kDc);
+  noErrors(p);
+});
+
+/* ======================= operator lag: the aim trails a subject that changes speed or direction (picture only, rotation only) ======================= */
+/* window.__lg in the page: set(keysX, dur) puts one person on the x axis with linear keys [[t, x], ...], a static camera 6 m away aimed at them (lag 1, natural 0);
+   pic(t) = the picture's forward direction, clean(t) = the direction from the clean camera to the subject, ang(t) = the angle between them in degrees,
+   side(t) = that difference along +x (negative: the picture aims behind a subject that moves toward +x) */
+const lagKit = p => p.evaluate(() => {
+  const S = window.__shotref;
+  const qrot = (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; };
+  const unit = v => { const l = Math.hypot(v[0], v[1], v[2]); return v.map(x => x / l); };
+  const W = window.__lg = {
+    D: 180 / Math.PI,
+    set(keysX, dur) {
+      S.state.objects.length = 0; const o = S.addObject('person'); S.state.settings.interp = 'linear'; S.state.settings.duration = dur;
+      for (const [t, x] of keysX) S.setKey(o.keys, t, { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+      const c = S.state.camera; c.keys = []; c.base = { p: [0, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 }; c.lookAtId = o.id; c.follow = false; c.mount = null; c.shake = 0; c.natural = 0; c.lag = 1; c.feel = 'constant';
+      S.changed(true, true); return o.id;
+    },
+    pic(t) { return unit(qrot(S.renderCamAt(t).q, [0, 0, -1])); },
+    clean(t) { const c = S.evalCam(t); return unit([c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]]); },
+    ang(t) { const a = W.pic(t), b = W.clean(t); return Math.acos(Math.min(1, Math.max(-1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * W.D; },
+    side(t) { return W.pic(t)[0] - W.clean(t)[0]; },
+  };
+});
+
+check('operator lag: a file without it opens at 0, a value survives save and load, out of range is clamped', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, cam = extra => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CB), keys: [], ...extra }, objects: [] }, assets: {} });
+    const lag = extra => S.normalize(cam(extra)).state.camera.lag;
+    S.state.camera.lag = 0.8;
+    const saved = S.stateForSave().camera.lag, back = S.normalize({ app: 'ShotRef', version: 2, state: JSON.parse(JSON.stringify(S.stateForSave())), assets: {} }).state.camera.lag;
+    return { none: lag({}), saved, back, big: lag({ lag: 9 }), neg: lag({ lag: -1 }), str: lag({ lag: 'x' }) };
+  }, CAM_BASE);
+  ok(r.none === 0, 'a file without lag: ' + r.none);
+  ok(r.saved === 0.8 && r.back === 0.8, 'a saved value did not survive: ' + JSON.stringify(r));
+  ok(r.big === 2 && r.neg === 0 && r.str === 0, 'out of range: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('operator lag: off, or with no subject, the picture is exactly the keyed one', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6);
+    const worst = () => { let m = 0; for (const t of [0, 0.5, 1.2, 1.5, 2.2, 4]) m = Math.max(m, W.ang(t)); return m; };
+    const on = worst(); S.state.camera.lag = 0; S.changed(true, true); const off = worst();
+    S.state.camera.lag = 1; S.state.camera.lookAtId = null; S.state.camera.base.tg = [0, 1, 0]; S.changed(true, true); const none = worst();
+    return { on, off, none };
+  });
+  ok(r.on > 0.05, 'test set-up: lag 1 changed nothing: ' + JSON.stringify(r));
+  ok(r.off < 1e-4 && r.none < 1e-4, 'the picture is not the keyed one with lag off or no subject: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('operator lag: a subject at a steady speed stays where the camera aims', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const W = window.__lg; W.set([[0, 0], [5, 10]], 5);
+    const last = (5 * window.__shotref.state.settings.fps - 1) / window.__shotref.state.settings.fps; let worst = 0;
+    for (let t = 1; t <= last; t += 1 / 24) worst = Math.max(worst, W.ang(t));
+    return { worst, last };
+  });
+  ok(r.worst < 0.05, 'a steady walker is off the aim by ' + r.worst.toFixed(4) + ' degrees');
+  noErrors(p);
+});
+
+check('operator lag: when the subject starts, the picture hangs back, then catches up', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); /* 3 m/s from 1 s, 6 m from the camera */
+    let peak = 0, side = 0; for (let t = 1; t <= 2.5; t += 1 / 60) { const a = W.ang(t); if (a > peak) { peak = a; side = W.side(t); } }
+    let late = 0; for (let t = 5; t <= 5.95; t += 1 / 24) late = Math.max(late, W.ang(t));
+    return { peak, side, late };
+  });
+  ok(r.peak >= 0.3 && r.peak <= 6, 'the picture hangs back by a peak of ' + r.peak.toFixed(3) + ' degrees');
+  ok(r.side < 0, 'the picture aims ahead of the subject, not behind it (side ' + r.side + ')');
+  ok(r.late < 0.1, 'by 5 s the picture is still ' + r.late.toFixed(3) + ' degrees off');
+  noErrors(p);
+});
+
+check('operator lag: the same time always gives the same picture, also after a jump of the playhead', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6);
+    const a = JSON.stringify(S.renderCamAt(1.4)); S.renderCamAt(4); S.setT(3.3); S.renderCamAt(0.2); S.setT(0);
+    return { a, b: JSON.stringify(S.renderCamAt(1.4)), moved: JSON.stringify(S.renderCamAt(1.4)) !== JSON.stringify(S.renderCamAt(4)) };
+  });
+  ok(r.a === r.b && r.moved, 'the picture at 1.4 s changed after other times were drawn');
+  noErrors(p);
+});
+
+check('operator lag: the camera itself does not move', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); let worst = 0, turned = 0;
+    for (const follow of [false, true]) {
+      S.state.camera.follow = follow; S.changed(true, true);
+      for (const t of [0.3, 1.2, 1.6, 2.4, 4]) { const a = S.renderCamAt(t).p, b = S.evalCam(t).p; worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); turned = Math.max(turned, W.ang(t)); }
+    }
+    return { worst, turned };
+  });
+  ok(r.worst < 1e-9, 'the camera moved by ' + r.worst);
+  ok(r.turned > 0.05, 'test set-up: nothing turned: ' + r.turned);
+  noErrors(p);
+});
+
+check('operator lag: the slider appears only with a subject, and one drag is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  await p.evaluate(() => { const S = window.__shotref; window.__lg.set([[0, 0], [5, 10]], 5); S.state.camera.lag = 0; S.state.camera.lookAtId = null; S.changed(true, true); });
+  await camTab(p, 'Shot');
+  const labels = () => p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent.trim()));
+  ok(!(await labels()).includes('Operator lag'), 'the slider shows with no subject');
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.lookAtId = S.state.objects[0].id; S.changed(true, true); }); await settle(p, 250);
+  ok((await labels()).includes('Operator lag'), 'no slider with a subject: ' + JSON.stringify(await labels()));
+  ok((await rowText(p, 'Operator lag')).includes('off'), 'the slider does not say off at 0');
+  const note = await p.evaluate(() => [...document.querySelectorAll('#props .qtip')].map(q => q.dataset.q).join(' '));
+  ok(note.includes('A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.'), 'the note is missing');
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await setRange(p, 'Operator lag', 0.6); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.camera.lag) === 0.6, 'the slider did not write camera.lag');
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'not exactly one undo step');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.camera.lag) === 0, 'undo did not bring back 0');
+  noErrors(p);
+});
+
+check('operator lag: deleting or hiding the subject leaves a still, clean picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const hist = await p.evaluate(() => { const S = window.__shotref, W = window.__lg; W.set([[0, 0], [1, 0], [9, 24]], 6); const on = !!S.subjectHistory(1.4); S.state.camera.lag = 0; const off = S.subjectHistory(1.4); S.state.camera.lag = 1; S.state.objects[0].visible = false; S.changed(true, true); return { on, off, hidden: S.subjectHistory(1.4) }; });
+  ok(hist.on && hist.off === null && hist.hidden === null, 'subjectHistory should be set, then null with lag 0, then null when hidden: ' + JSON.stringify(hist));
+  /* the picture camera against the clean one at five times: the worst position gap (m) and the worst angle between their forward directions (degrees) */
+  const vsClean = () => p.evaluate(() => {
+    const S = window.__shotref, W = window.__lg; let pos = 0, ang = 0;
+    for (const t of [0.3, 0.9, 1.4, 2.2, 4]) { const a = S.renderCamAt(t).p, b = S.evalCam(t).p; pos = Math.max(pos, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); ang = Math.max(ang, W.ang(t)); }
+    return { pos, ang };
+  });
+  const hid = await vsClean();
+  ok(hid.pos < 1e-9 && hid.ang < 0.01, 'with the subject hidden the picture is not the clean camera: ' + JSON.stringify(hid));
+  await p.evaluate(() => { const S = window.__shotref; window.__lg.set([[0, 0], [1, 0], [9, 24]], 6); S.select(S.state.objects[0].id); }); await settle(p, 200);
+  ok((await p.evaluate(() => Math.max(...[1.2, 1.4, 1.6].map(t => window.__lg.ang(t))))) > 0.05, 'test set-up: before deleting, the lag changed nothing');
+  await p.keyboard.press('Delete'); await settle(p, 300);
+  const gone = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, id: S.state.camera.lookAtId, h: S.subjectHistory(1.4) }; });
+  ok(gone.n === 0 && !gone.id && gone.h === null, 'after deleting the subject: ' + JSON.stringify(gone));
+  const del = await vsClean();
+  ok(del.pos < 1e-9 && del.ang < 0.01, 'after deleting the subject the picture is not the clean camera: ' + JSON.stringify(del));
+  noErrors(p);
+});
+
+check('operator lag: each shot keeps its own', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.lag = 0.6; S.changed(true, true); }); await settle(p, 200);
+  const lag = () => p.evaluate(() => window.__shotref.state.camera.lag);
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await lag() === 0, 'shot 1 picked up the value of shot 2: ' + await lag());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=1'); await settle(p, 200);
+  ok(await lag() === 0.6, 'shot 2 lost its value: ' + await lag());
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await lag() === 0, 'back on shot 1 it is not 0: ' + await lag());
+  noErrors(p);
+});
+
+/* ---- motion blur in video exports ---- */
+/* a black box crossing a still camera at 30 m/s (a 2 s shot, linear keys) over the light floor, no shadows, a clear sky; the camera looks at
+   the middle of the frame. window.__bl: sRGB to linear and back, and the worst channel difference of two pictures */
+const blurKit = p => p.evaluate(() => {
+  const S = window.__shotref, st = S.state;
+  st.objects.length = 0; Object.assign(st.settings, { interp: 'linear', duration: 2, fps: 24, shadows: false, motionBlur: false });
+  const o = S.addObject('box', undefined, false, null, x => { x.color = '#000000'; }); o.keys = [];
+  S.setKey(o.keys, 0, { p: [-30, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 2, { p: [30, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+  const c = st.camera; c.keys = []; c.base = { p: [0, 3, 9], tg: [0, 0.5, 0], f: 35, roll: 0, fd: 9 };
+  Object.assign(c, { lookAtId: null, follow: false, mount: null, shake: 0, natural: 0, lag: 0, feel: 'constant', dof: { on: false, fstop: 2.8, auto: true, strength: 3 } });
+  S.setClouds({ cover: 0 }); /* also applies the light and the shadows */
+  window.__bl = {
+    lin: v => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); },
+    enc: x => { x = Math.min(1, Math.max(0, x)); return Math.round(255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)); },
+    worst: (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) if ((i & 3) !== 3) m = Math.max(m, Math.abs(a[i] - b[i])); return m; },
+  };
+  return o.id;
+});
+function mp4Info(buf) {
+  const s = buf.indexOf('stsz'), m = buf.indexOf('mdhd'); if (s < 0 || m < 0) return null;
+  const v1 = buf[m + 4] === 1, scale = buf.readUInt32BE(m + (v1 ? 24 : 16)), dur = v1 ? Number(buf.readBigUInt64BE(m + 28)) : buf.readUInt32BE(m + 20);
+  return { frames: buf.readUInt32BE(s + 12), seconds: dur / scale };
+}
+
+check('motion blur: a file without it opens with it off; on survives save and load', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(CB => {
+    const S = window.__shotref, file = st => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24, ...st }, camera: { base: JSON.parse(CB), keys: [] }, objects: [] }, assets: {} });
+    const mb = st => S.normalize(file(st)).state.settings.motionBlur;
+    S.state.settings.motionBlur = true;
+    const saved = S.stateForSave().settings.motionBlur, back = S.normalize({ app: 'ShotRef', version: 2, state: JSON.parse(JSON.stringify(S.stateForSave())), assets: {} }).state.settings.motionBlur;
+    return { none: mb({}), saved, back, str: mb({ motionBlur: 'yes' }), one: mb({ motionBlur: 1 }), fresh: S.state.settings.motionBlur };
+  }, CAM_BASE);
+  ok(r.none === false, 'a file without it: ' + r.none);
+  ok(r.saved === true && r.back === true, 'on did not survive: ' + JSON.stringify(r));
+  ok(r.str === false && r.one === false, 'anything but true should read as off: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('motion blur: a still scene exports the same picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl, o = S.state.objects[0];
+    o.keys = []; o.base.p = [1.5, 0, 0]; const man = S.addObject('person'); man.keys = []; man.base.p = [-1, 0, 0]; S.changed(true, true);
+    const a = S.shotPixels(1, 240), b = S.shotPixels(1, 240, { blur: true });
+    return { worst: B.worst(a, b), path: S.blurInfo().path, n: S.state.objects.length };
+  });
+  ok(r.n === 2 && r.path, 'set-up: ' + JSON.stringify(r));
+  ok(r.worst <= 2, 'a still frame changed by ' + r.worst + ' levels (' + r.path + ')');
+  noErrors(p);
+});
+
+check('motion blur: a fast mover smears', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl, w = 240, sharp = S.shotPixels(1, w), soft = S.shotPixels(1, w, { blur: true }), bg = S.shotPixels(0, w); /* at 0 s the box is 30 m off to the left */
+    const y = Math.floor(sharp.length / 4 / w / 2), at = x => (y * w + x) * 4;
+    const L = (d, x) => d[at(x)] + d[at(x) + 1] + d[at(x) + 2], LL = (d, x) => B.lin(d[at(x)]) + B.lin(d[at(x) + 1]) + B.lin(d[at(x) + 2]);
+    let box = 0; for (let x = 0; x < w; x++) { const e = L(sharp, x) - L(bg, x); if (Math.abs(e) > Math.abs(box)) box = e; } /* the box against the floor */
+    const mid = d => { let n = 0; for (let x = 0; x < w; x++) { const f = (L(d, x) - L(bg, x)) / box; if (f > 0.1 && f < 0.9) n++; } return n; };
+    const light = d => { let s = 0; for (let x = 0; x < w; x++) s += LL(d, x) - LL(bg, x); return s; };
+    return { sharp: mid(sharp), blur: mid(soft), l0: light(sharp), l1: light(soft), box };
+  });
+  ok(Math.abs(r.box) > 150, 'set-up: the box does not stand out: ' + JSON.stringify(r));
+  ok(r.blur >= 8 && r.blur >= 4 * r.sharp, 'in-between columns: sharp ' + r.sharp + ', blurred ' + r.blur);
+  ok(Math.abs(r.l1 - r.l0) <= 0.05 * Math.abs(r.l0), 'light was lost or added: sharp ' + r.l0.toFixed(2) + ', blurred ' + r.l1.toFixed(2));
+  noErrors(p);
+});
+
+check('motion blur: the same frame twice is identical', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl;
+    const a = S.shotPixels(1, 160, { blur: true }); S.shotPixels(0.4, 160, { blur: true }); S.setT(1.5); S.shotPixels(1.7, 160); S.shotPixels(0.2, 200, { blur: true });
+    const b = S.shotPixels(1, 160, { blur: true }), c = S.shotPixels(1, 160);
+    return { same: a.every((v, i) => v === b[i]), moved: B.worst(a, c) };
+  });
+  ok(r.same, 'two renders of the same blurred frame differ');
+  ok(r.moved > 20, 'set-up: the blurred frame looks like the sharp one (' + r.moved + ')');
+  noErrors(p);
+});
+
+check('motion blur: the first and the last frame stay inside the shot', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl, fps = S.state.settings.fps, last = (Math.round(S.state.settings.duration * fps) - 1) / fps, w = 200, out = {}, o = S.state.objects[0];
+    o.keys = []; for (const [t, x] of [[0, -3], [0.25, 3], [1.75, -3], [2, 3]]) S.setKey(o.keys, t, { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); /* fast and in the picture at both ends */
+    S.changed(true, true);
+    for (const t of [0, last]) {
+      const got = S.shotPixels(t, w, { blur: true }), sum = new Float64Array(got.length);
+      for (let k = 0; k < 16; k++) { const tk = Math.min(last, Math.max(0, t + ((k + 0.5) / 16 - 0.5) * 0.5 / fps)), d = S.shotPixels(tk, w); for (let i = 0; i < d.length; i++) sum[i] += B.lin(d[i]) / 16; }
+      const want = Array.from(sum, (x, i) => (i & 3) === 3 ? 255 : B.enc(x));
+      out[t === 0 ? 'first' : 'last'] = { worst: B.worst(got, want), vsSharp: B.worst(got, S.shotPixels(t, w)) };
+    }
+    return out;
+  });
+  ok(r.first.worst <= 2 && r.last.worst <= 2, 'not the average of the clamped moments: ' + JSON.stringify(r));
+  ok(r.first.vsSharp > 10 && r.last.vsSharp > 10, 'set-up: the end frames are not blurred: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('motion blur: without half-float buffers the fallback gives the same picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, B = window.__bl;
+    const g = S.shotPixels(1, 200, { blur: true }), gp = S.blurInfo().path;
+    S.blurPath('cpu'); const c = S.shotPixels(1, 200, { blur: true }), cp = S.blurInfo().path; S.blurPath(null);
+    return { worst: B.worst(g, c), gp, cp, moved: B.worst(c, S.shotPixels(1, 200)) };
+  });
+  ok((r.gp === 'gpu' || r.gp === 'cpu') && r.cp === 'cpu', 'paths: ' + JSON.stringify(r));
+  ok(r.moved > 20, 'the fallback picture is not blurred (blurred vs sharp ' + r.moved + ')');
+  if (r.gp === 'gpu') ok(r.worst <= 2, 'the fallback differs by ' + r.worst + ' levels (blurred vs sharp ' + r.moved + ')');
+  else console.log('    this machine has no float colour buffers: the default path is already the CPU one, so the GPU and CPU pictures were not compared');
+  noErrors(p);
+});
+
+check('motion blur: an export with it on has the same number of frames and length, and ends on "Video saved"', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const one = async on => {
+    await p.evaluate(on => { const S = window.__shotref; window.__dl.length = 0; Object.assign(S.state.settings, { motionBlur: on, size: 640, duration: 1 }); S.changed(true, true); }, on);
+    const t0 = Date.now(); await p.evaluate(() => window.__shotref.exportVideo());
+    const f = await downloads(p).wait('.mp4', 90000), ms = Date.now() - t0;
+    await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
+    const head = await p.textContent('#exDoneT'); await p.click('#exDoneBtn'); await settle(p, 200);
+    return { ms, info: mp4Info(f.bytes), head, size: f.size, blur: await p.evaluate(() => window.__shotref.blurInfo()) };
+  };
+  const off = await one(false), on = await one(true);
+  ok(off.blur.path === '' && (on.blur.path === 'gpu' || on.blur.path === 'cpu') && on.blur.live === 0, 'blurred frames: ' + JSON.stringify([off.blur, on.blur]));
+  console.log('    motion blur export, 640 px, 1 s: off ' + off.ms + ' ms, on ' + on.ms + ' ms');
+  ok(off.info && on.info && off.info.frames === 24 && on.info.frames === off.info.frames, 'frames: ' + JSON.stringify([off.info, on.info]));
+  ok(on.info.seconds === off.info.seconds && Math.abs(on.info.seconds - 1) < 0.05, 'length: ' + JSON.stringify([off.info, on.info]));
+  ok(on.head === 'Video saved' && off.head === 'Video saved', 'finish: ' + on.head);
+  noErrors(p);
+}, { timeout: 180000 });
+
+check('motion blur: stills stay sharp', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  await p.evaluate(() => {
+    window.__shotref.setT(1); window.__cp = [];
+    navigator.clipboard.write = async items => { const b = await items[0].getType('image/png'), u = new Uint8Array(await b.arrayBuffer()); let h = 2166136261; for (const x of u) h = Math.imul(h ^ x, 16777619) >>> 0; window.__cp.push(u.length + ':' + h); };
+  });
+  await p.click('#bExport'); await settle(p, 300);
+  const grab = async () => {
+    await p.evaluate(() => { window.__dl.length = 0; window.__cp.length = 0; });
+    await p.click('#xoCopy'); await p.waitForFunction(() => window.__cp.length === 1);
+    await p.click('#xoPng'); const png = await downloads(p).wait('.png');
+    await p.click('#xoPack'); const zip = await downloads(p).wait('.zip');
+    return { cp: await p.evaluate(() => window.__cp[0]), png: png.bytes.toString('base64'), zip: readZip(zip.bytes).map(e => e.data.toString('base64')).join('|') };
+  };
+  const off = await grab();
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); }); await settle(p, 200);
+  const on = await grab();
+  ok(on.cp === off.cp, 'Copy frame is blurred');
+  ok(on.png === off.png, 'the PNG frame is blurred');
+  ok(on.zip === off.zip, 'the frame pack is blurred');
+  ok(await p.evaluate(() => { const S = window.__shotref; return window.__bl.worst(S.shotPixels(1, 160), S.shotPixels(1, 160, { blur: true })) > 20; }), 'set-up: blur would not show at this time');
+  noErrors(p);
+}, { timeout: 120000 });
+
+check('motion blur: the checkbox is in the Export panel and one click is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#bExport'); await settle(p, 300);
+  await p.click('#xoChange'); await settle(p, 200);
+  const box = p.locator('#xoFormat label.row:has-text("Motion blur") input[type=checkbox]');
+  ok(await box.count() === 1 && await box.isVisible(), 'no Motion blur checkbox behind Change');
+  ok(!(await box.isChecked()), 'it starts ticked; it should start off');
+  const note = await p.textContent('#xoFormat');
+  ok(note.includes('Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'), 'the note is missing');
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await box.click(); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.settings.motionBlur) === true, 'the click did not turn it on');
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'not exactly one undo step');
+  ok(await p.locator('#xoFormat label.row:has-text("Motion blur") input[type=checkbox]').isChecked(), 'the box is not ticked after the click');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.settings.motionBlur) === false, 'undo did not turn it off');
+  noErrors(p);
+});
+
+check('motion blur: Cancel in the middle of an export leaves the page usable and the next export clean', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await blurKit(p);
+  const before = await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160)).join(','));
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { motionBlur: true, size: 1280, duration: 2 }); S.changed(true, true); });
+  await p.click('#bExport'); await settle(p, 200); await p.click('#xoVideo');
+  await p.waitForFunction(() => /Rendering frame \d+ of 48…/.test(document.querySelector('#exTxt').textContent), null, { timeout: 30000 });
+  ok(await p.evaluate(() => window.__shotref.blurInfo().live) === 1, 'no blur buffer while the blurred export runs');
+  await p.click('#exCancel');
+  await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 30000 });
+  const s = await p.evaluate(() => ({ inert: [...document.body.children].filter(e => e.inert).map(e => e.id || e.tagName), live: window.__shotref.blurInfo().live, dl: window.__dl.length }));
+  ok(!s.inert.length && s.live === 0 && s.dl === 0, 'after Cancel: ' + JSON.stringify(s));
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { motionBlur: true, size: 640, duration: 1 }); S.changed(true, true); });
+  await p.click('#xoVideo');
+  const f = await downloads(p).wait('.mp4', 90000);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
+  const head = await p.textContent('#exDoneT');
+  ok(mp4Info(f.bytes).frames === 24, 'the next export: ' + JSON.stringify(mp4Info(f.bytes)));
+  await p.click('#exDoneBtn'); await settle(p, 200);
+  const blur = await p.evaluate(() => window.__shotref.blurInfo());
+  ok(head === 'Video saved' && blur.live === 0 && (blur.path === 'gpu' || blur.path === 'cpu'), 'the next, blurred export: ' + JSON.stringify({ head, blur }));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = false; S.changed(true, true); });
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
+  ok(await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160)).join(',')) === before, 'a sharp frame changed after the cancelled export');
+  noErrors(p);
+}, { timeout: 180000 });
+
+check('operator lag: a camera riding a car stays on its rider when the car brakes', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await lagKit(p);
+  const car = await mkObj(p, 'car', [0, 0, 0]);
+  const r = await p.evaluate(ci => {
+    const S = window.__shotref, W = window.__lg, st = S.state, o = st.objects.find(x => x.id === ci);
+    /* along +z, 16 m/s for 2 s, then braking to a stop in 2 s (8 m/s²), then still; keyed every 0.05 s */
+    const z = t => t < 2 ? 16 * t : t < 4 ? 32 + 16 * (t - 2) - 4 * (t - 2) ** 2 : 48;
+    st.settings.interp = 'linear'; st.settings.duration = 6; o.keys = [];
+    for (let i = 0; i <= 120; i++) { const t = i / 20; S.setKey(o.keys, t, { p: [0, 0, z(t)], r: [0, 0, 0], s: [1, 1, 1] }); }
+    /* the rider: a small box riding with the car, 1 m up, about 1 m from the lens */
+    const rd = S.addObject('box', undefined, false, null, x => { x.parent = ci; x.opts = { ...(x.opts || {}), free: true }; x.base = { p: [0, 1, 0.4], r: [0, 0, 0], s: [0.3, 0.3, 0.3] }; x.keys = []; });
+    const c = st.camera; Object.assign(c, { keys: [], lookAtId: rd.id, follow: false, mount: null, shake: 0, natural: 0, lag: 2, feel: 'constant' });
+    c.base = { p: [0.4, 1.2, -0.5], tg: [0, 1.1, 0.4], f: 35, roll: 0, fd: 1 }; S.changed(true, true);
+    const fps = st.settings.fps, worst = () => { let m = 0; for (let i = 0; i < 6 * fps; i++) m = Math.max(m, W.ang(i / fps)); return m; };
+    S.setT(0); S.setMount(ci); S.changed(true, true);
+    const ride = { mounted: st.camera.mount === ci, gap: Math.hypot(...S.evalCam(3).p.map((v, i) => v - S.evalCam(3).tg[i])), worst: worst() };
+    /* the control: the same subject from a camera standing still in the world where the car starts */
+    c.mount = null; c.keys = []; c.base = { p: [0.4, 1.2, -0.5], tg: [0, 1.1, 0.4], f: 35, roll: 0, fd: 1 }; S.changed(true, true);
+    return { ride, still: worst() };
+  }, car);
+  ok(r.ride.mounted && r.ride.gap > 0.5 && r.ride.gap < 1.6, 'test set-up: ' + JSON.stringify(r));
+  ok(r.ride.worst < 0.5, 'the picture on the car swings off its rider by ' + r.ride.worst.toFixed(3) + ' degrees');
+  ok(r.still > 1 && r.still > 5 * r.ride.worst, 'test set-up: from a still camera the lag is not clearly larger: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('camera weight: looking steeply down, a pan\'s overshoot shrinks, and looking straight down there is no jolt', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R = Math.PI / 180;
+    /* the pan check's move: standing still, the aim turns 60 degrees to the left between 1 s and 1.5 s, then holds; tilted down by dn degrees */
+    const over = dn => {
+      const ph = dn * R;
+      W.keyed(4, t => { const a = 60 * R * Math.min(1, Math.max(0, (t - 1) / 0.5)); return { p: [0, 1.5, 0], tg: [10 * Math.sin(a) * Math.cos(ph), 1.5 - 10 * Math.sin(ph), 10 * Math.cos(a) * Math.cos(ph)] }; });
+      S.state.camera.natural = 1; S.changed(true, true);
+      let big = 0; for (let t = 1.5 + 1 / 120; t <= 3; t += 1 / 120) big = Math.max(big, Math.abs(S.weightOffsets(1, S.camHistory(t)).yaw));
+      return big * W.D;
+    };
+    const level = over(0), steep = over(75);
+    /* 10 m up, 2 m/s along x, looking at a fixed point on the floor: straight down at 3 s, where the heading flips */
+    W.keyed(6, t => ({ p: [-6 + 2 * t, 10, 0], tg: [0, 0, 0] }));
+    S.state.camera.natural = 1; S.changed(true, true);
+    let pole = 0, at = 0; for (let t = 0; t <= 6; t += 1 / 120) { const w = S.weightOffsets(1, S.camHistory(t)), a = Math.hypot(w.yaw, w.pitch - w.nod) * W.D; if (a > pole) { pole = a; at = t; } }
+    return { level, steep, pole, at };
+  });
+  ok(r.level >= 0.05, 'test set-up: the level pan has no overshoot: ' + JSON.stringify(r));
+  ok(r.steep < 0.4 * r.level, 'at 75 degrees down the overshoot is not under 0.4 of the level one: ' + JSON.stringify(r));
+  ok(r.pole < 0.3, 'passing straight over the aim point the weight swings the aim by ' + r.pole.toFixed(3) + ' degrees at ' + r.at.toFixed(3) + ' s');
+  noErrors(p);
+});
+
+check('camera weight: none while a move is being recorded', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await weightKit(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, W = window.__wt, R = Math.PI / 180, c = S.state.camera;
+    W.keyed(4, t => { const a = 60 * R * Math.min(1, Math.max(0, (t - 1) / 0.5)); return { p: [0, 1.5, 0], tg: [10 * Math.sin(a), 1.5, 10 * Math.cos(a)] }; });
+    c.natural = 1; S.changed(true, true);
+    const before = Math.abs(S.weightOffsets(1, S.camHistory(1.7)).yaw) * W.D;
+    document.querySelector('#cbRec').click(); /* the countdown runs for 3 s; everything below happens inside it */
+    const counting = !!document.querySelector('#modeBar button');
+    const a = S.renderCamAt(1.7), keys = c.keys; c.keys = []; const b = S.renderCamAt(1.7); c.keys = keys;
+    const diff = Math.max(...a.q.map((v, i) => Math.abs(v - b.q[i])), ...a.p.map((v, i) => Math.abs(v - b.p[i])));
+    document.querySelector('#modeBar button').click();
+    return { before, counting, diff };
+  });
+  ok(r.counting && r.before > 0.05, 'test set-up: ' + JSON.stringify(r));
+  ok(r.diff < 1e-12, 'while recording, the old keys still move the picture: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+/* ======================= the calm float (Ali, 2026-11-28: "the jitters are too noticable and distracting, especially when there is not much other movement going on") ======================= */
+check('natural motion: at rest the float has next to nothing above 2 Hz, and a camera working hard keeps its tremor', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, fs = 24, N = 60 * fs, K = 960 * 30 / 18; /* pixels a radian: a 30 mm lens on a 1920-wide frame */
+    /* RMS pixels of the turn (yaw and pitch) and RMS millimetres of the sideways and up-down part, in 0.3-1, 1-2, 2-4, 4-8 and 8-12 Hz: one DFT of 60 s at 24 a second */
+    const bands = load => {
+      const tr = { x: [], y: [], sx: [], sy: [] }; for (let i = 0; i < N; i++) { const o = S.floatOffsets(i / fs, 1, load); tr.x.push(o.yaw * K); tr.y.push(o.pitch * K); tr.sx.push(o.x * 1000); tr.sy.push(o.y * 1000); }
+      const pw = sig => { const m = sig.reduce((a, b) => a + b, 0) / N; return [[0.3, 1], [1, 2], [2, 4], [4, 8], [8, 12]].map(([lo, hi]) => { let s = 0; for (let k = Math.ceil(lo * 60); k < hi * 60; k++) { let re = 0, im = 0; for (let i = 0; i < N; i++) { const a = 2 * Math.PI * k * i / N; re += (sig[i] - m) * Math.cos(a); im -= (sig[i] - m) * Math.sin(a); } s += 2 * (re * re + im * im) / (N * N); } return s; }); };
+      const add = (a, b) => a.map((v, i) => Math.sqrt(v + b[i]));
+      return { turn: add(pw(tr.x), pw(tr.y)), side: add(pw(tr.sx), pw(tr.sy)) };
+    };
+    return { rest: bands(0), small: bands(0.2), full: bands(1), tremor: [0, 0.1, 0.2, 0.5, 1, 1.6].map(S.tremor), neg: S.tremor(-1), nan: S.tremor(NaN) };
+  });
+  const f = a => a.map(v => v.toFixed(3)).join(' '), fast = b => Math.hypot(b[2], b[3], b[4]);
+  /* at rest: the slow float is still there (the reference's gentle move is 0.89 and 0.56 px in the two slow bands), the part above 2 Hz is under 0.15 px in all */
+  ok(r.rest.turn[0] > 0.6 && r.rest.turn[0] < 1.3 && r.rest.turn[1] > 0.2 && r.rest.turn[1] < 0.6, 'at rest the slow float (0.3-1 and 1-2 Hz) is ' + f(r.rest.turn) + ' px');
+  ok(r.rest.turn[2] < 0.12 && r.rest.turn[3] < 0.05 && r.rest.turn[4] < 0.03 && fast(r.rest.turn) < 0.15, 'at rest the turn above 2 Hz is ' + f(r.rest.turn) + ' px');
+  ok(fast(r.rest.side) < 0.25, 'at rest the sideways part above 2 Hz is ' + f(r.rest.side) + ' mm');
+  /* a small load (a gentle, steady move) adds little: under 0.25 px above 2 Hz */
+  ok(fast(r.small.turn) < 0.25, 'at load 0.2 the turn above 2 Hz is ' + f(r.small.turn) + ' px');
+  /* a camera working hard looks as it did before this change: 1.28, 1.04, 0.88, 0.50, 0.17 px was measured at load 1 */
+  const was = [1.28, 1.04, 0.88, 0.50, 0.17];
+  ok(was.every((v, i) => Math.abs(r.full.turn[i] / v - 1) < 0.15), 'at load 1 the bands are ' + f(r.full.turn) + ' px, more than 15% from ' + was.join(' '));
+  ok(r.tremor[0] === 0 && r.neg === 0 && r.nan === 0 && Math.abs(r.tremor[4] - 1) < 1e-9, 'tremor(0), (-1), (NaN), (1): ' + JSON.stringify([r.tremor[0], r.neg, r.nan, r.tremor[4]]));
+  ok(r.tremor.every((v, i) => !i || v > r.tremor[i - 1]) && r.tremor[2] < 0.1 && r.tremor[3] > 0.3 && r.tremor[5] > 1.5 && r.tremor[5] < 1.8, 'tremor does not rise as meant: ' + f(r.tremor));
+  noErrors(p);
+});
+
+check('natural motion: a fast camera far from what it looks at stays calm, the same speed close to things does not', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    /* a steady 15 m/s along z for 4 s; the aim point stays the same distance ahead and at the camera's own height less 1 m */
+    const run = (high, ahead) => {
+      S.state.settings.duration = 4; S.state.settings.interp = 'linear';
+      c.keys = [{ t: 0, p: [0, high, 0], tg: [0, high - 1, ahead], f: 30, roll: 0 }, { t: 4, p: [0, high, 60], tg: [0, high - 1, 60 + ahead], f: 30, roll: 0 }];
+      c.feel = 'constant'; c.shake = 0; c.natural = 1; c.lookAtId = null; c.mount = null; c.follow = false; S.changed(true, true);
+      const h = S.camHistory(2), turn = t => { const o = S.floatOffsets(t, 1, S.camHistory(t).load); return [o.yaw, o.pitch]; };
+      /* how far the float turns the picture from one frame to the next (RMS, degrees), over 2 s: the fast part is what moves in 1/24 s */
+      let s = 0, n = 0, prev = turn(1); for (let i = 1; i <= 48; i++) { const q = turn(1 + i / 24); s += (q[0] - prev[0]) ** 2 + (q[1] - prev[1]) ** 2; n++; prev = q; }
+      return { speed: h.speed, near: h.near, load: h.load, step: Math.sqrt(s / n) * 180 / Math.PI };
+    };
+    return { far: run(15, 80), close: run(1.5, 10), low: run(1.5, 80), highNear: run(15, 6), floor: run(0, 10) };
+  });
+  const j = JSON.stringify(r);
+  ok([r.far, r.close, r.low, r.highNear].every(x => x.speed > 14.5 && x.speed < 15.5), 'test set-up: the camera is not at 15 m/s: ' + j);
+  ok(r.far.near < 3 && r.far.load < 0.2, 'high (15 m) and far (80 m): near ' + r.far.near.toFixed(2) + ' m/s, load ' + r.far.load.toFixed(3));
+  ok(r.close.near > 14.5 && r.close.load > 0.7, 'low (1.5 m) and close (10 m): near ' + r.close.near.toFixed(2) + ' m/s, load ' + r.close.load.toFixed(3));
+  ok(r.low.load > 0.7, 'low over the floor, the aim point far away: the floor rushes by, yet the load is ' + r.low.load.toFixed(3));
+  ok(r.highNear.load > 0.7, 'high up but 6 m from what it looks at: load ' + r.highNear.load.toFixed(3));
+  ok(Number.isFinite(r.floor.load) && r.floor.load > 0.7, 'a camera on the floor itself: load ' + r.floor.load);
+  ok(r.close.step > 3 * r.far.step, 'frame to frame the float turns ' + r.close.step.toFixed(4) + ' degrees close and ' + r.far.step.toFixed(4) + ' far: not three times calmer');
   noErrors(p);
 });

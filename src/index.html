@@ -132,6 +132,7 @@ body:has(#tour) #emptyHint{display:none!important}
 .qtip:hover::after,.qtip:focus::after{content:attr(data-q);position:absolute;left:10px;right:10px;top:30px;background:var(--bg);border:1px solid var(--line2);color:#d9dce0;font-size:13px;font-weight:400;line-height:1.45;padding:8px 10px;border-radius:8px;white-space:pre-line;z-index:30;box-shadow:0 10px 30px rgba(0,0,0,.5);text-align:left}
 .row{display:flex;align-items:center;gap:6px;margin:8px 0}
 .row>label,.lbl{width:78px;flex:none;color:var(--ink2)}
+.row.wide>label{width:98px}
 .row .grow{flex:1}
 .vec{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;flex:1}
 .nf{display:flex;align-items:stretch;background:var(--field);border:1px solid var(--line2);border-radius:5px;overflow:hidden}
@@ -830,7 +831,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div class="starthead"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b>Shot<span>Ref</span></b></div></div>
   <h2 id="mTourT"></h2>
   <p class="note" style="font-size:13px" id="mTourP"></p>
-  <div class="btns" style="margin-top:14px;flex-wrap:wrap"><button id="tourQuick" class="primary"></button><button id="tourHands"></button><button id="tourNo"></button></div>
+  <div class="btns" style="margin-top:14px;flex-wrap:wrap"><button id="tourDemo" class="primary"></button><button id="tourQuick"></button><button id="tourHands"></button><button id="tourNo"></button></div>
 </div></div>
 
 <div id="mStart" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mStartT"><div class="dlg" style="width:min(820px,94vw)">
