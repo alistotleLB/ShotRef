@@ -45,7 +45,7 @@ Updates are unsigned like the installer. electron-updater checks the file's SHA-
 ## Tests
 
 ```bash
-npm run build && npm test   # about 260 checks in headless Edge or Chrome, about 9 minutes
+npm run build && npm test   # about 740 checks in headless Edge or Chrome, about 28 minutes
 npm run test:desktop        # the Electron shell, about 20 seconds (build first)
 ```
 
@@ -58,11 +58,17 @@ npm run test:desktop        # the Electron shell, about 20 seconds (build first)
 | `src/main.js` | The app: scene, people, camera, timeline, UI, export |
 | `src/project.js` | Loads and repairs project files and autosaves (`normalizeProject`) |
 | `src/keys.js` | Keyframe maths |
+| `src/gait.js` | Walking and running: feet, pelvis, legs |
+| `src/motion.js` | Natural motion, operator lag and the dashcam ride |
+| `src/follow.js` | The editor view following the camera in play |
+| `src/sky.js` | Sky dome and clouds |
+| `src/tour.js`, `src/tour-copy.js` | The quick tour and its words |
 | `src/platform.js` | Where the app runs (web, claude.ai or desktop) and the file and unsaved state |
 | `src/index.html` | Page layout and all CSS |
 | `build.mjs` | Bundles the app with esbuild into one HTML file |
 | `electron/` | The Windows app shell |
 | `test/` | Smoke tests, desktop tests, fixtures |
+| `samples/`, `scripts/` | The car chase demo project and the scripts that make and check it |
 | `branding/`, `Logos/` | Icons, logo and brand notes |
 | `docs/` | This documentation, screenshots (`docs/img`) and past plans (`docs/plans`) |
 

@@ -3,13 +3,13 @@
 ShotRef helps you plan a shot and hand it to an AI video model. You build a rough set, move the camera, and export a clip or frames. This guide covers the basics. Everything is also in the app: press the **?** on any panel heading, or open **Quick start** from the welcome screen.
 
 **Contents**
-[Tours](#tours) · [The three steps](#the-three-steps) · [1. Build](#1-build-the-scene) · [2. Frame](#2-frame-the-shot-and-move-the-camera) · [3. Export](#3-export) · [Shots, takes and sets](#shots-takes-and-sets) · [Saving](#saving-and-opening) · [Shortcuts](#shortcuts) · [Advanced mode](#advanced-mode) · [Troubleshooting](#troubleshooting)
+[Tours](#tours) · [The three steps](#the-three-steps) · [1. Build](#1-build-the-scene) · [2. Frame](#2-frame-the-shot-and-move-the-camera) · [3. Export](#3-export) · [Still pictures](#still-pictures) · [Shots, takes and sets](#shots-takes-and-sets) · [Saving](#saving-and-opening) · [Shortcuts](#shortcuts) · [Advanced mode](#advanced-mode) · [Troubleshooting](#troubleshooting)
 
 ## Tours
 
-ShotRef has a guided **quick tour** with 10 stops. It points out each part of the screen and changes nothing.
+ShotRef has a guided **quick tour** with 10 stops (9 in the Windows app). It points out each part of the screen and changes nothing.
 
-The first time you open ShotRef, a window asks **Take a look round the set?** Choose **Take the quick tour** or **Not now**. After that, the tour is in the **Help** menu: in the browser, under **Help** in the gear menu, and in the Windows app, the **Help** menu. It is also at the top of the **Quick start** page.
+The first time you open ShotRef, a window offers **Watch the demo**, **Take the quick tour** or **Not now**. The demo is a 30-second car chase, one shot with no cuts, made in ShotRef; it plays once in the camera view, and you can then take it apart. It stays in the **gear menu** as **Car chase demo**. After that, the tour is in the **Help** menu: in the browser, under **Help** in the gear menu, and in the Windows app, the **Help** menu. It is also at the top of the **Quick start** page.
 
 Press `Esc` or **End tour** to stop a tour at any time.
 
@@ -39,22 +39,23 @@ The small **split view** button next to them shows the editor on the left and th
 
 **Start from a set.** On an empty scene (first launch, or after **File, New**), the **Scene** panel offers **Starter sets…** with these: Two-person dialogue, Walk and talk, Living room, Café table, Street, Blocking practice, or an empty stage. Everything in a set can be moved, changed or deleted.
 
-**Add things.** Click an item on the **Add** tab on the left, then click the floor to place it. The **Items** tab lists everything in the scene. There are people (man, woman, child), floor marks, furniture and props, and basic shapes. **Import** lets you bring in a location **Image** or a **Model .glb** of your own.
+**Add things.** Click an item on the **Add** tab on the left, then click the floor to place it. The **Items** tab lists everything in the scene. There are people (man, woman, child), floor marks, furniture and props, street pieces (a road, a van, traffic lights, cones and barriers), and basic shapes. A car can have **police lights** that flash during the shot. People sit inside cars: drag them onto the car. **Import** lets you bring in a location **Image** or a **Model .glb** of your own.
 
-**Move things.** Drag across the floor. Drag the orange **ring** to turn someone. Let go over another person or the camera and they turn to face it. Hold `Shift` and click to select several, or drag a box on empty space. `Ctrl G` groups the selection. `Ctrl L` locks it so it can't be dragged by accident.
+**Move things.** What you select gets a soft orange outline on the floor. Drag it across the floor. Drag the orange **ring** to turn someone, and the white arrow to raise something that can float. Let go over another person or the camera and they turn to face it. Hold `Shift` and click to select several, or drag a box on empty space. `Ctrl G` groups the selection. `Ctrl L` locks it so it can't be dragged by accident.
 
 **Right-click anything** to see what you can do: add a person here, walk them to a mark, face the camera, frame a medium shot, duplicate, hide.
 
 **Move people.**
-- Select a person, press **Draw walk path** and click points on the floor. Press `Enter` to finish. Their feet are matched to their speed.
+- Select a person, press **Draw walk path** and click points on the floor. Press `Enter` to finish. They walk at a steady pace, slow down for tight turns, and their feet stay planted on the floor. A walk turns smoothly into a run.
 - Or send them to a **floor mark** with an arrival time.
 - Drag a person onto a chair, sofa or bed to sit them down. Drag them away to stand.
+- Poses include Stand, Sit, Drive, Duck, Film (holding a camera), Walk, Run and Walk on phone.
 - Choose a different pose later in the shot to change it mid-shot. It shows as a blue tag on the timeline.
 - The eye button over a person makes them look at the camera.
 
 **Light.** The **Scene** panel has presets (Studio, Day, Overcast, Sunset, Night) and a **Sun & shadows** section. In the normal mode that is **Light the shot from** (front, side, backlight, top), **Time of day** and **Cast shadows**. Direction, height, softness, shadow depth, strength and colour are in Advanced mode. Drag the yellow sun in the editor to turn the light and the shadows. Clicking the sun shows the sun alone; sky and clouds stay in the **Scene** panel.
 
-**Sky and clouds.** The **Sky** section of the **Scene** panel has cloud buttons from Clear to Overcast. Pick a **Look** (fluffy, wispy or a flat layer) and how fast the clouds **Drift** during the shot (or Still to freeze them). **Shuffle clouds** tries a different arrangement. Clouds also soften the sun, so more cloud means softer shadows, and the sky is named in the prompt. Advanced mode adds exact amount, edge softness and wind direction.
+**Sky and clouds.** The **Sky** section of the **Scene** panel has cloud buttons from Clear to Overcast. Pick a **Look** (fluffy, wispy, a flat layer or stormy) and how fast the clouds **Drift** during the shot (or Still to freeze them). **Shuffle clouds** tries a different arrangement. Clouds also soften the sun, so more cloud means softer shadows, and the sky is named in the prompt. Advanced mode adds exact amount, edge softness and wind direction.
 
 **Location photo.** In **Frame**, press **Location photo** above the picture to put a photo behind your scene as a location. Its settings are on the camera's **Shot** tab. Useful when you want the AI to match a real place.
 
@@ -76,14 +77,17 @@ Press `C` for camera view.
 
 **Clear move** removes the camera's move and keeps it where it is now.
 
-Press **Play the move** or `Space` to watch it. Drag the yellow points on the camera path to reshape it. Right-click the path to add a point.
+Press **Play the move** or `Space` to watch it. Drag the points on the camera path to reshape it. Right-click the path to add a point. A path starts at the green dot and ends at the red arrow.
+
+While the shot plays, the editor view follows the camera so it stays in sight (it backs away, catches up and rises over walls). The mouse wheel zooms towards whatever is under the pointer.
 
 **Camera tabs.** The panel on the right has **Shot**, **Move** and **Lens**.
-- **Lens:** focal length in mm, handheld shake, depth of field, and focus. Double-click anything in the picture to focus on it. Double-click something else later, or right-click it and choose **Pull focus here**, to pull focus.
+- **Lens:** focal length in mm, **Steadiness**, depth of field, and focus. Under Steadiness, **Natural motion** adds the faint float and weight of a real camera rig: it banks into turns, nods when it brakes and overshoots a pan, more as the camera moves faster. **Handheld** adds the slow sway of a shoulder camera. Double-click anything in the picture to focus on it. Double-click something else later, or right-click it and choose **Pull focus here**, to pull focus.
 - **Move:** the ready-made camera moves, **Record**, and motion feel (**Constant**, **Gentle**, **Strong**).
 - **Above the picture:** the small **16:9** chip changes the aspect ratio, and the grid button beside it shows framing guides.
 - In **Frame** and **Export** the left panel folds to a thin strip so the picture gets more room. Click the strip, or go back to **Build**, to open it.
-- The camera can also aim at a person (right-click them, **Aim camera at this**) or ride on an object such as a car (**Mount camera on this**, or the **Mount** section, which starts folded).
+- The camera can also aim at a person (right-click them, **Aim camera at this**). With a subject chosen, **Operator lag** (Shot tab) lets the aim trail behind when they speed up, stop or turn, then catch up, like a real operator.
+- **Mount camera on this** (right-click a person, car or van, or the **Mount** section of the Shot tab) puts the camera at a person's eyes or on a car's dashboard. It then moves with them: a point of view shot, or a dashcam with road shake. Drag in the picture to turn the camera where it sits. Choose nothing in **Mount** to free it again.
 - Rarely used sections (Animation, Attach, Save as set, Mount) start folded. Click the heading to open them.
 
 **Length.** The bar under the picture sets the shot length (5 s, 8 s, 10 s or your own).
@@ -104,6 +108,8 @@ Press `3`.
 
 The panel runs top to bottom: a one-line summary of the format (size, aspect, style) with a **Change** button, **Export video**, **Frame pack**, **All shots** (two or more shots only), then the prompt. Press **Change** to choose **Aspect** (16:9, 9:16 vertical, 1:1, 4:5, 4:3, 2.39:1, 21:9) and **Size** (720p up to 4K).
 
+**Motion blur** (under **Change**) makes each video frame the average of 16 moments, like a real 180 degree shutter. It takes longer to export. Stills stay sharp.
+
 **Render style** (under **Change**).
 - **Shaded** is the normal look.
 - **Clay** is plain grey, to keep the AI from copying the colours.
@@ -123,6 +129,17 @@ The panel runs top to bottom: a one-line summary of the format (size, aspect, st
 | Depth or normal maps | The **MP4** or frames, with the **Depth** or **Normals** style |
 
 Every tool has its own limits on length, size and file type. Set **Aspect** and **Length** to match.
+
+## Still pictures
+
+For image models, switch **Video | Still** at the top to **Still**. The timeline and camera moves go away, and a **film strip** appears at the bottom.
+
+- Set up the scene and the camera, then press **Take picture**. The setup is kept on the strip.
+- Change things and take more. Drag the pictures on the strip to reorder them.
+- Click a picture to look at it large. **Go back to this setup** makes it the live set again, so you can change it and press **Replace**.
+- In **Export**: **Save picture**, **Copy picture**, **Save all** (every picture as a PNG plus the prompts, in one zip) and a contact sheet. The prompt describes a still, with no move.
+
+Switching between Video and Still only hides and shows things. Nothing in your scene is changed or deleted.
 
 ## Shots, takes and sets
 
@@ -158,6 +175,7 @@ The installed Windows app looks for a new version a few seconds after it starts.
 | `Home` `End` | Go to start · end |
 | `F` | Zoom the view to the selection |
 | `Enter` · `Esc` | Finish a path · cancel placing, a path or a recording |
+| `Shift` click or drag on the timeline · `Del` | Pick several keys · remove them together |
 | `Ctrl Z` · `Ctrl Y` | Undo · redo |
 | `Ctrl D` · `Del` | Duplicate · delete |
 | `Ctrl G` · `Ctrl Shift G` | Group · ungroup |
@@ -170,7 +188,7 @@ The installed Windows app looks for a new version a few seconds after it starts.
 
 ## Advanced mode
 
-The app hides detail you rarely need. Open the **gear menu** at the top right and turn on **Advanced mode** for numeric fields, key tools and the move, rotate and scale arrows (`W` `E` `R`).
+The app hides detail you rarely need. Open the **gear menu** at the top right and turn on **Advanced mode** for numeric fields and key tools. The selection toolbar then has **Precise move**: arrows to slide, turn or stretch one item along one line (`W` `E` `R` while it is on).
 
 A few things live in **Settings** (gear menu) instead: the **Hint bar** under the picture (it shows for your first 5 launches, then stays off unless you turn it on) and **Keep things on the ground**.
 

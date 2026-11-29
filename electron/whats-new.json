@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.9.0",
+    "items": [
+      "Still mode: switch Video to Still at the top to set up still pictures. Take picture keeps each setup on a film strip, and you can go back to any of them. Export saves one picture or all of them, with a prompt for each.",
+      "Watch the car chase demo: a 30-second one-take chase down a city street. It is in the gear menu.",
+      "Street props: a van, a road, traffic lights, cones and barriers. Cars can have police lights, and people sit inside both kinds of car.",
+      "New poses: Drive, Duck, Film and Walk on phone. New sky: Stormy clouds.",
+      "A camera that feels real: Natural motion (Lens tab) adds the float and weight of a real rig, and Operator lag lets the aim trail a subject that speeds up or turns. Video exports can add motion blur.",
+      "Mount the camera on a person to see through their eyes, or on the dashboard of a car or van for a dashcam shot.",
+      "People walk and run with real steps: feet stay planted, a walk turns smoothly into a run, and a drawn walk path keeps a steady pace.",
+      "While the shot plays, the editor view follows the camera. The mouse wheel zooms towards the pointer.",
+      "Calmer handles: a soft outline under what you select, and paths marked with a green start and a red end. On the timeline, Shift-click or Shift-drag picks several keys, and Delete removes them together."
+    ]
+  },
+  {
     "version": "1.8.0",
     "items": [
       "A calmer screen: a chosen option now has a quiet grey outline. Orange is kept for the main button of each step, the camera and the time counter.",

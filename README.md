@@ -37,13 +37,15 @@ It was made by a TV producer and videographer, for people who think in shots, no
 
 ## What you can do
 
-- **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu.
+- **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
 - **Start from a set.** Two-person dialogue, walk and talk, living room, café table, street, blocking practice. Or an empty stage.
-- **Place people and props.** Men, women and children, tables, chairs, sofas, cars, trees, buildings, and basic shapes. Bring in your own `.glb` models and a location photo.
-- **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa, change pose mid-shot, and make them look at the camera.
-- **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points.
+- **Video or stills.** Make a moving shot, or switch to **Still** and keep a film strip of still setups, each with its own prompt.
+- **Place people and props.** Men, women and children, tables, chairs, sofas, cars (with police lights if you like), vans, roads, traffic lights, cones and barriers, trees, buildings, and basic shapes. People sit inside the cars. Bring in your own `.glb` models and a location photo.
+- **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
+- **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points. Mount the camera at a person's eyes or on a car's dashboard.
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
-- **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night.
+- **A camera that feels real.** Natural motion gives the float and weight of a real rig, Operator lag lets the aim trail a moving subject, and video exports can have motion blur.
+- **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night. Clouds from clear to stormy.
 - **Try versions.** Takes keep alternative versions of a scene. Shots hold several camera setups on the same scene.
 - **Export what the AI needs.**
   - MP4 of the shot, from 720p up to 4K, in 16:9, vertical and other aspect ratios
