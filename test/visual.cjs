@@ -63,6 +63,15 @@ const SCREENS = [
     await p.click('#bExport'); await p.waitForTimeout(300); await p.click('#xoVideo');
     await p.waitForSelector('#exDone:not([hidden])', { timeout: 60000 });
   } },
+  { name: '14-camera-move', note: 'editor, camera selected with a 3-key move (start dot, white dot, end arrow, floor shadow, height arrow)', run: S(() => {
+    const S = window.__shotref, c = S.state.camera, b = JSON.parse(JSON.stringify(S.evalCam(0))), at = (t, dx, dy, dz) => ({ ...JSON.parse(JSON.stringify(b)), t, p: [b.p[0] + dx, b.p[1] + dy, b.p[2] + dz] });
+    c.keys = [at(0, -1.6, 0, 0), at(2.5, 0, 0.5, -1), at(5, 1.6, 0, 0)]; S.changed(true, true); S.setView('editor'); S.setT(0); S.select('camera', 'single');
+  }) },
+  { name: '15-walk-path', note: 'person selected with a 3-key walk (footprint, ring, start dot, end arrow)', run: S(() => {
+    const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); if (!o) throw new Error('no person in the starter scene');
+    const b = JSON.parse(JSON.stringify(S.evalObj(o, 0))), at = (t, dx, dz) => ({ t, p: [b.p[0] + dx, b.p[1], b.p[2] + dz], r: b.r, s: b.s });
+    o.keys = [at(0, 0, 0), at(2, 1.5, 1.5), at(4, 3, 0)]; S.changed(true, true); S.setView('editor'); S.setT(0); S.select(o.id, 'single');
+  }) },
 ];
 
 async function main() {

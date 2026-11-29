@@ -2171,7 +2171,10 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   const tip = await p.evaluate(() => { const t = document.querySelector('#tip'); return t.classList.contains('show') ? t.textContent : 'none'; });
   ok(/Zoom to the selection/.test(tip), 'no tooltip on hover: ' + tip);
   await goAdvanced(p);
-  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(b => b.getClientRects().length > 0)), 'Advanced should show Move, Rotate, Scale');
+  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(b => b.getClientRects().length === 0)), 'Advanced hides Move, Rotate, Scale until Precise move is on');
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(S.state.objects.find(o => o.type !== 'mark').id); }); await settle(p, 300);
+  await p.click('#selBar button[aria-label="Precise move"]'); await settle(p, 200);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(b => b.getClientRects().length > 0)), 'Precise move should show Move, Rotate, Scale');
   await p.click('#vpRight [data-g=rotate]');
   ok(await p.evaluate(() => document.querySelector('#vpRight [data-g=rotate]').classList.contains('on')), 'Rotate button did not light up');
   await p.keyboard.press('c');
@@ -3018,7 +3021,7 @@ check('ground: people ignore tables but stand on stairs; the preference "ground"
   noErrors(p);
 });
 
-check('ground: the green lift arrow raises a floating item; a grounded item has none; Drop to floor is in the menu', async ({ open }) => {
+check('ground: the white lift arrow raises a floating item; a grounded item has none; Drop to floor is in the menu', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const cup = await mkObj(p, 'box', [2, 0, 2], { opts: { free: true }, base: { p: [2, 1, 2], r: [0, 0, 0], s: [1, 1, 1] } });
   await p.evaluate(i => window.__shotref.select(i), cup); await settle(p, 400);
@@ -3486,7 +3489,7 @@ check('blur strength: an artifact-made file keeps its strength; a file without o
 const PATH3 = [KEY(0, [-4, 1.6, 6], [0, 1, 0]), KEY(2.5, [0, 2.2, 5], [0, 1, 0]), KEY(5, [4, 1.6, 6], [0, 1, 0])];
 const pathSetup = async p => {
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.setView('editor'); });
-  await camSet(p, { keys: PATH3, base: PATH3[0] }); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 500);
+  await camSet(p, { keys: PATH3, base: PATH3[0] }); await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 500); /* the path's handles show while the camera is selected */
 };
 const keyScreen = (p, i) => p.evaluate(i => { const S = window.__shotref; const w = S.camToWorld(S.state.camera.keys[i].p, S.state.camera.keys[i].t); return S.project(w[0], w[1], w[2]); }, i);
 const dragMouse = async (p, [x0, y0], [x1, y1], mods = []) => {
@@ -3531,7 +3534,7 @@ check('camera path points: with the camera mounted the point is dragged in world
   const car = await mkObj(p, 'car', [0, 0, 0], { base: { p: [1, 0, 0], r: [0, 90, 0], s: [1, 1, 1] } });
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.setView('editor'); });
   await camSet(p, { keys: PATH3, base: PATH3[0] });
-  await p.evaluate(i => window.__shotref.setMount(i), car); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 500);
+  await p.evaluate(i => window.__shotref.setMount(i), car); await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 500);
   const [x, y] = await keyScreen(p, 1);
   const w0 = await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys[1]; return S.camToWorld(k.p, k.t); });
   await dragMouse(p, [x, y], [x + 70, y + 20]);
@@ -7026,6 +7029,8 @@ check('every hint fits one line without being cut off at 1100 x 700', async ({ o
   await p.evaluate(i => window.__shotref.select(i, 'toggle'), ids[1]); await fits('multi-select');
   await p.evaluate(() => window.__shotref.select('sun')); await fits('sun selected');
   await p.evaluate(() => window.__shotref.select('camera')); await fits('camera selected');
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); o.opts.free = true; o.base.p = [o.base.p[0], 1, o.base.p[2]]; S.changed(true, true); S.select(o.id); }); await fits('floating item selected (height arrow)');
+  ok(/Arrow: raise/.test(await p.evaluate(() => document.querySelector('#hint').textContent)), 'a floating item hint names the height arrow');
   await p.evaluate(() => window.__shotref.select('export')); await fits('export selected');
   await p.evaluate(i => window.__shotref.select(i), ids[0]); await settle(p, 300);
   await p.evaluate(() => [...document.querySelectorAll('#props button')].find(x => /Draw walk path/.test(x.textContent)).click()); await fits('path mode');
@@ -7839,5 +7844,119 @@ check('final wave: gear wording on the web, one Copy prompt wording, "✓ Start"
   ok(a.order, 'Tab reaches the aspect chip and guides before Set start');
   ok(a.err === null, '#exErr still has role ' + a.err + ' (the live region already announces it)');
   ok(a.strip === 'group' && !!a.stripLabel, 'the strip role: ' + JSON.stringify(a));
+  noErrors(p);
+});
+
+/* calm handles: one set for every item and the camera (footprint, turn ring, white height arrow), the three-axis arrows only behind Precise move */
+const handles = p => p.evaluate(() => window.__shotref.handles());
+const onlyItems = async (p, list) => {
+  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.state.objects.splice(0); S.state.camera.keys = []; S.changed(true, true); S.setView('editor'); });
+  const ids = []; for (const [type, at] of list) ids.push(await mkObj(p, type, at)); await settle(p, 300); return ids;
+};
+check('handles: a selected person shows a floor footprint and no box or arrows gizmo, in normal and in Advanced mode; its facing arrow steps aside', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const [man, box] = await onlyItems(p, [['person', [0, 0, 0]], ['box', [3, 0, 0]]]);
+  for (const mode of ['normal', 'Advanced']) {
+    if (mode === 'Advanced') await goAdvanced(p);
+    await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+    const h = await handles(p);
+    ok(h.gizmo === null && !h.precise, mode + ': selecting a person attached the arrows gizmo: ' + h.gizmo);
+    ok(h.footprints.length === 1 && h.boxes === 0, mode + ': want one footprint and no box: ' + JSON.stringify(h));
+    ok(Math.abs(h.footprints[0].p[0]) < 0.3 && Math.abs(h.footprints[0].p[1]) < 0.05, mode + ': the footprint is under the person, on the floor: ' + h.footprints[0].p);
+    ok(h.ring, mode + ': the turn ring shows');
+    ok(!(await p.evaluate(() => window.__shotref.arrowsVisible())), mode + ': the selected person still shows its own facing arrow (the ring knob shows facing)');
+  }
+  await p.evaluate(i => window.__shotref.selectMany(i), [man, box]); await settle(p, 300);
+  ok((await handles(p)).footprints.length === 2, 'two selected items: two footprints');
+  await p.evaluate(i => window.__shotref.select(i), box); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.arrowsVisible()), 'an unselected person keeps its facing arrow');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200);
+  ok((await handles(p)).footprints.length === 0, 'nothing selected: no footprint');
+  noErrors(p);
+});
+
+check('handles: Precise move (Advanced only) attaches the arrows to one item or the camera, W/E/R work only while it is on, and it turns off when the selection changes', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const [a, b] = await onlyItems(p, [['box', [0, 0, 0]], ['box', [3, 0, 0]]]);
+  const btn = '#selBar button[aria-label="Precise move"]';
+  await p.evaluate(i => window.__shotref.select(i), a); await settle(p, 300);
+  ok(await p.$(btn) === null, 'normal mode has no Precise move button');
+  await p.keyboard.press('e'); await settle(p, 100);
+  ok((await handles(p)).gizmo === null, 'E attached the arrows in normal mode');
+  await goAdvanced(p);
+  await p.evaluate(i => window.__shotref.select(i), a); await settle(p, 300);
+  ok(await p.$(btn) !== null, 'Advanced shows Precise move in the selection toolbar');
+  ok(/^Precise move: /.test(await p.$eval(btn, e => e.dataset.tip)) && !(await p.$eval(btn, e => e.hasAttribute('title'))), 'the button has a data-tip and no title');
+  await p.keyboard.press('e'); await settle(p, 100);
+  ok((await handles(p)).gizmo === null, 'E alone attached the arrows');
+  await p.click(btn); await settle(p, 250);
+  let h = await handles(p);
+  ok(h.precise && h.gizmo === a && h.mode === 'translate', 'Precise move attached the arrows to the box: ' + JSON.stringify([h.precise, h.gizmo, h.mode]));
+  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(e => e.getClientRects().length > 0)), 'the W/E/R buttons show while it is on');
+  ok(await p.$eval(btn, e => e.classList.contains('on')), 'the button shows it is on');
+  await p.keyboard.press('e'); await settle(p, 100);
+  ok((await handles(p)).mode === 'rotate', 'E switches to rotate while it is on');
+  await p.evaluate(i => window.__shotref.select(i), b); await settle(p, 300);
+  h = await handles(p);
+  ok(!h.precise && h.gizmo === null, 'a new selection turns Precise move off: ' + JSON.stringify([h.precise, h.gizmo]));
+  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(e => e.getClientRects().length === 0)), 'the W/E/R buttons hide again');
+  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 300);
+  ok(await p.$(btn) !== null, 'the camera has Precise move in Advanced');
+  await p.click(btn); await settle(p, 250);
+  ok((await handles(p)).gizmo === 'camera', 'Precise move attached the arrows to the camera');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200);
+  ok((await handles(p)).gizmo === null, 'deselecting turns it off');
+  noErrors(p);
+});
+
+check('handles: drag the camera body across the floor (height and aim stay, one undo step); the white arrow over it raises it; it has a floor shadow', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await onlyItems(p, [['person', [0, 0, 0]]]);
+  await camSet(p, { base: { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }, lookAtId: null, follow: false });
+  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 400);
+  let h = await handles(p);
+  ok(h.gizmo === null && h.camShadow && h.lift && h.liftColor === '#ffffff', 'the selected camera: no arrows gizmo, a floor shadow and a white height arrow: ' + JSON.stringify(h));
+  ok(Math.abs(h.camShadowAt[0]) < 0.01 && Math.abs(h.camShadowAt[2] - 6) < 0.01 && h.camShadowAt[1] < 0.05, 'the shadow is on the floor under the camera: ' + h.camShadowAt);
+  const c0 = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(S.T).p; return S.project(c[0], c[1], c[2]); });
+  const at = await pickNear(p, c0[0], c0[1], 'camera');
+  ok(at, 'setup: nothing on screen picks the camera body');
+  const h0 = await p.evaluate(() => window.__shotref.history.length);
+  await dragMouse(p, at, [at[0] + 80, at[1] + 10]);
+  const c1 = await p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera.base)));
+  ok(Math.hypot(c1.p[0], c1.p[2] - 6) > 0.3, 'the camera moved on the floor: ' + c1.p);
+  ok(Math.abs(c1.p[1] - 1.6) < 1e-6, 'its height stayed: ' + c1.p[1]);
+  ok(c1.tg.join() === '0,1.2,0', 'the aim point stayed: ' + c1.tg);
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 1, 'one undo step');
+  const k = await p.evaluate(() => window.__shotref.liftKnob());
+  ok(k, 'the height arrow is on screen');
+  await p.mouse.move(...k); await p.mouse.down(); await p.mouse.move(k[0], k[1] - 25, { steps: 4 }); await p.mouse.move(k[0], k[1] - 60, { steps: 4 }); await p.mouse.up(); await settle(p, 300);
+  const c2 = await p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera.base)));
+  ok(c2.p[1] > 1.9 && Math.abs(c2.p[0] - c1.p[0]) < 1e-6 && Math.abs(c2.p[2] - c1.p[2]) < 1e-6, 'the arrow raised it straight up: ' + c1.p + ' to ' + c2.p);
+  ok(await p.evaluate(() => window.__shotref.history.length) === h0 + 2, 'the raise is one undo step');
+  ok(await p.evaluate(() => window.__shotref.selected) === 'camera', 'the camera stays selected');
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 300);
+  h = await handles(p);
+  ok(h.camShadow && !h.lift, 'the top view keeps the shadow and has no height arrow');
+  noErrors(p);
+});
+
+check('handles: paths say start and end (green dot, white dots between, red arrow last, no halfway arrows); the camera path is faint until the camera is selected', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await pathSetup(p);
+  let h = await handles(p);
+  ok(h.ck.length === 3, 'three markers for three keys (no halfway arrows): ' + JSON.stringify(h.ck));
+  ok(h.ck[0].kind === 'dot' && h.ck[0].color === '#4cd964', 'the first marker is a green dot: ' + JSON.stringify(h.ck[0]));
+  ok(h.ck[1].kind === 'dot' && h.ck[1].color === '#ffffff' && h.ck[1].size < h.ck[0].size, 'the middle one is a smaller white dot: ' + JSON.stringify(h.ck[1]));
+  ok(h.ck[2].kind === 'arrow' && h.ck[2].color === '#ff4d4d', 'the last marker is a red arrow: ' + JSON.stringify(h.ck[2]));
+  ok(h.camPathOpacity > 0.8, 'the selected camera path is drawn in full');
+  ok(h.pathLabels.join() === 'Start,End', 'Start and End labels: ' + h.pathLabels);
+  await shotPng(p, 'h-camera-path-markers.png');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  h = await handles(p);
+  ok(h.camPath && h.ck.length === 0 && h.camPathOpacity < 0.5 && h.pathLabels.length === 0, 'unselected: a faint line with no markers: ' + JSON.stringify([h.camPath, h.ck.length, h.camPathOpacity, h.pathLabels]));
+  const box = await mkObj(p, 'box', [0, 0, 0], { keys: [{ t: 0, p: [-2, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [0, 0, 2], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [2, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }] });
+  await p.evaluate(i => window.__shotref.select(i), box); await settle(p, 300);
+  h = await handles(p);
+  ok(h.op.length === 3 && h.op[0].kind === 'dot' && h.op[0].color === '#4cd964' && h.op[1].kind === 'dot' && h.op[1].color === '#ffffff' && h.op[2].kind === 'arrow' && h.op[2].color === '#ff4d4d', 'the box path has the same markers: ' + JSON.stringify(h.op));
   noErrors(p);
 });

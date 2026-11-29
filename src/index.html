@@ -369,7 +369,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .startgrid .pic img{width:100%;height:100%;object-fit:cover;display:block}
 .startgrid .pic svg{width:26px;height:26px;stroke:var(--mute);fill:none;stroke-width:1.7;stroke-linecap:round}
 .startgrid .card:hover .pic svg{stroke:var(--ink2)}
-body.simple #vpRight [data-g],body.simple #vpRight [data-g2]{display:none}
+body:not(.precise) #vpRight [data-g],body:not(.precise) #vpRight [data-g2]{display:none} /* the W / E / R buttons show only while Precise move is on (Advanced mode) */
 body.simple .adv{display:none!important}
 /* top bar: project name, File menu, step bar */
 #top{gap:8px}
@@ -719,7 +719,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div><span class="kbd">1</span> <span class="kbd">2</span> <span class="kbd">3</span></div><div>Step 1 Build · step 2 Frame (camera view) · step 3 Export</div>
     <div><span class="kbd">C</span> · <span class="kbd">T</span></div><div>Camera view · Top view</div>
     <div><span class="kbd">Enter</span> · <span class="kbd">Esc</span></div><div>Finish a path · cancel placing, a path or a recording</div>
-    <div><span class="kbd">W</span> <span class="kbd">E</span> <span class="kbd">R</span></div><div>Move / Rotate / Scale arrows (Advanced mode)</div>
+    <div><span class="kbd">W</span> <span class="kbd">E</span> <span class="kbd">R</span></div><div>Move / Rotate / Scale arrows while Precise move is on (Advanced mode, selection toolbar)</div>
     <div><span class="kbd">K</span></div><div>Add key for the selection (camera in Camera view)</div>
     <div><span class="kbd">←</span> <span class="kbd">→</span></div><div>Step one frame (Shift: 10 frames)</div>
     <div><span class="kbd">Home</span> <span class="kbd">End</span></div><div>Go to start / end</div>

@@ -32,6 +32,7 @@ import { TOUR_COPY } from './tour-copy.js';
  * camState, pilotActive          shot camera at the playhead: applyAll; user is steering it: fly, camControls, records
  * pathRev                        editRev the walk paths were last drawn at: updatePaths, select
  * gizmoMode, snapOn, gizmoUsed   arrows mode: setGizmoMode; snap: #bSnapGrid; gizmo was used this click: gizmo, canvas
+ * precise                        the selection Precise move (the arrows gizmo, Advanced only) was turned on for: setPrecise, updateGizmo
  * dragActive, selBarKey         a floor/ring/box drag is running: wire pointer handlers; selection toolbar content key: updateSelBar
  * vw, vh                         canvas size last drawn at: draw
  * depthCache                     depth range for the depth style, per editRev: depthRange
@@ -258,6 +259,7 @@ const IC = {
   path: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18c6 0 2-9 7-11 1.5-.6 3-.9 3-.9" stroke-dasharray="2 2.5"/>',
   camera: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3"/>',
   group: '<rect x="3" y="6" width="8" height="8" rx="1.5"/><rect x="13" y="10" width="8" height="8" rx="1.5"/><path d="M11 10h2"/>',
+  axes: '<path d="M12 13V3M12 13l8 5M12 13l-8 5M9.5 5.5L12 3l2.5 2.5M17 15.5l3 2.5-3.7.9M7 15.5L4 18l3.7.9"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
   unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.5-2"/>',
   frame: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17c.5-2.3 2-3.5 4-3.5s3.5 1.2 4 3.5"/>',
@@ -1427,26 +1429,51 @@ function prepRenderCam(t) {
 const helpers = new THREE.Group(); scene.add(helpers);
 const camRig = new THREE.Group(); helpers.add(camRig);
 const camBody = new THREE.Group(); camBody.userData.pick = 'camera'; camRig.add(camBody);
-const camMat = new THREE.MeshBasicMaterial({ color: 0xff9a3c });
+/* the shot camera is maroon (its own colour, apart from the yellow sun, the white move path and the red X arrow of the move tool) and never shrinks below a readable size on screen */
+const CAM_COLOR = 0x8b1c24;
+const camMat = new THREE.MeshBasicMaterial({ color: CAM_COLOR });
 camBody.add(mk(BOX(0.22, 0.17, 0.3), camMat, 0, 0, 0.17));
 const lens = mk(new THREE.CylinderGeometry(0.06, 0.075, 0.1, 16), new THREE.MeshBasicMaterial({ color: 0x222222 }), 0, 0, -0.02); lens.rotation.x = Math.PI / 2; camBody.add(lens);
 for (const z of [0.1, 0.25]) { const r = mk(new THREE.CylinderGeometry(0.07, 0.07, 0.05, 16), camMat, 0, 0.14, z); r.rotation.z = Math.PI / 2; camBody.add(r); }
 const frustGeo = new THREE.BufferGeometry(); frustGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 3 * 2), 3));
-const frust = new THREE.LineSegments(frustGeo, new THREE.LineBasicMaterial({ color: 0xffb870 })); camRig.add(frust);
-const targetMarker = mk(new THREE.SphereGeometry(0.07, 16, 10), new THREE.MeshBasicMaterial({ color: 0xff9a3c, depthTest: false, transparent: true, opacity: 0.85 }));
+const frust = new THREE.LineSegments(frustGeo, new THREE.LineBasicMaterial({ color: 0xb5545b })); camRig.add(frust);
+const targetMarker = mk(new THREE.SphereGeometry(0.07, 16, 10), new THREE.MeshBasicMaterial({ color: CAM_COLOR, depthTest: false, transparent: true, opacity: 0.85 }));
 targetMarker.userData.pick = 'target'; targetMarker.renderOrder = 10; helpers.add(targetMarker);
-const aimLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineDashedMaterial({ color: 0xff9a3c, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.6 }));
+const aimLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineDashedMaterial({ color: CAM_COLOR, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.8 }));
 helpers.add(aimLine);
 function makePath(color) {
   const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
   const pts = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color, size: 9, sizeAttenuation: false }));
   helpers.add(line, pts); return { line, pts };
 }
-const camPath = makePath(0xffcf5a), objPath = makePath(0x7fc4ff);
+const camPath = makePath(0xffffff), objPath = makePath(0x7fc4ff);
 camPath.line.userData.pick = 'cpath'; /* right-click the path to add a point */
-/* a handle on every camera key (drag to reshape the move; Alt-drag for height) */
-const ckGeo = new THREE.SphereGeometry(0.11, 16, 10), ckMat = new THREE.MeshBasicMaterial({ color: 0xffd05a, depthTest: false }), ckHotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false });
-const ckPts = []; let ckHot = -1;
+camPath.pts.material.visible = objPath.pts.material.visible = false; /* both paths mark their keys with the start / end markers below instead of plain dots */
+/* Paths say where they start and end: a green dot on the first key, a red soft arrow on the last (pointing the way it travels),
+   small white dots on the keys between. On the camera path they are the handles (drag to reshape the move; Alt-drag for height).
+   The arrow is a rounded cone turned on a lathe: tip along +Y, white at the tip fading to grey at the back, so it reads from any angle. */
+const ckGeo = (() => {
+  const prof = [[0, -0.12], [0.06, -0.115], [0.1, -0.095], [0.115, -0.065], [0.105, -0.01], [0.07, 0.1], [0.03, 0.22], [0.01, 0.27], [0, 0.28]].map(([x, y]) => new THREE.Vector2(x, y));
+  const g = new THREE.LatheGeometry(prof, 24), pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) { const k = 0.5 + 0.5 * clamp((pos.getY(i) + 0.12) / 0.4, 0, 1); col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = k; }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3)); return g;
+})();
+const ckMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, depthTest: false }), ckHotMat = new THREE.MeshBasicMaterial({ color: 0xff9a3c, vertexColors: true, depthTest: false });
+/* green: the move starts here; red: it ends here (green means nothing else on screen) */
+const ckStartMat = new THREE.MeshBasicMaterial({ color: 0x4cd964, vertexColors: true, depthTest: false }), ckEndMat = new THREE.MeshBasicMaterial({ color: 0xff4d4d, vertexColors: true, depthTest: false });
+const ckMatFor = (i, n) => i === 0 ? ckStartMat : i === n - 1 ? ckEndMat : ckMat;
+const ckDotGeo = (() => { const g = new THREE.SphereGeometry(0.1, 18, 12); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3)); return g; })();
+const ckPts = []; let ckHot = -1, ckDirs = [];
+const opPts = []; let opDirs = [], opKeys = []; /* the same markers on a selected item's walk or drive path (never picked) */
+const _ckUp = new THREE.Vector3(0, 1, 0), _ckDir = new THREE.Vector3();
+/* one marker of a path: key i of n at p, pointing along d (the last one only) */
+function pathMark(m, i, n, p, d, sc) {
+  const end = i === n - 1;
+  if (m.geometry !== (end ? ckGeo : ckDotGeo)) m.geometry = end ? ckGeo : ckDotGeo;
+  m.position.copy(p);
+  m.scale.setScalar(sc * (i === 0 || end ? 1 : 0.6));
+  if (end) m.quaternion.setFromUnitVectors(_ckUp, d ? _ckDir.copy(d) : _ckUp); else m.quaternion.identity();
+}
 /* the sun: a yellow ball with rays, on a dashed line from the spot the camera looks at. Drag it to turn the light (editor and top view). */
 const sunGrp = new THREE.Group(); sunGrp.visible = false; helpers.add(sunGrp);
 const sunBall = mk(new THREE.SphereGeometry(0.42, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffcd4d, depthTest: false }));
@@ -1458,8 +1485,50 @@ const sunLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THR
 sunLine.renderOrder = 8; sunLine.visible = false;
 sunGrp.add(sunBall, sunRays, sunPick); helpers.add(sunLine);
 let sunDist = 12, sunDragging = false;
-const selBox = new THREE.BoxHelper(undefined, 0xff9a3c); selBox.visible = false; helpers.add(selBox);
-const selBoxes = []; /* one outline for every further selected item */
+/* Selection is a soft orange footprint on the floor under each selected item (an outline and a faint fill the size of what it covers,
+   turned with it), at the height of its base. The shot camera gets the same outline round its floor shadow. */
+const SEL_COLOR = 0xff9a3c;
+const fpBandMat = new THREE.MeshBasicMaterial({ color: SEL_COLOR, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const fpFillMat = new THREE.MeshBasicMaterial({ color: SEL_COLOR, transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+function roundRectPts(w, d, r, n = 6) {
+  const out = [], hw = w / 2, hd = d / 2; r = Math.min(r, hw, hd);
+  for (const [cx, cz, a0] of [[hw - r, hd - r, 0], [-hw + r, hd - r, Math.PI / 2], [-hw + r, -hd + r, Math.PI], [hw - r, -hd + r, Math.PI * 1.5]])
+    for (let k = 0; k <= n; k++) { const a = a0 + k / n * Math.PI / 2; out.push(new THREE.Vector2(cx + Math.cos(a) * r, cz + Math.sin(a) * r)); }
+  return out;
+}
+/* the band is built at its real size (rebuilt only when the size changes), so its width stays even on long and narrow things */
+function footprintGeo(fp, w, d) {
+  const key = w.toFixed(2) + 'x' + d.toFixed(2); if (fp.key === key) return; fp.key = key;
+  const r = Math.min(w, d) * 0.42, b = clamp(Math.min(w, d) * 0.08, 0.025, 0.06);
+  const outer = roundRectPts(w, d, r), inner = roundRectPts(w - 2 * b, d - 2 * b, Math.max(0.001, r - b));
+  const band = new THREE.Shape(outer); band.holes.push(new THREE.Path(inner.slice().reverse()));
+  for (const [m, sh] of [[fp.band, band], [fp.fill, new THREE.Shape(inner)]]) { m.geometry.dispose(); m.geometry = new THREE.ShapeGeometry(sh); m.geometry.rotateX(Math.PI / 2); }
+}
+function makeFootprint() {
+  const grp = new THREE.Group(), band = new THREE.Mesh(new THREE.BufferGeometry(), fpBandMat), fill = new THREE.Mesh(new THREE.BufferGeometry(), fpFillMat);
+  band.renderOrder = 4; fill.renderOrder = 3; grp.add(fill, band); grp.visible = false; helpers.add(grp);
+  return { grp, band, fill, key: '' };
+}
+const footprints = [];
+const _fpBox = new THREE.Box3();
+/* the footprint of one item: its bounds with only its turn about the vertical taken out, so the outline turns with it */
+function placeFootprint(fp, g) {
+  const ry = g.rotation.y; g.rotation.y = 0; g.updateMatrixWorld(true);
+  _fpBox.setFromObject(g); g.rotation.y = ry; g.updateMatrixWorld(true);
+  if (_fpBox.isEmpty()) { fp.grp.visible = false; return; }
+  const m = 0.08, w = _fpBox.max.x - _fpBox.min.x + 2 * m, d = _fpBox.max.z - _fpBox.min.z + 2 * m;
+  footprintGeo(fp, Math.max(0.2, w), Math.max(0.2, d));
+  /* the middle of the bounds, turned back with the item */
+  const ox = (_fpBox.min.x + _fpBox.max.x) / 2 - g.position.x, oz = (_fpBox.min.z + _fpBox.max.z) / 2 - g.position.z, c = Math.cos(ry), s = Math.sin(ry);
+  fp.grp.position.set(g.position.x + ox * c + oz * s, _fpBox.min.y + 0.012, g.position.z - ox * s + oz * c);
+  fp.grp.rotation.set(0, ry, 0); fp.grp.visible = true;
+}
+/* the camera's floor shadow (a dark ellipse under it and a thin line down to it) shows while the camera is selected */
+const camShadow = makeFootprint(); footprintGeo(camShadow, 0.5, 0.5);
+const camShadowDark = new THREE.Mesh(new THREE.CircleGeometry(0.24, 32), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+camShadowDark.rotation.x = -Math.PI / 2; camShadowDark.renderOrder = 2; camShadow.grp.add(camShadowDark);
+const camDrop = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }));
+camDrop.visible = false; helpers.add(camDrop);
 const camProxy = new THREE.Object3D(), tgtProxy = new THREE.Object3D(); scene.add(camProxy, tgtProxy);
 const ringGrp = new THREE.Group(); ringGrp.visible = false; helpers.add(ringGrp);
 const ringVis = new THREE.Mesh(new THREE.TorusGeometry(1, 0.02, 8, 80), new THREE.MeshBasicMaterial({ color: 0xff9a3c, transparent: true, opacity: 0.95, depthTest: false }));
@@ -1469,11 +1538,11 @@ ringPick.rotation.x = -Math.PI / 2; ringPick.userData.pick = 'ring';
 const ringKnob = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 10), new THREE.MeshBasicMaterial({ color: 0xffd2a3, depthTest: false }));
 ringKnob.renderOrder = 6; ringKnob.userData.pick = 'ring';
 ringGrp.add(ringVis, ringPick, ringKnob);
-/* the green arrow over a floating item: drag it up or down */
-/* floating things (Can float, or the ground rule is off) can be raised with the green arrow; things resting on the floor cannot */
+/* the white height arrow over a floating item, or over the selected shot camera: drag it up or down */
+/* floating things (Can float, or the ground rule is off) can be raised with it; things resting on the floor cannot */
 const liftable = o => o.type !== 'mark' && !o.locked && !isGrounded(o) && !(o.opts && o.opts.seated);
 const liftGrp = new THREE.Group(); liftGrp.visible = false; helpers.add(liftGrp);
-const liftMat = new THREE.MeshBasicMaterial({ color: 0x7fe020, depthTest: false, transparent: true, opacity: 0.95 });
+const liftMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.95 });
 const liftShaft = mk(new THREE.CylinderGeometry(0.022, 0.022, 0.42, 8), liftMat, 0, 0.21, 0), liftUp = mk(new THREE.ConeGeometry(0.085, 0.2, 14), liftMat, 0, 0.52, 0), liftDn = mk(new THREE.ConeGeometry(0.06, 0.12, 12), liftMat, 0, -0.05, 0);
 liftDn.rotation.x = Math.PI; liftShaft.renderOrder = liftUp.renderOrder = liftDn.renderOrder = 6;
 const liftPick = mk(new THREE.CylinderGeometry(0.17, 0.17, 0.8, 8), new THREE.MeshBasicMaterial({ visible: false }), 0, 0.3, 0); liftPick.userData.pick = 'lift';
@@ -1500,12 +1569,24 @@ function updatePaths() {
   if (c.keys.length > 1 || (c.follow && subject())) {
     const pts = []; for (let i = 0; i <= N; i++) pts.push(new THREE.Vector3().fromArray(evalCam(i / N * L).p));
     setPath(camPath, pts, c.keys.map(k => new THREE.Vector3().fromArray(evalCam(k.t).p)));
-  } else setPath(camPath, [], []);
+    /* travel direction at each key: a small step either side along the path, else toward the neighbouring key */
+    const e = Math.max(L / N, 1 / 60);
+    ckDirs = c.keys.map((k, i) => {
+      const a = new THREE.Vector3().fromArray(evalCam(Math.max(0, k.t - e)).p), b = new THREE.Vector3().fromArray(evalCam(Math.min(L, k.t + e)).p), d = b.sub(a);
+      if (d.lengthSq() < 1e-8) { const j = i < c.keys.length - 1 ? i + 1 : i - 1; if (j >= 0) d.fromArray(c.keys[Math.max(i, j)].p).sub(new THREE.Vector3().fromArray(c.keys[Math.min(i, j)].p)); }
+      return d.lengthSq() < 1e-8 ? null : d.normalize();
+    });
+  } else { setPath(camPath, [], []); ckDirs = []; }
   const o = selected && getObj(selected);
   if (o && o.keys.length > 1) {
     const pts = []; for (let i = 0; i <= N; i++) { const p = evalObj(o, i / N * L).p; pts.push(new THREE.Vector3(p[0], p[1] + 0.03, p[2])); }
-    setPath(objPath, pts, o.keys.map(k => { const w = toWorldPose(o, k, k.t).p; return new THREE.Vector3(w[0], w[1] + 0.03, w[2]); }));
-  } else setPath(objPath, [], []);
+    opKeys = o.keys.map(k => { const w = toWorldPose(o, k, k.t).p; return new THREE.Vector3(w[0], w[1] + 0.03, w[2]); });
+    setPath(objPath, pts, opKeys);
+    /* which way it travels at its last key: only the end arrow needs it */
+    const e = Math.max(L / N, 1 / 60), tl = o.keys[o.keys.length - 1].t, a = new THREE.Vector3().fromArray(evalObj(o, Math.max(0, tl - e)).p), b = new THREE.Vector3().fromArray(evalObj(o, Math.min(L, tl + e)).p), d = b.sub(a);
+    d.y = 0; if (d.lengthSq() < 1e-8) d.copy(opKeys[opKeys.length - 1]).sub(opKeys[opKeys.length - 2]);
+    opDirs = d.lengthSq() < 1e-8 ? [] : [d.normalize()];
+  } else { setPath(objPath, [], []); opKeys = []; opDirs = []; }
 }
 function updateHelpers() {
   prepRenderCam(T);
@@ -1529,10 +1610,11 @@ function updateHelpers() {
   }
   if (!gizmo.dragging) { camProxy.position.fromArray(camState.p); tgtProxy.position.fromArray(camState.tg); }
   const v = selected && views.get(selected);
-  if (v && v.group.visible) { selBox.setFromObject(v.group); selBox.visible = true; } else selBox.visible = false;
   const others = isMulti() ? selIds.filter(id => id !== selected).map(id => views.get(id)).filter(x => x && x.group.visible) : [];
-  while (selBoxes.length < others.length) { const b = new THREE.BoxHelper(undefined, 0xff9a3c); helpers.add(b); selBoxes.push(b); }
-  selBoxes.forEach((b, i) => { if (i < others.length) { b.setFromObject(others[i].group); b.visible = true; } else b.visible = false; });
+  /* a footprint under every selected item (locked ones, marks and group members too) */
+  const fpViews = view === 'camera' ? [] : [...(v && v.group.visible ? [v] : []), ...others];
+  while (footprints.length < fpViews.length) footprints.push(makeFootprint());
+  footprints.forEach((fp, i) => { if (i < fpViews.length) placeFootprint(fp, fpViews[i].group); else fp.grp.visible = false; });
   // turn ring around the selection (hidden when everything selected is locked)
   const allLocked = isMulti() ? selObjs().every(x => x.locked) : !!(getObj(selected) || {}).locked;
   if (v && v.group.visible && view !== 'camera' && !v.isMark && !allLocked) {
@@ -1545,13 +1627,22 @@ function updateHelpers() {
     liftGrp.visible = view === 'editor' && selObjs().some(liftable);
     if (liftGrp.visible) { liftGrp.position.set(cx, _bb.max.y + 0.18, cz); liftGrp.scale.setScalar(clamp(r / 0.7, 0.8, 3)); }
   } else { ringGrp.visible = false; liftGrp.visible = false; }
+  /* the selected shot camera: its floor shadow, and the height arrow over it in the editor (placed in updateCamPoints, which knows its size on screen) */
+  const camSel = selected === 'camera' && view !== 'camera';
+  camShadow.grp.visible = camDrop.visible = camSel;
+  if (camSel) {
+    camShadow.grp.position.set(camState.p[0], 0.012, camState.p[2]);
+    const q = camDrop.geometry.attributes.position; q.setXYZ(0, camState.p[0], camState.p[1], camState.p[2]); q.setXYZ(1, camState.p[0], 0.012, camState.p[2]); q.needsUpdate = true;
+    if (view === 'editor') liftGrp.visible = true;
+  }
   // facing arrows under people
   const seen = new Set();
   for (const o of state.objects) {
     const vv = views.get(o.id); if (!vv || !vv.person) continue;
     seen.add(o.id);
     let a = arrows.get(o.id); if (!a) { a = new THREE.Mesh(arrowGeo, arrowMat); a.renderOrder = 3; helpers.add(a); arrows.set(o.id, a); }
-    a.visible = vv.group.visible && pref('showArrows'); a.position.set(vv.group.position.x, vv.group.position.y + 0.02, vv.group.position.z); a.rotation.y = vv.group.rotation.y;
+    /* a selected item's facing is shown by the knob on its turn ring, so its own arrow steps aside */
+    a.visible = vv.group.visible && pref('showArrows') && !(ringGrp.visible && selIds.includes(o.id)); a.position.set(vv.group.position.x, vv.group.position.y + 0.02, vv.group.position.z); a.rotation.y = vv.group.rotation.y;
     const sc = (o.opts.height || 1.75) / 1.75 * vv.group.scale.x; a.scale.setScalar(sc);
   }
   for (const [id, a] of arrows) if (!seen.has(id)) { helpers.remove(a); arrows.delete(id); }
@@ -1578,19 +1669,37 @@ function placeSun() {
   sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
   skyDome.update({ sunDir: _sunDir });
 }
-const camPointsOn = () => view !== 'camera' && state.camera.keys.length >= 2 && getPref('camPoints', true) !== false && camPath.line.visible;
+/* the camera path is quiet (a faint thin line, no markers) unless the camera or its aim point is selected */
+const camPathLoud = () => selected === 'camera' || selected === 'target';
+const camPointsOn = () => view !== 'camera' && state.camera.keys.length >= 2 && getPref('camPoints', true) !== false && camPath.line.visible && camPathLoud();
+const markScale = (cam, top, p) => top ? 1.4 / topCam.zoom : clamp(cam.position.distanceTo(p) * 0.075, 0.3, 8);
 function updateCamPoints() {
   const keys = state.camera.keys, show = camPointsOn();
-  while (ckPts.length < (show ? keys.length : 0)) { const m = new THREE.Mesh(ckGeo, ckMat); m.renderOrder = 9; helpers.add(m); ckPts.push(m); }
+  while (ckPts.length < (show ? keys.length : 0)) { const m = new THREE.Mesh(ckDotGeo, ckMat); m.renderOrder = 9; helpers.add(m); ckPts.push(m); }
   const top = view === 'top', cam = top ? topCam : edCam;
   ckPts.forEach((m, i) => {
     m.visible = show && i < keys.length; if (!m.visible) return;
-    m.userData.pick = 'ck:' + i; m.position.fromArray(camToWorld(keys[i].p, keys[i].t));
-    m.scale.setScalar(top ? 1.4 / topCam.zoom : clamp(cam.position.distanceTo(m.position) * 0.075, 0.3, 8));
-    m.material = ckHot === i ? ckHotMat : ckMat;
+    m.userData.pick = 'ck:' + i;
+    const p = _ckPos.fromArray(camToWorld(keys[i].p, keys[i].t));
+    pathMark(m, i, keys.length, p, ckDirs[i], markScale(cam, top, p));
+    m.material = ckHot === i ? ckHotMat : ckMatFor(i, keys.length);
   });
-  camPath.pts.visible = camPath.line.visible && !show; /* the handles replace the plain dots */
+  camPath.line.material.opacity = camPathLoud() ? 0.9 : 0.3;
+  /* a selected item's own path: the same start, end and between markers, never picked */
+  const n = view !== 'camera' && objPath.line.visible ? opKeys.length : 0;
+  while (opPts.length < n) { const m = new THREE.Mesh(ckDotGeo, ckMat); m.renderOrder = 9; helpers.add(m); opPts.push(m); }
+  opPts.forEach((m, i) => {
+    m.visible = i < n; if (!m.visible) return;
+    pathMark(m, i, n, opKeys[i], opDirs[0], 0.8 * markScale(cam, top, opKeys[i]));
+    m.material = ckMatFor(i, n);
+  });
+  /* the camera body keeps a readable size on screen, however far out the view is */
+  const bs = top ? Math.max(1, 1.6 / topCam.zoom) : clamp(cam.position.distanceTo(camRig.position) * 0.11, 1.2, 8);
+  camBody.scale.setScalar(bs);
+  if (camShadow.grp.visible) camShadow.grp.scale.setScalar(bs);
+  if (selected === 'camera' && liftGrp.visible) { liftGrp.position.set(camState.p[0], camState.p[1] + 0.3 * bs, camState.p[2]); liftGrp.scale.setScalar(bs * 0.75); }
 }
+const _ckPos = new THREE.Vector3();
 function updateSunGizmo() {
   const show = view !== 'camera' && getPref('showSun', true) !== false;
   sunGrp.visible = sunLine.visible = show; if (!show) return;
@@ -1626,14 +1735,32 @@ function selBarButtons(list) {
     else if (o.type !== 'mark') out.push(btn('path', o.type === 'car' ? 'Draw drive path' : 'Draw path', () => startPath(o.id)), btn('target', 'Aim camera at this', () => keepCameraOn(o)));
     out.push(sep());
   }
+  if (list.length === 1 && preciseOk()) out.push(preciseBtn(), sep());
   out.push(btn('dup', 'Duplicate (Ctrl D)', duplicateSel), btn(locked ? 'unlock' : 'lock', locked ? 'Unlock (Ctrl L)' : 'Lock: stop accidental moves (Ctrl L)', () => { const l = selObjs(); lockObjs(l, !l.every(o => o.locked)); }, locked ? 'on' : ''), btn('trash', 'Delete (Del)', deleteSel, 'danger'));
   return out;
 }
+const PRECISE_TIP = 'Precise move: arrows to tilt, stretch or slide along one line (W, E, R)';
+const preciseBtn = () => h('button', { class: preciseOn() ? 'on' : '', 'data-tip': selected === 'camera' || selected === 'target' ? 'Precise move: arrows to slide along one line' : PRECISE_TIP, 'aria-label': 'Precise move', 'aria-pressed': String(preciseOn()), html: svgI('axes'), onclick: e => { e.stopPropagation(); setPrecise(!preciseOn()); } });
 function updateSelBar() {
   const bar = $('#selBar'), list = selObjs();
   const hide = () => putStyle(bar, 'display', 'none');
+  if (precise !== null && !preciseOn()) updateGizmo(); /* the selection changed (or got locked): Precise move turns off */
+  /* the camera and its aim point have no toolbar, except Precise move in Advanced mode */
+  if ((selected === 'camera' || selected === 'target') && !simple) {
+    if (view === 'camera' || playing || dragActive || placing || pathMode || focusPick || rec || gizmo.dragging || getPref('selBar', true) === false || !preciseOk()) return hide();
+    const key = selected + (preciseOn() ? 'P' : '');
+    if (key !== selBarKey) { selBarKey = key; bar.innerHTML = ''; bar.append(preciseBtn()); }
+    const cam = view === 'top' ? topCam : edCam; cam.updateMatrixWorld();
+    if (selected === 'camera') _sbPt.set(camState.p[0], liftGrp.visible ? liftGrp.position.y + 0.72 * liftGrp.scale.y : camState.p[1] + 0.3, camState.p[2]); else _sbPt.fromArray(camState.tg);
+    _sbPt.project(cam);
+    if (_sbPt.z > 1 || _sbPt.z < -1) return hide();
+    const wr = viewRects(vpEl.clientWidth, vpEl.clientHeight).work, w = wr ? wr.w : vpEl.clientWidth, hh = vpEl.clientHeight;
+    putStyle(bar, 'left', clamp((_sbPt.x * 0.5 + 0.5) * w, 110, Math.max(110, w - 110)) + 'px');
+    putStyle(bar, 'top', clamp((-_sbPt.y * 0.5 + 0.5) * hh - 10, 100, Math.max(100, hh - 60)) + 'px');
+    return putStyle(bar, 'display', 'flex');
+  }
   if (!list.length || view === 'camera' || playing || dragActive || placing || pathMode || focusPick || rec || gizmo.dragging || getPref('selBar', true) === false || list.some(o => { const v = views.get(o.id); return !v || !v.group.visible; })) return hide();
-  const key = list.map(o => o.id + (o.locked ? 'L' : '') + (o.grp || '') + (o.opts.lookAt === 'camera' ? 'E' : '') + (isSeated(o) ? 'S' : '') + (list.length === 1 && o.type === 'person' && !isSeated(o) && anySeat(o) ? 'N' : '')).join(',');
+  const key = (preciseOn() ? 'P' : '') + (simple ? 'S' : '') + list.map(o => o.id + (o.locked ? 'L' : '') + (o.grp || '') + (o.opts.lookAt === 'camera' ? 'E' : '') + (isSeated(o) ? 'S' : '') + (list.length === 1 && o.type === 'person' && !isSeated(o) && anySeat(o) ? 'N' : '')).join(',');
   if (key !== selBarKey) { selBarKey = key; bar.innerHTML = ''; bar.append(...selBarButtons(list)); }
   _sbBox.makeEmpty(); for (const o of list) _sbBox.expandByObject(views.get(o.id).group);
   if (_sbBox.isEmpty()) return hide();
@@ -1670,14 +1797,23 @@ gizmo.addEventListener('objectChange', () => {
   }
 });
 function setGizmoMode(m) { gizmoMode = m; updateGizmo(); $$('#vpRight [data-g]').forEach(b => b.classList.toggle('on', b.dataset.g === m)); }
+/* Precise move (Advanced only): the three-axis arrows on one selected item, the camera or its aim point. Off by default;
+   it turns itself off when the selection changes, so `precise` remembers the selection it was turned on for. */
+let precise = null;
+const selKeyNow = () => (selected || '') + '|' + selIds.join(',');
+const preciseOk = () => !simple && view !== 'camera' && !!selected && (selected === 'camera' || (selected === 'target' && !subject()) || (!!getObj(selected) && !isMulti() && !getObj(selected).locked && !!views.get(selected) && views.get(selected).group.visible));
+const preciseOn = () => precise !== null && precise === selKeyNow() && preciseOk();
+function setPrecise(on) { precise = on ? selKeyNow() : null; selBarKey = ''; updateGizmo(); requestRender(); }
 function updateGizmo() {
   gizmo.detach();
   gizmo.camera = view === 'top' ? topCam : edCam;
-  if (view === 'camera' || !selected) return;
+  if (precise !== null && !preciseOn()) { precise = null; selBarKey = ''; }
+  const on = preciseOn(), objOn = on && !!getObj(selected);
+  if (document.body.classList.contains('precise') !== objOn) document.body.classList.toggle('precise', objOn); /* shows the W / E / R buttons */
+  if (!on) return;
   if (selected === 'camera') { gizmo.attach(camProxy); gizmo.setMode('translate'); }
-  else if (selected === 'target') { if (!subject()) { gizmo.attach(tgtProxy); gizmo.setMode('translate'); } }
-  /* the arrows move one unlocked item; several at once are moved by dragging or turned with the ring */
-  else if (!simple && !isMulti() && !(getObj(selected) || {}).locked) { const v = views.get(selected); if (v && v.group.visible) { gizmo.attach(v.group); gizmo.setMode(gizmoMode); } }
+  else if (selected === 'target') { gizmo.attach(tgtProxy); gizmo.setMode('translate'); }
+  else { gizmo.attach(views.get(selected).group); gizmo.setMode(gizmoMode); }
   gizmo.setTranslationSnap(snapOn ? pref('snapStep') : null); gizmo.setRotationSnap(snapOn ? pref('rotSnap') * D2R : null); gizmo.setScaleSnap(snapOn ? 0.1 : null);
 }
 
@@ -3027,7 +3163,7 @@ function propsObject(p, o) {
       slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
       slider('Size', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); writeObj(o, cur, cm); }, { min: 0.1, max: 5, step: 0.01, fmt: v => v.toFixed(2) + '×' }),
       grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
-      floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the green arrow to raise it.'), tools));
+      floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools));
   } else {
     const uni = numField('×', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); writeObj(o, cur, cm); }, { step: 0.01, min: 0.01, dec: 2 });
     p.append(sec('Transform',
@@ -3232,7 +3368,19 @@ function updateLabels() {
     t.el.style.transform = `translate(${t.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%,-100%)`;
   }
   for (const [id, el] of labelEls) if (!seen.has(id)) { el.remove(); labelEls.delete(id); }
+  /* "Start" and "End" beside the camera path's first and last markers, while they show */
+  const nk = state.camera.keys.length, on = camPointsOn() && nk >= 2, pf = $('#pipFrame');
+  const pr = on && pf && pf.style.display === 'block' ? (() => { const a = pf.getBoundingClientRect(), b = box.getBoundingClientRect(); return { x0: a.left - b.left, y0: a.top - b.top, x1: a.right - b.left, y1: a.bottom - b.top }; })() : null;
+  [['ckStart', 0, 'Start'], ['ckEnd', nk - 1, 'End']].forEach(([key, i, txt]) => {
+    let el = pathLbls[key]; if (!el) { el = pathLbls[key] = h('div', { class: 'lbl3d pathlbl' }, txt); box.append(el); }
+    const m = ckPts[i], pt = on && m && m.visible ? m.position.clone().project(cam) : null;
+    const sx = pt ? (pt.x * 0.5 + 0.5) * w : 0, sy = pt ? (-pt.y * 0.5 + 0.5) * hh : 0;
+    const vis = !!pt && pt.z < 1 && pt.z > -1 && !(pr && sx > pr.x0 - 50 && sx < pr.x1 && sy > pr.y0 - 10 && sy < pr.y1); /* never over the corner preview */
+    putStyle(el, 'display', vis ? 'block' : 'none');
+    if (vis) el.style.transform = `translate(${(sx + 14).toFixed(1)}px, ${sy.toFixed(1)}px) translate(0,-50%)`;
+  });
 }
+const pathLbls = {};
 /* write to the DOM only when the value changed (P5) */
 function putHTML(el, s) { if (el._html !== s) { el._html = s; el.innerHTML = s; } }
 function putText(el, s) { if (el.textContent !== s) el.textContent = s; }
@@ -3280,8 +3428,9 @@ function tickUI() {
       : selected === 'export' ? 'Choose what to export on the right'
       : selected === 'sun' ? 'Drag the sun to turn the light'
       : selected && selected !== 'camera' && selected !== 'target'
-        ? 'Drag to move · Orange ring: turn · Right-click: more'
-        : selected ? 'Drag the camera or its aim point'
+        ? (liftGrp.visible ? 'Drag to move · Ring: turn · Arrow: raise' : 'Drag to move · Orange ring: turn · Right-click: more')
+        : selected === 'camera' ? (view === 'top' ? 'Drag to move · Dot: aim · Right-click: more' : 'Drag to move · Arrow: raise · Dot: aim')
+        : selected ? 'Drag the dot to aim the camera · Right-click: more'
           : nav);
   }
   { /* the toast sits at the top (56 px); with the camera buttons showing it drops below the info pill so it never covers them.
@@ -6201,11 +6350,17 @@ function wire() {
       for (const it of drag.items) { const q = getObj(it.id); if (q.opts.faceTravel && q.keys.length > 1) { q.opts.faceTravel = false; off++; } }
       if (off) toast('Turning by hand, so "face the way they travel" is now off');
     } else if (hit.id === 'lift') {
-      /* the green arrow raises what floats: a vertical plane facing the camera through the item turns mouse height into metres */
+      /* the white arrow raises what floats (or the shot camera): a vertical plane facing the viewer through it turns mouse height into metres */
+      if (selected === 'camera') {
+        const cp = camState.p.slice(), n = new THREE.Vector3(edCam.position.x - cp[0], 0, edCam.position.z - cp[2]).normalize(), pl = new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3().fromArray(cp)), gp = new THREE.Vector3();
+        if (!rc.ray.intersectPlane(pl, gp)) return;
+        drag = { kind: 'lift', id: 'camera', plane: pl, y0: cp[1], gy: gp.y, cp, items: [] };
+      } else {
       const o = getObj(selected); if (!o) return;
       const tr = evalObj(o, T), n = new THREE.Vector3(edCam.position.x - tr.p[0], 0, edCam.position.z - tr.p[2]).normalize(), pl = new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3().fromArray(tr.p)), gp = new THREE.Vector3();
       rc.ray.intersectPlane(pl, gp);
       drag = { kind: 'lift', id: selected, plane: pl, y0: tr.p[1], gy: gp.y, items: dragItems() };
+      }
     } else {
       if (selected !== hit.id && !selIds.includes(hit.id)) select(hit.id);
       else if (ho && selected !== hit.id) { selected = hit.id; uiDirty = true; propsDirty = true; }
@@ -6229,6 +6384,12 @@ function wire() {
       if (drag.kind === 'lift') {
         const u = new THREE.Vector3(); if (!rc.ray.intersectPlane(drag.plane, u)) return;
         let d = u.y - drag.gy; if (snapOn) d = Math.round(d / 0.05) * 0.05;
+        if (drag.id === 'camera') {
+          const y = r4(Math.max(0.1, drag.y0 + d));
+          writeCam({ p: [drag.cp[0], y, drag.cp[2]] }, false);
+          showModeBar('Camera: ' + y.toFixed(2) + ' m above the floor', []);
+          return;
+        }
         for (const it of drag.items) { const q = getObj(it.id), cur = clone(it.tr); cur.p[1] = r4(Math.max(-20, it.tr.p[1] + d)); writeObj(q, cur, false); }
         const f = getObj(drag.id);
         showModeBar(drag.items.length > 1 ? 'Raised ' + (d >= 0 ? '+' : '') + d.toFixed(2) + ' m' : f.name + ': ' + (drag.y0 + d).toFixed(2) + ' m above the floor', []);
@@ -6456,9 +6617,9 @@ function wire() {
     if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); }
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
-    else if (k === 'w') setGizmoMode('translate');
-    else if (k === 'e') setGizmoMode('rotate');
-    else if (k === 'r') setGizmoMode('scale');
+    else if (k === 'w' && preciseOn()) setGizmoMode('translate'); /* W / E / R only while Precise move is on */
+    else if (k === 'e' && preciseOn()) setGizmoMode('rotate');
+    else if (k === 'r' && preciseOn()) setGizmoMode('scale');
     else if ((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey) goStep(['build', 'frame', 'export'][+k - 1]);
     else if (k === 'k') addKeySel();
     else if (k === 'f') focusSel();
@@ -6577,6 +6738,14 @@ function boot() {
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },
     frameEditorView, frameStats, newShot, switchShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), starterPics: () => Object.fromEntries(starterPics),
     editCamPos: () => edCam.position.toArray(), detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
+    handles: () => {
+      const hex = m => '#' + m.material.color.getHexString(), kind = m => m.geometry === ckGeo ? 'arrow' : 'dot';
+      const marks = list => list.filter(m => m.visible).map(m => ({ kind: kind(m), color: hex(m), size: +m.scale.x.toFixed(3) }));
+      return { gizmo: gizmo.object === camProxy ? 'camera' : gizmo.object === tgtProxy ? 'target' : gizmo.object ? (gizmo.object.userData.objId || 'object') : null, precise: preciseOn(), mode: gizmo.mode,
+        footprints: footprints.filter(f => f.grp.visible).map(f => ({ p: f.grp.position.toArray(), key: f.key })), boxes: helpers.children.filter(c => c.isBoxHelper && c.visible).length,
+        camShadow: camShadow.grp.visible, camShadowAt: camShadow.grp.position.toArray(), lift: liftGrp.visible, liftColor: '#' + liftMat.color.getHexString(), ring: ringGrp.visible,
+        ck: marks(ckPts), op: marks(opPts), camPath: camPath.line.visible, camPathOpacity: camPath.line.material.opacity, pathLabels: Object.values(pathLbls).filter(e => e.style.display !== 'none').map(e => e.textContent) };
+    },
     sunInfo: () => ({ castShadow: sun.castShadow, radius: sun.shadow.radius, intensity: sun.intensity, color: '#' + sun.color.getHexString(), gizmo: { visible: sunGrp.visible, pos: sunGrp.position.toArray() } }),
     shotPixels: (t, w = 240) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
