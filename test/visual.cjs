@@ -147,6 +147,18 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); S.select('export', 'single'); }); await p.waitForTimeout(400);
     await p.click('#xoChange');
   } },
+  { name: '27-mount-pov', note: 'camera mounted on a walking man (point of view), camera view, Shot tab with the Mount section', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); o.base.p = [-3, 0, 6]; o.base.r = [0, 160, 0]; o.keys = [{ t: 0, p: [-3, 0, 6], r: [0, 160, 0], s: [1, 1, 1] }, { t: 5, p: [-1, 0, 0], r: [0, 160, 0], s: [1, 1, 1] }]; o.opts.pose = 'walk'; S.changed(true, true); S.mountCamera(o.id); S.select('camera', 'single'); S.setView('camera'); S.setT(1.3); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await p.waitForTimeout(300);
+  } },
+  { name: '28-mount-dashcam', note: 'camera mounted on a car (dashcam), camera view, Lens tab: the Mounted line in place of Natural motion', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref, c = S.addObject('car'); c.base.p = [-4, 0, 8]; c.base.r = [0, 150, 0]; S.changed(true, true); S.mountCamera(c.id); S.select('camera', 'single'); S.setView('camera'); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Lens$/ }).first().click(); await p.waitForTimeout(300);
+  } },
+  { name: '29-mount-left-spot', note: 'a mounted camera moved 2 m off the eyes: it rides along, the Mount section says so and offers the way back', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); o.base.p = [-3, 0, 6]; S.changed(true, true); S.mountCamera(o.id); S.select('camera', 'single'); S.setView('camera'); const c = S.evalCam(S.T); S.writeCam({ p: [c.p[0] + 1.2, c.p[1] + 0.3, c.p[2] + 1.8] }, true); }); await p.waitForTimeout(400);
+    await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await p.waitForTimeout(300);
+  } },
 ];
 
 async function main() {

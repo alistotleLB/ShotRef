@@ -58,6 +58,46 @@ export function floatOffsets(t, amount, load) {
   return out;
 }
 
+/* ---- the ride: a camera bolted to a vehicle's dashboard (main.js uses it only while the camera sits on the 'dash' spot) ----
+   Road shake: small, fast noise on the float's lattice (rates 3, 9 and 17 a second: a faint body bounce under a fine buzz, mostly in the
+   tilt and up-down), growing with speed as speed / (speed + RIDE_HALF): about half its full size at 12 m/s, 70% at 30 m/s. Parked
+   (speed 0, no change of speed) everything is exactly zero.
+   Nod: the body tips forward under braking and back when pulling away, from the forward acceleration (main.js passes it as the body
+   feels it, through a spring); the lens dips and rises with it, as the dashboard sits ahead of where the body pitches.
+   At a steady 15 m/s: at most about 0.1° of tilt and 6 mm up-down (a pixel or two of buzz); a 10 m/s² stop nods 0.35°. The
+   whole stays inside 1.4 cm and 0.55° of the clean dashcam at any speed (the caps at the end only ever trim a very fast, hard stop). */
+const RIDE_HALF = 12; /* m/s */
+const RIDE_RATES = [3, 9, 17];
+const RIDE_SIZE = { x: [0, 4, 3], y: [8, 9, 5], yaw: [0, 0.1, 0.08], pitch: [0.08, 0.28, 0.18], roll: [0.06, 0.18, 0.12] }; /* mm, or degrees for the angles */
+const RIDE_ANG = { x: 0, y: 0, yaw: 1, pitch: 1, roll: 1 };
+const RIDE_SEED = { x: 53, y: 59, yaw: 61, pitch: 67, roll: 71 };
+const RIDE_NOD_PER = 0.035 * D2R, RIDE_NOD_CAP = 0.35 * D2R; /* per m/s² of forward acceleration */
+const RIDE_NOD_DROP = 0.65; /* metres the lens moves down (or up) per radian of nod */
+const RIDE_ROT_CAP = 0.55 * D2R, RIDE_POS_CAP = 0.014;
+
+/* metres and radians in the camera's own space (sideways, up, yaw, pitch + up, roll); speed in m/s, fwdAcc in m/s² (+ speeding up) */
+export function rideOffsets(t, speed, fwdAcc) {
+  const out = { x: 0, y: 0, yaw: 0, pitch: 0, roll: 0 };
+  const v = Math.max(0, +speed || 0), a = +fwdAcc || 0;
+  if (v > 0) {
+    const g = v / (v + RIDE_HALF);
+    for (const k in RIDE_SIZE) {
+      let s = 0;
+      for (let i = 0; i < RIDE_RATES.length; i++) {
+        const size = RIDE_SIZE[k][i]; if (!size) continue;
+        /* a faster layer less its half-step average reaches 2 at most, so it is halved: every layer stays within -1..1 of its size */
+        s += (RIDE_ANG[k] ? size * D2R : size / 1000) * (i ? 0.5 : 1) * layerNoise(t * RIDE_RATES[i], RIDE_SEED[k] * 16 + i, i);
+      }
+      out[k] = g * s;
+    }
+  }
+  if (a) { const nod = capped(RIDE_NOD_PER * a, RIDE_NOD_CAP); out.pitch += nod; out.y += nod * RIDE_NOD_DROP; }
+  const ang = Math.hypot(out.yaw, out.pitch, out.roll), len = Math.hypot(out.x, out.y);
+  if (ang > RIDE_ROT_CAP) { const k = RIDE_ROT_CAP / ang; out.yaw *= k; out.pitch *= k; out.roll *= k; }
+  if (len > RIDE_POS_CAP) { const k = RIDE_POS_CAP / len; out.x *= k; out.y *= k; }
+  return out;
+}
+
 /* ---- the damped spring: h(τ) = e^(−ζωτ) sin(ω_d τ) / ω_d, sampled as h(k dt) dt for k = 0..n-1 (index k is k dt ago) ---- */
 export function springKernel(freqHz, damping, dt, n) {
   const w = 2 * Math.PI * freqHz, wd = w * Math.sqrt(1 - damping * damping), out = new Float64Array(Math.max(0, n | 0));

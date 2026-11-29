@@ -52,3 +52,122 @@ export function neighborKey(keys, t, fps) {
   for (const k of keys) { if (Math.abs(k.t - t) < halfFrame(fps)) continue; if (!best || Math.abs(k.t - t) < Math.abs(best.t - t)) best = k; }
   return best;
 }
+
+/* ---- a steady pace along the position curve (a person's drawn walk path: opts.evenPace) ----
+   The curve is the one sampleField draws for 'p' (Hermite with the mode's slopes; straight lines for linear), except that a key beside
+   a hold (two keys at one place) gets no slope, so the walker stops on the mark instead of looping past it and back. It is walked by
+   arc length: each segment at one cruising speed, arriving at every key at its time. The speed blends into the next segment's over
+   PACE_BLEND either side of a key (to the harmonic mean of the two cruises: never more than twice the slower, so no segment has to run
+   backwards to make up for it), and eases from and to a standstill over PACE_EASE at the first and last key and either side of a hold.
+   Both have no acceleration at their ends (1 - smoothstep), so the speed is smooth everywhere. Rotation and scale are not touched. */
+export const PACE_TURNBACK = 120 * Math.PI / 180; /* a key turning the path back more than this is a stop */
+export const PACE_DWELL = 0.3; /* seconds a walker stands at a turn-back key while turning round (a quarter of either segment at most) */
+export const PACE_EASE = 0.4, PACE_BLEND = 0.25, PACE_HOLD = 1e-3;
+const PACE_CELLS = 40; /* arc-length table cells per second of a segment */
+const len3 = v => Math.hypot(v[0], v[1], v[2]);
+/* the position curve per segment: { t0, h, hold, A, B, C, D } with p(u) = A u^3 + B u^2 + C u + D, u in 0..1 */
+export function pathCubics(keys, mode) {
+  const n = keys.length, P = keys.map(k => arr(k.p)), out = [];
+  const hold = i => i >= 0 && i < n - 1 && len3(P[i + 1].map((v, j) => v - P[i][j])) < PACE_HOLD;
+  const sm = mode === 'smooth' || mode === 'natural', nat = mode === 'natural';
+  /* a key where the path turns back (more than PACE_TURNBACK between the way in and the way out) is a stop too: no slope, and the walker
+     comes to a standstill there and sets off again, as at a hold (a there-and-back passed at full speed reversed in one sample) */
+  const back = i => { if (i <= 0 || i >= n - 1) return false; const a = P[i].map((v, j) => v - P[i - 1][j]), b = P[i + 1].map((v, j) => v - P[i][j]), la = len3(a), lb = len3(b); return la > PACE_HOLD && lb > PACE_HOLD && (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) < Math.cos(PACE_TURNBACK) * la * lb; };
+  const slope = i => (!sm || hold(i - 1) || hold(i) || back(i) ? [0, 0, 0] : tangent(keys, i, 'p', nat));
+  for (let i = 0; i < n - 1; i++) {
+    const a = P[i], b = P[i + 1], hh = keys[i + 1].t - keys[i].t, D = a.slice();
+    let A, B, C;
+    if (mode === 'linear' || hold(i)) { A = [0, 0, 0]; B = [0, 0, 0]; C = b.map((v, j) => v - a[j]); }
+    else {
+      const m0 = slope(i).map(v => v * hh), m1 = slope(i + 1).map(v => v * hh);
+      C = m0; B = a.map((v, j) => -3 * v - 2 * m0[j] + 3 * b[j] - m1[j]); A = a.map((v, j) => 2 * v + m0[j] - 2 * b[j] + m1[j]);
+    }
+    out.push({ t0: keys[i].t, h: hh, hold: hold(i), back0: back(i), A, B, C, D });
+  }
+  return out;
+}
+const cubAt = (c, u) => [0, 1, 2].map(j => ((c.A[j] * u + c.B[j]) * u + c.C[j]) * u + c.D[j]);
+const cubSpeed = (c, u) => Math.hypot(...[0, 1, 2].map(j => (3 * c.A[j] * u + 2 * c.B[j]) * u + c.C[j])); /* |dp/du| */
+/* arc length along each segment: nodes every 1/M of u with the length so far (S) and |dp/du| (V), 3-point Gauss per cell */
+function arcTable(c) {
+  const M = Math.max(8, Math.min(400, Math.ceil(c.h * PACE_CELLS))), S = new Float64Array(M + 1), V = new Float64Array(M + 1), du = 1 / M;
+  const g = [0.5 - Math.sqrt(0.15), 0.5, 0.5 + Math.sqrt(0.15)], w = [5 / 18, 8 / 18, 5 / 18];
+  V[0] = cubSpeed(c, 0);
+  for (let j = 0; j < M; j++) { let s = 0; for (let q = 0; q < 3; q++) s += w[q] * cubSpeed(c, (j + g[q]) * du); S[j + 1] = S[j] + s * du; V[j + 1] = cubSpeed(c, (j + 1) * du); }
+  return { M, S, V, L: S[M] };
+}
+/* each segment's total turn of direction over the floor (radians): Draw walk path walks a segment that turns fast more slowly */
+export const pathTurns = (keys, mode) => pathCubics(keys, mode).map(c => {
+  if (c.hold) return 0; let th = 0, prev = null;
+  for (let j = 0; j <= 96; j++) { const u = j / 96, d = [0, 2].map(k => (3 * c.A[k] * u + 2 * c.B[k]) * u + c.C[k]); if (Math.hypot(d[0], d[1]) < 1e-9) continue; const a = Math.atan2(d[0], d[1]); if (prev != null) { let x = a - prev; x -= 2 * Math.PI * Math.round(x / (2 * Math.PI)); th += Math.abs(x); } prev = a; }
+  return th;
+});
+export const PACE_TURN = 6; /* rad/s: the fastest a drawn segment turns on average (a tight turn is walked or run slower, as people do) */
+/* each segment's length (m): what Draw walk path times its keys by */
+export const pathLengths = (keys, mode) => pathCubics(keys, mode).map(c => (c.hold ? 0 : arcTable(c).L));
+const easeInt = x => x - x * x * x + x * x * x * x / 2; /* the integral of 1 - smoothstep from 0 to x (x in 0..1; 0.5 at 1) */
+/* the table pacePoint walks. Per segment: the curve, its arc table and its speed plan (from s0 for d seconds; v0, v1: the speed at its two
+   keys; e0, e1: how long the blend or ease at each takes; c: the cruise that makes it arrive on time). tol (s, under a frame): how far
+   the walker may pass a key before or after its time so the segments of one walk (between two keys they stand still at) keep one
+   speed: key times are snapped to frames, which alone would make a short segment a few percent faster or slower than the next. Each
+   key is passed at the time a single steady speed over the whole walk would pass it, kept within tol of its own time; the keys they
+   stand still at (the first, the last, either side of a hold) are kept exactly */
+export function paceTable(keys, mode, tol = 0) {
+  const segs = pathCubics(keys, mode), n = keys.length;
+  for (const c of segs) { if (c.hold || !(c.h > 0)) { c.L = 0; continue; } Object.assign(c, arcTable(c)); if (c.L < PACE_HOLD) c.L = 0; }
+  const still = k => k <= 0 || k >= n - 1 || !segs[k - 1].L || !segs[k].L || segs[k].back0; /* a key the walker stands still at (or turns back at) */
+  const tau = keys.map(k => k.t);
+  for (let a = 0; a < n - 1; ) {
+    let b = a + 1; while (!still(b)) b++;
+    if (b - a > 1 && segs[a].L) {
+      const wa = Math.min(PACE_EASE, segs[a].h / 2), wb = Math.min(PACE_EASE, segs[b - 1].h / 2);
+      let R = 0; for (let i = a; i < b; i++) R += segs[i].L;
+      const v = R / (keys[b].t - keys[a].t - wa / 2 - wb / 2);
+      for (let k = a + 1, S = 0; k < b; k++) { S += segs[k - 1].L; const ideal = keys[a].t + wa / 2 + S / v; tau[k] = Math.min(Math.max(ideal, keys[k].t - tol), keys[k].t + tol); }
+    }
+    a = b;
+  }
+  /* at a turn-back key they stand still a moment (PACE_DWELL, centred on its time), turning round: set off again while still turning, a
+     foot in the air went into the floor */
+  const dw = keys.map((k, i) => (i > 0 && i < n - 1 && segs[i].back0 && segs[i - 1].L && segs[i].L ? Math.min(PACE_DWELL, segs[i - 1].h / 4, segs[i].h / 4) / 2 : 0));
+  segs.forEach((c, i) => { c.s0 = tau[i] + dw[i]; c.d = tau[i + 1] - dw[i + 1] - c.s0; });
+  const width = (k, c) => Math.min(still(k) ? PACE_EASE : PACE_BLEND, c.d / 2);
+  /* each segment's cruise as if its moving neighbours went at the same speed: its length over its time less half of each ease */
+  const cr = segs.map((c, i) => (c.L ? c.L / (c.d - (still(i) ? width(i, c) / 2 : 0) - (still(i + 1) ? width(i + 1, c) / 2 : 0)) : 0));
+  const vk = k => (still(k) ? 0 : 2 * cr[k - 1] * cr[k] / (cr[k - 1] + cr[k]));
+  segs.forEach((c, i) => {
+    if (!c.L) return;
+    c.v0 = vk(i); c.v1 = vk(i + 1); c.e0 = width(i, c); c.e1 = width(i + 1, c);
+    c.c = (c.L - c.v0 * c.e0 / 2 - c.v1 * c.e1 / 2) / (c.d - c.e0 / 2 - c.e1 / 2);
+  });
+  return { keys: keys.map(k => ({ t: k.t, p: arr(k.p).slice() })), tau: segs.map(c => c.s0).concat([tau[n - 1]]), segs };
+}
+/* the distance along segment c at time tau into it */
+function paceDist(c, tau) {
+  let s = c.c * tau;
+  if (c.e0 > 0) s += (c.v0 - c.c) * c.e0 * easeInt(Math.min(tau / c.e0, 1));
+  if (c.e1 > 0) s += (c.v1 - c.c) * c.e1 * (0.5 - easeInt(Math.min(Math.max(c.d - tau, 0) / c.e1, 1)));
+  return Math.min(Math.max(s, 0), c.L);
+}
+/* where the walker is at time t (the position, as an array) */
+export function pacePoint(tab, t) {
+  const ks = tab.keys, n = ks.length;
+  if (n === 1 || t <= ks[0].t) return ks[0].p.slice();
+  if (t >= ks[n - 1].t) return ks[n - 1].p.slice();
+  const T = tab.tau; let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t >= T[m]) lo = m; else hi = m; }
+  const c = tab.segs[lo], tau = t - c.s0;
+  if (!c.L) { const x = c.d > 0 ? Math.min(Math.max(tau / c.d, 0), 1) : 1; return cubAt(c, x * x * (3 - 2 * x)); } /* a hold (or under a millimetre) */
+  const s = paceDist(c, tau), S = c.S, V = c.V, M = c.M, du = 1 / M;
+  let a = 0, b = M; while (b - a > 1) { const m = (a + b) >> 1; if (S[m] <= s) a = m; else b = m; }
+  /* within the cell the length is a cubic in u (its two ends and their slopes): solve it for s, Newton kept inside the cell */
+  const s0 = S[a], s1 = S[a + 1], d0 = V[a] * du, d1 = V[a + 1] * du;
+  const H = w => { const w2 = w * w, w3 = w2 * w; return (2 * w3 - 3 * w2 + 1) * s0 + (w3 - 2 * w2 + w) * d0 + (-2 * w3 + 3 * w2) * s1 + (w3 - w2) * d1; };
+  const dH = w => { const w2 = w * w; return (6 * w2 - 6 * w) * s0 + (3 * w2 - 4 * w + 1) * d0 + (-6 * w2 + 6 * w) * s1 + (3 * w2 - 2 * w) * d1; };
+  let wl = 0, wh = 1, w = s1 > s0 ? (s - s0) / (s1 - s0) : 0;
+  for (let it = 0; it < 8; it++) {
+    const f = H(w) - s; if (Math.abs(f) < 1e-10) break;
+    if (f > 0) wh = w; else wl = w;
+    const d = dH(w); let nw = d > 1e-12 ? w - f / d : (wl + wh) / 2; if (!(nw > wl && nw < wh)) nw = (wl + wh) / 2; w = nw;
+  }
+  return cubAt(c, (a + w) * du);
+}

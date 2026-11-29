@@ -21,6 +21,7 @@ const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const vec3 = (v, d) => (Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x)) ? v.slice() : d.slice());
 const copy = v => JSON.parse(JSON.stringify(v));
 const FEELS = ['constant', 'gentle', 'strong'];
+export const MOUNT_SPOT_NAMES = ['eyes', 'dash', 'top']; /* camera.mountSpot: a person's eyes, a vehicle's dashboard, on top of anything else */
 let n = 0;
 const fallbackUid = () => 'o' + Date.now().toString(36) + (n++).toString(36);
 
@@ -71,6 +72,8 @@ function cleanCamera(c, defaults, ids) {
     follow: c.follow === true,
   };
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
+  /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
+  if ('mount' in c || 'mountSpot' in c) out.mountSpot = out.mount && MOUNT_SPOT_NAMES.includes(c.mountSpot) ? c.mountSpot : null;
   return out;
 }
 
@@ -131,6 +134,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
     for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
+    if ('evenPace' in op && op.evenPace !== true) delete op.evenPace; /* a steady pace on a drawn walk path: kept only when exactly true */
   }
   /* a ride-with parent chain must not loop: cut the link that closes a loop */
   const byId = new Map(st.objects.map(o => [o.id, o]));

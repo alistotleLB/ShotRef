@@ -8,11 +8,12 @@ import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX } from './pro
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
-import { NATURAL_MAX, floatOffsets, tremor, weightOffsets, lagOffset, springKernel } from './motion.js';
+import { NATURAL_MAX, floatOffsets, tremor, weightOffsets, lagOffset, springKernel, rideOffsets } from './motion.js';
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
+import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
  * state, assets                  the project and its photos/models: restore, buildState, replaceProject, boot
@@ -317,38 +318,41 @@ const BODY_SHAPE = {
 };
 const bodyOf = o => BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
 const isVehicle = o => o.type === 'car' || o.type === 'van'; /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
+/* every type: label, Add panel category, starting colour and opts, and mountable (yes or no, written on every entry: can the camera be
+   mounted on it, see MOUNT_SPOTS). A new type has to say. */
 const CATALOG = {
-  person: { label: 'Person', cat: 'People', color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
-  box: { label: 'Box', cat: 'Shapes', color: '#d6d0c4' },
-  sphere: { label: 'Sphere', cat: 'Shapes', color: '#d9cbb7' },
-  cylinder: { label: 'Cylinder', cat: 'Shapes', color: '#c9d3d6' },
-  cone: { label: 'Cone', cat: 'Shapes', color: '#e0b88f' },
-  torus: { label: 'Ring', cat: 'Shapes', color: '#c7b6d9' },
-  capsule: { label: 'Capsule', cat: 'Shapes', color: '#b9d3c0' },
-  plane: { label: 'Floor tile', cat: 'Shapes', color: '#a5a09a' },
-  wall: { label: 'Wall', cat: 'Shapes', color: '#e5e0d6' },
-  stairs: { label: 'Stairs', cat: 'Shapes', color: '#bdb6aa' },
-  table: { label: 'Table', cat: 'Props', color: '#8a5f3c' },
-  chair: { label: 'Chair', cat: 'Props', color: '#6f4b31' },
-  sofa: { label: 'Sofa', cat: 'Props', color: '#5c6f88' },
-  bed: { label: 'Bed', cat: 'Props', color: '#7a6a5a' },
-  car: { label: 'Car', cat: 'Props', color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
-  van: { label: 'Van', cat: 'Props', color: '#e9e6df' },
-  trafficlight: { label: 'Traffic light', cat: 'Props', color: '#2f3237', opts: { light: 'red' } },
-  tcone: { label: 'Traffic cone', cat: 'Props', color: '#f26a1b' },
-  barrier: { label: 'Road barrier', cat: 'Props', color: '#d8362f' },
-  road: { label: 'Road', cat: 'Props', color: '#3a3d42' },
-  tree: { label: 'Tree', cat: 'Props', color: '#4c8a3f' },
-  cactus: { label: 'Cactus', cat: 'Props', color: '#6f8a52' },
-  house: { label: 'House', cat: 'Props', color: '#e8dcc6' },
-  building: { label: 'Building', cat: 'Props', color: '#a9b0b8' },
-  lamp: { label: 'Street lamp', cat: 'Props', color: '#2f3237' },
-  rock: { label: 'Rock', cat: 'Props', color: '#8a8780' },
-  ball: { label: 'Ball', cat: 'Props', color: '#f2f2f2' },
-  mark: { label: 'Floor mark', cat: 'Blocking', color: '#ffd23f', opts: { letter: 'A' } },
-  image: { label: 'Image card', cat: 'Import', color: '#ffffff', opts: { unlit: true, aspect: 1.5 } },
-  model: { label: '3D model', cat: 'Import', color: '#ffffff', opts: {} },
+  person: { label: 'Person', cat: 'People', mountable: true, color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
+  box: { label: 'Box', cat: 'Shapes', mountable: false, color: '#d6d0c4' },
+  sphere: { label: 'Sphere', cat: 'Shapes', mountable: false, color: '#d9cbb7' },
+  cylinder: { label: 'Cylinder', cat: 'Shapes', mountable: false, color: '#c9d3d6' },
+  cone: { label: 'Cone', cat: 'Shapes', mountable: false, color: '#e0b88f' },
+  torus: { label: 'Ring', cat: 'Shapes', mountable: false, color: '#c7b6d9' },
+  capsule: { label: 'Capsule', cat: 'Shapes', mountable: false, color: '#b9d3c0' },
+  plane: { label: 'Floor tile', cat: 'Shapes', mountable: false, color: '#a5a09a' },
+  wall: { label: 'Wall', cat: 'Shapes', mountable: false, color: '#e5e0d6' },
+  stairs: { label: 'Stairs', cat: 'Shapes', mountable: false, color: '#bdb6aa' },
+  table: { label: 'Table', cat: 'Props', mountable: false, color: '#8a5f3c' },
+  chair: { label: 'Chair', cat: 'Props', mountable: false, color: '#6f4b31' },
+  sofa: { label: 'Sofa', cat: 'Props', mountable: false, color: '#5c6f88' },
+  bed: { label: 'Bed', cat: 'Props', mountable: false, color: '#7a6a5a' },
+  car: { label: 'Car', cat: 'Props', mountable: true, color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
+  van: { label: 'Van', cat: 'Props', mountable: true, color: '#e9e6df' },
+  trafficlight: { label: 'Traffic light', cat: 'Props', mountable: false, color: '#2f3237', opts: { light: 'red' } },
+  tcone: { label: 'Traffic cone', cat: 'Props', mountable: false, color: '#f26a1b' },
+  barrier: { label: 'Road barrier', cat: 'Props', mountable: false, color: '#d8362f' },
+  road: { label: 'Road', cat: 'Props', mountable: false, color: '#3a3d42' },
+  tree: { label: 'Tree', cat: 'Props', mountable: false, color: '#4c8a3f' },
+  cactus: { label: 'Cactus', cat: 'Props', mountable: false, color: '#6f8a52' },
+  house: { label: 'House', cat: 'Props', mountable: false, color: '#e8dcc6' },
+  building: { label: 'Building', cat: 'Props', mountable: false, color: '#a9b0b8' },
+  lamp: { label: 'Street lamp', cat: 'Props', mountable: false, color: '#2f3237' },
+  rock: { label: 'Rock', cat: 'Props', mountable: false, color: '#8a8780' },
+  ball: { label: 'Ball', cat: 'Props', mountable: false, color: '#f2f2f2' },
+  mark: { label: 'Floor mark', cat: 'Blocking', mountable: false, color: '#ffd23f', opts: { letter: 'A' } },
+  image: { label: 'Image card', cat: 'Import', mountable: false, color: '#ffffff', opts: { unlit: true, aspect: 1.5 } },
+  model: { label: '3D model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
 };
+const isMountable = o => !!(o && CATALOG[o.type] && CATALOG[o.type].mountable === true);
 
 /* ============================== state ============================== */
 function defaultState() {
@@ -401,10 +405,32 @@ const unwrap = (v, ref) => { while (v - ref > 180) v -= 360; while (v - ref < -1
 const parentOf = o => (o && o.parent ? getObj(o.parent) : null);
 const eulerQ = r => new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * D2R, r[1] * D2R, r[2] * D2R, 'YXZ'));
 const quatEuler = q => { const e = new THREE.Euler().setFromQuaternion(q, 'YXZ'); return [e.x * R2D, e.y * R2D, e.z * R2D]; };
+let pathEvals = 0; /* how many times a path has been evaluated (the gaitWork test hook: work, not time) */
 function evalLocal(o, t) {
   if (!o.keys.length) return o.base;
+  pathEvals++;
   const m = state.settings.interp;
-  return { p: sampleField(o.keys, t, 'p', m), r: sampleField(o.keys, t, 'r', m), s: sampleField(o.keys, t, 's', m) };
+  return { p: evenPaced(o) ? K.pacePoint(paceOf(o, m), t) : sampleField(o.keys, t, 'p', m), r: sampleField(o.keys, t, 'r', m), s: sampleField(o.keys, t, 's', m) };
+}
+/* a steady pace on a drawn walk path (keys.js, paceTable): a person Draw walk path marked with opts.evenPace walks the same curve at one
+   speed per segment, stopping still at a hold. Without the flag nothing changes. The table is kept per person and rebuilt whenever a key's
+   time or place or the interpolation differs from what it was built from (compared value by value, so the order of calls never matters) */
+const evenPaced = o => o.type === 'person' && o.opts && o.opts.evenPace === true && o.keys.length > 1 && PACED_MODES.has(state.settings.interp);
+const PACED_MODES = new Set(['smooth', 'natural', 'linear']); /* (with Ease the user asked for a stop at every key: the keys as they are) */
+const paceCache = new Map(); /* person id -> { m, tol, F (each key's t, x, y, z), tab } */
+function paceOf(o, m) {
+  const ks = o.keys, n = ks.length, c = paceCache.get(o.id);
+  const tol = 0.75 / state.settings.fps; /* (keys.js paceTable: passing a key up to 3/4 of a frame early or late keeps one speed) */
+  if (c && c.m === m && c.tol === tol && c.F.length === 4 * n) {
+    let same = true; const F = c.F;
+    for (let i = 0, j = 0; i < n; i++, j += 4) { const k = ks[i]; if (F[j] !== k.t || F[j + 1] !== k.p[0] || F[j + 2] !== k.p[1] || F[j + 3] !== k.p[2]) { same = false; break; } }
+    if (same) return c.tab;
+  }
+  const F = new Float64Array(4 * n); ks.forEach((k, i) => { F[4 * i] = k.t; F[4 * i + 1] = k.p[0]; F[4 * i + 2] = k.p[1]; F[4 * i + 3] = k.p[2]; });
+  const tab = K.paceTable(ks, m, tol);
+  paceCache.set(o.id, { m, tol, F, tab });
+  if (paceCache.size > 256) for (const id of paceCache.keys()) { if (!getObj(id)) paceCache.delete(id); }
+  return tab;
 }
 /* the pose an object has inside its own parent as drawn: with the walking-direction turn and the seat of a pose change */
 function localShown(o, t) {
@@ -470,12 +496,95 @@ function followOffset(t) {
   const a = shownObj(o, t0).p, b = shownObj(o, t).p;
   return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
 }
-/* ---- camera mount (camera.mount = an object's id): the camera's base and keys are stored relative to that object,
-   so the camera rides along; its own moves still apply on top. A mount wins over "follow the subject". ---- */
+/* ---- camera mount (camera.mount = an object's id): the camera's base and keys are stored relative to that object's mount frame,
+   so the camera rides along; its own moves still apply on top. A mount wins over "follow the subject".
+   camera.mountSpot says where on the item it sits: 'eyes' (a person's point of view), 'dash' (a vehicle's dashboard) or 'top'
+   (anything else mountable), put there by mountCamera; null is the older free ride, set by setMount, which keeps the camera wherever
+   it was. The mount frame is the item's frame as drawn (shownObj); on 'eyes' times how the head has moved (headDelta). ---- */
 const mountObj = () => state.camera.mount ? getObj(state.camera.mount) : null;
-function mountFrame(t) { const m = mountObj(); if (!m) return null; const s = shownObj(m, t); return { p: new THREE.Vector3().fromArray(s.p), q: eulerQ(s.r) }; }
-function camToWorld(pt, t) {
-  const f = mountFrame(t);
+/* the one spot of each mountable type, in the item's own space before its scale (metres, +Z forward): p the lens, aim a point it looks
+   at, f the focal length (mm). A mountable type without an entry gets the camera on top (topSpot) */
+const MOUNT_SPOTS = {
+  /* just in front of the face at eye height (the head joint as buildPerson places it: a child's head is bigger), looking 6 m ahead */
+  person: o => {
+    const H = clamp(o.opts.height || 1.75, 0.5, 2.6), b = BODY_SHAPE[bodyOf(o)].head;
+    const y = r4(0.84 * H + 0.085 * H * (0.6 + 0.4 * b) + 0.01 * H * b), z = r4(0.07 * H * b);
+    return { spot: 'eyes', p: [0, y, z], aim: [0, y, r4(z + 6)], f: 24 };
+  },
+  /* behind the windscreen above the dashboard, in the middle (the steering wheel is on the left): the bonnet in the bottom of the picture */
+  car: o => o.opts.convertible ? { spot: 'dash', p: [0, 1.28, 0.2], aim: [0, 1.28, 6.2], f: 22 } : { spot: 'dash', p: [0, 1.3, 0.25], aim: [0, 1.3, 6.25], f: 22 },
+  /* high in the cab, behind the windscreen (left out of the shot: it is dark glass) */
+  van: () => ({ spot: 'dash', p: [0, 1.78, 1.3], aim: [0, 1.78, 7.3], f: 22 }),
+};
+/* the generic spot: the middle of the top of the item's bounds (as built, before its turn and scale), a little above, looking along +Z */
+function topSpot(o) {
+  const v = views.get(o.id), root = v && v.group.children[0];
+  let box = null;
+  if (root) {
+    const g = v.group, keep = [g.position.clone(), g.quaternion.clone(), g.scale.clone()];
+    g.position.set(0, 0, 0); g.quaternion.identity(); g.scale.set(1, 1, 1); g.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(root);
+    g.position.copy(keep[0]); g.quaternion.copy(keep[1]); g.scale.copy(keep[2]); g.updateMatrixWorld(true);
+  }
+  if (!box || box.isEmpty() || !isFinite(box.max.y)) box = new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1, 0.5));
+  const x = r4((box.min.x + box.max.x) / 2), y = r4(box.max.y + 0.12), z = r4((box.min.z + box.max.z) / 2);
+  return { spot: 'top', p: [x, y, z], aim: [x, y, r4(z + 6)], f: 24 };
+}
+/* where the camera goes on o: its type's spot, the generic top for a mountable type without one, or null when o is not mountable */
+function mountSpotFor(o) { if (!isMountable(o)) return null; const f = MOUNT_SPOTS[o.type]; return f ? f(o) : topSpot(o); }
+/* is the camera this person's eyes? (then they never look at the camera: it is where they look from) */
+const isPovOf = o => state.camera.mount === o.id && state.camera.mountSpot === 'eyes';
+/* ---- the eyes: a hidden mannequin, never added to the scene, is posed for any time t exactly as the drawn one would be (posePerson),
+   and the head's move from its standing rest (the stand pose, looking ahead) is the delta. evalCam asks for any t (the camera path,
+   thumbnails, camHistory, motion blur), so each result is cached by time for the current edit (editRev) and person: a pure function of
+   the state and t, evaluated at t rounded to the microsecond. One rig, for the mounted person; rebuilt when their build changes and
+   dropped when the camera leaves their eyes. ---- */
+let headRig = null; /* { sig, P, rest: { p, q } } */
+const headCache = new Map(); let headCacheRev = -1, headCacheId = null;
+const HEAD_CACHE_MAX = 4096; /* about 2 minutes of camHistory steps; cleared whole when full */
+const STILL = { yaw: null, speed: 0, dist: null, moving: false };
+const _hm = new THREE.Matrix4(), _hp = new THREE.Vector3(), _hq = new THREE.Quaternion(), _hs = new THREE.Vector3(), _hv = new THREE.Vector3();
+function dropHeadRig() { if (headRig) { disposeTree(headRig.P.root); headRig = null; } headCache.clear(); headCacheId = null; }
+/* the head joint relative to the mannequin's root (its own space, without the root's scale) */
+function headPose(P) { P.root.updateWorldMatrix(true, true); _hm.copy(P.root.matrixWorld).invert().multiply(P.head.matrixWorld); _hm.decompose(_hp, _hq, _hs); return { p: _hp.clone(), q: _hq.clone() }; }
+function headRigFor(o) {
+  const sig = JSON.stringify([o.id, o.opts.height, o.opts.body]);
+  if (headRig && headRig.sig === sig) return headRig;
+  dropHeadRig();
+  const P = buildPerson(o).person;
+  posePerson(P, { opts: { pose: 'stand' }, keys: [] }, 0, STILL, null);
+  headRig = { sig, P, rest: headPose(P) };
+  return headRig;
+}
+/* how person o's head has moved at time t from its standing rest, in their own space before their scale: a rest point x goes to q x + p;
+   hp is where the head joint itself is, and soft the delta the point of view rides (see below) */
+function headDelta(o, t) {
+  const key = Math.round(t * 1e6), tq = key / 1e6;
+  if (headCacheRev !== editRev || headCacheId !== o.id) { headCache.clear(); headCacheRev = editRev; headCacheId = o.id; }
+  let d = headCache.get(key); if (d) return d;
+  const rig = headRigFor(o), P = rig.P, tr = shownObj(o, tq), info = personMotion(o, tq);
+  const at = inf => {
+    P.root.position.fromArray(tr.p); P.root.quaternion.copy(eulerQ(tr.r)); P.root.scale.fromArray(tr.s); /* where the drawn one stands: their Look at is a point in the world */
+    posePerson(P, o, tq, inf, null);
+    const h = headPose(P), q = h.q.multiply(rig.rest.q.clone().invert());
+    return { hp: h.p.clone(), p: h.p.sub(rig.rest.p.clone().applyQuaternion(q)), q };
+  };
+  d = at(info);
+  /* (the point of view rides the head as drawn: the gait keeps the head level and looking ahead (gait.js turns the neck against the
+     pelvis and chest), so a walk or a run only carries it up and down and a little from side to side, as eyes are carried) */
+  if (headCache.size >= HEAD_CACHE_MAX) headCache.clear();
+  headCache.set(key, d);
+  return d;
+}
+/* where the camera's own space is at time t: { p: Vector3, q: Quaternion }, or null when it is not mounted */
+function mountFrame(t) {
+  const m = mountObj(); if (!m) { if (headRig) dropHeadRig(); return null; }
+  const s = shownObj(m, t), p = new THREE.Vector3().fromArray(s.p), q = eulerQ(s.r);
+  if (state.camera.mountSpot === 'eyes' && m.type === 'person') { const d = headDelta(m, t); p.add(_hv.copy(d.p).multiply(_hs.fromArray(s.s)).applyQuaternion(q)); q.multiply(d.q); }
+  else if (headRig) dropHeadRig();
+  return { p, q };
+}
+function camToWorld(pt, t, f = mountFrame(t)) {
   if (f) return new THREE.Vector3().fromArray(pt).applyQuaternion(f.q).add(f.p).toArray();
   if (state.camera.follow && subject()) { const off = followOffset(t); return pt.map((v, i) => v + off[i]); }
   return pt.slice();
@@ -487,24 +596,61 @@ function camToLocal(pt, t) {
   return pt.slice();
 }
 function evalCam(t) {
-  const r = evalCamRaw(t), o = subject(), m = mountObj();
-  const p = camToWorld(r.p, t), tg = o ? aimPoint(o, t) : m ? camToWorld(r.tg, t) : r.tg.slice();
+  const r = evalCamRaw(t), o = subject(), f = mountFrame(t); /* one frame for both ends (null when not mounted) */
+  const p = camToWorld(r.p, t, f), tg = o ? aimPoint(o, t) : f ? camToWorld(r.tg, t, f) : r.tg.slice();
   return { p, tg, f: r.f, roll: r.roll, fd: r.fd };
 }
-/* mount the camera on an object (or free it with null) without moving it at the playhead */
+/* low level: mount the camera on an object (or free it with null) without moving it at the playhead or at any key: the older free
+   ride (mountSpot null). mountCamera is the one way onto a spot */
 function setMount(id) {
   const c = state.camera, subj = !!subject();
   if (id && !getObj(id)) return;
   const keys = c.keys.map(k => ({ k, p: camToWorld(k.p, k.t), tg: subj ? null : camToWorld(k.tg, k.t) }));
   const bp = camToWorld(c.base.p, T), bt = subj ? null : camToWorld(c.base.tg, T);
-  c.mount = id || null; if (id) c.follow = false;
+  c.mount = id || null; c.mountSpot = null; if (id) c.follow = false;
   c.base.p = camToLocal(bp, T).map(r4); if (bt) c.base.tg = camToLocal(bt, T).map(r4);
   for (const r of keys) { r.k.p = camToLocal(r.p, r.k.t).map(r4); if (r.tg) r.k.tg = camToLocal(r.tg, r.k.t).map(r4); }
+}
+/* the aim at the playhead as the camera stores it: relative to the mount while it rides on something (Look at and "Aim camera at
+   this" keep it, so None brings the view back where it was) */
+function aimStored() { const w = evalCam(T).tg; return mountObj() ? camToLocal(w, T).map(r4) : w; }
+/* where o's spot is in the camera's mount space: the spot times o's size at the playhead, as mountCamera puts it (null: not mountable) */
+function spotPoint(o) { const sp = o && mountSpotFor(o); if (!sp) return null; const s = shownObj(o, T).s; return sp.p.map((v, i) => v * s[i]); }
+/* re-seat: an edit to o that moves its spot (a person's height or body type, a car's top, its size) shifts every camera on that spot by
+   the same amount (base and keys, position and aim, in mount space): the live camera and every other shot's saved one, so the point of
+   view stays at the eyes and the dashcam on the dashboard. fn makes the edit and must not commit it: settleSpot then finds the camera
+   still on its spot, in the same undo step */
+function reseatSpot(o, fn) {
+  const was = spotPoint(o); fn(); const now = spotPoint(getObj(o.id));
+  if (!was || !now) return;
+  const d = now.map((v, i) => v - was[i]); if (Math.hypot(d[0], d[1], d[2]) < 1e-9) return;
+  const by = q => q.map((v, i) => r4(v + d[i]));
+  const move = c => { if (!c || c.mount !== o.id || !c.mountSpot) return; c.base.p = by(c.base.p); c.base.tg = by(c.base.tg); for (const k of c.keys) { k.p = by(k.p); k.tg = by(k.tg); } };
+  move(state.camera); for (const s of state.shots || []) if (s.id !== state.shotId) move(s.camera);
+}
+/* "on a spot" means the lens is at the spot (the frame, Natural motion and lag, the wording and the road shake all read mountSpot). A
+   committed change that leaves the stored position (the base, or every key once it has a move) farther from the spot than its limit
+   makes the camera the older free ride on the same item from where it now is: setMount keeps the world pose at the playhead and at
+   every key. Limits: the eyes HEAD_NEAR x height x size (where the head stops being left out), a dashboard or the top SPOT_FAR x size.
+   Runs inside changed(true), before the undo step is pushed, so the tool that moved the camera and the switch are one step. Only after
+   a change to the camera or its spot (spotSeen): a shot or take switch, undo, redo, an open or the autosave restore never switch by
+   themselves. The softened head, Handheld and the ride move the picture, not the stored position, so they never count. */
+const SPOT_FAR = 0.5;
+function spotSig() { const c = state.camera, o = c.mountSpot ? mountObj() : null, pt = o && spotPoint(o); return pt ? JSON.stringify([c.mount, c.mountSpot, c.keys.length ? c.keys.map(k => k.p) : c.base.p, pt]) : ''; }
+function settleSpot() {
+  const sig = spotSig(); if (!sig || sig === spotSeen || exporting) return;
+  const c = state.camera, o = mountObj(), pt = spotPoint(o), s = Math.max(...shownObj(o, T).s.map(Math.abs));
+  const lim = (c.mountSpot === 'eyes' ? HEAD_NEAR * clamp(o.opts.height || 1.75, 0.5, 2.6) : SPOT_FAR) * s;
+  if (!(c.keys.length ? c.keys.map(k => k.p) : [c.base.p]).some(q => dist3(q, pt) > lim)) return;
+  const spot = c.mountSpot; setMount(o.id); propsDirty = true;
+  const msg = (spot === 'eyes' ? `The camera left ${o.name}'s eyes` : spot === 'dash' ? `The camera left ${o.name}'s dashboard` : `The camera left the top of ${o.name}`) + ', so it now rides along from where it is.';
+  queueMicrotask(() => toast(msg)); /* after the tool's own message (a shot size or a move says what it did first) */
 }
 
 /* ---- history ---- */
 let hist = [], hi = -1;
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
+let spotSeen = ''; /* spotSig() of the state last accepted (pushed, restored or switched to): settleSpot looks only at a change from it */
 let practicing = null; /* the set-aside real scene while the practice stage shows. While it is set nothing is written (autosave, Recent, unsaved mark, title): see enterPractice */
 let histDoc = []; /* the document id of each history step (platform.js maps it to the file), so undo across an Open can't make Save overwrite that file */
 /* Takes keep a full copy of the scene in take.snap (a JSON string) for every take that is not the one on screen. An undo step must not
@@ -545,6 +691,7 @@ function parseStep(s) {
   return st;
 }
 function pushHistory() {
+  spotSeen = spotSig();
   const s = snapshot();
   if (hist[hi] === s) return;
   const cut = hist.length > hi + 1; /* a new edit after undo drops the redo steps: the copies only they used can go */
@@ -556,7 +703,7 @@ function pushHistory() {
   platform.setDirty(true);
   autosave();
 }
-function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
+function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
 /* the mode the screen shows is kept (undo never changes it); in Still mode the step's playhead comes back too */
 function restore(s) {
   const still = !!state && state.still === true;
@@ -575,7 +722,7 @@ function stampStepTime() {
 /* show the scene in `state` (the scene helpers read it) */
 function showState() {
   sanitizeSel(); clearKeySel(); /* undo, redo, a take or picture switch, an Open: the picked keys were of the scene that was on screen */
-  syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI();
+  syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI(); spotSeen = spotSig();
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
 const changeLabel = (word, before, after, otherDoc = false) => { const d = describeChange(before, after, otherDoc); return d ? word + ': ' + d : word; }; /* otherDoc: the two steps are two documents (an Open or a starter set between them), so the strips' pictures are not compared */
@@ -1128,7 +1275,7 @@ const BUILD = {
     const sh = new THREE.Shape(); sh.moveTo(0.6, 1.45); sh.lineTo(2.2, 1.45); sh.lineTo(1.5, 2.35); sh.lineTo(0.6, 2.35); sh.lineTo(0.6, 1.45);
     const cg = new THREE.ExtrudeGeometry(sh, { depth: 1.94, bevelEnabled: false }); cg.translate(0, 0, -0.97); cg.rotateY(-Math.PI / 2); /* the cab roof line, seen from the side */
     g.add(mk(cg, body));
-    const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35) */
+    const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; ws.userData.windscreen = true; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35); left out of a dashcam's shot (mountHidden) */
     for (const x of [-0.975, 0.975]) { g.add(mk(BOX(0.03, 0.62, 0.8), glass, x, 1.92, 1.1)); g.add(mk(BOX(0.12, 0.3, 0.08), dark, x * 1.14, 1.8, 2.0)); } /* side windows and mirrors */
     g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, 2.74)); g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, -2.74)); /* bumpers */
     g.add(mk(BOX(1.0, 0.28, 0.03), dark, 0, 1.0, 2.71)); /* grille */
@@ -1400,18 +1547,14 @@ function buildPerson(o) {
   return { root, person: P, aimY: 0.82 * H };
 }
 
-const STAND = { spine: [2, 0, 0], neck: [0, 0, 0], lSh: [3, 7, 0], rSh: [3, 7, 0], lEl: [10, 0], rEl: [10, 0], lHip: [0, 1], rHip: [0, 1], lKnee: 2, rKnee: 2, flat: 1 };
-const sw = (v, p = 1.5) => Math.pow(Math.max(0, v), p);
+/* the gait fields (gait.js): pelvis turn, body place, rise (the lowest sole's height: a run's flight), gait (1 for a walk or run) and the
+   ankles' offset from the flat-foot rule; every other pose leaves them at 0, so a blend scales them by the gait's share */
+const STAND = { spine: [2, 0, 0], neck: [0, 0, 0], lSh: [3, 7, 0], rSh: [3, 7, 0], lEl: [10, 0], rEl: [10, 0], lHip: [0, 1], rHip: [0, 1], lKnee: 2, rKnee: 2, flat: 1, pelvis: [0, 0, 0], body: [0, 0, 0], gait: 0, rise: 0, lAnk: 0, rAnk: 0 };
 const POSES = {
   stand: { label: 'Stand', f: () => ({}) },
-  walk: { label: 'Walk', anim: true, loco: true, cadence: 0.9, stride: 1.45, minSpeed: 0.4, f: ph => {
-    const s = Math.sin(ph), c = Math.cos(ph), s2 = -s, c2 = -c;
-    return { spine: [4, 5 * s, 0], neck: [-3, -4 * s, 0], lHip: [24 * s, 2], rHip: [24 * s2, 2], lKnee: 5 + 48 * sw(c), rKnee: 5 + 48 * sw(c2), lSh: [-20 * s, 7], rSh: [-20 * s2, 7], lEl: [18 + 12 * Math.max(0, -s)], rEl: [18 + 12 * Math.max(0, -s2)] };
-  } },
-  run: { label: 'Run', anim: true, loco: true, cadence: 1.4, stride: 2.6, minSpeed: 1.2, f: ph => {
-    const s = Math.sin(ph), c = Math.cos(ph);
-    return { spine: [13, 8 * s, 0], neck: [-10, -6 * s, 0], lHip: [42 * s + 8, 3], rHip: [-42 * s + 8, 3], lKnee: 22 + 85 * sw(c, 1.2), rKnee: 22 + 85 * sw(-c, 1.2), lSh: [-42 * s, 10], rSh: [42 * s, 10], lEl: [88], rEl: [88], flat: 0.55 };
-  } },
+  /* walking and running come from gait.js (gait: which one); f gets the gait's pose and can lay an arm or the head on top */
+  walk: { label: 'Walk', anim: true, loco: true, gait: 'walk', f: (ph, g) => g },
+  run: { label: 'Run', anim: true, loco: true, gait: 'run', f: (ph, g) => g },
   sit: { label: 'Sit', f: () => ({ spine: [-4, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [22, 10], rSh: [22, 10], lEl: [48], rEl: [48] }) },
   crouch: { label: 'Crouch', f: () => ({ spine: [30, 0, 0], neck: [-22, 0, 0], lHip: [78, 10], rHip: [78, 10], lKnee: 125, rKnee: 125, lSh: [45, 12], rSh: [45, 12], lEl: [60], rEl: [60] }) },
   wave: { label: 'Wave', anim: true, cadence: 1.6, f: ph => ({ rSh: [8, 105, 0], rEl: [10, 42 + 24 * Math.sin(ph)], neck: [-2, -8, 0] }) },
@@ -1431,7 +1574,7 @@ const POSES = {
   /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
   film: { label: 'Film', f: () => ({ rSh: [80, -15, 0], rEl: [87, -12], lSh: [3, 7], lEl: [20], neck: [3, 0, 0] }) },
   /* Walk with the phone at the ear (the head tilt of On phone); standing still it settles into On phone */
-  walkphone: { label: 'Walk on phone', anim: true, loco: true, cadence: 0.9, stride: 1.45, minSpeed: 0.4, rest: () => POSES.phone.f(), f: ph => ({ ...POSES.walk.f(ph), rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0] }) },
+  walkphone: { label: 'Walk on phone', anim: true, loco: true, gait: 'walk', rest: () => POSES.phone.f(), f: (ph, g, gi) => ({ ...g, rSh: [24, 18, 0], rEl: [140, 0], neck: [g.neck[0] + 6 * gi.act, g.neck[1] + 12 * gi.act, g.neck[2]] }) },
 };
 /* poses that are sat in: a seated person keeps their seat (and the car they ride in) when they switch between them */
 const sitPose = p => p === 'sit' || !!(POSES[p] && POSES[p].seat);
@@ -1446,8 +1589,91 @@ function mixPose(a, b, w) {
 }
 const _v = new THREE.Vector3(), _m = new THREE.Matrix4();
 /* the direction (radians, 0 = +Z) an item turns to while it travels along its keys, or null when it should not turn */
-function travelYaw(o, t) {
-  if (!o.opts.faceTravel || o.keys.length < 2) return null;
+/* when slow (see travelYaw), a person faces along the chord of their path from t - w to t + w, the window w growing from 0.05 s until the chord is TURN_CHORD long
+   (or the path's ends are reached: then the longest chord found). Walking, that is about +-0.09 s; through a hold or a slow creep the
+   window widens, so the heading turns smoothly from the way they came in to the way they leave, and a few centimetres of drift past
+   a mark (a smooth path through two keys at one place) never turns them round. The window is found exactly (bisection), so the
+   heading moves continuously with t. Cars and other items keep the fixed window */
+const TURN_CHORD = 0.25;
+function personYaw(o, t, k0, k1, pos) {
+  const chord = w => { const a = pos(clamp(t - w, k0, k1)), b = pos(clamp(t + w, k0, k1)); return [b[0] - a[0], b[2] - a[2]]; };
+  const len = c => Math.hypot(c[0], c[1]), span = Math.max(t - k0, k1 - t);
+  let lo = 0, w = 0.05, c = chord(w), best = c;
+  while (len(c) < TURN_CHORD && w < span) { lo = w; w = Math.min(w * 2, span); c = chord(w); if (len(c) > len(best)) best = c; }
+  if (len(c) >= TURN_CHORD && lo > 0) { /* the smallest window that reaches the length, between lo and w */
+    let hi = w; for (let i = 0; i < 9; i++) { const m = (lo + hi) / 2, cm = chord(m); if (len(cm) >= TURN_CHORD) { hi = m; c = cm; } else lo = m; }
+  } else if (len(c) < TURN_CHORD) c = best;
+  return len(c) > 1e-5 ? Math.atan2(c[0], c[1]) : null;
+}
+/* the same, read from a table kept on the person's gait table (which is rebuilt whenever the keys change): a row every 1/60 s from half a
+   second before the first key to half a second after the last (a slow heading turns over tenths of a second), each worked out only when first read (only a person slower than a walk
+   reads it, so a long path costs only the rows near its slow parts), read through Catmull-Rom, unwrapped against its neighbours. A
+   moment with no direction keeps the nearest one before it (else after). Rows are a function of the keys alone, so it does not matter
+   which are filled first */
+const YAW_DT = 1 / 60;
+function personYawAt(o, t, k0, k1, pos) {
+  const g = gaitTable(o);
+  if (!g.yawTab) { const t0 = k0 - 0.5, N = Math.ceil((k1 + 0.5 - t0) / YAW_DT); g.yawTab = { t0, N, Y: new Float64Array(N + 1).fill(NaN) }; }
+  const { t0, N, Y } = g.yawTab;
+  const raw = i => { if (Number.isNaN(Y[i])) { const y = personYaw(o, t0 + i * YAW_DT, k0, k1, pos); Y[i] = y == null ? Infinity : y; } return Y[i]; }; /* (Infinity: no direction) */
+  const row = i => { const y = raw(i); if (y !== Infinity) return y; for (let j = i - 1; j >= 0; j--) if (raw(j) !== Infinity) return Y[j]; for (let j = i + 1; j <= N; j++) if (raw(j) !== Infinity) return Y[j]; return 0; };
+  const near = (y, ref) => ref + ((((y - ref + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
+  const x = clamp((t - t0) / YAW_DT, 0, N), i = Math.min(N - 1, Math.floor(x)), u = x - i;
+  const p1 = row(i), p0 = near(row(Math.max(0, i - 1)), p1), p2 = near(row(i + 1), p1), p3 = near(row(Math.min(N, i + 2)), p2), u2 = u * u, u3 = u2 * u;
+  return 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
+}
+/* a person's heading by the chords (dx, dz: the +-0.05 s one): today's rule while they move at a walk (that chord at least 12 cm), the
+   long chord when slower (under 6 cm: a hold, a creep, a drift past a mark), the two blended between along the short way round. Where
+   the two point more than 90 degrees apart (a reversal at walking pace) the long chord alone counts, fading from 60 degrees apart: the
+   short way round flips side only at 180 degrees, where the blend then has no weight, so it never jumps there */
+function personRawYaw(o, t, k0, k1, pos, dx, dz, direct) {
+  const c = Math.hypot(dx, dz), k = sstepJ(0.06, 0.12, c);
+  if (k >= 1) return Math.atan2(dx, dz);
+  const hl = direct ? personYaw(o, t, k0, k1, pos) : personYawAt(o, t, k0, k1, pos); if (hl == null) return null; if (k <= 0) return hl; /* (direct: the long chord worked out here, not read from its table: the turn table reads each moment once) */
+  const h0 = Math.atan2(dx, dz);
+  let d = h0 - hl; d -= 2 * Math.PI * Math.round(d / (2 * Math.PI)); return hl + d * k * sstepJ(0, 0.5, Math.cos(d));
+}
+/* a person turns no faster than TURN_RATE: where the chords turn quicker (a path that backs up past a mark turns them round in a few
+   milliseconds; a sharp corner in a tenth of a second) the heading follows a version of them limited to that rate, the same limit run
+   forwards and backwards in time and the two averaged (so the turn is centred on when the path turns, starting before and ending after),
+   Worked out once per change of the keys on the gait table's rows (its positions give the +-0.05 s chord
+   two rows either side), so it stays a function of the keys. Away from such a turn the heading is the chords' exactly (weight m, 1 within
+   a quarter second of where the limit changed anything, 0 beyond) */
+const TURN_RATE = 536 * D2R; /* (rad/s) */
+function turnTable(o, k0, k1, pos) {
+  const g = gaitTable(o); if (g.turn) return g.turn;
+  const { N, dt, T, PX, PZ } = g, Y = new Float64Array(N + 1); let last = null;
+  for (let i = 0; i <= N; i++) {
+    if (i && T[i] > k1 + 0.05) { Y[i] = Y[i - 1]; continue; } /* (before the first key and after the last the chords no longer change: every one runs from the path's end) */
+    if (i && T[i] < k0 - 0.05 && T[i - 1] < k0 - 0.05) { Y[i] = Y[i - 1]; continue; }
+    const tt = Math.max(T[i], k0 - 0.05), a = Math.max(0, i - 2), b = Math.min(N, i + 2), y = personRawYaw(o, tt, k0, k1, pos, PX[b] - PX[a], PZ[b] - PZ[a], true);
+    Y[i] = y == null ? (last ?? 0) : last == null ? y : last + ((((y - last + Math.PI) % TAU_) + TAU_) % TAU_) - Math.PI; last = Y[i];
+  }
+  const c = TURN_RATE * dt, Fw = new Float64Array(N + 1), Bw = new Float64Array(N + 1), Lm = new Float64Array(N + 1);
+  Fw[0] = Y[0]; for (let i = 1; i <= N; i++) Fw[i] = clamp(Y[i], Fw[i - 1] - c, Fw[i - 1] + c);
+  Bw[N] = Y[N]; for (let i = N - 1; i >= 0; i--) Bw[i] = clamp(Y[i], Bw[i + 1] - c, Bw[i + 1] + c);
+  for (let i = 0; i <= N; i++) Lm[i] = (Fw[i] + Bw[i]) / 2;
+  const smooth = (A, m) => { const out = new Float64Array(N + 1); for (let i = 0; i <= N; i++) { let s = 0, ws = 0; for (let j = -m; j <= m; j++) { const w = 0.5 + 0.5 * Math.cos(Math.PI * j / (m + 1)), k = clamp(i + j, 0, N); s += w * A[k]; ws += w; } out[i] = s / ws; } return out; };
+  const Ls = Lm, I = new Float64Array(N + 1); let any = false;
+  for (let i = 0; i <= N; i++) if (Math.abs(Lm[i] - Y[i]) > 0.005) { I[i] = 1; any = true; }
+  const W = any ? smooth(I, Math.round(0.25 / dt)) : I, M = new Float64Array(N + 1); for (let i = 0; i <= N; i++) M[i] = sstepJ(0, 0.4, W[i]);
+  g.turn = { t0: T[0], dt, N, Ls, M, any };
+  return g.turn;
+}
+function personHeading(o, t, k0, k1, pos, raw) {
+  if (raw == null) return raw;
+  const tb = turnTable(o, k0, k1, pos); if (!tb.any) return raw;
+  /* (read through a quadratic B-spline on the rows: smooth, and it never turns faster than the rows do, where Catmull-Rom overshot) */
+  const { t0, dt, N, Ls, M } = tb, y = clamp((t - t0) / dt, 0, N) - 0.5, i = Math.floor(y), u = y - i;
+  const cr = A => { const p0 = A[clamp(i, 0, N)], p1 = A[clamp(i + 1, 0, N)], p2 = A[clamp(i + 2, 0, N)]; return 0.5 * (1 - u) * (1 - u) * p0 + (0.5 + u - u * u) * p1 + 0.5 * u * u * p2; };
+  const m = clamp(cr(M), 0, 1); if (m <= 0) return raw;
+  let d = cr(Ls) - raw; d -= TAU_ * Math.round(d / TAU_); return raw + d * m;
+}
+function travelYaw(o, t) { return o.opts.faceTravel ? pathYaw(o, t) : null; }
+/* the way an item is going along its path at time t (radians), whatever it faces: what Face travel direction turns it to; null when
+   it has nowhere to go */
+function pathYaw(o, t) {
+  if (o.keys.length < 2) return null;
   const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t;
   if (k1 - k0 < 1e-3) return null;
   let path = 0; for (let i = 1; i < o.keys.length; i++) path += Math.hypot(o.keys[i].p[0] - o.keys[i - 1].p[0], o.keys[i].p[2] - o.keys[i - 1].p[2]);
@@ -1455,6 +1681,7 @@ function travelYaw(o, t) {
   const pos = tt => evalLocal(o, tt).p;
   const a = pos(clamp(t - 0.05, k0, k1)), b = pos(clamp(t + 0.05, k0, k1));
   let dx = b[0] - a[0], dz = b[2] - a[2];
+  if (o.type === 'person' && path >= TURN_CHORD) return personHeading(o, t, k0, k1, pos, personRawYaw(o, t, k0, k1, pos, dx, dz));
   if (Math.hypot(dx, dz) < 1e-4) {
     const tt = clamp(t, k0, k1);
     const a2 = pos(clamp(tt - 0.3, k0, k1)), b2 = pos(clamp(tt + 0.3, k0, k1));
@@ -1462,7 +1689,8 @@ function travelYaw(o, t) {
   }
   return Math.hypot(dx, dz) > 1e-5 ? Math.atan2(dx, dz) : null;
 }
-/* how a keyed item is moving at time t (relative to its parent): speed and distance walked, for the stride and the wheels */
+/* how a keyed item is moving at time t (relative to its parent): speed and distance walked, for the wheels; for a person also the
+   gait's phase and their speed in their own size (lspeed: what the legs move at, scale taken out) */
 function personMotion(o, t) {
   const res = { yaw: null, speed: 0, dist: null, moving: false };
   if (o.keys.length < 2) return res;
@@ -1476,6 +1704,11 @@ function personMotion(o, t) {
   const a = pos(ta), b = pos(tb);
   res.speed = tb > ta ? Math.hypot(b[0] - a[0], b[2] - a[2]) / (tb - ta) : 0;
   res.yaw = travelYaw(o, t);
+  if (o.type === 'person') {
+    const g = gaitTable(o), r = g.at(t);
+    res.dist = r.dist; res.phase = r.phase; res.lspeed = r.v; res.gait = g;
+    return res;
+  }
   const tc = clamp(t, k0, k1), dt = 1 / 40;
   let d = 0, prev = pos(k0);
   for (let tt = k0 + dt; tt < tc; tt += dt) { const q = pos(tt); d += Math.hypot(q[0] - prev[0], q[2] - prev[2]); prev = q; }
@@ -1483,6 +1716,200 @@ function personMotion(o, t) {
   res.dist = d;
   return res;
 }
+/* ---- the gait along a person's path: walked once in 1/40 s steps from the first key to the last (as the old stride did), giving the
+   distance, their speed in their own size and the gait's phase, which turns with the distance over the stride at that speed (gait.js)
+   and starts with the left foot planted mid-stance. A pure function of the keys, the interpolation, the person's height and their poses
+   over time, cached by those (any change of them rebuilds it), never by the order of calls. ---- */
+const GAIT_DT = 1 / 40, GAIT_PRE = 0.3, GAIT_TAIL = 3, GAIT_SOFT = 0.2, GAIT_START = 0.3, TAU_ = Math.PI * 2;
+const sstepJ = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
+const gaitCache = new Map(); /* person id -> table */
+/* the gait (gait.js kind) a pose walks or runs with, or null */
+const gaitKind = pose => (POSES[pose] && POSES[pose].gait) || null;
+/* the gait kind at time t: the current pose's ('walk' or 'run'), or, while a walk changes into a run or back, a number between (0 walk,
+   1 run) so the two blend inside one gait with one set of feet; null when the current pose is not a gait */
+function gaitMixAt(o, t) {
+  const lay = actLayer(o, t), a = gaitKind(lay.cur.pose), b = lay.prev && lay.w < 1 ? gaitKind(lay.prev.pose) : null;
+  if (!a || !b || a === b) return a;
+  const n = k => (k === 'run' ? 1 : 0);
+  return lerp(n(b), n(a), lay.w);
+}
+/* cycles a second at time t: the current pose's gait, blended with the one before over a pose change */
+function gaitCadence(o, t, v, H) {
+  const lay = actLayer(o, t), a = gaitKind(lay.cur.pose), b = lay.prev && lay.w < 1 ? gaitKind(lay.prev.pose) : null;
+  const ca = cadenceFor(a || b || 'walk', v, H);
+  return b && a ? lerp(cadenceFor(b, v, H), ca, lay.w) : ca;
+}
+function gaitTable(o) {
+  const H = clamp(o.opts.height || 1.75, 0.5, 2.6);
+  const sig = JSON.stringify([o.keys, state.settings.interp, H, o.opts.pose || 'stand', o.acts || null, o.opts.evenPace === true, state.settings.fps, o.opts.faceTravel === true]); /* (the steady pace moves them along the path differently, and how near a key's time it passes the key depends on the frame rate; the toe-offs are worked out from the heading, which Face travel direction decides: a new table, its toe-offs and heading rows) */
+  const old = gaitCache.get(o.id); if (old && old.sig === sig) return old;
+  /* from a little before the first key (the speed is softened across it) to GAIT_TAIL after the last (time for a last step) */
+  const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, t0 = k0 - GAIT_PRE, t1 = k1 + GAIT_TAIL;
+  const N = Math.max(1, Math.ceil((t1 - t0) / GAIT_DT - 1e-9)), dt = (t1 - t0) / N;
+  const T = new Float64Array(N + 1), S = new Float64Array(N + 1), L = new Float64Array(N + 1), V = new Float64Array(N + 1), F = new Float64Array(N + 1), PH = new Float64Array(N + 1);
+  const PX = new Float64Array(N + 1), PZ = new Float64Array(N + 1); /* (where they are: the heading's turn table reads it) */
+  let prev = evalLocal(o, t0);
+  for (let i = 0; i <= N; i++) {
+    const t = t0 + i * dt, q = i ? evalLocal(o, t) : prev; T[i] = t; PX[i] = q.p[0]; PZ[i] = q.p[2];
+    if (i) { const d = Math.hypot(q.p[0] - prev.p[0], q.p[2] - prev.p[2]), sc = Math.sqrt(Math.abs(((q.s[0] + prev.s[0]) / 2) * ((q.s[2] + prev.s[2]) / 2))) || 1; S[i] = S[i - 1] + d; L[i] = L[i - 1] + d / sc; }
+    prev = q;
+  }
+  const raw = new Float64Array(N + 1);
+  for (let i = 1; i < N; i++) raw[i] = (L[i + 1] - L[i - 1]) / (T[i + 1] - T[i - 1]);
+  /* the speed the legs follow: softened over 0.2 s either side (a raised cosine), so a path that sets off or stops at full speed does
+     not snap them (the feet stay planted whatever the speed; this only shapes the steps) */
+  const m = Math.round(GAIT_SOFT / GAIT_DT);
+  for (let i = 0; i <= N; i++) { let a = 0, wsum = 0; for (let j = -m; j <= m; j++) { const w = 0.5 + 0.5 * Math.cos(Math.PI * j / (m + 1)); wsum += w; const k = i + j; if (k >= 0 && k <= N) a += w * raw[k]; } V[i] = a / wsum; }
+  /* the phase: the cadence of that speed. When the speed falls away it keeps turning at the settling cadence until each foot has taken
+     one more step (two more mid-steps), so the trailing foot comes in beside the other, then eases into a resting phase (one foot just
+     landed beside the other) and holds there. A walk sets off from a third of the way into a cycle (the left foot planted mid-stance, the
+     right one stepping), with no settling until it has moved. Integrated in order from the start, so it is still a function of the keys
+     alone */
+  const unsettled = r => { const c = r / TAU_ - gaitRestU, md = ((c % 0.5) + 0.5) % 0.5; return sstepJ(0, 0.06, md) * sstepJ(0, 0.06, 0.5 - md); };
+  const mids = r => Math.floor((r / TAU_ - gaitRestU - 0.25) * 2); /* how many mid-steps a phase has passed */
+  let settled = true, parked = true, passed = 0, mark = 0;
+  const rate = (i, ph) => {
+    const kind = gaitKind(actLayer(o, T[i]).cur.pose) || 'walk', fs = settleCadence(kind, H), fg = settleGate(kind, H), a = gaitCadence(o, T[i], V[i], H);
+    const b = parked ? 0 : fs * (1 - sstepJ(0.3 * fg, 0.6 * fg, a)) * (settled ? unsettled(ph) : 1);
+    return TAU_ * Math.pow(Math.pow(a, 6) + Math.pow(b, 6), 1 / 6); /* the greater, smoothly (a corner in the rate would be one in every joint), and 0 at rest */
+  };
+  PH[0] = TAU_ * GAIT_START; F[0] = rate(0, PH[0]);
+  for (let i = 1; i <= N; i++) {
+    const h = T[i] - T[i - 1], p1 = PH[i - 1] + F[i - 1] * h, f1 = rate(i, p1); PH[i] = PH[i - 1] + (F[i - 1] + f1) / 2 * h;
+    const kind = gaitKind(actLayer(o, T[i]).cur.pose) || 'walk', a = gaitCadence(o, T[i], V[i], H);
+    if (a > 0.6 * settleGate(kind, H)) { settled = parked = false; passed = 0; mark = mids(PH[i]); } /* moving: it will settle afresh when it stops */
+    else if (!settled) { passed = mids(PH[i]) - mark; if (passed >= 2) settled = true; } /* (switches where unsettled() is 1: no jump) */
+    F[i] = rate(i, PH[i]);
+  }
+  const row = t => Math.min(N - 1, Math.max(0, Math.floor((t - t0) / dt)));
+  const g = {
+    sig, k0, k1, H, t0, t1, N, dt, T, PX, PZ, steps: new Map(), /* (steps: each step's toe-off, worked out once when first asked for) */
+    /* distance (parent space, like the old stride), speed (own size) and phase at time t */
+    at(t) {
+      if (t <= t0) return { dist: 0, v: 0, phase: PH[0] };
+      if (t >= t1) return { dist: S[N], v: 0, phase: PH[N] };
+      const i = row(t), h = T[i + 1] - T[i], u = (t - T[i]) / h, q = evalLocal(o, t).p, p0 = evalLocal(o, T[i]).p;
+      const u2 = u * u, u3 = u2 * u; /* the phase between two steps: cubic, with the cadence at both ends as its slope */
+      const phase = (2 * u3 - 3 * u2 + 1) * PH[i] + (u3 - 2 * u2 + u) * h * F[i] + (-2 * u3 + 3 * u2) * PH[i + 1] + (u3 - u2) * h * F[i + 1];
+      const vm = i > 0 ? V[i - 1] : V[i], vp = i + 2 <= N ? V[i + 2] : V[i + 1]; /* the speed: Catmull-Rom through the steps */
+      const v = Math.max(0, 0.5 * ((2 * V[i]) + (-vm + V[i + 1]) * u + (2 * vm - 5 * V[i] + 4 * V[i + 1] - vp) * u2 + (-vm + 3 * V[i] - 3 * V[i + 1] + vp) * u3));
+      return { dist: S[i] + Math.hypot(q[0] - p0[0], q[2] - p0[2]), v, phase };
+    },
+    /* the time the gait reached a phase (one it never reaches, before or after, counts as long before or long after) */
+    timeAt(ph) {
+      if (ph <= PH[0]) return t0 - 1e3;
+      if (ph > PH[N]) return t1 + 1e3;
+      let lo = 0, hi = N; while (hi - lo > 1) { const mm = (lo + hi) >> 1; if (PH[mm] < ph) lo = mm; else hi = mm; }
+      return T[lo] + (ph - PH[lo]) / Math.max(1e-12, PH[hi] - PH[lo]) * (T[hi] - T[lo]);
+    },
+    speedAt(t) { return t <= t0 || t >= t1 ? 0 : g.at(t).v; },
+  };
+  gaitCache.set(o.id, g);
+  if (gaitCache.size > 256) for (const id of gaitCache.keys()) { if (!getObj(id)) gaitCache.delete(id); }
+  return g;
+}
+/* where person o's feet are planted for gait kind at time t, fixed in the world (so a curve or a change of speed keeps them put): each
+   landing is the person's place and heading at that moment plus the gait's step at the speed then. In o's own space at t (and, for a
+   foot in the air, also in its space at its toe-off), as gait.js takes them */
+/* when step n of one foot (side 1 left, -1 right; off its phase offset) leaves the floor, and what its swing starts from, fixed at that
+   moment and read from the path's table alone. The toe-off is the first moment after the landing that its share of the cycle reaches the
+   duty of that moment, or, from mid-stance on, sooner once the heel has risen the gait's `leave` (gait.js: a run's 58 degrees, where
+   its heel stops rising and its knee would have to straighten instead; a walk's 72, which a steady walk does not reach) or the leg could only stay on the foot with the hips brought down more than TO_NEED: a run that
+   slows or speeds up hard, or a sharp corner, leaves its foot behind faster than the steps change, and the foot goes while its knee is
+   still bending, before it is out of reach. And at any time after the landing's first tenth, once the body has turned more than TO_TURN
+   from the foot (a run into a hold or round a hairpin: the leg cannot twist so far), if the step will land again on the path. Found by a
+   scan every TO_SCAN and bisection. There: the stance's foot pitch and knee, and how fast they and the swing's share
+   were changing (one-sided differences over TO_DT), as gait.js's swing wants them (see treadToeOff in gait.js). t: Infinity for a step
+   that does not leave the floor (the steps have come to rest). The gait is that of each moment (a walk becoming a run), not the pose's.
+   Kept per step on the table (any change of the keys rebuilds it), so it
+   never depends on the order of calls */
+/* a rig shape's key for the toe-off records, kept beside the shape (not written onto it: gaitShapeOf hands the same object to gait.js) */
+const shapeKeys = new WeakMap();
+const shapeKey = sh => { let k = shapeKeys.get(sh); if (!k) { k = JSON.stringify(sh); shapeKeys.set(sh, k); } return k; };
+const TO_DT = 2e-4, TO_SCAN = 1 / 60, TO_NEED = 0.01, TO_TURN = 60 * D2R;
+function toeOffAt(o, g, side, off, n, base, sh, rest, A, frameAt, toLocal) {
+  const key = side + '|' + n + '|' + shapeKey(sh) + '|' + JSON.stringify([rest.lHip, rest.lKnee]); /* (not the pose's own gait: a step is the gait of its own moment, so both poses of a walk-run blend get the same step) */
+  let rec = g.steps.get(key);
+  if (rec) return rec;
+  const kindAt = tt => { const km = gaitMixAt(o, tt); return typeof km === 'number' ? km : gaitKind(actLayer(o, tt).cur.pose) || base; };
+  const fs = tt => { const r = g.at(tt); return footStance(kindAt(tt), r.phase, r.v, sh, rest, side, toLocal(A, frameAt(tt))); };
+  const need = TO_NEED * sh.H / 1.75;
+  /* at or above 0: time to leave (the greater of the two reasons, so it is continuous in time) */
+  const lo = Math.max(g.timeAt(off + TAU_ * n), g.t0), hi = Math.min(g.timeAt(off + TAU_ * (n + 1)), g.t1), lands = hi < g.t1;
+  const leave = tt => { const r = g.at(tt), u = (r.phase - off) / TAU_ - n, d = dutyFor(kindAt(tt), r.v, sh.H); if (u >= d) return u - d;
+    let x = u - d;
+    if (lands && u >= 0.1 * d) x = Math.max(x, (Math.abs(toLocal(A, frameAt(tt))[4]) - TO_TURN) * 2); /* (the body has turned away from the foot: its real heading, before any pivot) */
+    if (u < 0.5 * d) return x;
+    const f = fs(tt); return Math.max(x, (f.need - need) * 10, (-f.alpha - f.leave) / 100); };
+  let at = null, still = false;
+  if (leave(lo) >= 0) { at = lo; still = true; } /* (already in the air where the table starts: the person stands still before it) */
+  else for (let x = lo; x < hi; ) {
+    const y = Math.min(hi, x + TO_SCAN);
+    if (leave(y) >= 0) { let p = x, q = y; for (let i = 0; i < 30; i++) { const m = (p + q) / 2; if (leave(m) >= 0) q = m; else p = m; } at = q; break; }
+    x = y;
+  }
+  if (at == null) rec = { t: Infinity };
+  else {
+    const s0 = fs(at), h = TO_DT, ph = tt => (g.at(tt).phase - off) / TAU_ - n, u0 = still ? s0.duty : ph(at);
+    rec = { t: at, u: Math.min(u0, 1 - 1e-3), a: s0.alpha, k: s0.knee, aw: 0, kw: 0, c0: s0.alpha - s0.base, cw: 0 };
+    const ud = (ph(at + h) - ph(at - h)) / (2 * h), wd = ud / (1 - rec.u);
+    if (!still && wd > 1e-3) { /* (a toe-off at a standstill, or before the table starts: nothing is moving) */
+      const s1 = fs(at - h), s2 = fs(at - 2 * h), f1 = fs(at + h), f2 = fs(at + 2 * h);
+      const back = k => (3 * s0[k] - 4 * s1[k] + s2[k]) / (2 * h), fwd = k => (-3 * s0[k] + 4 * f1[k] - f2[k]) / (2 * h);
+      const ad = back('alpha'); rec.aw = ad / wd; rec.kw = back('knee') / wd; rec.cw = (ad - fwd('base')) / wd;
+    }
+  }
+  g.steps.set(key, rec);
+  return rec;
+}
+const FOOT_TURN = 30 * D2R, PIVOT_SAFE = 25 * D2R, PIVOT_MAX = 45 * D2R;
+/* a foot's heading against the body's, softly no further than PIVOT_MAX (exact up to PIVOT_SAFE): beyond, the foot turns with the body */
+const pivotCap = x => { const a = Math.abs(x); return a <= PIVOT_SAFE ? x : Math.sign(x) * (PIVOT_SAFE + (PIVOT_MAX - PIVOT_SAFE) * Math.tanh((a - PIVOT_SAFE) / (PIVOT_MAX - PIVOT_SAFE))); };
+/* how far a foot turns from the body's facing toward the line of a path running rel from it: along the line's nearer end, softly no
+   further than FOOT_TURN, and back to none as the line comes square across the body (where its two ends are as near: no jump) */
+const footTurn = rel => { if (!rel) return 0; const h = rel - Math.PI * Math.round(rel / Math.PI), c = Math.cos(h); return FOOT_TURN * Math.tanh(h / FOOT_TURN) * c * c; };
+function gaitFeet(o, t, kind, base, sh, rest, info) {
+  const g = info.gait, here = localShown(o, t), yaw = here.r[1] * D2R, sx = here.s[0] || 1, sz = here.s[2] || 1;
+  /* a person whose heading is set by hand (Face travel direction off: Face camera, the turn ring) still steps along their path. rel: the
+     way they go against the way they face (0 with the tick box on, where the two are the same). gait.js works the legs out as a walk
+     straight ahead in a frame turned by rel about each hip's line and turns each ankle back (solveLegs): a walk sideways is side-steps,
+     one backwards back-steps. The feet point from the body's facing toward the path's line only as far as a leg turns (footTurn) */
+  const steer = !o.opts.faceTravel;
+  const relAt = (tt, fr) => { if (!steer) return 0; const y = pathYaw(o, tt); if (y == null) return 0; const d = y - fr.yaw; return d - TAU_ * Math.round(d / TAU_); };
+  /* a world placement w = [x, z, the way they went, the foot's real heading less that, side] in o's own space at frame fr: [x, z,
+     heading] as gait.js takes it (in the frame turned by rel, about that foot's hip line), [3] the foot's real heading against the body
+     (the short way round: a heading that crosses 180 degrees is not a turn of the foot), [4] the same before a pivot, and steered [5] the
+     turn between the way the leg steps and the way its foot points (gait.js footStance) */
+  const toLocal = (w, fr) => {
+    const dx = w[0] - fr.p[0], dz = w[1] - fr.p[2], c = Math.cos(fr.yaw), s = Math.sin(fr.yaw);
+    let x = (dx * c - dz * s) / fr.sx, z = (dx * s + dz * c) / fr.sz;
+    if (fr.rel) { const cr = Math.cos(fr.rel), sr = Math.sin(fr.rel), px = w[4] * sh.hipX, u = x - px; x = px + u * cr - z * sr; z = u * sr + z * cr; }
+    const y = w[2] - fr.yaw - fr.rel, yr = w[2] + w[3] - fr.yaw, yw = yr - TAU_ * Math.round(yr / TAU_);
+    const yv = y - TAU_ * Math.round(y / TAU_);
+    if (!steer) return [x, z, yv, yw, yw];
+    const yc = pivotCap(yw), m = yv + fr.rel - yc; return [x, z, yv, yc, yw, m - TAU_ * Math.round(m / TAU_)]; /* ([5]: how far the way the leg steps is turned from the way its foot points) */ /* (steered, a planted foot pivots on the spot once the body turns past what the leg can: Face camera turns them round mid-stride) */
+  };
+  const frameAt = tt => { const l = localShown(o, tt), fr = { p: l.p, yaw: l.r[1] * D2R, sx: l.s[0] || 1, sz: l.s[2] || 1 }; fr.rel = relAt(tt, fr); return fr; };
+  const now = { p: here.p, yaw, sx, sz }; now.rel = relAt(t, now);
+  /* the world (parent space) placement of a landing at phase ph */
+  const landing = (ph, side) => {
+    const tl = g.timeAt(ph), fr = frameAt(tl), km = gaitMixAt(o, tl), st = footPlace(km == null ? kind : km, g.speedAt(tl), sh, rest); /* (each landing as the gait of its own moment had it: a walk's, a run's or a mix of the two) */
+    let x = side * st[0], z = st[1];
+    if (fr.rel) { const cr = Math.cos(fr.rel), sr = Math.sin(fr.rel), px = side * sh.hipX, u = x - px; x = px + u * cr + z * sr; z = -u * sr + z * cr; } /* (turned by rel about its hip's line) */
+    x *= fr.sx; z *= fr.sz;
+    const c = Math.cos(fr.yaw), s = Math.sin(fr.yaw);
+    return [fr.p[0] + x * c + z * s, fr.p[2] - x * s + z * c, fr.yaw + fr.rel, fr.rel ? footTurn(fr.rel) - fr.rel : 0, side];
+  };
+  const out = steer && now.rel ? { rel: now.rel, straight: footTurn(now.rel) } : {}; /* (straight: the real heading of a foot pointing the way they go) */
+  for (const [side, off, name] of [[1, 0, 'l'], [-1, Math.PI, 'r']]) {
+    const c = (info.phase - off) / TAU_, n = Math.floor(c), A = landing(off + TAU_ * n, side);
+    const to = toeOffAt(o, g, side, off, n, base, sh, rest, A, frameAt, toLocal);
+    if (t < to.t) { out[name] = { a: toLocal(A, now) }; continue; } /* (still down: the stance gait.js works out) */
+    out[name] = { a: toLocal(A, now), at: toLocal(A, frameAt(to.t)), b: toLocal(landing(off + TAU_ * (n + 1), side), now), to };
+  }
+  return out;
+}
+
 /* ---- pose changes over time: o.acts = [{t, pose, at?}] sorted by time; o.opts.pose is the starting pose ---- */
 const ACT_BLEND = 0.45; /* seconds a change of pose takes to blend */
 const actList = o => (o.acts && o.acts.length ? o.acts : null);
@@ -1509,22 +1936,27 @@ function actPlace(o, tr, lay) {
   out.p = src.p.map((v, i) => lerp(v, dst.p[i], lay.w)); out.r[1] = lerp(src.yaw, turn(src.yaw, dst.yaw), lay.w);
   return out;
 }
-/* the joint angles for one pose at one moment */
+/* the numbers gait.js needs from a mannequin, read from its joints as built */
+const gaitShapeOf = P => P.gaitShape || (P.gaitShape = shapeOf({ H: P.H, hip: P.lHip.position.toArray(), thigh: -P.lKnee.position.y, shin: -P.lAnk.position.y, heel: P.soles[0].position.toArray(), toe: P.soles[1].position.toArray() }));
+/* the joint angles for one pose at one moment. A walking or running pose comes from gait.js: along a path with the phase of the
+   distance walked and the feet planted in the world; standing still (no path), on the spot at the Action speed. Hardly moving, it
+   fades into its rest pose (Walk on phone keeps the phone up) */
 function poseValues(def, P, o, t, info) {
-  let ph, w = 1;
-  if (def.loco && info.moving) {
-    ph = info.dist / (def.stride * P.H / 1.75) * Math.PI * 2;
-    w = clamp(info.speed / def.minSpeed, 0, 1);
-  } else ph = t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2;
-  let a = fullPose(def.f(ph));
-  if (w < 1) a = mixPose(fullPose(def.rest ? def.rest() : {}), a, w); /* a loco pose that is hardly moving settles into its rest pose (Walk on phone keeps the phone up) */
-  return a;
+  if (!def.gait) return fullPose(def.f(t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2));
+  const sh = gaitShapeOf(P), rest = fullPose(def.rest ? def.rest() : {});
+  let phase, speed, feet = null;
+  const km = gaitMixAt(o, t), kind = typeof km === 'number' ? km : def.gait; /* (a walk becoming a run: both poses get the same blended legs) */
+  if (info.moving && info.gait) { phase = info.phase; speed = info.lspeed; feet = gaitFeet(o, t, kind, def.gait, sh, rest, info); }
+  else { const tp = treadPlay(kind, P.H, o.opts.speed); speed = tp.speed; phase = t * tp.rate * Math.PI * 2; }
+  const g = gaitPose(kind, phase, speed, sh, { rest, feet });
+  P.gaitLast = { phase, stride: g.info.stride, speed, planted: { l: !!g.info.planted.l, r: !!g.info.planted.r } };
+  return fullPose(def.f(phase, g.pose, g.info));
 }
 /* ---- eyeline: where a person looks (o.opts.lookAt = 'camera' | another object's id) ---- */
 const _lookV = new THREE.Vector3();
 function lookPoint(o, t, camPos) {
   const id = o.opts.lookAt; if (!id) return null;
-  if (id === 'camera') return _lookV.fromArray(camPos || camState.p);
+  if (id === 'camera') return isPovOf(o) ? null : _lookV.fromArray(camPos || camState.p); /* the camera is their own eyes: they look straight ahead */
   const s = getObj(id); if (!s || s === o) return null;
   const tr = shownObj(s, t); /* where it is drawn in the world, including what it rides on */
   if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (sitPose(poseAt(s, t)) ? 0.66 : 0.93), tr.p[2]);
@@ -1532,9 +1964,11 @@ function lookPoint(o, t, camPos) {
   return _lookV.set(tr.p[0], tr.p[1] + (v && v.aimY != null ? v.aimY : 0.5) * tr.s[1], tr.p[2]);
 }
 function posePerson(P, o, t, info, camPos) {
-  const lay = actLayer(o, t);
+  const lay = actLayer(o, t); P.gaitLast = null;
   let a = poseValues(POSES[lay.cur.pose] || POSES.stand, P, o, t, info);
+  const gl = P.gaitLast; /* what gaitInfo reports: the current pose's gait */
   if (lay.prev && lay.w < 1) a = mixPose(poseValues(POSES[lay.prev.pose] || POSES.stand, P, o, t, info), a, lay.w);
+  P.gaitLast = gl;
   const R = (j, x, y, z) => j.rotation.set(x * D2R, y * D2R, z * D2R);
   R(P.spine, a.spine[0], a.spine[1] || 0, a.spine[2] || 0);
   R(P.neck, a.neck[0], a.neck[1] || 0, a.neck[2] || 0);
@@ -1542,18 +1976,34 @@ function posePerson(P, o, t, info, camPos) {
   R(P.rSh, -a.rSh[0], -(a.rSh[2] || 0), -(a.rSh[1] || 0));
   R(P.lEl, -a.lEl[0], 0, a.lEl[1] || 0);
   R(P.rEl, -a.rEl[0], 0, -(a.rEl[1] || 0));
-  R(P.lHip, -a.lHip[0], 0, a.lHip[1] || 0);
-  R(P.rHip, -a.rHip[0], 0, -(a.rHip[1] || 0));
+  R(P.lHip, -a.lHip[0], a.lHip[2] || 0, a.lHip[1] || 0);
+  R(P.rHip, -a.rHip[0], -(a.rHip[2] || 0), -(a.rHip[1] || 0));
   R(P.lKnee, a.lKnee, 0, 0); R(P.rKnee, a.rKnee, 0, 0);
   const fl = a.flat ?? 1;
-  R(P.lAnk, (a.lHip[0] - a.lKnee) * fl, 0, 0); R(P.rAnk, (a.rHip[0] - a.rKnee) * fl, 0, 0);
-  // keep feet on the ground
-  P.pelvis.position.y = 0.52 * P.H;
-  P.root.updateWorldMatrix(true, true);
-  _m.copy(P.root.matrixWorld).invert();
-  let minY = Infinity;
-  for (const s of P.soles) { _v.setFromMatrixPosition(s.matrixWorld).applyMatrix4(_m); minY = Math.min(minY, _v.y); }
-  if (isFinite(minY)) P.pelvis.position.y -= minY;
+  R(P.lAnk, (a.lHip[0] - a.lKnee) * fl - (a.lAnk || 0), 0, 0); R(P.rAnk, (a.rHip[0] - a.rKnee) * fl - (a.rAnk || 0), 0, 0);
+  const pl = a.pelvis || STAND.pelvis, b = a.body || STAND.body;
+  R(P.pelvis, pl[0], pl[1], pl[2]);
+  /* the body height: a walk or a run (or a blend of the two) takes it from its own smooth curve; every other pose, and a blend with one,
+     puts the lowest sole on the floor, raised by the gait's share of its flight (rise), so a blend never sinks a foot or snaps */
+  P.pelvis.position.set(b[0], 0.52 * P.H, b[2]);
+  if (a.gait >= 1 - 1e-9) {
+    P.pelvis.position.y = b[1];
+  } else {
+    P.root.updateWorldMatrix(true, true);
+    _m.copy(P.root.matrixWorld).invert();
+    let minY = Infinity; const ys = [];
+    for (const s of P.soles) { _v.setFromMatrixPosition(s.matrixWorld).applyMatrix4(_m); minY = Math.min(minY, _v.y); ys.push(_v.y); }
+    if (!isFinite(minY)) minY = 0;
+    const gq = clamp((a.gait || 0) / 0.08, 0, 1), gw = gq * gq * (3 - 2 * gq); /* blending with a walk or a run: the lowest sole taken softly (3 mm), so the body does not
+       jolt when another heel or toe becomes the lowest; back to the exact rule as the walk's share runs out */
+    if (gw > 0) { const tau = 0.003 * P.H / 1.75; let sum = 0; for (const y of ys) sum += Math.exp(-(y - minY) / tau); minY = lerp(minY, minY - tau * Math.log(sum), gw); }
+    const g = a.gait || 0, rule = 0.52 * P.H - minY + (a.rise || 0);
+    P.pelvis.position.y = g > 0 ? lerp(rule, b[1] / g, g * g * g * g) : rule; /* early in a blend the gait's own height (b is scaled by g) still leads */
+    if (g > 0) { /* ...but never so low that a sole sinks: lift just enough, softly (2 mm), faded out at both ends where each rule is exact */
+      const h = 0.002 * P.H / 1.75, x = -(minY - 0.52 * P.H + P.pelvis.position.y), e = q => q * q * (3 - 2 * q);
+      P.pelvis.position.y += (x <= -h ? 0 : x >= h ? x : (x + h) * (x + h) / (4 * h)) * e(clamp(g / 0.2, 0, 1)) * e(clamp((1 - g) / 0.2, 0, 1));
+    }
+  }
   /* the head and upper body turn toward whatever they look at (after the feet are planted, so nothing slides) */
   const tgt = lookPoint(o, t, camPos);
   if (tgt) {
@@ -1587,6 +2037,7 @@ function buildVisual(o) {
   return res;
 }
 function syncScene(prune = true) {
+  headCacheRev = -1; /* the point-of-view head is worked out again (tests set opts directly, then call this) */
   const ids = new Set(state.objects.map(o => o.id));
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
@@ -1709,10 +2160,37 @@ function subjectHistory(t) {
   const acc = []; for (let j = 0; j < LAG_N; j++) acc.push(at(j));
   return { dt: h, acc };
 }
+/* is the camera sitting on an item's spot (a point of view, a dashcam, on top)? Then Natural motion and operator lag are not applied
+   (a bolted camera does not float, and nobody operates its aim); the saved values stay, so freeing the camera brings them back */
+const onSpot = () => !!(state.camera.mountSpot && mountObj());
+/* how the vehicle the dashcam is on is moving at t, for the ride: { speed (m/s), fwdAcc (m/s²) }, from its own drawn path, looking back
+   1.1 s every 0.1 s (14 shownObj per frame, cheap for a vehicle). speed: over the last 0.1 s. fwdAcc: the change of speed along the way
+   it is going, as the body feels it: the recent values through a soft spring (1 Hz, damping 0.8, unit gain), so it nods a moment after
+   the brakes bite, eases back as it comes to rest and is still once a second has passed with no change of speed. A corner taken at a steady
+   speed gives none. Before 0 s the vehicle is taken to have been moving as it moves at 0 s. */
+const RIDE_DT = 0.1, RIDE_N = 10, RIDE_HZ = 1, RIDE_DAMP = 0.8;
+const RIDE_K = springKernel(RIDE_HZ, RIDE_DAMP, RIDE_DT, RIDE_N), RIDE_UNIT = (2 * Math.PI * RIDE_HZ) ** 2;
+function rideMotion(m, t) {
+  const h = RIDE_DT, p0 = shownObj(m, 0).p; let v0 = null;
+  const at = s => {
+    if (s >= 0) return shownObj(m, s).p;
+    if (!v0) { const q = shownObj(m, h).p; v0 = q.map((v, i) => (v - p0[i]) / h); }
+    return p0.map((v, i) => v + v0[i] * s);
+  };
+  const P = []; for (let k = 0; k <= RIDE_N + 1; k++) P.push(at(t - k * h));
+  const yaw = shownObj(m, t).r[1] * D2R;
+  let acc = 0;
+  for (let k = 0; k < RIDE_N; k++) {
+    const a = P[k], b = P[k + 1], c = P[k + 2], dx = a[0] - c[0], dz = a[2] - c[2], l = Math.hypot(dx, dz);
+    const fx = l > 1e-6 ? dx / l : Math.sin(yaw), fz = l > 1e-6 ? dz / l : Math.cos(yaw); /* along its own way at that moment */
+    acc += RIDE_K[k] * ((a[0] - 2 * b[0] + c[0]) * fx + (a[2] - 2 * b[2] + c[2]) * fz) / (h * h);
+  }
+  return { speed: Math.hypot(P[0][0] - P[1][0], P[0][2] - P[1][2]) / h, fwdAcc: acc * RIDE_UNIT };
+}
 function prepRenderCam(t) {
   renderCam.copy(shotCam);
-  const k = state.camera.shake || 0, nat = state.camera.natural || 0;
-  const sh = pilotActive ? null : subjectHistory(t);
+  const spot = onSpot() ? state.camera.mountSpot : null, k = state.camera.shake || 0, nat = spot ? 0 : state.camera.natural || 0;
+  const sh = pilotActive || spot ? null : subjectHistory(t);
   if (sh) { /* operator lag, first: the picture aims at the point trailing the subject (the camera stays where it is) */
     const e = lagOffset(state.camera.lag, sh), g = camState.tg;
     renderCam.up.set(0, 1, 0); renderCam.lookAt(g[0] + e[0], g[1] + e[1], g[2] + e[2]);
@@ -1727,6 +2205,10 @@ function prepRenderCam(t) {
     const hst = rec ? null : camHistory(t), o = floatOffsets(t, nat, hst ? hst.load : 0), w = weightOffsets(nat, hst);
     renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch);
     renderCam.rotateY(w.yaw); renderCam.rotateX(w.pitch); natRoll = o.roll + w.roll;
+  }
+  if (spot === 'dash') { /* the ride, in Natural motion's place: road shake and the braking nod of the vehicle the dashcam is on */
+    const mv = rideMotion(mountObj(), t), o = rideOffsets(t, mv.speed, mv.fwdAcc);
+    renderCam.translateX(o.x); renderCam.translateY(o.y); renderCam.rotateY(o.yaw); renderCam.rotateX(o.pitch); natRoll = o.roll;
   }
   renderCam.rotateZ((camState.roll || 0) * D2R + (k > 0 ? noise(t, 5) * 0.006 * k : 0) + natRoll);
   renderCam.aspect = arOf(state.settings.aspect); renderCam.filmGauge = 36; renderCam.setFocalLength(camState.f);
@@ -2273,6 +2755,32 @@ function fitPlate() {
   else { plateTex.repeat.set(1, ia / fa); plateTex.offset.set(0, (1 - ia / fa) / 2); }
   plateTex.updateMatrix();
 }
+/* what a mounted camera would see from the inside and must not, while its lens really is there: the mounted person's head, neck, hair
+   and nose while the lens is at their head, or a van's dark windscreen while the lens is in its cab. Decided from the camera about to
+   render (after Handheld, Natural motion and the rest), so a camera moved off the spot by hand sees them again. Every shot render moves
+   them to SHOT_HIDE, a layer the shot camera does not draw but the sun's shadow camera does, so their shadow stays; the editor and top
+   view draw them as always */
+const SHOT_HIDE = 1;
+sun.shadow.camera.layers.enable(SHOT_HIDE);
+const HEAD_NEAR = 0.14; /* times the person's height (x their scale): the lens counts as at their head within this of the head joint (0.25 m for 1.78 m; the eyes are 0.13 m from it) */
+/* the van's cab in its own space: between the doors, from the cab floor to the roof, behind the windscreen (its slope runs from z 2.2,
+   y 1.45 up to z 1.5, y 2.35) and in front of the cargo box */
+const inVanCab = q => Math.abs(q.x) < 1 && q.y > 0.65 && q.y < 2.35 && q.z > 0.6 && q.z < (q.y < 1.45 ? 2.7 : 2.2 - (q.y - 1.45) * 0.7 / 0.9);
+let shotLeftOut = []; /* tests: the meshes the last shot render left out */
+const _lens = new THREE.Vector3(), _headW = new THREE.Vector3();
+function mountHidden(cam) {
+  const c = state.camera, m = c.mountSpot ? mountObj() : null, v = m && views.get(m.id), out = [];
+  if (!v || !v.group.visible) return out;
+  _lens.copy(cam.position);
+  if (c.mountSpot === 'eyes' && v.person) {
+    const P = v.person, s = Math.max(Math.abs(v.group.scale.x), Math.abs(v.group.scale.y), Math.abs(v.group.scale.z));
+    if (_lens.distanceTo(P.head.getWorldPosition(_headW)) <= HEAD_NEAR * P.H * s) P.neck.traverse(x => { if (x.isMesh) out.push(x); });
+  } else if (c.mountSpot === 'dash' && m.type === 'van') { /* only the van's glass is opaque today: a future vehicle with opaque glass needs the same userData.windscreen tag (and its own cab test) */
+    v.group.updateWorldMatrix(true, false);
+    if (inVanCab(v.group.worldToLocal(_lens))) v.group.traverse(x => { if (x.isMesh && x.userData.windscreen) out.push(x); });
+  }
+  return out;
+}
 function withShotStyle(style, fn) {
   const bg = scene.background, fog = scene.fog, gv = gizmoHelper.visible, dv = skyDome.mesh.visible;
   helpers.visible = false; gizmoHelper.visible = false;
@@ -2289,7 +2797,9 @@ function withShotStyle(style, fn) {
     const gm = state.plate.ground || 'shadow';
     if (gm === 'shadow') { ground.material = shadowMat; ground.visible = true; } else if (gm === 'hide') ground.visible = false;
   }
-  try { fn(); } finally {
+  let leftOut = []; shotLeftOut = [];
+  try { leftOut = mountHidden(renderCam); shotLeftOut = leftOut.map(m => m.uuid); leftOut.forEach(m => m.layers.set(SHOT_HIDE)); fn(); } finally {
+    leftOut.forEach(m => m.layers.set(0));
     ground.material = gMat; ground.visible = gVis;
     scene.overrideMaterial = null; scene.background = bg; scene.fog = fog; skyDome.mesh.visible = dv;
     marks.forEach(v => { v.group.visible = true; }); glass.forEach(m => { m.visible = true; });
@@ -3441,7 +3951,7 @@ function keySection(kind) {
     h('div', { class: 'btns' },
       h('button', { onclick: addKeySel, title: 'K' }, '◆ Add key'),
       h('button', { class: 'quiet', onclick: removeKeySel, disabled: !here }, 'Remove key'),
-      h('button', { class: 'quiet', onclick: () => { clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
+      h('button', { class: 'quiet', onclick: () => { clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; delete o.opts.evenPace; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
     h('p', { class: 'note' }, keys.length ? 'Move the playhead, then change anything. A key is added for you at that time.' : 'Press ◆ Add key to start animating. Then move the playhead and change position. A second key is added for you.'));
   if (keys.length) asec.dataset.inuse = '1';
   return asec;
@@ -3705,17 +4215,31 @@ function propsCamera(p) {
     } else p.append(sec('Shot size', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
-      selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = evalCam(T).tg; } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
-      c.lookAtId && !still ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
-      c.lookAtId && !still ? slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }) : null,
+      selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
+      c.lookAtId && !mountObj() && !still ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
+      !c.lookAtId || still ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
+        : slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
-      c.lookAtId && !still ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
+      c.lookAtId && !onSpot() && !still ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
-    const mountSel = selectRow('Mount on', [['', 'None'], ...state.objects.filter(o => o.type !== 'mark').map(o => [o.id, o.name])], () => c.mount || '', v => mountCamera(v || null));
-    mountSel.querySelector('select').dataset.role = 'mount';
-    const msec = sec('Mount', mountSel, h('p', { class: 'note' }, still ? 'The camera rides with it, like a car mount or a camera on a moving cart.' : 'The camera rides with it, like a car mount or a camera on a moving cart. Your camera moves still work on top.'));
+    /* only people and vehicles can take the camera; an old project's free ride on anything else stays in the list, said honestly */
+    const rider = mountObj(), mountOpts = state.objects.filter(o => isMountable(o) || o === rider);
+    let msec;
+    if (!mountOpts.length) msec = sec('Mount', h('p', { class: 'note' }, 'Add a person or a car to mount the camera on.'));
+    else {
+      const mountSel = selectRow('Mount on', [['', 'None'], ...mountOpts.map(o => [o.id, o.name + (o === rider && !isMountable(o) ? ' (rides along)' : '')])], () => c.mount || '', v => mountCamera(v || null));
+      mountSel.querySelector('select').dataset.role = 'mount';
+      const spot = rider && c.mountSpot, rs = rider && !spot && mountSpotFor(rider), nm = rider ? rider.name : '';
+      const word = !rider ? 'Put the camera on a person for their point of view, or on a car for a dashcam view.'
+        : spot === 'eyes' ? `The camera sits at ${nm}'s eyes and sees what they see. You can still turn it to look around.`
+        : spot === 'dash' ? `The camera sits on ${nm}'s dashboard, looking out through the windscreen. You can still turn it to look around.`
+        : spot === 'top' ? `The camera sits on top of ${nm}. You can still turn it to look around.`
+        : `The camera rides along with ${nm} from where it was placed.`;
+      const move = rs ? h('div', { class: 'btns' }, h('button', { onclick: () => mountCamera(rider.id) }, rs.spot === 'eyes' ? 'Put it at their eyes' : rs.spot === 'dash' ? 'Put it on the dashboard' : 'Put it on top')) : null;
+      msec = sec('Mount', mountSel, h('p', { class: rider && !spot ? 'note keep' : 'note' }, word), move); /* an old ride's line stays in view: it says what the camera is doing and goes with the button */
+    }
     if (c.mount) msec.dataset.inuse = '1';
     p.append(msec);
     if (!simple) p.append(sec('Placement',
@@ -3741,10 +4265,12 @@ function propsCamera(p) {
     p.append(sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
       simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' })));
+    const rider = onSpot() ? mountObj() : null; /* on a spot the rig is the movement: one line in view in place of Natural motion */
     if (!still) p.append(sec('Steadiness',
-      slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+      rider ? h('p', { class: 'note keep' }, 'Mounted: the camera moves with ' + (rider.type === 'person' ? 'them' : rider.type === 'car' || rider.type === 'van' ? 'the ' + rider.type : 'it') + '.')
+        : slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
-      h('p', { class: 'note' }, 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
+      h('p', { class: 'note' }, rider ? 'Handheld: the slow sway of a camera on the shoulder.' : 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',
       check('Blur background', () => dof.on, v => { dof.on = v; changed(true, true); }),
@@ -3809,6 +4335,8 @@ function propsObject(p, o) {
   const still = isStill(); /* Still mode: no path, key or animation control (they stay stored; Video mode shows them) */
   const tr = () => evalObj(o, T);
   const setPart = (part) => (v, cm) => { const cur = clone(tr()); cur[part] = v; writeObj(o, cur, cm); };
+  /* Size: an item with no move of its own re-seats a camera on its spot (a keyed size is left to settleSpot) */
+  const sizeTo = (cur, cm) => { if (o.keys.length) { writeObj(o, cur, cm); return; } reseatSpot(o, () => writeObj(o, cur, false)); if (cm) changed(true); };
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
@@ -3884,10 +4412,10 @@ function propsObject(p, o) {
   if (o.type === 'person') {
     p.append(sec('Appearance',
       h('div', { class: 'seg feel', style: 'margin-bottom:6px' }, Object.entries(BODIES).map(([k, b]) => h('button', { class: bodyOf(o) === k ? 'on' : '', 'data-body': k, onclick: () => {
-        o.opts.body = k; o.opts.height = b.height; if (k === 'woman' && o.opts.hair === BODIES.man.hair) o.opts.hair = b.hair;
+        reseatSpot(o, () => { o.opts.body = k; o.opts.height = b.height; if (k === 'woman' && o.opts.hair === BODIES.man.hair) o.opts.hair = b.hair; }); /* a point of view stays at their eyes */
         syncScene(); updateGizmo(); changed(true, true);
       } }, b.label))),
-      slider('Height', () => o.opts.height || 1.75, (v, cm) => { o.opts.height = v; rebuild(cm); }, { min: 0.8, max: 2.2, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
+      slider('Height', () => o.opts.height || 1.75, (v, cm) => { reseatSpot(o, () => { o.opts.height = v; }); rebuild(cm); }, { min: 0.8, max: 2.2, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
       colorRow('Top', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       colorRow('Trousers', () => o.opts.pants, (v, cm) => { o.opts.pants = v; rebuild(cm); }),
       simple ? null : colorRow('Skin', () => o.opts.skin, (v, cm) => { o.opts.skin = v; rebuild(cm); }),
@@ -3897,7 +4425,7 @@ function propsObject(p, o) {
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
-      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); o.opts.convertible = v; o.opts.cockpit = 1; reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
+      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); reseatSpot(o, () => { o.opts.convertible = v; o.opts.cockpit = 1; }); reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
       o.type === 'car' ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
@@ -3912,11 +4440,11 @@ function propsObject(p, o) {
   if (simple) {
     p.append(sec('Placement',
       slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
-      slider('Size', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); writeObj(o, cur, cm); }, { min: 0.1, max: 5, step: 0.01, fmt: v => v.toFixed(2) + '×' }),
+      slider('Size', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); sizeTo(cur, cm); }, { min: 0.1, max: 5, step: 0.01, fmt: v => v.toFixed(2) + '×' }),
       grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
       floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools));
   } else {
-    const uni = numField('×', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); writeObj(o, cur, cm); }, { step: 0.01, min: 0.01, dec: 2 });
+    const uni = numField('×', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); sizeTo(cur, cm); }, { step: 0.01, min: 0.01, dec: 2 });
     p.append(sec('Transform',
       vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
       vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }),
@@ -4256,7 +4784,7 @@ function tickUI() {
     if (showEmpty) { putStyle(eh, 'left', (R.work.x + R.work.w / 2) + 'px'); putStyle(eh, 'maxWidth', (R.work.w - 32) + 'px'); } }
   if (camPane()) {
     putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>Esc</kbd>: cancel' : 'Get ready…')
-      : 'Drag: orbit · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly');
+      : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly'); /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || pathMode ? pathMode ? 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
@@ -4435,12 +4963,21 @@ function focusLensAt(pt, name) {
   writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
   toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
 }
+/* the user's way to mount (the panel and the right-click menu), one undo step: the camera goes onto the item's spot (mountSpotFor,
+   scaled with the item at the playhead), level and looking straight ahead, on that spot's lens; its own move, subject and follow are
+   cleared. An item that is not mountable is refused (false, nothing changes). null frees it where it is */
 function mountCamera(id) {
-  const o = id && getObj(id); if (id && !o) return;
-  setMount(id || null); changed(true, true);
-  toast(o ? 'The camera now rides on ' + o.name : 'The camera is free again');
+  if (!id) { setMount(null); changed(true, true); toast('The camera is free again'); return true; }
+  const o = getObj(id), sp = o && mountSpotFor(o); if (!sp) return false;
+  const c = state.camera, s = shownObj(o, T).s, at = v => v.map((x, i) => r4(x * s[i])), p = at(sp.p), tg = at(sp.aim);
+  const had = c.keys.length > 0 || !!c.lookAtId; /* what mounting wipes is said, not done silently */
+  c.keys = []; c.lookAtId = null; c.follow = false; c.mount = o.id; c.mountSpot = sp.spot;
+  c.base = { p, tg, f: sp.f, roll: 0, fd: r4(dist3(p, tg)) };
+  changed(true, true);
+  toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s dashboard` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
+  return true;
 }
-function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = evalCam(T).tg; changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
+function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = aimStored(); changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
 function ctxItems(hit, floor) {
   const items = [], sel = selected && getObj(selected), selP = sel && sel.type === 'person' ? sel : null;
   if (hit && (hit.id === 'camera' || hit.id === 'target')) {
@@ -4501,8 +5038,9 @@ function ctxItems(hit, floor) {
         const who = persons().length ? (selP && selP !== o ? selP : persons().find(q => q.opts.seated !== o.id) || persons()[0]) : null;
         if (who) items.push({ label: `Sit ${who.name} here`, fn: () => sitPerson(who, freeSeat(o, who)) });
       }
-      items.push({ label: 'Aim camera at this', fn: () => keepCameraOn(o) },
-        state.camera.mount === o.id ? { label: 'Unmount camera', fn: () => mountCamera(null) } : { label: 'Mount camera on this', fn: () => mountCamera(o.id) });
+      items.push({ label: 'Aim camera at this', fn: () => keepCameraOn(o) });
+      if (state.camera.mount === o.id) items.push({ label: 'Unmount camera', fn: () => mountCamera(null) });
+      else if (isMountable(o)) items.push({ label: 'Mount camera on this', fn: () => mountCamera(o.id) });
       const par = parentOf(o), under = !par && underneath(o);
       if (par) items.push({ label: 'Detach from ' + par.name, fn: () => attachObj(o, null) });
       else if (under) items.push({ label: 'Attach to ' + under.name + ' (rides with it)', fn: () => attachObj(o, under.id) });
@@ -4604,7 +5142,9 @@ function pickAt(rc, noRing = false) {
     targets.push(camBody); if (targetMarker.visible) targets.push(targetMarker); if (ringGrp.visible && !noRing) targets.push(ringPick, ringKnob); if (liftGrp.visible && !noRing) targets.push(liftPick);
   }
   const hits = rc.intersectObjects(targets, true);
+  const out = camPane() ? new Set(mountHidden(renderCam)) : null; /* what the picture leaves out (their own head, a van's dark windscreen) can't be clicked through it */
   for (const hit of hits) {
+    if (out && out.has(hit.object)) continue;
     let ob = hit.object;
     while (ob) { if (ob.userData.pick) return { id: ob.userData.pick, point: hit.point }; if (ob.userData.objId) return { id: ob.userData.objId, point: hit.point }; ob = ob.parent; }
   }
@@ -4752,20 +5292,62 @@ function addPathPoint(g) {
 }
 function removePathPoint() { if (pathMode && pathMode.pts.length > 1) { pathMode.pts.pop(); pathBar(); } }
 function cancelPath() { pathMode = null; hideModeBar(); canvas.style.cursor = ''; }
+const PATH_TURN_DWELL = 0.3; /* seconds a person drawn a path that turns back stands at the turn */
 function finishPath() {
   const pm = pathMode; if (!pm) return; cancelPath();
   const o = getObj(pm.id); if (!o) return;
   if (pm.pts.length < 2) { toast('Click at least one point on the floor', null, 'bad'); return; }
   const cum = [0]; for (let i = 1; i < pm.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pm.pts[i][0] - pm.pts[i - 1][0], pm.pts[i][1] - pm.pts[i - 1][1]));
-  const total = cum[cum.length - 1], t0 = snapT(T);
+  let total = cum[cum.length - 1];
+  const t0 = snapT(T), person = o.type === 'person', avail = lastT() - t0;
   let speed = pathSpeedOf(o);
-  if (pathFit) { const avail = lastT() - t0; if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
+  if (pathFit) { if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
   const cur = clone(evalObj(o, t0)), eps = 0.5 / state.settings.fps;
   clearKeySel(); o.keys = o.keys.filter(k => k.t < t0 - eps);
-  pm.pts.forEach((pt, i) => { const tk = t0 + cum[i] / speed, l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tk); setKey(o.keys, tk, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); });
-  if (o.type === 'person') { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; }
+  const before = o.keys.slice(), at = cm => pm.pts.map((pt, i) => t0 + cm[i] / speed);
+  let times = at(cum);
+  const turnsBack = pm.pts.map(() => false);
+  if (person) {
+    /* a person walks it at a steady pace (opts.evenPace): the keys are timed by the length of the curve itself at the speed set, plus
+       half the start's ease after the first point and half the end's at the last (keys.js PACE_EASE), so they cruise at that speed in
+       between (slower round a tight turn). The curve's shape depends a little on the times, so a few rounds settle them */
+    const e = pathFit ? Math.min(K.PACE_EASE, 0.25 * avail) : K.PACE_EASE, last = pm.pts.length - 1;
+    /* (the start's ease only where they set off from a standstill: the path's first key, or after a key at the same place; a path drawn
+       again mid-walk carries on from the keys before it) */
+    const prevK = before[before.length - 1], e0 = !prevK || Math.hypot(prevK.p[0] - cur.p[0], prevK.p[2] - cur.p[2]) < 1e-3;
+    /* and a whole ease (half in, half out) at each point where the path turns back (keys.js PACE_TURNBACK: they stop there): easeBy[i],
+       the ease time before point i */
+    const P2 = pm.pts, back = i => { const a = [P2[i][0] - P2[i - 1][0], P2[i][1] - P2[i - 1][1]], b = [P2[i + 1][0] - P2[i][0], P2[i + 1][1] - P2[i][1]]; return a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); };
+    for (let i = 1; i < last; i++) turnsBack[i] = back(i);
+    /* and where the new path turns back from the walk kept before it (drawn again mid-walk back the way they came): a stop and the same
+       short hold */
+    if (prevK && !e0) { const a = [cur.p[0] - prevK.p[0], cur.p[2] - prevK.p[2]], b = [P2[1][0] - P2[0][0], P2[1][1] - P2[0][1]]; turnsBack[0] = a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); }
+    const e0s = e0 || turnsBack[0];
+    const room = Math.max(0.05, avail - e - PATH_TURN_DWELL * turnsBack.filter(Boolean).length); /* (Fit path to shot length: the time to walk in) */
+    const easeBy = P2.map(() => 0); for (let i = 1, acc = e0s ? e / 2 : 0; i <= last; i++) { const st = i < last && back(i); easeBy[i] = acc + (st || i === last ? e / 2 : 0); if (st) acc += e; }
+    for (let round = 0; round < 4; round++) {
+      const ks = before.concat(pm.pts.map((pt, i) => { const l = toLocalPose(o, { p: [pt[0], pm.y, pt[1]], r: cur.r, s: cur.s }, times[i]); return { t: times[i], p: l.p }; }));
+      const L = K.pathLengths(ks, state.settings.interp).slice(before.length), arc = [0]; L.forEach(d => arc.push(arc[arc.length - 1] + d));
+      total = arc[last];
+      /* a segment that turns fast is walked slower: at most PACE_TURN rad/s on average over its turn (a tight hairpin at a run) */
+      const Th = K.pathTurns(ks, state.settings.interp).slice(before.length), tt = [0];
+      L.forEach((d, i) => tt.push(tt[i] + d / Math.min(speed, K.PACE_TURN * d / Math.max(Th[i], 1e-6))));
+      if (pathFit) speed = total / room;
+      const kf = pathFit ? room / Math.max(tt[last], 1e-6) : 1;
+      times = tt.map((d, i) => t0 + d * kf + easeBy[i]);
+    }
+  }
+  /* where a person's path turns back they stand there a moment (PATH_TURN_DWELL: the same point twice, a hold) while they turn round:
+     set off again at a run while still turning, a foot in the air went 5 cm into the floor */
+  let shift = 0;
+  pm.pts.forEach((pt, i) => {
+    const tk = times[i] + shift, put = tt => { const l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tt); setKey(o.keys, tt, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); };
+    put(tk); if (person && turnsBack[i]) { shift += PATH_TURN_DWELL; put(tk + PATH_TURN_DWELL); }
+  });
+  times = times.map((t, i) => t + (i === times.length - 1 ? shift : 0));
+  if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; o.opts.evenPace = true; }
   o.opts.faceTravel = true;
-  const dur = total / speed;
+  const dur = times[times.length - 1] - t0;
   changed(true, true);
   toast(`Path set: ${total.toFixed(1)} m in ${dur.toFixed(1)} s` + (t0 + dur > lastT() + 0.01 ? '. It runs past the end of the shot. Raise the speed or tick "Fit path to shot length".' : ''), MODE_TIP_MS, (t0 + dur > lastT() + 0.01 ? 'bad' : 'info'));
 }
@@ -5201,7 +5783,7 @@ function finishFocusPick(rc) {
   focusPick = false; canvas.style.cursor = '';
   const targets = [...views.values()].filter(v => v.group.visible).map(v => v.group);
   if (state.settings.groundOn) targets.push(ground);
-  const hit = rc.intersectObjects(targets, true)[0];
+  const out = new Set(mountHidden(renderCam)), hit = rc.intersectObjects(targets, true).find(x => !out.has(x.object)); /* through a left-out windscreen, as pickAt */
   if (!hit) { toast('Nothing there to focus on', null, 'bad'); return; }
   const fwd = new THREE.Vector3(); renderCam.getWorldDirection(fwd);
   const d = hit.point.clone().sub(renderCam.position).dot(fwd);
@@ -5246,7 +5828,7 @@ function freeCamera(gone) {
     const aim = [{ k: c.base, t: T }, ...c.keys.map(k => ({ k, t: k.t }))].map(r => ({ r, tg: aimPoint(subj, r.t) }));
     if (mGone) setMount(null);
     else if (c.follow) { c.base.p = camToWorld(c.base.p, T).map(r4); for (const k of c.keys) k.p = camToWorld(k.p, k.t).map(r4); }
-    for (const a of aim) a.r.k.tg = a.tg.map(r4);
+    for (const a of aim) a.r.k.tg = (!mGone && mountObj() ? camToLocal(a.tg, a.r.t) : a.tg).map(r4); /* the mount stays: stored relative to it */
     c.lookAtId = null; c.follow = false;
   } else if (mGone) setMount(null);
 }
@@ -5746,7 +6328,7 @@ const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
   state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; clearKeySel();
-  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset();
+  setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset(); spotSeen = spotSig(); /* a switch is not a move: settleSpot leaves it be */
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
 const realShotId = id => id === '_' ? ensureShots()[0].id : id;
@@ -5936,9 +6518,12 @@ function writePrompt() {
     const endSize = atTime(end, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
     if (endSize && lead.size && endSize.toLowerCase() !== lead.size) line += `, ending on a ${endSize.toLowerCase()}`;
   }
-  if (mountObj()) line += `, mounted on ${theOf(describeObj(mountObj()))}`;
+  if (mountObj()) {
+    const who = theOf(describeObj(mountObj())), sp = cam.mountSpot;
+    line += sp === 'eyes' ? `, a point-of-view shot through the eyes of ${who}` : sp === 'dash' ? `, a dashcam view from inside ${who}` : sp === 'top' ? `, camera mounted on top of ${who}` : `, mounted on ${who}`;
+  }
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
-  else if ((cam.natural || 0) > 0.05) line += ', with the slight natural float and tremor of a real camera';
+  else if ((cam.natural || 0) > 0.05 && !onSpot()) line += ', with the slight natural float and tremor of a real camera'; /* not applied on a spot */
   out.push(line + '.');
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   for (const o of state.objects) {
@@ -8355,8 +8940,21 @@ function wire() {
   /* after the orbit controls' own wheel listener (they zoom about their pivot, at once): slide the view so the aimed point is back under the pointer */
   canvas.addEventListener('wheel', () => { const a = wheelAim; wheelAim = null; if (a) zoomToAim(a); }, { passive: true });
   let wheelTimer;
-  camControls.addEventListener('start', () => { pilotActive = true; if (playing && !rec) setPlaying(false); });
-  camControls.addEventListener('change', () => { if (pilotActive && !rec) writeCam({ p: shotCam.position.toArray(), tg: camControls.target.toArray() }, false); });
+  /* On a spot (with no subject holding the aim) a drag in the picture turns the camera about the lens, a pan and tilt in place. The
+     controls orbit the lens about the aim point; that same turn is given to the view from where the lens was instead: the lens goes
+     back and the aim point moves, as far ahead as it was. A step that is not a pure orbit (a scroll's dolly, a right-drag's pan) moves
+     the camera as before, and settleSpot then makes it a free ride. Recording keeps the old orbit. */
+  let turnAt = null; /* the lens and the aim point while a drag turns in place */
+  camControls.addEventListener('start', () => { pilotActive = true; if (playing && !rec) setPlaying(false); turnAt = onSpot() && !subject() && !rec ? { p: shotCam.position.clone(), tg: camControls.target.clone() } : null; });
+  camControls.addEventListener('change', () => {
+    if (!pilotActive || rec) return;
+    if (turnAt) {
+      const r = turnAt.p.distanceTo(turnAt.tg), orbit = camControls.target.distanceTo(turnAt.tg) < 1e-6 && Math.abs(shotCam.position.distanceTo(turnAt.tg) - r) < 1e-6 * Math.max(1, r);
+      if (orbit) { const tg = turnAt.p.clone().add(turnAt.tg).sub(shotCam.position); shotCam.position.copy(turnAt.p); camControls.target.copy(tg); shotCam.lookAt(tg); turnAt.tg = tg; }
+      else turnAt = null;
+    }
+    writeCam({ p: shotCam.position.toArray(), tg: camControls.target.toArray() }, false);
+  });
   camControls.addEventListener('end', () => { if (rec) return; pilotActive = false; changed(true); });
 
   // keyboard
@@ -8518,13 +9116,18 @@ function boot() {
   });
   window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
-  window.__shotref = { floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t), viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
+  window.__shotref = { floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
+    /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
+    mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
+    headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },
+    viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
     clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
       const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
       return best;
     },
-    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, syncScene, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
@@ -8556,6 +9159,13 @@ function boot() {
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
     joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
+    /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
+    drawPath: (id, pts, fit = false) => { const o = getObj(id), c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
+    evalLocal: (id, t) => evalLocal(getObj(id), t),
+    walkToMark: (id, markId, arrive) => walkToMark(getObj(id), markId, arrive),
+    /* the drawn person's gait at the time last applied: phase (radians), stride (m), speed (m/s in their own size), planted feet; null when not walking or running */
+    gaitWork: () => pathEvals,
+    gaitInfo: id => { const v = views.get(id), g = v && v.person && v.person.gaitLast; return g ? { phase: g.phase, stride: g.stride, speed: g.speed, planted: { ...g.planted } } : null; },
     tiles: () => ({ n: Object.keys(TILE_PICS).length }),
     renderStats: () => ({ shadows: renderer.shadowMap.enabled, pixelRatio: renderer.getPixelRatio(), split: splitOn(), frame: renderer.info.render.frame, calls: renderer.info.render.calls, draws: drawCount, lastDraw, lastAsync, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }) };
 }
