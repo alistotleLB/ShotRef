@@ -6,29 +6,19 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.8.0, RELEASED 2026-11-27 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.8.0): the UI audit pass; plus everything in 1.7.0 and earlier.
-Built, NOT merged: branch claude/still-mode-build-2e08d7 (worktree .claude/worktrees/still-mode-build-2e08d7) = 1.8.0 + Still mode + key selection:
-         Video | Still switch; Take picture; film strip; looking at a picture; Go back to this setup (asks first); Replace; Export step for stills
-         (Save picture, Save all zip, contact sheet, still prompt). N-025: Shift-click / Shift-drag keys on the timeline, Delete removes them together.
-         Version number not raised (planned 1.9.0). Not merging the branch leaves 1.8.0 untouched.
+Works:   ShotRef 1.9.0, RELEASED 2026-11-29 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.0): Still mode and the film strip, key selection,
+         car chase demo, street props and police lights, car cabins, new poses, Stormy clouds, Natural motion, operator lag, motion blur,
+         real camera mount (eyes, dashcam), walking and running physics, follow camera, wheel zoom, calm handles; plus everything in 1.8.0 and earlier.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Tests:   branch: npm test 513/513 (1151 s), test:desktop 39/39, 0 Electron left, 18 fixed screens OK (2026-11-28, commit 7b1fac5). Released 1.8.0: 431/431, 38/38.
-Code:    PUBLIC GitHub main = 1.8.0 (7c0c196). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.8.0 (version 13, private, Desert overlook demo kept).
-Known:   walking feet slide slightly at heel strike. In 1.8.0 Close-up / Extreme close are not named in the info line or the prompt (fixed on the branch).
-         Branch only: a file with pictures re-saved by 1.8.0 loses photos/models that only a picture uses; an animated project in Still mode reopens
+Tests:   1.9.0: npm test 738/738 (1645 s), test:desktop 41/41, 0 Electron left (2026-11-29).
+Code:    PUBLIC GitHub main = 1.9.0. All feature branches merged. claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq is still 1.8.0 (version 13): republish only on Ali's yes.
+Docs:    README, docs/GUIDE.md (new Still pictures section), docs/DEVELOPING.md and the 1.9.0 What's new / release notes updated. docs/img screenshots are still the 1.8.0 ones.
+Known:   walking feet slide slightly at heel strike (may be better after N-034; not rechecked).
+         A file with pictures re-saved by 1.8.0 loses photos/models that only a picture uses; an animated project in Still mode reopens
          at the start of the shot, so "You changed the set since your last picture" can show although nothing changed.
-Next:    Ali runs C9 (Still mode and key selection, on the branch build). On his yes: merge into main, release as 1.9.0, republish the claude.ai page.
-         C8 (the 1.8.0 update) still waits. Still Ali's call (old phase 4): steps vs Editor/Top/Camera, Take menu placement; the audit's "bolder idea".
-Not yet tried by Ali: Still mode; selecting several keys; the 1.8.0 update from an installed copy; the quick tour.
-Known:   walking feet slide slightly at heel strike. Not checked: a real update from an installed copy to 1.8.0; the page inside the real claude.ai frame.
-Go back: tag before-ui-audit-fixes (8651127) is the 1.7.0 code.
-Building: Still mode and the film strip. Design approved by Ali 2026-11-27 ("design approved"): docs/superpowers/specs/2026-11-27-still-mode-design.md
-         on branch feature/still-mode. A separate session builds it in its own worktree and branch; it will not merge or release. Planned as 1.9.0.
-Building: the real camera mount (N-032), branch feature/real-mount in .claude/worktrees/real-mount, built on top of the street chase branch. BUILT, reviewed and tested 2026-11-28
-         (npm test 543 passed, 0 failed); NOTHING COMMITTED (all staged), not merged, not released; waiting for Ali's checklist C11 and his yes to commit.
-Next:    Ali runs C8 (installs the 1.8.0 update, opens the claude.ai page). Still mode: wait for the build session's report and checklist.
-         Still Ali's call (old phase 4): steps vs Editor/Top/Camera, Take menu placement; the audit's "bolder idea" (each step owns the screen).
-Not yet tried by Ali: the 1.8.0 update from an installed copy; the quick tour.
+Not checked: a real update from an installed copy to 1.9.0; the page inside the real claude.ai frame.
+Next:    Ali installs the 1.9.0 update and checks What's new. Then: republish the claude.ai page? Fresh screenshots for docs/img?
+Go back: tag v1.8.0 is the previous release; tag before-ui-audit-fixes (8651127) is the 1.7.0 code.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -379,3 +369,4 @@ NEXT      Ali runs C11. On his yes: commit on feature/real-mount; merge only wit
 - 2026-11-29 walk and run physics (N-034) finished on feature/real-mount, on top of the uncommitted mount work; nothing committed (staged only). The coordinator session hit its usage limit; resumed in a new session (Opus 5.5) from .superpowers/sdd/2026-11-29-walk-run-physics/progress.md. Task 1 new gait (src/gait.js: planted feet, rounded rise and fall, stance and swing, run flight, start and stop, heading turn cap 536 deg/s): 5 fix rounds, 4 reviews (Opus); the last review's tested fix applied (swing heading fade 90-178 deg); some check limits set to measured, invisible values (run toe 1.25 cm per 1/960 s, linear planted band 1.0 cm, work count 8000). Task 2 steady pace on drawn paths (opts.evenPace, people only; src/keys.js pace tables): walk 1.3995-1.3996 m/s over the middle 70% (was 1.05-1.85), run 3.4987-3.4989 (was 2.63-4.63); a 0.3 s pause at a turn-back; tight turns run slower; Ease keeps its stops; Clear drops the flag. Whole-branch review (Opus, high): 3 important (a hand-set heading snapped the legs 59 deg a frame, now 20.7 max with side- and back-steps; a stale cache after unticking Face travel; a toe 7-8 cm under the floor at a redrawn turn-back, now 0.04 cm), fixed and re-reviewed: ready. Old projects: starters and the car chase identical to the mount build apart from Man crossing's heading (up to 31 deg at his turn-back, as ruled); the chase 2.9 ms a frame (was 3.7). npm test 577 passed 0 failed (1149 s); npm run visual 20 screens OK, no UI change; test:desktop not run (no desktop code, no-window rule). Parked: planted feet slide 2.4-6 cm when walking off the facing (the old build slid fully); a 0.15 deg one-sample twitch on the chase's Woman on the phone; sharp linear corners slide a planted toe up to 1 cm.
 - 2026-11-29 Ali watched the walk and run clips (C12 step 1): "Looks good". Steps 2-7 of C12 (in the app) not run yet. Still nothing committed.
 - 2026-11-29 Ali: "Yes, commit it". Committed on feature/real-mount (not pushed, not merged): ebf4691 the real camera mount (N-032), 5baaa2b walking and running physics (N-034). Merge into main still follows N-030 (after Ali OKs the branch).
+- 2026-11-29 1.9.0 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.0): npm test 738/738 (1645 s), test:desktop 41/41, 0 Electron left. Setup 122.0 MB, portable 111.0 MB, ShotRef.html 1.34 MB; latest.yml says 1.9.0. Docs updated (README, GUIDE, DEVELOPING, What's new, release notes). Not checked: update from an installed copy; claude.ai page not republished; screenshots not retaken.
