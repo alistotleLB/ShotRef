@@ -41,6 +41,7 @@ import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMov
  * lastNow                        time of the previous animation frame: frame
  * follow                         the editor and top views following the shot camera in play: its speeds, grip, pull ramp, settle clock, the playhead it last saw, the starting distance (depth0), the fetch-back latch (behind), the view's pose and the edit counter as following last left it (pose), the half sizes the speeds are in (half), the climb (climbTo, aimTo, tiltVel, tiltEase, the sight check's job and clock), the jump debt (pay), the camera's place at the last step (lastCam) and the lap's starting framing (v0, v0Pending): followTick, followPlayStart, followStep, followSlide, followClimb, followWork, followJump, followTakeV0, followReset, followDrop, climbReset; depth0, v0 and pay also focusSel, resetEditorCam, frameEditorView, the wheel listener (and frame() for depth0)
  * needsRender...wasExporting     render on demand: requestRender, pokeRender, frame
+ * wheelAim, wheelLast            the wheel zooming towards the pointer: the point aimed at for the turn being handled, and the last one (kept while the pointer stays put): zoomAim, zoomToAim, the two wheel listeners in wire
  * moveAmt                        one-click move strength: propsCamera
  * peekRT, peekBuf, peekImg,      the hover preview's offscreen target, read-back pixels, example scene and pose stage (built once):
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
@@ -697,6 +698,7 @@ const edCam = new THREE.PerspectiveCamera(50, 1, 0.05, 3000);
 edCam.position.set(7, 5, 10);
 const edControls = new OrbitControls(edCam, canvas);
 edControls.target.set(0, 1, 0); edControls.enableDamping = true; edControls.dampingFactor = 0.12;
+edControls.maxDistance = 400; /* the wheel stops while the 600 m floor still fills the picture: further out the scene shrinks to a dot, and past the far plane it is gone, so zooming back in showed nothing for many turns */
 
 const shotCam = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 2000);
 const renderCam = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 2000);
@@ -3967,6 +3969,54 @@ function rayFromEvent(e) {
   _rc.setFromCamera(new THREE.Vector2((px - r.x) / r.w * 2 - 1, -((py - r.y) / r.h) * 2 + 1), cam);
   return _rc;
 }
+/* ---- the wheel zooms towards what is under the pointer (editor and top views). The orbit controls zoom about their pivot; around their
+   wheel listener we note the point aimed at (zoomAim, before) and slide the view and its pivot together so that point is under the pointer
+   again (zoomToAim, after). Each turn then closes a share of the distance to that point, whatever the pivot's distance. ---- */
+let wheelAim = null, wheelLast = null; /* wheelLast: the point last aimed at, kept while the pointer stays put, so a run of turns costs one raycast */
+const ZOOM_AIM_FAR = 400; /* an item or a floor point further than this is not aimed at: the turn then works at the pivot's distance along the pointer's ray */
+const ZOOM_EYE_FAR = 1200; /* zooming towards the pointer never takes the view further than this from the middle of the stage */
+const ZOOM_OUT_NEAR = 2; /* zooming out from something nearer than this works as if it were this far along the pointer's ray: backing off a wall a hand's width away is not a crawl */
+function zoomAim(e) {
+  if (view === 'editor') edCam.updateMatrixWorld(); /* an earlier turn in this same frame has moved the view */
+  const rc = rayFromEvent(e); if (!rc) return null;
+  const at = { clientX: e.clientX, clientY: e.clientY };
+  if (view === 'top') return { top: true, at, x: rc.ray.origin.x, z: rc.ray.origin.z };
+  const eye = edCam.position.clone(), O = edControls.target.clone(), r0 = eye.distanceTo(O), now = performance.now(), L = wheelLast;
+  let P = null;
+  /* the same spot in a run of turns, and the view is where the last turn left it: that point is still under the pointer */
+  if (L && now - L.t < 400 && Math.abs(L.x - e.clientX) <= 2 && Math.abs(L.y - e.clientY) <= 2 && L.eye.distanceToSquared(eye) < 1e-12) P = L.P.clone();
+  else {
+    const hit = rc.intersectObjects([...views.values()].filter(v => v.group.visible).map(v => v.group), true)[0];
+    if (hit && hit.distance <= ZOOM_AIM_FAR) P = hit.point.clone();
+    if (!P) { const g = planeHit(rc, 0); if (g && g.distanceTo(eye) <= ZOOM_AIM_FAR) P = g; }
+    if (!P) P = rc.ray.at(r0, new THREE.Vector3());
+  }
+  wheelLast = { t: now, x: e.clientX, y: e.clientY, P: P.clone(), eye };
+  return { eye, O, r0, P };
+}
+function zoomToAim(a) {
+  if (a.top) {
+    if (view !== 'top') return;
+    const rc = rayFromEvent(a.at); if (!rc) return;
+    const dx = a.x - rc.ray.origin.x, dz = a.z - rc.ray.origin.z; if (!Number.isFinite(dx + dz) || (!dx && !dz)) return;
+    topCam.position.x += dx; topCam.position.z += dz; topControls.target.x += dx; topControls.target.z += dz; topCam.updateMatrixWorld();
+    requestRender(); return;
+  }
+  if (view !== 'editor') return;
+  const r1 = edCam.position.distanceTo(edControls.target); if (!(a.r0 > 0) || !(r1 > 0) || r1 === a.r0) return; /* at a limit, or the controls are off: nothing zoomed */
+  const s = r1 / a.r0;
+  let P = a.P;
+  /* zooming out from something very near: work a little further along the same ray (every point on it stays under the pointer), or each turn would move a hair */
+  if (s > 1) { const v = a.P.clone().sub(a.eye), dist = v.length(); if (dist > 1e-9 && dist < ZOOM_OUT_NEAR) P = a.eye.clone().addScaledVector(v, ZOOM_OUT_NEAR / dist); }
+  const d = P.clone().sub(a.O).multiplyScalar(1 - s);
+  if (!Number.isFinite(d.x + d.y + d.z)) return;
+  const eye = edCam.position.clone().add(d);
+  if (eye.length() > ZOOM_EYE_FAR && eye.length() > edCam.position.length()) return; /* far enough: a plain zoom about the pivot, which has its own limit */
+  edCam.position.copy(eye); edControls.target.add(d);
+  if (r1 < 0.5) { const look = edControls.target.clone().sub(edCam.position).normalize(); edControls.target.copy(edCam.position).addScaledVector(look, 0.5); } /* the pivot never closes to nothing (the picture is the same) */
+  edCam.updateMatrixWorld(); requestRender();
+  if (wheelLast) wheelLast.eye = edCam.position.clone();
+}
 function planeHit(rc, y = 0) { const pt = new THREE.Vector3(); return rc.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), pt) ? pt : null; }
 function pickAt(rc, noRing = false) {
   const targets = [...views.values()].filter(v => v.group.visible && !(camPane() && v.isMark)).map(v => v.group);
@@ -6828,7 +6878,10 @@ function wire() {
       if (rec) { rec.f = f; return; }
       writeCam({ f }, false); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => changed(true), 350);
     }
+    wheelAim = !camPane() && !dragActive && (view === 'editor' || view === 'top') ? zoomAim(e) : null;
   }, { capture: true, passive: false });
+  /* after the orbit controls' own wheel listener (they zoom about their pivot, at once): slide the view so the aimed point is back under the pointer */
+  canvas.addEventListener('wheel', () => { const a = wheelAim; wheelAim = null; if (a) zoomToAim(a); }, { passive: true });
   let wheelTimer;
   camControls.addEventListener('start', () => { pilotActive = true; if (playing && !rec) setPlaying(false); });
   camControls.addEventListener('change', () => { if (pilotActive && !rec) writeCam({ p: shotCam.position.toArray(), tg: camControls.target.toArray() }, false); });
@@ -6993,7 +7046,7 @@ function boot() {
     /* batch F (camera UX and light) hooks for the smoke test */
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },
     frameEditorView, frameStats, newShot, switchShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
-    editCamPos: () => edCam.position.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
+    editCamPos: () => edCam.position.toArray(), editCamTarget: () => edControls.target.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
     sunInfo: () => ({ castShadow: sun.castShadow, radius: sun.shadow.radius, intensity: sun.intensity, color: '#' + sun.color.getHexString(), gizmo: { visible: sunGrp.visible, pos: sunGrp.position.toArray() } }),
     shotPixels: (t, w = 240) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */

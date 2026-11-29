@@ -9514,3 +9514,89 @@ check('follow: Pause and Play in mid-shot, or a scrub while paused and Play, owe
   }
   noErrors(p);
 });
+
+/* Ali, 2026-11-28: "once I zoom out too far, I can no longer zoom back in". Zooming back in did work, but the editor view had no outer
+   limit: past the far plane (3000 m) the whole scene is gone and many wheel turns show nothing but sky. The view now stops while the
+   scene is still in the picture. */
+check('editor view: the wheel cannot zoom out until the scene is lost, and zooming back in answers at once', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const far = () => p.evaluate(() => { const S = window.__shotref, e = S.editCamPos(), t = S.editCamTarget(); return Math.hypot(e[0] - t[0], e[1] - t[1], e[2] - t[2]); });
+  const b = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.4, r.top + r.height * 0.5]; });
+  await p.mouse.move(b[0], b[1]);
+  const d0 = await far();
+  for (let i = 0; i < 150; i++) { await p.mouse.wheel(0, 120); if (i % 10 === 9) await p.waitForTimeout(40); }
+  await settle(p, 500);
+  const out = await far();
+  ok(out > d0 * 5, 'setup: the wheel did not zoom out (from ' + d0.toFixed(1) + ' to ' + out.toFixed(1) + ' m)');
+  ok(out <= 400 + 1e-6, 'the view went ' + out.toFixed(0) + ' m out: the scene is lost past the far plane');
+  for (let i = 0; i < 3; i++) await p.mouse.wheel(0, -120);
+  await settle(p, 500);
+  const back = await far();
+  ok(back < out * 0.95, 'three wheel turns in moved the view from ' + out.toFixed(1) + ' to ' + back.toFixed(1) + ' m');
+  noErrors(p);
+});
+
+/* Ali, 2026-11-28: "please make it so zooming with the scroll wheel zooms towards the mouse pointer." The point of the scene under the
+   pointer stays under the pointer while the wheel turns, in the editor view (alone and in split view) and in the top view. */
+check('wheel zoom: the point under the pointer stays under it, in and out, in the editor, split and top views', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  let W = [6, 0, -4]; /* a point on the floor, well away from the middle of the picture */
+  ok(await p.evaluate(w => { const S = window.__shotref, xy = S.project(...w); return !S.pickAtScreen(xy[0], xy[1]); }, W), 'setup: an item stands between the view and the floor point');
+  const at = () => p.evaluate(w => { const S = window.__shotref, e = S.editCamPos(); return { xy: S.project(...w), eye: e, d: Math.hypot(e[0] - w[0], e[1] - w[1], e[2] - w[2]), zoom: S.topZoom(), r: Math.hypot(...e.map((v, i) => v - S.editCamTarget()[i])) }; }, W);
+  const turn = async (n, dy) => { for (let i = 0; i < n; i++) { await p.mouse.wheel(0, dy); await p.waitForTimeout(25); } await settle(p, 400); };
+  const run = async (what, top) => {
+    const a = await at();
+    await p.mouse.move(a.xy[0], a.xy[1]);
+    await turn(12, -120);
+    const b = await at(), off1 = Math.hypot(b.xy[0] - a.xy[0], b.xy[1] - a.xy[1]);
+    ok(top ? b.zoom > a.zoom * 1.5 : b.d < a.d * 0.7, what + ': setup: the wheel did not zoom in: ' + JSON.stringify(top ? [a.zoom, b.zoom] : [a.d, b.d]));
+    ok(off1 <= 2, what + ': zooming in, the point slid ' + off1.toFixed(1) + ' px away from the pointer');
+    /* towards THAT point, not just along its ray: the distance to it shrinks by the same share as the pivot's distance */
+    if (!top) ok(Math.abs((b.d / a.d) / (b.r / a.r) - 1) < 0.02, what + ': the view closed ' + (b.d / a.d).toFixed(3) + ' of the way to the point, the zoom was ' + (b.r / a.r).toFixed(3));
+    await turn(12, 120);
+    const c = await at(), off2 = Math.hypot(c.xy[0] - a.xy[0], c.xy[1] - a.xy[1]);
+    ok(off2 <= 2, what + ': zooming back out, the point slid ' + off2.toFixed(1) + ' px away from the pointer');
+    ok(top ? Math.abs(c.zoom / a.zoom - 1) < 0.01 : Math.abs(c.d / a.d - 1) < 0.01 && Math.hypot(...c.eye.map((v, i) => v - a.eye[i])) < 0.05 * a.d, what + ': twelve turns in and twelve out did not come back to the start: ' + JSON.stringify(top ? [a.zoom, c.zoom] : [a.eye, c.eye]));
+  };
+  await run('editor view', false);
+  await p.click('#bSplit'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.layout() === 'split'), 'setup: not in split view');
+  /* the build half is narrow: a floor point that is inside it, with no item between it and the view */
+  W = await p.evaluate(() => { const S = window.__shotref, r = document.querySelector('canvas').getBoundingClientRect();
+    return [[4, 0, 2], [-2, 0, 3], [3, 0, 4], [-4, 0, 1], [1, 0, 5]].find(w => { const xy = S.project(...w); return xy[0] > r.left + 20 && xy[0] < r.left + r.width / 2 - 20 && xy[1] > r.top + 20 && xy[1] < r.bottom - 20 && !S.pickAtScreen(xy[0], xy[1]); }) || null; });
+  ok(W, 'setup: no free floor point inside the build half');
+  await run('split view, build half', false);
+  await p.click('#bSplit'); await settle(p, 400);
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400);
+  await run('top view', true);
+  noErrors(p);
+});
+
+/* an item under the pointer is the thing zoomed towards (not the floor behind it), and the far limit still holds with the pointer anywhere */
+check('wheel zoom: an item under the pointer is zoomed towards, and the view still cannot be lost', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('building'); o.base.p = [20, 0, -30]; o.base.r = [0, 0, 0]; S.changed(true, true); S.select(null); S.setView('editor'); S.setEditCam([0, 9, 30], [0, 1, 0]); }); await settle(p, 500);
+  const Wp = [20, 12, -25]; /* on the building's near face (10 x 18 x 10 m, centred at x 20, z -30) */
+  const at = () => p.evaluate(w => { const S = window.__shotref, e = S.editCamPos(); return { xy: S.project(...w), eye: e, len: Math.hypot(...e), d: Math.hypot(...e.map((v, i) => v - w[i])), r: Math.hypot(...e.map((v, i) => v - S.editCamTarget()[i])) }; }, Wp);
+  const a = await at(); await p.mouse.move(a.xy[0], a.xy[1]);
+  for (let i = 0; i < 10; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(25); } await settle(p, 400);
+  const b = await at(), off = Math.hypot(b.xy[0] - a.xy[0], b.xy[1] - a.xy[1]);
+  ok(off <= 3, 'the point on the building slid ' + off.toFixed(1) + ' px away from the pointer');
+  /* the building, not the floor behind it or a point in the air: the distance to that point on its wall shrinks by the zoom's own share */
+  ok(Math.abs((b.d / a.d) / (b.r / a.r) - 1) < 0.03, 'the view closed ' + (b.d / a.d).toFixed(3) + ' of the way to the wall, the zoom was ' + (b.r / a.r).toFixed(3));
+  /* zooming out with the pointer on a wall a hand's width away is not a crawl (a plain share of 0.25 m would leave it under 1 m away after twenty turns) */
+  await p.evaluate(() => window.__shotref.setEditCam([20, 12, -24.7], [20, 12, -33])); await settle(p, 400);
+  const n0 = await at(); await p.mouse.move(n0.xy[0], n0.xy[1]); await settle(p, 500);
+  ok(n0.d < 0.4, 'setup: the view is ' + n0.d.toFixed(2) + ' m from the wall');
+  for (let i = 0; i < 20; i++) { await p.mouse.wheel(0, 120); await p.waitForTimeout(25); } await settle(p, 400);
+  const n1 = await at();
+  ok(n1.d > 2, 'twenty turns out moved the view only ' + (n1.d - n0.d).toFixed(2) + ' m away from the wall');
+  await p.evaluate(() => window.__shotref.setEditCam([0, 9, 30], [0, 1, 0])); await settle(p, 500);
+  await p.mouse.move(a.xy[0], a.xy[1]); await settle(p, 500);
+  for (let i = 0; i < 200; i++) { await p.mouse.wheel(0, 120); if (i % 10 === 9) await p.waitForTimeout(40); } await settle(p, 500);
+  const c = await at();
+  ok(c.r <= 400 + 1e-6 && c.len <= 1500, 'the view went ' + c.len.toFixed(0) + ' m from the middle of the stage (pivot ' + c.r.toFixed(0) + ' m away): the scene is lost');
+  const o = await p.evaluate(() => { const S = window.__shotref, r = document.querySelector('#vp').getBoundingClientRect(), xy = S.project(0, 0, 0); return xy[0] >= r.left && xy[0] <= r.right && xy[1] >= r.top && xy[1] <= r.bottom; });
+  ok(o, 'the middle of the stage is no longer in the picture after zooming all the way out');
+  noErrors(p);
+});
