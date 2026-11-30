@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, screen, nativeTheme } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const quiet = require('./quiet.cjs'); /* test runs only: windows never come in front or take focus (see quiet.cjs) */
 const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
 
@@ -296,12 +297,12 @@ global.__shotrefContextMenu = p => contextMenuTemplate(p, null).map(i => i.type 
 function createWindow(startFile) {
   const start = startBounds();
   win = new BrowserWindow({
-    ...start.opts, minWidth: MIN_W, minHeight: MIN_H, backgroundColor: '#0e0f12', icon: ICON, title: 'ShotRef', show: false,
+    ...start.opts, minWidth: MIN_W, minHeight: MIN_H, backgroundColor: '#0e0f12', icon: ICON, title: 'ShotRef', show: false, ...quiet.opts(),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
   const wc = win.webContents;
   for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) win.on(ev, rememberWindowSoon);
-  win.once('ready-to-show', () => { if (start.maximized) win.maximize(); /* here, not earlier: maximize() would show the still empty window */ win.show(); setTimeout(whatsNewOnLaunch, WHATS_NEW_DELAY_MS); });
+  win.once('ready-to-show', () => { if (start.maximized) quiet.maximize(win); /* here, not earlier: maximize() would show the still empty window */ quiet.show(win); setTimeout(whatsNewOnLaunch, WHATS_NEW_DELAY_MS); });
   win.on('page-title-updated', e => e.preventDefault()); /* the page's setTitle decides */
   wc.on('will-navigate', e => e.preventDefault());
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -328,7 +329,7 @@ else {
     const f = fileFromArgs(argv.map((a, i) => i && typeof a === 'string' && !path.isAbsolute(a) && !a.startsWith('-') ? path.resolve(cwd, a) : a));
     if (!win) { pendingFile = f || pendingFile; return; }
     if (win.isMinimized()) win.restore();
-    win.focus();
+    quiet.focus(win);
     if (f) openPath(f);
   });
   app.whenReady().then(() => {

@@ -8,6 +8,7 @@
  * Tests replace global.__shotrefPopup.show (see test/desktop.cjs); callers always go through popup.show so the stub is used. */
 const { BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
+const quiet = require('./quiet.cjs');
 
 const ICON = path.join(__dirname, '..', 'branding', 'shotref.ico');
 const open = new Map(); /* webContents id -> { opts, win, finish } */
@@ -36,7 +37,7 @@ function openBox(parent, raw) {
     const win = new BrowserWindow({
       parent: owner || undefined, modal: !!owner, width: opts.width, height: 200, useContentSize: true, show: false,
       frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: !!owner,
-      backgroundColor: '#16181c', title: opts.title, icon: ICON,
+      backgroundColor: '#16181c', title: opts.title, icon: ICON, ...quiet.opts(),
       webPreferences: { preload: path.join(__dirname, 'popup-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
     });
     const id = win.webContents.id;
@@ -44,7 +45,7 @@ function openBox(parent, raw) {
     const finish = n => {
       if (done) return; done = true; open.delete(id);
       if (!win.isDestroyed()) win.destroy();
-      if (owner && !owner.isDestroyed()) owner.focus();
+      if (owner && !owner.isDestroyed()) quiet.focus(owner);
       resolve({ response: Number.isInteger(n) && n >= 0 && n < opts.buttons.length ? n : opts.cancelId });
     };
     open.set(id, { opts, win, finish });
@@ -69,7 +70,7 @@ ipcMain.on('shotref-popup:ready', (e, h) => {
     const pb = p.getBounds(), wb = b.win.getBounds();
     b.win.setPosition(Math.round(pb.x + (pb.width - wb.width) / 2), Math.round(pb.y + Math.max(40, (pb.height - wb.height) / 3)));
   } else b.win.center();
-  b.win.show();
+  quiet.show(b.win);
 });
 ipcMain.on('shotref-popup:answer', (e, n) => { const b = open.get(e.sender.id); if (b) b.finish(n); });
 
