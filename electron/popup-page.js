@@ -13,7 +13,12 @@
   $('detail').textContent = o.detail;
   for (const n of o.notes) {
     const s = el('section'); s.appendChild(el('h2', 'ShotRef ' + n.version));
-    const ul = el('ul'); for (const t of n.items) ul.appendChild(el('li', t));
+    const ul = el('ul');
+    for (const t of n.items) { /* "Name: what it does": the name in bold */
+      const li = el('li'), k = String(t).match(/^([^:]{1,40}):\s(.+)$/);
+      if (k) { li.appendChild(el('b', k[1] + ':')); li.appendChild(document.createTextNode(' ' + k[2])); } else li.textContent = t;
+      ul.appendChild(li);
+    }
     s.appendChild(ul); $('notes').appendChild(s);
   }
 

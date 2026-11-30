@@ -519,7 +519,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   const NOTES = JSON.parse(fs.readFileSync(path.join(ROOT, 'electron', 'whats-new.json'), 'utf8'));
   const cmpV = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
   const expectHeads = since => NOTES.filter(n => cmpV(n.version, appVersion) <= 0 && (!since || cmpV(n.version, since) > 0))
-    .sort((a, b) => cmpV(b.version, a.version)).map(n => 'ShotRef ' + n.version);
+    .sort((a, b) => cmpV(b.version, a.version))
+    .filter((n, i, all) => i === 0 || all.length < 2 || n.items.some(x => !/^General performance and stability improvements\.?$/i.test(x))) /* general-only versions fold into the newest */
+    .map(n => 'ShotRef ' + n.version);
 
   await check('message boxes are ShotRef\'s own: What\'s new opens a branded box, not the native one, and Esc closes it', async () => {
     const { app } = await launch();
@@ -799,6 +801,23 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const w = await app.evaluate(({ BrowserWindow }) => ({ focused: !!BrowserWindow.getFocusedWindow(),
       all: BrowserWindow.getAllWindows().map(x => [x.isVisible(), x.getOpacity(), x.isFocusable(), x.isFocused()]) }));
     ok(w.all.length === 2 && !w.focused && w.all.every(x => x[0] && x[1] === 0 && !x[2] && !x[3]), JSON.stringify(w));
+    await kill(app);
+  });
+
+  await check("What's new: across several versions the general line shows once, at the end of the newest, and Name: text items show the name in bold", async () => {
+    const dir = path.join(tmp, 'fold-' + Date.now());
+    writeSettings(dir, { folders: {}, recent: [], autoUpdate: false, lastVersion: '1.3.0' });
+    const { app } = await launch([], { userData: dir });
+    const pp = await popupPage(app);
+    ok(pp, 'no What\'s new box');
+    const r = await pp.evaluate(() => {
+      const secs = [...document.querySelectorAll('#notes section')].map(s => [...s.querySelectorAll('li')].map(l => l.textContent));
+      return { secs, bold: [...document.querySelectorAll('#notes li b')].map(b => b.textContent) };
+    });
+    const gen = r.secs.flat().filter(t => /^General performance and stability improvements/.test(t)).length;
+    const first = r.secs[0] || [];
+    ok(gen === 1 && /^General performance/.test(first[first.length - 1]), 'general line: ' + JSON.stringify(r.secs));
+    ok(r.bold.includes('Still mode:'), 'bold names: ' + JSON.stringify(r.bold));
     await kill(app);
   });
 

@@ -15,7 +15,12 @@ Ali is not a coder: report in plain words, one line per step. Stop and ask at ev
 
 ## 1. Words (one ASK for all three)
 
-- `electron/whats-new.json`: newest entry first, `{"version": "<v>", "items": [...]}`. Items are short, plain sentences about what the user sees (CLAUDE.md voice: sentence case, no code names). Cumulative display is automatic, so cover this version only.
+- `electron/whats-new.json`: newest entry first, `{"version": "<v>", "items": [...]}`. Items are short, plain sentences about what the user sees (CLAUDE.md voice: sentence case, no code names). Cumulative display is automatic, so cover this version only. Ali's rules (2026-11-30):
+  - At most 5 items. Each is `Name: what it does for you`, under about 15 words (the box shows the name in bold).
+  - Meaningful = the user notices something new or would do something differently. Everything else is covered by the last line.
+  - Name the benefit, not the feature. Say where to find it only when the user would not find it otherwise ("in the gear menu").
+  - End with "General performance and stability improvements." when there are also smaller changes. A small or fix-only release has only that line. Keep the exact wording: the box shows it once when several versions are listed.
+  - Example (1.9.0): "Still mode: set up still pictures and keep each one on a film strip." / "Car chase demo: a 30-second chase to learn from, in the gear menu." / "See through their eyes: mount the camera on a person, or on a car's dashboard." / "A camera that feels real: natural float, operator lag and motion blur." / "General performance and stability improvements."
 - `docs/RELEASE-NOTES-<v>.md`: the same points for GitHub readers, plus "Download: ShotRef-Setup-<v>.exe (installer) or ShotRef-<v>-portable.exe. Unsigned: Windows may warn; choose More info, Run anyway."
 - Screenshots in `docs/img/` only if the look changed. Say which ones changed.
 

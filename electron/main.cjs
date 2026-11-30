@@ -180,11 +180,25 @@ function readNotes() {
       .sort((a, b) => verCmp(b.version, a.version));
   } catch (e) { console.error("ShotRef: could not read What's new", e); return []; }
 }
+/* Small releases say only GENERAL_LINE. When several versions show at once, that line appears once, at the end of the
+   newest version; an older version left with nothing else is dropped, so a jump over several small releases is not a stack of copies. */
+const GENERAL_LINE = 'General performance and stability improvements.';
+function foldGeneral(notes) {
+  if (notes.length < 2) return notes;
+  let had = false;
+  const out = [];
+  notes.forEach((n, i) => {
+    const items = n.items.filter(t => { const g = String(t).trim().replace(/\.$/, '').toLowerCase() === GENERAL_LINE.slice(0, -1).toLowerCase(); if (g) had = true; return !g; });
+    if (i === 0 || items.length) out.push({ ...n, items });
+  });
+  if (had) out[0].items.push(GENERAL_LINE);
+  return out;
+}
 /* fromUpdate: every version after `since` (null = unknown: all) up to this one. From the Help menu: this version's notes only. */
 function showWhatsNew(since, fromUpdate) {
   const cur = app.getVersion();
   const upTo = readNotes().filter(n => verCmp(n.version, cur) <= 0);
-  const notes = fromUpdate ? upTo.filter(n => since === null || verCmp(n.version, since) > 0) : upTo.slice(0, 1);
+  const notes = fromUpdate ? foldGeneral(upTo.filter(n => since === null || verCmp(n.version, since) > 0)) : upTo.slice(0, 1);
   if (!notes.length) return Promise.resolve(null);
   return popup.show(win, {
     type: 'info', title: "What's new", width: 520,
