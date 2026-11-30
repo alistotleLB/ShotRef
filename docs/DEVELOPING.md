@@ -72,7 +72,7 @@ npm run test:desktop        # the Electron shell, about 20 seconds (build first)
 | `branding/`, `Logos/` | Icons, logo and brand notes |
 | `docs/` | This documentation, screenshots (`docs/img`) and past plans (`docs/plans`) |
 
-`CLAUDE.md` has the longer architecture notes: how the scene state, undo, autosave and export work, and the rules for running inside a sandboxed page.
+`docs/ARCHITECTURE.md` has the longer architecture notes: how the scene state, undo, autosave and export work, and the rules for running inside a sandboxed page.
 
 ## Libraries
 
