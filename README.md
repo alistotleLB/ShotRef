@@ -27,6 +27,29 @@
   <img src="docs/img/03-frame-the-camera-move.png" alt="ShotRef: a living-room scene in camera view with an orbit-right move set up on the timeline">
 </p>
 
+## Example: from ShotRef to Seedance
+
+The same 30-second car chase, twice. **Left: the reference video, made in ShotRef** (the car chase demo that comes with the app). **Right: the final video, made with Seedance** using that reference to guide the camera move and the blocking. The AI changed the look; the shot stayed the same.
+
+<p align="center">
+  <img src="docs/media/chase-reference-vs-seedance.gif" width="720" alt="Side by side: on the left, the reference video made in ShotRef (simple 3D cars chasing down a street); on the right, the final video made with Seedance (the same chase and camera move, rendered as a dusty old-town street with a police car)">
+</p>
+
+<table>
+  <tr>
+    <th width="50%">1. Reference video, made in ShotRef</th>
+    <th width="50%">2. Final video, made with Seedance</th>
+  </tr>
+  <tr>
+    <td>Blocking and camera move only: simple cars, buildings and a one-take camera flight.</td>
+    <td>The AI output, following the ShotRef reference for the move and the action.</td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/media/chase-reference-shotref.mp4"><b>▶ Watch the ShotRef reference (MP4)</b></a></td>
+    <td align="center"><a href="docs/media/chase-final-seedance.mp4"><b>▶ Watch the Seedance result (MP4)</b></a></td>
+  </tr>
+</table>
+
 ## Why ShotRef
 
 AI video models are good at looks and bad at following directions. Describe "a slow orbit around two people on a sofa" and you get something close, maybe. Show the model a clip with the exact move and the exact blocking, and you get much closer.
