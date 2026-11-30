@@ -389,6 +389,79 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app); feed.close();
   });
 
+  await check('updates: Later on a downloaded update installs it quietly when ShotRef closes (no relaunch)', async () => {
+    const feed = await startFeed('99.0.0');
+    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, [0, 1]); await helpClick(app, 'Check for updates…');
+    await waitMsgs(app, 2, 30000);
+    const p = await app.evaluate(() => globalThis.__shotrefUpdater.pending());
+    ok(p.ready === '99.0.0' && p.later && !p.installOnClose && !p.busy, 'after Later: ' + JSON.stringify(p));
+    /* the real installer cannot run under test: record the call instead */
+    await app.evaluate(({ BrowserWindow }) => {
+      globalThis.__installs = [];
+      globalThis.__shotrefUpdater.autoUpdater.quitAndInstall = (...a) => globalThis.__installs.push(a);
+      BrowserWindow.getAllWindows()[0].close();
+    });
+    const t0 = Date.now(); let calls = [];
+    while (Date.now() - t0 < 8000) { calls = await app.evaluate(() => globalThis.__installs); if (calls.length) break; await sleep(150); }
+    ok(calls.length === 1 && calls[0][0] === true && calls[0][1] === false, 'install calls on close: ' + JSON.stringify(calls));
+    await kill(app); feed.close();
+  });
+
+  await check('updates: a second check while an update question is open does not stack another one', async () => {
+    const feed = await startFeed('99.0.0');
+    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await app.evaluate(() => {
+      globalThis.__msg = [];
+      /* like popup.cjs, boxes wait their turn; the first stays open 2.5 s */
+      let chain = Promise.resolve();
+      globalThis.__shotrefPopup.show = (parent, o) => {
+        globalThis.__msg.push(o); const first = globalThis.__msg.length === 1;
+        chain = chain.then(() => first ? new Promise(r => setTimeout(r, 2500)) : null).then(() => ({ response: 1 }));
+        return chain;
+      };
+    });
+    await helpClick(app, 'Check for updates…');
+    await waitMsgs(app, 1);
+    await helpClick(app, 'Check for updates…'); await helpClick(app, 'Check for updates…'); await helpClick(app, 'Check for updates…');
+    const m = await waitMsgs(app, 2);
+    ok(/already checking/.test(m[1][0]), 'second box: ' + JSON.stringify(m[1]));
+    await sleep(3500);
+    const all = await msgs(app);
+    ok(all.length === 2 && all.filter(x => /is available/.test(x[0])).length === 1, 'boxes (one "already checking" for three clicks): ' + JSON.stringify(all));
+    await kill(app); feed.close();
+  });
+
+  await check('updates: portable copy says so plainly when the download page cannot be opened', async () => {
+    const feed = await startFeed('99.0.0');
+    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, PORTABLE_EXECUTABLE_DIR: tmp, ...NOAUTO } });
+    await app.evaluate(({ shell }) => { globalThis.__opened = []; shell.openExternal = async u => { globalThis.__opened.push(u); throw new Error('no browser'); }; });
+    await stubMsg(app, [0]); await helpClick(app, 'Check for updates…');
+    const m = await waitMsgs(app, 2);
+    ok(/cannot update itself/.test(m[0][1]) && m[0][2] === 'Open download page/Later', JSON.stringify(m[0]));
+    ok(/Could not open the download page/.test(m[1][0]) && m[1][1].includes('github.com/alistotleLB/ShotRef/releases'), JSON.stringify(m[1]));
+    ok((await app.evaluate(() => globalThis.__opened.length)) === 1, 'openExternal not called once');
+    await kill(app); feed.close();
+  });
+
+  await check('updates: only a missing update file is reported as "no published update file"', async () => {
+    const feed = await startFeed(appVersion);
+    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    /* shaped like electron-updater's errors: an HttpError message goes on with the response headers */
+    const r = await app.evaluate(() => {
+      const err = (m, f) => Object.assign(new Error(m), f || {});
+      return [
+        err('Cannot find channel "latest.yml" update info: HttpError: 404', { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' }),
+        err('404 Not Found\nHeaders: {"content-type":"text/plain"}', { statusCode: 404 }),
+        err('503 Service Unavailable\nHeaders: {"content-length":"404"}', { statusCode: 503 }),
+        err('Cannot parse latest.yml: bad indentation'),
+      ].map(e => globalThis.__shotrefUpdater.plainReason(e));
+    });
+    ok(/no published update file/.test(r[0]) && /no published update file/.test(r[1]), 'missing file: ' + JSON.stringify(r));
+    ok(/Something went wrong/.test(r[2]) && /Something went wrong/.test(r[3]), 'other errors: ' + JSON.stringify(r.slice(2)));
+    await kill(app); feed.close();
+  });
+
   await check('updates: a feed that cannot be reached gives a plain message, not a crash', async () => {
     const feed = await startFeed('99.0.0'); const url = feed.url; feed.close(); await sleep(200);
     const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: url, ...NOAUTO } });
