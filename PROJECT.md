@@ -11,13 +11,13 @@ Works:   ShotRef 1.9.2, RELEASED 2026-12-04 (https://github.com/alistotleLB/Shot
          real camera mount (eyes, dashcam), walking and running physics, follow camera, wheel zoom, calm handles; plus everything in 1.8.0 and earlier.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
 Tests:   1.9.2: npm test 754/754 (1649 s), test:desktop 49/49, 0 Electron left (2026-12-04).
-Code:    PUBLIC GitHub main = 1.9.2. claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq is still 1.8.0 (version 13): republish only on Ali's yes.
+Code:    PUBLIC GitHub main = 1.9.2. claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.9.2 (version 14); every release republishes it (release skill, Ali's rule 2026-12-04).
 Docs:    README, docs/GUIDE.md (new Still pictures section), docs/DEVELOPING.md and the 1.9.0 What's new / release notes updated. docs/img screenshots are still the 1.8.0 ones.
 Known:   walking feet slide slightly at heel strike (may be better after N-034; not rechecked).
          A file with pictures re-saved by 1.8.0 loses photos/models that only a picture uses; an animated project in Still mode reopens
          at the start of the shot, so "You changed the set since your last picture" can show although nothing changed.
 Not checked: a real update from an installed copy to 1.9.2; the page inside the real claude.ai frame.
-Next:    Ali installs the 1.9.2 update. Audit finding 9 (unsigned installers: buy a code-signing certificate?) is Ali's decision. Then: republish the claude.ai page? Fresh screenshots for docs/img?
+Next:    Ali installs the 1.9.2 update. Audit finding 9 (unsigned installers: buy a code-signing certificate?) is Ali's decision. Then: fresh screenshots for docs/img?
 Go back: tag v1.9.0 is the previous release; tag before-ui-audit-fixes (8651127) is the 1.7.0 code.
 
 ## Ali's goals              (his exact words, dated; never reworded)
@@ -378,3 +378,4 @@ NEXT      Ali runs C11. On his yes: commit on feature/real-mount; merge only wit
 - 2026-11-30 1.9.1 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.1): updater fixes + What's new rules (at most 5 'Name: benefit' lines, bold names, one general line folded across versions; 1.9.0 entry rewritten). npm test 738/738 (1600 s), test:desktop 47/47, foreground polled: never a test window in front. Setup 122.0 MB, portable 111.0 MB; latest.yml says 1.9.1. Not checked: update from an installed copy; claude.ai page not republished (page unchanged since 1.9.0).
 - 2026-12-04 technical audit (15 findings) fixed in batches 1-5 on main: e2ad6d9 safer project files (names escaped in the camera info line, loader clamps ranges, missing-asset message), a156470 autosave (IndexedDB with assets, one red message when it can't store, Autosave off forgets, web "Leave site?"), baacafc export (graphics reset stops cleanly), Windows save race and crash recovery, settings file via temp+rename, editing guards (undo ends placing/recording; locked items keep keys). npm test 754/754, test:desktop 49/49. Finding 9 (installers unsigned, updates trusted through the GitHub account only) left for Ali. Merged branches claude/audit-* deleted. Pushed to GitHub; not released.
 - 2026-12-04 1.9.2 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.2): the audit fixes; What's new is the one general line (fix-only rule), release notes name autosave, crash recovery, safer saving and exports. npm test 754/754 (1649 s), test:desktop 49/49, 0 Electron left. Setup 122.0 MB, portable 111.0 MB, ShotRef.html 1.34 MB; latest.yml says 1.9.2. Not checked: update from an installed copy; claude.ai page not republished.
+- 2026-12-04 claude.ai page updated 1.8.0 -> 1.9.2 (version 14, https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq, private, downloads capability kept). Ali's new rule: every GitHub release also republishes the claude.ai page (global CLAUDE.md, release and desktop-release skills). Not checked: the live page (the in-app browser isn't signed in to claude.ai); the same file passed the strict-CSP smoke checks.

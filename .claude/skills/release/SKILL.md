@@ -58,7 +58,7 @@ Show Ali the What's new items and **ASK**: "Ship with these words?"
   2. After the restart -> What's new lists the <v> items
   Reply with the numbers that didn't work.
   ```
-- The claude.ai artifact is a separate step. Mention it, but don't republish without Ali's yes.
+- claude.ai page (Ali's rule, 2026-12-04: always, no extra ask): `npm run build`, check `dist/ShotRef.html` contains `<v>`, Artifact `read` of https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq, then `publish` `dist/ShotRef.html` to that `url` with label `ShotRef <v>` (omit `capabilities`; it keeps `downloads`). Give Ali the link in the hand-over.
 
 ## Traps already met
 
