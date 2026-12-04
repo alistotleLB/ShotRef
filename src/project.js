@@ -18,6 +18,7 @@ export const COCKPIT_DROP = 0.4;
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const clampN = (v, a, b, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d);
 const vec3 = (v, d) => (Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x)) ? v.slice() : d.slice());
 const copy = v => JSON.parse(JSON.stringify(v));
 const FEELS = ['constant', 'gentle', 'strong'];
@@ -25,10 +26,22 @@ export const MOUNT_SPOT_NAMES = ['eyes', 'dash', 'top']; /* camera.mountSpot: a 
 let n = 0;
 const fallbackUid = () => 'o' + Date.now().toString(36) + (n++).toString(36);
 
-/* keys: objects with a finite numeric t, sorted by time; missing fields come from fill(key) */
+/* sensible ranges: a file with a value outside them is pulled back in, so a damaged or hand-edited file can't freeze the app
+   (a key at 10 million seconds stopped the 3D view; a 10-million-second shot drew millions of timeline ticks) */
+export const DURATION_MAX = 120; /* seconds, the longest shot the Length field allows */
+export const TIME_MAX = 600; /* seconds: a key or an action further than this from the start is dropped */
+export const LENS_MIN = 8, LENS_MAX = 300; /* mm, the widest and longest the scroll wheel and moves reach */
+export const HEIGHT_MIN = 0.5, HEIGHT_MAX = 2.6; /* metres, a person's height (the walk is worked out for this range) */
+const SETTING_RANGES = { duration: [1, DURATION_MAX], fps: [1, 120], size: [320, 3840] };
+const inTime = t => typeof t === 'number' && Number.isFinite(t) && Math.abs(t) <= TIME_MAX;
+const lens = (v, d) => clampN(v, LENS_MIN, LENS_MAX, d);
+/* a saved photo or model: its bytes are a base64 string (anything else can't be decoded and counts as missing) */
+const goodAsset = a => isObj(a) && typeof a.b64 === 'string' && a.b64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(a.b64);
+
+/* keys: objects with a usable t, sorted by time; missing fields come from fill(key) */
 function cleanKeys(keys, fill) {
   if (!Array.isArray(keys)) return [];
-  return keys.filter(k => isObj(k) && typeof k.t === 'number' && Number.isFinite(k.t)).map(fill).sort((a, b) => a.t - b.t);
+  return keys.filter(k => isObj(k) && inTime(k.t)).map(fill).sort((a, b) => a.t - b.t);
 }
 
 /* depth of field: on/auto booleans, fstop a positive number */
@@ -45,27 +58,26 @@ function cleanDof(v, d) {
 const BODIES = ['man', 'woman', 'child'];
 const has = (ids, v) => v != null && v !== '' && ids.has(String(v));
 const str = (v, d) => (typeof v === 'string' && v ? v : d);
-const clampN = (v, a, b, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d);
 
 /* the shot camera (also used for each shot's saved camera): fills and repairs everything, drops references to objects that are gone */
 function cleanCamera(c, defaults, ids) {
   const dc = defaults.camera || {};
   const dcb = dc.base || { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 };
   const cb = isObj(c.base) ? c.base : {};
-  const base = { ...cb, p: vec3(cb.p, dcb.p), tg: vec3(cb.tg, dcb.tg), f: num(cb.f, dcb.f), roll: num(cb.roll, dcb.roll) };
-  base.fd = num(cb.fd, Math.hypot(base.p[0] - base.tg[0], base.p[1] - base.tg[1], base.p[2] - base.tg[2]));
+  const base = { ...cb, p: vec3(cb.p, dcb.p), tg: vec3(cb.tg, dcb.tg), f: lens(cb.f, dcb.f), roll: num(cb.roll, dcb.roll) };
+  base.fd = num(cb.fd, 0) > 0 ? cb.fd : Math.hypot(base.p[0] - base.tg[0], base.p[1] - base.tg[1], base.p[2] - base.tg[2]);
   /* a mount or aim target that is not in the file is let go with the stored values kept as they are: its pose is not in the file, so there is nothing to convert from */
   const out = {
     ...c,
     base,
     keys: cleanKeys(c.keys, k => {
-      const o = { ...k, p: vec3(k.p, base.p), tg: vec3(k.tg, base.tg), f: num(k.f, base.f), roll: num(k.roll, base.roll) };
-      if (k.fd !== undefined && typeof k.fd !== 'number') delete o.fd;
+      const o = { ...k, p: vec3(k.p, base.p), tg: vec3(k.tg, base.tg), f: lens(k.f, base.f), roll: num(k.roll, base.roll) };
+      if (k.fd !== undefined && !(num(k.fd, 0) > 0)) delete o.fd;
       return o;
     }),
     feel: FEELS.includes(c.feel) ? c.feel : (dc.feel || 'gentle'),
     dof: cleanDof(c.dof, isObj(dc.dof) ? dc.dof : {}),
-    shake: num(c.shake, 0),
+    shake: clampN(c.shake, 0, 2, 0),
     natural: clampN(c.natural, 0, NATURAL_MAX, 0),
     lag: clampN(c.lag, 0, LAG_MAX, 0),
     lookAtId: has(ids, c.lookAtId) ? String(c.lookAtId) : null,
@@ -92,7 +104,8 @@ export function normalizeProject(raw, defaults = {}) {
     const v = st.settings[k];
     if (typeof v !== typeof ds[k] || (typeof v === 'number' && !Number.isFinite(v)) || (Array.isArray(enums[k]) && !enums[k].includes(v))) st.settings[k] = copy(ds[k]);
   }
-  for (const k of ['duration', 'fps', 'size']) if (k in ds && !(num(st.settings[k], 0) > 0)) st.settings[k] = ds[k];
+  /* a length, frame rate or size that is not a positive number takes the default; one out of range is pulled back in */
+  for (const [k, [lo, hi]] of Object.entries(SETTING_RANGES)) if (k in ds) st.settings[k] = num(st.settings[k], 0) > 0 ? Math.min(hi, Math.max(lo, st.settings[k])) : ds[k];
 
   /* objects */
   const objects = Array.isArray(src.objects) ? src.objects : [];
@@ -122,7 +135,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('locked' in o) o.locked = o.locked === true;
     if ('parent' in o) o.parent = has(ids, o.parent) && String(o.parent) !== o.id ? String(o.parent) : null;
     if ('acts' in o) {
-      const acts = (Array.isArray(o.acts) ? o.acts : []).filter(a => isObj(a) && typeof a.pose === 'string' && a.pose && typeof a.t === 'number' && Number.isFinite(a.t)).map(a => {
+      const acts = (Array.isArray(o.acts) ? o.acts : []).filter(a => isObj(a) && typeof a.pose === 'string' && a.pose && inTime(a.t)).map(a => {
         const out = { ...a };
         if ('at' in a) { if (isObj(a.at) && Array.isArray(a.at.p) && a.at.p.length === 3 && a.at.p.every(x => typeof x === 'number' && Number.isFinite(x))) out.at = { ...a.at, p: a.at.p.slice(), yaw: num(a.at.yaw, 0) }; else delete out.at; }
         return out;
@@ -131,6 +144,7 @@ export function normalizeProject(raw, defaults = {}) {
     }
     const op = o.opts;
     if ('body' in op && !BODIES.includes(op.body)) delete op.body;
+    if ('height' in op) { if (typeof op.height === 'number' && Number.isFinite(op.height) && op.height > 0) op.height = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, op.height)); else delete op.height; } /* text here hung the app */
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
     for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
@@ -172,7 +186,7 @@ export function normalizeProject(raw, defaults = {}) {
     const sid = new Set();
     st.shots = (Array.isArray(src.shots) ? src.shots : []).filter(x => isObj(x) && isObj(x.camera)).map(x => {
       let id = str(x.id, uid()); while (sid.has(id)) id = uid(); sid.add(id);
-      return { ...x, id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? x.duration : num(st.settings.duration, 5) };
+      return { ...x, id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5) };
     });
   }
   if ('shotId' in src || st.shots) st.shotId = st.shots && st.shots.length ? (st.shots.some(x => x.id === src.shotId) ? src.shotId : st.shots[0].id) : null;
@@ -219,7 +233,8 @@ export function normalizeProject(raw, defaults = {}) {
   if ('plate' in src) st.plate = isObj(src.plate) && typeof src.plate.asset === 'string' ? src.plate : null;
 
   st.v = FORMAT_VERSION;
-  const assets = isObj(raw.assets) ? raw.assets : {};
+  /* photos and models: one whose data can't be decoded is left out, so the app reports it missing instead of failing on it later */
+  const assets = isObj(raw.assets) ? Object.fromEntries(Object.entries(raw.assets).filter(([, a]) => goodAsset(a))) : {};
   return { state: st, assets };
 }
 

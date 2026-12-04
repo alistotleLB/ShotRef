@@ -66,6 +66,7 @@ Rules:
 - **Selection:** always `select(id, mode)` and `sanitizeSel()`.
 - **Shot renders** always go through `withShotStyle()`; `shotPass()` adds depth of field.
 - **Panels:** build with `numField`, `slider`, `selectRow`, `check`, `sec`; notes go in `p.note`. One home per control.
+- **Names are text, never markup:** anything from a project file (item, shot, take, group or project names) goes into the page with `textContent` or `h()`; inside `putHTML` or an `html:` field wrap it in `esc()`. A name once ran as page code in the camera info line.
 - **Messages:** `toast(msg, ms, kind)` with `'info'`, `'ok'` or `'bad'`. Buttons take `data-tip` or `title`, never both.
 - **Practice stage:** every action that touches the real scene (Open, New, Save, a dropped file, an export, closing the window) goes through `endPracticeFirst(go)`.
 - **Still mode** only hides and shows (`isStill()`, `setStill(on)`); it never edits the scene and is never an undo step.

@@ -1720,6 +1720,7 @@ function personMotion(o, t) {
    distance, their speed in their own size and the gait's phase, which turns with the distance over the stride at that speed (gait.js)
    and starts with the left foot planted mid-stance. A pure function of the keys, the interpolation, the person's height and their poses
    over time, cached by those (any change of them rebuilds it), never by the order of calls. ---- */
+const GAIT_N_MAX = 40 * 1200; /* steps in a walk table: 20 minutes at GAIT_DT, past any key the loader keeps */
 const GAIT_DT = 1 / 40, GAIT_PRE = 0.3, GAIT_TAIL = 3, GAIT_SOFT = 0.2, GAIT_START = 0.3, TAU_ = Math.PI * 2;
 const sstepJ = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
 const gaitCache = new Map(); /* person id -> table */
@@ -1745,7 +1746,7 @@ function gaitTable(o) {
   const old = gaitCache.get(o.id); if (old && old.sig === sig) return old;
   /* from a little before the first key (the speed is softened across it) to GAIT_TAIL after the last (time for a last step) */
   const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, t0 = k0 - GAIT_PRE, t1 = k1 + GAIT_TAIL;
-  const N = Math.max(1, Math.ceil((t1 - t0) / GAIT_DT - 1e-9)), dt = (t1 - t0) / N;
+  const N = Math.min(GAIT_N_MAX, Math.max(1, Math.ceil((t1 - t0) / GAIT_DT - 1e-9))), dt = (t1 - t0) / N; /* (capped: keys far apart only coarsen the steps) */
   const T = new Float64Array(N + 1), S = new Float64Array(N + 1), L = new Float64Array(N + 1), V = new Float64Array(N + 1), F = new Float64Array(N + 1), PH = new Float64Array(N + 1);
   const PX = new Float64Array(N + 1), PZ = new Float64Array(N + 1); /* (where they are: the heading's turn table reads it) */
   let prev = evalLocal(o, t0);
@@ -2737,7 +2738,7 @@ function ensurePlate() {
   if (!a) { plateKey = null; return; }
   plateBusy = key;
   const url = assetURL(key);
-  decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime })).then(c => {
+  Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { /* (a bad copy of the bytes lands in the catch below) */
     if (plateBusy !== key) return;
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
     plateTex = tex; plateURL = url; plateKey = key; plateBusy = null;
@@ -4743,6 +4744,8 @@ function updateLabels() {
 const pathLbls = {};
 /* write to the DOM only when the value changed (P5) */
 function putHTML(el, s) { if (el._html !== s) { el._html = s; el.innerHTML = s; } }
+/* text for putHTML or an `html:` field: names come from project files, which anyone can write, so they never go in as markup */
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function putText(el, s) { if (el.textContent !== s) el.textContent = s; }
 function putStyle(el, k, v) { if (el.style[k] !== v) el.style[k] = v; }
 function tickUI() {
@@ -4764,7 +4767,7 @@ function tickUI() {
   const hint = $('#hint');
   putStyle(hint, 'display', pref('showHints') ? '' : 'none');
   if (camUI) {
-    putHTML($('#hud'), `<span><b>${isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${describeShot(true)}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="rec">● PLAY</span>' : ''}`);
+    putHTML($('#hud'), `<span><b>${isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${esc(describeShot(true))}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="rec">● PLAY</span>' : ''}`);
     putStyle($('#hud'), 'display', 'flex');
   } else putStyle($('#hud'), 'display', 'none');
   /* the overlays sit over the half they belong to */
@@ -5866,6 +5869,13 @@ function duplicateSel() {
     /* a copy of something that rides on a copied parent rides on the copy, and is not nudged again; a seat on a copied car is the copied car */
     const rides = !!(o.parent && idMap.has(o.parent)); if (rides) c.parent = idMap.get(o.parent);
     if (c.opts.seated && idMap.has(c.opts.seated)) c.opts.seated = idMap.get(c.opts.seated);
+    else if (c.opts.seated) { /* the seat stays with the original: the copy stands up beside it, out of the car it sat in, on the floor */
+      c.opts.seated = null; if (sitPose(c.opts.pose)) c.opts.pose = 'stand';
+      if (c.parent && !idMap.has(c.parent) && (parentOf(o) || {}).type === 'car') {
+        const w = evalObj(o, T); c.parent = null; c.keys = []; c.base = { ...c.base, p: [r4(w.p[0]), 0, r4(w.p[2])], r: [0, r4(w.r[1]), 0] };
+      } else { c.base.p[1] = 0; c.keys.forEach(k => { k.p[1] = 0; }); }
+      delete c.acts;
+    }
     if (o.grp) {
       if (!gmap[o.grp]) { gmap[o.grp] = 'g' + uid(); state.groups = state.groups || {}; state.groups[gmap[o.grp]] = { name: groupName(o.grp) + ' copy' }; }
       c.grp = gmap[o.grp];
@@ -6176,6 +6186,7 @@ function frameEditorView() {
   const startAt = (dir, tr) => { const s = cp.clone().addScaledVector(dir, 8 + 2 * tr); s.y += 5 + 2 * tr; return s; };
   const fitFrom = start => {
     const u = start.clone().sub(M); let d = Math.min(60, u.length()), eye; u.normalize();
+    if (!Number.isFinite(d)) return start.clone(); /* a scene with a broken size or place: no search (a NaN distance never reached 60 and hung the app) */
     for (;;) { eye = M.clone().addScaledVector(u, d); aim(eye); if (fits() || d >= 60) return eye; d = Math.min(60, d + 0.25); }
   };
   const ladder = dir => {
@@ -6236,7 +6247,12 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
   try { d = normalizeProject(JSON.parse(txt), projectDefaults()); }
   catch (e) { console.error('ShotRef: could not read the project file', e); toast(BAD_FILE, 4000, 'bad'); return; }
   const go = () => {
-    try { replaceProject(d.state, d.assets, 'Project opened'); platform.setCurrent(file && file.name, file && file.path); if (unsaved) platform.setDirty(true); }
+    /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
+    const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] && !assets[id]).length;
+    try {
+      replaceProject(d.state, d.assets, missing ? null : 'Project opened'); platform.setCurrent(file && file.name, file && file.path); if (unsaved) platform.setDirty(true);
+      if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
+    }
     catch (e) { console.error('ShotRef: could not open the project', e); toast(BAD_FILE, 4000, 'bad'); }
   };
   if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(go);

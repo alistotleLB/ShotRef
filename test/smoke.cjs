@@ -15418,3 +15418,78 @@ check('pace: with Ease interpolation a drawn walker keeps the keys as they are, 
   ok(cleared.keys === 0 && cleared.flag === false, 'after Clear: ' + JSON.stringify(cleared) + ' (no keys, no evenPace)');
   noErrors(p);
 });
+
+/* ---- project files from someone else (audit, Batch 1) ---- */
+const crafted = (objects, extra = {}) => JSON.stringify({ app: 'ShotRef', version: 2, state: { settings: {}, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects, ...extra.state }, assets: extra.assets || {} });
+
+check('file safety: a name with markup in it shows as plain text in the camera info line and never runs', async ({ open }) => {
+  const p = await open();
+  const name = '<img src=x onerror="window.__ran=(window.__ran||0)+1">';
+  const file = crafted([{ id: 'p1', type: 'person', name, base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {} }]);
+  const f = JSON.parse(file); f.state.camera.lookAtId = 'p1'; f.state.camera.follow = true;
+  await openFile(p, 'names.shotref', JSON.stringify(f));
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 900);
+  const r = await p.evaluate(() => { const h = document.querySelector('#hud'); return { ran: window.__ran || 0, imgs: h.querySelectorAll('img').length, text: h.textContent }; });
+  ok(r.ran === 0 && r.imgs === 0, 'the name ran as page code: ' + JSON.stringify(r));
+  ok(r.text.includes('<img src=x'), 'the info line should show the name as text: "' + r.text.slice(0, 160) + '"');
+  noPageErrors(p);
+});
+
+check('file safety: values far out of range are pulled back in on open, and the app stays usable', async ({ open }) => {
+  const p = await open();
+  const f = JSON.parse(crafted([
+    { id: 'p1', type: 'person', name: 'Walker', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1, p: [2, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1e7, p: [9, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }], opts: { height: 'tall' } },
+  ]));
+  Object.assign(f.state.settings, { duration: 1e7, fps: 1e6, size: 1e6 });
+  Object.assign(f.state.camera, { shake: 50 }); f.state.camera.base.f = 0; f.state.camera.keys = [{ t: 0, p: [3, 1.6, 6], tg: [0, 1, 0], f: -5, roll: 0, fd: -1 }];
+  f.state.shots = [{ id: 's1', name: 'Long', duration: 3e5, camera: f.state.camera }]; f.state.shotId = 's1';
+  const t0 = Date.now();
+  await openFile(p, 'wild.shotref', JSON.stringify(f));
+  const r = await p.evaluate(() => { const S = window.__shotref, s = S.state, o = s.objects.find(x => x.id === 'p1'); S.setT(0.5); return { d: s.settings.duration, fps: s.settings.fps, size: s.settings.size, f: s.camera.base.f, kf: s.camera.keys[0].f, fd: s.camera.keys[0].fd, shake: s.camera.shake, shot: s.shots[0].duration, h: o.opts.height, keys: o.keys.map(k => k.t), ticks: document.querySelectorAll('#rulerLane .tick').length }; });
+  ok(Date.now() - t0 < 8000, 'opening took ' + (Date.now() - t0) + ' ms');
+  ok(r.d === 120 && r.fps === 120 && r.size === 3840 && r.shot === 120, 'length, frame rate and size should be capped: ' + JSON.stringify(r));
+  ok(r.f === 8 && r.kf === 8 && r.fd === undefined && r.shake === 2, 'lens, focus distance and Handheld should be pulled in: ' + JSON.stringify(r));
+  ok(r.h === undefined && r.keys.join() === '0,1', 'a text height is dropped and the key at 10 million seconds left out: ' + JSON.stringify(r));
+  ok(r.ticks > 0 && r.ticks < 2000, 'timeline ticks: ' + r.ticks);
+  /* the editor view can be framed and the scene still draws */
+  const fr = await p.evaluate(() => { window.__shotref.frameEditorView(); return window.__shotref.renderStats().calls > 0; });
+  ok(fr, 'the scene does not draw after opening');
+  noPageErrors(p);
+});
+
+check('file safety: a photo whose data is damaged or missing is reported when the file opens', async ({ open }) => {
+  const p = await open();
+  const f = JSON.parse(crafted([{ id: 'c1', type: 'image', name: 'Poster', base: { p: [0, 1, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { asset: 'gone', free: true } }],
+    { state: { plate: { asset: 'bad' } }, assets: { bad: { kind: 'image', name: 'x.jpg', mime: 'image/jpeg', b64: '%%% not base64 %%%' } } }));
+  await openFile(p, 'photos.shotref', JSON.stringify(f));
+  await settle(p, 300);
+  const t = await p.evaluate(() => { const e = document.querySelector('#toast'); return { text: e.textContent, bad: e.classList.contains('bad') }; });
+  ok(/2 photos or models are missing/.test(t.text) && t.bad, 'expected a red "2 photos or models are missing" message, got ' + JSON.stringify(t));
+  noPageErrors(p);
+});
+
+check('duplicating a seated person makes a copy that stands on the floor beside the seat', async ({ open }) => {
+  const p = await open();
+  const P = (id, extra) => ({ id, type: 'person', name: id, base: { p: [0, 0.45, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], ...extra });
+  const f = JSON.parse(crafted([
+    { id: 'chair', type: 'chair', name: 'Chair', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {} },
+    P('sitter', { opts: { pose: 'sit', seated: 'chair' } }),
+    { id: 'car', type: 'car', name: 'Car', base: { p: [5, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { cockpit: 1 } },
+    P('rider', { parent: 'car', base: { p: [0.4, 0.5, 0.2], r: [0, 0, 0], s: [1, 1, 1] }, opts: { pose: 'sit', seated: 'car' } }),
+  ]));
+  await openFile(p, 'seats.shotref', JSON.stringify(f));
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, out = {};
+    for (const id of ['sitter', 'rider']) {
+      S.select(id); document.activeElement && document.activeElement.blur();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true }));
+      await new Promise(res => setTimeout(res, 150));
+      const c = S.state.objects[S.state.objects.length - 1];
+      out[id] = { copy: c.id !== id && c.type === 'person', seated: c.opts.seated, pose: c.opts.pose, parent: c.parent || null, y: c.base.p[1], x: c.base.p[0] };
+    }
+    return out;
+  });
+  for (const [id, c] of Object.entries(r)) ok(c.copy && !c.seated && c.pose !== 'sit' && c.parent === null && c.y === 0, id + ': the copy should stand on the floor, free: ' + JSON.stringify(c));
+  ok(r.rider.x > 4, 'the copy of the car rider should stand by the car, not at the middle of the world: ' + JSON.stringify(r.rider));
+  noPageErrors(p);
+});
