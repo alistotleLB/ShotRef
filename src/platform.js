@@ -61,17 +61,23 @@ async function saveBlob(filename, blob, opts = {}) {
   } catch (e) { console.error('ShotRef: could not save', e); return { ok: false, error: errText(e) }; }
 }
 
-/* Save the project text. opts: { saveAs, name (suggested file name) }. On desktop a known path is written to directly. */
+/* Save the project text. opts: { saveAs, name (suggested file name) }. On desktop a known path is written to directly.
+   The save belongs to the document that was on screen when it started (doc): if another project was opened, or undo stepped into another
+   file's history, while it was writing, only that document's entry learns the file, never the one on screen now (finding 5). */
 async function saveProject(text, opts = {}) {
-  const name = opts.name || 'shotref.shotref', rev = cur.rev;
+  const name = opts.name || 'shotref.shotref', rev = cur.rev, doc = cur.doc;
   if (!desk) {
     const r = await saveBlob(name, new Blob([text], { type: 'application/json' }), { filters: [{ name: 'ShotRef project', extensions: ['shotref'] }] });
-    if (r.ok && cur.rev === rev) cur.dirty = false;
+    if (r.ok && cur.rev === rev && cur.doc === doc) cur.dirty = false;
     return r;
   }
   try {
     const r = await desk.saveProject(text, { saveAs: !!opts.saveAs, path: opts.saveAs ? null : cur.path, name });
-    if (r && r.ok) { setFile(r.name || cur.name, r.path || cur.path); if (cur.rev === rev) cur.dirty = false; updateTitle(); }
+    if (r && r.ok) {
+      const was = docs[doc] || {};
+      if (cur.doc === doc) { setFile(r.name || cur.name, r.path || cur.path); if (cur.rev === rev) cur.dirty = false; updateTitle(); }
+      else docs[doc] = { name: r.name || was.name || null, path: r.path || was.path || null };
+    }
     return r || { ok: false, error: 'no answer' };
   } catch (e) { console.error('ShotRef: could not save the project', e); return { ok: false, error: errText(e) }; }
 }

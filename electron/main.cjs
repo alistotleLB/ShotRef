@@ -41,9 +41,14 @@ function cleanWindow(w) {
   if (!w || typeof w !== 'object' || ![w.x, w.y, w.width, w.height].every(finite) || w.width < 200 || w.height < 200) return null;
   return { x: Math.round(w.x), y: Math.round(w.y), width: Math.round(w.width), height: Math.round(w.height), maximized: !!w.maximized };
 }
+/* written to a temp file and renamed over the old one, so a crash mid-write never loses the recent list and window place */
 function saveSettings() {
-  try { fs.mkdirSync(path.dirname(settingsFile()), { recursive: true }); fs.writeFileSync(settingsFile(), JSON.stringify(settings)); }
-  catch (e) { console.error('ShotRef: could not save settings', e); }
+  const file = settingsFile(), tmp = file + '.tmp-' + process.pid;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(tmp, JSON.stringify(settings));
+    for (let i = 0; ; i++) { try { fs.renameSync(tmp, file); break; } catch (e) { if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e && e.code)) throw e; } }
+  }
+  catch (e) { console.error('ShotRef: could not save settings', e); try { fs.unlinkSync(tmp); } catch (e2) { } }
 }
 function folderFor(kind) {
   const d = settings.folders[kind];
@@ -330,6 +335,14 @@ function createWindow(startFile) {
     clearTimeout(saveWinTimer); rememberWindow(); /* keep the last place even if a quick close follows a move */
     if (closeAllowed || !pageReady || wc.isCrashed()) return; /* a page that never started cannot ask, so do not trap the window */
     e.preventDefault(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() */
+  });
+  /* the page crashed (graphics or memory failure): say so in ShotRef's own box and reload it, which restores the autosave (finding 8) */
+  wc.on('render-process-gone', (e, d) => {
+    if (!d || d.reason === 'clean-exit' || !win || win.isDestroyed()) return;
+    pageReady = false; /* a crashed page can't answer a close request */
+    const me = win;
+    popup.show(me, { type: 'error', title: 'ShotRef', message: 'ShotRef stopped unexpectedly.', detail: 'Reopen it to carry on. Your work comes back from the last autosave.', buttons: ['Reopen', 'Close'], defaultId: 0, cancelId: 1 })
+      .then(r => { if (me.isDestroyed()) return; if (r.response === 0) me.webContents.reload(); else { closeAllowed = true; me.close(); } });
   });
   win.on('closed', () => { clearTimeout(saveWinTimer); win = null; pageReady = false; });
   startFile = startFile || pendingFile; pendingFile = null;

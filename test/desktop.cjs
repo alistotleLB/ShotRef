@@ -821,6 +821,35 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check("a crashed page shows ShotRef's own box, and Reopen brings back the autosaved work", async () => {
+    const userData = path.join(tmp, 'crash-profile');
+    const { app, page } = await launch([], { userData });
+    await stubMsg(app, [0]); /* Reopen */
+    await page.evaluate(() => window.__edit());
+    const n = await objCount(page);
+    await page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).state.objects.length > 0; } catch (e) { return false; } }, null, { timeout: 8000 });
+    await sleep(600);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer());
+    const m = await waitMsgs(app, 1);
+    ok(/stopped unexpectedly/.test(m[0][0]) && m[0][2] === 'Reopen/Close', 'box: ' + JSON.stringify(m));
+    /* the Playwright page stays marked as crashed, so ask the reloaded window itself */
+    const count = () => app.evaluate(({ BrowserWindow }) => { const wc = BrowserWindow.getAllWindows()[0].webContents; return wc.isCrashed() ? -1 : wc.executeJavaScript('window.__shotref && window.__shotref.state ? window.__shotref.state.objects.length : -1'); });
+    let got = -1; for (const t0 = Date.now(); Date.now() - t0 < 15000; await sleep(300)) { got = await count().catch(() => -1); if (got >= 0) break; }
+    ok(got === n, 'the autosaved work did not come back: ' + got + ' items, want ' + n);
+    await kill(app);
+  });
+
+  await check('the settings file is written through a temp file, and none is left behind', async () => {
+    const userData = path.join(tmp, 'settings-profile');
+    const { app } = await launch([], { userData });
+    await sleep(800);
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; const b = w.getBounds(); w.setBounds({ ...b, width: b.width - 20 }); });
+    await sleep(1500);
+    const left = fs.readdirSync(userData).filter(f => /shotref-settings.json.tmp/.test(f));
+    ok(readSettingsFile(userData).window && !left.length, 'settings: ' + JSON.stringify({ left }));
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;

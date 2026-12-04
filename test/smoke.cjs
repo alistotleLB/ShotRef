@@ -15587,3 +15587,112 @@ check('autosave: an edit made just before the page reloads is not lost', async (
   }
   noErrors(p);
 });
+
+/* ======================= audit batch 3: export ======================= */
+/* loses the export renderer's graphics context once rendering reaches frame `at`, and gives it back 50 ms later (the browser often restores it) */
+const resetMidExport = (p, at) => p.evaluate(at => new Promise(res => {
+  const tick = () => {
+    const m = /frame (\d+) of/.exec(document.querySelector('#exTxt').textContent);
+    if (!m || +m[1] < at) { setTimeout(tick, 5); return; }
+    const c = window.__shotref._exportCanvas(), gl = c.getContext('webgl2') || c.getContext('webgl'), x = gl.getExtension('WEBGL_lose_context');
+    x.loseContext(); setTimeout(() => { try { x.restoreContext(); } catch (e) { } res(true); }, 50);
+  };
+  tick();
+}), at);
+check('export: a graphics reset in the middle of a video stops it with a plain message and saves nothing (MP4 and WebM)', async ({ open }) => {
+  for (const webm of [false, true]) {
+    const p = await open();
+    if (webm) await p.evaluate(() => { delete window.VideoEncoder; window.__recs = []; const o = MediaRecorder.prototype.start; MediaRecorder.prototype.start = function () { window.__recs.push(this); return o.apply(this, arguments); }; });
+    await startExport(p, 1280, 3);
+    await resetMidExport(p, 10);
+    await p.waitForSelector('#exFail:not([hidden])', { timeout: 30000 }).catch(async () => { throw new Error((webm ? 'WebM' : 'MP4') + ': no failure shown (' + await p.textContent('#exTxt') + ')'); });
+    await settle(p, 500);
+    const r = await p.evaluate(() => ({ err: document.querySelector('#exErr').textContent, dl: window.__dl.length, recs: (window.__recs || []).map(x => x.state) }));
+    ok(/graphics card reset/i.test(r.err) && r.dl === 0, (webm ? 'WebM' : 'MP4') + ': ' + JSON.stringify(r));
+    if (webm) ok(r.recs.length === 1 && r.recs[0] === 'inactive', 'the WebM recorder was left running: ' + JSON.stringify(r.recs));
+    noPageErrors(p);
+  }
+}, { timeout: 120000 });
+
+check('export: a big picture gives its graphics memory back a few seconds later', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.ensureDof().on = true; S.changed(true, true); S.shotPixels(0, 2600); });
+  const big = await p.evaluate(() => window.__shotref.exportBuffer());
+  ok(big && big[0] === 2600 && big[2], 'setup: ' + JSON.stringify(big));
+  await settle(p, 3600);
+  const small = await p.evaluate(() => window.__shotref.exportBuffer());
+  ok(small && small[0] === 2 && small[1] === 2 && !small[2], 'the export buffer was not released: ' + JSON.stringify(small));
+  ok((await p.evaluate(() => window.__shotref.shotPixels(0, 240).length)) === 240 * 135 * 4, 'a small picture after the release failed');
+  noErrors(p);
+});
+
+check('export: cancelling "Every shot" after the first video says that video was saved', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); });
+  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll');
+  await p.waitForFunction(() => /Shot 2 of 2/.test(document.querySelector('#exTxt').textContent) && /frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 60000 });
+  await p.click('#exCancel'); await settle(p, 800);
+  const t = await p.textContent('#toast');
+  ok(/Export cancelled\. 1 video was saved before it\./.test(t), 'toast: ' + t);
+  noErrors(p);
+}, { timeout: 90000 });
+
+/* ======================= audit batch 4: Windows save and crash ======================= */
+check('desktop: a Save that finishes after another project opened never relabels the project on screen', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await settle(p, 300);
+  await dirtyEdit(p);
+  await p.evaluate(() => { const D = window.shotrefDesktop, o = D.saveProject; window.__gate = new Promise(r => { window.__open = r; }); D.saveProject = async (...a) => { await window.__gate; return o(...a); }; });
+  await fileCmd(p, 'save'); await settle(p, 200); /* project B: the write is still running */
+  const st = await stateOf(p); st.objects = st.objects.slice(0, 1);
+  await p.evaluate(t => window.__dsk.openCb({ text: t, name: 'A.shotref', path: 'C:/shots/A.shotref' }), JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} }));
+  await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfAlt'); /* Don't save */
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  await p.evaluate(() => window.__open()); await settle(p, 400); /* B's save finishes now */
+  const info = await p.evaluate(() => window.__shotref.docInfo());
+  ok(info.name === 'A.shotref' && info.path === 'C:/shots/A.shotref', 'the open project was relabelled by the other save: ' + JSON.stringify(info));
+  await p.keyboard.press('Control+S'); await settle(p, 400);
+  const last = await p.evaluate(() => window.__dsk.calls.filter(c => c.k === 'proj').slice(-1)[0].o);
+  ok(last.path === 'C:/shots/A.shotref', 'Ctrl+S would write somewhere else: ' + JSON.stringify(last));
+  noErrors(p);
+});
+
+/* ======================= audit batch 5: editing ======================= */
+check('editing: Ctrl+Z while placing, drawing a path or recording ends that first and keeps the edit before it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
+  const n = await nObj(p), h0 = await p.evaluate(() => window.__shotref.history.at);
+  await p.click('#addArea .tile[data-body=woman]'); await settle(p, 150);
+  ok(await p.evaluate(() => !!window.__shotref.placing), 'setup: clicking Woman did not start placing');
+  await p.keyboard.press('Control+z'); await settle(p, 200);
+  let r = await p.evaluate(() => ({ placing: window.__shotref.placing, n: window.__shotref.state.objects.length, at: window.__shotref.history.at, bar: !document.querySelector('#modeBar') || document.querySelector('#modeBar').hidden || getComputedStyle(document.querySelector('#modeBar')).display === 'none' }));
+  ok(r.placing === null && r.n === n && r.at === h0, 'placing: Ctrl+Z should only cancel the placing: ' + JSON.stringify(r) + ' want ' + n + ' items at step ' + h0);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.startRecord(); });
+  ok(await p.evaluate(() => window.__shotref.recording), 'setup: recording did not start');
+  await p.keyboard.press('Control+z'); await settle(p, 200);
+  r = await p.evaluate(() => ({ rec: window.__shotref.recording, n: window.__shotref.state.objects.length, at: window.__shotref.history.at }));
+  ok(!r.rec && r.n === n && r.at === h0, 'recording: Ctrl+Z should only end the recording: ' + JSON.stringify(r));
+  await p.keyboard.press('Control+z'); await settle(p, 200);
+  ok(await nObj(p) === n - 1, 'a second Ctrl+Z should undo the edit as usual');
+  noErrors(p);
+});
+
+check('editing: a locked item offers no Move here or Walk here, and keeps its keys', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person');
+    S.select(o.id); const c0 = S.evalObj(o, 0); S.setKey(o.keys, 0, c0); const c = JSON.parse(JSON.stringify(c0)); c.p = [c.p[0] + 1, c.p[1], c.p[2]]; S.setKey(o.keys, 1, c); S.changed(true, true);
+    const free = S.ctxLabels(null, [2, 2]);
+    o.locked = true; S.changed(true, true);
+    const locked = S.ctxLabels(null, [2, 2]);
+    const keys = o.keys.length;
+    S.setKeySel([{ id: o.id, t: o.keys[o.keys.length - 1].t }]); S.removeSelectedKeys();
+    S.removeKey(o.id, 0);
+    return { free, locked, keys, after: o.keys.length, toast: document.querySelector('#toast').textContent };
+  });
+  ok(r.keys >= 1, 'setup: no keys: ' + JSON.stringify(r));
+  ok(r.free.some(l => /^Move .* here$/.test(l)) && r.free.some(l => /^Walk .* here$/.test(l)), 'setup: the unlocked menu lacks Move/Walk here: ' + JSON.stringify(r.free));
+  ok(!r.locked.some(l => /^(Move|Walk) .* here/.test(l)), 'a locked person can still be moved from the menu: ' + JSON.stringify(r.locked));
+  ok(r.after === r.keys && /locked item/i.test(r.toast), 'removing keys changed a locked item: ' + JSON.stringify(r));
+  noErrors(p);
+});

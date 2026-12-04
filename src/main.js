@@ -729,8 +729,11 @@ function showState() {
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
 const changeLabel = (word, before, after, otherDoc = false) => { const d = describeChange(before, after, otherDoc); return d ? word + ': ' + d : word; }; /* otherDoc: the two steps are two documents (an Open or a starter set between them), so the strips' pictures are not compared */
-function undo() { if (exporting) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
-function redo() { if (exporting) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
+/* placing an item, drawing a walk path or recording a camera move ends (cancelled, like Esc) before undo, redo, a dropped file or a
+   project swap, so nothing lands in the wrong scene or camera (finding 7). True when one was ended: undo and redo then do only that. */
+function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else if (pathMode) cancelPath(); else return false; return true; }
+function undo() { if (exporting || endModes()) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting || endModes()) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
    the scene under '#autosave', each file under its asset id). Older builds kept the scene in localStorage 'shotref.autosave', which
@@ -782,8 +785,9 @@ function usedAssetIds(st) {
    lastErr: the error of the last failed transaction */
 const idb = { db: null, ok: null /* null = not known yet */, noPrune: false, keep: new Set(), lastErr: null, opening: null, queue: Promise.resolve() };
 const isQuota = e => !!e && (e.name === 'QuotaExceededError' || e.code === 22);
-/* resolves to the db, or null when IndexedDB can't be used this session (never rejects) */
-function idbOpen() {
+/* resolves to the db, or null when IndexedDB can't be used this session (never rejects). wait: how long a first open may take; boot
+   gives it longer (readStoredAutosave), since giving up there would start a fresh scene over the stored one (finding 16) */
+function idbOpen(wait = 1500) {
   if (idb.opening) return idb.opening;
   idb.opening = new Promise(res => {
     let done = false;
@@ -793,7 +797,7 @@ function idbOpen() {
       if (db) db.onversionchange = () => { try { db.close(); } catch (e) { } idb.db = null; idb.ok = false; };
       res(db);
     };
-    let timer = setTimeout(() => finish(null), 1500);
+    let timer = setTimeout(() => finish(null), wait);
     const longer = () => { clearTimeout(timer); timer = setTimeout(() => finish(null), 20000); }; /* an upgrade or a blocked open gets longer */
     try {
       const rq = indexedDB.open(IDB_NAME, 2);
@@ -952,6 +956,7 @@ function clearAutosave() {
    brokenIds are the files a scene kept aside in IndexedDB lists. */
 async function readStoredAutosave() {
   let raw = null; try { raw = localStorage.getItem(AUTOSAVE_KEY); } catch (e) { }
+  await idbOpen(10000);
   const got = await idbTx('readonly', st => ({ scene: st.get(SCENE_KEY), broken: st.get(BROKEN_SCENE_KEY) }));
   const text = r => r && r.result && typeof r.result.text === 'string' ? r.result.text : null;
   const idbRaw = got && text(got.scene), brokenIds = got ? brokenAssetIds(text(got.broken)) : [];
@@ -4698,10 +4703,12 @@ function cutKeys(holder, isCam, drop) {
   if (n && !holder.keys.length) holder.base = before;
   return n;
 }
+const LOCKED_KEYS = 'Keys on a locked item stay. Unlock it first (Ctrl L).';
 function removeKey(id, idx) {
   const isCam = id === 'camera';
   const holder = isCam ? state.camera : getObj(id);
   if (!holder || idx < 0) return;
+  if (!isCam && holder.locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; }
   if (!cutKeys(holder, isCam, (k, i) => i === idx)) return;
   changed(true, true); toast('Key removed');
 }
@@ -4758,14 +4765,15 @@ function keyBoxOn(laneEl, e) {
 /* removes every picked key in one undo step */
 function removeSelectedKeys() {
   if (isStill() || !keySel.length) return;
-  let n = 0;
+  let n = 0, kept = 0;
   for (const id of new Set(keySel.map(s => s.id))) {
     const holder = keyHolder(id); if (!holder) continue;
+    if (id !== 'camera' && holder.locked) { kept++; continue; } /* removing keys moves an item: a locked one keeps them (finding 12) */
     n += cutKeys(holder, id === 'camera', k => keySelHas(id, k.t));
   }
   clearKeySel();
-  if (!n) return;
-  changed(true, true); toast(n === 1 ? '1 key removed' : n + ' keys removed', null, 'ok');
+  if (!n) { if (kept) toast(LOCKED_KEYS, 4000, 'bad'); return; }
+  changed(true, true); toast((n === 1 ? '1 key removed' : n + ' keys removed') + (kept ? '. Keys on locked items were kept.' : ''), null, 'ok');
 }
 function removeKeySel() {
   const id = selKeysTarget(); if (!id) return;
@@ -5116,7 +5124,7 @@ function ctxItems(hit, floor) {
       if (w && !isStill()) {
         const a = evalObj(w, T).p, m = evalObj(o, T).p;
         const arrive = Math.min(lastT(), snapT(T + Math.max(0.5, Math.hypot(a[0] - m[0], a[2] - m[2]) / pathSpeedOf(w))));
-        items.push({ label: `Walk ${w.name} here (arrive ${arrive.toFixed(1)} s)`, fn: () => walkToMark(w, o.id, arrive) });
+        if (!w.locked) items.push({ label: `Walk ${w.name} here (arrive ${arrive.toFixed(1)} s)`, fn: () => walkToMark(w, o.id, arrive) }); /* a locked person never moves (finding 12) */
       }
     } else {
       if (o.type === 'person') {
@@ -5150,8 +5158,8 @@ function ctxItems(hit, floor) {
   if (floor) {
     const at = [snapV(floor.x), 0, snapV(floor.z)];
     items.push({ head: 'On the floor here' }, ...Object.entries(BODIES).map(([k, b]) => ({ label: 'Add a ' + b.label.toLowerCase() + ' here', fn: () => addPerson(k, false, at) })), { label: 'Add floor mark here', fn: () => addObject('mark', null, false, at) });
-    if (selP && !isStill()) items.push({ label: `Walk ${selP.name} here`, fn: () => { const c = evalObj(selP, T).p; pathMode = { id: selP.id, pts: [[c[0], c[2]], [at[0], at[2]]], y: c[1], cursor: null }; finishPath(); } });
-    if (sel && !isMulti()) items.push({ label: `Move ${sel.name} here`, fn: () => { const cur = clone(evalObj(sel, T)); cur.p = [at[0], cur.p[1], at[2]]; writeObj(sel, cur, true); propsDirty = true; toast(sel.name + ' moved'); } });
+    if (selP && !selP.locked && !isStill()) items.push({ label: `Walk ${selP.name} here`, fn: () => { const c = evalObj(selP, T).p; pathMode = { id: selP.id, pts: [[c[0], c[2]], [at[0], at[2]]], y: c[1], cursor: null }; finishPath(); } });
+    if (sel && !sel.locked && !isMulti()) items.push({ label: `Move ${sel.name} here`, fn: () => { const cur = clone(evalObj(sel, T)); cur.p = [at[0], cur.p[1], at[2]]; writeObj(sel, cur, true); propsDirty = true; toast(sel.name + ' moved'); } });
     items.push({ label: 'Aim the camera here', fn: () => writeCam({ tg: [at[0], 1, at[2]] }, true) });
     if (view === 'top') items.push({ label: 'Move the camera here', fn: () => writeCam({ p: [at[0], camState.p[1], at[2]] }, true) });
   }
@@ -6085,6 +6093,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
   if (practicing) endPracticeFirst(() => {}); /* every caller asks first; this keeps a missed one from mixing the two scenes */
   recentFlush(); /* the project being left, if it has edits the list does not have */
+  endModes(); /* Open, New, a starter or a dropped project while placing, drawing a path or recording */
   snapHold = true;
   const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), doc: platform.getDoc(), hi };
   try {
@@ -6797,6 +6806,7 @@ async function buildFramePack() {
     const r = getExportRenderer(w, hh);
     for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
       renderExportFrame(r, t, w, hh);
+      if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
       const blob = await canvasBlob(r.domElement);
       if (!blob) throw new Error('no frame');
       files.push({ name: `${base}-${label}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
@@ -7733,13 +7743,28 @@ function exportSize(aspect = state.settings.aspect) {
 }
 /* bits per second for an MP4: 'High' is what ShotRef always used; Standard makes smaller files, Maximum larger ones */
 const videoBitrate = (w, hh, fps) => Math.round(clamp(w * hh * fps * { standard: 0.14, high: 0.22, max: 0.4 }[pref('videoQuality')], 3e6, 80e6));
-let exRenderer = null;
+let exRenderer = null, exReleaseTimer = null;
+/* a big picture (4K video, frame pack, PNG) leaves its drawing buffer and depth-of-field target in graphics memory (about 0.5 GB at 4K):
+   a few seconds after the last big use, both shrink back. The next use sizes them again. */
+const EX_BIG = 1920 * 1080;
+function releaseExportMemory() {
+  exReleaseTimer = null;
+  if (!exRenderer) return;
+  if (exporting) { exReleaseTimer = setTimeout(releaseExportMemory, 3000); return; }
+  const rt = dofTargets.get(exRenderer); if (rt) { rt.dispose(); dofTargets.delete(exRenderer); }
+  exRenderer.setSize(2, 2, false);
+}
+/* true once the export renderer's graphics context was lost, even if the browser has already restored it: three.js lost everything it had
+   on the card, so every later frame would come out black (the export stops instead) */
+const exLostSet = new WeakSet();
+const exLost = r => exLostSet.has(r) || (() => { try { return r.getContext().isContextLost(); } catch (e) { return true; } })();
 function getExportRenderer(w, hh) {
-  if (exRenderer) { let lost = false; try { lost = exRenderer.getContext().isContextLost(); } catch (e) { lost = true; } if (lost) { try { exRenderer.dispose(); } catch (e) { } exRenderer = null; } }
+  if (w * hh > EX_BIG) { clearTimeout(exReleaseTimer); exReleaseTimer = setTimeout(releaseExportMemory, 3000); }
+  if (exRenderer) { if (exLost(exRenderer)) { try { exRenderer.dispose(); } catch (e) { } exRenderer = null; } }
   if (!exRenderer) {
     const c = document.createElement('canvas');
     const r = new THREE.WebGLRenderer({ canvas: c, antialias: true, preserveDrawingBuffer: true });
-    c.addEventListener('webglcontextlost', ev => { ev.preventDefault(); if (exRenderer === r) { exRenderer = null; setTimeout(() => { try { r.dispose(); } catch (e) { } }, 0); } });
+    c.addEventListener('webglcontextlost', ev => { ev.preventDefault(); exLostSet.add(r); if (exRenderer === r) { exRenderer = null; setTimeout(() => { try { r.dispose(); } catch (e) { } }, 0); } });
     configureRenderer(r); r.setPixelRatio(1); exRenderer = r;
   }
   exRenderer.setSize(w, hh, false);
@@ -7844,6 +7869,7 @@ async function exportPNG(t, label) {
   try {
     const r = getExportRenderer(w, hh);
     renderExportFrame(r, t, w, hh);
+    if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
     blob = await canvasBlob(r.domElement);
   } catch (e) { console.error(e); }
   applyAll(T);
@@ -7940,6 +7966,7 @@ function exEnd(outcome, msg, last) {
     putText($('#exErr'), text); exBody('fail'); exSay(text); $('#exClose').focus(); return;
   }
   if (!last && outcome !== 'cancel') return; /* more shots to come: the progress stays */
+  if (outcome === 'cancel' && exSaved.length) { const n = exSaved.length; toast('Export cancelled. ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.'); } /* "Every shot" cancelled on a later shot */
   if (outcome === 'cancel' || !exSaved.length) {
     if (exFrom === 'options') { exBody('opts'); renderExportDialog(); $('#exVideo').focus(); } else closeModal($('#exCancel'));
     return;
@@ -7959,7 +7986,8 @@ async function exportVideo(opts = {}) {
   const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '' }); return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   const saveT = T;
-  let enc = null, vf = null, blur = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only */
+  let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
+  const lostCheck = r => { if (exLost(r)) { const e = new Error('The graphics card reset during the export, so it stopped. Try again.'); e.plain = true; throw e; } };
   try {
     setPlaying(false); setExportLock(true);
     const { w, h: hh } = exportSize(), fps = state.settings.fps, N = frames();
@@ -7974,14 +8002,16 @@ async function exportVideo(opts = {}) {
       if (state.settings.motionBlur === true) blur = makeBlur(r, w, hh);
       for (let i = 0; i < N; i++) {
         if (exCancel) break; if (encErr) { encErr.mp4 = true; throw encErr; }
-        if (r.getContext().isContextLost()) throw new Error('Graphics context lost');
+        lostCheck(r);
         if (blur) blur.frame(i / fps, fps); else renderExportFrame(r, i / fps, w, hh);
+        lostCheck(r); /* a reset during this frame's draw: never encode a black frame */
         vf = new VideoFrame(r.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
         enc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); vf = null;
         while (enc.encodeQueueSize > 6) await new Promise(res => setTimeout(res, 2));
         if (blur || i % 2 === 0) { /* a blurred frame takes 16 draws: the count (frames, not moments) and Cancel get a turn after each */ exProgress((i + 1) / N, `Rendering frame ${i + 1} of ${N}…`); await new Promise(res => setTimeout(res, 0)); }
       }
       if (exCancel) { try { enc.close(); } catch (e) { } toast('Export cancelled'); outcome = 'cancel'; return; }
+      lostCheck(r);
       exProgress(1, 'Finishing the MP4…');
       try { await enc.flush(); enc.close(); muxer.finalize(); } catch (e) { e.mp4 = true; throw e; }
       const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
@@ -7995,19 +8025,19 @@ async function exportVideo(opts = {}) {
       if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Please use Chrome or Edge.'); e.plain = true; throw e; }
       const stream = c.captureStream(0), track = stream.getVideoTracks()[0];
       const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: { standard: 12e6, high: 16e6, max: 24e6 }[pref('videoQuality')] }); const parts = [];
+      const rec = wrec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: { standard: 12e6, high: 16e6, max: 24e6 }[pref('videoQuality')] }); const parts = []; wtrack = track;
       rec.ondataavailable = e => e.data.size && parts.push(e.data);
       const stopped = new Promise(res => rec.onstop = res);
       rec.start();
       const t0 = performance.now();
       for (let i = 0; i < N; i++) {
         if (exCancel) break;
-        if (r.getContext().isContextLost()) throw new Error('Graphics context lost');
-        renderExportFrame(r, i / fps, w, hh); track.requestFrame && track.requestFrame();
+        lostCheck(r);
+        renderExportFrame(r, i / fps, w, hh); lostCheck(r); track.requestFrame && track.requestFrame();
         exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (real time)…`);
         const due = t0 + (i + 1) * 1000 / fps; await new Promise(res => setTimeout(res, Math.max(0, due - performance.now())));
       }
-      rec.stop(); await stopped;
+      rec.stop(); await stopped; wrec = null; if (wtrack) { wtrack.stop(); wtrack = null; }
       if (exCancel) { toast('Export cancelled'); outcome = 'cancel'; return; }
       const blob = new Blob(parts, { type: 'video/webm' });
       if (blob.size < 1024) throw new Error('WebM came out empty (' + blob.size + ' bytes)');
@@ -8022,6 +8052,8 @@ async function exportVideo(opts = {}) {
     if (vf) { try { vf.close(); } catch (e) { } }
     if (enc && enc.state !== 'closed') { try { enc.close(); } catch (e) { } }
     if (blur) blur.dispose();
+    if (wrec && wrec.state !== 'inactive') { try { wrec.stop(); } catch (e) { } } /* the WebM recorder after an error (it would keep recording) */
+    if (wtrack) { try { wtrack.stop(); } catch (e) { } }
     if (exCancel) exProgress(0, '');
     exporting = false; exCancel = false; $('#exCancel').hidden = true; setTime(saveT, false); applyAll(T); setExportLock(false);
     if (!$('#mExport').classList.contains('hidden')) exEnd(outcome, failMsg, !opts.batch || opts.batch.i === opts.batch.n - 1); /* focus stays in the window (M8) */
@@ -8733,7 +8765,7 @@ function wire() {
   vpEl.addEventListener('drop', async e => {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
-    if (hasFiles(e)) stopLooking(); /* it lands on the live set, which then shows */
+    if (hasFiles(e)) { stopLooking(); endModes(); } /* it lands on the live set, which then shows */
     for (const f of e.dataTransfer.files) {
       if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f);
       else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f); else await importImage(f); }
@@ -9091,6 +9123,8 @@ function wire() {
       else if (!((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey)) return;
     }
     if (ctrl) {
+      if ((rec || placing || pathMode) && 'dagl'.includes(k) && k.length === 1) { e.preventDefault(); return; } /* no edits mid-mode; undo, save and open end it first */
+      if ((k === 's' || k === 'o') && (rec || placing || pathMode)) endModes();
       if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
       else if (k === 's') { e.preventDefault(); saveProject(e.shiftKey); }
@@ -9226,7 +9260,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
