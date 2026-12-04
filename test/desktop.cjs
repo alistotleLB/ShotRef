@@ -177,7 +177,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const userData = path.join(tmp, 'restore-profile');
     const first = await launch([], { userData });
     await first.page.evaluate(() => window.__edit());
-    await first.page.waitForFunction(() => { try { return JSON.parse(localStorage.getItem('shotref.autosave')).dirty === true; } catch (e) { return false; } }, null, { timeout: 8000 });
+    await first.page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).dirty === true; } catch (e) { return false; } }, null, { timeout: 8000 });
     const gone = new Promise(r => first.app.process().once('exit', r));
     await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
     await first.page.waitForSelector('#mConfirm:not(.hidden)'); await first.page.click('#cfAlt'); /* Don't save: the autosave keeps the edits */

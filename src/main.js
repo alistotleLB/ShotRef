@@ -46,8 +46,11 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * cmp, cmpBusy                   the Compare takes dialog's frames and playhead, and whether it is rendering: openCompare, renderCompare
  * toastTimer                   toast hide timer: toast (downloads capability and the open file/unsaved mark live in platform.js)
  * sizeWarned                     autosave size warning shown once: warnSize
+ * autosaveKept, failWarned       how the last autosave went ('ok' | 'partial' | 'failed') and whether its failure was said: keptAs
  * autosaveReady, autosaveWaiting boot has loaded stored assets / a save is waiting for that: boot, writeAutosave
- * inlineTooBig, saveTimer        autosave fallback state and the debounce timer: writeAutosave, autosave, flushAutosave
+ * inlineTooBig, saveTimer        autosave fallback state and the debounce timer: writeAutosave, autosave, flushAutosave, clearAutosave
+ * scenePending, sceneQueued      the newest scene waiting for its IndexedDB write: idbWriteScene
+ * ownRecent, tabWarned           another tab was open first, so this one has its own Recent entry / the warning was shown: onTabMessage
  * topInit, skyTex                top view framed once: setView, frameEditorView; flat sky gradient (fog colour and the backdrop where the dome is hidden): applyEnv
  * edFramePending                 frame the editor view on the next drawn frame that shows the editor (boot, replaceProject): frameEditorSoon, frame
  * starterPicJob                  the Start window's picture run (a newer one stops the old): fillStarterPics (the pictures: the const starterPics)
@@ -729,10 +732,10 @@ const changeLabel = (word, before, after, otherDoc = false) => { const d = descr
 function undo() { if (exporting) return; if (hi > 0) { stopLooking(); hi--; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
 function redo() { if (exporting) return; if (hi < hist.length - 1) { stopLooking(); hi++; restore(hist[hi]); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
-   localStorage 'shotref.autosave' = { state, assets: {}, assetIds: [...], v: 2 } (small).
-   Photos and models go to IndexedDB (db 'shotref', store 'assets', key = asset id).
-   If IndexedDB is unavailable (sandboxed iframe, private mode…), the used assets go inline as before;
-   if even that does not fit, the scene is saved without them and the user is told once. */
+   The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
+   the scene under '#autosave', each file under its asset id). Older builds kept the scene in localStorage 'shotref.autosave', which
+   holds about 5 MB; it is still read, and used when IndexedDB is unavailable (sandboxed iframe, private mode…), with the files inline
+   while they fit. Whatever can't be stored is said once in red. Details: docs/ARCHITECTURE.md, Files and autosave. */
 /* A page that publishes ShotRef with its own scene can set window.__SHOTREF_EMBED__ = { key, project, message } before the app starts:
    its visitors begin with that project and message, and their own work is kept under its own key. Anything unreadable is ignored. */
 const EMBED = (() => {
@@ -829,49 +832,93 @@ function idbLoad(ids) {
     return got;
   }).then(got => got || {});
 }
-/* Puts used assets that are not stored yet and deletes unused records. It reads the keys inside the
-   same transaction (another tab may have changed the store), so only missing files are written.
-   Queued so writes never overlap. */
-function idbSync(ids) {
-  const src = assets; /* the files as they are now: the queue runs later, maybe while the practice stage has swapped `assets` */
-  idb.queue = idb.queue.then(() => idbTx('readwrite', st => {
-    const k = st.getAllKeys();
-    k.onsuccess = () => {
-      try {
-        const have = new Set(k.result.map(String));
-        for (const id of ids) if (!have.has(id) && src[id]) st.put(src[id], id);
-        if (!idb.noPrune) for (const id of have) if (!ids.includes(id) && !idb.keep.has(id)) st.delete(id);
-      } catch (e) { idb.lastErr = e; console.error('ShotRef: could not autosave photos and models', e); try { k.transaction.abort(); } catch (e2) { } }
-    };
-    idb.lastErr = null;
-    return true;
-  }).then(ok => { if (!ok && ids.length && isQuota(idb.lastErr)) warnSize(); })); /* other failures: console only (C6) */
+/* The autosaved scene lives next to its files, in the 'assets' store under SCENE_KEY: { text: the autosave JSON, saved: time }.
+   Keys that start with '#' are never pruned as unused files. A scene that failed to load is moved to BROKEN_SCENE_KEY. */
+const SCENE_KEY = '#autosave', BROKEN_SCENE_KEY = '#autosave.broken';
+const isFileKey = k => !String(k).startsWith('#');
+/* Writes the scene and its files in one transaction, so a stored scene always has its files: puts used files that are not stored yet
+   and deletes unused ones (it reads the keys inside the transaction: another tab may have changed the store). Writes are queued so
+   they never overlap, and a queued write takes the newest scene when it runs, so a burst of edits is one write. */
+let scenePending = null, sceneQueued = false;
+/* seq numbers of autosaves: the newest built, the newest IndexedDB has confirmed, and the one a closing page left in localStorage */
+let sceneSeq = 0, sceneDone = 0, sceneInLs = 0;
+function idbWriteScene(text, ids, seq) {
+  scenePending = { text, ids, seq, src: assets }; /* the files as they are now: the queue runs later, maybe while the practice stage has swapped `assets` */
+  if (sceneQueued) return;
+  sceneQueued = true;
+  idb.queue = idb.queue.then(() => {
+    sceneQueued = false;
+    const job = scenePending; scenePending = null;
+    if (!job) return;
+    return idbTx('readwrite', st => {
+      idb.lastErr = null;
+      st.put({ text: job.text, saved: Date.now() }, SCENE_KEY);
+      const k = st.getAllKeys();
+      k.onsuccess = () => {
+        try {
+          const have = new Set(k.result.map(String));
+          for (const id of job.ids) if (!have.has(id) && job.src[id]) st.put(job.src[id], id);
+          if (!idb.noPrune) for (const id of have) if (isFileKey(id) && !job.ids.includes(id) && !idb.keep.has(id)) st.delete(id);
+        } catch (e) { idb.lastErr = e; console.error('ShotRef: could not autosave photos and models', e); try { k.transaction.abort(); } catch (e2) { } }
+      };
+      return true;
+    }).then(ok => {
+      if (ok) { /* a copy left in localStorage is now older (unless a closing page wrote a newer one) */
+        sceneDone = Math.max(sceneDone, job.seq);
+        if (job.seq >= sceneInLs) { sceneInLs = 0; try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { } }
+        keptAs('ok'); return;
+      }
+      /* IndexedDB refused (disk full, storage cleared…): keep the scene in localStorage instead, without its files */
+      const quota = isQuota(idb.lastErr);
+      if (job.seq < sceneInLs) return; /* a closing page already left a newer copy there */
+      try { localStorage.setItem(AUTOSAVE_KEY, job.text); sceneInLs = job.seq; keptAs(job.ids.length ? 'partial' : 'ok'); }
+      catch (e) { console.error('ShotRef: could not autosave', e); keptAs('failed', quota || isQuota(e)); }
+    });
+  });
 }
 let sizeWarned = false;
 function warnSize() { if (autosaveOff) return; if (!sizeWarned) { sizeWarned = true; toast(sizeWarning(), 6000, 'bad'); } }
+/* how the last autosave went: 'ok', 'partial' (the scene is stored, its photos and models did not fit) or 'failed' (nothing stored);
+   null before the first write. A failure says so once in red, and again only after an autosave has worked in between. */
+let autosaveKept = null, failWarned = false;
+function keptAs(kind, quota) {
+  autosaveKept = kind;
+  if (kind !== 'failed') { failWarned = false; if (kind === 'partial') warnSize(); return; }
+  if (failWarned || autosaveOff) return;
+  failWarned = true;
+  toast(quota ? 'This project is too big to autosave ' + whereSaved() + '. Use Save to keep your work.' : "Autosave didn't work " + whereSaved() + '. Use Save to keep your work.', 7000, 'bad');
+}
+/* web only: leaving with unsaved work that is not autosaved asks first (the desktop app has its own close guard) */
+const leaveUnsafe = () => platform.kind !== 'desktop' && platform.isDirty() && (autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial');
 let autosaveReady = false; /* false until boot has fetched the stored assets: saving earlier would drop them */
-/* writes the localStorage part now; in IndexedDB mode also queues the asset write */
+const autosaveWrites = []; /* [takeId, number of items] of the newest autosaves, for the smoke test */
+/* builds the autosave now and stores it: in IndexedDB (queued) when it can be used, else in localStorage with the files inline while they fit */
 let autosaveWaiting = false;
-function writeAutosave() {
+/* final: the page is closing. An IndexedDB write started now may never finish, so the scene also goes to localStorage at once
+   when IndexedDB has not confirmed the newest one (a copy there wins at the next start); one too big for it relies on IndexedDB. */
+function writeAutosave(final = false) {
   if (practicing) return; /* the practice stage is never stored; the real scene's last autosave is what a reload reopens */
-  if (autosaveOff || swapping) return;
+  if (autosaveOff || swapping || !pref('autosave')) return;
   if (!autosaveReady) { autosaveWaiting = true; return; }
+  if (idb.ok === null) { idbOpen().then(() => writeAutosave()); return; } /* still opening: decide when known */
   const ids = [...usedAssetIds(state)].filter(id => assets[id]);
-  const put = a => localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ state: stateForSave(), assets: a, assetIds: ids, v: FORMAT_VERSION, dirty: platform.isDirty() })); /* dirty: unsaved changes, so a restored session keeps its "unsaved" mark */
-  if (idb.ok !== false) {
-    try { put({}); } catch (e) { console.error('ShotRef: could not autosave', e); }
-    if (idb.ok) idbSync(ids);
-    else idbOpen().then(() => { if (idb.ok) idbSync(ids); else writeAutosave(); }); /* still opening: decide when known */
-    return;
+  const rec = { state: stateForSave(), assets: {}, assetIds: ids, v: FORMAT_VERSION, dirty: platform.isDirty() }; /* dirty: unsaved changes, so a restored session keeps its "unsaved" mark */
+  autosaveWrites.push([rec.state.takeId, rec.state.objects.length]); if (autosaveWrites.length > 50) autosaveWrites.shift();
+  const seq = ++sceneSeq;
+  if (idb.ok) {
+    const text = JSON.stringify(rec);
+    if (final) try { localStorage.setItem(AUTOSAVE_KEY, text); sceneInLs = seq; } catch (e) { }
+    idbWriteScene(text, ids, seq); return;
   }
+  const put = a => { rec.assets = a; localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(rec)); };
   /* don't retry a big inline write that already failed for these same files */
   const key = ids.join();
   if (ids.length && key !== inlineTooBig) {
     const inline = {}; for (const id of ids) inline[id] = assets[id];
-    try { put(inline); return; } catch (e) { inlineTooBig = key; }
+    try { put(inline); keptAs('ok'); return; } catch (e) { inlineTooBig = key; }
   }
-  try { put({}); } catch (e2) { console.error('ShotRef: could not autosave', e2); }
-  if (ids.length) warnSize();
+  try { put({}); keptAs(ids.length ? 'partial' : 'ok'); }
+  catch (e2) { console.error('ShotRef: could not autosave', e2); keptAs('failed', isQuota(e2)); }
 }
 let inlineTooBig = null;
 let saveTimer = null;
@@ -881,8 +928,51 @@ function autosave() {
   if (!pref('autosave')) { saveTimer = null; return; } /* Settings: autosave off */
   saveTimer = setTimeout(() => { saveTimer = null; writeAutosave(); }, 400);
 }
-/* write a pending autosave straight away (page closing) */
-function flushAutosave() { if (practicing) return; if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; writeAutosave(); } }
+/* write a pending autosave straight away; final: the page is closing (pagehide), so also when IndexedDB has not confirmed the newest write */
+function flushAutosave(final = false) {
+  if (practicing) return;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; writeAutosave(final); }
+  else if (final && idb.ok && sceneSeq > sceneDone && pref('autosave')) writeAutosave(true);
+}
+/* Autosave turned off: the stored scene and its files are forgotten, so nothing comes back at the next start (Recent projects keep their own copies) */
+function clearAutosave() {
+  clearTimeout(saveTimer); saveTimer = null; scenePending = null; autosaveKept = null; sceneInLs = 0; sceneDone = sceneSeq;
+  try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { }
+  if (autosaveOff || idb.ok === false) return;
+  idb.queue = idb.queue.then(() => idbTx('readwrite', st => {
+    st.delete(SCENE_KEY);
+    if (idb.noPrune) return true;
+    const k = st.getAllKeys();
+    k.onsuccess = () => { for (const id of k.result) if (isFileKey(id) && !idb.keep.has(String(id))) st.delete(id); };
+    return true;
+  }));
+}
+/* The autosave to restore. localStorage holds one only when it is newer than the IndexedDB copy (written by an older ShotRef, where
+   IndexedDB can't be used, or after an IndexedDB write failed), so it wins. Resolves { raw, from: 'ls' | 'idb' | null, brokenIds }:
+   brokenIds are the files a scene kept aside in IndexedDB lists. */
+async function readStoredAutosave() {
+  let raw = null; try { raw = localStorage.getItem(AUTOSAVE_KEY); } catch (e) { }
+  const got = await idbTx('readonly', st => ({ scene: st.get(SCENE_KEY), broken: st.get(BROKEN_SCENE_KEY) }));
+  const text = r => r && r.result && typeof r.result.text === 'string' ? r.result.text : null;
+  const idbRaw = got && text(got.scene), brokenIds = got ? brokenAssetIds(text(got.broken)) : [];
+  if (raw) return { raw, from: 'ls', brokenIds };
+  return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds };
+}
+/* other ShotRef tabs (A5): a starting tab says hello through localStorage and a tab already open answers. Both warn once; the newer
+   tab keeps its own Recent projects entry (ownRecent), so the two tabs' work can't overwrite each other there. */
+const TAB_KEY = 'shotref.tab' + (EMBED && EMBED.key ? '.' + EMBED.key : '');
+const TAB_ID = Math.random().toString(36).slice(2);
+let ownRecent = false, tabWarned = false;
+function tabSay(kind, to) { try { localStorage.setItem(TAB_KEY, JSON.stringify({ from: TAB_ID, kind, to, at: Date.now() + Math.random() })); } catch (e) { } }
+function onTabMessage(e) {
+  if (e.key !== TAB_KEY || !e.newValue) return;
+  let m = null; try { m = JSON.parse(e.newValue); } catch (err) { }
+  if (!m || m.from === TAB_ID) return;
+  if (m.kind === 'hello') tabSay('here', m.from);
+  else if (m.kind === 'here' && m.to === TAB_ID) ownRecent = true;
+  else return;
+  if (!tabWarned) { tabWarned = true; toast('ShotRef is open in another tab. Changes here may overwrite it.', 6000, 'bad'); }
+}
 
 /* ============================== three.js setup ============================== */
 const canvas = $('#c');
@@ -6000,7 +6090,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentSession = uid(); state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
+    recentSession = uid(); ownRecent = false; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon();
     snapHold = false; if (snapLive > snapPruneAt) pruneSnapPool();
@@ -8267,7 +8357,7 @@ function changePref(k, v) {
   if (k === 'quality' || k === 'liveShadows' || k === 'orbitSpeed' || k === 'zoomSpeed' || k === 'snapStep' || k === 'rotSnap') applyPrefs();
   else if (k === 'pipDefault') { pipOn = v; syncTopUI(); requestRender(); }
   else if (k === 'followCam') followReset(); /* unticked: the view stops at once */
-  else if (k === 'autosave') { if (v) autosave(); }
+  else if (k === 'autosave') { if (v) autosave(); else clearAutosave(); } /* off: nothing comes back at the next start */
   else requestRender();
 }
 function prefSelect(key, label, options, get = () => pref(key), parse = Number) {
@@ -8448,7 +8538,7 @@ function setSaveSection(getObjs, what) {
    `keepRecent` of them. Where IndexedDB cannot be used (claude.ai window, private mode) the list is hidden with a plain note.
    Saving one never changes the scene. An entry this version cannot read stays in the list, with its own note, until you delete it. */
 let recentSession = uid(); /* the id of a project that has no meta.id: renewed whenever a project is opened or started */
-const recentId = () => (state.meta && state.meta.id) || recentSession;
+const recentId = () => (!ownRecent && state.meta && state.meta.id) || recentSession; /* a second tab keeps its own entry (onTabMessage) */
 function recentTx(mode, fn) { return idbTx(mode, fn, 'projects'); }
 async function recentRows() {
   const rq = await recentTx('readonly', st => st.getAll());
@@ -9056,10 +9146,13 @@ function brokenAssetIds(raw) {
   try { const a = JSON.parse('[' + m[1] + ']'); return a.filter(x => typeof x === 'string'); } catch (e) { return []; }
 }
 /* ============================== boot ============================== */
-function boot() {
+async function boot() {
   let restored = false, broken = false, raw = null, wasDirty = false;
   probeStorage();
-  try { raw = localStorage.getItem(AUTOSAVE_KEY); } catch (e) { }
+  /* the stored autosave (IndexedDB first, so the page waits a moment for it); with Autosave off in Settings it is not restored */
+  const found = autosaveOff ? null : await readStoredAutosave();
+  if (found) for (const id of found.brokenIds) idb.keep.add(id); /* files a scene kept aside in IndexedDB lists are never pruned (C4) */
+  if (found && pref('autosave')) raw = found.raw;
   if (raw) {
     try { const d = normalizeProject(JSON.parse(raw), projectDefaults()); state = d.state; assets = { ...d.assets }; restored = true;
       const rec = JSON.parse(raw); /* an autosave without the field (older build) counts as unsaved if it holds anything */
@@ -9083,8 +9176,11 @@ function boot() {
   }
   /* move (not copy) the broken autosave aside: a big one would not fit twice */
   if (broken) {
-    try { localStorage.removeItem(AUTOSAVE_KEY); localStorage.setItem(AUTOSAVE_KEY + '.broken', raw); }
-    catch (e) { console.error('ShotRef: could not keep a copy of the broken autosave', e); }
+    if (found.from === 'idb') { for (const id of brokenAssetIds(raw)) idb.keep.add(id); idb.queue = idb.queue.then(() => idbTx('readwrite', st => { st.put({ text: raw, saved: Date.now() }, BROKEN_SCENE_KEY); st.delete(SCENE_KEY); return true; })); }
+    else {
+      try { localStorage.removeItem(AUTOSAVE_KEY); localStorage.setItem(AUTOSAVE_KEY + '.broken', raw); }
+      catch (e) { console.error('ShotRef: could not keep a copy of the broken autosave', e); }
+    }
   }
   cleanTakes(); migrateAll(); pushHistory(); platform.setDirty(wasDirty); setSimple(simple);
   /* only now: queued menu / file events from the desktop shell must see the restored scene and its unsaved mark */
@@ -9125,14 +9221,12 @@ function boot() {
     autosaveReady = true;
     if (autosaveWaiting) { autosaveWaiting = false; writeAutosave(); }
   });
-  /* another tab writing the same autosave (A5): warn once */
-  let tabWarned = false;
-  window.addEventListener('storage', e => {
-    if (e.key === AUTOSAVE_KEY && !tabWarned) { tabWarned = true; toast('ShotRef is open in another tab. Changes here may overwrite it.', 6000, 'bad'); }
-  });
-  window.addEventListener('pagehide', () => { flushAutosave(); recentFlush(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') recentFlush(); });
-  window.__shotref = { floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  if (!pref('autosave')) clearAutosave(); /* off: an autosave left from before is not kept either */
+  window.addEventListener('storage', onTabMessage); tabSay('hello'); /* another ShotRef tab (A5) */
+  window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
+  window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
+  window.__shotref = { readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),

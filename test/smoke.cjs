@@ -378,8 +378,8 @@ const storedAssetCount = p => p.evaluate(async () => {
       r.onsuccess = () => {
         const db = r.result;
         if (!db.objectStoreNames.contains('assets')) { db.close(); return res(0); }
-        const q = db.transaction('assets').objectStore('assets').count();
-        q.onsuccess = () => { db.close(); res(q.result); }; q.onerror = () => { db.close(); res(0); };
+        const q = db.transaction('assets').objectStore('assets').getAllKeys(); /* keys starting with # are the scene, not files */
+        q.onsuccess = () => { db.close(); res(q.result.filter(k => !String(k).startsWith('#')).length); }; q.onerror = () => { db.close(); res(0); };
       };
       r.onerror = () => res(0);
     } catch (e) { res(0); }
@@ -4486,13 +4486,13 @@ check('compare takes: Cancel stops the render, puts the scene back and unlocks t
 check('compare takes: an autosave that is due is written before the scenes are swapped, and none is written while they are', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await takeCmd(p, 'newtake'); await settle(p, 700);
-  await p.evaluate(() => { window.__sv = []; const o = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'shotref.autosave') { const s = JSON.parse(v).state; window.__sv.push([s.takeId, s.objects.length]); } return o.apply(this, arguments); }; });
+  await p.evaluate(() => { window.__svFrom = window.__shotref.autosaveWrites.length; });
   await addBoxes(p, 3);
   const n = await nObj(p), id = (await stateOf(p)).takeId;
   await takeCmd(p, 'compare');
   await p.waitForFunction(() => !document.querySelector('#cmpView').hidden, null, { timeout: 30000 });
   await settle(p, 900);
-  const sv = await p.evaluate(() => window.__sv);
+  const sv = await p.evaluate(() => window.__shotref.autosaveWrites.slice(window.__svFrom));
   ok(sv.length >= 1 && sv.every(x => x[0] === id && x[1] === n), 'autosave wrote another scene: ' + JSON.stringify(sv) + ' expected ' + id + '/' + n);
   noErrors(p);
 });
@@ -4980,7 +4980,7 @@ check('embed hook: a published page can start with its own project and message, 
   ok(await p.evaluate(() => document.querySelector('#mStart').classList.contains('hidden')), 'the starter sets opened over the demo');
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await settle(p, 800);
-  ok(await p.evaluate(() => localStorage.getItem('shotref.autosave.demo1') !== null && localStorage.getItem('shotref.autosave') === null), 'autosave should use the key shotref.autosave.demo1');
+  ok(await p.evaluate(async () => (await window.__shotref.readAutosave()).from === 'idb' && localStorage.getItem('shotref.autosave') === null && (await indexedDB.databases()).some(d => d.name === 'shotref-demo1')), 'autosave should use the database shotref-demo1');
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 600);
   ok(await nObj(p) === 3, 'a reload should bring back the visitor\'s own edit, not the demo: ' + await nObj(p));
   noPageErrors(p);
@@ -5033,7 +5033,7 @@ check('recent projects: out of space drops the oldest copies and retries once, a
   const r = await idbRows(p);
   ok(r.rows.length < 7 && r.rows.some(x => x.id !== 'old0' && x.name !== 'Old 5') && !r.rows.some(x => x.id === 'old0'), 'oldest not dropped: ' + r.rows.map(x => x.id));
   ok(r.assets.includes(P), 'the photo is missing from the autosave store');
-  ok(await p.evaluate(() => !!localStorage.getItem('shotref.autosave')), 'no autosave');
+  ok(await p.evaluate(async () => !!(await window.__shotref.readAutosave()).raw), 'no autosave');
   noPageErrors(p);
 });
 check('settings: the title is visible at 1440 x 900, and the embed hook falls back to a fixed key', async ({ open, freshContext }) => {
@@ -5043,7 +5043,7 @@ check('settings: the title is visible at 1440 x 900, and the embed hook falls ba
   const fc = await freshContext({ firstLaunch: true });
   await fc.ctx.addInitScript(() => { window.__SHOTREF_EMBED__ = { key: '!!!', project: { app: 'ShotRef', version: 1, state: { camera: { base: { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [], settings: {} } } }; });
   const q = await fc.open(); await q.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); }); await settle(q, 800);
-  ok(await q.evaluate(() => localStorage.getItem('shotref.autosave') === null && localStorage.getItem('shotref.autosave.embed') !== null), 'fallback key not used');
+  ok(await q.evaluate(async () => localStorage.getItem('shotref.autosave') === null && !!(await window.__shotref.readAutosave()).raw && (await indexedDB.databases()).some(d => d.name === 'shotref-embed')), 'fallback key not used');
   noPageErrors(q);
 });
 
@@ -5564,7 +5564,7 @@ check('practice: nothing is written while practising', async ({ open }) => {
     const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('shotref.autosave')) window.__w.auto++; return set.call(this, k, v); };
     for (const m of ['put', 'add', 'delete', 'clear']) { const o = IDBObjectStore.prototype[m]; IDBObjectStore.prototype[m] = function () { window.__w.idb++; return o.apply(this, arguments); }; }
   });
-  const raw0 = await p.evaluate(() => localStorage.getItem('shotref.autosave'));
+  const raw0 = await p.evaluate(async () => (await window.__shotref.readAutosave()).raw);
   const before = await practiceSnap(p), rw = await p.evaluate(() => window.__shotref.recentStats.writes);
   ok(await practiceStart(p), 'the practice tour did not start');
   await practiceEdit(p);
@@ -5577,7 +5577,7 @@ check('practice: nothing is written while practising', async ({ open }) => {
   ok(w.rw === rw, 'a Recent projects entry was written during practice');
   ok(JSON.stringify(w.info) === JSON.stringify(before.doc), 'the unsaved mark or file name changed during practice: ' + JSON.stringify(w.info));
   await p.keyboard.press('Escape'); await settle(p, 1000);
-  ok(await p.evaluate(() => localStorage.getItem('shotref.autosave')) === raw0, 'the autosave record changed');
+  ok(await p.evaluate(async () => (await window.__shotref.readAutosave()).raw) === raw0, 'the autosave record changed');
   practiceSame(before, await practiceSnap(p), 'after');
   noErrors(p);
 });
@@ -6032,10 +6032,11 @@ const idbKeys = p => p.evaluate(() => new Promise(res => { const r = indexedDB.o
 const slowRestore = async (freshContext, fixtures) => {
   const fc = await freshContext();
   await fc.ctx.addInitScript(`(() => { let d = 0; try { d = Number(sessionStorage.getItem('idbDelay') || 0); } catch (e) { }
-    if (!d) return; const o = IDBFactory.prototype.open;
-    IDBFactory.prototype.open = function (...a) { const rq = o.apply(this, a); let cb = null;
-      Object.defineProperty(rq, 'onsuccess', { configurable: true, set(f) { cb = f; }, get() { return cb; } });
-      rq.addEventListener('success', ev => setTimeout(() => cb && cb.call(rq, ev), d)); return rq; }; })();`);
+    if (!d) return; const o = IDBDatabase.prototype.transaction; let n = 0;
+    /* boot reads the stored scene first (left alone); the photo read after it finishes late */
+    IDBDatabase.prototype.transaction = function (...a) { const tx = o.apply(this, a); if (a[1] === 'readwrite' || n++ < 1) return tx; let cb = null;
+      Object.defineProperty(tx, 'oncomplete', { configurable: true, set(f) { cb = f; }, get() { return cb; } });
+      tx.addEventListener('complete', ev => setTimeout(() => cb && cb.call(tx, ev), d)); return tx; }; })();`);
   const p = await fc.open(); await settle(p, 300);
   await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
   await p.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset);
@@ -7184,7 +7185,7 @@ check('guidance: the Start window lists seven sets in order, each with its pictu
 check('guidance: opening and closing the Start window leaves the scene, undo, autosave and Recent projects alone', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   await p.evaluate(() => { const S = window.__shotref; S.addObject('car'); S.changed(true, true); }); await settle(p, 1800);
-  const snap = () => p.evaluate(() => { const S = window.__shotref; let a = null; try { a = localStorage.getItem('shotref.autosave'); } catch (e) { } return { lights: JSON.stringify(S.lights()), sky: JSON.stringify(S.sky()), sun: JSON.stringify(S.sunInfo()), st: JSON.stringify(S.stateForSave()), hist: S.history.length, at: S.history.at, auto: a, writes: S.recentStats.writes, views: S.state.objects.map(o => S.viewOf(o.id).p.join() + ':' + S.viewOf(o.id).size.join()).join('|'), ed: S.editCamPos().join() }; });
+  const snap = () => p.evaluate(async () => { const S = window.__shotref; const a = (await S.readAutosave()).raw; return { lights: JSON.stringify(S.lights()), sky: JSON.stringify(S.sky()), sun: JSON.stringify(S.sunInfo()), st: JSON.stringify(S.stateForSave()), hist: S.history.length, at: S.history.at, auto: a, writes: S.recentStats.writes, views: S.state.objects.map(o => S.viewOf(o.id).p.join() + ':' + S.viewOf(o.id).size.join()).join('|'), ed: S.editCamPos().join() }; });
   const a = await snap();
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   await p.waitForFunction(() => document.querySelectorAll('#startGrid .pic img').length === 6, null, { timeout: 3000 });
@@ -8589,7 +8590,7 @@ check('still: drawing small pictures never touches the live scene, undo or autos
   await p.evaluate(() => window.__shotref.loadStarter('walktalk')); await settle(p, 500);
   await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('camera'); for (let i = 0; i < 8; i++) { S.state.camera.base.f = 30 + i * 3; S.changed(true, true); S.setT(i * 0.4); S.still.take(); } S.setT(1.3); });
   await waitThumbs(p); await settle(p, 1000);
-  await p.evaluate(() => { window.__collect = () => { const S = window.__shotref; return JSON.stringify({ at: S.history.at, n: S.history.length, dirty: S.docInfo().dirty, rebuilds: S.rebuilds, auto: localStorage.getItem('shotref.autosave'), state: S.state, T: S.T, sel: S.selected, view: S.view,
+  await p.evaluate(() => { window.__collect = () => { const S = window.__shotref; return JSON.stringify({ at: S.history.at, n: S.history.length, dirty: S.docInfo().dirty, rebuilds: S.rebuilds, auto: S.autosaveWrites.length, state: S.state, T: S.T, sel: S.selected, view: S.view,
     poses: S.state.objects.map(o => ({ id: o.id, v: S.viewOf(o.id), rig: S.rig(o.id) })), seen: [S.project(0, 1, 0), S.project(2, 0.5, -1)], lights: S.lights(), sky: S.sky() }); }; });
   /* the render style changes without an edit, so every small picture is drawn again and nothing else happens */
   const r0 = await p.evaluate(() => { const S = window.__shotref, old = S.still.pics().map(f => S.still.thumb(f.id)); S.state.settings.style = 'clay'; return { old, before: window.__collect(), left: S.still.thumbsLeft() }; });
@@ -9676,7 +9677,7 @@ check('still: in Still mode the mark note, the turn ring message and the Eyeline
 check('still: the quick tour switch to Video is never written: autosave, Save, Recent and a reload mid-tour all keep Still', async ({ open }) => {
   const p = await open(); await settle(p, 500);
   await tourStillSetup(p); await settle(p, 800);
-  const stored = () => p.evaluate(() => { const r = JSON.parse(localStorage.getItem('shotref.autosave') || 'null'); return r && r.state ? { still: r.state.still === true, n: (r.state.frames || []).length } : null; });
+  const stored = () => p.evaluate(async () => { const r = JSON.parse((await window.__shotref.readAutosave()).raw || 'null'); return r && r.state ? { still: r.state.still === true, n: (r.state.frames || []).length } : null; });
   ok(await p.evaluate(() => !!window.__shotref.startTour('basic')), 'the tour did not start'); await settle(p, 900); /* longer than the autosave timer */
   const d = await p.evaluate(() => { const S = window.__shotref; S.flushAutosave && S.flushAutosave(); return { live: S.state.still === true, save: S.stateForSave().still === true, text: JSON.parse(S.projectText()).state.still === true }; });
   ok(!d.live && d.save && d.text, 'during the tour: ' + JSON.stringify(d));
@@ -15492,4 +15493,97 @@ check('duplicating a seated person makes a copy that stands on the floor beside 
   for (const [id, c] of Object.entries(r)) ok(c.copy && !c.seated && c.pose !== 'sit' && c.parent === null && c.y === 0, id + ': the copy should stand on the floor, free: ' + JSON.stringify(c));
   ok(r.rider.x > 4, 'the copy of the car rider should stand by the car, not at the middle of the world: ' + JSON.stringify(r.rider));
   noPageErrors(p);
+});
+
+/* ======================= audit batch 2: autosave ======================= */
+check('autosave: a project bigger than localStorage holds is autosaved in IndexedDB and comes back after a reload', async ({ open }) => {
+  const p = await open(); await settle(p, 800);
+  const n = await p.evaluate(() => {
+    const S = window.__shotref, pad = 'x'.repeat(100000);
+    S.state.frames = Array.from({ length: 70 }, (_, i) => ({ id: 'pic' + i, t: 0, snap: JSON.stringify({ objects: S.state.objects, pad: pad + i }) }));
+    S.changed(true); return JSON.stringify(S.stateForSave()).length;
+  });
+  ok(n > 6e6, 'setup: the project is only ' + n + ' characters');
+  await settle(p, 2500);
+  const a = await p.evaluate(async () => { const r = await window.__shotref.readAutosave(); return { from: r.from, len: r.raw ? r.raw.length : 0, ls: localStorage.getItem('shotref.autosave'), kept: window.__shotref.autosaveKept(), toast: document.querySelector('#toast').textContent }; });
+  ok(a.from === 'idb' && a.len > 6e6 && a.ls === null && a.kept === 'ok', 'not autosaved in IndexedDB: ' + JSON.stringify({ ...a, toast: undefined }));
+  ok(!/autosave/i.test(a.toast), 'a warning showed: ' + a.toast);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  ok(await p.evaluate(() => (window.__shotref.state.frames || []).length) === 70, 'the 70 pictures did not come back after the reload');
+  noErrors(p);
+}, { timeout: 90000 });
+
+check('autosave: an old autosave in localStorage restores and then moves to IndexedDB', async ({ freshContext }) => {
+  const st = JSON.stringify({ v: 2, assetIds: [], assets: {}, state: { camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [{ id: 'old1', type: 'box', name: 'Old box', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [] }] } });
+  const fc = await freshContext();
+  await fc.ctx.addInitScript(r => { try { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem('shotref.autosave', r); } } catch (e) { } }, st);
+  const p = await fc.open();
+  ok(await p.evaluate(() => window.__shotref.state.objects.some(o => o.id === 'old1')), 'the old autosave did not restore');
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); }); await settle(p, 1200);
+  const a = await p.evaluate(async () => { const r = await window.__shotref.readAutosave(); return { from: r.from, ls: localStorage.getItem('shotref.autosave'), n: r.raw ? JSON.parse(r.raw).state.objects.length : -1 }; });
+  ok(a.from === 'idb' && a.ls === null && a.n === 2, 'the autosave did not move to IndexedDB: ' + JSON.stringify(a));
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) === 2, 'the moved autosave did not restore');
+  noErrors(p);
+});
+
+check('autosave: when nothing can be stored, one red message says so and leaving the page asks first', async ({ open }) => {
+  const p = await open(); await settle(p, 800);
+  await p.evaluate(() => {
+    const full = () => { throw new DOMException('full', 'QuotaExceededError'); };
+    const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, k) { if (k === '#autosave') full(); return put.apply(this, arguments); };
+    const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k) { if (String(k).startsWith('shotref.autosave')) full(); return set.apply(this, arguments); };
+    const S = window.__shotref; S.addObject('box'); S.changed(true);
+  });
+  await p.waitForFunction(() => /too big to autosave/i.test(document.querySelector('#toast').textContent), null, { timeout: 4000 })
+    .catch(async () => { throw new Error('no warning (toast: "' + await p.textContent('#toast') + '")'); });
+  ok(await p.evaluate(() => window.__shotref.autosaveKept() === 'failed' && window.__shotref.leaveUnsafe()), 'the failed autosave is not known');
+  const left = await p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+  ok(left, 'leaving the page does not ask first');
+  await p.evaluate(() => { document.querySelector('#toast').textContent = ''; const S = window.__shotref; S.addObject('box'); S.changed(true); });
+  await settle(p, 1200);
+  ok(!/autosave/i.test(await p.textContent('#toast')), 'the warning showed again: ' + await p.textContent('#toast'));
+  noPageErrors(p);
+});
+
+check('autosave: turned off, it forgets the last autosave, a reload starts fresh, and leaving with unsaved work asks first', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); }); await settle(p, 1000);
+  const n = await nObj(p);
+  const leaving = () => p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+  ok(await p.evaluate(async () => !!(await window.__shotref.readAutosave()).raw) && !await leaving(), 'setup: autosaved work should not ask before leaving');
+  await openSettings(p); await setPrefUI(p, 'autosave', false); await p.keyboard.press('Escape'); await settle(p, 500);
+  ok(await p.evaluate(async () => (await window.__shotref.readAutosave()).raw === null), 'the autosave is still stored');
+  ok(await leaving(), 'leaving unsaved work with Autosave off does not ask first');
+  p.on('dialog', d => d.accept());
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500);
+  ok(await nObj(p) !== n && !/Restored/.test(await p.textContent('#toast')), 'the last autosave came back with Autosave off');
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); }); await settle(p, 1000);
+  ok(await p.evaluate(async () => (await window.__shotref.readAutosave()).raw === null), 'an edit was autosaved with Autosave off');
+  noErrors(p);
+});
+
+check('autosave: a second tab of the same project gets its own Recent projects entry', async ({ open }) => {
+  const a = await open(); await settle(a, 300);
+  await a.evaluate(() => { const S = window.__shotref; S.state.meta = { id: 'proj1', name: 'Two tabs' }; S.addObject('box'); S.changed(true); }); await settle(a, 1000);
+  const b = await open();
+  await b.waitForFunction(() => /another tab/i.test(document.querySelector('#toast').textContent), null, { timeout: 4000 })
+    .catch(async () => { throw new Error('tab B shows no warning (toast: "' + await b.textContent('#toast') + '")'); });
+  const ids = [await a.evaluate(() => window.__shotref.recentId()), await b.evaluate(() => window.__shotref.recentId())];
+  ok(ids[0] === 'proj1' && ids[1] !== 'proj1' && (await b.evaluate(() => window.__shotref.state.meta.id)) === 'proj1', 'recent ids: ' + JSON.stringify(ids));
+  ok(await a.evaluate(() => window.__shotref.saveRecentNow()) && await b.evaluate(() => window.__shotref.saveRecentNow()), 'a Recent entry was not stored');
+  const rows = (await idbRows(a)).rows.map(r => r.id);
+  ok(rows.includes(ids[0]) && rows.includes(ids[1]), 'both tabs should be in Recent projects: ' + JSON.stringify(rows));
+  noErrors(a); noErrors(b);
+});
+
+check('autosave: an edit made just before the page reloads is not lost', async ({ open }) => {
+  const p = await open(); await settle(p, 1000);
+  for (let i = 0; i < 3; i++) {
+    const n = await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); return S.state.objects.length; });
+    await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+    ok(await nObj(p) === n, 'round ' + (i + 1) + ': the edit was lost (' + await nObj(p) + ' items, want ' + n + ')');
+    if (i === 1) await settle(p, 1500); /* once with the IndexedDB copy settled in between */
+  }
+  noErrors(p);
 });
