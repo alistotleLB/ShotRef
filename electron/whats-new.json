@@ -1,5 +1,11 @@
 [
   {
+    "version": "1.9.2",
+    "items": [
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.9.1",
     "items": [
       "General performance and stability improvements."
