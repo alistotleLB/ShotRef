@@ -26,6 +26,8 @@ Ali is not a coder: report in plain words, one line per step. Stop and ask at ev
 
 Show Ali the What's new items and **ASK**: "Ship with these words?"
 
+- Nothing personal (Ali's rule, 2026-12-04): no personal files (his footage, photos, projects, documents) and no personal email addresses in the installers, release files, README, screenshots, notes or commits. Check `build.files` in package.json, `git log --format=%ae | sort -u` (only the GitHub no-reply address), and `git grep -i -E "@(gmail|outlook|hotmail|yahoo|icloud)\."` prints nothing.
+
 ## 2. Tests (full suite, the one time it is required)
 
 - `npm run build && npm test` (about 9 min, run in the background), then `npm run test:desktop`.
