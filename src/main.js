@@ -27,6 +27,8 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * T, playing, view, selected,  playhead: setTime; playing: setPlaying; view: setView; selected ('camera', 'target', 'sun' or an object id), selIds: select, sanitizeSel; pipOn: #bPip;
  *   pipOn, editRev, ...Dirty     editRev counts edits: changed, quietChange; uiDirty/propsDirty ask frame() to rebuild lists/panel
  * hist, hi                       undo snapshots and position: pushHistory, undo, redo, replaceProject, enterPractice/leavePractice
+ * histId, histSeq               a lasting id per undo step (the assistant's "Undo this"): pushHistory, replaceProject, enterPractice/leavePractice
+ * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
  * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
  * tourStill                      true while a quick tour that started in Still mode shows the Video screen: stateForSave() writes still: true then (set and cleared in startTour; replaceProject reads it)
@@ -6846,7 +6848,7 @@ function zipStore(files) {
 async function whileLocked(fn) {
   if (practicing) return endPracticeFirst(() => whileLocked(fn));
   exporting = true; lockedRun = true; setExportLock(true);
-  try { return await fn(); } finally { exporting = false; lockedRun = false; setExportLock(false); requestRender(); }
+  try { return await fn(); } finally { exporting = false; lockedRun = false; setExportLock(false); if (aiCommitLater && !practicing) aiCommitNow(); requestRender(); }
 }
 let lockedRun = false; /* whileLocked's own work is running: withPic may show a picture under its lock */
 /* the first, middle and last frame as PNG plus the prompt, in one zip */
@@ -8194,6 +8196,7 @@ function leavePractice() {
   } catch (e) { console.error('ShotRef: could not show the real scene again', e); }
   if (snapLive > snapPruneAt) pruneSnapPool();
   autosave(); /* always: a write asked for before or during practice may not have run or may have missed files */
+  if (aiCommitLater) aiCommitNow();
   requestRender();
   return true;
 }
@@ -8737,6 +8740,7 @@ function aiPoseAt(o, pose, t) {
   }
   list.push(act); setActs(o, list);
 }
+let aiCommitLater = false; /* an answer's edits waiting for the practice stage or an export to end (aiCommitNow) */
 const aiEngine = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
@@ -8761,11 +8765,17 @@ const aiEngine = createEngine({
   show() { syncScene(); sanitizeSel(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender(); },
   busy: () => practicing ? 'The practice stage is showing: ask the user to finish the tour first.' : exporting ? 'An export is running: wait until it ends.' : rec ? 'A camera move is being recorded.' : placing || pathMode ? 'The user is placing something or drawing a path: ask them to finish first.' : null,
   commit() {
-    clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
-    syncScene(); sanitizeSel(); applyEnv(); updateGizmo(); pathRev = -1;
-    changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
+    /* the practice stage or an export took over while an answer was building: its edits are on the real scene, so they become an undo step when that ends */
+    if (practicing || exporting) { aiCommitLater = true; return; }
+    aiCommitNow();
   },
 });
+function aiCommitNow() {
+  aiCommitLater = false;
+  clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
+  syncScene(); sanitizeSel(); applyEnv(); updateGizmo(); pathRev = -1;
+  changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
+}
 /* the conversation (step 2's chat window drives it; tests drive it through __shotref.ai.agent()) */
 const aiAgent = createAgent({ engine: aiEngine, send: (req, onText) => platform.ai.send(req, onText), system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText });
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */

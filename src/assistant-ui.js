@@ -76,7 +76,7 @@ export function createAssistantUI(host) {
   const { agent, ai } = host;
   let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = null /* the photo waiting in the box */, project = host.projectKey();
   let run = null; /* the answer being built: { list, count } */
-  let wasBlocked = false, busyTimer = null;
+  let wasBlocked = false, busyTimer = null, resetAfter = false;
 
   /* ---- launcher (top bar) ---- */
   const lText = el('span', { text: 'Assistant' }), lIcon = icon('chat'), lDot = el('span.aiDot', { hidden: true, 'aria-hidden': 'true' });
@@ -114,7 +114,7 @@ export function createAssistantUI(host) {
   /* ---- open, hide ---- */
   async function show() {
     pop.hidden = false; open = true; unseen = false; place(); paintLauncher();
-    if (!view) await setView();
+    if (view !== 'chat') await setView(); /* a key saved in Settings meanwhile */
     if (view === 'chat') setTimeout(() => box.focus(), 0);
   }
   function hide() { open = false; pop.hidden = true; paintLauncher(); if (pop.contains(document.activeElement)) launcher.focus(); }
@@ -210,22 +210,22 @@ export function createAssistantUI(host) {
     if (ok) L.done++; else L.bad++;
     L.sub.textContent = L.done + (L.done === 1 ? ' change' : ' changes');
   }
-  function closeList(L, res) {
+  function closeList(L, res, moved) {
     L.now.remove();
     const stopped = !res.ok && (res.code === 'cancelled' || res.code === 'rounds' || res.built);
-    L.head.textContent = stopped ? 'Stopped' : res.ok ? 'Built' : 'Not built';
+    L.head.textContent = stopped ? 'Stopped' : res.built ? 'Built' : 'Not built';
     L.sub.textContent = res.built ? L.done + (L.done === 1 ? ' change' : ' changes') + ' · one undo step' : 'nothing changed';
-    if (res.built && agent.lastStep != null) {
+    if (res.built && agent.lastStep != null && !moved) {
       const step = agent.lastStep;
-      const u = el('button.aiQuiet', { type: 'button', on: { click: () => { if (host.historyAt() === step) { host.undo(); refreshUndo(); box.focus(); } } } }, icon('undo'), 'Undo this');
+      const u = el('button.aiQuiet', { type: 'button', on: { click: () => { if (!agent.busy && host.historyAt() === step) { host.undo(); refreshUndo(); box.focus(); } } } }, icon('undo'), 'Undo this');
       u.dataset.step = '1'; u._step = step;
       L.ft.append(u); L.ft.hidden = false; refreshUndo();
     }
   }
   function refreshUndo() {
     for (const u of thread.querySelectorAll('.aiFt button')) {
-      const ok = host.historyAt() === u._step;
-      u.disabled = !ok; u.title = ok ? 'Undo everything this answer built' : 'Undo the later changes first';
+      const ok = !agent.busy && host.historyAt() === u._step;
+      u.disabled = !ok; u.title = ok ? 'Undo everything this answer built' : agent.busy ? 'Wait for this answer to finish' : 'Undo the later changes first';
     }
   }
 
@@ -265,10 +265,12 @@ export function createAssistantUI(host) {
     startThread();
     for (const c of thread.querySelectorAll('.aiChips')) c.remove(); /* an answered question's choices go */
     if (!again) meBubble(text, img);
+    const bubble = again ? null : thread.lastElementChild;
     const turn = el('div.aiAi'); thread.append(turn);
     const pre = el('div.aiTxt', { hidden: true }); turn.append(pre);
     let cur = pre, buf = '', L = null;
     run = { get count() { return L ? L.done : 0; } };
+    const n0 = agent.messages.length, proj = project;
     setBusy(true); scroll();
     const images = img ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.b64 } }] : undefined;
     const res = await agent.ask(text || 'Build a scene from this photo.', {
@@ -285,19 +287,26 @@ export function createAssistantUI(host) {
       },
     });
     run = null;
-    if (L) closeList(L, res);
+    const moved = proj !== project || resetAfter; /* another project opened meanwhile: nothing here to undo */
+    if (L) closeList(L, res, moved);
     if (res.ok) paintText(cur, res.text, false);
     else {
       paintText(cur, buf, false);
-      if (res.code === 'cancelled' || res.code === 'rounds') {
+      if (res.code === 'cancelled' && !res.built && agent.messages.length === n0 && bubble && !again) {
+        /* stopped before any answer: the message was never sent, so it goes back into the box */
+        bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (img && !pending) restorePending(img);
+      } else if (res.code === 'cancelled' || res.code === 'rounds') {
         turn.append(el('p.aiNote', { text: res.code === 'rounds' ? 'I hit my step limit, so I stopped there. What\'s built stays, or undo it in one go.' : 'Stopped. ' + (res.built ? 'What\'s built stays.' : 'Nothing on the stage changed.') }));
       } else {
         if (res.code === 'nokey') { setBusy(false); view = null; return setView(); }
-        turn.append(errorCard(res, () => send(text, img, true)));
+        /* part of it was answered (and maybe built): carry on from there instead of asking for it all again */
+        const partial = agent.messages.length > n0;
+        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, img, true)));
       }
     }
-    if (!turn.querySelector('.aiTxt:not([hidden]), .aiList, .aiErr, .aiNote')) turn.remove();
+    if (turn.isConnected && !turn.querySelector('.aiTxt:not([hidden]), .aiList, .aiErr, .aiNote')) turn.remove();
     setBusy(false);
+    if (resetAfter) { resetAfter = false; newChat('New project, new chat.'); }
     if (!open) unseen = true;
     paintLauncher(); refreshUndo(); scroll();
     if (open) box.focus();
@@ -326,13 +335,11 @@ export function createAssistantUI(host) {
       const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
       c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
       const url = c.toDataURL('image/jpeg', 0.85);
-      pending = { url, b64: url.slice(url.indexOf(',') + 1), name: f.name || 'photo' };
-      att.replaceChildren(el('img', { src: url, alt: '' }), el('span.aiNote', { text: pending.name }),
-        el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x')));
-      att.hidden = false;
+      restorePending({ url, b64: url.slice(url.indexOf(',') + 1), name: f.name || 'photo' });
       if (view === 'chat') { const e = thread.querySelector('.aiEmpty'); if (e) startThread(); box.focus(); }
     } catch (e) { host.toast('Couldn\'t read that photo.', null, 'bad'); }
   }
+  function restorePending(img) { pending = img; att.replaceChildren(el('img', { src: img.url, alt: '' }), el('span.aiNote', { text: img.name || 'photo' }), el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x'))); att.hidden = false; }
   function clearPending() { pending = null; att.hidden = true; att.replaceChildren(); }
   file.addEventListener('change', () => { takePhoto(file.files && file.files[0]); file.value = ''; });
   const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
@@ -369,13 +376,14 @@ export function createAssistantUI(host) {
   }
   function tick() {
     const blocked = host.blocked();
+    if (blocked && agent.busy) stop(); /* the tour, practice stage or an export takes over the scene: the answer ends here */
     if (blocked && open) { wasBlocked = true; pop.hidden = true; }
     else if (!blocked && wasBlocked) { wasBlocked = false; if (open) { pop.hidden = false; place(); } }
     launcher.disabled = blocked;
     const p = host.projectKey();
     if (p !== project) {
       project = p;
-      if (agent.busy) stop();
+      if (agent.busy) { stop(); resetAfter = true; }
       else if (thread.querySelector('.aiMe')) newChat('New project, new chat.');
       else if (!ctx.hidden) ctx.textContent = host.contextLine();
     } else if (!ctx.hidden) ctx.textContent = host.contextLine();

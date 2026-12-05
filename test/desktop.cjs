@@ -962,6 +962,17 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiErr'), null, { timeout: 8000 });
     const e = await page.evaluate(() => ({ card: document.querySelector('#assistant .aiErr').innerText, n: window.__shotref.ai.agent().messages.length }));
     ok(/Couldn't reach Anthropic/.test(e.card) && /Nothing on the stage changed/.test(e.card) && /Try again/.test(e.card) && e.n === n0, 'offline: ' + JSON.stringify(e) + ' before ' + n0);
+    /* Stop before any answer: the message was never sent, so it goes back into the box */
+    await app.evaluate(() => { globalThis.__shotrefAiClient.beta.messages.stream = () => { let rej; const p = new Promise((_, r) => { rej = r; }); return { on: () => {}, abort: () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, finalMessage: () => p }; }; });
+    const bubbles0 = await page.evaluate(() => document.querySelectorAll('#assistant .aiMe').length);
+    await page.locator('#assistant textarea').fill('a couple argues'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__shotref.ai.agent().busy);
+    const midUndo = await page.evaluate(() => [...document.querySelectorAll('#assistant .aiFt button')].every(b => b.disabled));
+    ok(midUndo, 'Undo this stayed usable while another answer was building');
+    await page.locator('#assistant .aiStop').click();
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 8000 });
+    const st = await page.evaluate(() => ({ box: document.querySelector('#assistant textarea').value, n: document.querySelectorAll('#assistant .aiMe').length }));
+    ok(st.box === 'a couple argues' && st.n === bubbles0, 'Stop before an answer: ' + JSON.stringify(st));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });

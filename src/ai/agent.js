@@ -58,7 +58,9 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
       }
       return { ok: false, code: 'rounds', error: 'The assistant took too many steps and stopped. What it built so far is kept.', text: said, built };
     } finally {
-      if (engine.finish()) { built = true; lastStep = engine.step(); }
+      /* lastStep only when this answer really made a new undo step (a change back to how things were makes none) */
+      const before = engine.step();
+      if (engine.finish()) { built = true; const s = engine.step(); lastStep = s !== before ? s : null; }
       busy = false;
     }
   }

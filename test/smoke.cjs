@@ -15839,6 +15839,13 @@ check('AI agent: runs the tool loop with a stand-in for the API, answers every c
   /* nothing answered: the message is taken back, so trying again doesn't send it twice */
   const r3 = await p.evaluate(async () => { const ag = window.__shotref.ai.agentWith(async () => ({ ok: false, code: 'busy', error: 'busy' })); const a = await ag.ask('x'); const b = await ag.ask('x'); return { a: a.code, b: b.code, n: ag.messages.length }; });
   ok(r3.a === 'busy' && r3.b === 'busy' && r3.n === 0, 'a request nobody answered stayed in the conversation: ' + JSON.stringify(r3));
+  /* an answer that ends where it started makes no undo step, so it offers none to undo */
+  const r4 = await p.evaluate(async () => {
+    const S = window.__shotref, h0 = S.history.at; let n = 0;
+    const ag = S.ai.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'add_items', input: { items: [{ type: 'box', name: 'Gone box', x: 3, z: 3 }] } }, { type: 'tool_use', id: 'b', name: 'remove_items', input: { ids: ['Gone box'] } }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }));
+    const res = await ag.ask('nothing'); return { step: S.history.at - h0, last: ag.lastStep, res };
+  });
+  ok(r4.step === 0 && r4.last === null, 'a no-change answer offered an Undo this: ' + JSON.stringify(r4));
   noErrors(p);
 });
 
