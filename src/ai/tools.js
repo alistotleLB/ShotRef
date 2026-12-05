@@ -36,7 +36,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'look_through_camera',
-    description: 'See the shot: renders the camera\'s picture at time t (seconds, default the current time) and returns it, with where each person lands in the frame (top (the head, or the hands when raised), feet, left and right edges, as % of the frame from the top-left; "out of frame" or "hidden behind" when so). Use it after building or moving the camera to check the framing, and when matching a photo: with_photo "overlay" lays the person\'s last photo over your frame at half strength, "side" puts the two side by side. Compare, then fix the camera (height, aim, lens) and people (place, turn, pose) and look again. With strip true (t and with_photo are ignored) it returns the shot over time instead: numbered frames at the start, each camera key and the end in one picture (9 at most; thorough true gives 16, evenly spread), with where each person lands in each. Every frame of the shot is also checked without pictures for people leaving or entering the frame, walking into each other or into things, sudden jumps and the camera inside something, and the strip includes those moments; use it after building anything that moves (a path, an action, a camera move) to check the motion and framing all the way through. Look at most 4 times per answer.',
+    description: 'See the shot: renders the camera\'s picture at time t (seconds, default the current time) and returns it, with where each person lands in the frame (top (the head, or the hands when raised), feet, left and right edges, as % of the frame from the top-left, and which way they face: the camera, away, screen left or right; "out of frame" or "hidden behind" when so), and any measured framing problem (a subject\'s head cut off or lost under empty space, the frame\'s bottom edge at their ankles, knees or neck, a slightly tilted horizon). Use it after building or moving the camera to check the framing, and when matching a photo: with_photo "overlay" lays the person\'s last photo over your frame at half strength, "side" puts the two side by side. Compare, then fix the camera (height, aim, lens) and people (place, turn, pose) and look again. With strip true (t and with_photo are ignored) it returns the shot over time instead: numbered frames at the start, each camera key and the end in one picture (9 at most; thorough true gives 16, evenly spread), with where each person lands in each. Every frame of the shot is also measured without pictures, and the problems are listed with their times: framing (heads cut off, too much headroom, the frame cutting a joint, no room ahead of a moving person, people entering or leaving the frame), eyelines (someone talking who faces away from their partner, a subject with their back to the camera all shot), people (walking into each other or into things, jumps, a walk or run at the wrong speed, sliding without steps, impossible turns), vehicles (far too fast, moving sideways or backwards) and the camera (inside something, under the floor, lurching, snapping round a corner, panning faster than an operator, a slightly tilted horizon); the strip includes those moments; use it after building anything that moves (a path, an action, a camera move) to check the motion and framing all the way through. Look at most 4 times per answer.',
     input_schema: { type: 'object', properties: { t: { type: 'number' }, with_photo: { type: 'string', enum: ['none', 'overlay', 'side'] }, strip: { type: 'boolean' }, thorough: { type: 'boolean' } }, additionalProperties: false },
   },
   {
@@ -80,7 +80,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars drive along the path. Give one point to just hold a place; an empty list removes the path.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give one point to just hold a place; an empty list removes the path.',
     input_schema: {
       type: 'object',
       properties: {
@@ -150,10 +150,14 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_scene',
-    description: 'Shot length, light and frame shape. light: studio, day, overcast, sunset or night. aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9.',
+    description: 'Shot length, light, sky and frame shape. light is the preset: studio, day, overcast, sunset or night; it brings its own sun and clouds, and the other light fields then change those (in one call, or later). clouds: how much of the sky they cover. cloud_look: fluffy (fair weather), wispy (high, thin), flat (a grey layer) or storm (heavy, dark). time_of_day: the hour, 5 to 20, sets the sun\'s height, colour and strength (7 or 18.5 for a low golden sun, 12 for high noon); not for studio or night. sun_from: where the main light stands as the camera sees it at 0 s: front (flat, clear), left or right (side light, shape), back (backlight: rims and silhouettes), top; set it after the camera is placed. aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9.',
     input_schema: {
       type: 'object',
-      properties: { duration: { type: 'number', description: 'Seconds (1 to 120)' }, light: { type: 'string', enum: ['studio', 'day', 'overcast', 'sunset', 'night'] }, aspect: { type: 'string' } },
+      properties: {
+        duration: { type: 'number', description: 'Seconds (1 to 120)' }, light: { type: 'string', enum: ['studio', 'day', 'overcast', 'sunset', 'night'] }, aspect: { type: 'string' },
+        clouds: { type: 'string', enum: ['clear', 'few', 'scattered', 'mostly', 'overcast'] }, cloud_look: { type: 'string', enum: ['fluffy', 'wispy', 'flat', 'storm'] },
+        time_of_day: { type: 'number', description: 'Hour of the day, 5 to 20' }, sun_from: { type: 'string', enum: ['front', 'left', 'right', 'back', 'top'] },
+      },
     },
   },
   {

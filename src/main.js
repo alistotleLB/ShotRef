@@ -2206,7 +2206,7 @@ function syncScene(prune = true) {
 /* ============================== animation apply ============================== */
 let camState = evalCam(0);
 let pilotActive = false;
-function applyAll(t) {
+function applyAll(t, lean = false) { /* lean: no wheels or lamps (the assistant's scan measures places and poses only; a car's wheels cost its whole path so far) */
   const c = evalCam(t), camPos = pilotActive ? shotCam.position.toArray() : c.p; /* where people who look at the camera look */
   for (const o of state.objects) {
     const v = views.get(o.id); if (!v) continue;
@@ -2214,12 +2214,12 @@ function applyAll(t) {
     g.position.fromArray(tr.p);
     g.rotation.set(tr.r[0] * D2R, tr.r[1] * D2R, tr.r[2] * D2R, 'YXZ');
     g.scale.fromArray(tr.s);
-    if (v.person || v.wheels) {
+    if (v.person || (v.wheels && !lean)) {
       const info = personMotion(o, t);
       if (v.person) posePerson(v.person, o, t, info, camPos);
       if (v.wheels) updateWheels(v, o, t, info);
     }
-    if (v.lights) flashLights(v, t);
+    if (v.lights && !lean) flashLights(v, t);
   }
   if (!pilotActive) {
     shotCam.position.fromArray(c.p); shotCam.up.set(0, 1, 0); shotCam.lookAt(c.tg[0], c.tg[1], c.tg[2]);
@@ -8685,6 +8685,7 @@ const fx = v => String(r4(v)), fx3 = a => a.map(v => fx(Math.round(v * 100) / 10
 function aiSceneText() {
   const st = state, se = st.settings, L = [];
   L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.');
+  L.push('Sky and sun: ' + lightLine(evalCam(0), true));
   if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map(x => '"' + x.name + '"' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
   const c = st.camera, b = evalCamRaw(0);
   L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => fx(k.t) + ' s at ' + fx3(k.p) + ' aiming ' + fx3(k.tg) + ' ' + fx(k.f) + ' mm').join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm') + (c.lookAtId && getObj(c.lookAtId) ? ', keeps aiming at ' + getObj(c.lookAtId).name : '') + (c.mount && getObj(c.mount) ? ', mounted on ' + getObj(c.mount).name : '') + '.');
@@ -8752,6 +8753,15 @@ function aiSeat(p, item, pose) {
   p.opts.pose = pose; p.opts.seated = item.id; p.opts.faceTravel = false;
   return null;
 }
+/* the sky and the sun over the light preset (set_scene), as the Sky and Sun panels set them: cloud cover and look, the time of day
+   (sun height, colour and strength), and the side the sun stands on as the shot's camera sees it at 0 s (with a time of day given, that
+   keeps the sun's height). Only fields that exist; no redraw (the engine's show() does that) */
+function aiSetSky({ clouds, look, tod, sunFrom }) {
+  const s = state.settings;
+  if (clouds != null || look != null) s.clouds = cleanClouds({ ...s.clouds, ...(clouds != null ? { cover: COVER.find(c => c[0] === clouds)[1] } : {}), ...(look != null ? { look } : {}) });
+  if (tod != null) { const a = todSun(tod); s.tod = r4(tod); s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; }
+  if (sunFrom != null) { const d = LIGHT_FROM[sunFrom], c = evalCam(0); s.sunAz = Math.round(((Math.atan2(c.p[0] - c.tg[0], c.p[2] - c.tg[2]) * R2D + d[0]) % 360 + 360) % 360); if (tod == null) s.sunEl = d[1]; }
+}
 /* a pose at time t: the starting pose at 0, else a change of action (setPoseAt without its toast and undo step) */
 function aiPoseAt(o, pose, t) {
   t = snapT(t); const eps = 0.5 / state.settings.fps;
@@ -8794,51 +8804,213 @@ function aiShotFrame(r, tt, w, hh) {
       const ctr = box.getCenter(new THREE.Vector3()), head = new THREE.Vector3(ctr.x, box.max.y - (box.max.y - box.min.y) * 0.07, ctr.z), chest = new THREE.Vector3(ctr.x, box.min.y + (box.max.y - box.min.y) * 0.68, ctr.z);
       hidden = [head, chest].every(p => { const h = firstHit(p); return h && h.id && h.id !== o.id && h.d < cam.position.distanceTo(p) - 0.05; });
     }
-    return { name: o.name, top, bottom, left, right, inFrame, hidden };
+    return { name: o.name, top, bottom, left, right, inFrame, hidden, facing: aiFacing(cam, g).words };
   });
   return people;
 }
-/* every moment of the shot checked without pictures (cheap, up to 240 samples): who enters or leaves the frame, people walking into each
-   other or into things, sudden jumps, the camera inside something. Returns [{ t, t1, kind, text }] for the strip to show and the model to read. */
+/* how a person sits in the camera's picture, measured on the line from their feet to the top of their head (standing: their height;
+   sitting or crouching: their box). cam: a camera with its matrices up to date. Returns null when they are behind the lens, else
+   { top (head top, % of the frame height from the top), uTop / uBot (how far up the body the top / bottom edge of the frame cuts it,
+   0 feet to 1 head, null when it doesn't), span (the part of the frame height the visible body fills), x (-1..1 across), low } */
+const AI_LOW = new Set(['crouch', 'duck']);
+const _aiF = new THREE.Vector3(), _aiH = new THREE.Vector3();
+function aiBodyLine(cam, o, g, b, t) {
+  const lay = actLayer(o, t), lowPose = p => sitPose(p) || AI_LOW.has(p), low = lowPose(lay.cur.pose) || !!(lay.prev && lay.w < 1 && lowPose(lay.prev.pose));
+  const cx = (b.min.x + b.max.x) / 2, cz = (b.min.z + b.max.z) / 2, y0 = low ? b.min.y : g.position.y, y1 = low ? b.max.y : y0 + clamp(o.opts.height || 1.75, 0.5, 2.6) * g.scale.y;
+  const F = _aiF.set(cx, y0, cz).applyMatrix4(cam.matrixWorldInverse), H = _aiH.set(cx, y1, cz).applyMatrix4(cam.matrixWorldInverse), near = -cam.near;
+  if (H.z >= near) return null;
+  const e = cam.projectionMatrix.elements, px = e[0], py = e[5], dy = H.y - F.y, dz = H.z - F.z, dx = H.x - F.x;
+  /* the body line meets the frame's top (s 1) or bottom (s -1) edge at u, when that is on the body, in front of the lens and inside the frame's sides */
+  const cut = s => { const d = py * dy + s * dz; if (Math.abs(d) < 1e-9) return null; const u = (-s * F.z - py * F.y) / d, z = F.z + u * dz; return u > 0 && u < 1 && z < near && Math.abs(px * (F.x + u * dx) / -z) <= 1 ? u : null; };
+  const uTop = cut(1), uBot = cut(-1), yTop = py * H.y / -H.z, yFeet = F.z < near ? py * F.y / -F.z : -Infinity;
+  return { top: (1 - yTop) * 50, uTop, uBot, span: (Math.min(1, yTop) - Math.max(-1, yFeet)) / 2, x: px * H.x / -H.z, low };
+}
+/* is this person what the shot is about: the camera aims at them, or at a point near them (within 1.5 m, or a quarter of the aim's distance
+   in a wider shot)? A walk-on in the foreground of a street shot is not, and is framed however the street needs */
+function aiIsSubject(o, g, c) {
+  if (state.camera.lookAtId === o.id) return true;
+  return Math.hypot(g.position.x - c.tg[0], g.position.z - c.tg[2]) <= Math.max(1.5, 0.25 * dist3(c.p, c.tg));
+}
+/* what the measurements say about the framing at one moment: [{ key, text, need (seconds it must last to count in a scan) }].
+   list: [{ o, line (aiBodyLine), subj (aiIsSubject), still }]; only the shot's subjects are judged, and only where the frame shows them from the
+   chest up at least (in a close-up the chest-height point the frame test uses is below the picture) */
+function aiFramingNotes(list) {
+  const out = [], pc = v => Math.round(v) + '%';
+  let roomy = null;
+  for (const { o, line: L, subj, still } of list) {
+    if (!L || !subj || Math.abs(L.x) > 1 || L.span < 0.05 || (L.uTop != null && L.uTop < 0.5)) continue;
+    /* a close shot may crop the hair; the eyes (93% up) never leave the frame, and a shot that shows the waist keeps the whole head */
+    if (L.uTop != null && L.uTop < 0.93) out.push({ key: o.id + ':head', need: 0.5, text: o.name + '\'s head is out of the top of the frame: tilt up or move back' });
+    else if (L.uTop != null && L.uTop < 0.985 && (L.uBot == null || L.uBot < 0.6)) out.push({ key: o.id + ':head', need: 0.5, text: 'The top of the frame cuts into ' + o.name + '\'s head in a shot this wide: leave a little space above the head' });
+    /* the bottom edge at a joint (the rig's ankles are 3% up, knees 27%, the neck 84%) reads as a mistake on someone standing still; mid-shin,
+       mid-thigh, the waist and the chest are the usual cuts. In a scan it must be held 1.5 s: a camera on its way somewhere passes through
+       such a frame (the demo's opening holds one for a second as it sets off) */
+    if (still && !L.low && L.uBot != null && L.uTop == null && L.span >= 0.5) {
+      const j = L.uBot < 0.085 ? 'ankles' : L.uBot > 0.24 && L.uBot < 0.31 ? 'knees' : L.uBot > 0.8 && L.uBot < 0.885 ? 'neck' : null;
+      if (j) out.push({ key: o.id + ':cut', need: 1.5, text: 'The bottom of the frame cuts ' + o.name + ' at the ' + j + ': ' + (j === 'ankles' ? 'show the feet with floor under them, or cut mid-shin' : j === 'knees' ? 'cut mid-thigh or mid-shin, or show the feet' : 'include the shoulders') });
+    }
+    /* headroom is judged on the highest head among the people shown from the waist up or closer */
+    if (L.uBot != null && L.uBot > 0.45 && L.uTop == null && (!roomy || L.top < roomy.top)) roomy = { o, top: L.top };
+  }
+  if (roomy && roomy.top > 30) out.push({ key: 'headroom', need: 1, text: 'Too much empty space above ' + roomy.o.name + '\'s head (' + pc(roomy.top) + ' of the frame; about 10% reads well in a shot this close): tilt down or come closer' });
+  return out;
+}
+/* the framing notes for the picture at the moment the scene is posed at (one look): the people measured as the scan measures them */
+function aiLookNotes(ar, t) {
+  const cam = renderCam.clone(); cam.aspect = ar; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+  const list = persons().filter(o => o.visible !== false && !o.parent && views.get(o.id) && views.get(o.id).group.visible).map(o => {
+    const g = views.get(o.id).group; g.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(g);
+    return { o, line: aiBodyLine(cam, o, g, b, t), subj: aiIsSubject(o, g, camState), still: personMotion(o, t).speed < 0.3 };
+  });
+  const out = aiFramingNotes(list).map(f => f.text), r = Math.abs(camState.roll || 0), ks = state.camera.keys;
+  if (r >= 0.5 && r < 4 && ks.every(k => Math.abs((k.roll || 0) - (ks[0].roll || 0)) < 0.3)) out.push('The horizon is tilted ' + r.toFixed(1) + '\u00b0: level it (roll 0), or tilt it 10\u00b0 or more if a Dutch angle is meant');
+  if (!state.camera.mount && camState.p[1] < 0) out.push('The camera is under the floor: lift it above y 0');
+  return out;
+}
+/* which way a person faces as the picture shows it: towards the camera, away, or across the screen (for eyelines and screen direction) */
+function aiFacing(cam, g) {
+  const m = g.matrixWorld.elements, fx_ = m[8], fz_ = m[10], l = Math.hypot(fx_, fz_) || 1, tx = cam.position.x - m[12], tz = cam.position.z - m[14], d = Math.hypot(tx, tz) || 1;
+  const cos = (fx_ * tx + fz_ * tz) / (l * d), r = cam.matrixWorld.elements, side = fx_ * r[0] + fz_ * r[2];
+  return { cos, words: cos > 0.7 ? 'faces the camera' : cos < -0.7 ? 'back to the camera' : side > 0 ? 'faces screen right' : 'faces screen left' };
+}
+/* every moment of the shot checked without pictures (cheap, up to 240 samples). What is in the picture: who enters or leaves the frame,
+   heads cut off or lost in empty space, the frame's bottom edge at a joint, no room ahead of someone the camera travels with. How things
+   move: people walking into each other or into things, sudden jumps, a walk or run at the wrong speed, sliding without steps, turning
+   round on the spot, cars far too fast or moving sideways. The camera: inside something, under the floor, lurching, snapping round a
+   corner, swinging faster than an operator pans, a small tilt held all shot. Eyelines: someone talking who faces away from the person
+   they stand with, a still subject with their back to the camera all shot. Thresholds are set so the car chase demo (designed, and
+   checked by scripts/check-street-chase.cjs) gives nothing new. Returns [{ t, t1, kind, text }] for the strip to show and the model to read. */
 function aiScanShot() {
   const E = lastT(), fps = state.settings.fps || 30, n = Math.min(240, Math.max(2, Math.round(E * fps) + 1)), dt = E / (n - 1);
   const ar = arOf(state.settings.aspect), cam = renderCam.clone(), inv = new THREE.Matrix4();
-  const ppl = persons().filter(o => o.visible !== false && views.get(o.id) && !o.parent && !(o.opts && o.opts.seated));
-  const solid = state.objects.filter(o => o.visible !== false && views.get(o.id) && !views.get(o.id).isMark && o.type !== 'person');
+  const shown = o => o.visible !== false && views.get(o.id);
+  const fr = persons().filter(o => shown(o) && !o.parent); /* framing and eyelines: everyone but a vehicle's riders */
+  const ppl = fr.filter(o => !(o.opts && o.opts.seated)); /* movement: people on their feet */
+  const cars = state.objects.filter(o => shown(o) && isVehicle(o) && !o.parent && o.keys.length > 1);
+  const solid = state.objects.filter(o => shown(o) && !views.get(o.id).isMark && o.type !== 'person');
   const mount = state.camera.mount || null, B = new THREE.Box3(), C = new THREE.Vector3(), out = [], open = new Map(), prev = new Map();
-  const flag = (key, t, kind, text) => { const f = open.get(key); if (f && t - f.t1 <= dt * 1.5) { f.t1 = t; return; } const g = { t, t1: t, kind, text }; open.set(key, g); out.push(g); };
+  /* a finding runs on while the same key is flagged frame after frame; need: seconds it must last to be reported; v: its peak, for words made at the end */
+  const flag = (key, t, kind, text, need = 0, v = 0, force = Infinity) => { const f = open.get(key); if (f && t - f.t1 <= dt * 1.5) { f.t1 = t; if (v > f.v) f.v = v; return; } const g = { t, t1: t, kind, text, need, v, force }; open.set(key, g); out.push(g); };
   const boxOf = o => B.clone().setFromObject(views.get(o.id).group);
-  /* a thing's own box, in its own space (a turning car's world box is far bigger than the car), shrunk a little: measured once */
-  const own = new Map(), M = new THREE.Matrix4(), P = new THREE.Vector3();
-  const ownBox = o => { if (own.has(o.id)) return own.get(o.id); const g = views.get(o.id).group, b = new THREE.Box3(); g.updateMatrixWorld(true); const gi = new THREE.Matrix4().copy(g.matrixWorld).invert();
-    g.traverse(m => { if (!m.isMesh || !m.geometry) return; if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); b.union(m.geometry.boundingBox.clone().applyMatrix4(M.multiplyMatrices(gi, m.matrixWorld))); });
-    const r = b.isEmpty() || b.max.y - b.min.y < 0.15 ? null : shrink(b, 0.9); own.set(o.id, r); return r; };
-  const inside = (o, w) => { const b = ownBox(o); if (!b) return false; const g = views.get(o.id).group; return b.containsPoint(P.copy(w).applyMatrix4(M.copy(g.matrixWorld).invert())); };
   const shrink = (b, k) => { const c = b.getCenter(new THREE.Vector3()), sz = b.getSize(new THREE.Vector3()); return new THREE.Box3().setFromCenterAndSize(c, new THREE.Vector3(sz.x * k, sz.y, sz.z * k)); };
+  /* a thing's own box, in its own space (a turning car's world box is far bigger than the car), shrunk a little: measured once.
+     Things that never move keep their inverse matrix and a sphere around them, so most points are turned away by one distance */
+  const M = new THREE.Matrix4(), P = new THREE.Vector3(), moves = o => { for (let q = o; q; q = q.parent ? getObj(q.parent) : null) if (q.keys.length || (q.acts && q.acts.length)) return true; return false; };
+  let sol = null;
+  const solids = () => solid.map(o => {
+    const g = views.get(o.id).group, b = new THREE.Box3(); g.updateMatrixWorld(true); const gi = new THREE.Matrix4().copy(g.matrixWorld).invert();
+    g.traverse(m => { if (!m.isMesh || !m.geometry) return; if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); b.union(m.geometry.boundingBox.clone().applyMatrix4(M.multiplyMatrices(gi, m.matrixWorld))); });
+    if (b.isEmpty() || b.max.y - b.min.y < 0.15) return null; /* roads, rugs and flat marks are walked on */
+    const box = shrink(b, 0.9), c0 = box.getCenter(new THREE.Vector3());
+    return { o, g, box, c0, still: !moves(o), gi, c: c0.clone().applyMatrix4(g.matrixWorld), r: box.getSize(P).length() / 2 * g.matrixWorld.getMaxScaleOnAxis() };
+  }).filter(Boolean);
+  const inside = (s, w) => w.distanceToSquared(s.c) <= s.r * s.r && s.box.containsPoint(P.copy(w).applyMatrix4(s.gi));
+  const deg = r => r * R2D, ang = (ax, az, bx, bz) => { const l = Math.hypot(ax, az) * Math.hypot(bx, bz); return l < 1e-9 ? 0 : deg(Math.acos(clamp((ax * bx + az * bz) / l, -1, 1))); };
+  const kmh = v => Math.round(v * 3.6), m1 = v => v.toFixed(1);
+  /* per person: peak walking and running speed, how far they slid without steps, how much of the shot they stand with their back to the lens */
+  const stat = new Map(fr.map(o => [o.id, { walk: 0, run: 0, slide: 0, slideT: 0, inF: 0, back: 0, free: false, tall: 0, hist: [] }]));
+  const kq = Math.max(1, Math.round(0.25 / dt)), kh = Math.max(1, Math.round(0.4 / dt)), camP = [], camD = [], roll = [Infinity, -Infinity];
   try {
     for (let i = 0; i < n; i++) {
-      const t = i * dt; applyAll(t); prepRenderCam(t);
+      const t = i * dt; applyAll(t, true); prepRenderCam(t);
       cam.copy(renderCam); cam.aspect = ar; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); inv.copy(cam.matrixWorldInverse);
-      const pb = new Map();
-      for (const o of ppl) {
-        const g = views.get(o.id).group; g.updateMatrixWorld(true); const b = boxOf(o); pb.set(o.id, b);
+      if (!sol) sol = solids();
+      const pb = new Map(), seen = [], right = cam.matrixWorld.elements, cs = camState, was0 = prev.get('cam');
+      /* is the camera travelling or panning (its clean pose, over one sample)? Lead room is its job only then */
+      const camGoes = !!was0 && (dist3(cs.p, was0.p) / dt > 0.2 || dist3(cs.tg, was0.tg) / dt > 0.2); prev.set('cam', { p: cs.p.slice(), tg: cs.tg.slice() });
+      for (const o of fr) {
+        const g = views.get(o.id).group; g.updateMatrixWorld(true); const b = boxOf(o), S = stat.get(o.id), afoot = !(o.opts && o.opts.seated); pb.set(o.id, b);
         /* in frame: the box's centre column at chest height in front of the lens and inside the picture */
         b.getCenter(C); C.y = b.min.y + (b.max.y - b.min.y) * 0.6; const v = C.clone().applyMatrix4(inv), q = C.clone().project(cam);
         const inF = v.z < -cam.near && Math.abs(q.x) <= 1 && Math.abs(q.y) <= 1, was = prev.get(o.id);
-        if (was && was.inF !== inF) flag(o.id + ':f' + i, t, 'frame', o.name + (inF ? ' comes into frame' : ' leaves the frame'));
-        if (was && was.p.distanceTo(g.position) > Math.max(0.6, 12 * dt)) flag(o.id + ':jump', t, 'jump', o.name + ' jumps ' + was.p.distanceTo(g.position).toFixed(1) + ' m in one frame');
-        prev.set(o.id, { inF, p: g.position.clone() });
+        const dx = was ? g.position.x - was.p.x : 0, dz = was ? g.position.z - was.p.z : 0, sp = was ? Math.hypot(dx, dz) / dt : 0;
+        if (afoot && was && was.inF !== inF) flag(o.id + ':f' + i, t, 'frame', o.name + (inF ? ' comes into frame' : ' leaves the frame'));
+        if (afoot && was && was.p.distanceTo(g.position) > Math.max(0.6, 12 * dt)) flag(o.id + ':jump', t, 'jump', o.name + ' jumps ' + was.p.distanceTo(g.position).toFixed(1) + ' m in one frame');
+        const line = aiBodyLine(cam, o, g, b, t), face = aiFacing(cam, g);
+        seen.push({ o, line, subj: aiIsSubject(o, g, camState), still: sp < 0.3 });
+        if (inF) { S.inF++; if (line) S.tall += line.span; if (face.cos < -0.7) { S.back++; if (!S.free) { const m = g.matrixWorld.elements; for (const p of fr) { const pg = views.get(p.id).group, ex = pg.position.x - m[12], ez = pg.position.z - m[14]; if (p !== o && Math.hypot(ex, ez) < 8 && ang(m[8], m[10], ex, ez) < 60) S.free = true; } } } } /* (facing someone: an over-the-shoulder shot) */
+        if (sp > 0.3 || (o.opts.lookAt && o.opts.lookAt !== 'camera')) S.free = true; /* walking away, or looking at something, is a choice */
+        if (afoot && was) {
+          const pose = poseAt(o, t), gk = gaitKind(pose), big = g.scale.y || 1, v1 = sp / big; /* the legs' speed, in their own size */
+          if (gk === 'walk') { S.walk = Math.max(S.walk, v1); if (v1 > 2.3) flag(o.id + ':pace', t, 'move', f => o.name + ' walks at ' + m1(f.v) + ' m/s, too fast for a walk (about 1.4): give the path more time, or use run', 0.5, v1); }
+          else if (gk === 'run') { S.run = Math.max(S.run, v1); if (v1 > 8.5) flag(o.id + ':pace', t, 'move', f => o.name + ' runs at ' + m1(f.v) + ' m/s, faster than a sprinter (a run is 3 to 6): give the path more time', 0.5, v1); }
+          /* moving in a pose with no steps: a step back or aside is fine, a glide is not */
+          if (!gk && sp > 0.3) { if (!S.slide) S.slideT = t; S.slide += sp * dt; if (S.slide > 2.5) { flag(o.id + ':slide', t, 'move', o.name + ' slides along the path in pose ' + pose + ' without taking steps: give the path pose walk or run'); const f = open.get(o.id + ':slide'); f.t = Math.min(f.t, S.slideT); } } else S.slide = 0;
+          /* a change of direction of more than 5 m/s inside 0.4 s: a walker can spin round, a runner cannot corner or double back at full speed */
+          const h0 = S.hist[i - kh]; S.hist[i] = { dx, dz, sp };
+          if (h0 && h0.sp > 0.8 && sp > 0.8 && ang(dx, dz, h0.dx, h0.dz) > 60 && Math.hypot(dx - h0.dx, dz - h0.dz) / dt > 5) flag(o.id + ':turn', t, 'move', o.name + ' changes direction at full speed, sharper than a person can: round the corner with more points, or slow them into it');
+          /* lead room: a camera that travels or pans holds them (they hardly move across the picture) while they go across it, with the space
+             behind them. A still camera lets people cross the frame */
+          const across = (dx * right[0] + dz * right[2]) / dt;
+          if (camGoes && inF && sp > 0.5 && Math.abs(across) > 0.5 * sp && q.x * Math.sign(across) > 0.3 && Math.abs(q.x - was.qx) / dt < 0.3)
+            flag(o.id + ':lead', t, 'lead', o.name + ' moves towards screen ' + (across > 0 ? 'right' : 'left') + ' with little room ahead: frame them on the ' + (across > 0 ? 'left' : 'right') + ' third, so the space is in front of them', 1);
+        }
+        prev.set(o.id, { inF, p: g.position.clone(), qx: q.x });
+      }
+      for (const f of aiFramingNotes(seen)) flag(f.key, t, 'framing', f.text, f.need);
+      /* eyelines: someone talking next to someone else faces them (within 60 degrees), or the camera, or has a look set */
+      for (const o of fr) {
+        if (o.opts.lookAt || poseAt(o, t) !== 'talk') continue;
+        const g = views.get(o.id).group, m = g.matrixWorld.elements; let near = null, who = '', nd = 4;
+        for (const p of fr) { if (p === o) continue; const pg = views.get(p.id).group, d = Math.hypot(pg.position.x - m[12], pg.position.z - m[14]); if (d < nd) { nd = d; near = pg; who = p.name; } }
+        if (!near) continue;
+        const off = ang(m[8], m[10], near.position.x - m[12], near.position.z - m[14]);
+        if (off > 60 && ang(m[8], m[10], cam.position.x - m[12], cam.position.z - m[14]) > 30) flag(o.id + ':eye', t, 'eyeline', f => o.name + ' is talking but faces ' + Math.round(f.v) + '° away from ' + who + ': turn them towards each other (or set looks_at)', 0.5, off);
       }
       for (let a = 0; a < ppl.length; a++) for (let b = a + 1; b < ppl.length; b++) if (shrink(pb.get(ppl[a].id), 0.55).intersectsBox(shrink(pb.get(ppl[b].id), 0.55))) flag(ppl[a].id + '+' + ppl[b].id, t, 'overlap', ppl[a].name + ' and ' + ppl[b].name + ' walk into each other');
-      for (const o of solid) {
-        if (!ownBox(o)) continue; /* roads, rugs and flat marks are walked on */
-        views.get(o.id).group.updateMatrixWorld(true);
-        for (const pp of ppl) { const b = pb.get(pp.id), c = b.getCenter(new THREE.Vector3()); c.y = b.min.y + Math.min(0.5, (b.max.y - b.min.y) / 2); if (inside(o, c)) flag(pp.id + '>' + o.id, t, 'overlap', pp.name + ' is inside ' + o.name); }
-        if (o.id !== mount && inside(o, cam.position)) flag('cam>' + o.id, t, 'camera', 'The camera is inside ' + o.name + ' (fine if it is meant to film from inside)');
+      const pts = ppl.map(pp => { const b = pb.get(pp.id), c = b.getCenter(new THREE.Vector3()); c.y = b.min.y + Math.min(0.5, (b.max.y - b.min.y) / 2); return c; });
+      for (const s of sol) {
+        if (!s.still) { s.g.updateMatrixWorld(true); s.gi.copy(s.g.matrixWorld).invert(); s.c.copy(s.c0).applyMatrix4(s.g.matrixWorld); }
+        for (let k = 0; k < ppl.length; k++) if (inside(s, pts[k])) flag(ppl[k].id + '>' + s.o.id, t, 'overlap', ppl[k].name + ' is inside ' + s.o.name);
+        if (s.o.id !== mount && inside(s, cam.position)) flag('cam>' + s.o.id, t, 'camera', 'The camera is inside ' + s.o.name + ' (fine if it is meant to film from inside)');
+      }
+      for (const pp of ppl) if (pp.id !== mount && pb.get(pp.id).clone().expandByScalar(0.1).containsPoint(cam.position)) flag('cam>' + pp.id, t, 'camera', 'The camera passes through ' + pp.name + ': move its path round them');
+      /* vehicles: far too fast, or moving across the way they face while not turning (a slide or a spin turns) */
+      for (const o of cars) {
+        const g = views.get(o.id).group, m = g.matrixWorld.elements, was = prev.get(o.id), yaw = Math.atan2(m[8], m[10]);
+        if (was) {
+          const dx = g.position.x - was.p.x, dz = g.position.z - was.p.z, sp = Math.hypot(dx, dz) / dt, slip = ang(dx, dz, m[8], m[10]), spin = Math.abs(deg(Math.atan2(Math.sin(yaw - was.yaw), Math.cos(yaw - was.yaw)))) / dt;
+          if (sp > 110 / 3.6) flag(o.id + ':fast', t, 'move', f => o.name + ' drives at ' + kmh(f.v) + ' km/h: give its path more time (a street is 30 to 50 km/h, a chase up to 100)', 0.3, sp);
+          if (sp > 2 && spin < 30 && slip > 35) flag(o.id + ':crab', t, 'move', slip > 145 ? o.name + ' drives backwards: set its path again without turn values, unless it is meant to reverse' : o.name + ' moves sideways to the way it faces: set its path again without turn values, so it faces the way it goes', 0.75);
+        }
+        prev.set(o.id, { p: g.position.clone(), yaw });
+      }
+      /* the camera's own move, on its clean path (what the keys say, without Handheld or Natural motion). Riding on something, the ride decides */
+      const c = camState; roll[0] = Math.min(roll[0], c.roll || 0); roll[1] = Math.max(roll[1], c.roll || 0);
+      if (!mount && !pilotActive) {
+        if (c.p[1] < 0) flag('cam:floor', t, 'camera', 'The camera is under the floor (' + m1(c.p[1]) + ' m): lift it above y 0');
+        const d = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], dl = Math.hypot(d[0], d[1], d[2]) || 1; camP.push(c.p.slice()); camD.push(d.map(x => x / dl));
+        const vel = j => camP[j].map((x, k) => (x - camP[j - 1][k]) / dt);
+        if (i >= 1) {
+          const a = camD[i], b = camD[i - 1], pan = deg(Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1))) / dt, v1 = vel(i), s1 = Math.hypot(v1[0], v1[1], v1[2]);
+          /* an operator pans up to about 90 degrees a second; a short whip pan is a choice, a long or far faster swing is the aim jumping between keys */
+          if (pan > 90) flag('cam:pan', t, 'cammove', f => 'The camera\'s aim swings at ' + Math.round(f.v) + '° a second, faster than an operator pans (about 90): move the aim less between keys, or give it more time (fine for one short whip pan)', 0.75, pan, 240);
+          if (s1 > 40) flag('cam:fast', t, 'cammove', f => 'The camera travels at ' + kmh(f.v) + ' km/h: give the move more time or a shorter path', 0.25, s1);
+          if (i - kq >= 1) {
+            const v0 = vel(i - kq), s0 = Math.hypot(v0[0], v0[1], v0[2]), acc = Math.hypot(v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]) / (kq * dt), turn = s0 > 0.7 && s1 > 0.7 ? deg(Math.acos(clamp((v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2]) / (s0 * s1), -1, 1))) : 0;
+            /* over a quarter second: more than 1.2 g, or the speed tripling with a real step in it, is a lurch; a corner of more than 75 degrees is a snap */
+            if (turn > 75) flag('cam:jerk', t, 'cammove', 'The camera snaps round a corner in its path: add a key to round it, or slow down through it');
+            else if (acc > 12 || (Math.abs(s1 - s0) > 1.5 && Math.max(s0, s1) > 3 * Math.min(s0, s1))) flag('cam:jerk', t, 'cammove', 'The camera lurches from ' + m1(s0) + ' to ' + m1(s1) + ' m/s in a quarter second: space the keys\' times to match the distances between them');
+          }
+        }
       }
     }
   } finally { applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
-  return [...out.filter(f => f.kind !== 'frame'), ...out.filter(f => f.kind === 'frame')].slice(0, 20);
+  /* over the whole shot */
+  for (const o of ppl) {
+    const S = stat.get(o.id);
+    if (S.walk > 0.15 && S.walk < 0.6 && S.run < 0.15) out.push({ t: 0, t1: E, kind: 'move', text: o.name + ' walks at only ' + m1(S.walk) + ' m/s (a walk is about 1.4): give the path less time, or a longer way' });
+    if (S.run > 0.15 && S.run < 2.5) out.push({ t: 0, t1: E, kind: 'move', text: o.name + ' runs at ' + m1(S.run) + ' m/s, a walking pace (a run is 3 to 6): use walk, or give the path less time' });
+  }
+  for (const o of fr) {
+    const S = stat.get(o.id);
+    /* a still person, big in the picture nearly all shot, never showing their face, with no one and nothing they are turned to */
+    if (!S.free && S.inF >= 0.8 * n && S.back === S.inF && S.tall / S.inF >= 0.25) out.push({ t: 0, t1: E, kind: 'eyeline', text: o.name + ' has their back to the camera for the whole shot: turn them, or move the camera round, unless that is the point' });
+  }
+  if (roll[1] - roll[0] < 0.3 && Math.abs(roll[0]) >= 0.5 && Math.abs(roll[0]) < 4) out.push({ t: 0, t1: E, kind: 'camera', text: 'The horizon is tilted ' + m1(Math.abs(roll[0])) + '° for the whole shot: level it (roll 0), or tilt it 10° or more if a Dutch angle is meant' });
+  const keep = out.filter(f => f.t1 - f.t >= Math.min(f.need || 0, E / 2) - dt / 2 || f.v >= f.force);
+  for (const f of keep) if (typeof f.text === 'function') f.text = f.text(f);
+  return [...keep.filter(f => f.kind !== 'frame'), ...keep.filter(f => f.kind === 'frame')].slice(0, 20).map(({ t, t1, kind, text }) => ({ t, t1, kind, text }));
 }
 /* a strip of the shot over time: start, each camera key, end (at least 4 with the thirds filled in, 6 at most), tiled with their times; people measured in each */
 async function aiLookStrip(thorough) {
@@ -8887,6 +9059,7 @@ async function aiLookThrough(t, mode) {
   let people = [];
   try {
     people = aiShotFrame(r, tt, w, hh);
+    const notes = aiLookNotes(w / hh, tt);
     /* the picture, with the photo over it or beside it */
     out.width = side ? w * 2 : w; out.height = hh;
     const cx = out.getContext('2d');
@@ -8894,14 +9067,14 @@ async function aiLookThrough(t, mode) {
     if (side) { cover(photo, 0); cx.drawImage(r.domElement, w, 0, w, hh); }
     else { cx.drawImage(r.domElement, 0, 0, w, hh); if (photo && mode === 'overlay') { cx.globalAlpha = 0.5; cover(photo, 0); cx.globalAlpha = 1; } }
     const url = out.toDataURL('image/jpeg', 0.85);
-    return { jpeg: url.slice(url.indexOf(',') + 1), w: out.width, h: hh, t: tt, people, photo: !!photo };
+    return { jpeg: url.slice(url.indexOf(',') + 1), w: out.width, h: hh, t: tt, people, notes, photo: !!photo };
   } finally { applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
 }
 let aiCommitLater = false; /* an answer's edits waiting for the practice stage or an export to end (aiCommitNow) */
 const aiEngine = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
-  setEnv: k => setEnv(state.settings, k), projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
+  setEnv: k => setEnv(state.settings, k), setSky: aiSetSky, SKY: { covers: COVER.map(c => c[0]), looks: LOOKS.map(l => l[0]), sides: Object.keys(LIGHT_FROM) }, isVehicle, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
   ensureShots, syncShot, loadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
   commitViews: () => syncScene(),
   worldPose: (o, t) => clone(evalObj(o, t)), localPose: (o, tr, t) => toLocalPose(o, tr, t),
@@ -9689,7 +9862,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, scan: () => aiScanShot(), kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),

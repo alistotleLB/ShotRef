@@ -16042,3 +16042,215 @@ check('AI strip check: every frame is scanned for people leaving the frame, walk
   ok(/The camera is inside Crate/.test(r.c), 'camera inside: ' + r.c.split('\n').slice(0, 4).join(' / '));
   noErrors(p);
 });
+
+/* the scan's findings (no frame notes) on a scene built by `build`, run in the page; AI_SCAN_LIB is evaluated there first */
+const AI_SCAN_LIB = `(() => {
+  const S = window.__shotref, A = S.ai;
+  const must = r => { if (!r.ok) throw new Error(r.text); return r; };
+  return {
+    S, A, must,
+    reset(d) { if (S.state.objects.length) must(A.run('remove_items', { ids: S.state.objects.map(o => o.id) })); must(A.run('set_scene', { duration: d || 4, light: 'day' })); },
+    scan() { A.finish(); return S.ai.scan().filter(f => f.kind !== 'frame').map(f => f.kind + ': ' + f.text); },
+    cam(position, aim, lens, roll) { must(A.run('set_camera', { position, aim, lens: lens || 35, roll: roll || 0 })); },
+    move(keys, feel) { must(A.run('set_camera_move', { feel: feel || 'constant', keys: keys.map(([t, position, aim]) => ({ t, position, aim, lens: 35 })) })); },
+    path(id, pose, pts) { must(A.run('set_path', { id, pose, points: pts.map(([t, x, z]) => ({ t, x, z })) })); },
+  };
+})()`;
+const aiQuiet = (list, what) => ok(Array.isArray(list) && !list.length, what + ' should give no findings: ' + JSON.stringify(list));
+const aiFinds = (list, re, what) => ok(list.some(x => re.test(x)), what + ' not found: ' + JSON.stringify(list));
+
+check('AI scan, framing: a head out of the top, too much headroom, a cut at the knees and no lead room are found; well framed shots are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async lib => {
+    const L = eval(lib), out = {};
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] }));
+    L.cam([0, 1.5, 4.5], [0, 1.1, 0]); out.full = L.scan();
+    L.cam([0, 1.6, 2.2], [0, 1.45, 0], 50); out.close = L.scan();
+    L.cam([0, 1.2, 2.2], [0, 0.9, 0]); out.headOut = L.scan();
+    L.cam([0, 0.8, 3.2], [0, 0.8, 0]); out.headCut = L.scan();
+    L.cam([0, 1.9, 2.0], [0, 1.9, 0]); out.headroom = L.scan();
+    L.cam([0, 1.42, 3.2], [0, 1.42, 0]); out.knees = L.scan();
+    out.look = (await L.A.run('look_through_camera', {})).text;
+    /* the same knee cut on someone who is not what the camera aims at (a walk-on in the foreground) is left alone */
+    L.cam([0, 1.42, 3.2], [6, 1.42, -30]); out.notSubject = L.scan();
+    L.reset(6); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: -4, z: 0 }] })); L.path('Ann', 'walk', [[0, -4, 0], [6, 4, 0]]);
+    L.move([[0, [-5.5, 1.5, 6], [-5.5, 1.1, 0]], [6, [2.5, 1.5, 6], [2.5, 1.1, 0]]]); out.leadBad = L.scan();
+    L.move([[0, [-2.5, 1.5, 6], [-2.5, 1.1, 0]], [6, [5.5, 1.5, 6], [5.5, 1.1, 0]]]); out.leadGood = L.scan();
+    L.cam([0, 1.5, 9], [0, 1.1, 0], 24); out.stillCam = L.scan(); /* a still camera lets her cross the frame */
+    return out;
+  }, AI_SCAN_LIB);
+  aiQuiet(r.full, 'a full-length shot'); aiQuiet(r.close, 'a medium close-up'); aiQuiet(r.notSubject, 'a foreground person the camera does not aim at');
+  aiFinds(r.headOut, /^framing: Ann's head is out of the top of the frame/, 'head out of frame');
+  aiFinds(r.headCut, /^framing: The top of the frame cuts into Ann's head in a shot this wide/, 'the top of the head cut in a full-length shot');
+  aiFinds(r.headroom, /^framing: Too much empty space above Ann's head \(\d+% of the frame/, 'too much headroom');
+  aiFinds(r.knees, /^framing: The bottom of the frame cuts Ann at the knees/, 'knee cut');
+  ok(/Ann: top \d+%, feet \d+%, left \d+%, right \d+%, faces the camera/.test(r.look) && /Measured problems in this frame[^]*- The bottom of the frame cuts Ann at the knees/.test(r.look), 'one look should say which way she faces and list the knee cut: ' + r.look.replace(/\n/g, ' / '));
+  aiFinds(r.leadBad, /^lead: Ann moves towards screen right with little room ahead/, 'no lead room');
+  aiQuiet(r.leadGood, 'a tracking shot with room ahead'); aiQuiet(r.stillCam, 'a walk across a still frame');
+  noErrors(p);
+});
+
+check('AI scan, eyelines: someone talking who faces away from their partner, and a still subject with their back to the camera all shot', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, ch = items => L.must(L.A.run('change_items', { items }));
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: -0.6, z: 0, turn: 180, pose: 'talk' }, { type: 'person', name: 'Bob', x: 0.6, z: 0, turn: 0, pose: 'talk' }] }));
+    L.cam([0, 1.5, 5], [0, 1.1, 0]); out.bad = L.scan(); /* Bob talks to the camera: fine */
+    ch([{ id: 'Ann', turn: 90 }, { id: 'Bob', turn: -90 }]); out.facing = L.scan();
+    ch([{ id: 'Ann', turn: 180, looks_at: 'Bob' }]); out.looks = L.scan();
+    L.must(L.A.run('remove_items', { ids: ['Bob'] })); ch([{ id: 'Ann', pose: 'stand', looks_at: '' }]); out.back = L.scan();
+    ch([{ id: 'Ann', turn: 20 }]); out.front = L.scan();
+    /* over the shoulder: her back is to the lens, but she faces someone */
+    ch([{ id: 'Ann', x: 0, z: 2, turn: 180 }]); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Cy', x: 0.4, z: -1, turn: 0 }] })); out.ots = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /^eyeline: Ann is talking but faces 90° away from Bob/, 'talking away from the partner');
+  ok(!r.bad.some(x => /Bob is talking/.test(x)), 'Bob talks to the camera, which is fine: ' + JSON.stringify(r.bad));
+  aiQuiet(r.facing, 'two people facing each other'); aiQuiet(r.looks, 'a talker whose look is set');
+  aiFinds(r.back, /^eyeline: Ann has their back to the camera for the whole shot/, 'back to the camera');
+  aiQuiet(r.front, 'a person facing the lens'); aiQuiet(r.ots, 'an over-the-shoulder shot');
+  noErrors(p);
+});
+
+check('AI scan, people: a walk far too fast, a run at walking pace, a slide without steps and a turn no one could make; sensible paces are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    L.reset(6); L.must(L.A.run('add_items', { items: ['Fast', 'Slow', 'Slide', 'Turn'].map((name, i) => ({ type: 'person', name, x: -10, z: -4 * i })) }));
+    L.cam([0, 14, 30], [0, 0, -6], 24);
+    L.path('Fast', 'walk', [[0, -15, 0], [6, 15, 0]]); L.path('Slow', 'run', [[0, -3, -4], [6, 3, -4]]); L.path('Slide', 'stand', [[0, -4, -8], [6, 4, -8]]);
+    L.path('Turn', 'run', [[0, -12, -12], [2.5, 0, -12], [3, 2, -13.5], [3.5, 0, -15], [6, -12, -15]]);
+    out.bad = L.scan();
+    /* a walk at 1.3 m/s, a run at 4, and a run that stops before it doubles back */
+    L.path('Fast', 'walk', [[0, -4, 0], [6, 4, 0]]); L.path('Slow', 'run', [[0, -12, -4], [6, 12, -4]]); L.path('Slide', 'walk', [[0, -4, -8], [6, 4, -8]]); L.path('Turn', 'run', [[0, -10, -12], [3, 2, -12], [6, -10, -12.5]]);
+    out.good = L.scan();
+    /* a short step back in a standing pose is not a slide */
+    L.path('Slide', 'stand', [[2, -4, -8], [3, -4, -6.2]]); out.step = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /^move: Fast walks at 5\.\d m\/s, too fast for a walk/, 'a walk at 5 m/s');
+  aiFinds(r.bad, /^move: Slow runs at 1\.\d m\/s, a walking pace/, 'a run at 1 m/s');
+  aiFinds(r.bad, /^move: Slide slides along the path in pose stand without taking steps/, 'a slide');
+  aiFinds(r.bad, /^move: Turn changes direction at full speed/, 'a hairpin at running speed');
+  aiQuiet(r.good, 'people at sensible paces'); aiQuiet(r.step, 'a step back');
+  noErrors(p);
+});
+
+check('AI scan, vehicles: a car moving sideways and one at 200 km/h are found; a car on a path now drives nose first, and round a corner quietly', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, S = L.S;
+    L.reset(6); L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Crab', x: 0, z: 0 }, { type: 'car', name: 'Rocket', x: 0, z: -8 }] })); L.cam([0, 20, 40], [0, 0, 0], 24);
+    L.must(L.A.run('set_path', { id: 'Crab', points: [{ t: 0, x: -20, z: 0, turn: 0 }, { t: 6, x: 20, z: 0, turn: 0 }] }));
+    L.must(L.A.run('set_path', { id: 'Rocket', points: [{ t: 0, x: -170, z: -8 }, { t: 6, x: 170, z: -8 }] }));
+    out.bad = L.scan();
+    L.must(L.A.run('set_path', { id: 'Crab', points: [{ t: 0, x: -20, z: 0 }, { t: 3, x: 0, z: 0 }, { t: 4.5, x: 6, z: 4 }, { t: 6, x: 7, z: 12 }] }));
+    L.must(L.A.run('set_path', { id: 'Rocket', points: [{ t: 0, x: -40, z: -8 }, { t: 6, x: 40, z: -8 }] }));
+    out.good = L.scan();
+    const crab = S.state.objects.find(o => o.name === 'Crab');
+    out.face = crab.opts.faceTravel; out.yaw = S.shownObj(crab.id, 1.5).r[1];
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /^move: Crab moves sideways to the way it faces/, 'a car moving sideways');
+  aiFinds(r.bad, /^move: Rocket drives at [23]\d\d km\/h/, 'a car at 200 km/h');
+  aiQuiet(r.good, 'cars at 48 km/h and round a corner');
+  ok(r.face === true && Math.abs(r.yaw - 90) < 3, 'a car given a path without turns should face the way it goes (+X is 90): ' + JSON.stringify([r.face, r.yaw]));
+  noErrors(p);
+});
+
+check('AI scan, camera: under the floor, a lurch, a snapped corner, a swing no operator could pan, through a person and a small tilt are found; a push-in, an arc and a Dutch angle are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    L.reset(6); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] }));
+    L.cam([0, -0.5, 5], [0, 1, 0]); out.floor = L.scan();
+    L.move([[0, [0, 1.5, 12], [0, 1.2, 0]], [3, [0, 1.5, 11.5], [0, 1.2, 0]], [3.5, [0, 1.5, 4], [0, 1.2, 0]], [6, [0, 1.5, 3.8], [0, 1.2, 0]]]); out.lurch = L.scan();
+    L.move([[0, [0, 1.5, 6], [-20, 1.2, 4]], [2.5, [0, 1.5, 6], [-20, 1.2, 4]], [3.5, [0, 1.5, 6], [20, 1.2, 4]], [6, [0, 1.5, 6], [20, 1.2, 4]]]); out.pan = L.scan();
+    L.move([[0, [-8, 1.5, 6], [0, 1.2, 0]], [3, [0, 1.5, 6], [0, 1.2, 0]], [3.1, [0, 1.5, 6.3], [0, 1.2, 0]], [6, [0, 1.5, 14], [0, 1.2, 0]]]); out.corner = L.scan();
+    L.move([[0, [0, 1.5, 6], [0, 1.5, -20]], [6, [0, 1.5, -6], [0, 1.5, -20]]]); out.through = L.scan();
+    L.cam([0, 1.5, 4.5], [0, 1.1, 0], 35, 2); out.tilt = L.scan();
+    L.cam([0, 1.5, 4.5], [0, 1.1, 0], 35, 15); out.dutch = L.scan();
+    L.cam([0, 1.5, 4.5], [0, 1.1, 0]);
+    L.move([[0, [0, 1.5, 8], [0, 1.2, 0]], [6, [0, 1.5, 4.2], [0, 1.2, 0]]], 'gentle'); out.push = L.scan();
+    L.move([[0, [-6, 1.5, 6], [0, 1.2, 0]], [3, [0, 1.6, 7], [0, 1.2, 0]], [6, [6, 1.5, 6], [0, 1.2, 0]]], 'gentle'); out.arc = L.scan();
+    /* a pan at 45 degrees a second */
+    L.move([[0, [0, 1.5, 6], [-6, 1.2, 0]], [2, [0, 1.5, 6], [6, 1.2, 0]], [6, [0, 1.5, 6], [6, 1.2, 0]]]); out.slowPan = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.floor, /^camera: The camera is under the floor \(-0\.5 m\)/, 'camera under the floor');
+  aiFinds(r.lurch, /^cammove: The camera lurches from \d+\.\d to \d+\.\d m\/s in a quarter second/, 'a lurch');
+  aiFinds(r.pan, /^cammove: The camera's aim swings at \d+° a second, faster than an operator pans/, 'a swing of the aim');
+  aiFinds(r.corner, /^cammove: The camera snaps round a corner in its path/, 'a snapped corner');
+  aiFinds(r.through, /^camera: The camera passes through Ann/, 'the camera through a person');
+  aiFinds(r.tilt, /^camera: The horizon is tilted 2\.0° for the whole shot/, 'a small tilt');
+  aiQuiet(r.dutch, 'a Dutch angle of 15 degrees'); aiQuiet(r.push, 'a gentle push-in'); aiQuiet(r.arc, 'an arc round the subject'); aiQuiet(r.slowPan, 'a pan at an operator\'s speed');
+  noErrors(p);
+});
+
+check('AI scan: the car chase demo gives nothing new (only its camera inside the police car and people entering and leaving the frame), in well under a second', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await emptyStage(p); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.openDemo({ firstRun: true }));
+  await p.waitForFunction(() => window.__shotref.state.objects.length >= 150, null, { timeout: 20000 }); await settle(p, 1500);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, ms = []; let out;
+    for (let i = 0; i < 3; i++) { const t0 = performance.now(); out = S.ai.scan(); ms.push(Math.round(performance.now() - t0)); }
+    return { ms, out, T: S.T };
+  });
+  const rest = r.out.filter(f => f.kind !== 'frame' && !/^The camera is inside Police car 1/.test(f.text));
+  ok(!rest.length, 'the demo is the reference: a finding here means a threshold is wrong: ' + JSON.stringify(rest));
+  ok(r.out.some(f => f.kind === 'camera') && r.out.filter(f => f.kind === 'frame').length >= 8, 'the old findings should still be there: ' + JSON.stringify(r.out.map(f => f.text)));
+  ok(Math.min(...r.ms) < 1000, 'the scan of the demo took ' + r.ms.join(', ') + ' ms');
+  console.log('      demo scan: ' + r.ms.join(', ') + ' ms');
+  noErrors(p);
+}, { timeout: 90000 });
+
+check('AI set_scene: clouds, cloud look, time of day and the sun\'s side are set over the preset, all or nothing, and the scene text says what the sky is', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, se = () => JSON.parse(JSON.stringify(S.state.settings)), out = {};
+    A.run('set_camera', { position: [0, 1.6, 6], aim: [0, 1.2, 0], lens: 35 }); /* looks towards -Z: the sun behind the subject is at 180 */
+    out.a = A.run('set_scene', { light: 'day', clouds: 'mostly', cloud_look: 'storm', time_of_day: 18.5, sun_from: 'back' }); out.s1 = se();
+    out.text = A.sceneText().split('\n').slice(0, 3).join(' / ');
+    /* all or nothing: a good light with a bad cloud word changes nothing */
+    out.b = A.run('set_scene', { light: 'night', clouds: 'cloudy' }); out.s2 = se();
+    out.c = A.run('set_scene', { cloud_look: 'rainy' }); out.d = A.run('set_scene', { time_of_day: 23 }); out.e = A.run('set_scene', { sun_from: 'behind' });
+    out.f = A.run('set_scene', { light: 'studio', time_of_day: 12 }); out.s3 = se();
+    /* the side alone takes the tile's height; a preset brings its own clouds back */
+    out.g = A.run('set_scene', { sun_from: 'left' }); out.s4 = se();
+    out.h = A.run('set_scene', { light: 'overcast' }); out.s5 = se();
+    out.i = A.run('set_scene', { clouds: 'clear' }); out.s6 = se();
+    const h0 = S.history.at; A.finish(); out.steps = S.history.at - h0;
+    out.saved = JSON.parse(JSON.stringify(S.stateForSave())).settings;
+    return out;
+  });
+  ok(r.a.ok && /sky mostly, storm/.test(r.a.text) && /time of day 18.5 h/.test(r.a.text) && /backlight/.test(r.a.text) && /Day light, sky mostly, storm/i.test(r.a.say), 'set_scene answer: ' + JSON.stringify(r.a));
+  ok(r.s1.env === 'day' && r.s1.clouds.cover === 0.68 && r.s1.clouds.look === 'storm' && r.s1.tod === 18.5 && r.s1.sunEl < 25 && r.s1.sunAz === 180, 'sky settings: ' + JSON.stringify([r.s1.env, r.s1.clouds, r.s1.tod, r.s1.sunEl, r.s1.sunAz]));
+  ok(/Sky and sun: .*[Ss]torm clouds.*backlight/.test(r.text), 'the scene text should describe the sky and the sun\'s side: ' + r.text);
+  ok(!r.b.ok && /clouds is one of clear, few, scattered, mostly, overcast/.test(r.b.text) && JSON.stringify(r.s2) === JSON.stringify(r.s1), 'a bad cloud word must change nothing: ' + r.b.text + ' ' + r.s2.env);
+  ok(!r.c.ok && /cloud_look is one of fluffy, wispy, flat, storm/.test(r.c.text) && !r.d.ok && /hour from 5 to 20/.test(r.d.text) && !r.e.ok && /sun_from is one of front, left, right, back, top/.test(r.e.text), 'plain errors: ' + [r.c.text, r.d.text, r.e.text].join(' | '));
+  ok(!r.f.ok && /time_of_day needs daylight/.test(r.f.text) && JSON.stringify(r.s3) === JSON.stringify(r.s1), 'studio with a time of day must be refused whole: ' + r.f.text + ' ' + r.s3.env);
+  ok(r.g.ok && r.s4.sunAz === 270 && r.s4.sunEl === 22 && r.s4.tod === 18.5, 'sun from the left of a camera looking towards -Z is at 270: ' + JSON.stringify([r.s4.sunAz, r.s4.sunEl]));
+  ok(r.h.ok && r.s5.env === 'overcast' && r.s5.clouds.cover === 1 && r.s5.clouds.look === 'flat' && r.i.ok && r.s6.clouds.cover === 0 && r.s6.env === 'overcast', 'preset then clouds: ' + JSON.stringify([r.s5.clouds, r.s6.clouds]));
+  ok(r.steps === 1 && r.saved.clouds.cover === 0 && r.saved.tod === 18.5, 'one undo step, and the file keeps the sky: ' + JSON.stringify([r.steps, r.saved.clouds, r.saved.tod]));
+  noErrors(p);
+});
+
+check('AI prompt and tools: the standing instructions cover looking good and matching a photo\'s people, light, sky and missing things, and name only fields the tools have', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    let req = null;
+    const ag = window.__shotref.ai.agentWith(async q => { req = q; return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; });
+    await ag.ask('hello');
+    return { system: req.system, tools: req.tools };
+  });
+  const sys = typeof r.system === 'string' ? r.system : JSON.stringify(r.system), tool = n => r.tools.find(t => t.name === n);
+  for (const s of ['Making it look good', 'Checking your work', 'Matching a photo', 'How to reply']) ok(sys.includes('\n' + s + '\n'), 'the prompt has no section "' + s + '"');
+  for (const w of ['headroom', 'third', 'Depth', '180 degree rule', 'looks_at', 'backlight', 'sun_from', 'time_of_day', 'Lens', 'Camera movement', '1.4 m/s', 'km/h', 'man, woman or child', 'cloud_look', 'make_model', 'say what you made yourself']) ok(sys.includes(w), 'the prompt does not mention ' + w);
+  const sc = tool('set_scene').input_schema.properties;
+  for (const f of ['clouds', 'cloud_look', 'time_of_day', 'sun_from']) ok(sc[f] && sys.includes(f), 'set_scene has no ' + f);
+  ok(JSON.stringify(sc.clouds.enum) === '["clear","few","scattered","mostly","overcast"]' && JSON.stringify(sc.cloud_look.enum) === '["fluffy","wispy","flat","storm"]', 'cloud words: ' + JSON.stringify([sc.clouds, sc.cloud_look]));
+  ok(/which way they face/.test(tool('look_through_camera').description) && /eyelines/.test(tool('look_through_camera').description) && /nose first/.test(tool('set_path').description), 'tool descriptions do not say what the looks now measure');
+  ok(sys.length < 16000, 'the prompt grew to ' + sys.length + ' characters');
+  noErrors(p);
+});

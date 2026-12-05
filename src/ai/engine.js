@@ -11,11 +11,13 @@
  *
  * host: { state (getter), CATALOG, BODIES, POSES: {key: {label, seat?, loco?}}, ENVS: [keys], ASPECTS: [keys], SHIRTS,
  *         makeObject(type, p), nextName(label), uid(), clone, sitPose(p), fps(), duration(),
- *         setEnv(k), projectKit(kit), seat(person, item, pose) -> string|null, poseAt(person, pose, t),
+ *         setEnv(k), setSky({ clouds, look, tod, sunFrom }) (the sky and sun over the preset, see set_scene), SKY: { covers, looks, sides } (the words set_scene takes), isVehicle(o),
+ *         projectKit(kit), seat(person, item, pose) -> string|null, poseAt(person, pose, t),
  *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
  *         sceneText() -> string, busy() -> string|null, show() (draw the scene as it is now, no undo step), commit(), historyAt(),
  *         worldPose(o, t) / localPose(o, worldPose, t)  (an item riding on another stores its pose in the parent's frame),
- *         removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls) }
+ *         removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
+ *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below) }
  */
 import { normalizeKit, kitSize } from '../kits.js';
 
@@ -202,7 +204,11 @@ export function createEngine(host) {
         if (pose != null) { const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
         if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
         o.opts.faceTravel = true;
-      } else if (pose != null) bad('pose is for people only.');
+      } else {
+        if (pose != null) bad('pose is for people only.');
+        /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
+        if (host.isVehicle(o)) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn));
+      }
       dirty = true;
       say = o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s';
       return o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.';
@@ -259,15 +265,29 @@ export function createEngine(host) {
       return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s.';
     },
 
-    set_scene({ duration, light, aspect }) {
-      const st = S(), out = [];
+    set_scene({ duration, light, aspect, clouds, cloud_look, time_of_day, sun_from }) {
+      const st = S(), out = [], K = host.SKY;
+      /* every field is checked before anything changes; the run() snapshot covers the rest */
+      if (clouds != null && !K.covers.includes(clouds)) bad('clouds is one of ' + K.covers.join(', ') + '.');
+      if (cloud_look != null && !K.looks.includes(cloud_look)) bad('cloud_look is one of ' + K.looks.join(', ') + '.');
+      if (time_of_day != null && (!fin(time_of_day) || time_of_day < 5 || time_of_day > 20)) bad('time_of_day is the hour from 5 to 20 (17.5 is half past five in the afternoon). For night use light "night".');
+      if (sun_from != null && !K.sides.includes(sun_from)) bad('sun_from is one of ' + K.sides.join(', ') + ' (where the main light stands, as the camera sees it).');
       if (duration != null) {
         if (!fin(duration)) bad('duration is seconds.');
         st.settings.duration = r4(clamp(duration, 1, 120)); out.push('length ' + fmt(st.settings.duration) + ' s');
       }
       if (light != null) { if (!host.ENVS.includes(light)) bad('light is one of ' + host.ENVS.join(', ') + '.'); host.setEnv(light); out.push(light + ' light'); }
       if (aspect != null) { if (!host.ASPECTS.includes(aspect)) bad('aspect is one of ' + host.ASPECTS.join(', ') + '.'); st.settings.aspect = aspect; out.push(aspect + ' frame'); }
-      if (!out.length) bad('Give duration, light or aspect.');
+      /* after the preset, which brings its own sun and clouds */
+      if (clouds != null || cloud_look != null || time_of_day != null || sun_from != null) {
+        const lit = light != null ? light : st.settings.env;
+        if (time_of_day != null && (lit === 'studio' || lit === 'night')) bad('time_of_day needs daylight: use it with light day, overcast or sunset, not ' + lit + '.');
+        host.setSky({ clouds, look: cloud_look, tod: time_of_day, sunFrom: sun_from });
+        if (clouds != null || cloud_look != null) out.push('sky ' + [clouds, cloud_look].filter(Boolean).join(', '));
+        if (time_of_day != null) out.push('time of day ' + fmt(time_of_day) + ' h');
+        if (sun_from != null) out.push({ front: 'front light', left: 'side light from the left', right: 'side light from the right', back: 'backlight', top: 'top light' }[sun_from]);
+      }
+      if (!out.length) bad('Give duration, light, aspect, clouds, cloud_look, time_of_day or sun_from.');
       dirty = true;
       say = out.map(x => x[0].toUpperCase() + x.slice(1)).join(', ');
       return 'Scene: ' + out.join(', ') + '.';
@@ -295,15 +315,15 @@ export function createEngine(host) {
     try { if (dirty) host.show(); s = await host.lookStrip(thorough); }
     catch (e) { console.error('ShotRef AI: look_through_camera strip failed', e); return { ok: false, text: 'Could not render the strip (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
     const pc = v => Math.round(v) + '%';
-    const per = f => f.people.map(q => '  ' + q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.hidden ? ' (mostly hidden)' : '') : 'out of frame')).join('\n');
+    const per = f => f.people.map(q => '  ' + q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.facing ? ', ' + q.facing : '') + (q.hidden ? ' (mostly hidden)' : '') : 'out of frame')).join('\n');
     const t1 = v => (Math.round(v * 10) / 10).toFixed(1), iss = (s.issues || []).map(f => '- ' + t1(f.t) + (f.t1 - f.t >= 0.1 ? ' to ' + t1(f.t1) : '') + ' s: ' + f.text);
-    const checked = 'Every frame was also checked without pictures: ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, problems first (the strip includes the first moments; entering and leaving the frame can be intended):\n' + iss.join('\n') : 'nothing found (no one leaves or enters the frame, walks into someone or something, or jumps, and the camera is never inside anything).');
+    const checked = 'Every frame was also checked without pictures: ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, problems first (the strip includes the first moments; fix each one unless it is clearly intended; entering and leaving the frame often is):\n' + iss.join('\n') : 'nothing found (framing, eyelines, how people and vehicles move, the camera move: all within the measured limits; judge the look of it yourself).');
     const text = checked + '\nThe shot over time, ' + s.frames.length + ' frames numbered in reading order (' + s.w + ' x ' + s.h + ' in all). Positions are % of each frame from its top-left; top is the head, or the hands when raised.\n' + s.frames.map((f, i) => (i + 1) + ' at ' + fmt(f.t) + ' s' + (f.people.length ? ':\n' + per(f) : '')).join('\n');
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: s.jpeg } }] };
   }
 
   /* the camera's picture (and where each person lands in it) for the model to judge: read-only, so outside the all-or-nothing calls.
-     host.lookThrough(t, withPhoto) -> Promise<{ jpeg (base64), w, h, t, people: [{ name, top, bottom, left, right, inFrame, hidden }], photo: bool }> */
+     host.lookThrough(t, withPhoto) -> Promise<{ jpeg (base64), w, h, t, people: [{ name, top, bottom, left, right, inFrame, hidden, facing }], notes: [text], photo: bool }> */
   async function look({ t, with_photo, strip, thorough }) {
     if (strip === true) return lookStrip(thorough === true);
     if (t != null && (!fin(t) || t < 0 || t > host.duration() + 1e-6)) return { ok: false, text: 't must be between 0 and the shot length (' + fmt(host.duration()) + ' s).', changed: false };
@@ -312,9 +332,9 @@ export function createEngine(host) {
     try { if (dirty) host.show(); shot = await host.lookThrough(t == null ? null : t, mode); }
     catch (e) { console.error('ShotRef AI: look_through_camera failed', e); return { ok: false, text: 'Could not render the picture (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
     const pc = v => Math.round(v) + '%';
-    const lines = shot.people.map(q => q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.hidden ? ' (mostly hidden behind something nearer)' : '') : 'out of frame'));
+    const lines = shot.people.map(q => q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.facing ? ', ' + q.facing : '') + (q.hidden ? ' (mostly hidden behind something nearer)' : '') : 'out of frame'));
     const note = mode !== 'none' && !shot.photo ? ' There is no photo from the person in this chat, so it is the frame alone.' : mode === 'overlay' ? ' The person\'s photo is laid over it at half strength.' : mode === 'side' ? ' Left: the person\'s photo. Right: your frame (the positions below are % of your frame alone).' : '';
-    const text = 'The camera\'s picture at ' + fmt(shot.t) + ' s (' + shot.w + ' x ' + shot.h + ').' + note + (lines.length ? '\nPeople in frame (% from the top-left; top is the head, or the hands when raised):\n' + lines.join('\n') : '');
+    const text = 'The camera\'s picture at ' + fmt(shot.t) + ' s (' + shot.w + ' x ' + shot.h + ').' + note + (lines.length ? '\nPeople in frame (% from the top-left; top is the head, or the hands when raised):\n' + lines.join('\n') : '') + (shot.notes && shot.notes.length ? '\nMeasured problems in this frame (fix each unless it is clearly intended):\n' + shot.notes.map(x => '- ' + x).join('\n') : '');
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.jpeg } }] };
   }
 
