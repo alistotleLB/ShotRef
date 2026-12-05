@@ -15696,3 +15696,35 @@ check('editing: a locked item offers no Move here or Walk here, and keeps its ke
   ok(r.after === r.keys && /locked item/i.test(r.toast), 'removing keys changed a locked item: ' + JSON.stringify(r));
   noErrors(p);
 });
+
+check('recording: R records from the build view, the corner preview shows a red dot, R again stops and keeps the move', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); if (document.querySelector('#bPip').classList.contains('on')) document.querySelector('#bPip').click(); }); await settle(p, 300);
+  const pip = () => p.evaluate(() => { const f = document.querySelector('#pipFrame'); return { shown: f.style.display === 'block', dot: f.classList.contains('rec') && getComputedStyle(f, '::after').content !== 'none' }; });
+  ok(!(await pip()).shown, 'setup: the corner preview is still on');
+  const keys0 = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera.keys));
+  await p.mouse.move(300, 300); /* the pointer over the build view */
+  /* R in the countdown cancels: nothing recorded */
+  await p.keyboard.press('r'); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.recording), 'R did not start a recording in the build view');
+  await p.keyboard.press('r'); await settle(p, 200);
+  ok(!(await p.evaluate(() => window.__shotref.recording)) && await p.evaluate(() => JSON.stringify(window.__shotref.state.camera.keys)) === keys0, 'R in the countdown should cancel and leave the keys alone');
+  /* a real recording from the build view */
+  await p.keyboard.press('r'); await p.waitForTimeout(3300);
+  const a = await p.evaluate(() => ({ view: window.__shotref.view, rec: window.__shotref.recording, hint: document.querySelector('#hint').textContent, ed: window.__shotref.editCamPos() }));
+  ok(a.rec && a.view === 'editor', 'the recording left the build view: ' + JSON.stringify(a));
+  ok(/Recording/.test(a.hint) && /R: stop/.test(a.hint), 'hint while recording: ' + a.hint);
+  const d = await pip(); ok(d.shown && d.dot, 'while recording the corner preview should show with a red dot: ' + JSON.stringify(d));
+  /* the mouse and W steer the shot camera, not the build view */
+  await p.mouse.move(400, 300); await p.mouse.down(); for (let i = 1; i <= 8; i++) await p.mouse.move(400 + i * 15, 300); await p.mouse.up();
+  await p.keyboard.down('w'); await p.waitForTimeout(500); await p.keyboard.up('w');
+  const ed1 = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(ed1.every((v, i) => Math.abs(v - a.ed[i]) < 1e-6), 'the drag moved the build view instead of the camera: ' + JSON.stringify([a.ed, ed1]));
+  await p.keyboard.press('r'); await settle(p, 300);
+  const b = await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys; return { rec: S.recording, view: S.view, n: k.length, last: k.length ? k[k.length - 1].t : null, moved: k.length > 1 && Math.hypot(...k[0].p.map((v, i) => v - k[k.length - 1].p[i])) };});
+  ok(!b.rec && b.view === 'editor', 'R did not stop the recording: ' + JSON.stringify(b));
+  ok(b.n >= 2 && b.moved > 0.05, 'the steered move was not kept as keys: ' + JSON.stringify(b));
+  ok(b.last < await p.evaluate(() => window.__shotref.state.settings.duration) - 0.5, 'the move should end where R stopped it: ' + JSON.stringify(b));
+  const e = await pip(); ok(!e.shown && !e.dot, 'after recording the preview should be off again, with no dot: ' + JSON.stringify(e));
+  noErrors(p);
+});

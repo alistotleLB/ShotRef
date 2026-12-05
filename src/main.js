@@ -2740,6 +2740,8 @@ const vpEl = $('#vp');
 let layout = pref('layout'), pane = 'work';
 const splitOn = () => layout === 'split' && view !== 'camera';
 const camPane = () => view === 'camera' || (splitOn() && pane === 'cam');
+/* the mouse, the wheel and W A S D Q E steer the shot camera: over the camera picture, and anywhere while a move is recorded (also from the build view) */
+const steersCam = () => camPane() || !!rec;
 /* the shot's frame inside a region, letterboxed to the aspect: whole window in Camera view, the right half in split view */
 function camRectIn(r, split) {
   const ar = arOf(state.settings.aspect), m = split ? 14 : 28, top = split ? 34 : 20;
@@ -2764,8 +2766,8 @@ function paneOf(e) {
 /* only the view under the pointer listens to the mouse (the three orbit controls share the canvas) */
 function syncControls() {
   const sp = splitOn();
-  edControls.enabled = view === 'editor' && (!sp || pane === 'work'); topControls.enabled = view === 'top' && (!sp || pane === 'work'); camControls.enabled = view === 'camera' || (sp && pane === 'cam');
-  gizmo.enabled = !dragActive && (!sp || pane === 'work');
+  edControls.enabled = !rec && view === 'editor' && (!sp || pane === 'work'); topControls.enabled = !rec && view === 'top' && (!sp || pane === 'work'); camControls.enabled = !!rec || view === 'camera' || (sp && pane === 'cam');
+  gizmo.enabled = !rec && !dragActive && (!sp || pane === 'work'); /* while a move is recorded the mouse steers the shot camera in every view and pane */
 }
 function setPane(p) { if (p === pane) return; pane = p; if (gizmo.axis) { gizmo.axis = null; } syncControls(); }
 function setLayout(l, toastIt = true) {
@@ -2947,7 +2949,7 @@ function draw() {
     gizmo.viewport = (gizmo.viewport || new THREE.Vector4()).set(o.x, wy, o.w, o.h); /* the arrows' pointer maths covers the left half only */
   } else {
     gizmo.viewport = null;
-    if (pipOn) { const r = pipRect(w, hh); renderShotInto(renderer, r, hh); place(pip, r); pip.style.display = 'block'; } else pip.style.display = 'none';
+    if (pipOn || rec) { const r = pipRect(w, hh); /* a recording always shows the shot */ renderShotInto(renderer, r, hh); place(pip, r); pip.style.display = 'block'; } else pip.style.display = 'none';
     cf.style.display = 'none';
   }
 }
@@ -2966,7 +2968,7 @@ let lastNow = performance.now();
 const flyKeys = new Set();
 const flySpeedNow = shift => pref('flySpeed') * (shift ? 3 : 1); /* metres per second; Shift is three times faster */
 function fly(dt) {
-  if (!camPane() || !flyKeys.size) return;
+  if (!steersCam() || !flyKeys.size) return;
   const sp = flySpeedNow(flyKeys.has('shift')) * dt;
   const fwd = new THREE.Vector3(); shotCam.getWorldDirection(fwd);
   const flat = new THREE.Vector3(fwd.x, 0, fwd.z).normalize(), right = new THREE.Vector3().crossVectors(flat, new THREE.Vector3(0, 1, 0)).normalize();
@@ -3405,7 +3407,7 @@ function frame(now) {
   if (wasExporting) { wasExporting = false; needsRender = true; followReset(); } /* the export stopped play and put the playhead back: that is not a Pause */
   syncFold(); /* before the draw: a fold or unfold re-sizes the 3D view in this same frame */
   if (tourActive()) tourTick();
-  if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording. Steer the camera until the shot ends.', [['Cancel', cancelRecord]]); } }
+  if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording until the shot ends', [['Stop', stopRecord], ['Cancel', cancelRecord]]); } }
   const played = playing; /* for followTick: did this frame's play block run */
   /* the demo stops being watched once it is paused, edited or left for another view (a click, a key or a scene swap clear it too) */
   if (demoWatching && (!playing || editRev !== demoRev || view !== 'camera')) demoWatching = false;
@@ -4352,8 +4354,8 @@ function propsCamera(p) {
       slider('Strength', () => moveAmt, v => { moveAmt = v; }, { min: 0.25, max: 2.5, step: 0.05, fmt: v => v.toFixed(2) + '×' }),
       mg, h('p', { class: 'note' }, 'Starts from the current framing and runs for the whole shot.')));
     p.append(sec('Record a move',
-      h('div', { class: 'btns' }, h('button', { class: 'recbtn', onclick: startRecord }, '● Record')),
-      h('p', { class: 'note' }, 'After a 3 s countdown the shot plays and you operate the camera: drag to orbit, right-drag to pan, scroll to dolly, W A S D Q E to fly. Your move is smoothed into keys.')));
+      h('div', { class: 'btns' }, h('button', { class: 'recbtn', onclick: () => rec ? stopRecord() : startRecord() }, '● Record')),
+      h('p', { class: 'note' }, 'Or press R, here or in the build view. After a 3 s countdown the shot plays and you operate the camera: drag to orbit, right-drag to pan, scroll to dolly, W A S D Q E to fly. R again stops. Your move is smoothed into keys.')));
     p.append(sec('Motion feel', feelSeg(), h('p', { class: 'note' }, 'How the camera starts and stops across the whole move.')));
     p.append(keySection('camera'));
   } else if (tab === 'lens') {
@@ -4878,13 +4880,17 @@ function tickUI() {
     putStyle(bar, 'right', !sp && view === 'camera' ? (ctW + 20) + 'px' : '');
     /* the info pill is centred over the camera pane and sits 6 px below the buttons, whether they fill one row or wrap onto two */
     putStyle($('#hud'), 'left', (sp ? R.cam.x + R.cam.w / 2 : vpEl.clientWidth / 2) + 'px'); putStyle($('#hud'), 'maxWidth', (sp ? R.cam.w : vpEl.clientWidth) - 24 + 'px'); putStyle($('#hud'), 'top', (10 + bar.offsetHeight + 6) + 'px');
+    { /* the mode bar keeps clear of the corner preview: centred in the room to its left */
+      const pf = $('#pipFrame'), mb = $('#modeBar'), px = pf.style.display === 'block' ? pipRect(vpEl.clientWidth, vpEl.clientHeight).x : 0;
+      putStyle(mb, 'left', px ? px / 2 + 'px' : ''); putStyle(mb, 'maxWidth', px ? (px - 24) + 'px' : ''); }
     putStyle($('#vpRight'), 'right', (sp ? vpEl.clientWidth - R.work.w + 10 : 10) + 'px'); putStyle(hint, 'maxWidth', sp ? (R.work.w - 30) + 'px' : '');
     /* the empty stage's line: only while nothing is in the scene, in the editor or top view, not while placing or during a tour */
     const eh = $('#emptyHint'), showEmpty = !state.objects.length && !!R.work && !placing && !tileDrag && !tourActive() && !practicing;
     putStyle(eh, 'display', showEmpty ? 'block' : 'none');
     if (showEmpty) { putStyle(eh, 'left', (R.work.x + R.work.w / 2) + 'px'); putStyle(eh, 'maxWidth', (R.work.w - 32) + 'px'); } }
-  if (camPane()) {
-    putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>Esc</kbd>: cancel' : 'Get ready…')
+  { const on = !!rec && rec.phase === 'rec'; $('#pipFrame').classList.toggle('rec', on); $('#camFrame').classList.toggle('rec', on); } /* the red dot on the shot's picture */
+  if (steersCam()) {
+    putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop · <kbd>Esc</kbd>: cancel' : 'Get ready…')
       : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly'); /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
@@ -5790,22 +5796,30 @@ function setShotEnd(which) {
 }
 
 /* ---- live camera recording ---- */
+/* Records from the view you are in: the camera view, or the build view (editor, top, split), where the corner preview shows the shot
+   (even with it switched off) and the mouse steers the shot camera, not the view. R starts and stops it, Esc cancels. */
 function startRecord() {
   if (rec) return;
   if (placing) commitPlacing(); if (pathMode) cancelPath();
-  if (view !== 'camera') setView('camera');
+  if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
   setPlaying(false); setTime(0, false);
   rec = { phase: 'count', until: performance.now() + 3000, samples: [], f: camState.f };
-  pilotActive = true;
-  showModeBar('Recording starts in 3 s. Steer with the mouse or W A S D Q E while the shot plays.', [['Cancel', cancelRecord]]);
+  pilotActive = true; syncControls();
+  showModeBar('Recording starts in 3 s. Steer with the mouse or W A S D Q E. R stops.', [['Cancel', cancelRecord]]);
+}
+/* R again: during the countdown nothing was recorded yet, so it cancels; while recording it keeps the move up to now */
+function stopRecord() {
+  if (!rec) return;
+  if (rec.phase !== 'rec') { cancelRecord(); return; }
+  recSample(); finishRecord();
 }
 function recSample() {
   if (!rec) return;
   rec.samples.push({ t: T, p: shotCam.position.toArray(), tg: camControls.target.toArray(), f: rec.f });
 }
-function cancelRecord() { clearKeySel(); rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
+function cancelRecord() { clearKeySel(); rec = null; pilotActive = false; syncControls(); setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
 function finishRecord() {
-  const r = rec; rec = null; pilotActive = false; setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; clearKeySel();
+  const r = rec; rec = null; pilotActive = false; syncControls(); setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; clearKeySel();
   const S = r.samples; if (S.length < 4) { toast('Recording too short', null, 'bad'); return; }
   const W = 4, sm = S.map((x, i) => {
     const o = { t: x.t, p: [0, 0, 0], tg: [0, 0, 0], f: 0 }; let n = 0;
@@ -8714,7 +8728,7 @@ function wire() {
   });
   $$('#lenSet [data-len]').forEach(b => b.onclick = () => setDuration(+b.dataset.len));
   $$('#feelBar button').forEach(b => { b.onclick = () => { state.camera.feel = b.dataset.feel; changed(true, true); syncTopUI(); }; peekHover(b, 'feel', b.dataset.feel); });
-  $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = startRecord;
+  $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = () => rec ? stopRecord() : startRecord();
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
   $('#stHelp').onclick = () => { closeModal($('#stHelp')); openModal('mHelp'); };
@@ -9067,13 +9081,13 @@ function wire() {
   canvas.addEventListener('wheel', e => {
     follow.depth0 = null; follow.v0 = null; follow.wheel = true; followDrop(); /* the user chose a new distance: the keep-up measures from it (and a jump owed is dropped) */
     if (!dragActive) setPane(paneOf(e)); /* the wheel goes to the half the pointer is over */
-    if (camPane() && (e.altKey || e.ctrlKey)) {
+    if (steersCam() && (e.altKey || e.ctrlKey)) {
       e.preventDefault(); e.stopImmediatePropagation();
       const f = clamp(camState.f * Math.pow(1.0015, -e.deltaY), 8, 300);
       if (rec) { rec.f = f; return; }
       writeCam({ f }, false); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => changed(true), 350);
     }
-    wheelAim = !camPane() && !dragActive && (view === 'editor' || view === 'top') ? zoomAim(e) : null;
+    wheelAim = !steersCam() && !dragActive && (view === 'editor' || view === 'top') ? zoomAim(e) : null;
   }, { capture: true, passive: false });
   /* after the orbit controls' own wheel listener (they zoom about their pivot, at once): slide the view so the aimed point is back under the pointer */
   canvas.addEventListener('wheel', () => { const a = wheelAim; wheelAim = null; if (a) zoomToAim(a); }, { passive: true });
@@ -9136,19 +9150,21 @@ function wire() {
       else if (k === 'c' && !e.shiftKey && !(window.getSelection && String(window.getSelection()))) { e.preventDefault(); copyOnScreen(); }
       return;
     }
-    if (camPane() && 'wasdqe'.includes(k) && k.length === 1) { flyKeys.add(k); if (e.shiftKey) flyKeys.add('shift'); e.preventDefault(); return; }
+    if (steersCam() && 'wasdqe'.includes(k) && k.length === 1) { flyKeys.add(k); if (e.shiftKey) flyKeys.add('shift'); e.preventDefault(); return; }
     if (k === 'escape' && (rec || placing || pathMode)) { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else cancelPath(); return; }
     if (pathMode && (k === 'enter')) { finishPath(); return; }
     if (pathMode && (k === 'backspace' || k === 'delete')) { e.preventDefault(); removePathPoint(); return; }
+    if (rec && k === 'r' && !e.altKey) { if (!e.repeat) stopRecord(); return; } /* R again stops */
     if (rec && k !== ' ') return;
     /* Still mode has no time: play, key, start, end and the frame steps do nothing */
-    if (isStill() && (k === ' ' || k === 'k' || k === 'home' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
+    if (isStill() && (k === ' ' || (k === 'r' && !preciseOn()) || k === 'k' || k === 'home' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
     if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); }
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
     else if (k === 'w' && preciseOn()) setGizmoMode('translate'); /* W / E / R only while Precise move is on */
     else if (k === 'e' && preciseOn()) setGizmoMode('rotate');
     else if (k === 'r' && preciseOn()) setGizmoMode('scale');
+    else if (k === 'r' && !e.repeat && !e.altKey) startRecord(); /* R records a camera move from the view you are in */
     else if ((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey) goStep(['build', 'frame', 'export'][+k - 1]);
     else if (k === 'k') addKeySel();
     else if (k === 'f') focusSel();
