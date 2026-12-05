@@ -9,7 +9,8 @@
  *   shotref:ai-status          -> { hasKey, canStore }
  *   shotref:ai-set-key (key)   -> { ok, error? }      checks the key with one tiny request before keeping it
  *   shotref:ai-clear-key       -> { ok }
- *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   events 'shotref:ai-event' { id, type: 'text', text } while it streams
+ *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   events 'shotref:ai-event' { id, type: 'text', text } and
+ *                              { id, type: 'status', status: 'thinking' | 'tool' | 'writing', name? } while it streams; req.model one of MODELS
  *   shotref:ai-cancel (id)
  *   shotref:ai-open (name)     opens one of Anthropic's own pages in the system browser ('keys', 'billing'; never a URL from the page)
  * Tests replace the API client with global.__shotrefAiClient (an object with beta.messages.stream and models.retrieve like the SDK's).
@@ -18,7 +19,13 @@ const { app, ipcMain, safeStorage, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-opus-5-5'; /* the default, and the one a key is checked against */
+/* the models the page may ask for (src/ai/models.js lists the same ids): request settings per model */
+const MODELS = {
+  'claude-opus-5-5': { thinking: { type: 'adaptive' } },
+  'claude-sonnet-5-5': { thinking: { type: 'adaptive' } },
+  'claude-fable-5-2': {}, /* thinking is always on */
+};
 const MAX_TOKENS = 64000;
 const LIMITS = { system: 200000, messages: 400, json: 24 * 1024 * 1024, tools: 40 };
 
@@ -87,7 +94,8 @@ function cleanRequest(req) {
     .filter(t => t && typeof t.name === 'string' && t.input_schema && typeof t.input_schema === 'object')
     .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
   if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
-  return { system, messages, tools };
+  const model = Object.prototype.hasOwnProperty.call(MODELS, req.model) ? req.model : MODEL;
+  return { system, messages, tools, model };
 }
 
 const running = new Map(); /* id -> stream (for cancel) */
@@ -99,8 +107,8 @@ async function send(sender, id, req) {
   let body;
   try { body = cleanRequest(req); } catch (e) { return { ok: false, code: 'request', error: 'The request was not valid (' + e.message + ').' }; }
   const params = {
-    model: MODEL, max_tokens: MAX_TOKENS,
-    thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+    model: body.model, max_tokens: MAX_TOKENS,
+    ...MODELS[body.model], output_config: { effort: 'high' },
     betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
     cache_control: { type: 'ephemeral' },
     system: body.system, messages: body.messages, tools: body.tools,
@@ -108,7 +116,16 @@ async function send(sender, id, req) {
   try {
     const stream = client(key).beta.messages.stream(params);
     running.set(id, { stream, sender });
-    stream.on('text', delta => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, type: 'text', text: String(delta) }); });
+    const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
+    stream.on('text', delta => tell({ type: 'text', text: String(delta) }));
+    /* what it is doing, for the chat's working line: thinking, or which tool it is writing a call for */
+    stream.on('streamEvent', ev => {
+      if (!ev || ev.type !== 'content_block_start' || !ev.content_block) return;
+      const b = ev.content_block;
+      if (b.type === 'thinking' || b.type === 'redacted_thinking') tell({ type: 'status', status: 'thinking' });
+      else if (b.type === 'tool_use' && typeof b.name === 'string') tell({ type: 'status', status: 'tool', name: b.name.slice(0, 40) });
+      else if (b.type === 'text') tell({ type: 'status', status: 'writing' });
+    });
     const m = await stream.finalMessage();
     return { ok: true, message: { id: m.id, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } };
   } catch (e) {
@@ -148,4 +165,4 @@ function register() {
   ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) try { r.stream.abort(); } catch (err) { /* already over */ } });
 }
 
-module.exports = { register, MODEL, PAGES, _cleanRequest: cleanRequest, _plain: plain };
+module.exports = { register, MODEL, MODELS, PAGES, _cleanRequest: cleanRequest, _plain: plain };

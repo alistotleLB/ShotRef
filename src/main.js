@@ -17,6 +17,7 @@ import { createEngine } from './ai/engine.js';
 import { createAgent } from './ai/agent.js';
 import { AI_TOOLS } from './ai/tools.js';
 import { AI_SYSTEM } from './ai/prompt.js';
+import { AI_MODELS, AI_DEFAULT_MODEL } from './ai/models.js';
 import { hasFeature } from './features.js';
 import { createAssistantUI } from './assistant-ui.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
@@ -147,11 +148,11 @@ const PREF_DEFAULTS = {
   videoQuality: 'high', filePrefix: 'shotref', dateStamp: true, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
   showLabels: true, showArrows: true, get showHints() { return (+getPref('launchCount', 1) || 1) <= HINT_LAUNCHES; }, showSun: true, selBar: true, camPoints: true,
   orbitSpeed: 1, zoomSpeed: 1, flySpeed: 2, snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
-  followCam: true,
+  followCam: true, aiModel: AI_DEFAULT_MODEL,
 };
 const PREF_LISTS = {
   newDuration: [5, 8, 10, 15], newFps: [24, 25, 30, 50, 60], newSize: [1280, 1920, 2560, 3840], videoQuality: ['standard', 'high', 'max'],
-  quality: ['low', 'balanced', 'high'], layout: ['single', 'split'], snapStep: [0.1, 0.25, 0.5, 1], rotSnap: [5, 15, 45, 90], keepRecent: [5, 12, 25, 50],
+  quality: ['low', 'balanced', 'high'], layout: ['single', 'split'], aiModel: AI_MODELS.map(m => m.id), snapStep: [0.1, 0.25, 0.5, 1], rotSnap: [5, 15, 45, 90], keepRecent: [5, 12, 25, 50],
 };
 const PREF_RANGES = { walkSpeed: [0.6, 2.5], orbitSpeed: [0.3, 2.5], zoomSpeed: [0.3, 2.5], flySpeed: [0.5, 10] };
 function pref(k) {
@@ -1708,6 +1709,11 @@ const POSES = {
   cheer: { label: 'Cheer', anim: true, cadence: 1.3, f: ph => ({ lSh: [0, 160 + 10 * Math.sin(ph)], rSh: [0, 160 + 10 * Math.sin(ph + 0.5)], lEl: [14], rEl: [14], neck: [-12, 0, 0], spine: [-4, 0, 0] }) },
   phone: { label: 'On phone', f: () => ({ rSh: [24, 18, 0], rEl: [140, 0], neck: [6, 12, 0], lSh: [3, 7], lEl: [12] }) },
   arms: { label: 'Arms out', f: () => ({ lSh: [0, 88], rSh: [0, 88], lEl: [0], rEl: [0] }) },
+  /* standing as people do in photos: hands joined in front, hands behind the back, hands in the trouser pockets, arms folded */
+  clasp: { label: 'Hands in front', f: () => ({ lSh: [4, -6, -28], rSh: [4, -6, -28], lEl: [34, 0], rEl: [34, 0] }) },
+  behind: { label: 'Hands behind', f: () => ({ lSh: [-34, 10, -75], rSh: [-34, 10, -75], lEl: [50, 0], rEl: [50, 0], spine: [-1, 0, 0] }) },
+  pockets: { label: 'Hands in pockets', f: () => ({ lSh: [3, 0, -10], rSh: [3, 0, -10], lEl: [16, 0], rEl: [16, 0] }) },
+  folded: { label: 'Arms folded', f: () => ({ lSh: [22, -10, -60], rSh: [22, -10, -60], lEl: [100, 0], rEl: [100, 0] }) },
   look: { label: 'Look around', anim: true, cadence: 0.25, f: ph => ({ neck: [-4, 55 * Math.sin(ph), 0], spine: [2, 14 * Math.sin(ph), 0] }) },
   /* at the wheel: legs as Sit, sitting nearly upright, both hands on the rim at a quarter to three (the convertible's wheel is CAR_WHEEL) */
   drive: { label: 'Drive', seat: true, f: () => ({ spine: [6, 0, 0], neck: [-4, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [35, -6], rSh: [35, -6], lEl: [61], rEl: [61] }) },
@@ -6610,8 +6616,8 @@ function describeObj(o) {
   return 'the ' + kindLabel(o);
 }
 const theOf = s => s.replace(/^an? /, 'the ');
-const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone' };
-const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone' };
+const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone', clasp: 'stands with hands joined in front', behind: 'stands with hands behind the back', pockets: 'stands with hands in the pockets', folded: 'stands with arms folded' };
+const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone', clasp: 'joins their hands in front', behind: 'puts their hands behind the back', pockets: 'puts their hands in the pockets', folded: 'folds their arms' };
 const MOVE_WORDS = { 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'subtle move': 'drifts subtly' };
 /* where a world point lands in the frame at time t: x and y from -1 to 1, in front of the lens or not, and whether it is in shot */
 function frameOf(pt, t) {
@@ -8562,7 +8568,8 @@ function aiKeySection() {
     if (!st.canStore) msg.textContent = 'This computer cannot store the key safely, so ShotRef will not keep it.';
   };
   fill();
-  return sec('AI assistant', box);
+  const model = selectRow('Model', AI_MODELS.map(m => [m.id, m.name + ': ' + m.note]), () => pref('aiModel'), v => { setPref('aiModel', v); if (assistant) assistant.tick(); });
+  return sec('AI assistant', h('div', null, box, model, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')));
 }
 function openSettings() { buildSettings(); openModal('mSettings'); $('#mSettings .dlg').scrollTop = 0; }
 
@@ -8756,6 +8763,51 @@ function aiPoseAt(o, pose, t) {
   }
   list.push(act); setActs(o, list);
 }
+/* ---- the assistant looks through the camera (look_through_camera): the shot's picture as a JPEG, where each person lands in it, and
+   optionally the person's last photo laid over it or beside it. Read-only: the scene and the playhead come back as they were. ---- */
+let aiRefPhoto = null; /* the data: URL of the last photo sent in the chat (assistant-ui sets it; a new chat clears it) */
+async function aiLookThrough(t, mode) {
+  const tt = t == null ? T : clamp(snapT(t), 0, lastT());
+  const ar = arOf(state.settings.aspect), L = 1024, ev = x => Math.max(2, Math.round(x / 2) * 2);
+  const w = ev(ar >= 1 ? L : L * ar), hh = ev(ar >= 1 ? L / ar : L);
+  syncScene();
+  const r = getExportRenderer(w, hh), out = document.createElement('canvas');
+  let people = [];
+  try {
+    renderExportFrame(r, tt, w, hh);
+    if (exLost(r)) throw new Error('graphics reset');
+    const cam = renderCam.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+    const groups = [...views.values()].map(v => v.group).filter(g => g.visible), ray = new THREE.Raycaster();
+    const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true)[0]; let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
+    people = persons().filter(o => o.visible !== false && views.get(o.id)).map(o => {
+      const g = views.get(o.id).group; g.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(g), c = [];
+      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z));
+      const behind = c.some(v => v.clone().applyMatrix4(cam.matrixWorldInverse).z > -cam.near);
+      const ps = c.map(v => v.clone().project(cam));
+      const X = ps.map(v => (v.x + 1) * 50), Y = ps.map(v => (1 - v.y) * 50);
+      const left = Math.min(...X), right = Math.max(...X), top = Math.min(...Y), bottom = Math.max(...Y);
+      const inFrame = !behind && right > 0 && left < 100 && bottom > 0 && top < 100;
+      let hidden = false;
+      if (inFrame) { /* the head and the chest: is something else nearer along the line of sight? */
+        const ctr = box.getCenter(new THREE.Vector3()), head = new THREE.Vector3(ctr.x, box.max.y - (box.max.y - box.min.y) * 0.07, ctr.z), chest = new THREE.Vector3(ctr.x, box.min.y + (box.max.y - box.min.y) * 0.68, ctr.z);
+        hidden = [head, chest].every(p => { const h = firstHit(p); return h && h.id && h.id !== o.id && h.d < cam.position.distanceTo(p) - 0.05; });
+      }
+      return { name: o.name, top, bottom, left, right, inFrame, hidden };
+    });
+    /* the picture, with the photo over it or beside it */
+    let photo = null;
+    if (mode !== 'none' && aiRefPhoto) { const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
+    const side = mode === 'side' && photo;
+    out.width = side ? w * 2 : w; out.height = hh;
+    const cx = out.getContext('2d');
+    const cover = (im, x0) => { const k = Math.max(w / im.naturalWidth, hh / im.naturalHeight), dw = im.naturalWidth * k, dh = im.naturalHeight * k; cx.drawImage(im, x0 + (w - dw) / 2, (hh - dh) / 2, dw, dh); };
+    if (side) { cover(photo, 0); cx.drawImage(r.domElement, w, 0, w, hh); }
+    else { cx.drawImage(r.domElement, 0, 0, w, hh); if (photo && mode === 'overlay') { cx.globalAlpha = 0.5; cover(photo, 0); cx.globalAlpha = 1; } }
+    const url = out.toDataURL('image/jpeg', 0.85);
+    return { jpeg: url.slice(url.indexOf(',') + 1), w: out.width, h: hh, t: tt, people, photo: !!photo };
+  } finally { applyAll(T); requestRender(); }
+}
 let aiCommitLater = false; /* an answer's edits waiting for the practice stage or an export to end (aiCommitNow) */
 const aiEngine = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
@@ -8777,6 +8829,7 @@ const aiEngine = createEngine({
     for (const k of ['objects', 'kits', 'settings', 'camera', 'shots', 'shotId', 'groups']) { if (v[k] === undefined) delete state[k]; else state[k] = v[k]; }
     syncScene(); sanitizeSel();
   },
+  lookThrough: aiLookThrough,
   historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */
   /* one answer's undo steps (ids, oldest first) become one, its last, when they are the newest steps with nothing between them */
   squash(steps) {
@@ -8802,10 +8855,12 @@ function aiCommitNow() {
   changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
 }
 /* the conversation (step 2's chat window drives it; tests drive it through __shotref.ai.agent()) */
-const aiAgent = createAgent({ engine: aiEngine, send: (req, onText) => platform.ai.send(req, onText), system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText });
+const aiAgent = createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText, model: () => pref('aiModel') });
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
+  models: AI_MODELS, getModel: () => pref('aiModel'), setModel: v => { if (AI_MODELS.some(m => m.id === v)) setPref('aiModel', v); },
+  reference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; },
   play: () => { if (isStill() || exporting) return; setTime(0); if (!playing) $('#bPlay').click(); },
   contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
   projectKey: () => platform.getDoc(),
@@ -9545,7 +9600,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),

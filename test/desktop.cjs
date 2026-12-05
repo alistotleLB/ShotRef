@@ -871,7 +871,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         const msg = n === 1
           ? { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Setting it up. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] } }] }
           : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: mode.reply || 'Rami is in the middle.' }] };
-        return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); }, abort: () => {}, finalMessage: async () => { for (const b of msg.content) if (b.type === 'text') { for (const cb of cbs) cb(b.text); await new Promise(r => setTimeout(r, 30)); } await new Promise(r => setTimeout(r, 30)); return msg; } }; /* words arrive while it streams, as with the real API */
+        const evs = [];
+        return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); if (ev === 'streamEvent') evs.push(cb); }, abort: () => {}, finalMessage: async () => {
+          for (const b of msg.content) {
+            for (const cb of evs) cb({ type: 'content_block_start', content_block: b.type === 'tool_use' ? { type: 'tool_use', name: b.name } : { type: b.type } });
+            if (b.type === 'text') for (const cb of cbs) cb(b.text);
+            await new Promise(r => setTimeout(r, mode.slow || 30));
+          }
+          await new Promise(r => setTimeout(r, 30)); return msg; } }; /* words and block starts arrive while it streams, as with the real API */
       } } },
     };
   };
@@ -915,6 +922,10 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(calls.length === 2 && q.model === 'claude-opus-5-5' && q.thinking.type === 'adaptive' && q.fallbacks === 'default' && q.max_tokens === 64000, 'request settings: ' + JSON.stringify({ n: calls.length, model: q.model, thinking: q.thinking, fallbacks: q.fallbacks }));
     ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && /ShotRef/.test(q.system) && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
     ok(calls[1].messages.length === 3 && calls[1].messages[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(calls[1].messages.map(m => m.role)));
+    /* the model: one of the allowed ones (Fable without a thinking setting), anything else falls back to the default */
+    await page.evaluate(async () => { const m = [{ role: 'user', content: 'x' }]; await window.shotrefDesktop.ai.send('m1', { model: 'claude-fable-5-2', system: '', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('m2', { model: 'claude-made-up', system: '', messages: m, tools: [] }); });
+    const ms = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').slice(-2).map(c => [c[1].model, 'thinking' in c[1]]));
+    ok(JSON.stringify(ms) === JSON.stringify([['claude-fable-5-2', false], ['claude-opus-5-5', true]]), 'models: ' + JSON.stringify(ms));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
@@ -936,13 +947,21 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(/What's the shot\?/.test(await pop() || ''), 'empty state after the key: ' + await pop());
     /* a message builds; the list ticks; one undo step */
     const h0 = await page.evaluate(() => window.__shotref.history.at);
+    await app.evaluate(AI_STUB, { bad: false, slow: 400, reply: 'Rami is in the middle. <img src=x onerror="window.__pwned=1">\n\n**Which way does he run?**\nChoices: Towards the camera | Across the frame' });
+    /* the working line: every wording it shows is kept (a slow test machine may show one only for a moment) */
+    await page.evaluate(() => { const s = document.querySelector('#assistant .aiStatus'); window.__aiSaid = []; new MutationObserver(() => { if (!s.hidden) window.__aiSaid.push(s.textContent); }).observe(s, { subtree: true, childList: true, characterData: true, attributes: true }); });
     await page.locator('#assistant textarea').fill('one man in the middle'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__shotref.ai.agent().busy, null, { timeout: 8000 });
+    ok(await page.evaluate(() => !document.querySelector('#assistant .aiStatus').hidden), 'no working line while it works');
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiList'), null, { timeout: 8000 });
     const r = await page.evaluate(() => { const L = document.querySelector('#assistant .aiList'); return { list: L.innerText, me: document.querySelector('#assistant .aiMe').innerText, ctx: document.querySelector('#assistant .aiCtx').innerText, chips: [...document.querySelectorAll('#assistant .aiChips button')].map(b => b.textContent), bold: [...document.querySelectorAll('#assistant .aiTxt b')].map(b => b.textContent), imgs: document.querySelectorAll('#assistant .aiAi img').length, txt: document.querySelector('#assistant .aiAi').innerText, undo: !document.querySelector('#assistant .aiFt button[data-undo]').disabled, rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), focus: document.activeElement === document.querySelector('#assistant textarea') }; });
     const h1 = await page.evaluate(() => window.__shotref.history.at);
     ok(r.rami && h1 - h0 === 1, 'did not build in one step: ' + JSON.stringify({ rami: r.rami, steps: h1 - h0 }));
     ok(/Built/.test(r.list) && /Added Rami/.test(r.list) && /1 change · one undo step/.test(r.list) && r.undo, 'build list: ' + r.list);
-    ok(r.me === 'one man in the middle' && /Shot 1/.test(r.ctx), 'message or context line: ' + JSON.stringify([r.me, r.ctx]));
+    ok(r.me === 'one man in the middle' && /Shot 1 · Opus 5\.5$/.test(r.ctx), 'message or context line: ' + JSON.stringify([r.me, r.ctx]));
+    ok(await page.evaluate(() => document.querySelector('#assistant .aiStatus').hidden), 'the working line stayed after the answer');
+    const said = await page.evaluate(() => window.__aiSaid.join(' / '));
+    ok(/Placing items/.test(said) && /Writing/.test(said), 'working line words: ' + said);
     ok(JSON.stringify(r.chips) === JSON.stringify(['Towards the camera', 'Across the frame']) && r.bold[0] === 'Which way does he run?' && !/Choices:/.test(r.txt), 'choices or bold: ' + JSON.stringify([r.chips, r.bold, r.txt]));
     ok(r.imgs === 0 && /<img src=x/.test(r.txt) && !(await page.evaluate(() => window.__pwned)), 'the reply went in as markup');
     ok(r.focus, 'focus did not go back to the box');

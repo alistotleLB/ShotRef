@@ -35,6 +35,11 @@ export const AI_TOOLS = [
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'look_through_camera',
+    description: 'See the shot: renders the camera\'s picture at time t (seconds, default the current time) and returns it, with where each person lands in the frame (head top, feet, left and right edges, as % of the frame from the top-left; "out of frame" or "hidden behind" when so). Use it after building or moving the camera to check the framing, and when matching a photo: with_photo "overlay" lays the person\'s last photo over your frame at half strength, "side" puts the two side by side. Compare, then fix the camera (height, aim, lens) and people (place, turn, pose) and look again. Look at most 4 times per answer.',
+    input_schema: { type: 'object', properties: { t: { type: 'number' }, with_photo: { type: 'string', enum: ['none', 'overlay', 'side'] } }, additionalProperties: false },
+  },
+  {
     name: 'add_items',
     description: 'Add people and objects to the scene. type is a catalogue type from look_at_scene (person, car, table, wall, tree, ...) or "custom" with model_id from make_model. People face +Z at turn 0. Returns the new ids.',
     input_schema: {

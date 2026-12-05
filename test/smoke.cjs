@@ -15942,3 +15942,36 @@ check('AI agent and engine: Stop, a new chat or a hand edit mid-answer never mix
   ok(r.lenses.join() === '35,85', 'camera keys took a lens from a later key: ' + JSON.stringify(r.lenses));
   noErrors(p);
 });
+
+check('AI look through the camera: a picture of the shot with where each person sits in it, the photo laid over or beside it, and the new standing poses', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai;
+    A.run('add_items', { items: ['clasp', 'behind', 'pockets', 'folded'].map((k, i) => ({ type: 'person', name: 'P ' + k, x: -1.8 + i * 1.2, z: 0 })).concat([{ type: 'person', name: 'Far', x: 40, z: 0 }]) });
+    const acts = ['clasp', 'behind', 'pockets', 'folded'].map(k => A.run('add_action', { id: 'P ' + k, t: 0, pose: k }).ok);
+    A.run('set_camera', { position: [0, 1.4, 6], aim: [0, 1.1, 0], lens: 35 });
+    A.finish();
+    const plain = await A.run('look_through_camera', { t: 0 });
+    const noPhoto = await A.run('look_through_camera', { with_photo: 'overlay' });
+    const c = document.createElement('canvas'); c.width = 400; c.height = 300; c.getContext('2d').fillRect(0, 0, 400, 300);
+    A.setReference(c.toDataURL('image/jpeg'));
+    const side = await A.run('look_through_camera', { with_photo: 'side' });
+    A.setReference('https://example.com/x.jpg'); /* only a picture in the page is taken */
+    const dims = async d => { const i = new Image(); i.src = 'data:image/jpeg;base64,' + d; await i.decode(); return [i.width, i.height]; };
+    const img = b => b.content && b.content.find(x => x.type === 'image');
+    return { acts, text: plain.text, kinds: plain.content.map(b => b.type), d1: await dims(img(plain).source.data), d2: await dims(img(side).source.data), noPhoto: noPhoto.text, prompt: S.promptText() };
+  });
+  ok(r.acts.every(Boolean), 'a new pose was refused: ' + JSON.stringify(r.acts));
+  ok(r.kinds.join() === 'text,image' && /P clasp: head top \d+%, feet \d+%/.test(r.text) && /Far: out of frame/.test(r.text), 'look result: ' + JSON.stringify(r.kinds) + ' ' + r.text);
+  ok(Math.max(...r.d1) === 1024 && Math.abs(r.d2[0] - 2 * r.d1[0]) <= 2 && r.d2[1] === r.d1[1], 'picture sizes, plain then side by side: ' + JSON.stringify([r.d1, r.d2]));
+  ok(/no photo/i.test(r.noPhoto), 'asking for the photo without one should say so: ' + r.noPhoto);
+  ok(/hands joined in front/.test(r.prompt) && /hands behind the back/.test(r.prompt) && /hands in the pockets/.test(r.prompt) && /arms folded/.test(r.prompt), 'the prompt writer has no words for a new pose: ' + r.prompt);
+  /* the agent hands a picture result back as text plus image */
+  const r2 = await p.evaluate(async () => {
+    let n = 0; const ag = window.__shotref.ai.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'l1', name: 'look_through_camera', input: {} }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Looks right.' }] } }));
+    const res = await ag.ask('check it'); const tr = ag.messages[2].content[0];
+    return { ok: res.ok, id: tr.tool_use_id, kinds: Array.isArray(tr.content) ? tr.content.map(b => b.type) : typeof tr.content };
+  });
+  ok(r2.ok && r2.id === 'l1' && r2.kinds.join() === 'text,image', 'agent picture result: ' + JSON.stringify(r2));
+  noErrors(p);
+});

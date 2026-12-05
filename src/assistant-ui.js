@@ -4,7 +4,8 @@
  *   const ui = createAssistantUI(host)   ->  { launcher, el, toggle(), open(), hide(), isOpen(), tick() }
  *   host: agent (src/ai/agent.js), ai (platform.ai: status, setKey, cancel, open), undo(), historyAt() (a token of the newest undo step),
  *         contextLine() ("Car chase · Shot 1"), projectKey() (changes when another project opens), blocked() (tour, practice, export,
- *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind)
+ *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind), models ([{ id, name, note }]), getModel(), setModel(id),
+ *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame), play()
  *
  * Everything from the assistant or the project goes into the page as text (textContent); only **bold** becomes <b>, built as nodes.
  * A final line "Choices: A | B | C" in the assistant's reply becomes tap-to-answer buttons (the system prompt asks for it).
@@ -68,6 +69,13 @@ export function parseReply(text) {
   return blocks;
 }
 
+/* the working line: what the assistant is doing right now */
+const TOOL_WORDS = {
+  look_at_scene: 'Reading the scene', look_through_camera: 'Checking the frame', add_items: 'Placing items', change_items: 'Adjusting items',
+  remove_items: 'Removing items', seat_person: 'Seating someone', set_path: 'Setting a path', add_action: 'Setting an action', make_model: 'Making a model',
+  set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot',
+};
+const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
 const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
 const IMG_MAX = 1568; /* long side sent to the model */
@@ -87,6 +95,11 @@ export function createAssistantUI(host) {
   const btnNew = el('button.aiIb', { type: 'button', title: 'New chat', 'aria-label': 'New chat', on: { click: () => newChat() } }, icon('newc'));
   const btnHide = el('button.aiIb', { type: 'button', title: 'Hide (the chat keeps going)', 'aria-label': 'Hide the assistant', on: { click: () => hide() } }, icon('down'));
   const ctx = el('div.aiCtx', { hidden: true });
+  const models = host.models || [];
+  const modelSel = el('select.aiModel', { 'aria-label': 'Model', title: 'Which Claude model answers. A new choice applies from the next new chat.', on: { change: () => { host.setModel(modelSel.value); paintCtx(); } } },
+    ...models.map(m => el('option', { value: m.id, text: m.name })));
+  const stText = el('span', { text: 'Thinking…' }), stTime = el('span.aiTime');
+  const statusLine = el('div.aiStatus', { hidden: true, role: 'status' }, spinner(), stText, stTime);
   const body = el('div.aiBody');
   const thread = el('div.aiThread', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' });
   const box = el('textarea.aiText', { rows: '2', 'aria-label': 'Message to the assistant', placeholder: 'Describe a scene, or drop a photo here', spellcheck: 'true' });
@@ -98,7 +111,7 @@ export function createAssistantUI(host) {
   const comp = el('div.aiComp', null, att, el('div.aiBox', null, box, el('div.aiRow', null, btnPhoto, el('span.aiSp'), btnSend, btnStop)), file);
   const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop the photo to build from it', el('small', { text: 'JPG, PNG or WebP' }));
   const pop = el('section', { id: 'assistant', role: 'dialog', 'aria-label': 'Assistant', hidden: true },
-    el('header', null, el('b', { text: 'Assistant' }), btnNew, btnHide), ctx, body, comp, drop);
+    el('header', null, el('b', { text: 'Assistant' }), models.length > 1 ? modelSel : null, btnNew, btnHide), statusLine, ctx, body, comp, drop);
   document.body.append(pop);
 
   /* ---- placement: over the right panel, between the top bar and the timeline ---- */
@@ -128,7 +141,7 @@ export function createAssistantUI(host) {
     if (view === 'chat') return;
     view = 'chat'; body.replaceChildren(thread); comp.hidden = false;
     if (!thread.childElementCount) emptyState();
-    else if (thread.querySelector('.aiMe')) { ctx.textContent = host.contextLine(); ctx.hidden = false; }
+    else if (thread.querySelector('.aiMe')) { paintCtx(); ctx.hidden = false; }
   }
 
   function showSetup(st) {
@@ -165,7 +178,7 @@ export function createAssistantUI(host) {
 
   function newChat(note) {
     if (agent.busy) return;
-    agent.reset(); run = null; clearPending(); stopCountdown();
+    agent.reset(); run = null; clearPending(); stopCountdown(); if (host.reference) host.reference(null);
     thread.replaceChildren(); emptyState();
     if (note) thread.prepend(el('p.aiNote.aiSys', { text: note }));
     if (open && view === 'chat') box.focus();
@@ -175,7 +188,14 @@ export function createAssistantUI(host) {
   const scroll = () => { body.scrollTop = body.scrollHeight; };
   function startThread() {
     const e = thread.querySelector('.aiEmpty'); if (e) e.remove();
-    ctx.textContent = host.contextLine(); ctx.hidden = false;
+    paintCtx(); ctx.hidden = false;
+  }
+  /* project · shot · the model this chat uses (and what the next chat will use, when another is picked) */
+  function paintCtx() {
+    modelSel.value = host.getModel ? host.getModel() : modelSel.value;
+    const name = id => (models.find(m => m.id === id) || {}).name || '';
+    const now = agent.model, next = host.getModel ? host.getModel() : null;
+    ctx.textContent = host.contextLine() + (now ? ' · ' + name(now) + (next && next !== now ? ' (' + name(next) + ' from the next new chat)' : '') : '');
   }
   function meBubble(text, img) {
     const b = el('div.aiMe', null, img ? el('img', { src: img.url, alt: 'Your photo' }) : null);
@@ -199,7 +219,7 @@ export function createAssistantUI(host) {
   /* the build list: one line per change, ticked once it's on the stage */
   function makeList(into) {
     const head = el('span', { text: 'Building' }), sub = el('small'), ol = el('ol'), ft = el('div.aiFt', { hidden: true });
-    const now = el('li.now', null, spinner(), el('span', { text: 'Working…' }));
+    const now = el('li.now', null, spinner(), el('span', { text: stText.textContent || 'Working…' }));
     ol.append(now);
     const box = el('div.aiList', null, el('div.aiHd', null, head, sub), ol, ft);
     into.append(box);
@@ -282,8 +302,10 @@ export function createAssistantUI(host) {
     const n0 = agent.messages.length, proj = project;
     setBusy(true); scroll();
     const images = img ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.b64 } }] : undefined;
+    if (img && host.reference) host.reference(img.url); /* look_through_camera can lay it over the frame */
     const res = await agent.ask(text || 'Build a scene from this photo.', {
       images,
+      onStatus: (st, name) => { stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
       onText: d => { buf += d; paintText(cur, buf, true); scroll(); },
       onTool: (name, r) => {
         if (!r || !r.say) return; /* look_at_scene says nothing */
@@ -329,7 +351,16 @@ export function createAssistantUI(host) {
     send(t, img);
   }
   function stop() { agent.stop(); ai.cancel(); }
+  /* the working line under the header: what it is doing and for how long (the seconds count, nothing else moves but the spinner) */
+  let stTimer = null, stStart = 0;
+  function working(on) {
+    statusLine.hidden = !on; clearInterval(stTimer); stTimer = null;
+    if (!on) return;
+    stText.textContent = 'Reading your message…'; stStart = Date.now(); stTime.textContent = '';
+    stTimer = setInterval(() => { const s = Math.round((Date.now() - stStart) / 1000); stTime.textContent = s >= 3 ? s + ' s' : ''; }, 1000);
+  }
   function setBusy(on) {
+    working(on);
     btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on;
     btnNew.title = on ? 'New chat (after this answer)' : 'New chat';
     box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice above' : 'Describe a scene, or drop a photo here';
@@ -383,7 +414,7 @@ export function createAssistantUI(host) {
     launcher.classList.toggle('on', open);
     launcher.setAttribute('aria-expanded', String(open));
     const working = agent.busy && !open;
-    if (working) { lIcon.replaceWith(lIcon.__spin || (lIcon.__spin = spinner())); lText.textContent = 'Building…' + (run && run.count ? ' ' + run.count : ''); }
+    if (working) { lIcon.replaceWith(lIcon.__spin || (lIcon.__spin = spinner())); lText.textContent = stText.textContent || 'Working…'; }
     else { if (lIcon.__spin && lIcon.__spin.parentNode) lIcon.__spin.replaceWith(lIcon); lText.textContent = 'Assistant'; }
     lDot.hidden = !(unseen && !open && !agent.busy);
   }
@@ -399,8 +430,8 @@ export function createAssistantUI(host) {
       box.value = ''; autoGrow(); clearPending(); /* a draft or photo belongs to the project it was made for */
       if (agent.busy) { stop(); resetAfter = true; }
       else if (thread.querySelector('.aiMe')) newChat('New project, new chat.');
-      else if (!ctx.hidden) ctx.textContent = host.contextLine();
-    } else if (!ctx.hidden) ctx.textContent = host.contextLine();
+      else if (!ctx.hidden) paintCtx();
+    } else if (!ctx.hidden) paintCtx();
     if (thread.querySelector('.aiFt button[data-undo]')) refreshUndo();
     paintLauncher();
   }

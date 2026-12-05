@@ -109,11 +109,15 @@ const ai = {
   async status() { if (!aiLink) return { hasKey: false, canStore: false }; try { return await aiLink.status(); } catch (e) { return { hasKey: false, canStore: false }; } },
   async setKey(k) { if (!aiLink) return { ok: false, error: 'Only the desktop app has the assistant.' }; try { return await aiLink.setKey(k); } catch (e) { return { ok: false, error: errText(e) }; } },
   async clearKey() { if (!aiLink) return { ok: false }; try { return await aiLink.clearKey(); } catch (e) { return { ok: false, error: errText(e) }; } },
-  /* one request; onText(delta) gets the streamed words. Returns the main process's answer. */
-  async send(req, onText) {
+  /* one request; onText(delta) gets the streamed words, onStatus({ status, name }) what it is doing. Returns the main process's answer. */
+  async send(req, onText, onStatus) {
     if (!aiLink) return { ok: false, code: 'unavailable', error: 'Only the desktop app has the assistant.' };
     const id = 'r' + (++aiSeq) + '-' + Date.now().toString(36);
-    const f = ev => { if (ev && ev.id === id && ev.type === 'text' && onText) onText(String(ev.text)); };
+    const f = ev => {
+      if (!ev || ev.id !== id) return;
+      if (ev.type === 'text' && onText) onText(String(ev.text));
+      else if (ev.type === 'status' && onStatus) onStatus({ status: String(ev.status), name: ev.name ? String(ev.name) : null });
+    };
     aiListeners.add(f); ai.current = id;
     try { return (await aiLink.send(id, req)) || { ok: false, code: 'other', error: 'no answer' }; }
     catch (e) { return { ok: false, code: 'other', error: errText(e) }; }

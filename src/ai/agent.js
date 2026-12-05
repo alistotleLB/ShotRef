@@ -14,16 +14,18 @@
  */
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
 
-export function createAgent({ engine, send, system, tools, sceneText }) {
-  let messages = [], stopping = false, busy = false, lastStep = null, gen = 0;
+export function createAgent({ engine, send, system, tools, sceneText, model = () => undefined }) {
+  let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
 
   const textOf = content => (Array.isArray(content) ? content : []).filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim();
   /* tool calls that won't run still get an answer each, right after them (the API needs every tool_use answered) */
   const notRun = (uses, why) => ({ role: 'user', content: uses.map(u => ({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: ' + why, is_error: true })) });
 
-  async function ask(userText, { onText, onTool, images } = {}) {
+  async function ask(userText, { onText, onTool, onStatus, images } = {}) {
     if (busy) return { ok: false, code: 'busy', error: 'The assistant is still working on the last message.' };
     busy = true; stopping = false;
+    if (!convModel) convModel = model() || null;
+    const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
     let built = false, said = '', start = msgs.length;
@@ -40,7 +42,8 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
       for (let round = 0; round < MAX_ROUNDS; round++) {
         if (stopping || !live()) { unsend(); return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; }
         if (round) commit(); /* between rounds: a hand edit made while the next request is out gets a step of its own */
-        const res = await send({ system, messages: msgs, tools }, d => { if (!live()) return; said += d; if (onText) onText(d); });
+        status(round ? 'thinking' : 'sending');
+        const res = await send({ system, messages: msgs, tools, ...(convModel ? { model: convModel } : {}) }, d => { if (!live()) return; said += d; if (onText) onText(d); }, ev => { if (ev && ev.status) status(ev.status, ev.name); });
         if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; /* a new chat began meanwhile */
         if (!res || !res.ok) { unsend(); return { ok: false, code: res && res.code || 'other', error: res && res.error || 'No answer.', text: said, built }; }
         const m = res.message, content = Array.isArray(m.content) ? m.content : [];
@@ -71,10 +74,14 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
         }
         const results = [];
         for (const u of uses) {
-          const r = engine.run(u.name, u.input);
+          status('running', u.name);
+          const r = await engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
+          if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
           if (r.changed) built = true;
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
-          results.push({ type: 'tool_result', tool_use_id: u.id, content: String(r.text).slice(0, 60000), ...(r.ok ? {} : { is_error: true }) });
+          /* content: plain text, or text and a picture (look_through_camera) */
+          const content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
+          results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
         }
         msgs.push({ role: 'user', content: results });
         said += '\n';
@@ -94,7 +101,9 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
   return {
     ask,
     stop() { stopping = true; },
-    reset() { gen++; messages = []; lastStep = null; },
+    reset() { gen++; messages = []; lastStep = null; convModel = null; },
+    /* the model this conversation uses (null until its first message) */
+    get model() { return convModel; },
     get busy() { return busy; },
     get messages() { return messages; },
     /* the undo step (a lasting history id) the last answer made: "Undo this" acts only while it is still the newest */
