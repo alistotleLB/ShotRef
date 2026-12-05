@@ -13,6 +13,9 @@
  * Assistant content goes back exactly as it came (thinking blocks included); every tool_use gets its tool_result in one user message.
  */
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
+const MAX_LOOKS = 4; /* looks through the camera in one answer (the prompt asks for the same) */
+const MAX_PICTURES = 40; /* pictures kept in one chat; past this a look answers in words only (requests stay well under the size limits) */
+const pictures = msgs => { let n = 0; for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { if (b && b.type === 'image') n++; else if (b && b.type === 'tool_result' && Array.isArray(b.content)) n += b.content.filter(x => x && x.type === 'image').length; } return n; };
 
 export function createAgent({ engine, send, system, tools, sceneText, model = () => undefined }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
@@ -24,11 +27,11 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
   async function ask(userText, { onText, onTool, onStatus, images } = {}) {
     if (busy) return { ok: false, code: 'busy', error: 'The assistant is still working on the last message.' };
     busy = true; stopping = false;
-    if (!convModel) convModel = model() || null;
+    if (!messages.length) convModel = model() || null; /* an empty chat takes the model chosen now */
     const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
-    let built = false, said = '', start = msgs.length;
+    let built = false, said = '', start = msgs.length, looks = 0;
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
     const before = engine.step();
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
@@ -75,12 +78,15 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
         const results = [];
         for (const u of uses) {
           status('running', u.name);
+          const look = u.name === 'look_through_camera';
+          if (look && ++looks > MAX_LOOKS) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: you have looked ' + MAX_LOOKS + ' times in this answer. Finish with what you have, and say what still looks off.', is_error: true }); continue; }
           const r = await engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
           if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
           if (r.changed) built = true;
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
-          const content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
+          let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
+          if (Array.isArray(content) && pictures(msgs) + pictures([{ content: results }]) >= MAX_PICTURES) content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]);
           results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
         }
         msgs.push({ role: 'user', content: results });

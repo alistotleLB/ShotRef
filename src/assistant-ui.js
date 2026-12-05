@@ -432,6 +432,7 @@ export function createAssistantUI(host) {
       else if (thread.querySelector('.aiMe')) newChat('New project, new chat.');
       else if (!ctx.hidden) paintCtx();
     } else if (!ctx.hidden) paintCtx();
+    if (host.getModel && document.activeElement !== modelSel && modelSel.value !== host.getModel()) modelSel.value = host.getModel(); /* a pick made in Settings */
     if (thread.querySelector('.aiFt button[data-undo]')) refreshUndo();
     paintLauncher();
   }

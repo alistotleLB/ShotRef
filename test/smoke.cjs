@@ -15963,7 +15963,7 @@ check('AI look through the camera: a picture of the shot with where each person 
   });
   ok(r.acts.every(Boolean), 'a new pose was refused: ' + JSON.stringify(r.acts));
   ok(r.kinds.join() === 'text,image' && /P clasp: head top \d+%, feet \d+%/.test(r.text) && /Far: out of frame/.test(r.text), 'look result: ' + JSON.stringify(r.kinds) + ' ' + r.text);
-  ok(Math.max(...r.d1) === 1024 && Math.abs(r.d2[0] - 2 * r.d1[0]) <= 2 && r.d2[1] === r.d1[1], 'picture sizes, plain then side by side: ' + JSON.stringify([r.d1, r.d2]));
+  ok(Math.max(...r.d1) === 1024 && r.d2[0] === 2000 && Math.abs(r.d2[1] - r.d1[1] * 1000 / 1024) <= 2, 'picture sizes, plain then side by side (two 1000 px halves, under the 2000 px API limit): ' + JSON.stringify([r.d1, r.d2]));
   ok(/no photo/i.test(r.noPhoto), 'asking for the photo without one should say so: ' + r.noPhoto);
   ok(/hands joined in front/.test(r.prompt) && /hands behind the back/.test(r.prompt) && /hands in the pockets/.test(r.prompt) && /arms folded/.test(r.prompt), 'the prompt writer has no words for a new pose: ' + r.prompt);
   /* the agent hands a picture result back as text plus image */
@@ -15973,5 +15973,17 @@ check('AI look through the camera: a picture of the shot with where each person 
     return { ok: res.ok, id: tr.tool_use_id, kinds: Array.isArray(tr.content) ? tr.content.map(b => b.type) : typeof tr.content };
   });
   ok(r2.ok && r2.id === 'l1' && r2.kinds.join() === 'text,image', 'agent picture result: ' + JSON.stringify(r2));
+  /* a fifth look in one answer is not run; someone right at the lens (over the shoulder) is in frame, not out of it */
+  const r3 = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai;
+    let n = 0; const ag = A.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [1, 2, 3, 4, 5].map(i => ({ type: 'tool_use', id: 'l' + i, name: 'look_through_camera', input: {} })) } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }));
+    await ag.ask('look a lot'); const res = ag.messages[2].content;
+    A.run('add_items', { items: [{ type: 'person', name: 'Shoulder', x: 0.25, z: 5.85 }] });
+    A.run('set_camera', { position: [0, 1.5, 6.1], aim: [0, 1.1, 0], lens: 35 }); A.finish();
+    const L = await A.run('look_through_camera', {});
+    return { errs: res.map(b => !!b.is_error), shoulder: (L.text.match(/Shoulder: [^\n]*/) || [''])[0] };
+  });
+  ok(r3.errs.join() === 'false,false,false,false,true', 'look limit: ' + JSON.stringify(r3.errs));
+  ok(/Shoulder: head top/.test(r3.shoulder), 'someone at the lens was called out of frame: ' + r3.shoulder);
   noErrors(p);
 });

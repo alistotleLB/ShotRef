@@ -8768,7 +8768,12 @@ function aiPoseAt(o, pose, t) {
 let aiRefPhoto = null; /* the data: URL of the last photo sent in the chat (assistant-ui sets it; a new chat clears it) */
 async function aiLookThrough(t, mode) {
   const tt = t == null ? T : clamp(snapT(t), 0, lastT());
-  const ar = arOf(state.settings.aspect), L = 1024, ev = x => Math.max(2, Math.round(x / 2) * 2);
+  /* the photo first: nothing waits between posing the scene at tt and copying the picture */
+  let photo = null;
+  if (mode !== 'none' && aiRefPhoto) { const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
+  const side = mode === 'side' && !!photo;
+  /* the API refuses pictures over 2000 px once a chat holds many, so side by side is two 1000 px halves */
+  const ar = arOf(state.settings.aspect), L = side ? 1000 : 1024, ev = x => Math.max(2, Math.round(x / 2) * 2);
   const w = ev(ar >= 1 ? L : L * ar), hh = ev(ar >= 1 ? L / ar : L);
   syncScene();
   const r = getExportRenderer(w, hh), out = document.createElement('canvas');
@@ -8777,17 +8782,22 @@ async function aiLookThrough(t, mode) {
     renderExportFrame(r, tt, w, hh);
     if (exLost(r)) throw new Error('graphics reset');
     const cam = renderCam.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
-    const groups = [...views.values()].map(v => v.group).filter(g => g.visible), ray = new THREE.Raycaster();
-    const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true)[0]; let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
+    /* what the shot shows: no marks, and not what the mount leaves out (the POV head, a van's dark windscreen); glass is never hit */
+    const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), skip = new Set(mountHidden(renderCam)), ray = new THREE.Raycaster();
+    const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
+    const inv = cam.matrixWorldInverse, near = -cam.near - 1e-4;
     people = persons().filter(o => o.visible !== false && views.get(o.id)).map(o => {
       const g = views.get(o.id).group; g.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(g), c = [];
-      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z));
-      const behind = c.some(v => v.clone().applyMatrix4(cam.matrixWorldInverse).z > -cam.near);
-      const ps = c.map(v => v.clone().project(cam));
+      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z).applyMatrix4(inv));
+      /* the box clipped to the near plane, in camera space: corners in front, and where an edge crosses the plane */
+      const pts = c.filter(v => v.z <= near);
+      for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const j = i ^ b; if (j < i) continue; const A = c[i], B = c[j]; if ((A.z <= near) !== (B.z <= near)) pts.push(A.clone().lerp(B, (near - A.z) / (B.z - A.z))); }
+      if (!pts.length) return { name: o.name, inFrame: false };
+      const ps = pts.map(v => v.applyMatrix4(cam.projectionMatrix));
       const X = ps.map(v => (v.x + 1) * 50), Y = ps.map(v => (1 - v.y) * 50);
       const left = Math.min(...X), right = Math.max(...X), top = Math.min(...Y), bottom = Math.max(...Y);
-      const inFrame = !behind && right > 0 && left < 100 && bottom > 0 && top < 100;
+      const inFrame = right > 0 && left < 100 && bottom > 0 && top < 100;
       let hidden = false;
       if (inFrame) { /* the head and the chest: is something else nearer along the line of sight? */
         const ctr = box.getCenter(new THREE.Vector3()), head = new THREE.Vector3(ctr.x, box.max.y - (box.max.y - box.min.y) * 0.07, ctr.z), chest = new THREE.Vector3(ctr.x, box.min.y + (box.max.y - box.min.y) * 0.68, ctr.z);
@@ -8796,17 +8806,14 @@ async function aiLookThrough(t, mode) {
       return { name: o.name, top, bottom, left, right, inFrame, hidden };
     });
     /* the picture, with the photo over it or beside it */
-    let photo = null;
-    if (mode !== 'none' && aiRefPhoto) { const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
-    const side = mode === 'side' && photo;
     out.width = side ? w * 2 : w; out.height = hh;
     const cx = out.getContext('2d');
-    const cover = (im, x0) => { const k = Math.max(w / im.naturalWidth, hh / im.naturalHeight), dw = im.naturalWidth * k, dh = im.naturalHeight * k; cx.drawImage(im, x0 + (w - dw) / 2, (hh - dh) / 2, dw, dh); };
+    const cover = (im, x0) => { const k = Math.max(w / im.naturalWidth, hh / im.naturalHeight), dw = im.naturalWidth * k, dh = im.naturalHeight * k; cx.save(); cx.beginPath(); cx.rect(x0, 0, w, hh); cx.clip(); cx.drawImage(im, x0 + (w - dw) / 2, (hh - dh) / 2, dw, dh); cx.restore(); };
     if (side) { cover(photo, 0); cx.drawImage(r.domElement, w, 0, w, hh); }
     else { cx.drawImage(r.domElement, 0, 0, w, hh); if (photo && mode === 'overlay') { cx.globalAlpha = 0.5; cover(photo, 0); cx.globalAlpha = 1; } }
     const url = out.toDataURL('image/jpeg', 0.85);
     return { jpeg: url.slice(url.indexOf(',') + 1), w: out.width, h: hh, t: tt, people, photo: !!photo };
-  } finally { applyAll(T); requestRender(); }
+  } finally { applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
 }
 let aiCommitLater = false; /* an answer's edits waiting for the practice stage or an export to end (aiCommitNow) */
 const aiEngine = createEngine({
