@@ -4888,7 +4888,8 @@ function tickUI() {
     const eh = $('#emptyHint'), showEmpty = !state.objects.length && !!R.work && !placing && !tileDrag && !tourActive() && !practicing;
     putStyle(eh, 'display', showEmpty ? 'block' : 'none');
     if (showEmpty) { putStyle(eh, 'left', (R.work.x + R.work.w / 2) + 'px'); putStyle(eh, 'maxWidth', (R.work.w - 32) + 'px'); } }
-  { const on = !!rec && rec.phase === 'rec'; $('#pipFrame').classList.toggle('rec', on); $('#camFrame').classList.toggle('rec', on); } /* the red dot on the shot's picture */
+  { const on = !!rec && rec.phase === 'rec'; $('#pipFrame').classList.toggle('rec', on); $('#camFrame').classList.toggle('rec', on); /* the red dot on the shot's picture */
+    putStyle($('#pipFrame'), 'pointerEvents', rec ? 'none' : ''); } /* while recording a press there steers the camera, never switches the view */
   if (steersCam()) {
     putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop · <kbd>Esc</kbd>: cancel' : 'Get ready…')
       : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly'); /* on a mount spot a drag turns the camera in place (see camControls 'start') */
@@ -5799,10 +5800,10 @@ function setShotEnd(which) {
 /* Records from the view you are in: the camera view, or the build view (editor, top, split), where the corner preview shows the shot
    (even with it switched off) and the mouse steers the shot camera, not the view. R starts and stops it, Esc cancels. */
 function startRecord() {
-  if (rec) return;
+  if (rec || dragActive || vpDown || tileDrag) return; /* not in the middle of a drag (R can come while the mouse is held) */
   if (placing) commitPlacing(); if (pathMode) cancelPath();
   if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
-  setPlaying(false); setTime(0, false);
+  setPlaying(false); setTime(0, false); applyAll(0); /* the take starts from the shot's opening framing */
   rec = { phase: 'count', until: performance.now() + 3000, samples: [], f: camState.f };
   pilotActive = true; syncControls();
   showModeBar('Recording starts in 3 s. Steer with the mouse or W A S D Q E. R stops.', [['Cancel', cancelRecord]]);
@@ -8742,7 +8743,7 @@ function wire() {
   $('#bPip').onclick = () => { pipOn = !pipOn; syncTopUI(); };
   $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
-  $('#pipFrame').onclick = () => navView('camera');
+  $('#pipFrame').onclick = () => { if (!rec) navView('camera'); };
   $('#bPlay').onclick = () => { if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
   /* the user touched something while the demo plays (a click, a key): it is just a project now, so its end says nothing */
   for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { demoWatching = false; }, true);
