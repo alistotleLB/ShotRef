@@ -15836,6 +15836,9 @@ check('AI agent: runs the tool loop with a stand-in for the API, answers every c
     const res = await ag.ask('a box'); return { res, step: S.history.at - h0 };
   });
   ok(!r2.res.ok && r2.res.code === 'offline' && r2.res.built && r2.step === 1, 'a failed request should keep the work as one step: ' + JSON.stringify(r2));
+  /* nothing answered: the message is taken back, so trying again doesn't send it twice */
+  const r3 = await p.evaluate(async () => { const ag = window.__shotref.ai.agentWith(async () => ({ ok: false, code: 'busy', error: 'busy' })); const a = await ag.ask('x'); const b = await ag.ask('x'); return { a: a.code, b: b.code, n: ag.messages.length }; });
+  ok(r3.a === 'busy' && r3.b === 'busy' && r3.n === 0, 'a request nobody answered stayed in the conversation: ' + JSON.stringify(r3));
   noErrors(p);
 });
 
@@ -15846,6 +15849,8 @@ check('AI assistant: not offered on the web page (no network there), and Setting
   await p.evaluate(() => window.__shotref.ai.openSettings());
   await settle(p, 200);
   ok(!(await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].some(e => e.textContent === 'AI assistant'))), 'Settings shows an AI section on the web');
+  await p.keyboard.press('Escape'); await p.locator('#c').click({ position: { x: 300, y: 200 } }); await p.keyboard.press('Control+k'); await settle(p, 200);
+  ok(await p.evaluate(() => !document.getElementById('bAssist') && !document.getElementById('assistant') && window.__shotref.ai.ui() === null), 'the web page shows the assistant\'s launcher or popup');
   noErrors(p);
 });
 

@@ -1,0 +1,388 @@
+/* The AI assistant's chat popup (desktop; behind hasFeature('assistant'), so a Pro switch turns the whole thing off).
+ * Design (approved by Ali, 5 Dec 2026): docs/superpowers/specs/2026-12-05-ai-chat-popup-design.md.
+ *
+ *   const ui = createAssistantUI(host)   ->  { launcher, el, toggle(), open(), hide(), isOpen(), tick() }
+ *   host: agent (src/ai/agent.js), ai (platform.ai: status, setKey, cancel, open), undo(), historyAt() (a token of the newest undo step),
+ *         contextLine() ("Car chase · Shot 1"), projectKey() (changes when another project opens), blocked() (tour, practice, export,
+ *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind)
+ *
+ * Everything from the assistant or the project goes into the page as text (textContent); only **bold** becomes <b>, built as nodes.
+ * A final line "Choices: A | B | C" in the assistant's reply becomes tap-to-answer buttons (the system prompt asks for it).
+ */
+const SVG = {
+  chat: 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z',
+  newc: 'M8 3v10M3 8h10',
+  down: 'M4 6l4 4 4-4',
+  tick: 'M3 8.5l3 3 7-7',
+  x: 'M4 4l8 8M12 4l-8 8',
+  photo: 'M3.5 3h9A1.5 1.5 0 0 1 14 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7A1.5 1.5 0 0 1 3.5 3zM2.5 12l4-4 3 3 2-2 2.5 2.5',
+  send: 'M8 13V3M4 7l4-4 4 4',
+  stop: 'M5 5h6v6H5z',
+  undo: 'M5 4L2 7l3 3M2 7h7a4 4 0 0 1 0 8H7',
+  warn: 'M8 2l6.5 11.5h-13zM8 6.5v3M8 11.6v.1',
+};
+const NS = 'http://www.w3.org/2000/svg';
+function icon(name, cls) {
+  const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('aria-hidden', 'true');
+  if (cls) s.setAttribute('class', cls);
+  const p = document.createElementNS(NS, 'path'); p.setAttribute('d', SVG[name]); s.append(p);
+  if (name === 'photo') { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', '6'); c.setAttribute('cy', '6.5'); c.setAttribute('r', '1.2'); s.append(c); }
+  return s;
+}
+/* el('div.cls', { attrs, on: { click } }, ...children): children are nodes or plain text */
+function el(tag, attrs, ...kids) {
+  const [t, ...cls] = tag.split('.');
+  const n = document.createElement(t);
+  if (cls.length) n.className = cls.join(' ');
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'on') for (const [ev, f] of Object.entries(v)) n.addEventListener(ev, f);
+    else if (k === 'text') n.textContent = v;
+    else n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) n.append(c);
+  return n;
+}
+const spinner = () => el('span.aiSpin', { 'aria-hidden': 'true' });
+
+/* the assistant's words: paragraphs, **bold** and "Choices:" lines. Returns nodes; never markup. */
+const CHOICE_RE = /^\s*choices\s*:\s*(.+)$/i;
+function bolded(line) {
+  const out = [], parts = line.split('**');
+  parts.forEach((s, i) => { if (s) out.push(i % 2 ? el('b', { text: s }) : document.createTextNode(s)); });
+  return out;
+}
+export function parseReply(text) {
+  const blocks = [];
+  for (const para of String(text || '').replace(/\r/g, '').split(/\n\s*\n/)) {
+    let lines = [];
+    const flush = () => { if (lines.length) blocks.push({ kind: 'p', lines }); lines = []; };
+    for (const ln of para.split('\n')) {
+      const m = CHOICE_RE.exec(ln);
+      if (m) { flush(); const ch = m[1].split('|').map(s => s.replace(/\*\*/g, '').trim()).filter(Boolean).slice(0, 6); if (ch.length) blocks.push({ kind: 'choices', choices: ch }); }
+      else if (ln.trim()) lines.push(ln.trim());
+    }
+    flush();
+  }
+  return blocks;
+}
+
+const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
+const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
+const IMG_MAX = 1568; /* long side sent to the model */
+const IMG_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+export function createAssistantUI(host) {
+  const { agent, ai } = host;
+  let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = null /* the photo waiting in the box */, project = host.projectKey();
+  let run = null; /* the answer being built: { list, count } */
+  let wasBlocked = false, busyTimer = null;
+
+  /* ---- launcher (top bar) ---- */
+  const lText = el('span', { text: 'Assistant' }), lIcon = icon('chat'), lDot = el('span.aiDot', { hidden: true, 'aria-hidden': 'true' });
+  const launcher = el('button', { type: 'button', id: 'bAssist', title: 'Assistant: build a scene from a description or a photo (Ctrl+K)', 'aria-expanded': 'false', on: { click: () => toggle() } }, lIcon, lText, lDot);
+
+  /* ---- popup ---- */
+  const btnNew = el('button.aiIb', { type: 'button', title: 'New chat', 'aria-label': 'New chat', on: { click: () => newChat() } }, icon('newc'));
+  const btnHide = el('button.aiIb', { type: 'button', title: 'Hide (the chat keeps going)', 'aria-label': 'Hide the assistant', on: { click: () => hide() } }, icon('down'));
+  const ctx = el('div.aiCtx', { hidden: true });
+  const body = el('div.aiBody');
+  const thread = el('div.aiThread', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' });
+  const box = el('textarea.aiText', { rows: '2', 'aria-label': 'Message to the assistant', placeholder: 'Describe a scene, or drop a photo here', spellcheck: 'true' });
+  const file = el('input', { type: 'file', accept: IMG_TYPES.join(','), hidden: true });
+  const btnPhoto = el('button.aiIb', { type: 'button', title: 'Add a photo', 'aria-label': 'Add a photo', on: { click: () => file.click() } }, icon('photo'));
+  const btnSend = el('button.aiSend', { type: 'button', title: 'Send (Enter)', 'aria-label': 'Send', on: { click: () => submit() } }, icon('send'));
+  const btnStop = el('button.aiStop', { type: 'button', hidden: true, on: { click: () => stop() } }, icon('stop'), 'Stop');
+  const att = el('div.aiAtt', { hidden: true });
+  const comp = el('div.aiComp', null, att, el('div.aiBox', null, box, el('div.aiRow', null, btnPhoto, el('span.aiSp'), btnSend, btnStop)), file);
+  const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop the photo to build from it', el('small', { text: 'JPG, PNG or WebP' }));
+  const pop = el('section', { id: 'assistant', role: 'dialog', 'aria-label': 'Assistant', hidden: true },
+    el('header', null, el('b', { text: 'Assistant' }), btnNew, btnHide), ctx, body, comp, drop);
+  document.body.append(pop);
+
+  /* ---- placement: over the right panel, between the top bar and the timeline ---- */
+  function place() {
+    const top = document.getElementById('top'), tl = document.getElementById('tl');
+    const t = top ? top.getBoundingClientRect().bottom : 0, b = tl && tl.offsetParent ? tl.getBoundingClientRect().top : innerHeight;
+    pop.style.bottom = Math.max(6, innerHeight - b + 6) + 'px';
+    pop.style.maxHeight = Math.max(240, b - t - 12) + 'px';
+  }
+  addEventListener('resize', () => { if (open) place(); });
+  /* the timeline grows and shrinks (Tracks open, Still mode): stay above it */
+  if (typeof ResizeObserver === 'function') { const tl = document.getElementById('tl'); if (tl) new ResizeObserver(() => { if (open) place(); }).observe(tl); }
+
+  /* ---- open, hide ---- */
+  async function show() {
+    pop.hidden = false; open = true; unseen = false; place(); paintLauncher();
+    if (!view) await setView();
+    if (view === 'chat') setTimeout(() => box.focus(), 0);
+  }
+  function hide() { open = false; pop.hidden = true; paintLauncher(); if (pop.contains(document.activeElement)) launcher.focus(); }
+  function toggle() { if (host.blocked()) return; if (open) hide(); else show(); }
+
+  /* setup (no key) or the chat */
+  async function setView() {
+    const st = await ai.status();
+    if (!st.hasKey) return showSetup(st);
+    if (view === 'chat') return;
+    view = 'chat'; body.replaceChildren(thread); comp.hidden = false;
+    if (!thread.childElementCount) emptyState();
+  }
+
+  function showSetup(st) {
+    view = 'setup'; comp.hidden = true; ctx.hidden = true;
+    const inp = el('input.aiKey', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', id: 'aiKeyIn' });
+    const msg = el('p.aiNote', { role: 'status' });
+    const save = el('button.aiPrimary', { type: 'button', on: { click: async () => {
+      save.disabled = true; msg.textContent = 'Checking the key…';
+      const r = await ai.setKey(inp.value); save.disabled = false;
+      if (r && r.ok) { inp.value = ''; host.toast('API key saved. The assistant is ready.', 3500, 'ok'); view = null; await setView(); box.focus(); }
+      else msg.textContent = (r && r.error) || 'Could not save the key.';
+    } } }, 'Save key');
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') save.click(); });
+    body.replaceChildren(el('div.aiEmpty', null,
+      el('h3', { text: 'Connect your Anthropic account' }),
+      el('p', { text: 'The assistant builds scenes for you, using your own Anthropic API key. Anthropic bills that account for what you use.' }),
+      el('label', { for: 'aiKeyIn', text: 'API key' }), inp,
+      el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Kept on this computer only, in Windows\' secure storage.' }),
+      el('div.aiBtns', null, save, link('keys')), msg));
+    if (open) setTimeout(() => inp.focus(), 0);
+  }
+  const link = name => el('button.aiLink', { type: 'button', on: { click: () => ai.open(name) } }, LINKS[name]);
+
+  function emptyState() {
+    ctx.hidden = true;
+    const fill = t => () => { box.value = t; box.focus(); autoGrow(); };
+    thread.replaceChildren(el('div.aiEmpty', null,
+      el('h3', { text: 'What\'s the shot?' }),
+      el('p', { text: 'Describe it in your own words, or drop a location photo. I\'ll ask if anything\'s unclear, then build it on the stage.' }),
+      el('div.aiStarters', null,
+        ...STARTERS.map(t => el('button', { type: 'button', on: { click: fill(t) } }, icon('chat'), el('span', { text: t }))),
+        el('button', { type: 'button', on: { click: () => file.click() } }, icon('photo'), el('span', { text: 'Rebuild a location from a photo' })))));
+  }
+
+  function newChat(note) {
+    if (agent.busy) return;
+    agent.reset(); run = null; clearPending(); stopCountdown();
+    thread.replaceChildren(); emptyState();
+    if (note) thread.prepend(el('p.aiNote.aiSys', { text: note }));
+    if (open && view === 'chat') box.focus();
+  }
+
+  /* ---- the thread ---- */
+  const scroll = () => { body.scrollTop = body.scrollHeight; };
+  function startThread() {
+    const e = thread.querySelector('.aiEmpty'); if (e) e.remove();
+    ctx.textContent = host.contextLine(); ctx.hidden = false;
+  }
+  function meBubble(text, img) {
+    const b = el('div.aiMe', null, img ? el('img', { src: img.url, alt: 'Your photo' }) : null);
+    const t = el('div.aiMeText', { text });
+    b.append(t); thread.append(b);
+    if (text.split('\n').length > 8 || text.length > 600) {
+      t.classList.add('clip');
+      b.append(el('button.aiLink', { type: 'button', on: { click: e => { t.classList.remove('clip'); e.currentTarget.remove(); } } }, 'Show all'));
+    }
+  }
+  /* write the assistant's words into a block */
+  function paintText(node, text, live) {
+    node.replaceChildren();
+    for (const b of parseReply(text)) {
+      if (b.kind === 'p') { const p = el('p'); b.lines.forEach((ln, i) => { if (i) p.append(el('br')); p.append(...bolded(ln)); }); node.append(p); }
+      else if (!live) node.append(el('div.aiChips', null, ...b.choices.map(c => el('button', { type: 'button', on: { click: () => { if (!agent.busy) send(c); } } }, c))));
+    }
+    node.hidden = !node.childElementCount;
+  }
+
+  /* the build list: one line per change, ticked once it's on the stage */
+  function makeList(into) {
+    const head = el('span', { text: 'Building' }), sub = el('small'), ol = el('ol'), ft = el('div.aiFt', { hidden: true });
+    const now = el('li.now', null, spinner(), el('span', { text: 'Working…' }));
+    ol.append(now);
+    const box = el('div.aiList', null, el('div.aiHd', null, head, sub), ol, ft);
+    into.append(box);
+    return { box, head, sub, ol, ft, now, done: 0, bad: 0 };
+  }
+  function listLine(L, r) {
+    const ok = r.ok;
+    const li = el('li', { class: ok ? 'done' : 'bad' }, icon(ok ? 'tick' : 'x'), el('span', { text: r.say || (ok ? 'Done' : 'Couldn\'t do that') }));
+    L.ol.insertBefore(li, L.now);
+    if (ok) L.done++; else L.bad++;
+    L.sub.textContent = L.done + (L.done === 1 ? ' change' : ' changes');
+  }
+  function closeList(L, res) {
+    L.now.remove();
+    const stopped = !res.ok && (res.code === 'cancelled' || res.code === 'rounds' || res.built);
+    L.head.textContent = stopped ? 'Stopped' : res.ok ? 'Built' : 'Not built';
+    L.sub.textContent = res.built ? L.done + (L.done === 1 ? ' change' : ' changes') + ' · one undo step' : 'nothing changed';
+    if (res.built && agent.lastStep != null) {
+      const step = agent.lastStep;
+      const u = el('button.aiQuiet', { type: 'button', on: { click: () => { if (host.historyAt() === step) { host.undo(); refreshUndo(); box.focus(); } } } }, icon('undo'), 'Undo this');
+      u.dataset.step = '1'; u._step = step;
+      L.ft.append(u); L.ft.hidden = false; refreshUndo();
+    }
+  }
+  function refreshUndo() {
+    for (const u of thread.querySelectorAll('.aiFt button')) {
+      const ok = host.historyAt() === u._step;
+      u.disabled = !ok; u.title = ok ? 'Undo everything this answer built' : 'Undo the later changes first';
+    }
+  }
+
+  /* ---- errors, inline ---- */
+  const ERR = {
+    offline: ['Couldn\'t reach Anthropic', 'Check your internet connection, then try again.'],
+    credit: ['Your Anthropic account is out of credit', 'Add credit on Anthropic\'s site, then try again.'],
+    busy: ['Anthropic is busy right now', ''],
+    key: ['Anthropic didn\'t accept the API key', 'Check the key in Settings, then try again.'],
+    nokey: ['No API key yet', 'Add your Anthropic API key to use the assistant.'],
+    refusal: ['I can\'t help with that one.', 'Try describing the scene a different way.'],
+  };
+  function errorCard(res, again) {
+    const [title, text] = ERR[res.code] || ['Something went wrong', String(res.error || 'The assistant ran into a problem.')];
+    const changed = res.built ? ' What\'s built stays, or undo it in one go.' : ' Nothing on the stage changed.';
+    const p = el('p', { text: (text ? text + ' ' : '') + (res.code === 'refusal' ? '' : changed.trim()) });
+    const btns = el('div.aiBtns');
+    const card = el('div.aiErr', { role: 'alert' }, el('b', null, icon('warn'), title), p, btns);
+    const tryBtn = label => el('button.aiLine', { type: 'button', on: { click: () => { stopCountdown(); card.remove(); again(); } } }, label);
+    if (res.code === 'credit') btns.append(el('button.aiLine', { type: 'button', on: { click: () => ai.open('billing') } }, 'Add credit'), tryBtn('Try again'));
+    else if (res.code === 'key' || res.code === 'nokey') btns.append(el('button.aiLine', { type: 'button', on: { click: () => host.openSettings() } }, 'Open Settings'), tryBtn('Try again'));
+    else if (res.code === 'busy') {
+      let n = 20; const t = el('span', { text: '20' });
+      p.replaceChildren('Trying again in ', t, ' s.', res.built ? changed : ''); btns.append(tryBtn('Try now'));
+      busyTimer = setInterval(() => { n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); card.remove(); again(); } }, 1000);
+    } else if (res.code !== 'refusal') btns.append(tryBtn('Try again'));
+    btns.hidden = !btns.childElementCount;
+    return card;
+  }
+  function stopCountdown() { if (busyTimer) { clearInterval(busyTimer); busyTimer = null; } }
+
+  /* ---- sending ---- */
+  async function send(text, img, again = false) {
+    text = String(text || '').trim();
+    if ((!text && !img) || agent.busy) return;
+    stopCountdown();
+    startThread();
+    for (const c of thread.querySelectorAll('.aiChips')) c.remove(); /* an answered question's choices go */
+    if (!again) meBubble(text, img);
+    const turn = el('div.aiAi'); thread.append(turn);
+    const pre = el('div.aiTxt', { hidden: true }); turn.append(pre);
+    let cur = pre, buf = '', L = null;
+    run = { get count() { return L ? L.done : 0; } };
+    setBusy(true); scroll();
+    const images = img ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.b64 } }] : undefined;
+    const res = await agent.ask(text || 'Build a scene from this photo.', {
+      images,
+      onText: d => { buf += d; paintText(cur, buf, true); scroll(); },
+      onTool: (name, r) => {
+        if (!r || !r.say) return; /* look_at_scene says nothing */
+        if (!L) L = makeList(turn);
+        listLine(L, r);
+        /* the words after the list start fresh */
+        if (cur === pre) { cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
+        buf = ''; paintText(cur, '', true);
+        paintLauncher(); scroll();
+      },
+    });
+    run = null;
+    if (L) closeList(L, res);
+    if (res.ok) paintText(cur, res.text, false);
+    else {
+      paintText(cur, buf, false);
+      if (res.code === 'cancelled' || res.code === 'rounds') {
+        turn.append(el('p.aiNote', { text: res.code === 'rounds' ? 'I hit my step limit, so I stopped there. What\'s built stays, or undo it in one go.' : 'Stopped. ' + (res.built ? 'What\'s built stays.' : 'Nothing on the stage changed.') }));
+      } else {
+        if (res.code === 'nokey') { setBusy(false); view = null; return setView(); }
+        turn.append(errorCard(res, () => send(text, img, true)));
+      }
+    }
+    if (!turn.querySelector('.aiTxt:not([hidden]), .aiList, .aiErr, .aiNote')) turn.remove();
+    setBusy(false);
+    if (!open) unseen = true;
+    paintLauncher(); refreshUndo(); scroll();
+    if (open) box.focus();
+  }
+  function submit() {
+    if (agent.busy) return;
+    const t = box.value, img = pending;
+    if (!t.trim() && !img) return;
+    box.value = ''; autoGrow(); clearPending();
+    send(t, img);
+  }
+  function stop() { agent.stop(); ai.cancel(); }
+  function setBusy(on) {
+    btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on;
+    btnNew.title = on ? 'New chat (after this answer)' : 'New chat';
+    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice above' : 'Describe a scene, or drop a photo here';
+    for (const b of thread.querySelectorAll('.aiChips button')) b.disabled = on;
+  }
+
+  /* ---- photos ---- */
+  async function takePhoto(f) {
+    if (!f) return;
+    if (!IMG_TYPES.includes(f.type)) { host.toast('Use a JPG, PNG or WebP photo.', null, 'bad'); return; }
+    try {
+      const bmp = await createImageBitmap(f), k = Math.min(1, IMG_MAX / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
+      const url = c.toDataURL('image/jpeg', 0.85);
+      pending = { url, b64: url.slice(url.indexOf(',') + 1), name: f.name || 'photo' };
+      att.replaceChildren(el('img', { src: url, alt: '' }), el('span.aiNote', { text: pending.name }),
+        el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x')));
+      att.hidden = false;
+      if (view === 'chat') { const e = thread.querySelector('.aiEmpty'); if (e) startThread(); box.focus(); }
+    } catch (e) { host.toast('Couldn\'t read that photo.', null, 'bad'); }
+  }
+  function clearPending() { pending = null; att.hidden = true; att.replaceChildren(); }
+  file.addEventListener('change', () => { takePhoto(file.files && file.files[0]); file.value = ''; });
+  const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+  pop.addEventListener('dragover', e => { if (!hasFiles(e) || view !== 'chat') return; e.preventDefault(); e.stopPropagation(); drop.hidden = false; });
+  pop.addEventListener('dragleave', e => { if (!pop.contains(e.relatedTarget)) drop.hidden = true; });
+  pop.addEventListener('drop', e => {
+    drop.hidden = true;
+    if (!hasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation(); /* never the stage's location photo */
+    if (view === 'chat' && !agent.busy) takePhoto(e.dataTransfer.files[0]);
+  });
+
+  /* ---- keys: the popup's own; the app's shortcuts never see them ---- */
+  const autoGrow = () => { box.style.height = 'auto'; box.style.height = Math.min(160, box.scrollHeight) + 'px'; };
+  box.addEventListener('input', autoGrow);
+  pop.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    if (k === 'escape') { e.preventDefault(); e.stopPropagation(); hide(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'k') { e.preventDefault(); e.stopPropagation(); hide(); return; }
+    if (e.target === box) {
+      if (k === 'enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+      if (k !== 'tab') e.stopPropagation();
+    }
+  });
+
+  /* ---- launcher state, and a slow tick for what changes elsewhere (undo, project, tour) ---- */
+  function paintLauncher() {
+    launcher.classList.toggle('on', open);
+    launcher.setAttribute('aria-expanded', String(open));
+    const working = agent.busy && !open;
+    if (working) { lIcon.replaceWith(lIcon.__spin || (lIcon.__spin = spinner())); lText.textContent = 'Building…' + (run && run.count ? ' ' + run.count : ''); }
+    else { if (lIcon.__spin && lIcon.__spin.parentNode) lIcon.__spin.replaceWith(lIcon); lText.textContent = 'Assistant'; }
+    lDot.hidden = !(unseen && !open && !agent.busy);
+  }
+  function tick() {
+    const blocked = host.blocked();
+    if (blocked && open) { wasBlocked = true; pop.hidden = true; }
+    else if (!blocked && wasBlocked) { wasBlocked = false; if (open) { pop.hidden = false; place(); } }
+    launcher.disabled = blocked;
+    const p = host.projectKey();
+    if (p !== project) {
+      project = p;
+      if (agent.busy) stop();
+      else if (thread.querySelector('.aiMe')) newChat('New project, new chat.');
+      else if (!ctx.hidden) ctx.textContent = host.contextLine();
+    } else if (!ctx.hidden) ctx.textContent = host.contextLine();
+    if (thread.querySelector('.aiFt')) refreshUndo();
+    paintLauncher();
+  }
+  setInterval(tick, 500);
+
+  return { launcher, el: pop, toggle, open: show, hide, isOpen: () => open, tick, send };
+}

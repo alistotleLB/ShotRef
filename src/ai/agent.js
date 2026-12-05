@@ -26,12 +26,15 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
     const first = [{ type: 'text', text: 'Current scene:\n' + sceneText() }];
     for (const im of images || []) first.push(im);
     first.push({ type: 'text', text: String(userText || '').slice(0, 20000) });
+    const start = messages.length;
     messages.push({ role: 'user', content: first });
+    /* nothing answered yet: take the message back, so trying again doesn't send it twice */
+    const unsend = () => { if (messages.length === start + 1) messages.length = start; };
     try {
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        if (stopping) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
+        if (stopping) { unsend(); return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; }
         const res = await send({ system, messages, tools }, d => { said += d; if (onText) onText(d); });
-        if (!res || !res.ok) return { ok: false, code: res && res.code || 'other', error: res && res.error || 'No answer.', text: said, built };
+        if (!res || !res.ok) { unsend(); return { ok: false, code: res && res.code || 'other', error: res && res.error || 'No answer.', text: said, built }; }
         const m = res.message;
         messages.push({ role: 'assistant', content: m.content });
         if (m.stop_reason === 'refusal') return { ok: false, code: 'refusal', error: 'The assistant can\'t help with that request.', text: said, built };

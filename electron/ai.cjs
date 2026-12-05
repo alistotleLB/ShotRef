@@ -11,15 +11,19 @@
  *   shotref:ai-clear-key       -> { ok }
  *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   events 'shotref:ai-event' { id, type: 'text', text } while it streams
  *   shotref:ai-cancel (id)
+ *   shotref:ai-open (name)     opens one of Anthropic's own pages in the system browser ('keys', 'billing'; never a URL from the page)
  * Tests replace the API client with global.__shotrefAiClient (an object with beta.messages.stream and models.retrieve like the SDK's).
  */
-const { app, ipcMain, safeStorage } = require('electron');
+const { app, ipcMain, safeStorage, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
 const MODEL = 'claude-opus-5-5';
 const MAX_TOKENS = 64000;
 const LIMITS = { system: 200000, messages: 400, json: 24 * 1024 * 1024, tools: 40 };
+
+/* the only pages the assistant's links open */
+const PAGES = { keys: 'https://platform.claude.com/settings/keys', billing: 'https://platform.claude.com/settings/billing' };
 
 const keyFile = () => path.join(app.getPath('userData'), 'shotref-ai.json');
 let cachedKey; /* undefined: not read yet; null: none */
@@ -55,7 +59,7 @@ function plain(e) {
   if ((A.AuthenticationError && e instanceof A.AuthenticationError) || st === 401) return { code: 'key', error: 'Anthropic did not accept the API key. Check it in Settings, AI assistant.' };
   if ((A.PermissionDeniedError && e instanceof A.PermissionDeniedError) || st === 403) return { code: 'key', error: 'This API key is not allowed to use the assistant\'s model.' };
   if ((A.RateLimitError && e instanceof A.RateLimitError) || st === 429) return { code: 'busy', error: 'Too many requests for this API key just now. Wait a minute and try again.' };
-  if (st === 402 || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at console.anthropic.com.' };
+  if (st === 402 || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at platform.claude.com.' };
   if (st === 529 || st === 503) return { code: 'busy', error: 'Anthropic is very busy right now. Try again in a moment.' };
   if ((A.APIUserAbortError && e instanceof A.APIUserAbortError) || (e && e.name === 'AbortError')) return { code: 'cancelled', error: 'Stopped.' };
   if ((A.APIConnectionError && e instanceof A.APIConnectionError) || (e && /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network/i.test(String(e.message)))) return { code: 'offline', error: 'Could not reach Anthropic. Check the internet connection.' };
@@ -128,7 +132,8 @@ function register() {
   ipcMain.handle('shotref:ai-set-key', (e, key) => setKey(key));
   ipcMain.handle('shotref:ai-clear-key', () => { clearKey(); return { ok: true }; });
   ipcMain.handle('shotref:ai-send', (e, id, req) => send(e.sender, String(id), req));
+  ipcMain.handle('shotref:ai-open', async (e, name) => { const url = Object.prototype.hasOwnProperty.call(PAGES, name) ? PAGES[name] : null; if (!url) return false; if (global.__shotrefOpened) { global.__shotrefOpened.push(url); return true; } await shell.openExternal(url); return true; });
   ipcMain.on('shotref:ai-cancel', (e, id) => { const s = running.get(String(id)); if (s) try { s.abort(); } catch (err) { /* already over */ } });
 }
 
-module.exports = { register, MODEL, _cleanRequest: cleanRequest, _plain: plain };
+module.exports = { register, MODEL, PAGES, _cleanRequest: cleanRequest, _plain: plain };

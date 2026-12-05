@@ -2,7 +2,8 @@
  * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
  *
  *   const eng = createEngine(host)
- *   eng.run(name, input) -> { ok, text, changed }   one tool call; text is what the model reads back (never put into the page as markup)
+ *   eng.run(name, input) -> { ok, text, say, changed }   one tool call; text is what the model reads back, say the chat's build-list
+ *                                                   line in plain words (null for look_at_scene); never put into the page as markup
  *   eng.finish()         -> bool                     after all the calls of one answer: one undo step if anything changed
  *
  * The engine edits `state` directly (plain JSON), never through the UI functions: no toasts, no placing mode. host.commit() then
@@ -32,10 +33,16 @@ const fmt = v => String(r4(v));
 const where = p => fmt(p[0]) + ', ' + fmt(p[1]) + ', ' + fmt(p[2]);
 
 class InputError extends Error {}
+/* "A", "A and B", "A, B and C", "6 items" (for the chat's build list) */
+const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1] : l[0] || '';
+/* how a camera sits, in an operator's words */
+const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
+/* what a failed call was trying to do, for the build list */
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot" };
 const bad = msg => { throw new InputError(msg); };
 
 export function createEngine(host) {
-  let dirty = false;
+  let dirty = false, say = null; /* say: this call's line for the chat's build list (plain words, no ids) */
   const S = () => host.state;
   /* an item by id, or by exact name (case-insensitive) when no id matches */
   function find(ref, what = 'item') {
@@ -124,6 +131,7 @@ export function createEngine(host) {
         try { applyLook(o, rest); } catch (e) { S().objects.splice(S().objects.indexOf(o), 1); throw e; }
         made.push(o);
       }
+      say = 'Added ' + listNames(made.map(o => o.name));
       return 'Added ' + made.map(o => o.name + ' (id ' + o.id + ') at ' + where(o.base.p)).join('; ') + '.';
     },
 
@@ -148,6 +156,7 @@ export function createEngine(host) {
         applyLook(o, it);
         dirty = true; out.push(o.name);
       }
+      say = 'Changed ' + listNames(out);
       return 'Changed ' + out.join(', ') + '.';
     },
 
@@ -157,6 +166,7 @@ export function createEngine(host) {
       for (const o of gone) if (o.locked) bad(o.name + ' is locked by the user: ask before deleting it.');
       host.removeObjects(new Set(gone.map(o => o.id))); /* as Delete does: riders and cameras keep their place, references go */
       dirty = true;
+      say = 'Removed ' + listNames(gone.map(o => o.name));
       return 'Removed ' + gone.map(o => o.name).join(', ') + '.';
     },
 
@@ -168,6 +178,7 @@ export function createEngine(host) {
       const msg = host.seat(p, item, pose || 'sit');
       if (msg) bad(msg);
       dirty = true;
+      say = p.name + (pose === 'drive' ? ' drives ' : ' sits on ') + item.name;
       return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
     },
 
@@ -176,7 +187,7 @@ export function createEngine(host) {
       if (o.locked) bad(o.name + ' is locked by the user.');
       if (!Array.isArray(points)) bad('points must be a list.');
       const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
-      if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return o.name + ' stays still now.'; }
+      if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; say = o.name + ' stays in place'; return o.name + ' stays still now.'; }
       const pts = points.slice(0, 40).map(q => {
         if (!isObj(q) || !fin(q.t)) bad('Each point needs t (seconds), x and z.');
         if (q.t < 0 || q.t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
@@ -193,6 +204,7 @@ export function createEngine(host) {
         o.opts.faceTravel = true;
       } else if (pose != null) bad('pose is for people only.');
       dirty = true;
+      say = o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s';
       return o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.';
     },
 
@@ -202,6 +214,7 @@ export function createEngine(host) {
       if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
       if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
       host.poseAt(o, pose, t); dirty = true;
+      say = o.name + ': ' + (own(host.POSES, pose).label || pose).toLowerCase() + (t ? ' at ' + fmt(t) + ' s' : '');
       return o.name + ' ' + (t < 0.5 / host.fps() ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.';
     },
 
@@ -213,6 +226,7 @@ export function createEngine(host) {
       kit.id = 'k' + host.uid(); /* never the model's own id */
       const k = host.projectKit(kit), z = kitSize(k), dropped = parts.length - k.parts.length;
       dirty = true;
+      say = 'Made a model: ' + k.name;
       return 'Made "' + k.name + '" (model_id ' + k.id + '): ' + k.parts.length + ' parts' + (dropped > 0 ? ' (' + dropped + ' left out: bad shape or size)' : '') + ', ' + fmt(z.w) + ' m wide, ' + fmt(z.d) + ' m deep, ' + fmt(z.h) + ' m tall. Add it with add_items type "custom".';
     },
 
@@ -220,6 +234,7 @@ export function createEngine(host) {
       const c = S().camera, b = camPose({ position, aim, aim_item, lens, roll }, host.evalCamRaw());
       c.keys = []; c.base = b; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
       dirty = true;
+      say = 'Camera ' + camWords(b) + ', ' + fmt(Math.round(b.f)) + ' mm';
       return 'Camera at ' + where(b.p) + ', aiming at ' + where(b.tg) + ', ' + fmt(b.f) + ' mm.';
     },
 
@@ -238,6 +253,7 @@ export function createEngine(host) {
       c.keys = list; c.base = { ...list[0] }; delete c.base.t; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
       if (feel) c.feel = feel;
       dirty = true;
+      say = 'Camera move, ' + camWords(list[0]) + ', ' + fmt(list[0].t) + ' to ' + fmt(list[list.length - 1].t) + ' s';
       return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s.';
     },
 
@@ -251,6 +267,7 @@ export function createEngine(host) {
       if (aspect != null) { if (!host.ASPECTS.includes(aspect)) bad('aspect is one of ' + host.ASPECTS.join(', ') + '.'); st.settings.aspect = aspect; out.push(aspect + ' frame'); }
       if (!out.length) bad('Give duration, light or aspect.');
       dirty = true;
+      say = out.map(x => x[0].toUpperCase() + x.slice(1)).join(', ');
       return 'Scene: ' + out.join(', ') + '.';
     },
 
@@ -265,6 +282,7 @@ export function createEngine(host) {
       const s = { id: host.uid(), name: nm, camera: cam, duration: st.settings.duration };
       st.shots.splice(st.shots.indexOf(cur) + 1, 0, s);
       host.loadShot(s); dirty = true;
+      say = 'Added ' + nm;
       return 'Added "' + nm + '" (now the current shot, ' + st.shots.length + ' shots in all).';
     },
   };
@@ -292,16 +310,18 @@ export function createEngine(host) {
       if (!fn) return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
       const before = host.snapshot(), wasDirty = dirty;
+      say = null;
       try {
         const text = fn(isObj(input) ? input : {});
         if (dirty) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
-        return { ok: true, text, changed: dirty };
+        return { ok: true, text, say, changed: dirty };
       }
       catch (e) {
         host.restore(before); dirty = wasDirty;
-        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', changed: dirty };
+        const failSay = FAIL_SAY[name] || null;
+        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', say: failSay, changed: dirty };
         console.error('ShotRef AI: ' + name + ' failed', e);
-        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', changed: dirty };
+        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', say: failSay, changed: dirty };
       }
     },
     /* after one answer's calls: one undo step if anything changed */

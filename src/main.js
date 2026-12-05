@@ -18,6 +18,7 @@ import { createAgent } from './ai/agent.js';
 import { AI_TOOLS } from './ai/tools.js';
 import { AI_SYSTEM } from './ai/prompt.js';
 import { hasFeature } from './features.js';
+import { createAssistantUI } from './assistant-ui.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
@@ -664,6 +665,7 @@ let hist = [], hi = -1;
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
 let spotSeen = ''; /* spotSig() of the state last accepted (pushed, restored or switched to): settleSpot looks only at a change from it */
 let practicing = null; /* the set-aside real scene while the practice stage shows. While it is set nothing is written (autosave, Recent, unsaved mark, title): see enterPractice */
+let histId = [], histSeq = 0; /* a lasting id for each history step (its snapshot can be rewritten in place as things settle): the assistant's "Undo this" checks it */
 let histDoc = []; /* the document id of each history step (platform.js maps it to the file), so undo across an Open can't make Save overwrite that file */
 /* Takes keep a full copy of the scene in take.snap (a JSON string) for every take that is not the one on screen. An undo step must not
    hold those copies again and again, so a step stores a short reference ("@3") and the text itself lives once in snapPool. A step
@@ -709,7 +711,8 @@ function pushHistory() {
   const cut = hist.length > hi + 1; /* a new edit after undo drops the redo steps: the copies only they used can go */
   hist = hist.slice(0, hi + 1); hist.push(s);
   histDoc = histDoc.slice(0, hi + 1); histDoc.push(platform.getDoc());
-  if (hist.length > 100) { hist.shift(); histDoc.shift(); }
+  histId = histId.slice(0, hi + 1); histId.push(++histSeq);
+  if (hist.length > 100) { hist.shift(); histDoc.shift(); histId.shift(); }
   hi = hist.length - 1;
   if (snapLive > snapPruneAt || (cut && snapLive > 0)) pruneSnapPool();
   platform.setDirty(true);
@@ -6150,7 +6153,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
   recentFlush(); /* the project being left, if it has edits the list does not have */
   endModes(); /* Open, New, a starter or a dropped project while placing, drawing a path or recording */
   snapHold = true;
-  const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), doc: platform.getDoc(), hi };
+  const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), doc: platform.getDoc(), hi };
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
@@ -6161,7 +6164,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
     if (label) toast(label, null, quiet ? 'info' : 'ok');
   } catch (e) {
     snapHold = false;
-    state = prev.state; assets = prev.assets; selected = prev.selected; selIds = prev.selIds; setTime(prev.T); hist = prev.hist; histDoc = prev.histDoc; platform.restoreDoc(prev.doc); hi = prev.hi;
+    state = prev.state; assets = prev.assets; selected = prev.selected; selIds = prev.selIds; setTime(prev.T); hist = prev.hist; histDoc = prev.histDoc; histId = prev.histId; platform.restoreDoc(prev.doc); hi = prev.hi;
     try { restore(snapshot()); } catch (e2) { console.error('ShotRef: could not put the previous scene back', e2); }
     if (stillBack) { try { setStill(true); } catch (e3) { console.error('ShotRef: could not put Still back', e3); } }
     throw e;
@@ -8152,7 +8155,7 @@ function enterPractice(force) {
   const lt = $('#leftTabs .on');
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
-    state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), hi, doc: platform.getDoc(),
+    state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), hi, doc: platform.getDoc(),
     view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', promptEdit, stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
     ed: { p: edCam.position.clone(), tg: edControls.target.clone() },
     top: { init: topInit, p: topCam.position.clone(), zoom: topCam.zoom, tg: topControls.target.clone() },
@@ -8162,7 +8165,7 @@ function enterPractice(force) {
   try {
     state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset();
     groundDirty = false; groundMigrate.clear();
-    hist = [snapshot()]; histDoc = [practicing.doc]; hi = 0; /* undo stops here */
+    hist = [snapshot()]; histDoc = [practicing.doc]; histId = [++histSeq]; hi = 0; /* undo stops here */
     resetEditorCam(); topInit = false;
     setLeftTab('add', false); setView('editor');
     showState(); requestRender();
@@ -8178,7 +8181,7 @@ function leavePractice() {
   focusPick = false; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
   state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T); followReset();
-  hist = p.hist; histDoc = p.histDoc; hi = p.hi; snapHold = p.snapHold;
+  hist = p.hist; histDoc = p.histDoc; histId = p.histId; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
   edCam.position.copy(p.ed.p); edControls.target.copy(p.ed.tg);
   topInit = p.top.init; topCam.position.copy(p.top.p); topCam.zoom = p.top.zoom; topCam.updateProjectionMatrix(); topControls.target.copy(p.top.tg);
@@ -8754,7 +8757,7 @@ const aiEngine = createEngine({
     for (const k of ['objects', 'kits', 'settings', 'camera', 'shots', 'shotId', 'groups']) { if (v[k] === undefined) delete state[k]; else state[k] = v[k]; }
     syncScene(); sanitizeSel();
   },
-  historyAt: () => hi,
+  historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */
   show() { syncScene(); sanitizeSel(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender(); },
   busy: () => practicing ? 'The practice stage is showing: ask the user to finish the tour first.' : exporting ? 'An export is running: wait until it ends.' : rec ? 'A camera move is being recorded.' : placing || pathMode ? 'The user is placing something or drawing a path: ask them to finish first.' : null,
   commit() {
@@ -8765,6 +8768,14 @@ const aiEngine = createEngine({
 });
 /* the conversation (step 2's chat window drives it; tests drive it through __shotref.ai.agent()) */
 const aiAgent = createAgent({ engine: aiEngine, send: (req, onText) => platform.ai.send(req, onText), system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText });
+/* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
+const assistant = hasFeature('assistant') ? createAssistantUI({
+  agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
+  contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
+  projectKey: () => platform.getDoc(),
+  blocked: () => !!(tourActive() || practicing || exporting || rec),
+}) : null;
+if (assistant) $('#modeSeg').before(assistant.launcher);
 
 /* the new objects follow the pointer until it is clicked on the floor, then they are one undo step */
 let placeRest = [], placeSetName = null;
@@ -9367,6 +9378,7 @@ function wire() {
       else if (k === 'd') { e.preventDefault(); duplicateSel(); }
       else if (k === 'a') { e.preventDefault(); selectAll(); }
       else if (k === 'g') { e.preventDefault(); if (e.shiftKey) ungroupSel(); else groupSel(); }
+      else if (k === 'k' && assistant) { e.preventDefault(); assistant.toggle(); }
       else if (k === 'l') { e.preventDefault(); const l = targetObjs(); if (l.length) lockObjs(l, !l.every(o => o.locked)); }
       else if (k === 'c' && !e.shiftKey && !(window.getSelection && String(window.getSelection()))) { e.preventDefault(); copyOnScreen(); }
       return;
@@ -9495,7 +9507,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),

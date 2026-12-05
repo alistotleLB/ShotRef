@@ -119,6 +119,8 @@ const ai = {
     catch (e) { return { ok: false, code: 'other', error: errText(e) }; }
     finally { aiListeners.delete(f); if (ai.current === id) ai.current = null; }
   },
+  /* opens one of Anthropic's pages ('keys', 'billing') in the system browser */
+  async open(name) { if (!aiLink || typeof aiLink.open !== 'function') return false; try { return await aiLink.open(String(name)); } catch (e) { return false; } },
   cancel() { if (aiLink && ai.current) try { aiLink.cancel(ai.current); } catch (e) { /* over */ } },
   current: null,
 };

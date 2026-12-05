@@ -50,7 +50,7 @@ Files:
 - `src/main.js`: the app. The comment block at the top lists every shared module-level `let` and what changes it.
 - `src/project.js`: pure. `normalizeProject(raw, defaults)` is the **only loader** for project files and autosaves (checks, repairs, fills in). `describeChange()` names an undo step. `FORMAT_VERSION` is 2.
 - `src/platform.js`: where the app runs (`web`, `claude`, `desktop`) and the file and unsaved state: `platform.kind`, `setCurrent`, `setDirty`, `saveBlob`, `pickFile`.
-- `src/kits.js` (custom model recipes), `src/features.js` (`hasFeature`: the one gate for the AI assistant, later Pro), `src/ai/` (the assistant: `tools.js`, `engine.js`, `agent.js`, `prompt.js`; its API key and requests live only in `electron/ai.cjs`, the page never touches the network).
+- `src/kits.js` (custom model recipes), `src/features.js` (`hasFeature`: the one gate for the AI assistant, later Pro), `src/ai/` (the assistant: `tools.js`, `engine.js`, `agent.js`, `prompt.js`; its API key and requests live only in `electron/ai.cjs`, the page never touches the network), `src/assistant-ui.js` (its chat popup, desktop only).
 - `src/keys.js` (keyframe maths), `src/gait.js` (walk and run), `src/motion.js` (Natural motion, operator lag, dashcam ride), `src/follow.js` (build views following the camera in play), `src/sky.js` (clouds and sky dome), `src/tour.js` (tour engine), `src/tour-copy.js` (every tour word; change wording there only). All but `tour-copy.js` are pure or import-free.
 
 State and files:

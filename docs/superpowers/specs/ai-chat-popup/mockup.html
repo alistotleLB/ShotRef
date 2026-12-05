@@ -1,0 +1,129 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+:root{--bg:#0e0f12;--panel:#16181c;--panel2:#2a2d33;--card:#1f2227;--field:#121418;--ctlh:#34383f;--line:#2c3037;--line2:#44484f;--sel:#3a3f47;--ink:#eceef1;--ink2:#c3c8cf;--mute:#8f959e;--dim:#62676f;--acc:#ff9a3c;--acc2:#ffb870;--ok:#59d18a;--danger:#ff7a7a;--dangerbg:#3a1f1f;--r:7px}
+*{box-sizing:border-box}
+body{margin:0;width:1440px;height:900px;position:relative;overflow:hidden;font:13px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:#000}
+#bg{position:absolute;inset:0;width:1440px;height:900px}
+button{font:inherit;color:inherit;background:var(--panel2);border:1px solid transparent;border-radius:var(--r);padding:6px 10px;cursor:pointer}
+button.primary{background:var(--acc);color:#1b1206;font-weight:600}
+button.quiet{background:transparent;color:var(--ink2)}
+button.line{background:transparent;border-color:var(--line2);color:var(--ink2)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+/* launcher in the top bar */
+#launch{position:absolute;top:8px;right:218px;height:30px;display:flex;gap:6px;align-items:center;background:var(--panel2);border-radius:var(--r);padding:0 10px;color:var(--ink)}
+#launch.on{background:var(--sel);box-shadow:inset 0 0 0 1px var(--sel2,#5a606a)}
+#launch .dot{width:7px;height:7px;border-radius:50%;background:var(--acc)}
+.spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--ink);animation:none}
+/* the popup */
+#ai{position:absolute;right:6px;bottom:84px;width:328px;max-height:720px;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line2);border-radius:10px;box-shadow:0 18px 48px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
+#ai header{display:flex;align-items:center;gap:6px;padding:10px 8px 10px 14px;border-bottom:1px solid var(--line)}
+#ai header b{font-size:15px;font-weight:600;flex:1}
+#ai header button{padding:5px;display:flex;background:transparent;color:var(--ink2)}
+.ctx{font-size:11.5px;color:var(--mute);padding:6px 14px;border-bottom:1px solid var(--line)}
+.thread{flex:1;overflow:hidden;padding:14px;display:flex;flex-direction:column;gap:12px}
+.me{align-self:flex-end;max-width:84%;background:var(--sel);padding:8px 11px;border-radius:10px 10px 3px 10px}
+.me img{display:block;width:100%;border-radius:5px;margin-bottom:6px}
+.ai{max-width:100%;color:var(--ink)}
+.ai p{margin:0 0 6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.chips button{background:transparent;border:1px solid var(--line2);color:var(--ink);padding:5px 11px;border-radius:999px}
+/* build receipt: the signature */
+.rc{border:1px solid var(--line);border-radius:var(--r);background:var(--card);margin-top:6px}
+.rc .hd{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line);font-weight:600}
+.rc .hd span{flex:1}
+.rc .hd small{font-weight:400;color:var(--mute);font-size:11.5px}
+.rc ol{list-style:none;margin:0;padding:6px 10px 8px;display:flex;flex-direction:column;gap:3px}
+.rc li{display:flex;gap:8px;align-items:center;color:var(--ink2)}
+.rc li svg{width:14px;height:14px}
+.rc li.done svg{color:var(--ok)}
+.rc li.now{color:var(--ink)}
+.rc li.wait{color:var(--dim)}
+.rc li.bad{color:var(--danger)}
+.rc .ft{display:flex;gap:6px;padding:0 8px 8px}
+.rc .ft button{padding:4px 9px;font-size:13px}
+/* angles */
+.ang{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.an{display:grid;grid-template-columns:104px 1fr;gap:10px;align-items:start;padding:6px;border-radius:var(--r);border:1px solid var(--line);background:var(--card)}
+.an.hov{border-color:var(--line2);background:var(--ctlh)}
+.an img{width:104px;height:59px;object-fit:cover;border-radius:4px;display:block}
+.an b{display:block;font-weight:600}
+.an small{display:block;color:var(--ink2);font-size:13px;line-height:1.35}
+.an .add{margin-top:6px;font-size:11.5px;color:var(--mute)}
+.an.hov .add{color:var(--ink)}
+.note{font-size:11.5px;color:var(--mute)}
+/* errors */
+.err{border:1px solid #5a2a2a;background:var(--dangerbg);border-radius:var(--r);padding:9px 11px}
+.err b{display:flex;gap:6px;align-items:center;color:var(--danger);font-weight:600}
+.err p{margin:4px 0 8px;color:var(--ink)}
+/* composer */
+.comp{border-top:1px solid var(--line);padding:10px}
+.box{background:var(--field);border:1px solid var(--line2);border-radius:var(--r);padding:8px 8px 6px 10px}
+.box.focus{border-color:var(--ink2)}
+.ph{color:var(--mute);min-height:38px}
+.tx{min-height:38px}
+.row{display:flex;align-items:center;gap:6px;margin-top:4px}
+.row .sp{flex:1}
+.row button{padding:5px 7px;display:flex;gap:6px;align-items:center}
+.att{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.att img{width:56px;height:38px;object-fit:cover;border-radius:4px}
+/* empty + setup */
+.empty{padding:18px 16px 8px}
+.empty h3{margin:0 0 4px;font-size:15px;font-weight:600}
+.empty p{margin:0 0 12px;color:var(--ink2)}
+.starter{display:flex;flex-direction:column;gap:6px}
+.starter button{text-align:left;background:var(--card);border:1px solid var(--line);padding:8px 10px;white-space:normal;display:flex;gap:8px;align-items:flex-start}
+.starter button svg{margin-top:2px;color:var(--mute)}
+label{display:block;font-weight:600;margin:10px 0 4px}
+.field{background:var(--field);border:1px solid var(--line2);border-radius:5px;padding:7px 8px;color:var(--mute);font-family:Consolas,monospace}
+a{color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+/* drop */
+.drop{position:absolute;inset:6px;border:2px dashed var(--ink2);border-radius:8px;background:rgba(22,24,28,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:15px;font-weight:600}
+.drop small{font-weight:400;font-size:13px;color:var(--ink2)}
+/* context menu */
+.menu{position:absolute;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r);padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.5);min-width:250px}
+.menu div{padding:6px 10px;border-radius:5px}.menu div.h{background:var(--ctlh)}.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.label{position:absolute;left:12px;bottom:12px;background:#000c;color:#fff;padding:4px 10px;border-radius:6px;font-size:12px}
+</style></head><body>
+<img id="bg">
+<div id="root"></div>
+<script>
+const I={
+ chat:'<svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>',
+ newc:'<svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>',
+ down:'<svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg>',
+ tick:'<svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg>',
+ dot:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/></svg>',
+ spin:'<svg viewBox="0 0 16 16"><path d="M8 2a6 6 0 1 1-6 6"/></svg>',
+ x:'<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+ photo:'<svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="6" cy="6.5" r="1.2"/><path d="M2.5 12l4-4 3 3 2-2 2.5 2.5"/></svg>',
+ send:'<svg viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg>',
+ stop:'<svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg>',
+ undo:'<svg viewBox="0 0 16 16"><path d="M5 4L2 7l3 3"/><path d="M2 7h7a4 4 0 0 1 0 8H7"/></svg>',
+ warn:'<svg viewBox="0 0 16 16"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.6v.1"/></svg>',
+ cam:'<svg viewBox="0 0 16 16"><rect x="2" y="4.5" width="8.5" height="7" rx="1"/><path d="M10.5 7l3.5-2v6l-3.5-2"/></svg>',
+};
+const head=(sub)=>`<header><b>Assistant</b><button title="New chat">${I.newc}</button><button title="Hide (the chat keeps going)">${I.down}</button></header>${sub?`<div class="ctx">${sub}</div>`:''}`;
+const comp=(o={})=>`<div class="comp">${o.att?`<div class="att"><img src="photo.jpg"><span class="note">carpark.jpg</span><button class="quiet" style="padding:3px;margin-left:auto" title="Remove photo">${I.x}</button></div>`:''}<div class="box ${o.focus?'focus':''}">${o.text?`<div class="tx">${o.text}</div>`:`<div class="ph">${o.ph||'Describe a scene, or drop a photo here'}</div>`}<div class="row"><button class="quiet" title="Add a photo">${I.photo}</button><span class="sp"></span>${o.busy?`<button class="line">${I.stop} Stop</button>`:`<button class="primary" title="Send (Enter)" ${o.dis?'style="opacity:.4"':''}>${I.send}</button>`}</div></div></div>`;
+const rc=(title,sub,rows,ft)=>`<div class="rc"><div class="hd"><span>${title}</span><small>${sub}</small></div><ol>${rows.map(([s,t])=>`<li class="${s}">${s==='done'?I.tick:s==='now'?I.spin:s==='bad'?I.x:I.dot}${t}</li>`).join('')}</ol>${ft||''}</div>`;
+const S={
+ setup:{bg:'bg-empty.png',launch:'on',html:`${head()}<div class="empty"><h3>Connect your Anthropic account</h3><p>The assistant builds scenes for you, using your own Anthropic API key. Anthropic bills that account for what you use.</p><label>API key</label><div class="field">sk-ant-…</div><p class="note" style="margin-top:6px">Kept on this computer only, in Windows' secure storage.</p><div style="display:flex;gap:8px;align-items:center;margin:14px 0 6px"><button class="primary">Save key</button><a>Get a key from Anthropic</a></div></div>`},
+ empty:{bg:'bg-empty.png',launch:'on',html:`${head()}<div class="empty"><h3>What's the shot?</h3><p>Describe it in your own words, or drop a location photo. I'll ask if anything's unclear, then build it on the stage.</p><div class="starter"><button>${I.chat}<span>Two cops chase a runner between parked cars at sunset, low angle</span></button><button>${I.chat}<span>A couple argues across a kitchen table, slow push in</span></button><button>${I.photo}<span>Rebuild a location from a photo</span></button></div></div>${comp({focus:1})}`},
+ question:{bg:'bg-empty.png',launch:'on',html:`${head('Untitled scene · Shot 1')}<div class="thread"><div class="me">Two cops chase a runner between parked cars at sunset, low angle</div><div class="ai"><p>Got it. Two quick questions before I build:</p><p><b>Which way do they run?</b> Towards the camera, or across the frame?</p><div class="chips"><button>Towards the camera</button><button>Across the frame</button></div><p style="margin-top:10px"><b>How long is the shot?</b></p><div class="chips"><button>5 s</button><button>8 s</button><button>10 s</button></div></div></div>${comp({ph:'Answer, or tap a choice above'})}`},
+ building:{bg:'bg-built.png',launch:'on',html:`${head('Untitled scene · Shot 1')}<div class="thread"><div class="me">Two cops chase a runner between parked cars at sunset, low angle</div><div class="ai"><p>Which way do they run? Towards the camera, or across the frame?</p></div><div class="me">Towards the camera, 8 s</div><div class="ai"><p>Building it now. Watch the stage.</p>${rc('Building','4 of 7',[['done','Light set to Sunset'],['done','Added 2 cars, parked at an angle'],['done','Added Runner, Cop 1 and Cop 2'],['now','Runner runs towards the camera'],['wait','Cops follow 3 m behind'],['wait','Camera low, 24 mm, behind the cars'],['wait','Shot length 8 s']])}</div></div>${comp({busy:1,ph:'Type your next note'})}`},
+ done:{bg:'bg-built.png',launch:'on',html:`${head('Untitled scene · Shot 1')}<div class="thread"><div class="me">Towards the camera, 8 s</div><div class="ai">${rc('Built','7 changes · one undo step',[['done','Light set to Sunset'],['done','Added 2 cars, parked at an angle'],['done','Added Runner, Cop 1 and Cop 2'],['done','Runner runs towards the camera'],['done','Cops follow 3 m behind'],['done','Camera low, 24 mm, behind the cars'],['done','Shot length 8 s']],`<div class="ft"><button class="quiet">${I.undo} Undo this</button></div>`)}<p style="margin-top:8px">Press Play to watch it. Tell me what to change, or ask for other angles.</p><div class="chips"><button>Suggest 3 angles</button><button>Make it night</button></div></div></div>${comp()}`},
+ angles:{bg:'bg-built.png',launch:'on',cam:'angle3.jpg',html:`${head('Untitled scene · Shot 1')}<div class="thread"><div class="me">Suggest 3 angles</div><div class="ai"><p>Three other ways to cover it. Point at one to see it in the camera view, click to add it as a new shot.</p><div class="ang"><div class="an"><img src="angle1.jpg"><div><b>Low and wide</b><small>The runner grows in frame as he closes in. Urgent.</small><div class="add">Add as Shot 2</div></div></div><div class="an"><img src="angle2.jpg"><div><b>High, looking down</b><small>Shows the whole chase and how close the cops are.</small><div class="add">Add as Shot 2</div></div></div><div class="an hov"><img src="angle3.jpg"><div><b>Long lens from the side</b><small>Squeezes cars and people together. Feels crowded.</small><div class="add">Add as Shot 2</div></div></div></div></div></div>${comp()}`},
+ photo:{bg:'bg-empty.png',launch:'on',html:`${head()}<div class="thread" style="position:relative;min-height:420px"><div class="empty" style="padding:4px 2px"><h3>What's the shot?</h3><p>Describe it in your own words, or drop a location photo.</p></div><div class="drop"><span style="display:flex;transform:scale(2);margin-bottom:12px">${I.photo}</span>Drop the photo to build from it<small>JPG, PNG or WebP</small></div></div>${comp()}`},
+ photosent:{bg:'bg-empty.png',launch:'on',html:`${head('Untitled scene · Shot 1')}<div class="thread"><div class="me"><img src="angle1.jpg">Match this, but make it a chase</div><div class="ai"><p>I can see 2 cars, 3 people, a street lamp and a low camera, about 24 mm.</p><p><b>Use the photo as the backdrop too,</b> so you can compare?</p><div class="chips"><button>Yes, add it</button><button>No, just the scene</button></div></div></div>${comp()}`},
+ errors:{bg:'bg-built.png',launch:'on',html:`${head('Untitled scene · Shot 1')}<div class="thread"><div class="me">Make it night and add rain</div><div class="err"><b>${I.warn} Couldn't reach Anthropic</b><p>Check your internet connection, then try again. Nothing on the stage changed.</p><button class="line">Try again</button></div><div class="err"><b>${I.warn} Your Anthropic account is out of credit</b><p>Add credit on Anthropic's site, then try again.</p><div style="display:flex;gap:6px"><button class="line">Add credit</button><button class="quiet">Try again</button></div></div><div class="ai">${rc('Stopped','3 of 5 done · one undo step',[['done','Light set to Night'],['done','Street lamp turned on'],['done','Added rain'],['bad','Couldn’t add puddles'],['wait','Camera not changed']],`<div class="ft"><button class="quiet">${I.undo} Undo this</button></div>`)}<p class="note" style="margin-top:6px">I couldn’t make puddles, so I stopped there. What’s built stays, or undo it in one go.</p></div></div>${comp()}`},
+ hidden:{bg:'bg-built.png',launch:'busy',html:null},
+ library:{bg:'bg-built.png',launch:'',html:null,menu:1},
+};
+const k=location.hash.slice(1)||'empty', s=S[k];
+document.getElementById('bg').src=s.bg;
+let out='';
+const L=s.launch==='busy'?`<div id="launch"><span class="spin"></span>Building… 4 of 7</div>`:`<div id="launch" class="${s.launch}">${I.chat}Assistant</div>`;
+out+=L;
+if(s.cam) out+=`<img src="${s.cam}" style="position:absolute;left:815px;top:656px;width:276px;height:154px;object-fit:cover;outline:1px solid #ff9a3c">`;
+if(s.html) out+=`<div id="ai">${s.html}</div>`;
+if(s.menu) out+=`<div style="position:absolute;left:8px;top:640px;width:222px;background:var(--panel);padding:8px"><div style="color:var(--mute);margin:2px 6px 6px">This project</div><div style="display:flex;gap:4px"><div style="width:66px;height:62px;background:var(--sel);border-radius:7px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px">${I.photo.replace('16px','18px')}<span style="font-size:12px">Food truck</span></div></div></div><div class="menu" style="left:76px;top:690px"><div>Add to the stage</div><div>Rename…</div><div class="h">Add this to the main objects library</div><hr><div style="color:var(--danger)">Delete from this project</div></div>`;
+document.getElementById('root').innerHTML=out;
+</script></body></html>

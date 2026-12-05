@@ -555,6 +555,86 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #exErr{color:var(--ink2)}
 .exbtns{margin-top:16px}
 #exPromptBox{margin-top:10px;min-height:110px}
+/* assistant (desktop; src/assistant-ui.js; design: docs/superpowers/specs/2026-12-05-ai-chat-popup-design.md) */
+#bAssist{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;color:var(--ink)}
+#bAssist svg,#assistant svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#bAssist.on{background:var(--sel);box-shadow:inset 0 0 0 1px var(--sel2)}
+#bAssist .aiDot{width:7px;height:7px;border-radius:50%;background:var(--acc)}
+#bAssist [hidden],#assistant [hidden],#assistant[hidden]{display:none!important}
+.aiSpin{display:inline-block;width:12px;height:12px;margin:0 2px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--ink);flex:none;animation:aiSpin 1s linear infinite}
+@keyframes aiSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.aiSpin{animation:none}}
+#assistant{position:fixed;right:4px;bottom:90px;width:328px;max-height:700px;z-index:48;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line2);border-radius:10px;box-shadow:0 18px 48px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4);font-size:13px;line-height:1.45}
+#assistant header{flex:none;display:flex;align-items:center;gap:4px;padding:8px 8px 8px 14px;border-bottom:1px solid var(--line)}
+#assistant header b{font-size:15px;font-weight:600;flex:1}
+#assistant button{min-height:32px}
+#assistant .aiIb{padding:7px;min-width:32px;justify-content:center;display:flex;background:transparent;color:var(--ink2)}
+#assistant .aiIb:hover{background:var(--panel2);color:var(--ink)}
+.aiCtx{flex:none;font-size:11.5px;color:var(--mute);padding:5px 14px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aiBody{flex:1 1 auto;min-height:0;overflow-y:auto}
+.aiThread{padding:14px;display:flex;flex-direction:column;gap:12px}
+.aiMe{align-self:flex-end;max-width:84%;background:var(--sel);padding:8px 11px;border-radius:10px 10px 3px 10px;overflow-wrap:anywhere}
+.aiMe img{display:block;width:100%;border-radius:5px;margin-bottom:6px}
+.aiMeText{white-space:pre-wrap}
+.aiMeText.clip{display:-webkit-box;-webkit-line-clamp:8;-webkit-box-orient:vertical;overflow:hidden}
+.aiAi{overflow-wrap:anywhere}
+.aiTxt p{margin:0 0 6px}
+.aiChips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px}
+.aiChips button{background:transparent;border:1px solid var(--line2);color:var(--ink);padding:5px 11px;border-radius:999px;white-space:normal;text-align:left}
+.aiChips button:hover{background:var(--ctlh)}
+.aiList{border:1px solid var(--line);border-radius:7px;background:var(--card);margin:2px 0 8px}
+.aiHd{display:flex;align-items:baseline;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line);font-weight:600}
+.aiHd span{flex:1}
+.aiHd small{font-weight:400;color:var(--ink2);font-size:13px}
+.aiList ol{list-style:none;margin:0;padding:6px 10px 8px;display:flex;flex-direction:column;gap:3px}
+.aiList li{display:flex;gap:8px;align-items:flex-start;color:var(--ink2)}
+.aiList li svg{width:14px!important;height:14px!important;margin-top:2px}
+.aiList li.done svg{color:var(--ok)}
+.aiList li.now{color:var(--ink)}
+.aiList li.now .aiSpin{margin:3px 1px 0}
+.aiList li.bad{color:var(--danger)}
+.aiFt{display:flex;gap:6px;padding:0 8px 8px}
+.aiFt button,.aiQuiet{display:flex;align-items:center;gap:6px;padding:4px 9px;background:transparent;color:var(--ink2)}
+.aiFt button:hover:not(:disabled){background:var(--panel2);color:var(--ink)}
+.aiNote{font-size:11.5px;color:var(--mute);margin:4px 0}
+.aiSys{text-align:center}
+.aiErr{border:1px solid #5a2a2a;background:var(--dangerbg);border-radius:7px;padding:9px 11px;margin:2px 0 8px}
+.aiErr b{display:flex;gap:6px;align-items:center;color:var(--danger);font-weight:600}
+.aiErr p{margin:4px 0 8px;color:var(--ink)}
+.aiBtns{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.aiLine{background:transparent;border-color:var(--line2);color:var(--ink)}
+.aiLink{background:transparent;padding:4px 2px;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+.aiLink:hover{background:transparent;color:var(--ink)}
+.aiPrimary,.aiSend{background:var(--acc);border-color:var(--acc);color:#1b1206;font-weight:600}
+.aiPrimary:hover,.aiSend:hover{background:var(--acc2)}
+.aiComp{flex:none;border-top:1px solid var(--line);padding:10px}
+.aiBox{background:var(--field);border:1px solid var(--line2);border-radius:7px;padding:6px 6px 6px 10px}
+.aiBox:focus-within{border-color:var(--ink2)}
+.aiText{display:block;width:100%;min-height:38px;max-height:160px;resize:none;border:0;background:transparent;padding:2px 0;outline:none;font:inherit;color:var(--ink);line-height:1.45}
+.aiText::placeholder{color:var(--mute)}
+.aiRow{display:flex;align-items:center;gap:6px;margin-top:4px}
+.aiSp{flex:1}
+.aiSend{padding:5px 8px;min-width:34px;justify-content:center;display:flex}
+.aiStop{display:flex;gap:6px;align-items:center;padding:4px 9px;background:transparent;border-color:var(--line2);color:var(--ink)}
+.aiStop path{fill:currentColor}
+.aiAtt{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.aiAtt img{width:56px;height:38px;object-fit:cover;border-radius:4px}
+.aiAtt .aiNote{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aiEmpty{padding:4px 2px 2px}
+.aiBody>.aiEmpty{padding:18px 16px 12px}
+.aiEmpty h3{margin:0 0 4px;font-size:15px;font-weight:600}
+.aiEmpty p{margin:0 0 12px;color:var(--ink2)}
+.aiEmpty p.aiNote{color:var(--mute);margin:6px 0 0}
+.aiEmpty label{display:block;font-weight:600;margin:10px 0 4px}
+.aiKey{width:100%;background:var(--field);border:1px solid var(--line2);border-radius:5px;padding:7px 8px;font-family:Consolas,monospace}
+.aiEmpty .aiBtns{margin:14px 0 6px}
+.aiStarters{display:flex;flex-direction:column;gap:6px}
+.aiStarters button{text-align:left;background:var(--card);border:1px solid var(--line);padding:8px 10px;white-space:normal;display:flex;gap:8px;align-items:flex-start}
+.aiStarters button:hover{background:var(--ctlh)}
+.aiStarters button svg{margin-top:2px;color:var(--mute)}
+.aiDrop{position:absolute;inset:6px;border:2px dashed var(--ink2);border-radius:8px;background:rgba(22,24,28,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:15px;font-weight:600;pointer-events:none}
+.aiDrop small{font-weight:400;font-size:13px;color:var(--ink2)}
+#assistant .aiDrop svg.big{width:32px;height:32px;margin-bottom:6px}
 </style>
 </head>
 <body>

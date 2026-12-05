@@ -861,15 +861,16 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       safeStorage.encryptString = s => Buffer.from('ENC:' + Buffer.from(s).toString('hex'));
       safeStorage.decryptString = b => Buffer.from(String(b).slice(4), 'hex').toString();
     }
-    globalThis.__aiCalls = [];
+    globalThis.__aiCalls = []; globalThis.__shotrefOpened = [];
     globalThis.__shotrefAiClient = {
       models: { retrieve: async id => { globalThis.__aiCalls.push(['retrieve', id]); if (mode.bad) { const e = new Error('invalid x-api-key'); e.status = 401; throw e; } return { id }; } },
       beta: { messages: { stream: params => {
         globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(params))]);
+        if (mode.offline) { const e = new Error('Connection error: getaddrinfo ENOTFOUND api.anthropic.com'); return { on: () => {}, abort: () => {}, finalMessage: async () => { throw e; } }; }
         const n = globalThis.__aiCalls.filter(c => c[0] === 'stream').length, cbs = [];
         const msg = n === 1
           ? { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Setting it up. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] } }] }
-          : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Rami is in the middle.' }] };
+          : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: mode.reply || 'Rami is in the middle.' }] };
         return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); }, abort: () => {}, finalMessage: async () => { for (const b of msg.content) if (b.type === 'text') { for (const cb of cbs) cb(b.text); await new Promise(r => setTimeout(r, 30)); } await new Promise(r => setTimeout(r, 30)); return msg; } }; /* words arrive while it streams, as with the real API */
       } } },
     };
@@ -886,7 +887,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const KEY = 'sk-ant-api03-' + 'k'.repeat(40);
     const r2 = await page.evaluate(async k => ({ set: await window.shotrefDesktop.ai.setKey(k), st: await window.shotrefDesktop.ai.status(), api: Object.keys(window.shotrefDesktop.ai).sort() }), KEY);
     ok(r2.set.ok && r2.st.hasKey, 'a good key was not kept: ' + JSON.stringify(r2));
-    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'onEvent', 'send', 'setKey', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
+    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'onEvent', 'open', 'send', 'setKey', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
     const file = path.join(userData, 'shotref-ai.json'), raw = fs.readFileSync(file, 'utf8');
     ok(!raw.includes(KEY) && !raw.includes('kkkkkkkk'), 'the key is stored in plain text');
     /* Settings shows the section */
@@ -914,6 +915,53 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(calls.length === 2 && q.model === 'claude-opus-5-5' && q.thinking.type === 'adaptive' && q.fallbacks === 'default' && q.max_tokens === 64000, 'request settings: ' + JSON.stringify({ n: calls.length, model: q.model, thinking: q.thinking, fallbacks: q.fallbacks }));
     ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && /ShotRef/.test(q.system) && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
     ok(calls[1].messages.length === 3 && calls[1].messages[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(calls[1].messages.map(m => m.role)));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: the chat popup sets up the key, builds with a ticking list, offers choices, undoes in one go and reports errors inline', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false, reply: 'Rami is in the middle. <img src=x onerror="window.__pwned=1">\n\n**Which way does he run?**\nChoices: Towards the camera | Across the frame' });
+    const pop = () => page.evaluate(() => { const p = document.getElementById('assistant'); return p && !p.hidden ? p.innerText : null; });
+    ok(await page.evaluate(() => !!document.querySelector('#bAssist') && document.querySelector('#bAssist').nextElementSibling.id === 'modeSeg'), 'no launcher left of Video | Still');
+    /* Ctrl+K opens it on the setup state (no key yet) */
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    ok(/Connect your Anthropic account/.test(await pop() || ''), 'setup state: ' + await pop());
+    await page.locator('#assistant .aiLink').click(); await sleep(200);
+    const opened = await app.evaluate(() => globalThis.__shotrefOpened.slice());
+    ok(opened.length === 1 && /^https:\/\/platform\.claude\.com\/settings\/keys$/.test(opened[0]), 'Get a key opened: ' + JSON.stringify(opened));
+    const refused = await page.evaluate(() => window.shotrefDesktop.ai.open('https://example.com'));
+    ok(refused === false, 'the page could open any address');
+    await page.locator('#aiKeyIn').fill('sk-ant-api03-' + 'k'.repeat(40)); await page.keyboard.press('Enter'); await sleep(500);
+    ok(/What's the shot\?/.test(await pop() || ''), 'empty state after the key: ' + await pop());
+    /* a message builds; the list ticks; one undo step */
+    const h0 = await page.evaluate(() => window.__shotref.history.at);
+    await page.locator('#assistant textarea').fill('one man in the middle'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiList'), null, { timeout: 8000 });
+    const r = await page.evaluate(() => { const L = document.querySelector('#assistant .aiList'); return { list: L.innerText, me: document.querySelector('#assistant .aiMe').innerText, ctx: document.querySelector('#assistant .aiCtx').innerText, chips: [...document.querySelectorAll('#assistant .aiChips button')].map(b => b.textContent), bold: [...document.querySelectorAll('#assistant .aiTxt b')].map(b => b.textContent), imgs: document.querySelectorAll('#assistant .aiAi img').length, txt: document.querySelector('#assistant .aiAi').innerText, undo: !document.querySelector('#assistant .aiFt button').disabled, rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), focus: document.activeElement === document.querySelector('#assistant textarea') }; });
+    const h1 = await page.evaluate(() => window.__shotref.history.at);
+    ok(r.rami && h1 - h0 === 1, 'did not build in one step: ' + JSON.stringify({ rami: r.rami, steps: h1 - h0 }));
+    ok(/Built/.test(r.list) && /Added Rami/.test(r.list) && /1 change · one undo step/.test(r.list) && r.undo, 'build list: ' + r.list);
+    ok(r.me === 'one man in the middle' && /Shot 1/.test(r.ctx), 'message or context line: ' + JSON.stringify([r.me, r.ctx]));
+    ok(JSON.stringify(r.chips) === JSON.stringify(['Towards the camera', 'Across the frame']) && r.bold[0] === 'Which way does he run?' && !/Choices:/.test(r.txt), 'choices or bold: ' + JSON.stringify([r.chips, r.bold, r.txt]));
+    ok(r.imgs === 0 && /<img src=x/.test(r.txt) && !(await page.evaluate(() => window.__pwned)), 'the reply went in as markup');
+    ok(r.focus, 'focus did not go back to the box');
+    /* Undo this */
+    await page.locator('#assistant .aiFt button').click(); await sleep(200);
+    const u = await page.evaluate(() => ({ rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), dis: document.querySelector('#assistant .aiFt button').disabled }));
+    ok(!u.rami && u.dis, 'Undo this: ' + JSON.stringify(u));
+    /* Esc hides; the launcher brings it back with the chat kept */
+    await page.keyboard.press('Escape'); await sleep(100);
+    ok(await pop() === null, 'Esc did not hide it');
+    await page.locator('#bAssist').click(); await sleep(200);
+    ok(/one man in the middle/.test(await pop() || ''), 'the chat was lost on hide');
+    /* offline: an inline card, nothing changed, the message is not sent twice */
+    await app.evaluate(AI_STUB, { bad: false, offline: true });
+    const n0 = await page.evaluate(() => window.__shotref.ai.agent().messages.length);
+    await page.locator('#assistant .aiChips button').first().click();
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiErr'), null, { timeout: 8000 });
+    const e = await page.evaluate(() => ({ card: document.querySelector('#assistant .aiErr').innerText, n: window.__shotref.ai.agent().messages.length }));
+    ok(/Couldn't reach Anthropic/.test(e.card) && /Nothing on the stage changed/.test(e.card) && /Try again/.test(e.card) && e.n === n0, 'offline: ' + JSON.stringify(e) + ' before ' + n0);
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
