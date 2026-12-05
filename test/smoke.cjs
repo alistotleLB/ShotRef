@@ -16071,15 +16071,15 @@ check('AI scan, framing: a head out of the top, too much headroom, a cut at the 
     L.cam([0, 1.9, 2.0], [0, 1.9, 0]); out.headroom = L.scan();
     L.cam([0, 1.42, 3.2], [0, 1.42, 0]); out.knees = L.scan();
     out.look = (await L.A.run('look_through_camera', {})).text;
-    /* the same knee cut on someone who is not what the camera aims at (a walk-on in the foreground) is left alone */
-    L.cam([0, 1.42, 3.2], [6, 1.42, -30]); out.notSubject = L.scan();
+    /* the same knee cut on someone who is not on the camera's line of sight (a walk-on at the side of the frame) is left alone */
+    L.cam([0, 1.42, 3.2], [10.3, 1.42, -25]); out.notSubject = L.scan();
     L.reset(6); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: -4, z: 0 }] })); L.path('Ann', 'walk', [[0, -4, 0], [6, 4, 0]]);
     L.move([[0, [-5.5, 1.5, 6], [-5.5, 1.1, 0]], [6, [2.5, 1.5, 6], [2.5, 1.1, 0]]]); out.leadBad = L.scan();
     L.move([[0, [-2.5, 1.5, 6], [-2.5, 1.1, 0]], [6, [5.5, 1.5, 6], [5.5, 1.1, 0]]]); out.leadGood = L.scan();
     L.cam([0, 1.5, 9], [0, 1.1, 0], 24); out.stillCam = L.scan(); /* a still camera lets her cross the frame */
     return out;
   }, AI_SCAN_LIB);
-  aiQuiet(r.full, 'a full-length shot'); aiQuiet(r.close, 'a medium close-up'); aiQuiet(r.notSubject, 'a foreground person the camera does not aim at');
+  aiQuiet(r.full, 'a full-length shot'); aiQuiet(r.close, 'a medium close-up'); aiQuiet(r.notSubject, 'a foreground person off the camera\'s line of sight');
   aiFinds(r.headOut, /^framing: Ann's head is out of the top of the frame/, 'head out of frame');
   aiFinds(r.headCut, /^framing: The top of the frame cuts into Ann's head in a shot this wide/, 'the top of the head cut in a full-length shot');
   aiFinds(r.headroom, /^framing: Too much empty space above Ann's head \(\d+% of the frame/, 'too much headroom');
@@ -16130,7 +16130,7 @@ check('AI scan, people: a walk far too fast, a run at walking pace, a slide with
   }, AI_SCAN_LIB);
   aiFinds(r.bad, /^move: Fast walks at 5\.\d m\/s, too fast for a walk/, 'a walk at 5 m/s');
   aiFinds(r.bad, /^move: Slow runs at 1\.\d m\/s, a walking pace/, 'a run at 1 m/s');
-  aiFinds(r.bad, /^move: Slide slides along the path in pose stand without taking steps/, 'a slide');
+  aiFinds(r.bad, /^move: Slide slides \d+\.\d m along the path in pose stand without taking steps/, 'a slide');
   aiFinds(r.bad, /^move: Turn changes direction at full speed/, 'a hairpin at running speed');
   aiQuiet(r.good, 'people at sensible paces'); aiQuiet(r.step, 'a step back');
   noErrors(p);
@@ -16165,7 +16165,7 @@ check('AI scan, camera: under the floor, a lurch, a snapped corner, a swing no o
     L.reset(6); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] }));
     L.cam([0, -0.5, 5], [0, 1, 0]); out.floor = L.scan();
     L.move([[0, [0, 1.5, 12], [0, 1.2, 0]], [3, [0, 1.5, 11.5], [0, 1.2, 0]], [3.5, [0, 1.5, 4], [0, 1.2, 0]], [6, [0, 1.5, 3.8], [0, 1.2, 0]]]); out.lurch = L.scan();
-    L.move([[0, [0, 1.5, 6], [-20, 1.2, 4]], [2.5, [0, 1.5, 6], [-20, 1.2, 4]], [3.5, [0, 1.5, 6], [20, 1.2, 4]], [6, [0, 1.5, 6], [20, 1.2, 4]]]); out.pan = L.scan();
+    L.move([[0, [0, 1.5, 6], [-8.66, 1.2, 1]], [2, [0, 1.5, 6], [-8.66, 1.2, 1]], [4.5, [0, 1.5, 6], [8.66, 1.2, 1]], [6, [0, 1.5, 6], [8.66, 1.2, 1]]]); out.pan = L.scan(); /* 120 degrees in 2.5 s */
     L.move([[0, [-8, 1.5, 6], [0, 1.2, 0]], [3, [0, 1.5, 6], [0, 1.2, 0]], [3.1, [0, 1.5, 6.3], [0, 1.2, 0]], [6, [0, 1.5, 14], [0, 1.2, 0]]]); out.corner = L.scan();
     L.move([[0, [0, 1.5, 6], [0, 1.5, -20]], [6, [0, 1.5, -6], [0, 1.5, -20]]]); out.through = L.scan();
     L.cam([0, 1.5, 4.5], [0, 1.1, 0], 35, 2); out.tilt = L.scan();
@@ -16179,10 +16179,10 @@ check('AI scan, camera: under the floor, a lurch, a snapped corner, a swing no o
   }, AI_SCAN_LIB);
   aiFinds(r.floor, /^camera: The camera is under the floor \(-0\.5 m\)/, 'camera under the floor');
   aiFinds(r.lurch, /^cammove: The camera lurches from \d+\.\d to \d+\.\d m\/s in a quarter second/, 'a lurch');
-  aiFinds(r.pan, /^cammove: The camera's aim swings at \d+° a second, faster than an operator pans/, 'a swing of the aim');
+  aiFinds(r.pan, /^cammove: The camera pans \d+\.\d frame widths a second for \d+\.\d s \(\d+° a second on a 35 mm lens\), too fast to follow/, 'a swing of the aim');
   aiFinds(r.corner, /^cammove: The camera snaps round a corner in its path/, 'a snapped corner');
   aiFinds(r.through, /^camera: The camera passes through Ann/, 'the camera through a person');
-  aiFinds(r.tilt, /^camera: The horizon is tilted 2\.0° for the whole shot/, 'a small tilt');
+  aiFinds(r.tilt, /^framing: The horizon is tilted 2\.0° for the whole shot/, 'a small tilt');
   aiQuiet(r.dutch, 'a Dutch angle of 15 degrees'); aiQuiet(r.push, 'a gentle push-in'); aiQuiet(r.arc, 'an arc round the subject'); aiQuiet(r.slowPan, 'a pan at an operator\'s speed');
   noErrors(p);
 });
@@ -16286,5 +16286,232 @@ check('AI set_scene: choosing the sun\'s side after a sunset or a time of day ke
   });
   ok(r.ok && r.el0 === r.el1 && r.tod === 18.5, 'the sun\'s height changed with its side: ' + JSON.stringify(r));
   ok(r.parked === false && r.drives === true, 'faceTravel: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+/* ---- the scan after the logic review: sampling, subjects, eyelines from the head, the rig's own joints, screen-speed pans, pace, grip, parts, ranking ---- */
+check('AI scan, sampling: a long shot is still checked on every frame (a camera through a wall inside a tenth of a second is found); a shot too heavy for that says how many moments were checked, never "every frame"', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async lib => {
+    const L = eval(lib), out = {};
+    L.reset(120); L.must(L.A.run('add_items', { items: [{ type: 'wall', name: 'Wall', x: 0, z: 0 }, { type: 'person', name: 'Ann', x: 0, z: -6 }] }));
+    /* the camera waits a minute, crosses the wall at 4 m/s, and waits again */
+    L.move([[0, [0, 1.5, 2], [0, 1.5, -6]], [60, [0, 1.5, 2], [0, 1.5, -6]], [61, [0, 1.5, -2], [0, 1.5, -6]], [120, [0, 1.5, -2], [0, 1.5, -6]]]);
+    out.long = L.scan(); out.info = L.S.ai.scanInfo(); out.fps = L.S.state.settings.fps;
+    out.text = (await L.A.run('look_through_camera', { strip: true })).text.split('\n')[0];
+    /* the same shot in a scene of 80 more things costs too much to pose on every frame */
+    L.must(L.A.run('add_items', { items: Array.from({ length: 80 }, (_, i) => ({ type: 'box', name: 'Crate ' + i, x: -40 + i, z: -30 })) })); L.A.finish();
+    out.info2 = L.S.ai.scanInfo(); out.text2 = (await L.A.run('look_through_camera', { strip: true })).text.split('\n')[0];
+    return out;
+  }, AI_SCAN_LIB);
+  ok(r.info.every === true && r.info.samples === Math.round((120 - 1 / r.fps) * r.fps) + 1, 'a 120 s shot should be checked on every frame: ' + JSON.stringify(r.info));
+  aiFinds(r.long, /^camera: The camera is inside Wall/, 'the camera through the wall between two half seconds');
+  ok(/^Every frame was also checked without pictures/.test(r.text), 'the strip should say every frame was checked: ' + r.text);
+  ok(r.info2.every === false && r.info2.samples < 120 * r.fps && r.info2.samples >= 240 && r.info2.step > 1.5 / r.fps, 'a long shot in a big scene is sampled: ' + JSON.stringify(r.info2));
+  ok(!/[Ee]very frame/.test(r.text2.split('(')[0]) && new RegExp('checked without pictures at ' + r.info2.samples + ' moments, 0\\.\\d+ s apart \\(not every frame').test(r.text2), 'a sampled scan must say so with its real numbers: ' + r.text2);
+  noErrors(p);
+}, { timeout: 120000 });
+
+check('AI scan, subjects: found along the line of sight wherever the aim point lies on it; the camera\'s own subject comes first; a subject hidden for most of the shot and a shot that shows no one are reported', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, S = L.S, ch = items => L.must(L.A.run('change_items', { items }));
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] }));
+    /* her head out of the top: the aim point near her, then twenty times further along the same line */
+    L.cam([0, 1.2, 2.2], [0, 0.9, 0]); out.near = L.scan();
+    L.cam([0, 1.2, 2.2], [0, -4.8, -41.8]); out.far = L.scan();
+    /* no one in the picture */
+    L.cam([0, 1.5, 6], [0, 1.5, 20]); out.none = L.scan();
+    /* Bob stands on the line of sight between the lens and Ann, his head out of the top */
+    ch([{ id: 'Ann', z: -2 }]); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Bob', x: 0, z: 4 }] }));
+    L.cam([0, 1.2, 6], [0, 1.43, -2], 70); out.line = L.scan();
+    const ann = S.state.objects.find(o => o.name === 'Ann');
+    S.state.camera.lookAtId = ann.id; S.changed(true, true); out.subject = L.scan();
+    ch([{ id: 'Bob', x: 1.6 }]); out.clear = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.near, /^framing: Ann's head is out of the top of the frame/, 'head out, aim point near');
+  ok(JSON.stringify(r.far) === JSON.stringify(r.near), 'the same line of sight with the aim point further along must give the same findings: ' + JSON.stringify([r.near, r.far]));
+  aiFinds(r.none, /^subject: No one is in the picture at any moment of the shot \(Ann\)/, 'no one in the picture');
+  aiFinds(r.line, /^framing: Bob's head is out of the top of the frame/, 'Bob on the line of sight is a subject');
+  aiFinds(r.line, /^subject: Ann is the subject but is mostly hidden behind Bob for most of the shot/, 'Ann hidden behind Bob');
+  aiFinds(r.subject, /^subject: Ann is the subject but is mostly hidden behind Bob/, 'the camera\'s subject hidden');
+  ok(!r.subject.some(x => /Bob's head/.test(x)), 'with a camera subject set, only that subject\'s framing is judged: ' + JSON.stringify(r.subject));
+  ok(r.subject[0].startsWith('subject:'), 'the lost subject should be listed first: ' + JSON.stringify(r.subject));
+  aiQuiet(r.clear, 'the subject in the clear');
+  noErrors(p);
+});
+
+check('AI scan, eyelines from the posed head: a look set to someone behind the talker does not excuse them, and a bystander is not taken for the person they talk to', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, ch = items => L.must(L.A.run('change_items', { items }));
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0, turn: -90, pose: 'talk' }, { type: 'person', name: 'Bob', x: 1.2, z: 0, turn: 0 }] }));
+    L.cam([0.6, 1.5, 5], [0.6, 1.1, 0]);
+    out.bystander = L.scan(); /* Bob stands behind her, turned to the camera: not in the conversation */
+    ch([{ id: 'Bob', turn: -90 }]); out.partner = L.scan(); /* now he is turned to her back */
+    ch([{ id: 'Ann', looks_at: 'Bob' }]); out.behind = L.scan(); /* a look set to him: he is straight behind her */
+    ch([{ id: 'Bob', x: 0, z: -1.2 }]); out.side = L.scan(); /* at her side: the head reaches */
+    return out;
+  }, AI_SCAN_LIB);
+  aiQuiet(r.bystander, 'a talker with a bystander behind them');
+  aiFinds(r.partner, /^eyeline: Ann is talking but faces 180° away from Bob/, 'talking away from someone turned to them');
+  aiFinds(r.behind, /^eyeline: Ann is talking with their look set to Bob, but Bob is 180° round from the way they stand, further than a head turns/, 'a look set to someone behind');
+  aiQuiet(r.side, 'a look set to someone at the side');
+  noErrors(p);
+});
+
+check('AI scan, the rig\'s own joints: someone leaning is measured where their head really is (no false head cut, the real headroom), not at their standing height', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, S = L.S;
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] })); L.A.finish();
+    const ann = S.state.objects.find(o => o.name === 'Ann'); ann.base.r = [0, 0, 30]; S.changed(true, true);
+    const tr = S.shownObj(ann.id, 0); out.r = tr.r;
+    /* the top of the frame at 1.6 m: above her leaning head (about 1.5 m), below where it would be if she stood straight (1.75 m) */
+    L.cam([0, 0.88, 2.5], [0, 0.88, 0]); out.fits = L.scan();
+    /* a close shot framed for a standing head */
+    L.cam([0, 1.58, 1.8], [0, 1.58, 0]); out.roomy = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  ok(Math.abs(r.r[2]) === 30, 'the person should lean: ' + JSON.stringify(r.r));
+  aiQuiet(r.fits, 'a leaning person whose head is inside the frame');
+  const m = r.roomy.map(x => /^framing: Too much empty space above Ann's head \((\d+)% of the frame/.exec(x)).find(Boolean);
+  ok(m && +m[1] >= 45, 'the headroom should be measured to the leaning head (about half the frame, not the third a standing head would leave): ' + JSON.stringify(r.roomy));
+  noErrors(p);
+});
+
+check('AI scan, camera: a pan is judged in frame widths a second (the same swing is fine on a wide lens and too fast on a long one), a whip pan is fine, a bend is not called a lurch between equal speeds, a rocking horizon and a mounted camera under the floor are found', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, S = L.S;
+    const pan = (lens, t0, t1, a) => L.must(L.A.run('set_camera_move', { feel: 'constant', keys: [[0, -a], [t0, -a], [t1, a], [6, a]].map(([t, d]) => ({ t, position: [0, 1.5, 6], aim: [20 * Math.sin(d * Math.PI / 180), 1.5, 6 - 20 * Math.cos(d * Math.PI / 180)], lens })) }));
+    L.reset(6); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: -14 }] }));
+    pan(85, 2, 4, 30); out.long = L.scan(); /* 60 degrees in 2 s */
+    pan(24, 2, 4, 30); out.wide = L.scan();
+    pan(35, 3, 3.3, 45); out.whip = L.scan(); /* 90 degrees in 0.3 s */
+    /* a 60 degree bend taken at 8 m/s */
+    L.move([[0, [-24, 1.5, 6], [0, 1.5, -200]], [2.8, [-1.6, 1.5, 6], [0, 1.5, -200]], [3, [0, 1.5, 6], [0, 1.5, -200]], [3.2, [0.8, 1.5, 7.386], [0, 1.5, -200]], [6, [12, 1.5, 26.8], [0, 1.5, -200]]]); out.bend = L.scan();
+    /* a still camera whose roll goes back and forth; then one deliberate roll */
+    const roll = rs => L.must(L.A.run('set_camera_move', { feel: 'constant', keys: rs.map((roll, i) => ({ t: i * 6 / (rs.length - 1), position: [0, 1.5, -8], aim: [0, 1.2, -14], lens: 35, roll })) }));
+    roll([0, 2, -2, 2, -2, 0]); out.rock = L.scan();
+    roll([0, 12, 12]); out.dutch = L.scan();
+    /* riding low on a car: the lens ends up under the road */
+    L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Car', x: 0, z: 0 }] })); L.A.finish();
+    const c = S.state.camera; c.keys = []; c.mount = S.state.objects.find(o => o.name === 'Car').id; c.mountSpot = null; c.base = { p: [0, -0.4, 3], tg: [0, 0.2, 12], f: 35, roll: 0, fd: 9 }; S.changed(true, true);
+    out.mounted = L.scan();
+    c.base.p = [0, 1.6, 3]; c.base.tg = [0, 1.4, 12]; S.changed(true, true); out.mountedUp = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.long, /^cammove: The camera pans 1\.\d frame widths a second for \d\.\d s \(\d+° a second on a 85 mm lens\), too fast to follow/, 'a pan on a long lens');
+  aiQuiet(r.wide, 'the same pan on a wide lens'); aiQuiet(r.whip, 'a whip pan of 0.3 s');
+  aiFinds(r.bend, /^cammove: The camera (jolts aside at \d+\.\d m\/s \(its path bends \d+° in a quarter second\)|snaps round a corner)/, 'a bend taken fast');
+  ok(!r.bend.some(x => { const m = /lurches from (\d+\.\d) to (\d+\.\d) m\/s/.exec(x); return m && m[1] === m[2]; }), 'a lurch between two equal speeds: ' + JSON.stringify(r.bend));
+  aiFinds(r.rock, /^framing: The horizon rocks from side to side \(the roll changes direction [34] times, by up to 4\.0°\)/, 'a rocking horizon');
+  aiQuiet(r.dutch, 'one deliberate roll to a Dutch angle');
+  aiFinds(r.mounted, /^camera: The camera is under the floor \(-0\.\d m\): raise what it rides on/, 'a mounted camera under the floor');
+  ok(!r.mountedUp.some(x => /under the floor/.test(x)), 'a mounted camera above the floor: ' + JSON.stringify(r.mountedUp));
+  noErrors(p);
+});
+
+check('AI scan, people: a slow glide, a long rigid glide and a spin on the spot are found; a slow stretch is judged where it happens; a sprint is called a sprint; a step aside and an easy turn are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    const turn = (id, t0, t1) => { L.must(L.A.run('set_path', { id, pose: 'stand', points: [{ t: 0, turn: 0 }, { t: t0, turn: 0 }, { t: t1, turn: 180 }, { t: 6, turn: 180 }].map(q => ({ ...q, x: 12, z: -4 })) })); L.A.finish(); L.S.state.objects.find(o => o.name === id).opts.faceTravel = false; L.S.changed(true, true); }; /* keyed turns on the spot */
+    L.reset(6); L.must(L.A.run('add_items', { items: ['Glide', 'Long', 'Spin', 'Crawl', 'Sprint', 'Bolt'].map((name, i) => ({ type: 'person', name, x: -10, z: -4 * i })) }));
+    L.cam([0, 30, 50], [0, 0, -10], 24);
+    L.path('Glide', 'stand', [[0, -4, 0], [6, -2.26, 0]]); /* 0.29 m/s */
+    L.path('Long', 'stand', [[2, -4, -4], [3, -1.6, -4]]); /* 2.4 m in a second */
+    turn('Spin', 2, 2.3);
+    L.path('Crawl', 'walk', [[0, -8, -12], [3, -7, -12], [6, -2.8, -12]]); /* 0.33 m/s, then 1.4 */
+    L.path('Sprint', 'run', [[0, -28, -16], [6, 28, -16]]); L.path('Bolt', 'run', [[0, -42, -20], [6, 42, -20]]); /* 9.3 and 14 m/s */
+    out.bad = L.scan();
+    L.path('Glide', 'stand', [[2, -4, 0], [2.8, -3.4, 0]]); L.path('Long', 'walk', [[2, -4, -4], [4, -1.6, -4]]); turn('Spin', 2, 3.5);
+    L.path('Crawl', 'walk', [[0, -8, -12], [6, 0, -12]]); L.path('Sprint', 'run', [[0, -12, -16], [6, 12, -16]]); L.path('Bolt', 'run', [[0, -15, -20], [6, 15, -20]]);
+    out.good = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /^move: Glide slides 1\.\d m along the path in pose stand without taking steps/, 'a slow glide');
+  aiFinds(r.bad, /^move: Long slides 2\.\d m along the path in pose stand/, 'a 2.4 m glide');
+  aiFinds(r.bad, /^move: Spin spins 1[5-8]\d° round at \d+° a second, faster than a person turns/, 'a half turn in 0.3 s');
+  aiFinds(r.bad, /^move: Crawl walks at only 0\.\d m\/s/, 'a slow first half of a walk');
+  aiFinds(r.bad, /^move: Sprint runs at (9|10)\.\d m\/s, a flat-out sprint \(a run is 3 to 6\)/, 'a sprint');
+  aiFinds(r.bad, /^move: Bolt runs at 1[345]\.\d m\/s, faster than anyone can run \(the fastest sprinters reach about 12/, 'a run no one can do');
+  ok(!r.bad.some(x => /faster than a sprinter/.test(x)), 'the old wording is gone: ' + JSON.stringify(r.bad));
+  aiQuiet(r.good, 'a step aside, a walk, a turn in 1.5 s and runs at 4 and 5 m/s');
+  noErrors(p);
+});
+
+check('AI scan, vehicles: a corner at 100 km/h and two cars through each other are found; a straight reverse is a note, not a sideways slide; cars passing in the next lane are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    const drive = (id, pts) => L.must(L.A.run('set_path', { id, points: pts.map(([t, x, z, turn]) => (turn == null ? { t, x, z } : { t, x, z, turn })) }));
+    L.reset(6); L.must(L.A.run('add_items', { items: ['Corner', 'Back', 'East', 'West'].map((name, i) => ({ type: 'car', name, x: -100, z: -20 * i })) })); L.cam([0, 40, 80], [0, 0, -20], 24);
+    drive('Corner', [[0, -83, 0], [3, 0, 0], [6, 0, 83]]);
+    drive('Back', [[0, -20, -20, 270], [6, 20, -20, 270]]); /* faces -X, travels +X */
+    drive('East', [[0, -30, -40], [6, 30, -40]]); drive('West', [[0, 30, -40], [6, -30, -40]]);
+    out.bad = L.scan();
+    drive('Corner', [[0, -40, 0], [3, 0, 0], [6, 0, 40]]); drive('West', [[0, 30, -43.5], [6, -30, -43.5]]);
+    out.good = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /^move: Corner corners at \d+ km\/h harder than tyres hold \(\d\.\d g sideways/, 'a corner at 100 km/h');
+  aiFinds(r.bad, /^note: Back reverses at \d+ km\/h: fine if it is meant to back up/, 'a reverse, as a note');
+  ok(!r.bad.some(x => /Back (moves sideways|drives backwards)/.test(x)), 'a straight reverse is not a slide: ' + JSON.stringify(r.bad));
+  aiFinds(r.bad, /^overlap: East and West drive through each other/, 'two cars through each other');
+  ok(r.good.length === 1 && /^note: Back reverses/.test(r.good[0]), 'a corner at 48 km/h and cars in two lanes should be quiet (the reverse stays a note): ' + JSON.stringify(r.good));
+  noErrors(p);
+});
+
+check('AI scan, things with parts: walking or flying through an arch\'s opening is fine, through its pillar is not, and a shoulder in a wall is found though the hips are clear', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    L.reset(6);
+    const m = L.must(L.A.run('make_model', { name: 'Arch', category: 'Buildings', parts: [{ shape: 'box', size: [0.5, 2.4, 0.5], position: [-1.25, 1.2, 0] }, { shape: 'box', size: [0.5, 2.4, 0.5], position: [1.25, 1.2, 0] }, { shape: 'box', size: [3, 0.5, 0.5], position: [0, 2.65, 0] }] }));
+    const id = /model_id[^a-z0-9]*([\w-]+)/i.exec(m.text)[1];
+    L.must(L.A.run('add_items', { items: [{ type: 'custom', model_id: id, name: 'Arch', x: 0, z: 0 }, { type: 'person', name: 'Ann', x: 0, z: -3 }, { type: 'wall', name: 'Wall', x: 10, z: 0 }, { type: 'person', name: 'Bob', x: 8.6, z: 0.17, turn: 90 }] }));
+    L.path('Ann', 'walk', [[0, 0, -4], [6, 0, 4]]); L.path('Bob', 'walk', [[0, 8.5, 0.17], [2.2, 11.5, 0.17]]); /* Bob walks along the wall, 17 cm from its middle: his hips are clear of it */
+    L.move([[0, [0, 1.6, 8], [0, 1.4, -8]], [6, [0, 1.6, -6], [0, 1.4, -20]]]); /* the camera flies through the opening the other way (and through Ann) */
+    out.through = L.scan();
+    L.path('Ann', 'walk', [[0, 1.25, -4], [6, 1.25, 4]]); L.path('Bob', 'walk', [[0, 8.5, 0.6], [2.2, 11.5, 0.6]]);
+    L.move([[0, [-1.25, 1.6, 8], [-1.25, 1.4, -8]], [6, [-1.25, 1.6, -6], [-1.25, 1.4, -20]]]);
+    out.pillar = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  ok(!r.through.some(x => /Arch/.test(x)), 'the arch\'s opening is not the arch: ' + JSON.stringify(r.through));
+  aiFinds(r.through, /^overlap: Bob is inside Wall/, 'a shoulder in the wall');
+  aiFinds(r.pillar, /^overlap: Ann is inside Arch/, 'walking through a pillar'); aiFinds(r.pillar, /^camera: The camera is inside Arch/, 'the camera through a pillar');
+  ok(!r.pillar.some(x => /Bob/.test(x)), 'Bob walks beside the wall: ' + JSON.stringify(r.pillar));
+  noErrors(p);
+});
+
+check('AI scan, ranking: the camera through a wall late in the shot comes before many small things early on, the rest are counted, and the strip keeps each finding\'s worst moment and still covers the whole shot', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async lib => {
+    const L = eval(lib), out = {}, S = L.S, names = Array.from({ length: 24 }, (_, i) => 'P' + (i + 1));
+    L.reset(12); L.must(L.A.run('add_items', { items: [...names.map((name, i) => ({ type: 'person', name, x: -12 + i, z: -6 })), { type: 'wall', name: 'Wall', x: 0, z: 2 }] }));
+    for (const n of names) L.must(L.A.run('set_path', { id: n, pose: 'walk', points: [{ t: 0, x: S.state.objects.find(o => o.name === n).base.p[0], z: -6 }, { t: 4, x: S.state.objects.find(o => o.name === n).base.p[0], z: -4.8 }] })); /* everyone crawls at 0.3 m/s for the first 4 s */
+    L.move([[0, [0, 1.6, 8], [0, 1.2, -6]], [10, [0, 1.6, 4], [0, 1.2, -6]], [11, [0, 1.6, 0.5], [0, 1.2, -6]], [12, [0, 1.6, 0.4], [0, 1.2, -6]]]);
+    L.A.finish();
+    const all = S.ai.scan(); out.kinds = all.map(f => f.kind); out.first = all[0]; out.info = S.ai.scanInfo();
+    const a = await L.A.run('look_through_camera', { strip: true }), b = await L.A.run('look_through_camera', { strip: true, thorough: true });
+    const times = x => (x.text.match(/^\d+ at [\d.]+ s/gm) || []).map(l => +/at ([\d.]+) s/.exec(l)[1]);
+    out.left = (a.text.match(/^\(\d+ more left out[^\n]*/m) || [''])[0]; out.head = a.text.split('\n')[0]; out.ta = times(a); out.tb = times(b);
+    /* the choice of moments alone: twelve findings at one moment must not crowd out a later one; a thorough strip stays evenly spread */
+    const iss = [...Array.from({ length: 12 }, () => ({ t: 1, t1: 1, peak: 1 })), { t: 5, t1: 5.4, peak: 5.2 }];
+    out.dup = S.ai.stripTimes(iss, 6, false, []); out.even = S.ai.stripTimes(Array.from({ length: 10 }, (_, i) => ({ t: 0.5 + i * 0.1, t1: 0.5 + i * 0.1, peak: 0.5 + i * 0.1 })).concat([{ t: 5, t1: 5.4, peak: 5.2 }]), 6, true, []);
+    return out;
+  }, AI_SCAN_LIB);
+  ok(r.first.kind === 'camera' && /inside Wall/.test(r.first.text) && r.first.t > 10 && r.first.peak >= r.first.t && r.first.peak <= r.first.t1, 'the camera through the wall should be listed first, with its worst moment: ' + JSON.stringify(r.first));
+  ok(r.kinds.length === 20 && r.info.left >= 5 && r.kinds.join().indexOf('move') > r.kinds.join().indexOf('camera'), 'twenty kept, the rest counted: ' + JSON.stringify([r.kinds, r.info]));
+  ok(/^\(\d+ more left out, the least serious/.test(r.left) && /the most serious first/.test(r.head), 'the strip text should say how many were left out: ' + JSON.stringify([r.head, r.left]));
+  const near = (l, t, d) => l.some(x => Math.abs(x - t) <= d), gaps = l => l.slice(1).map((x, i) => x - l[i]);
+  ok(r.ta.length <= 9 && near(r.ta, r.first.peak, 0.02) && near(r.tb, r.first.peak, 0.02), 'both strips should show the camera in the wall at its worst moment (' + r.first.peak + '): ' + JSON.stringify([r.ta, r.tb]));
+  ok(r.tb.length === 16 && Math.max(...gaps(r.tb)) <= 2 * 12 / 15 + 0.02, 'a thorough strip covers the whole shot: ' + JSON.stringify(r.tb));
+  ok(r.dup.includes(1) && r.dup.includes(5.2) && r.dup.length === 6, 'one moment shown once, the later finding kept, the thirds filled in: ' + JSON.stringify(r.dup));
+  ok(r.even.length === 16 && near(r.even, 5.2, 0.001) && near(r.even, 0.5, 0.001) && Math.max(...gaps(r.even)) <= 2 * 6 / 15 + 0.01, 'thorough moments: ' + JSON.stringify(r.even));
   noErrors(p);
 });

@@ -309,15 +309,18 @@ export function createEngine(host) {
     },
   };
 
-  /* the shot over time in one picture: start, each camera key and the end, numbered, with where each person lands in each */
+  /* the shot over time in one picture: start, end, the worst moment of each thing the scan found and the camera keys (thorough: 16 even moments with those in), numbered, with where each person lands in each */
   async function lookStrip(thorough) {
     let s;
     try { if (dirty) host.show(); s = await host.lookStrip(thorough); }
     catch (e) { console.error('ShotRef AI: look_through_camera strip failed', e); return { ok: false, text: 'Could not render the strip (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
     const pc = v => Math.round(v) + '%';
     const per = f => f.people.map(q => '  ' + q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.facing ? ', ' + q.facing : '') + (q.hidden ? ' (mostly hidden)' : '') : 'out of frame')).join('\n');
-    const t1 = v => (Math.round(v * 10) / 10).toFixed(1), iss = (s.issues || []).map(f => '- ' + t1(f.t) + (f.t1 - f.t >= 0.1 ? ' to ' + t1(f.t1) : '') + ' s: ' + f.text);
-    const checked = 'Every frame was also checked without pictures: ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, problems first (the strip includes the first moments; fix each one unless it is clearly intended; entering and leaving the frame often is):\n' + iss.join('\n') : 'nothing found (framing, eyelines, how people and vehicles move, the camera move: all within the measured limits; judge the look of it yourself).');
+    const t1 = v => (Math.round(v * 10) / 10).toFixed(1), iss = (s.issues || []).map(f => '- ' + t1(f.t) + (f.t1 - f.t >= 0.1 ? ' to ' + t1(f.t1) : '') + ' s' + (f.peak != null && f.t1 - f.t >= 1 && Math.abs(f.peak - (f.t + f.t1) / 2) > 0.1 ? ' (worst at ' + t1(f.peak) + ')' : '') + ': ' + f.text);
+    /* what was checked, in true numbers: every frame when the scan could afford it, else how many moments and how far apart */
+    const sc = s.scan || {}, how = sc.every === false ? 'The shot was also checked without pictures at ' + sc.samples + ' moments, ' + (+sc.step.toFixed(2)) + ' s apart (not every frame: something that happens between two of them can be missed)' : 'Every frame was also checked without pictures';
+    const more = sc.left ? '\n(' + sc.left + ' more left out, the least serious' + (sc.leftNotes === sc.left ? ', all notes about the frame' : sc.leftNotes ? ', ' + sc.leftNotes + ' of them notes about the frame' : '') + ': fix these and look again.)' : '';
+    const checked = how + ': ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, the most serious first (the strip shows the worst moment of each, as far as it has room; fix each one unless it is clearly intended; entering and leaving the frame often is):\n' + iss.join('\n') + more : 'nothing found (framing, eyelines, how people and vehicles move, the camera move: all within the measured limits; judge the look of it yourself).');
     const text = checked + '\nThe shot over time, ' + s.frames.length + ' frames numbered in reading order (' + s.w + ' x ' + s.h + ' in all). Positions are % of each frame from its top-left; top is the head, or the hands when raised.\n' + s.frames.map((f, i) => (i + 1) + ' at ' + fmt(f.t) + ' s' + (f.people.length ? ':\n' + per(f) : '')).join('\n');
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: s.jpeg } }] };
   }
