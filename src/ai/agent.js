@@ -13,13 +13,14 @@
  * Assistant content goes back exactly as it came (thinking blocks included); every tool_use gets its tool_result in one user message.
  */
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
+const STEP_SLOW = 15 * 1000, STEP_LIMIT = 90 * 1000; /* a step that waits (a look renders) says so after 15 s and is given up after 90 s */
 const MAX_LOOKS = 4; /* looks through the camera in one answer (the prompt asks for the same) */
 const MAX_PICTURES = 40, MAX_PICTURE_BYTES = 12 * 1024 * 1024; /* pictures kept in one chat, and their base64 size (the main process refuses requests over 24 MB); past either a look answers in words only */
 const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.type === 'image') { n++; bytes += (b.source && typeof b.source.data === 'string' ? b.source.data.length : 0); } };
   for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { add(b); if (b && b.type === 'tool_result' && Array.isArray(b.content)) b.content.forEach(add); }
   return { n, bytes }; };
 
-export function createAgent({ engine, send, system, tools, sceneText, model = () => undefined }) {
+export function createAgent({ engine, send, system, tools, sceneText, model = () => undefined, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
 
   const textOf = content => (Array.isArray(content) ? content : []).filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim();
@@ -82,7 +83,13 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
           status('running', u.name);
           const look = u.name === 'look_through_camera';
           if (look && ++looks > MAX_LOOKS) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: you have looked ' + MAX_LOOKS + ' times in this answer. Finish with what you have, and say what still looks off.', is_error: true }); continue; }
-          const r = await engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
+          const run = engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
+          let r = run;
+          if (run && typeof run.then === 'function') {
+            let slow = null, cut = null;
+            r = await Promise.race([run, new Promise(res => { slow = setTimeout(() => status('step-slow', u.name), stepSlow); cut = setTimeout(() => res({ ok: false, text: 'That step took too long (over ' + Math.round(stepLimit / 1000) + ' s) and was given up. Carry on without it.', say: 'A step took too long', why: 'It ran for over ' + Math.round(stepLimit / 1000) + ' s, so it was skipped.', changed: false }), stepLimit); })]);
+            clearTimeout(slow); clearTimeout(cut);
+          }
           if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
           if (stopping) { /* Stop (or another project) came while this call ran: it is answered, the rest are answered as not run */
             results.push({ type: 'tool_result', tool_use_id: u.id, content: String(r.text).slice(0, 60000), ...(r.ok ? {} : { is_error: true }) });

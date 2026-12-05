@@ -1033,6 +1033,27 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('AI assistant: a reply that goes quiet says "still waiting", then is stopped with a plain card, and the stream is aborted', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    await app.evaluate(() => {
+      global.__shotrefAiQuiet = { warn: 600, stop: 2500 }; globalThis.__aborted = 0;
+      globalThis.__shotrefAiClient.beta.messages.stream = () => { let rej; const p = new Promise((_, r) => { rej = r; }); return { on: () => {}, abort: () => { globalThis.__aborted++; const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, finalMessage: () => p }; };
+    });
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    await page.evaluate(() => { const s = document.querySelector('#assistant .aiStatus'); window.__aiSaid = []; new MutationObserver(() => window.__aiSaid.push(s.textContent)).observe(s, { subtree: true, childList: true, characterData: true }); });
+    await page.locator('#assistant textarea').fill('anything'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiErr'), null, { timeout: 10000 });
+    const r = await page.evaluate(() => ({ card: document.querySelector('#assistant .aiErr').innerText, said: window.__aiSaid.join(' / ') }));
+    const aborted = await app.evaluate(() => { const n = globalThis.__aborted; delete global.__shotrefAiQuiet; return n; });
+    ok(/Still waiting on Anthropic/.test(r.said), 'no still-waiting line: ' + r.said);
+    ok(/Anthropic stopped answering/.test(r.card) && /Try again/.test(r.card) && /Nothing on the stage changed/.test(r.card), 'stall card: ' + r.card);
+    ok(aborted === 1, 'the quiet request was not aborted: ' + aborted);
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;

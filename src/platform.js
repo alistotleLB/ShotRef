@@ -118,15 +118,20 @@ const ai = {
       if (ev.type === 'text' && onText) onText(String(ev.text));
       else if (ev.type === 'status' && onStatus) onStatus({ status: String(ev.status), name: ev.name ? String(ev.name) : null });
     };
-    aiListeners.add(f); ai.current = id;
-    try { return (await aiLink.send(id, req)) || { ok: false, code: 'other', error: 'no answer' }; }
+    /* a last guard on this side: if the main process never answers (it hung or lost the request), give up after AI_IDLE with no event */
+    let idle = null, last = Date.now();
+    const g = ev => { if (ev && ev.id === id) last = Date.now(); };
+    aiListeners.add(g); aiListeners.add(f); ai.current = id;
+    const giveUp = new Promise(res => { idle = setInterval(() => { if (Date.now() - last > ai.idleLimit) { try { aiLink.cancel(id); } catch (e) { /* gone */ } res({ ok: false, code: 'stalled', error: 'No answer from the assistant\'s connection.' }); } }, 1000); });
+    try { return (await Promise.race([aiLink.send(id, req), giveUp])) || { ok: false, code: 'other', error: 'no answer' }; }
     catch (e) { return { ok: false, code: 'other', error: errText(e) }; }
-    finally { aiListeners.delete(f); if (ai.current === id) ai.current = null; }
+    finally { clearInterval(idle); aiListeners.delete(g); aiListeners.delete(f); if (ai.current === id) ai.current = null; }
   },
   /* opens one of Anthropic's pages ('keys', 'billing') in the system browser */
   async open(name) { if (!aiLink || typeof aiLink.open !== 'function') return false; try { return await aiLink.open(String(name)); } catch (e) { return false; } },
   cancel() { if (aiLink && ai.current) try { aiLink.cancel(ai.current); } catch (e) { /* over */ } },
   current: null,
+  idleLimit: 4 * 60 * 1000, /* longer than the main process's own watchdog (3 min), which normally answers first */
 };
 
 export const platform = {

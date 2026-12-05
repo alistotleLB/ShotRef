@@ -75,7 +75,7 @@ const TOOL_WORDS = {
   remove_items: 'Removing items', seat_person: 'Seating someone', set_path: 'Setting a path', add_action: 'Setting an action', make_model: 'Making a model',
   set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot',
 };
-const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
+const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'step-slow' ? 'Still working on that step…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
 const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
 const IMG_MAX = 1568; /* long side sent to the model */
@@ -264,6 +264,7 @@ export function createAssistantUI(host) {
     key: ['Anthropic didn\'t accept the API key', 'Check the key in Settings, then try again.'],
     nokey: ['No API key yet', 'Add your Anthropic API key to use the assistant.'],
     refusal: ['I can\'t help with that one.', 'Try describing the scene a different way.'],
+    stalled: ['Anthropic stopped answering', 'It went quiet for 3 minutes, so I stopped waiting. Try again; if it keeps happening, check status.anthropic.com.'],
   };
   function errorCard(res, again) {
     const [title, text] = ERR[res.code] || ['Something went wrong', String(res.error || 'The assistant ran into a problem.')];

@@ -16254,3 +16254,19 @@ check('AI prompt and tools: the standing instructions cover looking good and mat
   ok(sys.length < 16000, 'the prompt grew to ' + sys.length + ' characters');
   noErrors(p);
 });
+
+check('AI agent: a step that hangs says so, then is given up so the answer carries on, and nobody waits for ever', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const A = window.__shotref.ai, seen = []; let n = 0;
+    const ag = A.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'h1', name: 'look_through_camera', input: {} }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Carried on.' }] } }),
+      { stepSlow: 100, stepLimit: 300, run: (name, input) => name === 'look_through_camera' ? new Promise(() => {}) : A.run(name, input) });
+    const t0 = performance.now();
+    const res = await ag.ask('look', { onStatus: st => seen.push(st) });
+    const tr = ag.messages[2].content[0];
+    return { ok: res.ok, text: res.text, ms: performance.now() - t0, seen, err: tr.is_error, said: tr.content };
+  });
+  ok(r.ok && r.text === 'Carried on.' && r.err === true && /took too long/.test(r.said) && r.ms < 3000, 'hung step: ' + JSON.stringify(r));
+  ok(r.seen.includes('step-slow'), 'no "still working" status: ' + JSON.stringify(r.seen));
+  noErrors(p);
+});

@@ -99,6 +99,9 @@ function cleanRequest(req) {
 }
 
 const running = new Map(); /* id -> stream (for cancel) */
+/* the watchdog: a reply that goes quiet (no stream events but pings) gets a "still waiting" status after QUIET.warn and is stopped
+   after QUIET.stop, so nobody waits on the SDK's 10-minute timeout. Tests shorten it with global.__shotrefAiQuiet. */
+const QUIET = { warn: 60 * 1000, stop: 3 * 60 * 1000 };
 async function send(sender, id, req) {
   if (running.has(id)) return { ok: false, code: 'busy', error: 'That request is already running.' };
   if ([...running.values()].some(r => r.sender === sender)) return { ok: false, code: 'busy', error: 'The assistant is still answering the last message.' }; /* one at a time per window */
@@ -113,13 +116,22 @@ async function send(sender, id, req) {
     cache_control: { type: 'ephemeral' },
     system: body.system, messages: body.messages, tools: body.tools,
   };
+  let dog = null, stalled = false;
   try {
     const stream = client(key).beta.messages.stream(params);
     running.set(id, { stream, sender });
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
+    const Q = global.__shotrefAiQuiet || QUIET;
+    let last = Date.now(), warned = false;
+    dog = setInterval(() => {
+      const q = Date.now() - last;
+      if (q >= Q.stop) { stalled = true; clearInterval(dog); try { stream.abort(); } catch (e) { /* already over */ } }
+      else if (q >= Q.warn && !warned) { warned = true; tell({ type: 'status', status: 'quiet' }); }
+    }, Math.max(50, Math.min(1000, Q.warn / 4)));
     stream.on('text', delta => tell({ type: 'text', text: String(delta) }));
     /* what it is doing, for the chat's working line: thinking, or which tool it is writing a call for */
     stream.on('streamEvent', ev => {
+      if (ev && ev.type !== 'ping') { last = Date.now(); if (warned) { warned = false; tell({ type: 'status', status: 'resumed' }); } }
       if (!ev || ev.type !== 'content_block_start' || !ev.content_block) return;
       const b = ev.content_block;
       if (b.type === 'thinking' || b.type === 'redacted_thinking') tell({ type: 'status', status: 'thinking' });
@@ -129,9 +141,10 @@ async function send(sender, id, req) {
     const m = await stream.finalMessage();
     return { ok: true, message: { id: m.id, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } };
   } catch (e) {
+    if (stalled) { console.error('ShotRef AI: no answer for', Math.round((global.__shotrefAiQuiet || QUIET).stop / 1000), 's, stopped'); return { ok: false, code: 'stalled', error: 'Anthropic stopped answering, so the assistant stopped waiting.' }; }
     console.error('ShotRef AI: request failed', e && e.status, e && e.message);
     return { ok: false, ...plain(e) };
-  } finally { const r = running.get(id); if (r && r.sender === sender) running.delete(id); }
+  } finally { clearInterval(dog); const r = running.get(id); if (r && r.sender === sender) running.delete(id); }
 }
 
 /* a key is checked with the smallest possible request before it is kept */
