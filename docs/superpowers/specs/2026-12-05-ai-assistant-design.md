@@ -34,7 +34,8 @@ page (dist/ShotRef.html)                                   desktop main process 
 
 The engine edits `state` directly (plain JSON, like `normalizeProject`), never through the UI functions (no toasts, no placing mode).
 After all the tool calls of one assistant answer, the page calls `syncScene()` and `changed(true, true)` once: Ctrl+Z takes the whole
-answer back. Its undo title is "AI: <summary>". Practice stage, export, recording and Still mode's look-at block the assistant
+answer back (its undo title is the usual one, such as "add Man 1 and 5 more"). Each call is all or nothing: one that fails part way
+leaves the scene as it was. Practice stage, export, recording and Still mode's look-at block the assistant
 (`endPracticeFirst`, and the engine refuses while `exporting || rec`).
 
 ## Custom models ("kits")

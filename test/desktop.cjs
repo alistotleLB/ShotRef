@@ -870,7 +870,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         const msg = n === 1
           ? { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Setting it up. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] } }] }
           : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Rami is in the middle.' }] };
-        return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); }, abort: () => {}, finalMessage: async () => { for (const b of msg.content) if (b.type === 'text') for (const cb of cbs) cb(b.text); return msg; } };
+        return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); }, abort: () => {}, finalMessage: async () => { for (const b of msg.content) if (b.type === 'text') { for (const cb of cbs) cb(b.text); await new Promise(r => setTimeout(r, 30)); } await new Promise(r => setTimeout(r, 30)); return msg; } }; /* words arrive while it streams, as with the real API */
       } } },
     };
   };

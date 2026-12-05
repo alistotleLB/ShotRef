@@ -7,6 +7,7 @@
  *     onTool(name, result)     after each building action ({ ok, text })
  *   agent.stop()               stops after the current request (the work so far is kept as one undo step)
  *   agent.reset()              a new conversation
+ *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
  *
  * send(request, onText) is platform.ai.send: { system, messages, tools } -> { ok, message: { content, stop_reason, stop_details } }.
  * Assistant content goes back exactly as it came (thinking blocks included); every tool_use gets its tool_result in one user message.
@@ -14,7 +15,7 @@
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
 
 export function createAgent({ engine, send, system, tools, sceneText }) {
-  let messages = [], stopping = false, busy = false;
+  let messages = [], stopping = false, busy = false, lastStep = null;
 
   const textOf = content => (Array.isArray(content) ? content : []).filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim();
 
@@ -37,7 +38,8 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
         const uses = (m.content || []).filter(b => b && b.type === 'tool_use');
         if (m.stop_reason === 'max_tokens') {
           /* a cut-off answer: its tool calls may be incomplete, so none run; they are answered as not run */
-          if (uses.length) messages.push({ role: 'user', content: uses.map(u => ({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: the answer was cut off. Try again with fewer items per call.', is_error: true })) });
+          if (!uses.length) return { ok: true, text: (textOf(m.content) || said.trim()) + ' (The answer was cut off.)', built, cut: true }; /* the history ends on the assistant: the next message is the user's */
+          messages.push({ role: 'user', content: uses.map(u => ({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: the answer was cut off. Try again with fewer items per call.', is_error: true })) });
           continue;
         }
         if (!uses.length || m.stop_reason !== 'tool_use') return { ok: true, text: textOf(m.content) || said.trim(), built };
@@ -53,7 +55,7 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
       }
       return { ok: false, code: 'rounds', error: 'The assistant took too many steps and stopped. What it built so far is kept.', text: said, built };
     } finally {
-      if (engine.finish()) built = true;
+      if (engine.finish()) { built = true; lastStep = engine.step(); }
       busy = false;
     }
   }
@@ -64,5 +66,7 @@ export function createAgent({ engine, send, system, tools, sceneText }) {
     reset() { messages = []; },
     get busy() { return busy; },
     get messages() { return messages; },
+    /* the undo step (history position) the last answer that built anything made: "Undo this" acts only while it is still the newest */
+    get lastStep() { return lastStep; },
   };
 }

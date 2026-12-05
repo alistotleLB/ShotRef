@@ -67,7 +67,13 @@ function plain(e) {
 function cleanRequest(req) {
   if (!req || typeof req !== 'object') throw new Error('bad request');
   const system = typeof req.system === 'string' ? req.system.slice(0, LIMITS.system) : '';
-  const messages = Array.isArray(req.messages) ? req.messages.slice(-LIMITS.messages) : [];
+  let messages = Array.isArray(req.messages) ? req.messages : [];
+  if (messages.length > LIMITS.messages) {
+    /* drop the oldest turns, starting again at a user message the person wrote (never at tool results, whose calls would be gone) */
+    const fresh = m => m && m.role === 'user' && !(Array.isArray(m.content) && m.content.some(b => b && b.type === 'tool_result'));
+    let i = messages.length - LIMITS.messages; while (i < messages.length && !fresh(messages[i])) i++;
+    messages = messages.slice(i);
+  }
   if (!messages.length || messages[0].role !== 'user') throw new Error('the conversation must start with the user');
   const tools = (Array.isArray(req.tools) ? req.tools : []).slice(0, LIMITS.tools)
     .filter(t => t && typeof t.name === 'string' && t.input_schema && typeof t.input_schema === 'object')

@@ -8714,11 +8714,13 @@ function catalogSizes() {
 function aiSeat(p, item, pose) {
   const seat = seatsOf(item).length ? freeSeat(item, p) : null;
   if (!seat) return item.name + ' has no seat. Seats: chair, sofa, bed, car, van.';
-  const tr = clone(evalObj(p, 0));
-  tr.p = [r4(seat.w.x), r4(seatY(p, seat)), r4(seat.w.z)]; tr.r[1] = r4(seat.w.yaw);
-  p.keys = []; delete p.opts.evenPace; p.base = { p: tr.p, r: tr.r, s: tr.s };
-  p.opts.pose = pose; p.opts.seated = item.id; p.opts.faceTravel = false;
+  if (p.parent && p.parent !== item.id) attachTo(p, null); /* out of whatever they rode on (keeps their place in the world) */
   if (isVehicle(item) && p.parent !== item.id) attachTo(p, item.id); /* a car's riders ride along */
+  const tr = clone(evalObj(p, 0)); /* world pose at the start, then back into the parent's frame (as writeObj does) */
+  tr.p = [seat.w.x, seatY(p, seat), seat.w.z]; tr.r[1] = seat.w.yaw;
+  const l = toLocalPose(p, tr, 0);
+  p.keys = []; delete p.opts.evenPace; delete p.acts; p.base = { p: l.p.map(r4), r: l.r.map(r4), s: l.s.map(r4) };
+  p.opts.pose = pose; p.opts.seated = item.id; p.opts.faceTravel = false;
   return null;
 }
 /* a pose at time t: the starting pose at 0, else a change of action (setPoseAt without its toast and undo step) */
@@ -8735,9 +8737,25 @@ function aiPoseAt(o, pose, t) {
 const aiEngine = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
-  setEnv: k => setEnv(state.settings, k), projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: o => { syncScene(); return aimPoint(o, T); },
+  setEnv: k => setEnv(state.settings, k), projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
   ensureShots, syncShot, loadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
   commitViews: () => syncScene(),
+  worldPose: (o, t) => clone(evalObj(o, t)), localPose: (o, tr, t) => toLocalPose(o, tr, t),
+  removeObjects(gone) {
+    keepCamerasPut(gone); releaseRiders(gone);
+    state.objects = state.objects.filter(x => !gone.has(x.id));
+    for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } }
+    selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null; pruneGroups();
+  },
+  /* the parts of state the tools change, for all-or-nothing calls */
+  snapshot: () => JSON.stringify({ objects: state.objects, kits: state.kits, settings: state.settings, camera: state.camera, shots: state.shots, shotId: state.shotId, groups: state.groups }),
+  restore(snap) {
+    const v = JSON.parse(snap);
+    for (const k of ['objects', 'kits', 'settings', 'camera', 'shots', 'shotId', 'groups']) { if (v[k] === undefined) delete state[k]; else state[k] = v[k]; }
+    syncScene(); sanitizeSel();
+  },
+  historyAt: () => hi,
+  show() { syncScene(); sanitizeSel(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender(); },
   busy: () => practicing ? 'The practice stage is showing: ask the user to finish the tour first.' : exporting ? 'An export is running: wait until it ends.' : rec ? 'A camera move is being recorded.' : placing || pathMode ? 'The user is placing something or drawing a path: ask them to finish first.' : null,
   commit() {
     clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));

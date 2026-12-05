@@ -15848,3 +15848,34 @@ check('AI assistant: not offered on the web page (no network there), and Setting
   ok(!(await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].some(e => e.textContent === 'AI assistant'))), 'Settings shows an AI section on the web');
   noErrors(p);
 });
+
+check('AI engine: riders are moved and seated in world terms, a failed call changes nothing, and a move aims where its subject is at each key', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, W = id => S.evalObj(S.state.objects.find(o => o.name === id), 0).p.map(v => Math.round(v * 100) / 100);
+    A.run('add_items', { items: [{ type: 'car', name: 'Taxi', x: 20, z: 0 }, { type: 'person', name: 'Rami', x: 0, z: 5 }, { type: 'person', name: 'Lea', x: 3, z: 5 }] });
+    const seat1 = A.run('seat_person', { person: 'Rami', on: 'Taxi', pose: 'drive' });
+    const inCar = W('Rami');
+    const seat2 = A.run('seat_person', { person: 'Rami', on: 'Taxi', pose: 'sit' }); /* again, while already riding */
+    const again = W('Rami');
+    A.run('change_items', { items: [{ id: 'Taxi', x: 30 }] });
+    const moved = W('Rami');
+    const n0 = S.state.objects.length;
+    const bad = A.run('add_items', { items: [{ type: 'box', name: 'B1', x: 1, z: 1 }, { type: 'box', name: 'B2', x: 2, z: 2 }, { type: 'person', name: 'C', x: 0, z: 0, pose: 'nonsense' }] });
+    const n1 = S.state.objects.length;
+    A.run('set_path', { id: 'Lea', points: [{ t: 0, x: 0, z: 0 }, { t: 4, x: 10, z: 0 }], pose: 'walk' });
+    A.run('set_camera_move', { keys: [{ t: 0, position: [5, 1.6, 8], aim_item: 'Lea' }, { t: 4, position: [5, 1.6, 8], aim_item: 'Lea' }] });
+    const aims = S.state.camera.keys.map(k => Math.round(k.tg[0]));
+    S.ai.run('set_camera', { position: [1, 1.6, 6], aim: [0, 1, 0] });
+    const gone = A.run('remove_items', { ids: ['Taxi'] });
+    const after = W('Rami');
+    A.finish();
+    return { seat1: seat1.ok, seat2: seat2.ok, inCar, again, moved, bad: bad.ok, badText: bad.text, n0, n1, aims, gone: gone.ok, after, parent: !!S.state.objects.find(o => o.name === 'Rami').parent };
+  });
+  ok(r.seat1 && r.seat2 && Math.abs(r.inCar[0] - 20) < 1.5 && Math.abs(r.again[0] - 20) < 1.5, 'seating in the taxi went astray: ' + JSON.stringify(r));
+  ok(Math.abs(r.moved[0] - 30) < 1.5, 'moving the taxi should carry its rider: ' + JSON.stringify(r.moved));
+  ok(!r.bad && r.n1 === r.n0 && /Nothing from this call was changed/.test(r.badText), 'a failed add should add nothing: ' + JSON.stringify(r));
+  ok(r.aims[0] < 2 && r.aims[1] > 8, 'each key should aim where Lea is at its time: ' + JSON.stringify(r.aims));
+  ok(r.gone && !r.parent && Math.abs(r.after[0] - 30) < 1.5, 'deleting the taxi should leave its rider where they sat: ' + JSON.stringify(r));
+  noErrors(p);
+});

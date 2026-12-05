@@ -12,7 +12,9 @@
  *         makeObject(type, p), nextName(label), uid(), clone, sitPose(p), fps(), duration(),
  *         setEnv(k), projectKit(kit), seat(person, item, pose) -> string|null, poseAt(person, pose, t),
  *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
- *         sceneText() -> string, busy() -> string|null, commit(), describe(o) }
+ *         sceneText() -> string, busy() -> string|null, show() (draw the scene as it is now, no undo step), commit(), historyAt(),
+ *         worldPose(o, t) / localPose(o, worldPose, t)  (an item riding on another stores its pose in the parent's frame),
+ *         removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls) }
  */
 import { normalizeKit, kitSize } from '../kits.js';
 
@@ -22,6 +24,8 @@ const r4 = v => Math.round(v * 1e4) / 1e4;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const HEX = /^#[0-9a-f]{6}$/i;
 const REACH = 500; /* metres from the middle: anything further is a mistake */
+/* own keys only: a name such as "constructor" from the model never matches a built-in */
+const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
 const okColor = c => typeof c === 'string' && HEX.test(c.trim());
 const vec3 = v => Array.isArray(v) && v.length === 3 && v.every(fin);
 const fmt = v => String(r4(v));
@@ -60,7 +64,7 @@ export function createEngine(host) {
     if (it.scale != null) { o.base.s = scaleOf(it.scale); for (const k of o.keys) k.s = o.base.s.slice(); }
     if (person) {
       if (it.body != null) {
-        const b = host.BODIES[it.body]; if (!b) bad('body must be man, woman or child.');
+        const b = own(host.BODIES, it.body); if (!b) bad('body must be man, woman or child.');
         Object.assign(o.opts, { body: it.body, height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
         if (it.shirt == null && it.color == null) o.color = b.color;
       }
@@ -71,7 +75,7 @@ export function createEngine(host) {
         if (f) o.opts[f] = it[k].trim().toLowerCase(); else o.color = it[k].trim().toLowerCase();
       }
       if (it.pose != null) {
-        const p = host.POSES[it.pose]; if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
+        const p = own(host.POSES, it.pose); if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
         const seated = host.sitPose(it.pose);
         if (seated && !o.opts.seated) bad('"' + it.pose + '" needs a seat: use seat_person.');
         o.opts.pose = it.pose; if (!seated) o.opts.seated = null;
@@ -103,12 +107,12 @@ export function createEngine(host) {
           kit = (S().kits || []).find(k => k.id === it.model_id);
           if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id.');
           type = 'kit';
-        } else if (!host.CATALOG[type] || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
+        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
         const o = host.makeObject(type, place(it.x, it.z, it.y));
         if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
         if (type === 'person') {
-          const b = host.BODIES[it.body] || host.BODIES.man, n = S().objects.filter(q => q.type === 'person' && (q.opts.body || 'man') === (it.body || 'man')).length;
-          Object.assign(o.opts, { body: host.BODIES[it.body] ? it.body : 'man', height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
+          const b = own(host.BODIES, it.body) || host.BODIES.man, n = S().objects.filter(q => q.type === 'person' && (q.opts.body || 'man') === (it.body || 'man')).length;
+          Object.assign(o.opts, { body: own(host.BODIES, it.body) ? it.body : 'man', height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
           o.color = n ? host.SHIRTS[(n + 2) % host.SHIRTS.length] : b.color; o.name = host.nextName(b.label);
           if (it.y == null) o.base.p[1] = 0;
         }
@@ -130,14 +134,16 @@ export function createEngine(host) {
         if (!isObj(it)) bad('Each item must be an object.');
         const o = find(it.id);
         if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
-        if (it.x != null || it.z != null || it.y != null) {
-          const cur = o.base.p, p = place(it.x != null ? it.x : cur[0], it.z != null ? it.z : cur[2], it.y != null ? it.y : cur[1]);
-          if (it.y == null) p[1] = cur[1];
-          const d = [p[0] - cur[0], p[1] - cur[1], p[2] - cur[2]];
-          o.base.p = p; for (const k of o.keys) k.p = k.p.map((v, i) => r4(v + d[i])); /* the whole path moves with it */
+        if (it.x != null || it.z != null || it.y != null || fin(it.turn)) {
+          /* the scene text gives places in the world: an item riding on another stores them in its parent's frame */
+          const w = host.worldPose(o, 0), p = place(it.x != null ? it.x : w.p[0], it.z != null ? it.z : w.p[2], it.y != null ? it.y : w.p[1]);
+          if (it.y == null) p[1] = w.p[1];
+          const l = host.localPose(o, { p, r: [w.r[0], fin(it.turn) ? yawOf(it.turn) : w.r[1], w.r[2]], s: w.s }, 0), cur = host.localPose(o, w, 0);
+          const d = [0, 1, 2].map(i => l.p[i] - cur.p[i]), dy = l.r[1] - cur.r[1];
+          o.base = { p: o.base.p.map((v, i) => r4(v + d[i])), r: [o.base.r[0], r4(o.base.r[1] + dy), o.base.r[2]], s: o.base.s.slice() };
+          for (const k of o.keys) { k.p = k.p.map((v, i) => r4(v + d[i])); k.r = [k.r[0], r4(k.r[1] + dy), k.r[2]]; } /* the whole path moves with it */
           if (it.y != null) o.opts.free = true;
         }
-        if (fin(it.turn)) { const y = yawOf(it.turn), d = y - o.base.r[1]; o.base.r = [o.base.r[0], y, o.base.r[2]]; for (const k of o.keys) k.r = [k.r[0], r4(k.r[1] + d), k.r[2]]; }
         if (it.visible != null) o.visible = !!it.visible;
         applyLook(o, it);
         dirty = true; out.push(o.name);
@@ -147,16 +153,9 @@ export function createEngine(host) {
 
     remove_items({ ids }) {
       if (!Array.isArray(ids) || !ids.length) bad('ids must be a list.');
-      const gone = ids.map(r => find(r)), set = new Set(gone.map(o => o.id)), st = S();
+      const gone = ids.map(r => find(r));
       for (const o of gone) if (o.locked) bad(o.name + ' is locked by the user: ask before deleting it.');
-      st.objects = st.objects.filter(o => !set.has(o.id));
-      for (const o of st.objects) {
-        if (set.has(o.parent)) { delete o.parent; }
-        if (o.opts && set.has(o.opts.seated)) { o.opts.seated = null; if (host.sitPose(o.opts.pose)) o.opts.pose = 'stand'; }
-        if (o.opts && set.has(o.opts.lookAt)) delete o.opts.lookAt;
-      }
-      if (set.has(st.camera.lookAtId)) st.camera.lookAtId = null;
-      if (set.has(st.camera.mount)) st.camera.mount = null;
+      host.removeObjects(new Set(gone.map(o => o.id))); /* as Delete does: riders and cameras keep their place, references go */
       dirty = true;
       return 'Removed ' + gone.map(o => o.name).join(', ') + '.';
     },
@@ -176,20 +175,20 @@ export function createEngine(host) {
       const o = find(id);
       if (o.locked) bad(o.name + ' is locked by the user.');
       if (!Array.isArray(points)) bad('points must be a list.');
-      const end = host.duration(), fps = host.fps();
+      const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
       if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return o.name + ' stays still now.'; }
       const pts = points.slice(0, 40).map(q => {
         if (!isObj(q) || !fin(q.t)) bad('Each point needs t (seconds), x and z.');
         if (q.t < 0 || q.t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
-        return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : o.base.p[1]), turn: q.turn };
+        return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
       }).sort((a, b) => a.t - b.t);
       for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
-      if (!fin(points[0].y)) for (const q of pts) q.p[1] = o.base.p[1];
-      const r0 = o.base.r;
-      o.keys = pts.map(q => ({ t: q.t, p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }));
-      o.base = { p: pts[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
+      if (!fin(points[0].y)) for (const q of pts) q.p[1] = w0.p[1];
+      const r0 = w0.r;
+      o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
+      o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
       if (o.type === 'person') {
-        if (pose != null) { const P = host.POSES[pose]; if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
+        if (pose != null) { const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
         if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
         o.opts.faceTravel = true;
       } else if (pose != null) bad('pose is for people only.');
@@ -200,7 +199,7 @@ export function createEngine(host) {
     add_action({ id, t, pose }) {
       const o = find(id, 'person');
       if (o.type !== 'person') bad(o.name + ' is not a person.');
-      if (!host.POSES[pose]) bad('Unknown pose "' + pose + '".');
+      if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
       if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
       host.poseAt(o, pose, t); dirty = true;
       return o.name + ' ' + (t < 0.5 / host.fps() ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.';
@@ -219,7 +218,7 @@ export function createEngine(host) {
 
     set_camera({ position, aim, aim_item, lens, roll }) {
       const c = S().camera, b = camPose({ position, aim, aim_item, lens, roll }, host.evalCamRaw());
-      c.keys = []; c.base = b; c.lookAtId = null; c.follow = false; c.mount = null;
+      c.keys = []; c.base = b; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
       dirty = true;
       return 'Camera at ' + where(b.p) + ', aiming at ' + where(b.tg) + ', ' + fmt(b.f) + ' mm.';
     },
@@ -230,13 +229,13 @@ export function createEngine(host) {
       let prev = host.evalCamRaw();
       const list = keys.slice(0, 12).map(k => {
         if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
-        const pose = camPose(k, prev); prev = pose;
+        const pose = camPose(k, prev, k.t); prev = pose;
         return { t: Math.round(k.t * fps) / fps, ...pose };
       }).sort((a, b) => a.t - b.t);
       for (let i = 1; i < list.length; i++) if (list[i].t - list[i - 1].t < 0.5 / fps) bad('Two keys share the time ' + fmt(list[i].t) + ' s.');
       for (const k of list) delete k.fd;
       if (feel != null && !['constant', 'gentle', 'strong'].includes(feel)) bad('feel is constant, gentle or strong.');
-      c.keys = list; c.base = { ...list[0] }; delete c.base.t; c.lookAtId = null; c.follow = false; c.mount = null;
+      c.keys = list; c.base = { ...list[0] }; delete c.base.t; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
       if (feel) c.feel = feel;
       dirty = true;
       return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s.';
@@ -271,11 +270,11 @@ export function createEngine(host) {
   };
 
   /* a camera pose from a tool's position / aim / aim_item / lens / roll; prev fills what is left out */
-  function camPose(k, prev) {
+  function camPose(k, prev, t = 0) {
     if (!vec3(k.position)) bad('position must be [x, y, z].');
     const p = k.position.map(v => r4(clamp(v, -REACH, REACH)));
     let tg;
-    if (k.aim_item != null) tg = host.aimPoint(find(k.aim_item, 'item to aim at'));
+    if (k.aim_item != null) tg = host.aimPoint(find(k.aim_item, 'item to aim at'), t); /* where it is at that key's time */
     else if (vec3(k.aim)) tg = k.aim.slice();
     else tg = prev.tg.slice();
     tg = tg.map(v => r4(clamp(v, -REACH, REACH)));
@@ -291,15 +290,24 @@ export function createEngine(host) {
       if (why) return { ok: false, text: why, changed: false };
       const fn = tools[name];
       if (!fn) return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
-      try { return { ok: true, text: fn(isObj(input) ? input : {}), changed: dirty }; }
+      /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
+      const before = host.snapshot(), wasDirty = dirty;
+      try {
+        const text = fn(isObj(input) ? input : {});
+        if (dirty) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
+        return { ok: true, text, changed: dirty };
+      }
       catch (e) {
-        if (e instanceof InputError) return { ok: false, text: e.message, changed: dirty };
+        host.restore(before); dirty = wasDirty;
+        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', changed: dirty };
         console.error('ShotRef AI: ' + name + ' failed', e);
-        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + ').', changed: dirty };
+        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', changed: dirty };
       }
     },
     /* after one answer's calls: one undo step if anything changed */
     finish() { const d = dirty; dirty = false; if (d) host.commit(); return d; },
+    /* the undo step the last finish() made (the history position), for "Undo this" on an answer */
+    step: () => host.historyAt(),
     get dirty() { return dirty; },
   };
 }
