@@ -1000,6 +1000,11 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 8000 });
     const st = await page.evaluate(() => ({ box: document.querySelector('#assistant textarea').value, n: document.querySelectorAll('#assistant .aiMe').length }));
     ok(st.box === 'a couple argues' && st.n === bubbles0, 'Stop before an answer: ' + JSON.stringify(st));
+    /* the header model list: every model can be picked, and its words read as live (not the grey of a disabled item) */
+    const pick = await page.evaluate(() => { const S = document.querySelector('#assistant .aiModel'), o = S.options[1], cs = getComputedStyle(o); return { dis: [...S.options].some(x => x.disabled), color: cs.color, bg: cs.backgroundColor }; });
+    await page.locator('#assistant .aiModel').selectOption('claude-sonnet-5-5');
+    const picked = await page.evaluate(() => window.__shotref.ai.ui && document.querySelector('#assistant .aiModel').value);
+    ok(!pick.dis && pick.bg !== 'rgba(0, 0, 0, 0)' && picked === 'claude-sonnet-5-5', 'model list: ' + JSON.stringify([pick, picked]));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
