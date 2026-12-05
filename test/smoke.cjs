@@ -15713,7 +15713,7 @@ check('recording: R records from the build view, the corner preview shows a red 
   await p.keyboard.press('r'); await p.waitForTimeout(3300);
   const a = await p.evaluate(() => ({ view: window.__shotref.view, rec: window.__shotref.recording, hint: document.querySelector('#hint').textContent, ed: window.__shotref.editCamPos() }));
   ok(a.rec && a.view === 'editor', 'the recording left the build view: ' + JSON.stringify(a));
-  ok(/Recording/.test(a.hint) && /R: stop/.test(a.hint), 'hint while recording: ' + a.hint);
+  ok(/Recording/.test(a.hint) && /R: stop and keep/.test(a.hint), 'hint while recording: ' + a.hint);
   const d = await pip(); ok(d.shown && d.dot, 'while recording the corner preview should show with a red dot: ' + JSON.stringify(d));
   /* the mouse and W steer the shot camera, not the build view */
   await p.mouse.move(400, 300); await p.mouse.down(); for (let i = 1; i <= 8; i++) await p.mouse.move(400 + i * 15, 300); await p.mouse.up();
@@ -15727,4 +15727,12 @@ check('recording: R records from the build view, the corner preview shows a red 
   ok(b.last < await p.evaluate(() => window.__shotref.state.settings.duration) - 0.5, 'the move should end where R stopped it: ' + JSON.stringify(b));
   const e = await pip(); ok(!e.shown && !e.dot, 'after recording the preview should be off again, with no dot: ' + JSON.stringify(e));
   noErrors(p);
+});
+
+check('recording: the Play button does nothing while a move is recorded', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.startRecord()); await p.waitForTimeout(3400);
+  const r = await p.evaluate(() => { const b = document.querySelector('#bPlay'), on = b.classList.contains('on'); b.click(); return { on, after: b.classList.contains('on'), rec: window.__shotref.recording }; });
+  ok(r.on && r.after && r.rec, 'Play paused the recording: ' + JSON.stringify(r));
+  await p.keyboard.press('Escape'); noErrors(p);
 });

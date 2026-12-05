@@ -3407,7 +3407,7 @@ function frame(now) {
   if (wasExporting) { wasExporting = false; needsRender = true; followReset(); } /* the export stopped play and put the playhead back: that is not a Pause */
   syncFold(); /* before the draw: a fold or unfold re-sizes the 3D view in this same frame */
   if (tourActive()) tourTick();
-  if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording until the shot ends', [['Stop', stopRecord], ['Cancel', cancelRecord]]); } }
+  if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording camera move', [['Stop & keep', stopRecord], ['Discard', cancelRecord]]); } }
   const played = playing; /* for followTick: did this frame's play block run */
   /* the demo stops being watched once it is paused, edited or left for another view (a click, a key or a scene swap clear it too) */
   if (demoWatching && (!playing || editRev !== demoRev || view !== 'camera')) demoWatching = false;
@@ -4891,7 +4891,7 @@ function tickUI() {
   { const on = !!rec && rec.phase === 'rec'; $('#pipFrame').classList.toggle('rec', on); $('#camFrame').classList.toggle('rec', on); /* the red dot on the shot's picture */
     putStyle($('#pipFrame'), 'pointerEvents', rec ? 'none' : ''); } /* while recording a press there steers the camera, never switches the view */
   if (steersCam()) {
-    putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop · <kbd>Esc</kbd>: cancel' : 'Get ready…')
+    putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop and keep · <kbd>Esc</kbd>: discard' : 'Get ready…')
       : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly'); /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
@@ -5806,7 +5806,7 @@ function startRecord() {
   setPlaying(false); setTime(0, false); applyAll(0); /* the take starts from the shot's opening framing */
   rec = { phase: 'count', until: performance.now() + 3000, samples: [], f: camState.f };
   pilotActive = true; syncControls();
-  showModeBar('Recording starts in 3 s. Steer with the mouse or W A S D Q E. R stops.', [['Cancel', cancelRecord]]);
+  showModeBar('When the shot starts, drag or use W A S D Q E to move the camera. Watch the camera preview.', [['Cancel', cancelRecord]]);
 }
 /* R again: during the countdown nothing was recorded yet, so it cancels; while recording it keeps the move up to now */
 function stopRecord() {
@@ -5821,7 +5821,7 @@ function recSample() {
 function cancelRecord() { clearKeySel(); rec = null; pilotActive = false; syncControls(); setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; toast('Recording cancelled'); }
 function finishRecord() {
   const r = rec; rec = null; pilotActive = false; syncControls(); setPlaying(false); hideModeBar(); $('#countdown').textContent = ''; clearKeySel();
-  const S = r.samples; if (S.length < 4) { toast('Recording too short', null, 'bad'); return; }
+  const S = r.samples; if (S.length < 4) { toast('Recording too short, so nothing was kept', null, 'bad'); return; }
   const W = 4, sm = S.map((x, i) => {
     const o = { t: x.t, p: [0, 0, 0], tg: [0, 0, 0], f: 0 }; let n = 0;
     for (let j = Math.max(0, i - W); j <= Math.min(S.length - 1, i + W); j++) { for (let k = 0; k < 3; k++) { o.p[k] += S[j].p[k]; o.tg[k] += S[j].tg[k]; } o.f += S[j].f; n++; }
@@ -8744,7 +8744,7 @@ function wire() {
   $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
   $('#pipFrame').onclick = () => { if (!rec) navView('camera'); };
-  $('#bPlay').onclick = () => { if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
+  $('#bPlay').onclick = () => { if (rec) return; /* a recording plays to its end or to R */ if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
   /* the user touched something while the demo plays (a click, a key): it is just a project now, so its end says nothing */
   for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { demoWatching = false; }, true);
   $('#bStart').onclick = () => setTime(0);
