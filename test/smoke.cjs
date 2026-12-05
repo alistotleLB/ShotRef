@@ -16536,6 +16536,20 @@ check('AI agent: the scene goes whole in the first message, then only what chang
   ok(/^Current scene:/.test(r.a) && /unchanged since you last saw it/.test(r.b), 'first and unchanged: ' + JSON.stringify([r.a, r.b]));
   ok(/^Scene changes since you last saw it/.test(r.c) && /Renamed by hand/.test(r.c) && r.c.length < r.full.length, 'changes only: ' + r.c);
   ok(/^Unchanged since the scene text you last saw/.test(r.toolRes), 'repeat look_at_scene: ' + String(r.toolRes).slice(0, 80));
+  /* after changes went out as a diff, asking for the whole scene gives the whole scene; only a reorder sends it whole too */
+  const r2 = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai; let n = 0;
+    const ag = A.agentWith(async () => { n++; if (n === 2) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'w', name: 'look_at_scene', input: {} }] } }; return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; });
+    await ag.ask('one');
+    A.run('add_items', { items: [{ type: 'box', name: 'New box', x: 4, z: 4 }] }); A.finish();
+    await ag.ask('two');
+    const look = ag.messages[ag.messages.length - 2].content[0].content;
+    const o = S.state.objects; o.push(o.shift());
+    await ag.ask('three');
+    const last = ag.messages.filter(m => m.role === 'user' && m.content.some(b => b.type === 'text')).pop().content.find(b => b.type === 'text').text;
+    return { look: String(look).slice(0, 30), last: last.slice(0, 30) };
+  });
+  ok(/^Shot length/.test(r2.look) && /^Current scene:/.test(r2.last), 'whole scene when asked after a diff, and after a reorder: ' + JSON.stringify(r2));
   ok(r.sysSame && /The catalogue \(fixed\)\nCatalogue types: person/.test(r.sys) && /Poses: stand/.test(r.sys) && !/Catalogue types/.test(r.full), 'catalogue placement');
   noErrors(p);
 });
