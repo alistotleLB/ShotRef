@@ -37,4 +37,4 @@ How to reply
 - When a question has a few likely answers, put them on their own line right after it, starting with "Choices:" and separated by " | ", for example:
   **Which way do they run?**
   Choices: Towards the camera | Across the frame
-  Keep each choice to a few words; the person taps one to answer. After you build something, you can offer one or two next steps the same way.`;
+  Keep each choice to a few words; the person taps one to answer, and the tap sends only that one answer. So ask one question with Choices per reply; for anything else, pick a sensible default and say which ("8 seconds unless you want longer"). After you build something, you can offer one or two next steps the same way.`;

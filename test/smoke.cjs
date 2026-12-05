@@ -15962,7 +15962,7 @@ check('AI look through the camera: a picture of the shot with where each person 
     return { acts, text: plain.text, kinds: plain.content.map(b => b.type), d1: await dims(img(plain).source.data), d2: await dims(img(side).source.data), noPhoto: noPhoto.text, prompt: S.promptText() };
   });
   ok(r.acts.every(Boolean), 'a new pose was refused: ' + JSON.stringify(r.acts));
-  ok(r.kinds.join() === 'text,image' && /P clasp: head top \d+%, feet \d+%/.test(r.text) && /Far: out of frame/.test(r.text), 'look result: ' + JSON.stringify(r.kinds) + ' ' + r.text);
+  ok(r.kinds.join() === 'text,image' && /P clasp: top \d+%, feet \d+%/.test(r.text) && /Far: out of frame/.test(r.text), 'look result: ' + JSON.stringify(r.kinds) + ' ' + r.text);
   ok(Math.max(...r.d1) === 1024 && r.d2[0] === 2000 && Math.abs(r.d2[1] - r.d1[1] * 1000 / 1024) <= 2, 'picture sizes, plain then side by side (two 1000 px halves, under the 2000 px API limit): ' + JSON.stringify([r.d1, r.d2]));
   ok(/no photo/i.test(r.noPhoto), 'asking for the photo without one should say so: ' + r.noPhoto);
   ok(/hands joined in front/.test(r.prompt) && /hands behind the back/.test(r.prompt) && /hands in the pockets/.test(r.prompt) && /arms folded/.test(r.prompt), 'the prompt writer has no words for a new pose: ' + r.prompt);
@@ -15984,6 +15984,15 @@ check('AI look through the camera: a picture of the shot with where each person 
     return { errs: res.map(b => !!b.is_error), shoulder: (L.text.match(/Shoulder: [^\n]*/) || [''])[0] };
   });
   ok(r3.errs.join() === 'false,false,false,false,true', 'look limit: ' + JSON.stringify(r3.errs));
-  ok(/Shoulder: head top/.test(r3.shoulder), 'someone at the lens was called out of frame: ' + r3.shoulder);
+  ok(/Shoulder: top/.test(r3.shoulder), 'someone at the lens was called out of frame: ' + r3.shoulder);
+  /* Stop while a look is rendering: that call is answered, the next is answered as not run, and nothing after it runs */
+  const r4 = await p.evaluate(async () => {
+    const A = window.__shotref.ai; let n = 0, ag;
+    ag = A.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 's1', name: 'look_through_camera', input: {} }, { type: 'tool_use', id: 's2', name: 'add_items', input: { items: [{ type: 'box', name: 'Late box', x: 2, z: 2 }] } }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'x' }] } }));
+    const res = await ag.ask('look then add', { onStatus: (st, name) => { if (st === 'running' && name === 'look_through_camera') ag.stop(); } });
+    const last = ag.messages[ag.messages.length - 1];
+    return { code: res.code, ids: last.content.map(b => b.tool_use_id + ':' + !!b.is_error), late: window.__shotref.state.objects.some(o => o.name === 'Late box'), sends: n };
+  });
+  ok(r4.code === 'cancelled' && r4.ids.join() === 's1:false,s2:true' && !r4.late && r4.sends === 1, 'Stop during a look: ' + JSON.stringify(r4));
   noErrors(p);
 });

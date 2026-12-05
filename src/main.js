@@ -8766,11 +8766,14 @@ function aiPoseAt(o, pose, t) {
 /* ---- the assistant looks through the camera (look_through_camera): the shot's picture as a JPEG, where each person lands in it, and
    optionally the person's last photo laid over it or beside it. Read-only: the scene and the playhead come back as they were. ---- */
 let aiRefPhoto = null; /* the data: URL of the last photo sent in the chat (assistant-ui sets it; a new chat clears it) */
+let aiLookGen = 0; /* bumped by aiInterrupt: a look that was waiting on its photo then renders nothing */
 async function aiLookThrough(t, mode) {
+  const gen0 = aiLookGen;
   const tt = t == null ? T : clamp(snapT(t), 0, lastT());
   /* the photo first: nothing waits between posing the scene at tt and copying the picture */
   let photo = null;
   if (mode !== 'none' && aiRefPhoto) { const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
+  if (gen0 !== aiLookGen) throw new Error('the answer was stopped');
   const side = mode === 'side' && !!photo;
   /* the API refuses pictures over 2000 px once a chat holds many, so side by side is two 1000 px halves */
   const ar = arOf(state.settings.aspect), L = side ? 1000 : 1024, ev = x => Math.max(2, Math.round(x / 2) * 2);
@@ -8784,16 +8787,17 @@ async function aiLookThrough(t, mode) {
     const cam = renderCam.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
     /* what the shot shows: no marks, and not what the mount leaves out (the POV head, a van's dark windscreen); glass is never hit */
     const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), skip = new Set(mountHidden(renderCam)), ray = new THREE.Raycaster();
-    const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
+    const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
+    const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object) && shown(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
     const inv = cam.matrixWorldInverse, near = -cam.near - 1e-4;
-    people = persons().filter(o => o.visible !== false && views.get(o.id)).map(o => {
+    people = persons().filter(o => o.visible !== false && views.get(o.id) && views.get(o.id).group.visible).map(o => {
       const g = views.get(o.id).group; g.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(g), c = [];
       for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z).applyMatrix4(inv));
       /* the box clipped to the near plane, in camera space: corners in front, and where an edge crosses the plane */
       const pts = c.filter(v => v.z <= near);
       for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const j = i ^ b; if (j < i) continue; const A = c[i], B = c[j]; if ((A.z <= near) !== (B.z <= near)) pts.push(A.clone().lerp(B, (near - A.z) / (B.z - A.z))); }
-      if (!pts.length) return { name: o.name, inFrame: false };
+      if (!pts.length || pts.every(v => v.z < -cam.far)) return { name: o.name, inFrame: false }; /* behind the lens, or past the far plane */
       const ps = pts.map(v => v.applyMatrix4(cam.projectionMatrix));
       const X = ps.map(v => (v.x + 1) * 50), Y = ps.map(v => (1 - v.y) * 50);
       const left = Math.min(...X), right = Math.max(...X), top = Math.min(...Y), bottom = Math.max(...Y);
@@ -8875,7 +8879,7 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
 }) : null;
 if (assistant) $('#modeSeg').before(assistant.launcher);
 /* synchronous, before the swap: a reply still on its way runs no tools, and what the answer built so far becomes a step of the project it was built in */
-aiInterrupt = () => { if (!aiAgent.busy) return; aiAgent.stop(); platform.ai.cancel(); aiEngine.finish(); };
+aiInterrupt = () => { aiLookGen++; if (!aiAgent.busy) return; aiAgent.stop(); platform.ai.cancel(); aiEngine.finish(); };
 
 /* the new objects follow the pointer until it is clicked on the floor, then they are one undo step */
 let placeRest = [], placeSetName = null;

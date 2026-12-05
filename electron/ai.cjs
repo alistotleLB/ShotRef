@@ -140,10 +140,15 @@ async function setKey(key) {
   if (!/^sk-ant-[\w-]{20,}$/.test(key)) return { ok: false, error: 'That does not look like an Anthropic API key (it starts with sk-ant-).' };
   if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'This computer cannot store the key safely, so ShotRef will not keep it.' };
   try {
-    await client(key).models.retrieve(MODEL); /* free: proves the key works and may use the model */
+    /* free: proves the key works and may use one of the models (the default first) */
+    let ok = false, lastErr = null;
+    for (const id of [MODEL, ...Object.keys(MODELS).filter(m => m !== MODEL)]) {
+      try { await client(key).models.retrieve(id); ok = true; break; } catch (e) { lastErr = e; if (!(e && e.status === 404)) break; }
+    }
+    if (!ok) throw lastErr;
   } catch (e) {
     const p = plain(e), st = e && e.status;
-    if (st === 404) return { ok: false, error: 'This key can\'t use the assistant\'s model (' + MODEL + ').' };
+    if (st === 404) return { ok: false, error: 'This key can\'t use any of the assistant\'s models.' };
     /* only "too many requests" shows the key itself was accepted; anything else leaves it unchecked, so it isn't kept */
     if (st !== 429) return { ok: false, error: p.code === 'key' || p.code === 'offline' || p.code === 'credit' ? p.error : 'Couldn\'t check the key with Anthropic just now. Try again in a moment.' };
   }

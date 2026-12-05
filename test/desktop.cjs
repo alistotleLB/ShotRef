@@ -863,7 +863,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     }
     globalThis.__aiCalls = []; globalThis.__shotrefOpened = [];
     globalThis.__shotrefAiClient = {
-      models: { retrieve: async id => { globalThis.__aiCalls.push(['retrieve', id]); if (mode.bad) { const e = new Error('invalid x-api-key'); e.status = 401; throw e; } return { id }; } },
+      models: { retrieve: async id => { globalThis.__aiCalls.push(['retrieve', id]); if (mode.bad) { const e = new Error('invalid x-api-key'); e.status = 401; throw e; } if ((mode.no || []).includes(id)) { const e = new Error('model not found'); e.status = 404; throw e; } return { id }; } },
       beta: { messages: { stream: params => {
         globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(params))]);
         if (mode.offline) { const e = new Error('Connection error: getaddrinfo ENOTFOUND api.anthropic.com'); return { on: () => {}, abort: () => {}, finalMessage: async () => { throw e; } }; }
@@ -890,6 +890,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const r1 = await page.evaluate(async () => ({ feat: window.__shotref.ai.hasFeature('assistant'), st: await window.shotrefDesktop.ai.status(), junk: await window.shotrefDesktop.ai.setKey('hello'), bad: await window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'x'.repeat(40)) }));
     ok(r1.feat === true && r1.st.hasKey === false, 'start: ' + JSON.stringify(r1));
     ok(!r1.junk.ok && /sk-ant-/.test(r1.junk.error) && !r1.bad.ok && /did not accept/.test(r1.bad.error), 'bad keys must be refused plainly: ' + JSON.stringify(r1));
+    /* a key that can't use the default model but can use another one is kept; one that can use none is refused */
+    await app.evaluate(AI_STUB, { bad: false, no: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'] });
+    const none = await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'n'.repeat(40)));
+    ok(!none.ok && /any of the assistant's models/.test(none.error), 'a key with no model was kept: ' + JSON.stringify(none));
+    await app.evaluate(AI_STUB, { bad: false, no: ['claude-opus-5-5'] });
+    const some = await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 's'.repeat(40)));
+    const tried = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'retrieve').map(c => c[1]));
+    ok(some.ok && tried[0] === 'claude-opus-5-5' && tried.length === 2, 'a key for another model: ' + JSON.stringify([some, tried]));
     await app.evaluate(AI_STUB, { bad: false });
     const KEY = 'sk-ant-api03-' + 'k'.repeat(40);
     const r2 = await page.evaluate(async k => ({ set: await window.shotrefDesktop.ai.setKey(k), st: await window.shotrefDesktop.ai.status(), api: Object.keys(window.shotrefDesktop.ai).sort() }), KEY);

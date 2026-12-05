@@ -298,9 +298,9 @@ export function createEngine(host) {
     try { if (dirty) host.show(); shot = await host.lookThrough(t == null ? null : t, mode); }
     catch (e) { console.error('ShotRef AI: look_through_camera failed', e); return { ok: false, text: 'Could not render the picture (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
     const pc = v => Math.round(v) + '%';
-    const lines = shot.people.map(q => q.name + ': ' + (q.inFrame ? 'head top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.hidden ? ' (mostly hidden behind something nearer)' : '') : 'out of frame'));
-    const note = mode !== 'none' && !shot.photo ? ' There is no photo from the person in this chat, so it is the frame alone.' : mode === 'overlay' ? ' The person\'s photo is laid over it at half strength.' : mode === 'side' ? ' Left: the person\'s photo. Right: your frame.' : '';
-    const text = 'The camera\'s picture at ' + fmt(shot.t) + ' s (' + shot.w + ' x ' + shot.h + ').' + note + (lines.length ? '\nPeople in frame (% from the top-left):\n' + lines.join('\n') : '');
+    const lines = shot.people.map(q => q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.hidden ? ' (mostly hidden behind something nearer)' : '') : 'out of frame'));
+    const note = mode !== 'none' && !shot.photo ? ' There is no photo from the person in this chat, so it is the frame alone.' : mode === 'overlay' ? ' The person\'s photo is laid over it at half strength.' : mode === 'side' ? ' Left: the person\'s photo. Right: your frame (the positions below are % of your frame alone).' : '';
+    const text = 'The camera\'s picture at ' + fmt(shot.t) + ' s (' + shot.w + ' x ' + shot.h + ').' + note + (lines.length ? '\nPeople in frame (% from the top-left; top is the head, or the hands when raised):\n' + lines.join('\n') : '');
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.jpeg } }] };
   }
 

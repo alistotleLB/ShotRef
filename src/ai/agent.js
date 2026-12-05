@@ -14,8 +14,10 @@
  */
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
 const MAX_LOOKS = 4; /* looks through the camera in one answer (the prompt asks for the same) */
-const MAX_PICTURES = 40; /* pictures kept in one chat; past this a look answers in words only (requests stay well under the size limits) */
-const pictures = msgs => { let n = 0; for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { if (b && b.type === 'image') n++; else if (b && b.type === 'tool_result' && Array.isArray(b.content)) n += b.content.filter(x => x && x.type === 'image').length; } return n; };
+const MAX_PICTURES = 40, MAX_PICTURE_BYTES = 12 * 1024 * 1024; /* pictures kept in one chat, and their base64 size (the main process refuses requests over 24 MB); past either a look answers in words only */
+const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.type === 'image') { n++; bytes += (b.source && typeof b.source.data === 'string' ? b.source.data.length : 0); } };
+  for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { add(b); if (b && b.type === 'tool_result' && Array.isArray(b.content)) b.content.forEach(add); }
+  return { n, bytes }; };
 
 export function createAgent({ engine, send, system, tools, sceneText, model = () => undefined }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
@@ -82,11 +84,18 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
           if (look && ++looks > MAX_LOOKS) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: you have looked ' + MAX_LOOKS + ' times in this answer. Finish with what you have, and say what still looks off.', is_error: true }); continue; }
           const r = await engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
           if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
+          if (stopping) { /* Stop (or another project) came while this call ran: it is answered, the rest are answered as not run */
+            results.push({ type: 'tool_result', tool_use_id: u.id, content: String(r.text).slice(0, 60000), ...(r.ok ? {} : { is_error: true }) });
+            msgs.push({ role: 'user', content: results.concat(notRun(uses.slice(uses.indexOf(u) + 1), 'the user pressed Stop.').content) });
+            if (r.changed) built = true;
+            return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
+          }
           if (r.changed) built = true;
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
           let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
-          if (Array.isArray(content) && pictures(msgs) + pictures([{ content: results }]) >= MAX_PICTURES) content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]);
+          const had = pictures(msgs.concat([{ content: results }, { content }]));
+          if (Array.isArray(content) && (had.n > MAX_PICTURES || had.bytes > MAX_PICTURE_BYTES)) content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]);
           results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
         }
         msgs.push({ role: 'user', content: results });

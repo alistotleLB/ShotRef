@@ -36,7 +36,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'look_through_camera',
-    description: 'See the shot: renders the camera\'s picture at time t (seconds, default the current time) and returns it, with where each person lands in the frame (head top, feet, left and right edges, as % of the frame from the top-left; "out of frame" or "hidden behind" when so). Use it after building or moving the camera to check the framing, and when matching a photo: with_photo "overlay" lays the person\'s last photo over your frame at half strength, "side" puts the two side by side. Compare, then fix the camera (height, aim, lens) and people (place, turn, pose) and look again. Look at most 4 times per answer.',
+    description: 'See the shot: renders the camera\'s picture at time t (seconds, default the current time) and returns it, with where each person lands in the frame (top (the head, or the hands when raised), feet, left and right edges, as % of the frame from the top-left; "out of frame" or "hidden behind" when so). Use it after building or moving the camera to check the framing, and when matching a photo: with_photo "overlay" lays the person\'s last photo over your frame at half strength, "side" puts the two side by side. Compare, then fix the camera (height, aim, lens) and people (place, turn, pose) and look again. Look at most 4 times per answer.',
     input_schema: { type: 'object', properties: { t: { type: 'number' }, with_photo: { type: 'string', enum: ['none', 'overlay', 'side'] } }, additionalProperties: false },
   },
   {
