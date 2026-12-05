@@ -16516,3 +16516,26 @@ check('AI scan, ranking: the camera through a wall late in the shot comes before
   ok(r.even.length === 16 && near(r.even, 5.2, 0.001) && near(r.even, 0.5, 0.001) && Math.max(...gaps(r.even)) <= 2 * 6 / 15 + 0.01, 'thorough moments: ' + JSON.stringify(r.even));
   noErrors(p);
 });
+
+check('AI agent: the scene goes whole in the first message, then only what changed; a repeat look_at_scene is one line; the catalogue lives in the fixed system prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, seen = []; let n = 0;
+    const ag = A.agentWith(async req => { seen.push(JSON.parse(JSON.stringify(req))); n++;
+      if (n === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'l1', name: 'look_at_scene', input: {} }] } };
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; });
+    await ag.ask('first');
+    await ag.ask('nothing changed');
+    S.state.objects[0].name = 'Renamed by hand'; A.run('change_items', { items: [{ id: S.state.objects[0].id, x: 1.5 }] }); A.finish();
+    await ag.ask('after a hand edit');
+    const firstText = m => m.content.find(b => b.type === 'text').text;
+    const user = ag.messages.filter(m => m.role === 'user' && m.content.some(b => b.type === 'text'));
+    const toolRes = ag.messages[2].content[0].content;
+    return { a: firstText(user[0]).slice(0, 40), b: firstText(user[1]), c: firstText(user[2]), toolRes, sys: seen[0].system, sysSame: seen.every(q => q.system === seen[0].system), full: A.sceneText() };
+  });
+  ok(/^Current scene:/.test(r.a) && /unchanged since you last saw it/.test(r.b), 'first and unchanged: ' + JSON.stringify([r.a, r.b]));
+  ok(/^Scene changes since you last saw it/.test(r.c) && /Renamed by hand/.test(r.c) && r.c.length < r.full.length, 'changes only: ' + r.c);
+  ok(/^Unchanged since the scene text you last saw/.test(r.toolRes), 'repeat look_at_scene: ' + String(r.toolRes).slice(0, 80));
+  ok(r.sysSame && /The catalogue \(fixed\)\nCatalogue types: person/.test(r.sys) && /Poses: stand/.test(r.sys) && !/Catalogue types/.test(r.full), 'catalogue placement');
+  noErrors(p);
+});

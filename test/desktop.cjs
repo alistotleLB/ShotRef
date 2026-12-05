@@ -928,7 +928,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1]));
     const q = calls[0];
     ok(calls.length === 2 && q.model === 'claude-opus-5-5' && q.thinking.type === 'adaptive' && q.fallbacks === 'default' && q.max_tokens === 64000, 'request settings: ' + JSON.stringify({ n: calls.length, model: q.model, thinking: q.thinking, fallbacks: q.fallbacks }));
-    ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && /ShotRef/.test(q.system) && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
+    ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && Array.isArray(q.system) && /ShotRef/.test(q.system[0].text) && q.system[0].cache_control && q.system[0].cache_control.type === 'ephemeral' && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
     ok(calls[1].messages.length === 3 && calls[1].messages[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(calls[1].messages.map(m => m.role)));
     /* the model: one of the allowed ones (Fable without a thinking setting), anything else falls back to the default */
     await page.evaluate(async () => { const m = [{ role: 'user', content: 'x' }]; await window.shotrefDesktop.ai.send('m1', { model: 'claude-fable-5-2', system: '', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('m2', { model: 'claude-made-up', system: '', messages: m, tools: [] }); });

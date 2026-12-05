@@ -31,7 +31,7 @@ const ITEM_FIELDS = {
 export const AI_TOOLS = [
   {
     name: 'look_at_scene',
-    description: 'Read the whole scene as text: settings, every item with its id, place, heading, size, pose and path, the camera and its move, the shots, this project\'s custom models, and the catalogue of item types and poses. Call it before changing an existing scene.',
+    description: 'Read the whole scene as text: settings, every item with its id, place, heading, size, pose and path, the camera and its move, the shots and this project\'s custom models (the catalogue of item types, sizes and poses is at the end of your instructions). Each message from the person already starts with the scene (whole the first time, then only the lines that changed), so call this only when you need the whole text again.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {

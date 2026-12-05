@@ -114,7 +114,8 @@ async function send(sender, id, req) {
     ...MODELS[body.model], output_config: { effort: 'high' },
     betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
     cache_control: { type: 'ephemeral' },
-    system: body.system, messages: body.messages, tools: body.tools,
+    /* one fixed breakpoint after the system prompt (tools come before it, so both are cached and shared by every chat), plus the automatic one for the conversation's tail */
+    system: [{ type: 'text', text: body.system, cache_control: { type: 'ephemeral' } }], messages: body.messages, tools: body.tools,
   };
   let dog = null, stalled = false;
   try {

@@ -20,8 +20,19 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
   for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { add(b); if (b && b.type === 'tool_result' && Array.isArray(b.content)) b.content.forEach(add); }
   return { n, bytes }; };
 
-export function createAgent({ engine, send, system, tools, sceneText, model = () => undefined, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT }) {
+export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
+  let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
+  let seen = null; /* the scene text the model last saw in this conversation: later messages carry only what changed */
+  /* the scene for a new message: whole the first time, then the lines that changed (or a word that nothing did) */
+  const sceneFor = cur => {
+    if (seen == null) return 'Current scene:\n' + cur;
+    if (cur === seen) return 'Scene: unchanged since you last saw it.';
+    const was = new Set(seen.split('\n')), now = new Set(cur.split('\n'));
+    const gone = [...was].filter(l => !now.has(l)), added = [...now].filter(l => !was.has(l));
+    const d = 'Scene changes since you last saw it (by the person or by you). Lines now gone:\n' + (gone.join('\n') || '(none)') + '\nLines now:\n' + (added.join('\n') || '(none)');
+    return d.length < cur.length * 0.6 ? d : 'Current scene:\n' + cur;
+  };
 
   const textOf = content => (Array.isArray(content) ? content : []).filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim();
   /* tool calls that won't run still get an answer each, right after them (the API needs every tool_use answered) */
@@ -39,9 +50,13 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
     const before = engine.step();
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
-    const unsend = () => { if (live() && msgs.length === start + 1) msgs.length = start; };
+    let seenBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
+    const unsend = () => { if (live() && msgs.length === start + 1) { msgs.length = start; seen = seenBefore0; } };
     try {
-      const first = [{ type: 'text', text: 'Current scene:\n' + sceneText() }];
+      if (system == null) system = typeof sys === 'function' ? sys() : sys;
+      const cur = sceneText(); seenBefore0 = seen;
+      const first = [{ type: 'text', text: sceneFor(cur) }];
+      seen = cur;
       for (const im of images || []) first.push(im);
       first.push({ type: 'text', text: String(userText || '').slice(0, 20000) });
       msgs.push({ role: 'user', content: first });
@@ -102,6 +117,7 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
           let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
+          if (u.name === 'look_at_scene' && r.ok) { if (r.text === seen) content = 'Unchanged since the scene text you last saw.'; else seen = String(r.text); } /* no second copy of the same long text */
           const had = pictures(msgs.concat([{ content: results }, { content }]));
           if (Array.isArray(content) && (had.n > MAX_PICTURES || had.bytes > MAX_PICTURE_BYTES)) content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]);
           results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
@@ -124,7 +140,7 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
   return {
     ask,
     stop() { stopping = true; },
-    reset() { gen++; messages = []; lastStep = null; convModel = null; },
+    reset() { gen++; messages = []; lastStep = null; convModel = null; seen = null; },
     /* the model this conversation uses (null until its first message) */
     get model() { return convModel; },
     get busy() { return busy; },
