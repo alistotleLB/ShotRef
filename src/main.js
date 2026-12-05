@@ -8766,6 +8766,110 @@ function aiPoseAt(o, pose, t) {
 /* ---- the assistant looks through the camera (look_through_camera): the shot's picture as a JPEG, where each person lands in it, and
    optionally the person's last photo laid over it or beside it. Read-only: the scene and the playhead come back as they were. ---- */
 let aiRefPhoto = null; /* the data: URL of the last photo sent in the chat (assistant-ui sets it; a new chat clears it) */
+/* render the shot at tt into r and measure where each person lands (% of the frame); the caller restores the playhead */
+function aiShotFrame(r, tt, w, hh) {
+  renderExportFrame(r, tt, w, hh);
+  if (exLost(r)) throw new Error('graphics reset');
+  let people;
+  const cam = renderCam.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+  /* what the shot shows: no marks, and not what the mount leaves out (the POV head, a van's dark windscreen); glass is never hit */
+  const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), skip = new Set(mountHidden(renderCam)), ray = new THREE.Raycaster();
+  const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
+  const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object) && shown(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
+  const inv = cam.matrixWorldInverse, near = -cam.near - 1e-4;
+  people = persons().filter(o => o.visible !== false && views.get(o.id) && views.get(o.id).group.visible).map(o => {
+    const g = views.get(o.id).group; g.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(g), c = [];
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z).applyMatrix4(inv));
+    /* the box clipped to the near plane, in camera space: corners in front, and where an edge crosses the plane */
+    const pts = c.filter(v => v.z <= near);
+    for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const j = i ^ b; if (j < i) continue; const A = c[i], B = c[j]; if ((A.z <= near) !== (B.z <= near)) pts.push(A.clone().lerp(B, (near - A.z) / (B.z - A.z))); }
+    if (!pts.length || pts.every(v => v.z < -cam.far)) return { name: o.name, inFrame: false }; /* behind the lens, or past the far plane */
+    const ps = pts.map(v => v.applyMatrix4(cam.projectionMatrix));
+    const X = ps.map(v => (v.x + 1) * 50), Y = ps.map(v => (1 - v.y) * 50);
+    const left = Math.min(...X), right = Math.max(...X), top = Math.min(...Y), bottom = Math.max(...Y);
+    const inFrame = right > 0 && left < 100 && bottom > 0 && top < 100;
+    let hidden = false;
+    if (inFrame) { /* the head and the chest: is something else nearer along the line of sight? */
+      const ctr = box.getCenter(new THREE.Vector3()), head = new THREE.Vector3(ctr.x, box.max.y - (box.max.y - box.min.y) * 0.07, ctr.z), chest = new THREE.Vector3(ctr.x, box.min.y + (box.max.y - box.min.y) * 0.68, ctr.z);
+      hidden = [head, chest].every(p => { const h = firstHit(p); return h && h.id && h.id !== o.id && h.d < cam.position.distanceTo(p) - 0.05; });
+    }
+    return { name: o.name, top, bottom, left, right, inFrame, hidden };
+  });
+  return people;
+}
+/* every moment of the shot checked without pictures (cheap, up to 240 samples): who enters or leaves the frame, people walking into each
+   other or into things, sudden jumps, the camera inside something. Returns [{ t, t1, kind, text }] for the strip to show and the model to read. */
+function aiScanShot() {
+  const E = lastT(), fps = state.settings.fps || 30, n = Math.min(240, Math.max(2, Math.round(E * fps) + 1)), dt = E / (n - 1);
+  const ar = arOf(state.settings.aspect), cam = renderCam.clone(), inv = new THREE.Matrix4();
+  const ppl = persons().filter(o => o.visible !== false && views.get(o.id) && !o.parent && !(o.opts && o.opts.seated));
+  const solid = state.objects.filter(o => o.visible !== false && views.get(o.id) && !views.get(o.id).isMark && o.type !== 'person');
+  const mount = state.camera.mount || null, B = new THREE.Box3(), C = new THREE.Vector3(), out = [], open = new Map(), prev = new Map();
+  const flag = (key, t, kind, text) => { const f = open.get(key); if (f && t - f.t1 <= dt * 1.5) { f.t1 = t; return; } const g = { t, t1: t, kind, text }; open.set(key, g); out.push(g); };
+  const boxOf = o => B.clone().setFromObject(views.get(o.id).group);
+  /* a thing's own box, in its own space (a turning car's world box is far bigger than the car), shrunk a little: measured once */
+  const own = new Map(), M = new THREE.Matrix4(), P = new THREE.Vector3();
+  const ownBox = o => { if (own.has(o.id)) return own.get(o.id); const g = views.get(o.id).group, b = new THREE.Box3(); g.updateMatrixWorld(true); const gi = new THREE.Matrix4().copy(g.matrixWorld).invert();
+    g.traverse(m => { if (!m.isMesh || !m.geometry) return; if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); b.union(m.geometry.boundingBox.clone().applyMatrix4(M.multiplyMatrices(gi, m.matrixWorld))); });
+    const r = b.isEmpty() || b.max.y - b.min.y < 0.15 ? null : shrink(b, 0.9); own.set(o.id, r); return r; };
+  const inside = (o, w) => { const b = ownBox(o); if (!b) return false; const g = views.get(o.id).group; return b.containsPoint(P.copy(w).applyMatrix4(M.copy(g.matrixWorld).invert())); };
+  const shrink = (b, k) => { const c = b.getCenter(new THREE.Vector3()), sz = b.getSize(new THREE.Vector3()); return new THREE.Box3().setFromCenterAndSize(c, new THREE.Vector3(sz.x * k, sz.y, sz.z * k)); };
+  try {
+    for (let i = 0; i < n; i++) {
+      const t = i * dt; applyAll(t); prepRenderCam(t);
+      cam.copy(renderCam); cam.aspect = ar; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); inv.copy(cam.matrixWorldInverse);
+      const pb = new Map();
+      for (const o of ppl) {
+        const g = views.get(o.id).group; g.updateMatrixWorld(true); const b = boxOf(o); pb.set(o.id, b);
+        /* in frame: the box's centre column at chest height in front of the lens and inside the picture */
+        b.getCenter(C); C.y = b.min.y + (b.max.y - b.min.y) * 0.6; const v = C.clone().applyMatrix4(inv), q = C.clone().project(cam);
+        const inF = v.z < -cam.near && Math.abs(q.x) <= 1 && Math.abs(q.y) <= 1, was = prev.get(o.id);
+        if (was && was.inF !== inF) flag(o.id + ':f' + i, t, 'frame', o.name + (inF ? ' comes into frame' : ' leaves the frame'));
+        if (was && was.p.distanceTo(g.position) > Math.max(0.6, 12 * dt)) flag(o.id + ':jump', t, 'jump', o.name + ' jumps ' + was.p.distanceTo(g.position).toFixed(1) + ' m in one frame');
+        prev.set(o.id, { inF, p: g.position.clone() });
+      }
+      for (let a = 0; a < ppl.length; a++) for (let b = a + 1; b < ppl.length; b++) if (shrink(pb.get(ppl[a].id), 0.55).intersectsBox(shrink(pb.get(ppl[b].id), 0.55))) flag(ppl[a].id + '+' + ppl[b].id, t, 'overlap', ppl[a].name + ' and ' + ppl[b].name + ' walk into each other');
+      for (const o of solid) {
+        if (!ownBox(o)) continue; /* roads, rugs and flat marks are walked on */
+        views.get(o.id).group.updateMatrixWorld(true);
+        for (const pp of ppl) { const b = pb.get(pp.id), c = b.getCenter(new THREE.Vector3()); c.y = b.min.y + Math.min(0.5, (b.max.y - b.min.y) / 2); if (inside(o, c)) flag(pp.id + '>' + o.id, t, 'overlap', pp.name + ' is inside ' + o.name); }
+        if (o.id !== mount && inside(o, cam.position)) flag('cam>' + o.id, t, 'camera', 'The camera is inside ' + o.name + ' (fine if it is meant to film from inside)');
+      }
+    }
+  } finally { applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
+  return [...out.filter(f => f.kind !== 'frame'), ...out.filter(f => f.kind === 'frame')].slice(0, 20);
+}
+/* a strip of the shot over time: start, each camera key, end (at least 4 with the thirds filled in, 6 at most), tiled with their times; people measured in each */
+async function aiLookStrip(thorough) {
+  const issues = aiScanShot(), E = lastT(), max = thorough ? 16 : 9;
+  const fix = t => +clamp(t, 0, E).toFixed(2), must = [0, E, ...issues.filter(f => f.kind !== 'frame').map(f => f.t), ...issues.filter(f => f.kind === 'frame').map(f => f.t)].map(fix).slice(0, max);
+  const few = state.camera.keys.length < 3 ? [E / 3, 2 * E / 3] : []; /* a still or simple camera still gets four even moments */
+  const even = thorough ? Array.from({ length: max }, (_, i) => i * E / (max - 1)) : [];
+  let ts = [...new Set(must)].sort((a, b) => a - b);
+  if (ts.length > max) ts = Array.from({ length: max }, (_, i) => ts[Math.round(i * (ts.length - 1) / (max - 1))]);
+  for (const t of [...state.camera.keys.map(k => k.t), ...few, ...even].map(fix)) { if (ts.length >= max) break; if (!ts.includes(t)) ts.push(t); }
+  ts.sort((a, b) => a - b);
+  const ar = arOf(state.settings.aspect), cols = ts.length <= 4 ? 2 : ts.length <= 9 ? 3 : 4, L = cols === 4 ? 480 : 512, ev = x => Math.max(2, Math.round(x / 2) * 2);
+  const w = ev(ar >= 1 ? L : L * ar), hh = ev(ar >= 1 ? L / ar : L), rows = Math.ceil(ts.length / cols);
+  syncScene();
+  const r = getExportRenderer(w, hh), out = document.createElement('canvas');
+  out.width = cols * w + (cols - 1) * 4; out.height = rows * hh + (rows - 1) * 4;
+  const cx = out.getContext('2d'); cx.fillStyle = '#000'; cx.fillRect(0, 0, out.width, out.height);
+  const frames = [];
+  try {
+    ts.forEach((t, i) => {
+      const people = aiShotFrame(r, t, w, hh), x = (i % cols) * (w + 4), y = Math.floor(i / cols) * (hh + 4);
+      cx.drawImage(r.domElement, x, y, w, hh);
+      const label = (i + 1) + ' · ' + t.toFixed(1) + ' s';
+      cx.font = 'bold 20px sans-serif'; const tw = cx.measureText(label).width;
+      cx.fillStyle = 'rgba(0,0,0,.65)'; cx.fillRect(x + 6, y + 6, tw + 14, 28); cx.fillStyle = '#fff'; cx.fillText(label, x + 13, y + 27);
+      frames.push({ t, people });
+    });
+    const url = out.toDataURL('image/jpeg', 0.85);
+    return { jpeg: url.slice(url.indexOf(',') + 1), w: out.width, h: out.height, frames, issues };
+  } finally { applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
+}
 let aiLookGen = 0; /* bumped by aiInterrupt: a look that was waiting on its photo then renders nothing */
 async function aiLookThrough(t, mode) {
   const gen0 = aiLookGen;
@@ -8782,33 +8886,7 @@ async function aiLookThrough(t, mode) {
   const r = getExportRenderer(w, hh), out = document.createElement('canvas');
   let people = [];
   try {
-    renderExportFrame(r, tt, w, hh);
-    if (exLost(r)) throw new Error('graphics reset');
-    const cam = renderCam.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
-    /* what the shot shows: no marks, and not what the mount leaves out (the POV head, a van's dark windscreen); glass is never hit */
-    const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), skip = new Set(mountHidden(renderCam)), ray = new THREE.Raycaster();
-    const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
-    const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object) && shown(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
-    const inv = cam.matrixWorldInverse, near = -cam.near - 1e-4;
-    people = persons().filter(o => o.visible !== false && views.get(o.id) && views.get(o.id).group.visible).map(o => {
-      const g = views.get(o.id).group; g.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(g), c = [];
-      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z).applyMatrix4(inv));
-      /* the box clipped to the near plane, in camera space: corners in front, and where an edge crosses the plane */
-      const pts = c.filter(v => v.z <= near);
-      for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const j = i ^ b; if (j < i) continue; const A = c[i], B = c[j]; if ((A.z <= near) !== (B.z <= near)) pts.push(A.clone().lerp(B, (near - A.z) / (B.z - A.z))); }
-      if (!pts.length || pts.every(v => v.z < -cam.far)) return { name: o.name, inFrame: false }; /* behind the lens, or past the far plane */
-      const ps = pts.map(v => v.applyMatrix4(cam.projectionMatrix));
-      const X = ps.map(v => (v.x + 1) * 50), Y = ps.map(v => (1 - v.y) * 50);
-      const left = Math.min(...X), right = Math.max(...X), top = Math.min(...Y), bottom = Math.max(...Y);
-      const inFrame = right > 0 && left < 100 && bottom > 0 && top < 100;
-      let hidden = false;
-      if (inFrame) { /* the head and the chest: is something else nearer along the line of sight? */
-        const ctr = box.getCenter(new THREE.Vector3()), head = new THREE.Vector3(ctr.x, box.max.y - (box.max.y - box.min.y) * 0.07, ctr.z), chest = new THREE.Vector3(ctr.x, box.min.y + (box.max.y - box.min.y) * 0.68, ctr.z);
-        hidden = [head, chest].every(p => { const h = firstHit(p); return h && h.id && h.id !== o.id && h.d < cam.position.distanceTo(p) - 0.05; });
-      }
-      return { name: o.name, top, bottom, left, right, inFrame, hidden };
-    });
+    people = aiShotFrame(r, tt, w, hh);
     /* the picture, with the photo over it or beside it */
     out.width = side ? w * 2 : w; out.height = hh;
     const cx = out.getContext('2d');
@@ -8840,7 +8918,7 @@ const aiEngine = createEngine({
     for (const k of ['objects', 'kits', 'settings', 'camera', 'shots', 'shotId', 'groups']) { if (v[k] === undefined) delete state[k]; else state[k] = v[k]; }
     syncScene(); sanitizeSel();
   },
-  lookThrough: aiLookThrough,
+  lookThrough: aiLookThrough, lookStrip: aiLookStrip,
   historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */
   /* one answer's undo steps (ids, oldest first) become one, its last, when they are the newest steps with nothing between them */
   squash(steps) {

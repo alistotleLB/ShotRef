@@ -572,7 +572,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #assistant button{min-height:32px}
 #assistant .aiIb{padding:7px;min-width:32px;justify-content:center;display:flex;background:transparent;color:var(--ink2)}
 #assistant .aiIb:hover{background:var(--panel2);color:var(--ink)}
-.aiStatus{flex:none;display:flex;align-items:center;gap:8px;padding:6px 14px;border-bottom:1px solid var(--line);color:var(--ink);background:var(--aiTint)}
+.aiStatus{flex:none;display:flex;align-items:center;gap:8px;padding:6px 14px;border-top:1px solid var(--line);color:var(--ink);background:var(--aiTint)}
 .aiStatus .aiTime{margin-left:auto;color:var(--ink2);font-variant-numeric:tabular-nums}
 .aiModel{background:transparent;border:1px solid transparent;color:var(--ink2);padding:4px 4px;border-radius:6px;font-size:12px;cursor:pointer;min-height:32px}
 .aiModel:hover{border-color:var(--line2);color:var(--ink)}
@@ -601,6 +601,10 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiList li.now{color:var(--ink)}
 .aiList li.now .aiSpin{margin:3px 1px 0}
 .aiList li.bad{color:var(--danger)}
+.aiList li{flex-wrap:wrap}
+.aiList li .aiWhy{flex-basis:100%;padding-left:22px;color:var(--ink2);font-size:12px;line-height:1.35;overflow-wrap:anywhere}
+.aiList li.fixed{color:var(--ink2)}
+.aiList li.fixed svg{color:var(--mute)}
 .aiFt{display:flex;gap:6px;padding:0 8px 8px}
 .aiFt button,.aiQuiet{display:flex;align-items:center;gap:6px;padding:4px 9px;background:transparent;color:var(--ink2)}
 .aiFt button:hover:not(:disabled){background:var(--panel2);color:var(--ink)}

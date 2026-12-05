@@ -111,7 +111,7 @@ export function createAssistantUI(host) {
   const comp = el('div.aiComp', null, att, el('div.aiBox', null, box, el('div.aiRow', null, btnPhoto, el('span.aiSp'), btnSend, btnStop)), file);
   const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop the photo to build from it', el('small', { text: 'JPG, PNG or WebP' }));
   const pop = el('section', { id: 'assistant', role: 'dialog', 'aria-label': 'Assistant', hidden: true },
-    el('header', null, el('b', { text: 'Assistant' }), models.length > 1 ? modelSel : null, btnNew, btnHide), statusLine, ctx, body, comp, drop);
+    el('header', null, el('b', { text: 'Assistant' }), models.length > 1 ? modelSel : null, btnNew, btnHide), ctx, body, statusLine, comp, drop); /* the working line sits just above the message box, where the eye is after sending (Ali, 2026-12-05) */
   document.body.append(pop);
 
   /* ---- placement: over the right panel, between the top bar and the timeline ---- */
@@ -225,9 +225,12 @@ export function createAssistantUI(host) {
     into.append(box);
     return { box, head, sub, ol, ft, now, done: 0, bad: 0 };
   }
-  function listLine(L, r) {
+  /* a failed call shows why under it; when the same kind of call then works, it was a first try the assistant fixed, so it goes quiet */
+  function listLine(L, r, name) {
     const ok = r.ok;
     const li = el('li', { class: ok ? 'done' : 'bad' }, icon(ok ? 'tick' : 'x'), el('span', { text: r.say || (ok ? 'Done' : 'Couldn\'t do that') }));
+    if (!ok && r.why) { li.append(el('small.aiWhy', { text: r.why })); li.dataset.tool = name || ''; }
+    if (ok && name) for (const b of L.ol.querySelectorAll('li.bad[data-tool="' + name + '"]')) { b.className = 'fixed'; b.firstChild.replaceWith(icon('tick')); const w = b.querySelector('.aiWhy'); if (w) w.textContent = 'Fixed on the next try. ' + w.textContent; }
     L.ol.insertBefore(li, L.now);
     if (ok) L.done++; else L.bad++;
     L.sub.textContent = L.done + (L.done === 1 ? ' change' : ' changes');
@@ -310,7 +313,7 @@ export function createAssistantUI(host) {
       onTool: (name, r) => {
         if (!r || !r.say) return; /* look_at_scene says nothing */
         if (!L) L = makeList(turn);
-        listLine(L, r);
+        listLine(L, r, name);
         /* the words after the list start in a block of their own; words between two rounds stay where they were said */
         if (cur === pre || buf.trim()) { if (cur !== pre) paintText(cur, buf, false); cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
         buf = ''; paintText(cur, '', true);
@@ -351,7 +354,7 @@ export function createAssistantUI(host) {
     send(t, img);
   }
   function stop() { agent.stop(); ai.cancel(); }
-  /* the working line under the header: what it is doing and for how long (the seconds count, nothing else moves but the spinner) */
+  /* the working line above the message box: what it is doing and for how long (the seconds count, nothing else moves but the spinner) */
   let stTimer = null, stStart = 0;
   function working(on) {
     statusLine.hidden = !on; clearInterval(stTimer); stTimer = null;

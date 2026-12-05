@@ -114,7 +114,7 @@ export function createEngine(host) {
           kit = (S().kits || []).find(k => k.id === it.model_id);
           if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id.');
           type = 'kit';
-        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
+        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
         const o = host.makeObject(type, place(it.x, it.z, it.y));
         if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
         if (type === 'person') {
@@ -289,9 +289,23 @@ export function createEngine(host) {
     },
   };
 
+  /* the shot over time in one picture: start, each camera key and the end, numbered, with where each person lands in each */
+  async function lookStrip(thorough) {
+    let s;
+    try { if (dirty) host.show(); s = await host.lookStrip(thorough); }
+    catch (e) { console.error('ShotRef AI: look_through_camera strip failed', e); return { ok: false, text: 'Could not render the strip (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
+    const pc = v => Math.round(v) + '%';
+    const per = f => f.people.map(q => '  ' + q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.hidden ? ' (mostly hidden)' : '') : 'out of frame')).join('\n');
+    const t1 = v => (Math.round(v * 10) / 10).toFixed(1), iss = (s.issues || []).map(f => '- ' + t1(f.t) + (f.t1 - f.t >= 0.1 ? ' to ' + t1(f.t1) : '') + ' s: ' + f.text);
+    const checked = 'Every frame was also checked without pictures: ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, problems first (the strip includes the first moments; entering and leaving the frame can be intended):\n' + iss.join('\n') : 'nothing found (no one leaves or enters the frame, walks into someone or something, or jumps, and the camera is never inside anything).');
+    const text = checked + '\nThe shot over time, ' + s.frames.length + ' frames numbered in reading order (' + s.w + ' x ' + s.h + ' in all). Positions are % of each frame from its top-left; top is the head, or the hands when raised.\n' + s.frames.map((f, i) => (i + 1) + ' at ' + fmt(f.t) + ' s' + (f.people.length ? ':\n' + per(f) : '')).join('\n');
+    return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: s.jpeg } }] };
+  }
+
   /* the camera's picture (and where each person lands in it) for the model to judge: read-only, so outside the all-or-nothing calls.
      host.lookThrough(t, withPhoto) -> Promise<{ jpeg (base64), w, h, t, people: [{ name, top, bottom, left, right, inFrame, hidden }], photo: bool }> */
-  async function look({ t, with_photo }) {
+  async function look({ t, with_photo, strip, thorough }) {
+    if (strip === true) return lookStrip(thorough === true);
     if (t != null && (!fin(t) || t < 0 || t > host.duration() + 1e-6)) return { ok: false, text: 't must be between 0 and the shot length (' + fmt(host.duration()) + ' s).', changed: false };
     const mode = with_photo === 'overlay' || with_photo === 'side' ? with_photo : 'none';
     let shot;
@@ -338,9 +352,11 @@ export function createEngine(host) {
       catch (e) {
         host.restore(before); dirty = wasDirty;
         const failSay = FAIL_SAY[name] || null;
-        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', say: failSay, changed: false };
+        /* why: the reason in a few words for the chat's build list (the first sentence of what the model reads) */
+        const why = String(e && e.message || 'unknown error').split(/(?<=\.)\s/)[0].slice(0, 120);
+        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', say: failSay, why, changed: false };
         console.error('ShotRef AI: ' + name + ' failed', e);
-        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', say: failSay, changed: false };
+        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', say: failSay, why: 'Something went wrong in ShotRef: ' + why, changed: false };
       }
     },
     /* after a round of calls (and at the end of an answer): an undo step if anything changed. The agent commits between rounds, so a

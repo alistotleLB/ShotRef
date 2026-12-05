@@ -15996,3 +15996,49 @@ check('AI look through the camera: a picture of the shot with where each person 
   ok(r4.code === 'cancelled' && r4.ids.join() === 's1:false,s2:true' && !r4.late && r4.sends === 1, 'Stop during a look: ' + JSON.stringify(r4));
   noErrors(p);
 });
+
+check('AI look through the camera, strip: the shot over time (start, each camera key, end) in one numbered picture, people measured in each frame', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai;
+    A.run('set_scene', { duration: 6 });
+    A.run('add_items', { items: [{ type: 'person', name: 'Walker', x: -1, z: 0 }] });
+    A.run('set_path', { id: 'Walker', pose: 'walk', points: [{ t: 0, x: -1, z: 0 }, { t: 6, x: 14, z: 0 }] });
+    A.run('set_camera', { position: [0, 1.6, 6], aim: [0, 1.2, 0], lens: 35 });
+    A.finish();
+    const T0 = S.state.camera.keys.map(k => k.t);
+    const res = await A.run('look_through_camera', { strip: true });
+    const img = res.content && res.content.find(b => b.type === 'image');
+    const i = new Image(); i.src = 'data:image/jpeg;base64,' + img.source.data; await i.decode();
+    return { ok: res.ok, text: res.text, w: i.width, h: i.height, T0 };
+  });
+  const frames = (r.text.match(/^\d+ at /gm) || []).length;
+  ok(r.ok && frames >= 4 && frames <= 9 && /^1 at 0 s/m.test(r.text) && new RegExp('^' + frames + ' at 5\\.9\\d s', 'm').test(r.text) && /Walker leaves the frame/.test(r.text), 'strip frames (no camera move: start, thirds, the moment it leaves, last frame): ' + r.text.replace(/\n/g, ' / '));
+  ok(/^1 at 0 s:[^]*?Walker: top \d+%[^]*?^2 at/m.test(r.text) && / at 5\.9\d s:\n[^]*Walker: out of frame/.test(r.text), 'the walker should start in frame and leave it: ' + r.text.replace(/\n/g, ' / '));
+  ok(r.w <= 2000 && r.h <= 2000 && r.w > r.h, 'strip size: ' + [r.w, r.h]);
+  noErrors(p);
+});
+
+check('AI strip check: every frame is scanned for people leaving the frame, walking into each other or things, jumps and the camera inside something; thorough gives 16 frames', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai;
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('set_scene', { duration: 6 });
+    A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: -3, z: 0 }, { type: 'person', name: 'Ben', x: 3, z: 0 }, { type: 'box', name: 'Crate', x: 0, z: -3 }, { type: 'person', name: 'Cal', x: 0, z: -6 }] });
+    A.run('set_path', { id: 'Ana', pose: 'walk', points: [{ t: 0, x: -3, z: 0 }, { t: 6, x: 3, z: 0 }] });
+    A.run('set_path', { id: 'Ben', pose: 'walk', points: [{ t: 0, x: 3, z: 0 }, { t: 6, x: -3, z: 0 }] });
+    A.run('set_path', { id: 'Cal', pose: 'walk', points: [{ t: 0, x: 0, z: -6 }, { t: 6, x: 0, z: 0.5 }] });
+    A.run('set_camera', { position: [0, 1.6, 7], aim: [0, 1.1, 0], lens: 28 });
+    A.finish();
+    const t0 = performance.now(); const a = await A.run('look_through_camera', { strip: true }); const ms = performance.now() - t0;
+    const b = await A.run('look_through_camera', { strip: true, thorough: true });
+    A.run('set_camera', { position: [0, 0.3, -3], aim: [0, 0.3, 5], lens: 28 }); A.finish();
+    const c = await A.run('look_through_camera', { strip: true });
+    return { a: a.text, b: (b.text.match(/^\d+ at /gm) || []).length, c: c.text, ms };
+  });
+  ok(/Ana and Ben walk into each other/.test(r.a) && /Cal is inside Crate/.test(r.a), 'collisions not found: ' + r.a.replace(/\n/g, ' / '));
+  ok(r.b === 16, 'thorough strip frames: ' + r.b);
+  ok(/The camera is inside Crate/.test(r.c), 'camera inside: ' + r.c.split('\n').slice(0, 4).join(' / '));
+  noErrors(p);
+});

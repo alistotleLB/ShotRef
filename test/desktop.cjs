@@ -1009,6 +1009,30 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('AI assistant: a refused call shows why in the build list, and goes quiet once the next try works', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    await app.evaluate(() => {
+      const T = (id, name, input) => ({ type: 'tool_use', id, name, input }); let n = 0;
+      const script = [
+        { stop_reason: 'tool_use', content: [T('a', 'add_items', { items: [{ type: 'fridge', x: 1, z: 1 }] }), T('b', 'set_path', { id: 'Nobody', points: [] })] },
+        { stop_reason: 'tool_use', content: [T('c', 'add_items', { items: [{ type: 'box', name: 'Fridge', x: 1, z: 1 }] })] },
+        { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] },
+      ];
+      globalThis.__shotrefAiClient.beta.messages.stream = () => { const m = script[Math.min(n++, 2)]; return { on: () => {}, abort: () => {}, finalMessage: async () => { await new Promise(r => setTimeout(r, 30)); return { id: 'x' + n, ...m }; } }; };
+    });
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    await page.locator('#assistant textarea').fill('a kitchen'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiList'), null, { timeout: 8000 });
+    const L = await page.evaluate(() => [...document.querySelectorAll('#assistant .aiList li')].map(li => [li.className, li.innerText.replace(/\s+/g, ' ')]));
+    const fixed = L.find(x => x[0] === 'fixed'), bad = L.find(x => x[0] === 'bad');
+    ok(fixed && /Couldn't add items/.test(fixed[1]) && /Fixed on the next try\. Unknown type "fridge"\./.test(fixed[1]), 'the fixed line: ' + JSON.stringify(L));
+    ok(bad && /Couldn't set the path/.test(bad[1]) && bad[1].length > 'Couldn\'t set the path'.length + 3, 'the failed line should say why: ' + JSON.stringify(L));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;
