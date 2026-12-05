@@ -1054,6 +1054,25 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('AI assistant: a reply that keeps streaming but never ends is stopped at the time limit with its own card', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    await app.evaluate(() => {
+      global.__shotrefAiQuiet = { warn: 5000, stop: 5000, total: 1500 }; globalThis.__aborted = 0;
+      globalThis.__shotrefAiClient.beta.messages.stream = () => { let rej, tick; const evs = []; const p = new Promise((_, r) => { rej = r; }); tick = setInterval(() => evs.forEach(cb => cb({ type: 'content_block_delta' })), 100);
+        return { on: (ev, cb) => { if (ev === 'streamEvent') evs.push(cb); }, abort: () => { clearInterval(tick); globalThis.__aborted++; const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, finalMessage: () => p }; };
+    });
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    await page.locator('#assistant textarea').fill('anything'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiErr'), null, { timeout: 10000 });
+    const card = await page.evaluate(() => document.querySelector('#assistant .aiErr').innerText);
+    const aborted = await app.evaluate(() => { const n = globalThis.__aborted; delete global.__shotrefAiQuiet; return n; });
+    ok(/That reply ran too long/.test(card) && aborted === 1, 'time limit: ' + JSON.stringify([card, aborted]));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;

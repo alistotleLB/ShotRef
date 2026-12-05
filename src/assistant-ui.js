@@ -265,6 +265,7 @@ export function createAssistantUI(host) {
     nokey: ['No API key yet', 'Add your Anthropic API key to use the assistant.'],
     refusal: ['I can\'t help with that one.', 'Try describing the scene a different way.'],
     stalled: ['Anthropic stopped answering', 'It went quiet for 3 minutes, so I stopped waiting. Try again; if it keeps happening, check status.anthropic.com.'],
+    toolong: ['That reply ran too long', 'One reply went on for over 12 minutes, so I stopped it. Try a smaller step, or try again.'],
     nolink: ['The assistant lost its connection', 'ShotRef heard nothing back for 4 minutes, so it stopped waiting. Try again; if it keeps happening, restart ShotRef.'],
   };
   function errorCard(res, again) {

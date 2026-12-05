@@ -2111,6 +2111,7 @@ check('step bar: 1 Build, 2 Frame, 3 Export, with keys 1 2 3', async ({ open }) 
   const on = () => p.evaluate(() => [...document.querySelectorAll('#stepSeg button.on')].map(b => b.dataset.step).join());
   const labels = await p.evaluate(() => [...document.querySelectorAll('#stepSeg button')].map(b => b.textContent.trim()).join('|'));
   ok(labels === '1Build|2Frame|3Export', 'step labels: ' + labels);
+  await p.waitForFunction(() => document.querySelector('#stepSeg button.on'), null, { timeout: 5000 }).catch(() => {}); /* in a long run the page may still be settling */
   ok(await on() === 'build', 'Build should start active, got ' + await on());
   await p.focus('#c');
   await p.keyboard.press('2');

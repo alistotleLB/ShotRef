@@ -101,7 +101,7 @@ function cleanRequest(req) {
 const running = new Map(); /* id -> stream (for cancel) */
 /* the watchdog: a reply that goes quiet (no stream events but pings) gets a "still waiting" status after QUIET.warn and is stopped
    after QUIET.stop, so nobody waits on the SDK's 10-minute timeout. Tests shorten it with global.__shotrefAiQuiet. */
-const QUIET = { warn: 60 * 1000, stop: 3 * 60 * 1000 };
+const QUIET = { warn: 60 * 1000, stop: 3 * 60 * 1000, total: 12 * 60 * 1000 }; /* total: no single reply runs longer, even while events keep coming */
 async function send(sender, id, req) {
   if (running.has(id)) return { ok: false, code: 'busy', error: 'That request is already running.' };
   if ([...running.values()].some(r => r.sender === sender)) return { ok: false, code: 'busy', error: 'The assistant is still answering the last message.' }; /* one at a time per window */
@@ -122,10 +122,10 @@ async function send(sender, id, req) {
     running.set(id, { stream, sender });
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
     const Q = global.__shotrefAiQuiet || QUIET;
-    let last = Date.now(), warned = false, beat = last;
+    const began = Date.now(); let last = began, warned = false, beat = last;
     dog = setInterval(() => {
       const q = Date.now() - last;
-      if (q >= Q.stop) { stalled = true; clearInterval(dog); try { stream.abort(); } catch (e) { /* already over */ } }
+      if (q >= Q.stop || (Q.total && Date.now() - began >= Q.total)) { stalled = q >= Q.stop ? 'quiet' : 'long'; clearInterval(dog); try { stream.abort(); } catch (e) { /* already over */ } }
       else if (q >= Q.warn && !warned) { warned = true; tell({ type: 'status', status: 'quiet' }); }
     }, Math.max(50, Math.min(1000, Q.warn / 4)));
     stream.on('text', delta => tell({ type: 'text', text: String(delta) }));
@@ -141,7 +141,7 @@ async function send(sender, id, req) {
     const m = await stream.finalMessage();
     return { ok: true, message: { id: m.id, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } };
   } catch (e) {
-    if (stalled) { console.error('ShotRef AI: no answer for', Math.round((global.__shotrefAiQuiet || QUIET).stop / 1000), 's, stopped'); return { ok: false, code: 'stalled', error: 'Anthropic stopped answering, so the assistant stopped waiting.' }; }
+    if (stalled) { console.error('ShotRef AI: no answer for', Math.round((global.__shotrefAiQuiet || QUIET).stop / 1000), 's, stopped'); return stalled === 'long' ? { ok: false, code: 'toolong', error: 'One reply ran for over 12 minutes, so the assistant stopped it.' } : { ok: false, code: 'stalled', error: 'Anthropic stopped answering, so the assistant stopped waiting.' }; }
     console.error('ShotRef AI: request failed', e && e.status, e && e.message);
     return { ok: false, ...plain(e) };
   } finally { clearInterval(dog); const r = running.get(id); if (r && r.sender === sender) running.delete(id); }
