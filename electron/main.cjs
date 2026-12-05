@@ -6,6 +6,7 @@ const path = require('path');
 const quiet = require('./quiet.cjs'); /* test runs only: windows never come in front or take focus (see quiet.cjs) */
 const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
+const ai = require('./ai.cjs'); /* the AI assistant's key and its requests to Anthropic (the page itself stays offline) */
 
 const PAGE = path.join(__dirname, '..', 'dist', 'ShotRef.html');
 const ICON = path.join(__dirname, '..', 'branding', 'shotref.ico');
@@ -170,6 +171,7 @@ ipcMain.on('shotref:version-sync', e => { e.returnValue = app.getVersion(); });
 /* buttons in the page's About window */
 ipcMain.on('shotref:whats-new', () => { showWhatsNew(null, false).catch(e => console.error("ShotRef: What's new", e)); });
 ipcMain.on('shotref:check-updates', () => { updater.checkNow(true).catch(e => console.error('ShotRef: update check', e)); });
+ai.register();
 
 /* ---------- What's new ----------
    After an update, list every change between the version that last ran here and this one: all of them, newest first.

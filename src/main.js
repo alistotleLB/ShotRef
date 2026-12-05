@@ -12,6 +12,12 @@ import { NATURAL_MAX, floatOffsets, tremor, weightOffsets, lagOffset, springKern
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
+import { normalizeKit, kitSig, kitSize } from './kits.js';
+import { createEngine } from './ai/engine.js';
+import { createAgent } from './ai/agent.js';
+import { AI_TOOLS } from './ai/tools.js';
+import { AI_SYSTEM } from './ai/prompt.js';
+import { hasFeature } from './features.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
@@ -291,6 +297,7 @@ const IC = {
   ball: '<circle cx="12" cy="12" r="8"/><path d="M12 4v16M4.5 9c4 2 11 2 15 0M4.5 15c4-2 11-2 15 0"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l6-5 4 3 3-2 4 3"/>',
   model: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/>',
+  kit: '<path d="M4 20h7v-7H4zM13 20h7v-4h-7zM6.5 13V9h3v4M16.5 16v-5"/><path d="M17 3l.9 2.1L20 6l-2.1.9L17 9l-.9-2.1L14 6l2.1-.9z"/>',
   mark: '<ellipse cx="12" cy="15" rx="9" ry="4.5"/><path d="M9 16.5l3-7 3 7M10.2 14h3.6"/>',
   path: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18c6 0 2-9 7-11 1.5-.6 3-.9 3-.9" stroke-dasharray="2 2.5"/>',
   camera: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3"/>',
@@ -354,6 +361,8 @@ const CATALOG = {
   mark: { label: 'Floor mark', cat: 'Blocking', mountable: false, color: '#ffd23f', opts: { letter: 'A' } },
   image: { label: 'Image card', cat: 'Import', mountable: false, color: '#ffffff', opts: { unlit: true, aspect: 1.5 } },
   model: { label: '3D model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
+  /* a custom model: opts.kit names a recipe in state.kits (kits.js); the Add panel lists recipes itself, so no tile of its own */
+  kit: { label: 'Custom model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
 };
 const isMountable = o => !!(o && CATALOG[o.type] && CATALOG[o.type].mountable === true);
 
@@ -1227,6 +1236,24 @@ const CLOSED_WHEEL = { ...CAR_WHEEL, y: CAR_WHEEL.y - (0.7 - CAR_CABIN.seat) }; 
 /* see-through glass is there to frame riders through: every ray goes straight through it (clicks, hover, double-click and
    menu focus, Attach to, and the ground rule's resting), so what is behind it is what gets picked, focused on or rested on */
 const seeThrough = m => { m.userData.seeThrough = true; m.raycast = () => {}; return m; };
+/* custom models (kits.js): the recipe an item draws, and each part's unit shape (1 m across, centred) and its scale */
+const kitOf = o => (o && o.type === 'kit' && state.kits && o.opts && state.kits.find(k => k.id === o.opts.kit)) || null;
+function kitGeo(shape) {
+  switch (shape) {
+    case 'sphere': return new THREE.SphereGeometry(0.5, 32, 18);
+    case 'cylinder': return new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
+    case 'cone': return new THREE.ConeGeometry(0.5, 1, 32);
+    case 'capsule': return new THREE.CapsuleGeometry(0.25, 0.5, 8, 20); /* 0.5 across, 1 tall: kitScale doubles x and z */
+    case 'torus': return new THREE.TorusGeometry(0.375, 0.125, 16, 40).rotateX(-Math.PI / 2); /* lying flat, 1 across, 0.25 thick */
+    case 'wedge': { /* a ramp: full floor, a full-height back (-Z), the slope down to the front (+Z) */
+      const g = new THREE.BoxGeometry(1, 1, 1), a = g.attributes.position;
+      for (let i = 0; i < a.count; i++) if (a.getY(i) > 0 && a.getZ(i) > 0) a.setZ(i, -0.5);
+      const n = g.toNonIndexed(); g.dispose(); n.computeVertexNormals(); return n;
+    }
+    default: return BOX(1, 1, 1);
+  }
+}
+const kitScale = pt => pt.shape === 'capsule' ? [pt.size[0] * 2, pt.size[1], pt.size[2] * 2] : pt.shape === 'torus' ? [pt.size[0], pt.size[1] * 4, pt.size[2]] : pt.size.slice();
 const BUILD = {
   mark: o => {
     const g = new THREE.Group(), c = document.createElement('canvas'); c.width = c.height = 128;
@@ -1471,6 +1498,19 @@ const BUILD = {
     m.castShadow = true;
     g.add(m);
     return { root: g, aimY: 1 };
+  },
+  kit: o => {
+    const g = new THREE.Group(), kit = kitOf(o);
+    if (!kit) { g.add(mk(BOX(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, wireframe: true }), 0, 0.5, 0)); return { root: g }; } /* its recipe is gone */
+    const glass = [];
+    for (const pt of kit.parts) {
+      const mat = pt.glass ? new THREE.MeshStandardMaterial({ color: pt.color, roughness: 0.05, metalness: 0.2, transparent: true, opacity: GLASS_OPACITY, depthWrite: false }) : M(pt.color);
+      const m = mk(kitGeo(pt.shape), mat, ...pt.p);
+      m.scale.set(...kitScale(pt)); m.rotation.order = 'YXZ'; m.rotation.set(pt.r[0] * D2R, pt.r[1] * D2R, pt.r[2] * D2R);
+      if (pt.glass) { seeThrough(m); m.userData.noShadow = true; glass.push(m); }
+      g.add(m);
+    }
+    return { root: g, glass: glass.length ? glass : null };
   },
   model: o => {
     const g = new THREE.Group();
@@ -2138,7 +2178,7 @@ function syncScene(prune = true) {
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
     let v = views.get(o.id);
-    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light]);
+    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light, o.type === 'kit' ? kitSig(kitOf(o)) : 0]);
     if (!v) { const g = new THREE.Group(); g.userData.objId = o.id; g.rotation.order = 'YXZ'; scene.add(g); v = { group: g, sig: null }; views.set(o.id, v); }
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
@@ -3852,6 +3892,14 @@ function buildAddPanel() {
       dndTile(h('button', { class: 'tile', title: 'Add "' + set.name + '" (' + set.items.length + ' item' + (set.items.length > 1 ? 's' : '') + '): click, then click where it goes, or drag it onto the view', onclick: () => placeSet(set) }, h('span', { html: svgI('group') }), set.name), () => placeSet(set)),
       h('button', { class: 'setdel', title: 'Delete this set', 'aria-label': 'Delete the set ' + set.name, onclick: e => { e.stopPropagation(); deleteSet(set); } }, '\u00d7')))));
   }
+  /* custom models: this project's own (until they are added to the main library), then the library's */
+  const lib = kitLibrary(), libIds = new Set(lib.map(k => k.id));
+  const own = (state.kits || []).filter(k => !libIds.has(k.id));
+  const kitTile = (k, del) => h('div', { class: 'setile' },
+    dndTile(h('button', { class: 'tile', title: 'Add "' + k.name + '": click, then click where it goes, or drag it onto the view', onclick: () => addKitItem(k) }, h('span', { html: svgI('kit') }), k.name), () => addKitItem(k)),
+    del ? h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + k.name + ' from My models', onclick: e => { e.stopPropagation(); removeKitFromLibrary(k); } }, '\u00d7') : null);
+  if (own.length) area.append(h('div', { class: 'addcat' }, 'This project'), h('div', { class: 'addgrid' }, own.map(k => kitTile(k, false))));
+  if (lib.length) area.append(h('div', { class: 'addcat' }, 'My models'), h('div', { class: 'addgrid' }, lib.map(k => kitTile(k, true))));
   for (const cat of ['Props', 'Shapes']) {
     const fewer = cat === 'Shapes' && simple && !getPref('moreShapes', false);
     const list = fewer ? cats[cat].filter(k => SIMPLE_SHAPES.includes(k)) : cats[cat];
@@ -3867,9 +3915,10 @@ function buildAddPanel() {
   ));
 }
 /* the Items list sorts objects under these headings, in this order (empty ones are not shown) */
-const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Floor marks', 'Imported'];
+const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Custom models', 'Floor marks', 'Imported'];
 const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
-const olCat = o => OL_TYPE[o.type] || 'Shapes';
+const KIT_OL = { Furniture: 'Furniture', Vehicles: 'Vehicles', Nature: 'Nature', Buildings: 'Buildings', Shapes: 'Shapes' };
+const olCat = o => o.type === 'kit' ? KIT_OL[(kitOf(o) || {}).cat] || 'Custom models' : OL_TYPE[o.type] || 'Shapes';
 function iconFor(o) { return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : o.type); }
 /* Shift/Ctrl-click toggles a row in the selection; Alt-click picks one inside a group */
 const rowClick = id => e => select(id, id === 'camera' || id === 'sun' ? undefined : e.shiftKey || e.ctrlKey || e.metaKey ? 'toggle' : e.altKey ? 'single' : undefined);
@@ -4101,7 +4150,7 @@ function renderPropsInner() {
   if (selected === 'camera' || selected === 'target' || (view === 'camera' && !selected)) return propsCamera(p);
   const o = selected && getObj(selected);
   if (o && isMulti()) { propsMulti(p); p.append(setSaveSection(() => selObjs(), 'the ' + selIds.length + ' selected items')); return; }
-  if (o) { propsObject(p, o); if (o.type !== 'image' && o.type !== 'model') p.append(setSaveSection(() => [o], o.name)); return; }
+  if (o) { propsObject(p, o); if (o.type !== 'image' && o.type !== 'model' && o.type !== 'kit') p.append(setSaveSection(() => [o], o.name)); return; }
   propsScene(p);
   if (state.objects.length) p.append(setSaveSection(() => state.objects, 'everything in the scene'));
 }
@@ -4518,6 +4567,10 @@ function propsObject(p, o) {
       simple ? null : colorRow('Hair', () => o.opts.hair, (v, cm) => { o.opts.hair = v; rebuild(cm); })));
   } else if (o.type === 'image') {
     p.append(sec('Image card', check('Unlit (no shading, like a backdrop)', () => o.opts.unlit, v => { o.opts.unlit = v; rebuild(); })));
+  } else if (o.type === 'kit') {
+    const kit = kitOf(o);
+    p.append(sec('Custom model', h('p', { class: 'note', style: 'margin:0 0 8px' }, kit ? kit.parts.length + ' parts, ' + kitSizeText(kit) + (kitInLibrary(kit) ? '. In My models.' : '. Only in this project.') : 'Its recipe is missing from this project.'),
+      kit && !kitInLibrary(kit) ? h('div', { class: 'btns' }, h('button', { onclick: () => { addKitToLibrary(kit); propsDirty = true; } }, 'Add this to the main objects library')) : null));
   } else if (o.type !== 'model') {
     p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
@@ -5147,6 +5200,8 @@ function ctxItems(hit, floor) {
       else if (under) items.push({ label: 'Attach to ' + under.name + ' (rides with it)', fn: () => attachObj(o, under.id) });
     }
     items.push({ label: 'Pull focus here', key: 'double-click', fn: () => focusLensAt(new THREE.Vector3().fromArray(aimPoint(o, T)), o.name) }, '-');
+    const kit = kitOf(o);
+    if (kit && !kitInLibrary(kit)) items.push({ label: 'Add this to the main objects library', fn: () => addKitToLibrary(kit) }, '-');
     if (o.grp) items.push({ label: 'Ungroup', fn: ungroupSel, key: 'Ctrl Shift G' });
     items.push({ label: o.locked ? 'Unlock' : 'Lock', fn: () => lockObjs([o], !o.locked), key: 'Ctrl L' },
       { label: 'Duplicate', fn: duplicateSel, key: 'Ctrl D' },
@@ -6536,7 +6591,7 @@ function colorName(hex) {
   return best;
 }
 const aOr = w => (/^[aeiou]/.test(w) ? 'an ' : 'a ') + w; /* "an orange top", "a red car" */
-const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
+const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : o.type === 'kit' && kitOf(o) ? kitOf(o).name.toLowerCase() : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
 function describeObj(o) {
   if (o.type === 'person') {
     const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in ${aOr(colorName(o.color))} top`;
@@ -8436,6 +8491,7 @@ function buildSettings() {
         prefCheck('autoSit', 'Sit when dropped on a seat'),
         prefCheck('ground', 'Keep things on the ground', groundOn, v => setGround(v)),
         h('p', { class: 'note' }, 'Things rest on the floor or the surface under them. For a drone or a hanging lamp, tick "Can float" on that object.')),
+      hasFeature('assistant') ? aiKeySection() : null,
       sec('Export',
         prefSelect('videoQuality', 'Video quality', [['standard', 'Standard (smaller files)'], ['high', 'High'], ['max', 'Maximum (large files)']], undefined, String),
         h('div', { class: 'row' }, h('label', null, 'File names'), pre),
@@ -8471,6 +8527,33 @@ function buildSettings() {
           h('button', { onclick: () => { closeModal($('#mSettings')); openModal('mHelp'); } }, 'Open quick start')))),
     h('div', { class: 'btns', style: 'margin-top:4px' }, h('button', { onclick: resetPrefs }, 'Reset all settings')));
 }
+/* Settings, AI assistant (desktop): the Anthropic API key. It goes straight to the main process, which checks it, keeps it encrypted
+   on this computer and never hands it back; the page only learns whether there is one. */
+function aiKeySection() {
+  const box = h('div', null, h('p', { class: 'note' }, 'Checking…'));
+  const fill = async () => {
+    const st = await platform.ai.status(); box.innerHTML = '';
+    if (st.hasKey) {
+      box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Your API key is saved on this computer, encrypted. What the assistant does is billed to that Anthropic account.'),
+        h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove the API key?', 'The assistant stops working until you add a key again.', async () => { await platform.ai.clearKey(); toast('API key removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove key')));
+      return;
+    }
+    const inp = h('input', { type: 'password', class: 'grow', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', 'aria-label': 'Anthropic API key' });
+    const msg = h('p', { class: 'note', role: 'status' }, '');
+    const save = h('button', { onclick: async () => {
+      save.disabled = true; msg.textContent = 'Checking the key…';
+      const r = await platform.ai.setKey(inp.value); save.disabled = false;
+      if (r && r.ok) { inp.value = ''; toast('API key saved. The assistant is ready.', 3500, 'ok'); fill(); }
+      else msg.textContent = (r && r.error) || 'Could not save the key.';
+    } }, 'Save key');
+    inp.addEventListener('keydown', e => { if (e.key !== 'Tab') e.stopPropagation(); if (e.key === 'Enter') save.click(); });
+    box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Paste an Anthropic API key (console.anthropic.com, API keys). It is kept encrypted on this computer and is billed for what the assistant does.'),
+      h('div', { class: 'row' }, inp, save), msg);
+    if (!st.canStore) msg.textContent = 'This computer cannot store the key safely, so ShotRef will not keep it.';
+  };
+  fill();
+  return sec('AI assistant', box);
+}
 function openSettings() { buildSettings(); openModal('mSettings'); $('#mSettings .dlg').scrollTop = 0; }
 
 /* ============================== My sets ============================== */
@@ -8493,7 +8576,7 @@ function libraryEntries() {
 const isNum3 = a => Array.isArray(a) && a.length === 3 && a.every(v => typeof v === 'number' && isFinite(v));
 function usableSet(e) {
   return !!e && typeof e === 'object' && typeof e.id === 'string' && typeof e.name === 'string' && Array.isArray(e.items) && e.items.length > 0 &&
-    e.items.every(i => !!i && typeof i === 'object' && typeof i.type === 'string' && CATALOG[i.type] && i.type !== 'image' && i.type !== 'model' && i.opts && typeof i.opts === 'object' && !Array.isArray(i.opts) && i.base && isNum3(i.base.p) && isNum3(i.base.r) && isNum3(i.base.s));
+    e.items.every(i => !!i && typeof i === 'object' && typeof i.type === 'string' && CATALOG[i.type] && i.type !== 'image' && i.type !== 'model' && i.type !== 'kit' && i.opts && typeof i.opts === 'object' && !Array.isArray(i.opts) && i.base && isNum3(i.base.p) && isNum3(i.base.r) && isNum3(i.base.s));
 }
 const librarySets = () => libraryEntries().filter(usableSet);
 /* writes the whole library back; returns false when the browser would not store it */
@@ -8512,7 +8595,7 @@ function setItemOf(o, tr, cx, cz) {
   return { type: o.type, name: o.name, color: o.color, opts, base: { p: [r4(tr.p[0] - cx), r4(tr.p[1]), r4(tr.p[2] - cz)], r: tr.r.map(r4), s: tr.s.map(r4) } };
 }
 function saveSet(name, objs) {
-  const keep = objs.filter(o => o.type !== 'image' && o.type !== 'model'), left = objs.length - keep.length;
+  const keep = objs.filter(o => o.type !== 'image' && o.type !== 'model' && o.type !== 'kit'), left = objs.length - keep.length;
   if (!keep.length) { toast('Nothing to save', null, 'bad'); return false; }
   const trs = keep.map(o => evalObj(o, T)), cx = trs.reduce((a, t) => a + t.p[0], 0) / trs.length, cz = trs.reduce((a, t) => a + t.p[2], 0) / trs.length;
   const list = libraryEntries().slice();
@@ -8520,7 +8603,7 @@ function saveSet(name, objs) {
   list.push({ id: uid(), name, items: keep.map((o, i) => setItemOf(o, trs[i], cx, cz)) });
   const stored = writeLibrary(list);
   buildAddPanel(); propsDirty = true;
-  const note = left ? ' (' + left + ' imported item' + (left > 1 ? 's' : '') + ' left out)' : '';
+  const note = left ? ' (' + left + ' imported or custom item' + (left > 1 ? 's' : '') + ' left out)' : '';
   if (stored) toast('Saved "' + name + '" to My sets' + note, 4000, 'ok');
   else toast('Saved "' + name + '" for this visit only: this browser blocks storage here, so it will not be kept when the page is closed' + note, 6500, 'bad');
   return true;
@@ -8531,6 +8614,140 @@ function deleteSet(set) {
     buildAddPanel();
   }, 'Delete');
 }
+/* ---- custom models (kits.js) in the main objects library ----
+   A recipe belongs to its project (state.kits) until the user picks "Add this to the main objects library": then a copy goes to
+   localStorage 'shotref.kits' (per computer, like My sets) and the Add panel lists it under "My models" in every project. Adding one
+   to a scene copies the recipe into that project's state.kits, so its file stays self-contained. Blocked storage keeps it for this visit. */
+const KITLIB_KEY = 'shotref.kits';
+let kitLibMem = null;
+function kitLibrary() {
+  if (kitLibMem) return kitLibMem;
+  let a = null;
+  try { a = JSON.parse(localStorage.getItem(KITLIB_KEY) || '[]'); } catch (e) { return []; }
+  return (Array.isArray(a) ? a : []).map(k => normalizeKit(k, { ground: false })).filter(k => k && k.id);
+}
+function writeKitLibrary(list) {
+  try { localStorage.setItem(KITLIB_KEY, JSON.stringify(list)); kitLibMem = null; return true; }
+  catch (e) { kitLibMem = list; return false; }
+}
+const kitSizeText = kit => { const z = kitSize(kit); return z.w.toFixed(1) + ' x ' + z.d.toFixed(1) + ' m, ' + z.h.toFixed(1) + ' m tall'; };
+const kitInLibrary = kit => kitLibrary().some(k => k.id === kit.id && kitSig(k) === kitSig(kit));
+function addKitToLibrary(kit) {
+  const list = kitLibrary().filter(k => k.id !== kit.id);
+  list.push(clone(kit));
+  const stored = writeKitLibrary(list);
+  buildAddPanel();
+  if (stored) toast('"' + kit.name + '" is in My models now: the Add panel lists it in every project', 4500, 'ok');
+  else toast('"' + kit.name + '" is in My models for this visit only: storage is blocked here', 6000, 'bad');
+}
+function removeKitFromLibrary(kit) {
+  confirmBox('Remove "' + kit.name + '" from My models?', 'Projects that use it keep it. Only the Add panel list changes.', () => {
+    writeKitLibrary(kitLibrary().filter(k => k.id !== kit.id));
+    buildAddPanel();
+  }, 'Remove');
+}
+/* the project's copy of a recipe, made if needed (a different recipe under the same id gets a new id) */
+function projectKit(kit) {
+  state.kits = state.kits || [];
+  const have = state.kits.find(k => k.id === kit.id);
+  if (have && kitSig(have) === kitSig(kit)) return have;
+  const copy = clone(kit); if (have) copy.id = 'k' + uid();
+  state.kits.push(copy); return copy;
+}
+/* an item of a recipe: placed by the pointer (Add panel) or put at a point (`at`, no placing) */
+function addKitItem(kit, place = true, at = null) {
+  const k = projectKit(kit);
+  return addObject('kit', null, place, at, o => { o.opts.kit = k.id; o.name = nextName(k.name); });
+}
+
+/* ---- AI assistant: the building actions' host (src/ai/engine.js; design docs/superpowers/specs/2026-12-05-ai-assistant-design.md) ----
+   The engine edits state directly; commit() makes one undo step for a whole answer. busy() says why it can't build right now. */
+const fx = v => String(r4(v)), fx3 = a => a.map(v => fx(Math.round(v * 100) / 100)).join(', ');
+/* the scene as text for the model (look_at_scene): plain lines, names are data */
+function aiSceneText() {
+  const st = state, se = st.settings, L = [];
+  L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.');
+  if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map(x => '"' + x.name + '"' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
+  const c = st.camera, b = evalCamRaw(0);
+  L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => fx(k.t) + ' s at ' + fx3(k.p) + ' aiming ' + fx3(k.tg) + ' ' + fx(k.f) + ' mm').join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm') + (c.lookAtId && getObj(c.lookAtId) ? ', keeps aiming at ' + getObj(c.lookAtId).name : '') + (c.mount && getObj(c.mount) ? ', mounted on ' + getObj(c.mount).name : '') + '.');
+  if (!st.objects.length) L.push('Items: none yet.');
+  else {
+    L.push('Items (' + st.objects.length + '):');
+    for (const o of st.objects.slice(0, 300)) {
+      const tr = evalObj(o, 0), kit = kitOf(o), bits = [o.type === 'kit' ? 'custom model ' + (kit ? kit.id : '?') : o.type];
+      if (o.type === 'person') bits.push(bodyOf(o), fx(o.opts.height || 1.75) + ' m', 'pose ' + (o.opts.pose || 'stand'));
+      bits.push('at ' + fx3(tr.p), 'turn ' + fx(tr.r[1]));
+      if (tr.s.some(v => Math.abs(v - 1) > 1e-3)) bits.push('scale ' + fx3(tr.s));
+      bits.push('colour ' + o.color);
+      if (o.keys.length) bits.push('path ' + o.keys.map(k => fx(k.t) + ' s ' + fx3(k.p)).join(' / '));
+      if (o.acts && o.acts.length) bits.push('actions ' + o.acts.map(a => fx(a.t) + ' s ' + a.pose).join(', '));
+      if (o.opts.seated && getObj(o.opts.seated)) bits.push('seated on ' + getObj(o.opts.seated).name);
+      if (o.parent && getObj(o.parent)) bits.push('rides with ' + getObj(o.parent).name);
+      if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : (getObj(o.opts.lookAt) || {}).name || '?'));
+      if (o.type === 'car') { if (o.opts.convertible) bits.push('convertible'); if (o.opts.police) bits.push('police'); }
+      if (o.locked) bits.push('LOCKED');
+      if (o.visible === false) bits.push('hidden');
+      L.push('- ' + JSON.stringify(o.name) + ' id ' + o.id + ': ' + bits.join(', '));
+    }
+  }
+  if (state.kits && state.kits.length) L.push('Custom models in this project: ' + state.kits.map(k => JSON.stringify(k.name) + ' model_id ' + k.id + ' (' + kitSizeText(k) + ')').join('; ') + '.');
+  L.push('Catalogue types: ' + Object.keys(CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k + ' (' + CATALOG[k].label + ')').join(', ') + '.');
+  L.push('Sizes at scale 1 (width x depth x height, metres; the front faces +Z): ' + catalogSizes() + '.');
+  L.push('Poses: ' + Object.entries(POSES).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '.');
+  return L.join('\n');
+}
+/* every catalogue type's size at scale 1, measured once from its built shape (people go by their height) */
+let catSizes = null;
+function catalogSizes() {
+  if (catSizes) return catSizes;
+  const out = [];
+  for (const k of Object.keys(CATALOG)) {
+    if (['person', 'kit', 'model', 'image', 'mark'].includes(k)) continue;
+    try {
+      const r = (BUILD[k] || BUILD.box)(makeObject(k, [0, 0, 0])); r.root.updateMatrixWorld(true);
+      const z = new THREE.Box3().setFromObject(r.root).getSize(new THREE.Vector3()); disposeTree(r.root);
+      out.push(k + ' ' + [z.x, z.z, z.y].map(v => fx(Math.round(v * 10) / 10)).join(' x '));
+    } catch (e) { console.error('ShotRef AI: could not measure ' + k, e); }
+  }
+  return (catSizes = out.join(', '));
+}
+function aiSeat(p, item, pose) {
+  const seat = seatsOf(item).length ? freeSeat(item, p) : null;
+  if (!seat) return item.name + ' has no seat. Seats: chair, sofa, bed, car, van.';
+  const tr = clone(evalObj(p, 0));
+  tr.p = [r4(seat.w.x), r4(seatY(p, seat)), r4(seat.w.z)]; tr.r[1] = r4(seat.w.yaw);
+  p.keys = []; delete p.opts.evenPace; p.base = { p: tr.p, r: tr.r, s: tr.s };
+  p.opts.pose = pose; p.opts.seated = item.id; p.opts.faceTravel = false;
+  if (isVehicle(item) && p.parent !== item.id) attachTo(p, item.id); /* a car's riders ride along */
+  return null;
+}
+/* a pose at time t: the starting pose at 0, else a change of action (setPoseAt without its toast and undo step) */
+function aiPoseAt(o, pose, t) {
+  t = snapT(t); const eps = 0.5 / state.settings.fps;
+  if (t < eps) { o.opts.pose = pose; if (!sitPose(pose)) o.opts.seated = null; return; }
+  const list = (o.acts || []).filter(a => Math.abs(a.t - t) > eps), act = { t, pose };
+  if (sitPose(pose)) {
+    const tr = shownObj(o, t), seat = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t);
+    if (seat) { const l = toLocalPose(o, { p: [seat.w.x, seatHeight(o, seat, tr.s[1]), seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t); act.at = { p: l.p.map(r4), yaw: r4(l.r[1]) }; }
+  }
+  list.push(act); setActs(o, list);
+}
+const aiEngine = createEngine({
+  get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
+  makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
+  setEnv: k => setEnv(state.settings, k), projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: o => { syncScene(); return aimPoint(o, T); },
+  ensureShots, syncShot, loadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
+  commitViews: () => syncScene(),
+  busy: () => practicing ? 'The practice stage is showing: ask the user to finish the tour first.' : exporting ? 'An export is running: wait until it ends.' : rec ? 'A camera move is being recorded.' : placing || pathMode ? 'The user is placing something or drawing a path: ask them to finish first.' : null,
+  commit() {
+    clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
+    syncScene(); sanitizeSel(); applyEnv(); updateGizmo(); pathRev = -1;
+    changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
+  },
+});
+/* the conversation (step 2's chat window drives it; tests drive it through __shotref.ai.agent()) */
+const aiAgent = createAgent({ engine: aiEngine, send: (req, onText) => platform.ai.send(req, onText), system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText });
+
 /* the new objects follow the pointer until it is clicked on the floor, then they are one undo step */
 let placeRest = [], placeSetName = null;
 function placeSet(set) {
@@ -9260,7 +9477,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, agentWith: send => createAgent({ engine: aiEngine, send, system: AI_SYSTEM, tools: AI_TOOLS, sceneText: aiSceneText }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),

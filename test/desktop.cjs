@@ -10,11 +10,13 @@ const os = require('os');
 const ROOT = path.join(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shotref-desk-'));
 let launches = 0;
+/* a Linux test box (cloud): software WebGL is blocklisted and root needs no sandbox; Windows runs as it ships */
+const LINUX_ARGS = process.platform === 'linux' ? ['--ignore-gpu-blocklist', '--no-sandbox'] : [];
 const apps = [];
 
 async function launch(args = [], opts = {}) {
   const userData = opts.userData || path.join(tmp, 'profile' + (++launches));
-  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...args], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1', ...(opts.env || {}) } }); /* quiet windows: never in front, never focused (electron/quiet.cjs) */
+  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1', ...(opts.env || {}) } }); /* quiet windows: never in front, never focused (electron/quiet.cjs) */
   apps.push(app);
   const page = await app.firstWindow();
   const errors = [];
@@ -84,7 +86,9 @@ const readSettingsFile = ud => JSON.parse(fs.readFileSync(path.join(ud, 'shotref
 const helpClick = (app, label) => app.evaluate(({ Menu }, l) => { Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === l).click(); }, label);
 
 const results = [];
+const ONLY = (i => i >= 0 ? process.argv[i + 1] : null)(process.argv.indexOf('--only')); /* node test/desktop.cjs --only <part of a name> */
 async function check(name, fn) {
+  if (ONLY && !name.includes(ONLY)) return;
   const t = Date.now();
   try { await fn(); results.push([name, true]); console.log('  ok   ' + name + ' (' + (Date.now() - t) + ' ms)'); }
   catch (e) { results.push([name, false]); console.log('  FAIL ' + name + '\n       ' + (e && e.stack || e)); }
@@ -847,6 +851,70 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await sleep(1500);
     const left = fs.readdirSync(userData).filter(f => /shotref-settings.json.tmp/.test(f));
     ok(readSettingsFile(userData).window && !left.length, 'settings: ' + JSON.stringify({ left }));
+    await kill(app);
+  });
+
+  /* ---- AI assistant (electron/ai.cjs): the key stays in the main process, encrypted; requests go out from there ---- */
+  const AI_STUB = ({ safeStorage }, mode) => {
+    if (!safeStorage.isEncryptionAvailable()) { /* a Linux test box without a keyring: a reversible stand-in, the real one on Windows */
+      safeStorage.isEncryptionAvailable = () => true;
+      safeStorage.encryptString = s => Buffer.from('ENC:' + Buffer.from(s).toString('hex'));
+      safeStorage.decryptString = b => Buffer.from(String(b).slice(4), 'hex').toString();
+    }
+    globalThis.__aiCalls = [];
+    globalThis.__shotrefAiClient = {
+      models: { retrieve: async id => { globalThis.__aiCalls.push(['retrieve', id]); if (mode.bad) { const e = new Error('invalid x-api-key'); e.status = 401; throw e; } return { id }; } },
+      beta: { messages: { stream: params => {
+        globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(params))]);
+        const n = globalThis.__aiCalls.filter(c => c[0] === 'stream').length, cbs = [];
+        const msg = n === 1
+          ? { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Setting it up. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] } }] }
+          : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Rami is in the middle.' }] };
+        return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); }, abort: () => {}, finalMessage: async () => { for (const b of msg.content) if (b.type === 'text') for (const cb of cbs) cb(b.text); return msg; } };
+      } } },
+    };
+  };
+
+  await check('AI assistant: the key is checked, kept encrypted in the main process and never handed to the page', async () => {
+    const userData = path.join(tmp, 'ai-profile');
+    const { app, page, errors } = await launch([], { userData });
+    await app.evaluate(AI_STUB, { bad: true });
+    const r1 = await page.evaluate(async () => ({ feat: window.__shotref.ai.hasFeature('assistant'), st: await window.shotrefDesktop.ai.status(), junk: await window.shotrefDesktop.ai.setKey('hello'), bad: await window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'x'.repeat(40)) }));
+    ok(r1.feat === true && r1.st.hasKey === false, 'start: ' + JSON.stringify(r1));
+    ok(!r1.junk.ok && /sk-ant-/.test(r1.junk.error) && !r1.bad.ok && /did not accept/.test(r1.bad.error), 'bad keys must be refused plainly: ' + JSON.stringify(r1));
+    await app.evaluate(AI_STUB, { bad: false });
+    const KEY = 'sk-ant-api03-' + 'k'.repeat(40);
+    const r2 = await page.evaluate(async k => ({ set: await window.shotrefDesktop.ai.setKey(k), st: await window.shotrefDesktop.ai.status(), api: Object.keys(window.shotrefDesktop.ai).sort() }), KEY);
+    ok(r2.set.ok && r2.st.hasKey, 'a good key was not kept: ' + JSON.stringify(r2));
+    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'onEvent', 'send', 'setKey', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
+    const file = path.join(userData, 'shotref-ai.json'), raw = fs.readFileSync(file, 'utf8');
+    ok(!raw.includes(KEY) && !raw.includes('kkkkkkkk'), 'the key is stored in plain text');
+    /* Settings shows the section */
+    await page.evaluate(() => window.__shotref.ai.openSettings()); await sleep(300);
+    const sec = await page.evaluate(() => { const h = [...document.querySelectorAll('#setBody h3')].find(e => e.textContent === 'AI assistant'); return h ? h.parentElement.textContent : null; });
+    ok(sec && /saved on this computer/.test(sec) && !sec.includes(KEY), 'Settings: ' + sec);
+    const r3 = await page.evaluate(async () => { await window.shotrefDesktop.ai.clearKey(); return window.shotrefDesktop.ai.status(); });
+    ok(!r3.hasKey && !fs.existsSync(file), 'Remove key left it behind');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: a request goes out from the main process with the model and limits, streams its words, and builds in one step', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false });
+    await page.evaluate(async () => { await window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)); });
+    const r = await page.evaluate(async () => {
+      const S = window.__shotref, h0 = S.history.at, words = [];
+      const res = await S.ai.agent().ask('one man in the middle', { onText: d => words.push(d) });
+      return { res, words: words.join(''), h: S.history.at - h0, rami: S.state.objects.some(o => o.name === 'Rami') };
+    });
+    ok(r.res.ok && r.rami && r.h === 1 && /Setting it up/.test(r.words) && /Rami is in the middle/.test(r.res.text), 'the request did not build: ' + JSON.stringify(r));
+    const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1]));
+    const q = calls[0];
+    ok(calls.length === 2 && q.model === 'claude-opus-5-5' && q.thinking.type === 'adaptive' && q.fallbacks === 'default' && q.max_tokens === 64000, 'request settings: ' + JSON.stringify({ n: calls.length, model: q.model, thinking: q.thinking, fallbacks: q.fallbacks }));
+    ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && /ShotRef/.test(q.system) && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
+    ok(calls[1].messages.length === 3 && calls[1].messages[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(calls[1].messages.map(m => m.role)));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
 

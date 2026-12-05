@@ -15,6 +15,9 @@
  *   setTitle(str)                            window title
  *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'recent' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
  *   whatsNew(), checkUpdates()               desktop only: the main process shows What's new / runs a manual update check
+ *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })
+ *                                            -> { ok, message?: { content, stop_reason, stop_details }, error?, code? }; ai.cancel(id);
+ *                                            ai.onEvent(cb): cb({ id, type: 'text', text }) while a request streams (electron/ai.cjs)
  *   onOpenFile(cb)                           cb({ text, name, path }): a file passed on launch, double-clicked or picked from Recent
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
@@ -96,7 +99,32 @@ async function pickFile(filters) {
   catch (e) { console.error('ShotRef: could not pick a file', e); return null; }
 }
 
+/* the AI assistant's link (desktop only: the main process holds the key and talks to Anthropic; see electron/ai.cjs) */
+const aiLink = desk && desk.ai && typeof desk.ai.send === 'function' ? desk.ai : null;
+const aiListeners = new Set();
+if (aiLink) try { aiLink.onEvent(ev => { for (const f of aiListeners) try { f(ev); } catch (e) { console.error(e); } }); } catch (e) { console.error('ShotRef: AI events', e); }
+let aiSeq = 0;
+const ai = {
+  available: () => !!aiLink,
+  async status() { if (!aiLink) return { hasKey: false, canStore: false }; try { return await aiLink.status(); } catch (e) { return { hasKey: false, canStore: false }; } },
+  async setKey(k) { if (!aiLink) return { ok: false, error: 'Only the desktop app has the assistant.' }; try { return await aiLink.setKey(k); } catch (e) { return { ok: false, error: errText(e) }; } },
+  async clearKey() { if (!aiLink) return { ok: false }; try { return await aiLink.clearKey(); } catch (e) { return { ok: false, error: errText(e) }; } },
+  /* one request; onText(delta) gets the streamed words. Returns the main process's answer. */
+  async send(req, onText) {
+    if (!aiLink) return { ok: false, code: 'unavailable', error: 'Only the desktop app has the assistant.' };
+    const id = 'r' + (++aiSeq) + '-' + Date.now().toString(36);
+    const f = ev => { if (ev && ev.id === id && ev.type === 'text' && onText) onText(String(ev.text)); };
+    aiListeners.add(f); ai.current = id;
+    try { return (await aiLink.send(id, req)) || { ok: false, code: 'other', error: 'no answer' }; }
+    catch (e) { return { ok: false, code: 'other', error: errText(e) }; }
+    finally { aiListeners.delete(f); if (ai.current === id) ai.current = null; }
+  },
+  cancel() { if (aiLink && ai.current) try { aiLink.cancel(ai.current); } catch (e) { /* over */ } },
+  current: null,
+};
+
 export const platform = {
+  ai,
   kind, version: desk ? desk.version : null,
   saveBlob, saveProject, openProject, pickFile,
   currentName: () => cur.name,

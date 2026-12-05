@@ -10,6 +10,10 @@ function channel(name) {
 const menuChannel = channel('shotref:menu');
 const onMenu = fn => { menuChannel(fn); if (typeof fn === 'function') ipcRenderer.send('shotref:page-ready'); };
 const onOpenFile = channel('shotref:open-file');
+/* streamed text of AI requests: one listener (the page's), set once */
+let aiCb = null;
+ipcRenderer.on('shotref:ai-event', (e, v) => { if (aiCb) aiCb(v); });
+const aiEvents = fn => { if (typeof fn === 'function') aiCb = fn; };
 
 contextBridge.exposeInMainWorld('shotrefDesktop', {
   version: String(ipcRenderer.sendSync('shotref:version-sync')),
@@ -26,4 +30,13 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
   closeOk: () => ipcRenderer.send('shotref:close-ok'),
   whatsNew: () => ipcRenderer.send('shotref:whats-new'),
   checkUpdates: () => ipcRenderer.send('shotref:check-updates'),
+  /* the AI assistant (electron/ai.cjs): the key stays in the main process; requests go out from there */
+  ai: {
+    status: () => ipcRenderer.invoke('shotref:ai-status'),
+    setKey: key => ipcRenderer.invoke('shotref:ai-set-key', String(key)),
+    clearKey: () => ipcRenderer.invoke('shotref:ai-clear-key'),
+    send: (id, req) => ipcRenderer.invoke('shotref:ai-send', String(id), req),
+    cancel: id => ipcRenderer.send('shotref:ai-cancel', String(id)),
+    onEvent: aiEvents,
+  },
 });

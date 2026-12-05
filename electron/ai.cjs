@@ -1,0 +1,128 @@
+/* The AI assistant's link to Anthropic. Main process only: the page never sees the key and never touches the network; it hands over a
+ * request (system prompt, history, tools) through the preload and gets text deltas and the final message back.
+ * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
+ *
+ * The key is kept with Electron safeStorage (Windows: DPAPI, tied to this Windows user) in userData/shotref-ai.json. Where safeStorage
+ * can't encrypt, the key is not stored at all (the page says so).
+ *
+ * IPC (preload.cjs):
+ *   shotref:ai-status          -> { hasKey, canStore }
+ *   shotref:ai-set-key (key)   -> { ok, error? }      checks the key with one tiny request before keeping it
+ *   shotref:ai-clear-key       -> { ok }
+ *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   events 'shotref:ai-event' { id, type: 'text', text } while it streams
+ *   shotref:ai-cancel (id)
+ * Tests replace the API client with global.__shotrefAiClient (an object with beta.messages.stream and models.retrieve like the SDK's).
+ */
+const { app, ipcMain, safeStorage } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+const MODEL = 'claude-opus-5-5';
+const MAX_TOKENS = 64000;
+const LIMITS = { system: 200000, messages: 400, json: 24 * 1024 * 1024, tools: 40 };
+
+const keyFile = () => path.join(app.getPath('userData'), 'shotref-ai.json');
+let cachedKey; /* undefined: not read yet; null: none */
+function readKey() {
+  if (cachedKey !== undefined) return cachedKey;
+  cachedKey = null;
+  try {
+    const j = JSON.parse(fs.readFileSync(keyFile(), 'utf8'));
+    if (j && typeof j.key === 'string' && safeStorage.isEncryptionAvailable()) cachedKey = safeStorage.decryptString(Buffer.from(j.key, 'base64')) || null;
+  } catch (e) { /* no key yet, or unreadable: none */ }
+  return cachedKey;
+}
+function writeKey(key) {
+  const file = keyFile(), tmp = file + '.tmp-' + process.pid;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify({ key: safeStorage.encryptString(key).toString('base64') }));
+  fs.renameSync(tmp, file);
+  cachedKey = key;
+}
+function clearKey() { cachedKey = null; try { fs.unlinkSync(keyFile()); } catch (e) { /* already gone */ } }
+
+let SDK = null;
+function sdk() { if (!SDK) { const m = require('@anthropic-ai/sdk'); SDK = m.default || m; } return SDK; }
+function client(key) {
+  if (global.__shotrefAiClient) return global.__shotrefAiClient;
+  const Anthropic = sdk();
+  return new Anthropic({ apiKey: key, maxRetries: 2, timeout: 10 * 60 * 1000 });
+}
+
+/* plain words for what went wrong (never the key) */
+function plain(e) {
+  const A = SDK || {}, st = e && e.status;
+  if ((A.AuthenticationError && e instanceof A.AuthenticationError) || st === 401) return { code: 'key', error: 'Anthropic did not accept the API key. Check it in Settings, AI assistant.' };
+  if ((A.PermissionDeniedError && e instanceof A.PermissionDeniedError) || st === 403) return { code: 'key', error: 'This API key is not allowed to use the assistant\'s model.' };
+  if ((A.RateLimitError && e instanceof A.RateLimitError) || st === 429) return { code: 'busy', error: 'Too many requests for this API key just now. Wait a minute and try again.' };
+  if (st === 402 || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at console.anthropic.com.' };
+  if (st === 529 || st === 503) return { code: 'busy', error: 'Anthropic is very busy right now. Try again in a moment.' };
+  if ((A.APIUserAbortError && e instanceof A.APIUserAbortError) || (e && e.name === 'AbortError')) return { code: 'cancelled', error: 'Stopped.' };
+  if ((A.APIConnectionError && e instanceof A.APIConnectionError) || (e && /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network/i.test(String(e.message)))) return { code: 'offline', error: 'Could not reach Anthropic. Check the internet connection.' };
+  if (st === 400) return { code: 'request', error: 'The request was refused (' + String(e && e.message || '').slice(0, 200) + ').' };
+  return { code: 'other', error: 'The assistant ran into a problem (' + String(e && e.message || e || 'unknown').slice(0, 200) + ').' };
+}
+
+/* the page's request, checked: only these fields go out, the model and limits are ours */
+function cleanRequest(req) {
+  if (!req || typeof req !== 'object') throw new Error('bad request');
+  const system = typeof req.system === 'string' ? req.system.slice(0, LIMITS.system) : '';
+  const messages = Array.isArray(req.messages) ? req.messages.slice(-LIMITS.messages) : [];
+  if (!messages.length || messages[0].role !== 'user') throw new Error('the conversation must start with the user');
+  const tools = (Array.isArray(req.tools) ? req.tools : []).slice(0, LIMITS.tools)
+    .filter(t => t && typeof t.name === 'string' && t.input_schema && typeof t.input_schema === 'object')
+    .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
+  if (JSON.stringify(messages).length > LIMITS.json) throw new Error('the conversation is too long');
+  return { system, messages, tools };
+}
+
+const running = new Map(); /* id -> stream (for cancel) */
+async function send(sender, id, req) {
+  const key = readKey();
+  if (!key && !global.__shotrefAiClient) return { ok: false, code: 'nokey', error: 'Add your Anthropic API key in Settings, AI assistant.' };
+  let body;
+  try { body = cleanRequest(req); } catch (e) { return { ok: false, code: 'request', error: 'The request was not valid (' + e.message + ').' }; }
+  const params = {
+    model: MODEL, max_tokens: MAX_TOKENS,
+    thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+    cache_control: { type: 'ephemeral' },
+    system: body.system, messages: body.messages, tools: body.tools,
+  };
+  try {
+    const stream = client(key).beta.messages.stream(params);
+    running.set(id, stream);
+    stream.on('text', delta => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, type: 'text', text: String(delta) }); });
+    const m = await stream.finalMessage();
+    return { ok: true, message: { id: m.id, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } };
+  } catch (e) {
+    console.error('ShotRef AI: request failed', e && e.status, e && e.message);
+    return { ok: false, ...plain(e) };
+  } finally { running.delete(id); }
+}
+
+/* a key is checked with the smallest possible request before it is kept */
+async function setKey(key) {
+  key = typeof key === 'string' ? key.trim() : '';
+  if (!/^sk-ant-[\w-]{20,}$/.test(key)) return { ok: false, error: 'That does not look like an Anthropic API key (it starts with sk-ant-).' };
+  if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'This computer cannot store the key safely, so ShotRef will not keep it.' };
+  try {
+    await client(key).models.retrieve(MODEL); /* free: proves the key works and may use the model */
+  } catch (e) {
+    const p = plain(e);
+    if (p.code === 'key' || p.code === 'offline' || p.code === 'credit') return { ok: false, error: p.error };
+    /* busy or another problem: the key itself may be fine; keep it */
+  }
+  try { writeKey(key); return { ok: true }; }
+  catch (e) { console.error('ShotRef AI: could not store the key', e); return { ok: false, error: 'Could not store the key on this computer.' }; }
+}
+
+function register() {
+  ipcMain.handle('shotref:ai-status', () => ({ hasKey: !!readKey(), canStore: safeStorage.isEncryptionAvailable() }));
+  ipcMain.handle('shotref:ai-set-key', (e, key) => setKey(key));
+  ipcMain.handle('shotref:ai-clear-key', () => { clearKey(); return { ok: true }; });
+  ipcMain.handle('shotref:ai-send', (e, id, req) => send(e.sender, String(id), req));
+  ipcMain.on('shotref:ai-cancel', (e, id) => { const s = running.get(String(id)); if (s) try { s.abort(); } catch (err) { /* already over */ } });
+}
+
+module.exports = { register, MODEL, _cleanRequest: cleanRequest, _plain: plain };

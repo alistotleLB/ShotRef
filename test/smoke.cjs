@@ -15696,3 +15696,155 @@ check('editing: a locked item offers no Move here or Walk here, and keeps its ke
   ok(r.after === r.keys && /locked item/i.test(r.toast), 'removing keys changed a locked item: ' + JSON.stringify(r));
   noErrors(p);
 });
+
+/* ---------------- AI assistant (step 1: the engine, custom models, the conversation loop) ---------------- */
+const BENCH = { name: 'Park bench', category: 'Furniture', parts: [
+  { shape: 'box', size: [1.8, 0.06, 0.45], position: [0, 0.45, 0], color: '#8a5a3c' },
+  { shape: 'box', size: [1.8, 0.4, 0.05], position: [0, 0.7, -0.22], turn: [-10, 0, 0], color: '#8a5a3c' },
+  { shape: 'box', size: [0.06, 0.45, 0.45], position: [-0.8, 0.22, 0], color: '#222222' },
+  { shape: 'box', size: [0.06, 0.45, 0.45], position: [0.8, 0.22, 0], color: '#222222' },
+  { shape: 'cylinder', size: [0.3, 0.3, 0.3], position: [0, 3, 0], glass: true, color: '#aaccee' }] };
+
+check('AI engine: a whole answer of building actions is one undo step, and Ctrl+Z takes it all back', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai, n0 = S.state.objects.length, h0 = S.history.at, out = [];
+    out.push(A.run('set_scene', { duration: 8, light: 'sunset', aspect: '2.39:1' }));
+    out.push(A.run('make_model', B));
+    const kid = (out[1].text.match(/model_id (\S+)\)/) || [])[1];
+    out.push(A.run('add_items', { items: [{ type: 'person', body: 'woman', name: 'Detective', x: 0, z: 0, turn: 180 }, { type: 'car', x: 4, z: -2, turn: 90, police: true }, { type: 'custom', model_id: kid, x: -2, z: 1 }, { type: 'chair', x: -4, z: 0 }] }));
+    out.push(A.run('set_path', { id: 'Detective', points: [{ t: 0, x: 0, z: 0 }, { t: 4, x: 0, z: -5 }], pose: 'walk' }));
+    out.push(A.run('set_camera_move', { keys: [{ t: 0, position: [2, 1.6, 4], aim_item: 'Detective', lens: 35 }, { t: 6, position: [1, 1.6, -1], aim: [0, 1.5, -5], lens: 50 }], feel: 'constant' }));
+    out.push(A.run('add_action', { id: 'Detective', t: 5, pose: 'talk' }));
+    const mid = S.history.at;
+    const changed = A.finish();
+    const det = S.state.objects.find(o => o.name === 'Detective'), kit = S.state.objects.find(o => o.type === 'kit');
+    const res = { out: out.map(o => o.ok + ' ' + o.text), changed, h0, mid, h1: S.history.at, n0, n1: S.state.objects.length, dur: S.state.settings.duration, env: S.state.settings.env, aspect: S.state.settings.aspect,
+      keys: det.keys.length, pose: det.opts.pose, even: det.opts.evenPace, acts: (det.acts || []).length, cam: S.state.camera.keys.length, feel: S.state.camera.feel, police: S.state.objects.find(o => o.type === 'car').opts.police,
+      kitMeshes: S.viewOf(kit.id).meshes, kitGlass: S.viewOf(kit.id).glass, kits: S.state.kits.length };
+    S.undo();
+    res.afterUndo = { n: S.state.objects.length, dur: S.state.settings.duration, kits: (S.state.kits || []).length, cam: S.state.camera.keys.length };
+    return res;
+  }, BENCH);
+  ok(r.out.every(x => x.startsWith('true')), 'a building action failed: ' + JSON.stringify(r.out));
+  ok(r.changed && r.mid === r.h0 && r.h1 === r.h0 + 1, 'not exactly one undo step: ' + JSON.stringify([r.h0, r.mid, r.h1]));
+  ok(r.n1 === r.n0 + 4 && r.dur === 8 && r.env === 'sunset' && r.aspect === '2.39:1', 'scene not built: ' + JSON.stringify(r));
+  ok(r.keys === 2 && r.pose === 'walk' && r.even === true && r.acts === 1 && r.cam === 2 && r.feel === 'constant' && r.police === true, 'paths, actions or camera wrong: ' + JSON.stringify(r));
+  ok(r.kitMeshes === 5 && r.kitGlass === 1 && r.kits === 1, 'custom model not drawn from its 5 parts with 1 glass: ' + JSON.stringify(r));
+  ok(r.afterUndo.n === r.n0 && r.afterUndo.dur !== 8 && r.afterUndo.kits === 0 && r.afterUndo.cam === 0, 'Ctrl+Z did not take the whole answer back: ' + JSON.stringify(r.afterUndo));
+  noErrors(p);
+});
+
+check('AI engine: bad input gets a plain answer the model can act on, and locked items are left alone', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, h0 = S.history.at, n0 = S.state.objects.length;
+    const o = S.state.objects[0]; o.locked = true;
+    const res = {
+      type: A.run('add_items', { items: [{ type: 'dragon', x: 0, z: 0 }] }),
+      far: A.run('add_items', { items: [{ type: 'box', x: 9999, z: 0 }] }),
+      nokit: A.run('add_items', { items: [{ type: 'custom', model_id: 'nope', x: 0, z: 0 }] }),
+      who: A.run('change_items', { items: [{ id: 'Nobody', x: 1 }] }),
+      locked: A.run('change_items', { items: [{ id: o.id, x: 5 }] }),
+      lockedDel: A.run('remove_items', { ids: [o.id] }),
+      late: A.run('set_path', { id: o.id, points: [{ t: 0, x: 0, z: 0 }] }),
+      pose: A.run('add_items', { items: [{ type: 'box', x: 0, z: 0, pose: 'walk' }] }),
+      seatless: A.run('add_items', { items: [{ type: 'person', x: 0, z: 0, pose: 'sit' }] }),
+      parts: A.run('make_model', { name: 'X', parts: [{ shape: 'blob', size: [1, 1, 1], position: [0, 0, 0] }] }),
+      cam: A.run('set_camera', { position: [1, 1, 1], aim: [1, 1, 1] }),
+      tool: A.run('fly_away', {}),
+      script: A.run('add_items', { items: [{ type: 'box', name: '<img src=x onerror="window.__pwned=1">', x: 1, z: 1 }] }),
+    };
+    A.finish(); S.renderOutliner && S.renderOutliner();
+    return { res, n: S.state.objects.length, n0, h: S.history.at, h0, locked: o.base.p, pwned: !!window.__pwned };
+  });
+  for (const k of ['type', 'far', 'nokit', 'who', 'locked', 'lockedDel', 'late', 'pose', 'seatless', 'parts', 'cam', 'tool']) ok(!r.res[k].ok && r.res[k].text.length > 10, k + ' should fail with a message: ' + JSON.stringify(r.res[k]));
+  ok(/dragon/.test(r.res.type.text) && /person, box/.test(r.res.type.text), 'unknown type should list the types: ' + r.res.type.text);
+  ok(/locked/.test(r.res.locked.text) && r.locked[0] !== 5, 'a locked item moved: ' + JSON.stringify(r));
+  ok(r.res.script.ok && r.n === r.n0 + 1 && r.h === r.h0 + 1, 'only the good box should be added, as one step: ' + JSON.stringify(r));
+  await settle(p, 300);
+  ok(!(await p.evaluate(() => !!window.__pwned)), 'an item name ran as page code');
+  noErrors(p);
+});
+
+check('custom models: project only until "Add this to the main objects library", then in My models for every project', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { try { localStorage.removeItem('shotref.kits'); } catch (e) { } });
+  const r1 = await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai;
+    const m = A.run('make_model', B), kid = m.text.match(/model_id (\S+)\)/)[1];
+    A.run('add_items', { items: [{ type: 'custom', model_id: kid, x: 0, z: 2 }] }); A.finish();
+    S.buildAddPanel();
+    const o = S.state.objects.find(q => q.type === 'kit');
+    return { kid, id: o.id, lib: A.kitLibrary().length, tiles: [...document.querySelectorAll('#addArea .addcat')].map(e => e.textContent), labels: S.ctxLabels(o.id), text: S.projectText() };
+  }, BENCH);
+  ok(r1.lib === 0 && r1.tiles.includes('This project') && !r1.tiles.includes('My models'), 'a new model should be in this project only: ' + JSON.stringify(r1.tiles));
+  ok(r1.labels.includes('Add this to the main objects library'), 'the right-click menu lacks "Add this to the main objects library"');
+  const saved = JSON.parse(r1.text);
+  ok(saved.state.kits && saved.state.kits.length === 1 && saved.state.kits[0].parts.length === 5, 'the project file does not carry the recipe');
+  /* the file opens elsewhere with its model */
+  await openFile(p, 'kit.shotref', r1.text);
+  const r2 = await p.evaluate(kid => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'kit'); return { kit: o && o.opts.kit === kid, meshes: o && S.viewOf(o.id).meshes }; }, r1.kid);
+  ok(r2.kit && r2.meshes === 5, 'the reopened file lost its custom model: ' + JSON.stringify(r2));
+  /* add to the library through the menu */
+  const r3 = await p.evaluate(() => {
+    const S = window.__shotref, o = S.state.objects.find(q => q.type === 'kit');
+    S.select(o.id); S.showCtx && S.showCtx(o.id);
+    S.ai.addKitToLibrary(o.opts.kit); S.buildAddPanel();
+    return { lib: S.ai.kitLibrary().length, tiles: [...document.querySelectorAll('#addArea .addcat')].map(e => e.textContent), labels: S.ctxLabels(o.id) };
+  });
+  ok(r3.lib === 1 && r3.tiles.includes('My models') && !r3.tiles.includes('This project'), 'after adding, it should be under My models: ' + JSON.stringify(r3));
+  ok(!r3.labels.includes('Add this to the main objects library'), 'the menu still offers adding it');
+  /* a different project gets it from the library, with its own copy of the recipe */
+  await p.evaluate(() => window.__shotref.loadStarter('street')); await settle(p, 400);
+  const r4 = await p.evaluate(kid => {
+    const S = window.__shotref; S.buildAddPanel();
+    const tile = [...document.querySelectorAll('#addArea .tile')].find(b => b.textContent === 'Park bench');
+    const o = S.ai.addKitItem(kid, [3, 0, 3]);
+    return { tile: !!tile, kits: (S.state.kits || []).map(k => k.id), item: o && o.opts.kit, meshes: o && S.viewOf(o.id).meshes };
+  }, r1.kid);
+  ok(r4.tile && r4.kits.includes(r1.kid) && r4.item === r1.kid && r4.meshes === 5, 'a library model did not add to another project with its recipe: ' + JSON.stringify(r4));
+  noErrors(p);
+});
+
+check('AI agent: runs the tool loop with a stand-in for the API, answers every call, and makes one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, h0 = S.history.at, seen = [];
+    let round = 0;
+    const send = async req => {
+      seen.push(JSON.parse(JSON.stringify(req.messages)));
+      round++;
+      if (round === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: '', signature: 'sig1' }, { type: 'text', text: 'Building. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Ana', x: 0, z: 0 }] } }, { type: 'tool_use', id: 'tu2', name: 'add_items', input: { items: [{ type: 'unicorn', x: 0, z: 0 }] } }] } };
+      if (round === 2) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu3', name: 'set_camera', input: { position: [0, 1.6, 4], aim_item: 'Ana', lens: 50 } }] } };
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done: Ana stands in the middle.' }] } };
+    };
+    const ag = S.ai.agentWith(send);
+    const res = await ag.ask('one woman in the middle, medium shot');
+    return { res, h0, h1: S.history.at, msgs: ag.messages, seen: seen.length, first: seen[0][0].content.map(b => b.type + ':' + (b.text || '').slice(0, 14)), ana: S.state.objects.some(o => o.name === 'Ana'), lens: S.state.camera.base.f };
+  });
+  ok(r.res.ok && /Ana stands/.test(r.res.text) && r.res.built, 'the answer did not finish: ' + JSON.stringify(r.res));
+  ok(r.seen === 3 && r.h1 === r.h0 + 1 && r.ana && r.lens === 50, 'loop or undo step wrong: ' + JSON.stringify({ seen: r.seen, h0: r.h0, h1: r.h1, ana: r.ana, lens: r.lens }));
+  ok(r.first[0].startsWith('text:Current scene'), 'the scene should go first in the user message: ' + JSON.stringify(r.first));
+  const m = r.msgs, res1 = m[2].content;
+  ok(m[1].role === 'assistant' && m[1].content[0].type === 'thinking' && m[1].content[0].signature === 'sig1', 'assistant content must go back unchanged');
+  ok(m[2].role === 'user' && res1.length === 2 && res1[0].tool_use_id === 'tu1' && !res1[0].is_error && res1[1].tool_use_id === 'tu2' && res1[1].is_error === true, 'both calls must be answered in one message, the bad one as an error: ' + JSON.stringify(res1));
+  /* a failed request keeps what was built as one step and says so plainly */
+  const r2 = await p.evaluate(async () => {
+    const S = window.__shotref, h0 = S.history.at; let n = 0;
+    const ag = S.ai.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'add_items', input: { items: [{ type: 'box', x: 1, z: 1 }] } }] } } : { ok: false, code: 'offline', error: 'Could not reach Anthropic. Check the internet connection.' }));
+    const res = await ag.ask('a box'); return { res, step: S.history.at - h0 };
+  });
+  ok(!r2.res.ok && r2.res.code === 'offline' && r2.res.built && r2.step === 1, 'a failed request should keep the work as one step: ' + JSON.stringify(r2));
+  noErrors(p);
+});
+
+check('AI assistant: not offered on the web page (no network there), and Settings has no AI section', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => { const S = window.__shotref; return { on: S.ai.hasFeature('assistant'), send: await S.ai.agent().ask('hi') }; });
+  ok(r.on === false && !r.send.ok && r.send.code === 'unavailable', 'the web page should not have the assistant: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.ai.openSettings());
+  await settle(p, 200);
+  ok(!(await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].some(e => e.textContent === 'AI assistant'))), 'Settings shows an AI section on the web');
+  noErrors(p);
+});

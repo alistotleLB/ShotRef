@@ -17,6 +17,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "electron-updater": "^6.8.11"
   },
   "private": true,

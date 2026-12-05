@@ -1,0 +1,305 @@
+/* Runs the AI assistant's building actions (tools.js) against the scene. Import-free apart from kits.js: main.js hands in `host`.
+ * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
+ *
+ *   const eng = createEngine(host)
+ *   eng.run(name, input) -> { ok, text, changed }   one tool call; text is what the model reads back (never put into the page as markup)
+ *   eng.finish()         -> bool                     after all the calls of one answer: one undo step if anything changed
+ *
+ * The engine edits `state` directly (plain JSON), never through the UI functions: no toasts, no placing mode. host.commit() then
+ * rebuilds the views and makes the undo step, so Ctrl+Z takes a whole answer back.
+ *
+ * host: { state (getter), CATALOG, BODIES, POSES: {key: {label, seat?, loco?}}, ENVS: [keys], ASPECTS: [keys], SHIRTS,
+ *         makeObject(type, p), nextName(label), uid(), clone, sitPose(p), fps(), duration(),
+ *         setEnv(k), projectKit(kit), seat(person, item, pose) -> string|null, poseAt(person, pose, t),
+ *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
+ *         sceneText() -> string, busy() -> string|null, commit(), describe(o) }
+ */
+import { normalizeKit, kitSize } from '../kits.js';
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const fin = v => typeof v === 'number' && Number.isFinite(v);
+const r4 = v => Math.round(v * 1e4) / 1e4;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const HEX = /^#[0-9a-f]{6}$/i;
+const REACH = 500; /* metres from the middle: anything further is a mistake */
+const okColor = c => typeof c === 'string' && HEX.test(c.trim());
+const vec3 = v => Array.isArray(v) && v.length === 3 && v.every(fin);
+const fmt = v => String(r4(v));
+const where = p => fmt(p[0]) + ', ' + fmt(p[1]) + ', ' + fmt(p[2]);
+
+class InputError extends Error {}
+const bad = msg => { throw new InputError(msg); };
+
+export function createEngine(host) {
+  let dirty = false;
+  const S = () => host.state;
+  /* an item by id, or by exact name (case-insensitive) when no id matches */
+  function find(ref, what = 'item') {
+    if (typeof ref !== 'string' || !ref.trim()) bad('Give the ' + what + "'s id or name.");
+    const objs = S().objects, r = ref.trim();
+    const o = objs.find(x => x.id === r) || objs.find(x => x.name.toLowerCase() === r.toLowerCase());
+    if (!o) bad('There is no ' + what + ' "' + r + '". Call look_at_scene for the ids.');
+    return o;
+  }
+  const yawOf = v => r4(((v % 360) + 540) % 360 - 180);
+  function place(x, z, y) {
+    if (!fin(x) || !fin(z)) bad('x and z must be numbers (metres).');
+    if (Math.abs(x) > REACH || Math.abs(z) > REACH) bad('That place is more than ' + REACH + ' m from the middle.');
+    return [r4(x), fin(y) ? r4(clamp(y, -50, 200)) : 0, r4(z)];
+  }
+  function scaleOf(s) {
+    if (fin(s)) s = [s, s, s];
+    if (!vec3(s)) bad('scale must be a number or [x, y, z].');
+    return s.map(v => r4(clamp(Math.abs(v), 0.01, 100)));
+  }
+  /* the look and pose fields shared by add_items and change_items */
+  function applyLook(o, it) {
+    const person = o.type === 'person';
+    if (it.name != null) { if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.'); o.name = it.name.trim().slice(0, 60); }
+    if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
+    if (it.scale != null) { o.base.s = scaleOf(it.scale); for (const k of o.keys) k.s = o.base.s.slice(); }
+    if (person) {
+      if (it.body != null) {
+        const b = host.BODIES[it.body]; if (!b) bad('body must be man, woman or child.');
+        Object.assign(o.opts, { body: it.body, height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
+        if (it.shirt == null && it.color == null) o.color = b.color;
+      }
+      if (it.height != null) { if (!fin(it.height)) bad('height must be metres.'); o.opts.height = r4(clamp(it.height, 0.8, 2.2)); }
+      for (const [k, f] of [['shirt', null], ['trousers', 'pants'], ['hair', 'hair'], ['skin', 'skin']]) {
+        if (it[k] == null) continue;
+        if (!okColor(it[k])) bad(k + ' must be #rrggbb.');
+        if (f) o.opts[f] = it[k].trim().toLowerCase(); else o.color = it[k].trim().toLowerCase();
+      }
+      if (it.pose != null) {
+        const p = host.POSES[it.pose]; if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
+        const seated = host.sitPose(it.pose);
+        if (seated && !o.opts.seated) bad('"' + it.pose + '" needs a seat: use seat_person.');
+        o.opts.pose = it.pose; if (!seated) o.opts.seated = null;
+      }
+      if (it.looks_at != null) {
+        if (it.looks_at === '' ) delete o.opts.lookAt;
+        else if (it.looks_at === 'camera') o.opts.lookAt = 'camera';
+        else { const t = find(it.looks_at, 'thing to look at'); if (t.id === o.id) bad('A person cannot look at themselves.'); o.opts.lookAt = t.id; }
+      }
+    } else for (const k of ['body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + ' is for people only.');
+    if (it.convertible != null || it.police != null) {
+      if (o.type !== 'car') bad('convertible and police are for cars only.');
+      if (it.convertible != null) { o.opts.convertible = !!it.convertible; o.opts.cockpit = 1; }
+      if (it.police != null) o.opts.police = !!it.police;
+    }
+    if (it.light != null) { if (o.type !== 'trafficlight' || !['red', 'amber', 'green'].includes(it.light)) bad('light is red, amber or green, for traffic lights.'); o.opts.light = it.light; }
+  }
+
+  const tools = {
+    look_at_scene: () => host.sceneText(),
+
+    add_items({ items }) {
+      if (!Array.isArray(items) || !items.length) bad('items must be a list.');
+      const made = [];
+      for (const it of items.slice(0, 60)) {
+        if (!isObj(it)) bad('Each item must be an object.');
+        let type = it.type, kit = null;
+        if (type === 'custom' || type === 'kit') {
+          kit = (S().kits || []).find(k => k.id === it.model_id);
+          if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id.');
+          type = 'kit';
+        } else if (!host.CATALOG[type] || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
+        const o = host.makeObject(type, place(it.x, it.z, it.y));
+        if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
+        if (type === 'person') {
+          const b = host.BODIES[it.body] || host.BODIES.man, n = S().objects.filter(q => q.type === 'person' && (q.opts.body || 'man') === (it.body || 'man')).length;
+          Object.assign(o.opts, { body: host.BODIES[it.body] ? it.body : 'man', height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
+          o.color = n ? host.SHIRTS[(n + 2) % host.SHIRTS.length] : b.color; o.name = host.nextName(b.label);
+          if (it.y == null) o.base.p[1] = 0;
+        }
+        if (kit) { o.opts.kit = kit.id; o.name = host.nextName(kit.name); }
+        if (type === 'mark') { o.opts.letter = String.fromCharCode(65 + (S().objects.filter(q => q.type === 'mark').length % 26)); o.name = 'Mark ' + o.opts.letter; }
+        if (it.y != null) o.opts.free = true;
+        const { body, ...rest } = it; void body;
+        S().objects.push(o); dirty = true;
+        try { applyLook(o, rest); } catch (e) { S().objects.splice(S().objects.indexOf(o), 1); throw e; }
+        made.push(o);
+      }
+      return 'Added ' + made.map(o => o.name + ' (id ' + o.id + ') at ' + where(o.base.p)).join('; ') + '.';
+    },
+
+    change_items({ items }) {
+      if (!Array.isArray(items) || !items.length) bad('items must be a list.');
+      const out = [];
+      for (const it of items.slice(0, 60)) {
+        if (!isObj(it)) bad('Each item must be an object.');
+        const o = find(it.id);
+        if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
+        if (it.x != null || it.z != null || it.y != null) {
+          const cur = o.base.p, p = place(it.x != null ? it.x : cur[0], it.z != null ? it.z : cur[2], it.y != null ? it.y : cur[1]);
+          if (it.y == null) p[1] = cur[1];
+          const d = [p[0] - cur[0], p[1] - cur[1], p[2] - cur[2]];
+          o.base.p = p; for (const k of o.keys) k.p = k.p.map((v, i) => r4(v + d[i])); /* the whole path moves with it */
+          if (it.y != null) o.opts.free = true;
+        }
+        if (fin(it.turn)) { const y = yawOf(it.turn), d = y - o.base.r[1]; o.base.r = [o.base.r[0], y, o.base.r[2]]; for (const k of o.keys) k.r = [k.r[0], r4(k.r[1] + d), k.r[2]]; }
+        if (it.visible != null) o.visible = !!it.visible;
+        applyLook(o, it);
+        dirty = true; out.push(o.name);
+      }
+      return 'Changed ' + out.join(', ') + '.';
+    },
+
+    remove_items({ ids }) {
+      if (!Array.isArray(ids) || !ids.length) bad('ids must be a list.');
+      const gone = ids.map(r => find(r)), set = new Set(gone.map(o => o.id)), st = S();
+      for (const o of gone) if (o.locked) bad(o.name + ' is locked by the user: ask before deleting it.');
+      st.objects = st.objects.filter(o => !set.has(o.id));
+      for (const o of st.objects) {
+        if (set.has(o.parent)) { delete o.parent; }
+        if (o.opts && set.has(o.opts.seated)) { o.opts.seated = null; if (host.sitPose(o.opts.pose)) o.opts.pose = 'stand'; }
+        if (o.opts && set.has(o.opts.lookAt)) delete o.opts.lookAt;
+      }
+      if (set.has(st.camera.lookAtId)) st.camera.lookAtId = null;
+      if (set.has(st.camera.mount)) st.camera.mount = null;
+      dirty = true;
+      return 'Removed ' + gone.map(o => o.name).join(', ') + '.';
+    },
+
+    seat_person({ person, on, pose }) {
+      const p = find(person, 'person'), item = find(on, 'seat');
+      if (p.type !== 'person') bad(p.name + ' is not a person.');
+      if (pose != null && pose !== 'sit' && pose !== 'drive') bad('pose is sit or drive.');
+      host.commitViews(); /* seats are read from the drawn items */
+      const msg = host.seat(p, item, pose || 'sit');
+      if (msg) bad(msg);
+      dirty = true;
+      return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
+    },
+
+    set_path({ id, points, pose, even_pace }) {
+      const o = find(id);
+      if (o.locked) bad(o.name + ' is locked by the user.');
+      if (!Array.isArray(points)) bad('points must be a list.');
+      const end = host.duration(), fps = host.fps();
+      if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return o.name + ' stays still now.'; }
+      const pts = points.slice(0, 40).map(q => {
+        if (!isObj(q) || !fin(q.t)) bad('Each point needs t (seconds), x and z.');
+        if (q.t < 0 || q.t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
+        return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : o.base.p[1]), turn: q.turn };
+      }).sort((a, b) => a.t - b.t);
+      for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
+      if (!fin(points[0].y)) for (const q of pts) q.p[1] = o.base.p[1];
+      const r0 = o.base.r;
+      o.keys = pts.map(q => ({ t: q.t, p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }));
+      o.base = { p: pts[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
+      if (o.type === 'person') {
+        if (pose != null) { const P = host.POSES[pose]; if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
+        if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
+        o.opts.faceTravel = true;
+      } else if (pose != null) bad('pose is for people only.');
+      dirty = true;
+      return o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.';
+    },
+
+    add_action({ id, t, pose }) {
+      const o = find(id, 'person');
+      if (o.type !== 'person') bad(o.name + ' is not a person.');
+      if (!host.POSES[pose]) bad('Unknown pose "' + pose + '".');
+      if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
+      host.poseAt(o, pose, t); dirty = true;
+      return o.name + ' ' + (t < 0.5 / host.fps() ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.';
+    },
+
+    make_model({ name, category, parts }) {
+      if (!Array.isArray(parts) || !parts.length) bad('parts must be a list.');
+      const raw = { name, cat: category, parts: parts.map(q => isObj(q) ? { shape: q.shape, size: q.size, p: q.position, r: q.turn, color: q.color, glass: q.glass } : null) };
+      const kit = normalizeKit(raw, { id: 'k' + host.uid() });
+      if (!kit) bad('None of the parts could be used: each needs shape, size [x, y, z] and position [x, y, z].');
+      kit.id = 'k' + host.uid(); /* never the model's own id */
+      const k = host.projectKit(kit), z = kitSize(k), dropped = parts.length - k.parts.length;
+      dirty = true;
+      return 'Made "' + k.name + '" (model_id ' + k.id + '): ' + k.parts.length + ' parts' + (dropped > 0 ? ' (' + dropped + ' left out: bad shape or size)' : '') + ', ' + fmt(z.w) + ' m wide, ' + fmt(z.d) + ' m deep, ' + fmt(z.h) + ' m tall. Add it with add_items type "custom".';
+    },
+
+    set_camera({ position, aim, aim_item, lens, roll }) {
+      const c = S().camera, b = camPose({ position, aim, aim_item, lens, roll }, host.evalCamRaw());
+      c.keys = []; c.base = b; c.lookAtId = null; c.follow = false; c.mount = null;
+      dirty = true;
+      return 'Camera at ' + where(b.p) + ', aiming at ' + where(b.tg) + ', ' + fmt(b.f) + ' mm.';
+    },
+
+    set_camera_move({ keys, feel }) {
+      if (!Array.isArray(keys) || keys.length < 2) bad('A move needs at least 2 keys.');
+      const end = host.duration(), fps = host.fps(), c = S().camera;
+      let prev = host.evalCamRaw();
+      const list = keys.slice(0, 12).map(k => {
+        if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
+        const pose = camPose(k, prev); prev = pose;
+        return { t: Math.round(k.t * fps) / fps, ...pose };
+      }).sort((a, b) => a.t - b.t);
+      for (let i = 1; i < list.length; i++) if (list[i].t - list[i - 1].t < 0.5 / fps) bad('Two keys share the time ' + fmt(list[i].t) + ' s.');
+      for (const k of list) delete k.fd;
+      if (feel != null && !['constant', 'gentle', 'strong'].includes(feel)) bad('feel is constant, gentle or strong.');
+      c.keys = list; c.base = { ...list[0] }; delete c.base.t; c.lookAtId = null; c.follow = false; c.mount = null;
+      if (feel) c.feel = feel;
+      dirty = true;
+      return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s.';
+    },
+
+    set_scene({ duration, light, aspect }) {
+      const st = S(), out = [];
+      if (duration != null) {
+        if (!fin(duration)) bad('duration is seconds.');
+        st.settings.duration = r4(clamp(duration, 1, 120)); out.push('length ' + fmt(st.settings.duration) + ' s');
+      }
+      if (light != null) { if (!host.ENVS.includes(light)) bad('light is one of ' + host.ENVS.join(', ') + '.'); host.setEnv(light); out.push(light + ' light'); }
+      if (aspect != null) { if (!host.ASPECTS.includes(aspect)) bad('aspect is one of ' + host.ASPECTS.join(', ') + '.'); st.settings.aspect = aspect; out.push(aspect + ' frame'); }
+      if (!out.length) bad('Give duration, light or aspect.');
+      dirty = true;
+      return 'Scene: ' + out.join(', ') + '.';
+    },
+
+    add_shot({ name, copy }) {
+      const st = S();
+      host.ensureShots(); host.syncShot();
+      const cur = host.activeShot(), cam = host.clone(st.camera);
+      if (!copy) { const b = host.evalCamRaw(); cam.base = { p: b.p.slice(), tg: b.tg.slice(), f: b.f, roll: b.roll, fd: b.fd }; cam.keys = []; }
+      const used = new Set(st.shots.map(s => s.name));
+      let nm = typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : '';
+      if (!nm) { let n = st.shots.length + 1; while (used.has('Shot ' + n)) n++; nm = 'Shot ' + n; }
+      const s = { id: host.uid(), name: nm, camera: cam, duration: st.settings.duration };
+      st.shots.splice(st.shots.indexOf(cur) + 1, 0, s);
+      host.loadShot(s); dirty = true;
+      return 'Added "' + nm + '" (now the current shot, ' + st.shots.length + ' shots in all).';
+    },
+  };
+
+  /* a camera pose from a tool's position / aim / aim_item / lens / roll; prev fills what is left out */
+  function camPose(k, prev) {
+    if (!vec3(k.position)) bad('position must be [x, y, z].');
+    const p = k.position.map(v => r4(clamp(v, -REACH, REACH)));
+    let tg;
+    if (k.aim_item != null) tg = host.aimPoint(find(k.aim_item, 'item to aim at'));
+    else if (vec3(k.aim)) tg = k.aim.slice();
+    else tg = prev.tg.slice();
+    tg = tg.map(v => r4(clamp(v, -REACH, REACH)));
+    if (Math.hypot(tg[0] - p[0], tg[1] - p[1], tg[2] - p[2]) < 0.05) bad('The camera cannot aim at its own position.');
+    const f = k.lens != null ? (fin(k.lens) ? r4(clamp(k.lens, 8, 600)) : bad('lens is in mm.')) : prev.f;
+    const roll = k.roll != null ? (fin(k.roll) ? r4(clamp(k.roll, -90, 90)) : bad('roll is degrees.')) : (prev.roll || 0);
+    return { p, tg, f, roll, fd: r4(Math.hypot(tg[0] - p[0], tg[1] - p[1], tg[2] - p[2])) };
+  }
+
+  return {
+    run(name, input) {
+      const why = host.busy();
+      if (why) return { ok: false, text: why, changed: false };
+      const fn = tools[name];
+      if (!fn) return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
+      try { return { ok: true, text: fn(isObj(input) ? input : {}), changed: dirty }; }
+      catch (e) {
+        if (e instanceof InputError) return { ok: false, text: e.message, changed: dirty };
+        console.error('ShotRef AI: ' + name + ' failed', e);
+        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + ').', changed: dirty };
+      }
+    },
+    /* after one answer's calls: one undo step if anything changed */
+    finish() { const d = dirty; dirty = false; if (d) host.commit(); return d; },
+    get dirty() { return dirty; },
+  };
+}

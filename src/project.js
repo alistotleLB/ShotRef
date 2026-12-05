@@ -10,6 +10,7 @@
  */
 import { cleanClouds } from './sky.js';
 import { NATURAL_MAX } from './motion.js';
+import { normalizeKitList } from './kits.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
@@ -228,6 +229,9 @@ export function normalizeProject(raw, defaults = {}) {
   ss.motionBlur = ss.motionBlur === true;
   /* clouds: read from the raw file, so an old file opens clear instead of taking the new-scene Few */
   ss.clouds = cleanClouds(isObj(src.settings) ? src.settings.clouds : undefined);
+
+  /* custom models (kits.js): the project's own recipes; an item that names a recipe that is gone keeps its id and draws a stand-in */
+  if ('kits' in src) st.kits = normalizeKitList(src.kits);
 
   /* location photo */
   if ('plate' in src) st.plate = isObj(src.plate) && typeof src.plate.asset === 'string' ? src.plate : null;

@@ -1,0 +1,161 @@
+/* The building actions the AI assistant may call (Claude tool definitions). Pure data, import-free.
+ * engine.js runs them; design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
+ * Units: metres, degrees, seconds. +Y is up, the floor is y 0. "turn" is the heading in degrees: 0 faces +Z, 90 faces +X.
+ * Every input is checked again in engine.js (the model's JSON is never trusted).
+ */
+const V3 = d => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: d });
+const COLOR = { type: 'string', description: 'Colour as #rrggbb' };
+
+/* the fields an item can be given when it is added or changed */
+const ITEM_FIELDS = {
+  name: { type: 'string', description: 'A short name people will see in the Items list, e.g. "Detective" or "Red car".' },
+  x: { type: 'number', description: 'Metres, left/right.' },
+  z: { type: 'number', description: 'Metres, towards/away (+Z is the default camera side).' },
+  y: { type: 'number', description: 'Metres above the floor. Leave out: things stand on the floor or on what is under them.' },
+  turn: { type: 'number', description: 'Heading in degrees. 0 faces +Z, 90 faces +X, 180 faces -Z.' },
+  scale: { anyOf: [{ type: 'number' }, V3('x, y, z scale')], description: 'Size factor (1 = normal). A number scales evenly.' },
+  color: COLOR,
+  body: { type: 'string', enum: ['man', 'woman', 'child'], description: 'People only.' },
+  height: { type: 'number', description: 'People only: height in metres (0.8 to 2.2).' },
+  pose: { type: 'string', description: 'People only: one of the poses listed by look_at_scene (stand, walk, run, sit, drive, talk, point, ...). Seated poses need seat_person.' },
+  shirt: { ...COLOR, description: 'People only: top colour.' },
+  trousers: { ...COLOR, description: 'People only: trousers colour.' },
+  hair: { ...COLOR, description: 'People only: hair colour.' },
+  skin: { ...COLOR, description: 'People only: skin colour.' },
+  looks_at: { type: 'string', description: 'People only: id or name of what they look at, "camera", or "" to look ahead.' },
+  convertible: { type: 'boolean', description: 'Cars only: open top.' },
+  police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof.' },
+  light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },
+};
+
+export const AI_TOOLS = [
+  {
+    name: 'look_at_scene',
+    description: 'Read the whole scene as text: settings, every item with its id, place, heading, size, pose and path, the camera and its move, the shots, this project\'s custom models, and the catalogue of item types and poses. Call it before changing an existing scene.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'add_items',
+    description: 'Add people and objects to the scene. type is a catalogue type from look_at_scene (person, car, table, wall, tree, ...) or "custom" with model_id from make_model. People face +Z at turn 0. Returns the new ids.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array', minItems: 1, maxItems: 60,
+          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned.' }, ...ITEM_FIELDS }, required: ['type', 'x', 'z'] },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'change_items',
+    description: 'Change items that are already in the scene (by id or exact name). Only the fields given change. Moving an item that has a path moves its whole path.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        items: { type: 'array', minItems: 1, maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, visible: { type: 'boolean' }, ...ITEM_FIELDS }, required: ['id'] } },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'remove_items',
+    description: 'Delete items (by id or exact name).',
+    input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' }, minItems: 1 } }, required: ['ids'] },
+  },
+  {
+    name: 'seat_person',
+    description: 'Sit a person on a chair, sofa, bed or in a car seat (custom models have no seats) (a car\'s riders ride along with it). pose "drive" puts them at the wheel. This replaces any path they had.',
+    input_schema: {
+      type: 'object',
+      properties: { person: { type: 'string', description: 'id or name' }, on: { type: 'string', description: 'id or name of the seat item' }, pose: { type: 'string', enum: ['sit', 'drive'] } },
+      required: ['person', 'on'],
+    },
+  },
+  {
+    name: 'set_path',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars drive along the path. Give one point to just hold a place; an empty list removes the path.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        points: {
+          type: 'array', maxItems: 40,
+          items: { type: 'object', properties: { t: { type: 'number' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['t', 'x', 'z'] },
+        },
+        pose: { type: 'string', description: 'People only: the pose while moving, usually walk or run.' },
+        even_pace: { type: 'boolean', description: 'People only: one steady speed between points (default true).' },
+      },
+      required: ['id', 'points'],
+    },
+  },
+  {
+    name: 'add_action',
+    description: 'A person changes pose at a moment in the shot (e.g. stands, then starts talking at 2 s). At t 0 it sets their starting pose.',
+    input_schema: { type: 'object', properties: { id: { type: 'string' }, t: { type: 'number' }, pose: { type: 'string' } }, required: ['id', 't', 'pose'] },
+  },
+  {
+    name: 'make_model',
+    description: 'Make a new custom model for something the catalogue does not have (a bench, a kiosk, a boat, a microphone stand, ...) out of simple parts. Item space: metres, +Y up, the front faces +Z, the model is centred on x 0, z 0; it is stood on the floor for you. Each part: shape, size [x, y, z] (its full width, height and depth before turning; a cylinder\'s height is size y; a torus lies flat), position [x, y, z] of its centre, optional turn [x, y, z] in degrees and colour. Use real-world sizes and enough parts to read clearly in silhouette (usually 4 to 30). The model belongs to this project only. Returns model_id for add_items with type "custom".',
+    input_schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        category: { type: 'string', enum: ['Props', 'Furniture', 'Vehicles', 'Nature', 'Buildings', 'Shapes'] },
+        parts: {
+          type: 'array', minItems: 1, maxItems: 80,
+          items: {
+            type: 'object',
+            properties: {
+              shape: { type: 'string', enum: ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'torus', 'wedge'], description: 'wedge: a ramp, full height at the back (-Z), sloping down to the front (+Z).' },
+              size: V3('width, height, depth in metres'), position: V3('centre in metres'), turn: V3('degrees about x, y, z'), color: COLOR,
+              glass: { type: 'boolean', description: 'See-through glass (windows).' },
+            },
+            required: ['shape', 'size', 'position'],
+          },
+        },
+      },
+      required: ['name', 'parts'],
+    },
+  },
+  {
+    name: 'set_camera',
+    description: 'A still camera: where it stands, what it aims at (a point, or an item: its middle) and the lens in mm (full frame: 14 very wide, 24 wide, 35 natural, 50 normal, 85 portrait, 135+ long). Removes any camera move. Eye level is about 1.6 m.',
+    input_schema: {
+      type: 'object',
+      properties: { position: V3('x, y, z in metres'), aim: V3('the point it looks at'), aim_item: { type: 'string', description: 'id or name: aim at this item instead of a point' }, lens: { type: 'number' }, roll: { type: 'number', description: 'Dutch angle in degrees' } },
+      required: ['position'],
+    },
+  },
+  {
+    name: 'set_camera_move',
+    description: 'A camera move: the camera passes through each key at its time (dolly, truck, crane, orbit, push in, pull out, ...). 2 to 12 keys; the first at 0 s, the last at or before the shot\'s end. feel: constant (steady speed), gentle (eases in and out, the default) or strong.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        keys: {
+          type: 'array', minItems: 2, maxItems: 12,
+          items: { type: 'object', properties: { t: { type: 'number' }, position: V3('x, y, z'), aim: V3('point it looks at'), aim_item: { type: 'string' }, lens: { type: 'number' }, roll: { type: 'number' } }, required: ['t', 'position'] },
+        },
+        feel: { type: 'string', enum: ['constant', 'gentle', 'strong'] },
+      },
+      required: ['keys'],
+    },
+  },
+  {
+    name: 'set_scene',
+    description: 'Shot length, light and frame shape. light: studio, day, overcast, sunset or night. aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9.',
+    input_schema: {
+      type: 'object',
+      properties: { duration: { type: 'number', description: 'Seconds (1 to 120)' }, light: { type: 'string', enum: ['studio', 'day', 'overcast', 'sunset', 'night'] }, aspect: { type: 'string' } },
+    },
+  },
+  {
+    name: 'add_shot',
+    description: 'Start another shot of the same action (another camera on the same scene), made the current one. copy true keeps the current camera move; otherwise it starts from the current framing with no move. Then use set_camera or set_camera_move for it.',
+    input_schema: { type: 'object', properties: { name: { type: 'string' }, copy: { type: 'boolean' } } },
+  },
+];
+
+export const AI_TOOL_NAMES = AI_TOOLS.map(t => t.name);
