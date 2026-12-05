@@ -19,6 +19,7 @@ const SVG = {
   send: 'M8 13V3M4 7l4-4 4 4',
   stop: 'M5 5h6v6H5z',
   undo: 'M5 4L2 7l3 3M2 7h7a4 4 0 0 1 0 8H7',
+  play: 'M5 3.5v9l7.5-4.5z',
   warn: 'M8 2l6.5 11.5h-13zM8 6.5v3M8 11.6v.1',
 };
 const NS = 'http://www.w3.org/2000/svg';
@@ -76,7 +77,7 @@ export function createAssistantUI(host) {
   const { agent, ai } = host;
   let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = null /* the photo waiting in the box */, project = host.projectKey();
   let run = null; /* the answer being built: { list, count } */
-  let wasBlocked = false, busyTimer = null, resetAfter = false;
+  let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = false;
 
   /* ---- launcher (top bar) ---- */
   const lText = el('span', { text: 'Assistant' }), lIcon = icon('chat'), lDot = el('span.aiDot', { hidden: true, 'aria-hidden': 'true' });
@@ -114,7 +115,7 @@ export function createAssistantUI(host) {
   /* ---- open, hide ---- */
   async function show() {
     pop.hidden = false; open = true; unseen = false; place(); paintLauncher();
-    if (view !== 'chat') await setView(); /* a key saved in Settings meanwhile */
+    if (!agent.busy) await setView(); /* a key saved or removed in Settings meanwhile */
     if (view === 'chat') setTimeout(() => box.focus(), 0);
   }
   function hide() { open = false; pop.hidden = true; paintLauncher(); if (pop.contains(document.activeElement)) launcher.focus(); }
@@ -123,10 +124,11 @@ export function createAssistantUI(host) {
   /* setup (no key) or the chat */
   async function setView() {
     const st = await ai.status();
-    if (!st.hasKey) return showSetup(st);
+    if (!st.hasKey) { if (view !== 'setup') showSetup(st); return; }
     if (view === 'chat') return;
     view = 'chat'; body.replaceChildren(thread); comp.hidden = false;
     if (!thread.childElementCount) emptyState();
+    else if (thread.querySelector('.aiMe')) { ctx.textContent = host.contextLine(); ctx.hidden = false; }
   }
 
   function showSetup(st) {
@@ -214,16 +216,18 @@ export function createAssistantUI(host) {
     L.now.remove();
     const stopped = !res.ok && (res.code === 'cancelled' || res.code === 'rounds' || res.built);
     L.head.textContent = stopped ? 'Stopped' : res.built ? 'Built' : 'Not built';
-    L.sub.textContent = res.built ? L.done + (L.done === 1 ? ' change' : ' changes') + ' · one undo step' : 'nothing changed';
-    if (res.built && agent.lastStep != null && !moved) {
-      const step = agent.lastStep;
+    const step = res.built && !moved ? agent.lastStep : null, n = L.done + (L.done === 1 ? ' change' : ' changes');
+    L.sub.textContent = !res.built ? 'nothing changed' : step != null ? n + ' · one undo step' : n;
+    if (step != null) {
       const u = el('button.aiQuiet', { type: 'button', on: { click: () => { if (!agent.busy && host.historyAt() === step) { host.undo(); refreshUndo(); box.focus(); } } } }, icon('undo'), 'Undo this');
-      u.dataset.step = '1'; u._step = step;
-      L.ft.append(u); L.ft.hidden = false; refreshUndo();
+      u.dataset.undo = '1'; u._step = step;
+      L.ft.append(u);
     }
+    if (res.built && !moved && host.play) L.ft.append(el('button.aiQuiet', { type: 'button', title: 'Play the shot from the start', on: { click: () => host.play() } }, icon('play'), 'Play'));
+    L.ft.hidden = !L.ft.childElementCount; refreshUndo();
   }
   function refreshUndo() {
-    for (const u of thread.querySelectorAll('.aiFt button')) {
+    for (const u of thread.querySelectorAll('.aiFt button[data-undo]')) {
       const ok = !agent.busy && host.historyAt() === u._step;
       u.disabled = !ok; u.title = ok ? 'Undo everything this answer built' : agent.busy ? 'Wait for this answer to finish' : 'Undo the later changes first';
     }
@@ -244,24 +248,29 @@ export function createAssistantUI(host) {
     const p = el('p', { text: (text ? text + ' ' : '') + (res.code === 'refusal' ? '' : changed.trim()) });
     const btns = el('div.aiBtns');
     const card = el('div.aiErr', { role: 'alert' }, el('b', null, icon('warn'), title), p, btns);
-    const tryBtn = label => el('button.aiLine', { type: 'button', on: { click: () => { stopCountdown(); card.remove(); again(); } } }, label);
+    const tryBtn = label => el('button.aiLine', { type: 'button', on: { click: () => { if (agent.busy) return; stopCountdown(); card.remove(); again(); } } }, label);
     if (res.code === 'credit') btns.append(el('button.aiLine', { type: 'button', on: { click: () => ai.open('billing') } }, 'Add credit'), tryBtn('Try again'));
     else if (res.code === 'key' || res.code === 'nokey') btns.append(el('button.aiLine', { type: 'button', on: { click: () => host.openSettings() } }, 'Open Settings'), tryBtn('Try again'));
     else if (res.code === 'busy') {
       let n = 20; const t = el('span', { text: '20' });
       p.replaceChildren('Trying again in ', t, ' s.', res.built ? changed : ''); btns.append(tryBtn('Try now'));
-      busyTimer = setInterval(() => { n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); card.remove(); again(); } }, 1000);
+      busyTimer = setInterval(() => { n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); if (agent.busy) { p.textContent = 'Not retried: a newer message went first.'; return; } card.remove(); again(); } }, 1000);
     } else if (res.code !== 'refusal') btns.append(tryBtn('Try again'));
     btns.hidden = !btns.childElementCount;
     return card;
   }
   function stopCountdown() { if (busyTimer) { clearInterval(busyTimer); busyTimer = null; } }
+  /* a newer message goes first: older error cards can't retry any more (they'd act on a newer conversation) */
+  function retireErrors() {
+    stopCountdown();
+    for (const c of thread.querySelectorAll('.aiErr')) { const b = c.querySelector('.aiBtns'); if (b && !b.hidden) { b.hidden = true; c.append(el('p.aiNote', { text: 'Not retried: a newer message went first.' })); } }
+  }
 
   /* ---- sending ---- */
   async function send(text, img, again = false) {
     text = String(text || '').trim();
     if ((!text && !img) || agent.busy) return;
-    stopCountdown();
+    retireErrors();
     startThread();
     for (const c of thread.querySelectorAll('.aiChips')) c.remove(); /* an answered question's choices go */
     if (!again) meBubble(text, img);
@@ -280,8 +289,8 @@ export function createAssistantUI(host) {
         if (!r || !r.say) return; /* look_at_scene says nothing */
         if (!L) L = makeList(turn);
         listLine(L, r);
-        /* the words after the list start fresh */
-        if (cur === pre) { cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
+        /* the words after the list start in a block of their own; words between two rounds stay where they were said */
+        if (cur === pre || buf.trim()) { if (cur !== pre) paintText(cur, buf, false); cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
         buf = ''; paintText(cur, '', true);
         paintLauncher(); scroll();
       },
@@ -294,11 +303,12 @@ export function createAssistantUI(host) {
       paintText(cur, buf, false);
       if (res.code === 'cancelled' && !res.built && agent.messages.length === n0 && bubble && !again) {
         /* stopped before any answer: the message was never sent, so it goes back into the box */
-        bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (img && !pending) restorePending(img);
+        if (!box.value.trim() && !pending && !decoding) { bubble.remove(); turn.remove(); box.value = text; autoGrow(); if (img) restorePending(img); }
+        else { turn.append(el('p.aiNote', { text: 'Stopped before it was sent.' }), el('div.aiBtns', null, el('button.aiLine', { type: 'button', on: { click: e => { if (agent.busy) return; e.currentTarget.parentNode.remove(); send(text, img, true); } } }, 'Send it again'))); }
       } else if (res.code === 'cancelled' || res.code === 'rounds') {
         turn.append(el('p.aiNote', { text: res.code === 'rounds' ? 'I hit my step limit, so I stopped there. What\'s built stays, or undo it in one go.' : 'Stopped. ' + (res.built ? 'What\'s built stays.' : 'Nothing on the stage changed.') }));
       } else {
-        if (res.code === 'nokey') { setBusy(false); view = null; return setView(); }
+        if (res.code === 'nokey') { setBusy(false); if (bubble) bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (img && !pending) restorePending(img); view = null; return setView(); } /* the message waits in the box for the key */
         /* part of it was answered (and maybe built): carry on from there instead of asking for it all again */
         const partial = agent.messages.length > n0;
         turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, img, true)));
@@ -312,7 +322,7 @@ export function createAssistantUI(host) {
     if (open) box.focus();
   }
   function submit() {
-    if (agent.busy) return;
+    if (agent.busy || decoding) return;
     const t = box.value, img = pending;
     if (!t.trim() && !img) return;
     box.value = ''; autoGrow(); clearPending();
@@ -330,17 +340,20 @@ export function createAssistantUI(host) {
   async function takePhoto(f) {
     if (!f) return;
     if (!IMG_TYPES.includes(f.type)) { host.toast('Use a JPG, PNG or WebP photo.', null, 'bad'); return; }
+    const my = ++photoSeq; decoding = true; btnSend.disabled = true; /* Send waits for the photo, so a caption never goes without it */
     try {
       const bmp = await createImageBitmap(f), k = Math.min(1, IMG_MAX / Math.max(bmp.width, bmp.height));
       const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
       c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
       const url = c.toDataURL('image/jpeg', 0.85);
+      if (my !== photoSeq) return; /* replaced, removed or a new chat meanwhile */
       restorePending({ url, b64: url.slice(url.indexOf(',') + 1), name: f.name || 'photo' });
       if (view === 'chat') { const e = thread.querySelector('.aiEmpty'); if (e) startThread(); box.focus(); }
-    } catch (e) { host.toast('Couldn\'t read that photo.', null, 'bad'); }
+    } catch (e) { if (my === photoSeq) host.toast('Couldn\'t read that photo.', null, 'bad'); }
+    finally { if (my === photoSeq) { decoding = false; btnSend.disabled = false; } }
   }
   function restorePending(img) { pending = img; att.replaceChildren(el('img', { src: img.url, alt: '' }), el('span.aiNote', { text: img.name || 'photo' }), el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x'))); att.hidden = false; }
-  function clearPending() { pending = null; att.hidden = true; att.replaceChildren(); }
+  function clearPending() { pending = null; photoSeq++; decoding = false; btnSend.disabled = false; att.hidden = true; att.replaceChildren(); }
   file.addEventListener('change', () => { takePhoto(file.files && file.files[0]); file.value = ''; });
   const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
   pop.addEventListener('dragover', e => { if (!hasFiles(e) || view !== 'chat') return; e.preventDefault(); e.stopPropagation(); drop.hidden = false; });
@@ -383,11 +396,12 @@ export function createAssistantUI(host) {
     const p = host.projectKey();
     if (p !== project) {
       project = p;
+      box.value = ''; autoGrow(); clearPending(); /* a draft or photo belongs to the project it was made for */
       if (agent.busy) { stop(); resetAfter = true; }
       else if (thread.querySelector('.aiMe')) newChat('New project, new chat.');
       else if (!ctx.hidden) ctx.textContent = host.contextLine();
     } else if (!ctx.hidden) ctx.textContent = host.contextLine();
-    if (thread.querySelector('.aiFt')) refreshUndo();
+    if (thread.querySelector('.aiFt button[data-undo]')) refreshUndo();
     paintLauncher();
   }
   setInterval(tick, 500);

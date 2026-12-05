@@ -938,7 +938,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const h0 = await page.evaluate(() => window.__shotref.history.at);
     await page.locator('#assistant textarea').fill('one man in the middle'); await page.keyboard.press('Enter');
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiList'), null, { timeout: 8000 });
-    const r = await page.evaluate(() => { const L = document.querySelector('#assistant .aiList'); return { list: L.innerText, me: document.querySelector('#assistant .aiMe').innerText, ctx: document.querySelector('#assistant .aiCtx').innerText, chips: [...document.querySelectorAll('#assistant .aiChips button')].map(b => b.textContent), bold: [...document.querySelectorAll('#assistant .aiTxt b')].map(b => b.textContent), imgs: document.querySelectorAll('#assistant .aiAi img').length, txt: document.querySelector('#assistant .aiAi').innerText, undo: !document.querySelector('#assistant .aiFt button').disabled, rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), focus: document.activeElement === document.querySelector('#assistant textarea') }; });
+    const r = await page.evaluate(() => { const L = document.querySelector('#assistant .aiList'); return { list: L.innerText, me: document.querySelector('#assistant .aiMe').innerText, ctx: document.querySelector('#assistant .aiCtx').innerText, chips: [...document.querySelectorAll('#assistant .aiChips button')].map(b => b.textContent), bold: [...document.querySelectorAll('#assistant .aiTxt b')].map(b => b.textContent), imgs: document.querySelectorAll('#assistant .aiAi img').length, txt: document.querySelector('#assistant .aiAi').innerText, undo: !document.querySelector('#assistant .aiFt button[data-undo]').disabled, rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), focus: document.activeElement === document.querySelector('#assistant textarea') }; });
     const h1 = await page.evaluate(() => window.__shotref.history.at);
     ok(r.rami && h1 - h0 === 1, 'did not build in one step: ' + JSON.stringify({ rami: r.rami, steps: h1 - h0 }));
     ok(/Built/.test(r.list) && /Added Rami/.test(r.list) && /1 change · one undo step/.test(r.list) && r.undo, 'build list: ' + r.list);
@@ -947,8 +947,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(r.imgs === 0 && /<img src=x/.test(r.txt) && !(await page.evaluate(() => window.__pwned)), 'the reply went in as markup');
     ok(r.focus, 'focus did not go back to the box');
     /* Undo this */
-    await page.locator('#assistant .aiFt button').click(); await sleep(200);
-    const u = await page.evaluate(() => ({ rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), dis: document.querySelector('#assistant .aiFt button').disabled }));
+    await page.locator('#assistant .aiFt button[data-undo]').click(); await sleep(200);
+    const u = await page.evaluate(() => ({ rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), dis: document.querySelector('#assistant .aiFt button[data-undo]').disabled }));
     ok(!u.rami && u.dis, 'Undo this: ' + JSON.stringify(u));
     /* Esc hides; the launcher brings it back with the chat kept */
     await page.keyboard.press('Escape'); await sleep(100);
@@ -967,7 +967,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const bubbles0 = await page.evaluate(() => document.querySelectorAll('#assistant .aiMe').length);
     await page.locator('#assistant textarea').fill('a couple argues'); await page.keyboard.press('Enter');
     await page.waitForFunction(() => window.__shotref.ai.agent().busy);
-    const midUndo = await page.evaluate(() => [...document.querySelectorAll('#assistant .aiFt button')].every(b => b.disabled));
+    const midUndo = await page.evaluate(() => [...document.querySelectorAll('#assistant .aiFt button[data-undo]')].every(b => b.disabled));
     ok(midUndo, 'Undo this stayed usable while another answer was building');
     await page.locator('#assistant .aiStop').click();
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 8000 });

@@ -27,10 +27,12 @@ const cleanColor = (c, d) => {
 export const cleanName = (n, d) => (typeof n === 'string' && n.trim() ? n.trim().replace(/\s+/g, ' ').slice(0, 60) : d);
 
 /* one part, or null when it can't be used */
-export function normalizePart(raw) {
+/* stored: a recipe read back is already grounded, so its heights may reach as high as grounding can lift a part (reading it back changes nothing) */
+const STORED_TOP = 2 * KIT_REACH + KIT_SIZE_MAX;
+export function normalizePart(raw, stored = false) {
   if (!isObj(raw) || !KIT_SHAPES.includes(raw.shape)) return null;
   const size = vec(raw.size, [1, 1, 1]).map(v => r4(clampN(Math.abs(v), KIT_SIZE_MIN, KIT_SIZE_MAX)));
-  const p = vec(raw.p, [0, 0, 0]).map(v => r4(clampN(v, -KIT_REACH, KIT_REACH)));
+  const p = vec(raw.p, [0, 0, 0]).map((v, i) => r4(clampN(v, -KIT_REACH, i === 1 && stored ? STORED_TOP : KIT_REACH)));
   const r = vec(raw.r, [0, 0, 0]).map(v => r4(((v % 360) + 540) % 360 - 180));
   const out = { shape: raw.shape, size, p, r, color: cleanColor(raw.color, '#b8b2a7') };
   if (raw.glass === true) out.glass = true;
@@ -44,7 +46,7 @@ const partBottom = pt => Math.min(...partCorners(pt).map(c => c[1]));
    ground=false keeps the parts where they are (a recipe read back from a file is already grounded). */
 export function normalizeKit(raw, { id, ground = true } = {}) {
   if (!isObj(raw)) return null;
-  const parts = (Array.isArray(raw.parts) ? raw.parts : []).slice(0, KIT_MAX_PARTS).map(normalizePart).filter(Boolean);
+  const parts = (Array.isArray(raw.parts) ? raw.parts : []).slice(0, KIT_MAX_PARTS).map(q => normalizePart(q, !ground)).filter(Boolean);
   if (!parts.length) return null;
   if (ground) {
     const low = Math.min(...parts.map(partBottom));

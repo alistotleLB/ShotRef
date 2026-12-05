@@ -43,7 +43,11 @@ function writeKey(key) {
   fs.renameSync(tmp, file);
   cachedKey = key;
 }
-function clearKey() { cachedKey = null; try { fs.unlinkSync(keyFile()); } catch (e) { /* already gone */ } }
+/* true when no key is left on disk (a file that can't be deleted keeps the key, and the cache stays as it is) */
+function clearKey() {
+  try { fs.unlinkSync(keyFile()); } catch (e) { if (!e || e.code !== 'ENOENT') { console.error('ShotRef AI: could not remove the key', e && e.code); return false; } }
+  cachedKey = null; return true;
+}
 
 let SDK = null;
 function sdk() { if (!SDK) { const m = require('@anthropic-ai/sdk'); SDK = m.default || m; } return SDK; }
@@ -82,12 +86,14 @@ function cleanRequest(req) {
   const tools = (Array.isArray(req.tools) ? req.tools : []).slice(0, LIMITS.tools)
     .filter(t => t && typeof t.name === 'string' && t.input_schema && typeof t.input_schema === 'object')
     .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
-  if (JSON.stringify(messages).length > LIMITS.json) throw new Error('the conversation is too long');
+  if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
   return { system, messages, tools };
 }
 
 const running = new Map(); /* id -> stream (for cancel) */
 async function send(sender, id, req) {
+  if (running.has(id)) return { ok: false, code: 'busy', error: 'That request is already running.' };
+  if ([...running.values()].some(r => r.sender === sender)) return { ok: false, code: 'busy', error: 'The assistant is still answering the last message.' }; /* one at a time per window */
   const key = readKey();
   if (!key && !global.__shotrefAiClient) return { ok: false, code: 'nokey', error: 'Add your Anthropic API key in Settings, AI assistant.' };
   let body;
@@ -101,14 +107,14 @@ async function send(sender, id, req) {
   };
   try {
     const stream = client(key).beta.messages.stream(params);
-    running.set(id, stream);
+    running.set(id, { stream, sender });
     stream.on('text', delta => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, type: 'text', text: String(delta) }); });
     const m = await stream.finalMessage();
     return { ok: true, message: { id: m.id, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } };
   } catch (e) {
     console.error('ShotRef AI: request failed', e && e.status, e && e.message);
     return { ok: false, ...plain(e) };
-  } finally { running.delete(id); }
+  } finally { const r = running.get(id); if (r && r.sender === sender) running.delete(id); }
 }
 
 /* a key is checked with the smallest possible request before it is kept */
@@ -119,21 +125,27 @@ async function setKey(key) {
   try {
     await client(key).models.retrieve(MODEL); /* free: proves the key works and may use the model */
   } catch (e) {
-    const p = plain(e);
-    if (p.code === 'key' || p.code === 'offline' || p.code === 'credit') return { ok: false, error: p.error };
-    /* busy or another problem: the key itself may be fine; keep it */
+    const p = plain(e), st = e && e.status;
+    if (st === 404) return { ok: false, error: 'This key can\'t use the assistant\'s model (' + MODEL + ').' };
+    /* only "too many requests" shows the key itself was accepted; anything else leaves it unchecked, so it isn't kept */
+    if (st !== 429) return { ok: false, error: p.code === 'key' || p.code === 'offline' || p.code === 'credit' ? p.error : 'Couldn\'t check the key with Anthropic just now. Try again in a moment.' };
   }
   try { writeKey(key); return { ok: true }; }
   catch (e) { console.error('ShotRef AI: could not store the key', e); return { ok: false, error: 'Could not store the key on this computer.' }; }
 }
 
+/* only ShotRef's own page, in its main frame, may use the key (never a frame inside it) */
+function trusted(e) {
+  try { return !!e.senderFrame && e.senderFrame === e.sender.mainFrame && /^file:/i.test(e.senderFrame.url); } catch (err) { return false; }
+}
+
 function register() {
   ipcMain.handle('shotref:ai-status', () => ({ hasKey: !!readKey(), canStore: safeStorage.isEncryptionAvailable() }));
-  ipcMain.handle('shotref:ai-set-key', (e, key) => setKey(key));
-  ipcMain.handle('shotref:ai-clear-key', () => { clearKey(); return { ok: true }; });
-  ipcMain.handle('shotref:ai-send', (e, id, req) => send(e.sender, String(id), req));
+  ipcMain.handle('shotref:ai-set-key', (e, key) => trusted(e) ? setKey(key) : { ok: false, error: 'Not allowed.' });
+  ipcMain.handle('shotref:ai-clear-key', e => trusted(e) && clearKey() ? { ok: true } : { ok: false, error: 'Couldn\'t remove the key file. Close ShotRef and delete shotref-ai.json in its settings folder.' });
+  ipcMain.handle('shotref:ai-send', (e, id, req) => trusted(e) ? send(e.sender, String(id), req) : { ok: false, code: 'request', error: 'Not allowed.' });
   ipcMain.handle('shotref:ai-open', async (e, name) => { const url = Object.prototype.hasOwnProperty.call(PAGES, name) ? PAGES[name] : null; if (!url) return false; if (global.__shotrefOpened) { global.__shotrefOpened.push(url); return true; } await shell.openExternal(url); return true; });
-  ipcMain.on('shotref:ai-cancel', (e, id) => { const s = running.get(String(id)); if (s) try { s.abort(); } catch (err) { /* already over */ } });
+  ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) try { r.stream.abort(); } catch (err) { /* already over */ } });
 }
 
 module.exports = { register, MODEL, PAGES, _cleanRequest: cleanRequest, _plain: plain };

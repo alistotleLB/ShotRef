@@ -15891,3 +15891,54 @@ check('AI engine: riders are moved and seated in world terms, a failed call chan
   ok(r.gone && !r.parent && Math.abs(r.after[0] - 30) < 1.5, 'deleting the taxi should leave its rider where they sat: ' + JSON.stringify(r));
   noErrors(p);
 });
+
+check('AI agent and engine: Stop, a new chat or a hand edit mid-answer never mixes up the conversation or the undo step, and tools obey locks, heights and key order', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const reply = (id, name, input) => ({ ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+    const done = { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } };
+    /* Stop while the reply is on its way: its tools don't run and each gets an answer */
+    let ag = A.agentWith(async () => { ag.stop(); return reply('s1', 'add_items', { items: [{ type: 'box', name: 'Stopbox', x: 9, z: 9 }] }); });
+    const st = await ag.ask('a box');
+    out.stop = { code: st.code, box: S.state.objects.some(o => o.name === 'Stopbox'), last: ag.messages[ag.messages.length - 1].content.map(b => b.type + ':' + !!b.is_error) };
+    /* a new chat while a reply is on its way: the new conversation stays empty */
+    let release; ag = A.agentWith(() => new Promise(res => { release = () => res(done); }));
+    const pr = ag.ask('hello'); ag.reset(); release(); const rs = await pr;
+    out.reset = { code: rs.code, n: ag.messages.length };
+    /* a hand edit between two rounds: no "Undo this" for a step that isn't only the answer's */
+    let n = 0; const h0 = S.history.at;
+    ag = A.agentWith(async () => { n++; if (n === 2) { S.addObject('box'); S.changed(true); } return n === 1 ? reply('a', 'add_items', { items: [{ type: 'box', name: 'R1', x: 4, z: 4 }] }) : n === 2 ? reply('b', 'add_items', { items: [{ type: 'box', name: 'R2', x: 6, z: 4 }] }) : done; });
+    const me = await ag.ask('two boxes');
+    out.mixed = { ok: me.ok, last: ag.lastStep, steps: S.history.at - h0 };
+    S.undo();
+    out.mixed.afterUndo = ['R1', 'R2'].map(nm => S.state.objects.some(o => o.name === nm));
+    /* a throwing scene text doesn't leave the agent busy */
+    const bad = A.agentWith(async () => done);
+    const orig = S.state.objects; Object.defineProperty(S.state, 'objects', { configurable: true, get() { throw new Error('boom'); } });
+    try { await bad.ask('x'); } catch (e) { out.threw = String(e.message); }
+    Object.defineProperty(S.state, 'objects', { configurable: true, writable: true, value: orig });
+    out.busyAfter = bad.busy;
+    /* engine: no inherited "tools"; locks; heights; key order */
+    out.toString = A.run('toString', {}).ok;
+    A.run('add_items', { items: [{ type: 'person', name: 'Lockie', x: -5, z: 0 }] }); S.state.objects.find(o => o.name === 'Lockie').locked = true;
+    out.lockAct = A.run('add_action', { id: 'Lockie', t: 0, pose: 'walk' }).ok;
+    A.run('add_items', { items: [{ type: 'box', name: 'Lifty', x: -8, z: 0 }] });
+    out.path = A.run('set_path', { id: 'Lifty', points: [{ t: 0, x: -8, z: 0 }, { t: 1, x: -8, z: 2, y: 2 }] }).ok;
+    out.lift = S.evalObj(S.state.objects.find(o => o.name === 'Lifty'), 1).p[1];
+    A.run('set_camera', { position: [0, 1.6, 6], aim: [0, 1, 0], lens: 35 });
+    A.run('set_camera_move', { keys: [{ t: 1, position: [0, 1.6, 5], aim: [0, 1, 0], lens: 85 }, { t: 0, position: [0, 1.6, 6], aim: [0, 1, 0] }] });
+    out.lenses = S.state.camera.keys.map(k => k.f);
+    A.finish();
+    return out;
+  });
+  ok(r.stop.code === 'cancelled' && !r.stop.box && r.stop.last.join() === 'tool_result:true', 'Stop mid-reply: ' + JSON.stringify(r.stop));
+  ok(r.reset.code === 'cancelled' && r.reset.n === 0, 'a new chat took the old reply: ' + JSON.stringify(r.reset));
+  ok(r.mixed.ok && r.mixed.last === null && r.mixed.steps === 3, 'a hand edit mid-answer: ' + JSON.stringify(r.mixed));
+  ok(r.mixed.afterUndo.join() === 'true,false', 'undo after a mixed answer: ' + JSON.stringify(r.mixed.afterUndo));
+  ok(r.busyAfter === false, 'the agent stayed busy after an error: ' + JSON.stringify(r.threw));
+  ok(r.toString === false && r.lockAct === false, 'inherited tool or lock: ' + JSON.stringify([r.toString, r.lockAct]));
+  ok(r.path && Math.abs(r.lift - 2) < 0.05, 'a point\'s own height was lost: ' + r.lift);
+  ok(r.lenses.join() === '35,85', 'camera keys took a lens from a later key: ' + JSON.stringify(r.lenses));
+  noErrors(p);
+});

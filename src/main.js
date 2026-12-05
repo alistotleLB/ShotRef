@@ -28,6 +28,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  *   pipOn, editRev, ...Dirty     editRev counts edits: changed, quietChange; uiDirty/propsDirty ask frame() to rebuild lists/panel
  * hist, hi                       undo snapshots and position: pushHistory, undo, redo, replaceProject, enterPractice/leavePractice
  * histId, histSeq               a lasting id per undo step (the assistant's "Undo this"): pushHistory, replaceProject, enterPractice/leavePractice
+ * aiInterrupt                   ends an assistant answer under way (replaceProject, enterPractice): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
  * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
@@ -664,6 +665,7 @@ function settleSpot() {
 
 /* ---- history ---- */
 let hist = [], hi = -1;
+let aiInterrupt = () => {}; /* set once the assistant exists: another project or the practice stage is taking over, so an answer under way ends now */
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
 let spotSeen = ''; /* spotSig() of the state last accepted (pushed, restored or switched to): settleSpot looks only at a change from it */
 let practicing = null; /* the set-aside real scene while the practice stage shows. While it is set nothing is written (autosave, Recent, unsaved mark, title): see enterPractice */
@@ -3898,8 +3900,8 @@ function buildAddPanel() {
       h('button', { class: 'setdel', title: 'Delete this set', 'aria-label': 'Delete the set ' + set.name, onclick: e => { e.stopPropagation(); deleteSet(set); } }, '\u00d7')))));
   }
   /* custom models: this project's own (until they are added to the main library), then the library's */
-  const lib = kitLibrary(), libIds = new Set(lib.map(k => k.id));
-  const own = (state.kits || []).filter(k => !libIds.has(k.id));
+  const lib = kitLibrary();
+  const own = (state.kits || []).filter(k => !kitInLibrary(k)); /* the same id with other parts is another model: listed here */
   const kitTile = (k, del) => h('div', { class: 'setile' },
     dndTile(h('button', { class: 'tile', title: 'Add "' + k.name + '": click, then click where it goes, or drag it onto the view', onclick: () => addKitItem(k) }, h('span', { html: svgI('kit') }), k.name), () => addKitItem(k)),
     del ? h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + k.name + ' from My models', onclick: e => { e.stopPropagation(); removeKitFromLibrary(k); } }, '\u00d7') : null);
@@ -6147,6 +6149,7 @@ function buildState(fill) {
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false) {
+  aiInterrupt();
   floatQuiet = quiet; demoQueued = demoWatching = false;
   stopLooking(); /* the picture being looked at belongs to the project being left */
   const stillBack = tourStill; /* a quick tour had switched this project to Video: if the swap fails, Still goes back */
@@ -8147,6 +8150,7 @@ function renderExportDialog() {
 /* force skips the boot-load check: for the smoke test only */
 function enterPractice(force) {
   if (practicing || (!autosaveReady && force !== true) || saving || exporting || rec || placing || pathMode || openModals().length) return false;
+  aiInterrupt();
   let stage;
   try { stage = buildState(() => fillStarter('empty')); }
   catch (e) { console.error('ShotRef: could not make the practice stage', e); return false; }
@@ -8541,7 +8545,7 @@ function aiKeySection() {
     const st = await platform.ai.status(); box.innerHTML = '';
     if (st.hasKey) {
       box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Your API key is saved on this computer, encrypted. What the assistant does is billed to that Anthropic account.'),
-        h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove the API key?', 'The assistant stops working until you add a key again.', async () => { await platform.ai.clearKey(); toast('API key removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove key')));
+        h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove the API key?', 'The assistant stops working until you add a key again.', async () => { const r = await platform.ai.clearKey(); if (!r || !r.ok) { toast((r && r.error) || 'Couldn\'t remove the key.', 6000, 'bad'); return; } toast('API key removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove key')));
       return;
     }
     const inp = h('input', { type: 'password', class: 'grow', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', 'aria-label': 'Anthropic API key' });
@@ -8637,10 +8641,11 @@ function writeKitLibrary(list) {
   catch (e) { kitLibMem = list; return false; }
 }
 const kitSizeText = kit => { const z = kitSize(kit); return z.w.toFixed(1) + ' x ' + z.d.toFixed(1) + ' m, ' + z.h.toFixed(1) + ' m tall'; };
-const kitInLibrary = kit => kitLibrary().some(k => k.id === kit.id && kitSig(k) === kitSig(kit));
+const kitInLibrary = kit => kitLibrary().some(k => kitSig(k) === kitSig(kit)); /* the same parts: the same model, whatever its id */
 function addKitToLibrary(kit) {
-  const list = kitLibrary().filter(k => k.id !== kit.id);
-  list.push(clone(kit));
+  const list = kitLibrary(), copy = clone(kit);
+  if (list.some(k => k.id === copy.id)) copy.id = 'k' + uid(); /* another model has this id: both stay */
+  list.push(copy);
   const stored = writeKitLibrary(list);
   buildAddPanel();
   if (stored) toast('"' + kit.name + '" is in My models now: the Add panel lists it in every project', 4500, 'ok');
@@ -8718,8 +8723,19 @@ function catalogSizes() {
   return (catSizes = out.join(', '));
 }
 function aiSeat(p, item, pose) {
-  const seat = seatsOf(item).length ? freeSeat(item, p) : null;
-  if (!seat) return item.name + ' has no seat. Seats: chair, sofa, bed, car, van.';
+  const seats = seatsOf(item);
+  if (!seats.length) return item.name + ' has no seat. Seats: chair, sofa, bed, car.';
+  const sitter = w => persons().find(q => q !== p && q.opts.seated === item.id && Math.hypot(shownObj(q, T).p[0] - w.x, shownObj(q, T).p[2] - w.z) < 0.3);
+  let seat;
+  if (pose === 'drive') { /* the driver's seat (CAR_SEATS x -0.4), never a passenger's */
+    if (item.type !== 'car') return 'Only a car can be driven: use pose "sit" on ' + item.name + '.';
+    const i = seats.findIndex(s => s.x < 0), w = seatSpot(item, seats[i]), by = sitter(w);
+    if (by) return 'The driver\'s seat of ' + item.name + ' is taken by ' + by.name + '.';
+    seat = { o: item, i, w };
+  } else {
+    seat = seats.map((s, i) => ({ o: item, i, w: seatSpot(item, s) })).find(s => !sitter(s.w));
+    if (!seat) return 'Every seat on ' + item.name + ' is taken.';
+  }
   if (p.parent && p.parent !== item.id) attachTo(p, null); /* out of whatever they rode on (keeps their place in the world) */
   if (isVehicle(item) && p.parent !== item.id) attachTo(p, item.id); /* a car's riders ride along */
   const tr = clone(evalObj(p, 0)); /* world pose at the start, then back into the parent's frame (as writeObj does) */
@@ -8762,6 +8778,15 @@ const aiEngine = createEngine({
     syncScene(); sanitizeSel();
   },
   historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */
+  /* one answer's undo steps (ids, oldest first) become one, its last, when they are the newest steps with nothing between them */
+  squash(steps) {
+    const n = steps.length, i = hi - n + 1;
+    if (n < 2) return n === 1 && histId[hi] === steps[0];
+    if (i < 1 || steps.some((id, k) => histId[i + k] !== id)) return false;
+    hist.splice(i, n - 1); histDoc.splice(i, n - 1); histId.splice(i, n - 1); hi -= n - 1;
+    if (snapLive > 0) pruneSnapPool();
+    return true;
+  },
   show() { syncScene(); sanitizeSel(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender(); },
   busy: () => practicing ? 'The practice stage is showing: ask the user to finish the tour first.' : exporting ? 'An export is running: wait until it ends.' : rec ? 'A camera move is being recorded.' : placing || pathMode ? 'The user is placing something or drawing a path: ask them to finish first.' : null,
   commit() {
@@ -8781,11 +8806,14 @@ const aiAgent = createAgent({ engine: aiEngine, send: (req, onText) => platform.
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
+  play: () => { if (isStill() || exporting) return; setTime(0); if (!playing) $('#bPlay').click(); },
   contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
   projectKey: () => platform.getDoc(),
   blocked: () => !!(tourActive() || practicing || exporting || rec),
 }) : null;
 if (assistant) $('#modeSeg').before(assistant.launcher);
+/* synchronous, before the swap: a reply still on its way runs no tools, and what the answer built so far becomes a step of the project it was built in */
+aiInterrupt = () => { if (!aiAgent.busy) return; aiAgent.stop(); platform.ai.cancel(); aiEngine.finish(); };
 
 /* the new objects follow the pointer until it is clicked on the floor, then they are one undo step */
 let placeRest = [], placeSetName = null;

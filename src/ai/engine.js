@@ -173,6 +173,7 @@ export function createEngine(host) {
     seat_person({ person, on, pose }) {
       const p = find(person, 'person'), item = find(on, 'seat');
       if (p.type !== 'person') bad(p.name + ' is not a person.');
+      if (p.locked) bad(p.name + ' is locked by the user.');
       if (pose != null && pose !== 'sit' && pose !== 'drive') bad('pose is sit or drive.');
       host.commitViews(); /* seats are read from the drawn items */
       const msg = host.seat(p, item, pose || 'sit');
@@ -194,7 +195,6 @@ export function createEngine(host) {
         return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
       }).sort((a, b) => a.t - b.t);
       for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
-      if (!fin(points[0].y)) for (const q of pts) q.p[1] = w0.p[1];
       const r0 = w0.r;
       o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
       o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
@@ -211,6 +211,7 @@ export function createEngine(host) {
     add_action({ id, t, pose }) {
       const o = find(id, 'person');
       if (o.type !== 'person') bad(o.name + ' is not a person.');
+      if (o.locked) bad(o.name + ' is locked by the user.');
       if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
       if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
       host.poseAt(o, pose, t); dirty = true;
@@ -242,11 +243,12 @@ export function createEngine(host) {
       if (!Array.isArray(keys) || keys.length < 2) bad('A move needs at least 2 keys.');
       const end = host.duration(), fps = host.fps(), c = S().camera;
       let prev = host.evalCamRaw();
-      const list = keys.slice(0, 12).map(k => {
-        if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
+      for (const k of keys) if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
+      /* in time order first, so a key leaves out lens, aim or roll and takes them from the key before it in time */
+      const list = keys.slice(0, 12).slice().sort((a, b) => a.t - b.t).map(k => {
         const pose = camPose(k, prev, k.t); prev = pose;
         return { t: Math.round(k.t * fps) / fps, ...pose };
-      }).sort((a, b) => a.t - b.t);
+      });
       for (let i = 1; i < list.length; i++) if (list[i].t - list[i - 1].t < 0.5 / fps) bad('Two keys share the time ' + fmt(list[i].t) + ' s.');
       for (const k of list) delete k.fd;
       if (feel != null && !['constant', 'gentle', 'strong'].includes(feel)) bad('feel is constant, gentle or strong.');
@@ -306,26 +308,31 @@ export function createEngine(host) {
     run(name, input) {
       const why = host.busy();
       if (why) return { ok: false, text: why, changed: false };
-      const fn = tools[name];
-      if (!fn) return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
+      const fn = own(tools, name);
+      if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
       const before = host.snapshot(), wasDirty = dirty;
-      say = null;
+      say = null; dirty = false; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
       try {
-        const text = fn(isObj(input) ? input : {});
-        if (dirty) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
-        return { ok: true, text, say, changed: dirty };
+        const text = fn.call(tools, isObj(input) ? input : {});
+        const mine = dirty; dirty = wasDirty || mine;
+        if (mine) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
+        return { ok: true, text, say, changed: mine };
       }
       catch (e) {
         host.restore(before); dirty = wasDirty;
         const failSay = FAIL_SAY[name] || null;
-        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', say: failSay, changed: dirty };
+        if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing from this call was changed.', say: failSay, changed: false };
         console.error('ShotRef AI: ' + name + ' failed', e);
-        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', say: failSay, changed: dirty };
+        return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', say: failSay, changed: false };
       }
     },
-    /* after one answer's calls: one undo step if anything changed */
+    /* after a round of calls (and at the end of an answer): an undo step if anything changed. The agent commits between rounds, so a
+       hand edit made while the next request is out never takes the assistant's changes into its own step, then squash() makes the
+       answer's steps one again when nothing came between them. */
     finish() { const d = dirty; dirty = false; if (d) host.commit(); return d; },
+    /* steps: the history ids this answer made, oldest first; true when they are now one step (the newest) */
+    squash: steps => host.squash(steps),
     /* the undo step the last finish() made (the history position), for "Undo this" on an answer */
     step: () => host.historyAt(),
     get dirty() { return dirty; },
