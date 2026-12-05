@@ -150,7 +150,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_scene',
-    description: 'Shot length, light, sky and frame shape. light is the preset: studio, day, overcast, sunset or night; it brings its own sun and clouds, and the other light fields then change those (in one call, or later). clouds: how much of the sky they cover. cloud_look: fluffy (fair weather), wispy (high, thin), flat (a grey layer) or storm (heavy, dark). time_of_day: the hour, 5 to 20, sets the sun\'s height, colour and strength (7 or 18.5 for a low golden sun, 12 for high noon); not for studio or night. sun_from: where the main light stands as the camera sees it at 0 s: front (flat, clear), left or right (side light, shape), back (backlight: rims and silhouettes), top; set it after the camera is placed. aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9.',
+    description: 'Shot length, light, sky and frame shape. light is the preset: studio, day, overcast, sunset or night; it brings its own sun and clouds, and the other light fields then change those (in one call, or later). clouds: how much of the sky they cover. cloud_look: fluffy (fair weather), wispy (high, thin), flat (a grey layer) or storm (heavy, dark). time_of_day: the hour, 5 to 20, sets the sun\'s height, colour and strength (7 or 18.5 for a low golden sun, 12 for high noon); not for studio or night. sun_from: where the main light stands as the camera sees it at 0 s: front (flat, clear), left or right (side light, shape), back (backlight: rims and silhouettes), top (raises a low sun); it keeps the sun's height (time_of_day or the preset sets that); set it after the camera is placed. aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9.',
     input_schema: {
       type: 'object',
       properties: {

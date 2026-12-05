@@ -8760,7 +8760,7 @@ function aiSetSky({ clouds, look, tod, sunFrom }) {
   const s = state.settings;
   if (clouds != null || look != null) s.clouds = cleanClouds({ ...s.clouds, ...(clouds != null ? { cover: COVER.find(c => c[0] === clouds)[1] } : {}), ...(look != null ? { look } : {}) });
   if (tod != null) { const a = todSun(tod); s.tod = r4(tod); s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; }
-  if (sunFrom != null) { const d = LIGHT_FROM[sunFrom], c = evalCam(0); s.sunAz = Math.round(((Math.atan2(c.p[0] - c.tg[0], c.p[2] - c.tg[2]) * R2D + d[0]) % 360 + 360) % 360); if (tod == null) s.sunEl = d[1]; }
+  if (sunFrom != null) { const d = LIGHT_FROM[sunFrom], c = evalCam(0); s.sunAz = Math.round(((Math.atan2(c.p[0] - c.tg[0], c.p[2] - c.tg[2]) * R2D + d[0]) % 360 + 360) % 360); if (tod == null && sunFrom === 'top') s.sunEl = Math.max(s.sunEl, d[1]); } /* the side only: a sunset or time of day set before keeps its low sun */
 }
 /* a pose at time t: the starting pose at 0, else a change of action (setPoseAt without its toast and undo step) */
 function aiPoseAt(o, pose, t) {
@@ -9091,7 +9091,7 @@ const aiEngine = createEngine({
     for (const k of ['objects', 'kits', 'settings', 'camera', 'shots', 'shotId', 'groups']) { if (v[k] === undefined) delete state[k]; else state[k] = v[k]; }
     syncScene(); sanitizeSel();
   },
-  lookThrough: aiLookThrough, lookStrip: aiLookStrip,
+  lookThrough: aiLookThrough, lookStrip: aiLookStrip, cancelLook: () => { aiLookGen++; },
   historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */
   /* one answer's undo steps (ids, oldest first) become one, its last, when they are the newest steps with nothing between them */
   squash(steps) {

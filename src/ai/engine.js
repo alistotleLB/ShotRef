@@ -207,7 +207,7 @@ export function createEngine(host) {
       } else {
         if (pose != null) bad('pose is for people only.');
         /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
-        if (host.isVehicle(o)) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn));
+        if (host.isVehicle(o) && points.length > 1) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn)); /* one point only parks it: a hand-set heading stays */
       }
       dirty = true;
       say = o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s';
@@ -387,6 +387,8 @@ export function createEngine(host) {
     squash: steps => host.squash(steps),
     /* the undo step the last finish() made (the history position), for "Undo this" on an answer */
     step: () => host.historyAt(),
+    /* a step the agent gave up on (a look still waiting): it must not draw over later work */
+    cancelSlow: () => { if (host.cancelLook) host.cancelLook(); },
     get dirty() { return dirty; },
   };
 }

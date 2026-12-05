@@ -16230,7 +16230,7 @@ check('AI set_scene: clouds, cloud look, time of day and the sun\'s side are set
   ok(!r.b.ok && /clouds is one of clear, few, scattered, mostly, overcast/.test(r.b.text) && JSON.stringify(r.s2) === JSON.stringify(r.s1), 'a bad cloud word must change nothing: ' + r.b.text + ' ' + r.s2.env);
   ok(!r.c.ok && /cloud_look is one of fluffy, wispy, flat, storm/.test(r.c.text) && !r.d.ok && /hour from 5 to 20/.test(r.d.text) && !r.e.ok && /sun_from is one of front, left, right, back, top/.test(r.e.text), 'plain errors: ' + [r.c.text, r.d.text, r.e.text].join(' | '));
   ok(!r.f.ok && /time_of_day needs daylight/.test(r.f.text) && JSON.stringify(r.s3) === JSON.stringify(r.s1), 'studio with a time of day must be refused whole: ' + r.f.text + ' ' + r.s3.env);
-  ok(r.g.ok && r.s4.sunAz === 270 && r.s4.sunEl === 22 && r.s4.tod === 18.5, 'sun from the left of a camera looking towards -Z is at 270: ' + JSON.stringify([r.s4.sunAz, r.s4.sunEl]));
+  ok(r.g.ok && r.s4.sunAz === 270 && r.s4.sunEl === r.s3.sunEl && r.s4.tod === 18.5, 'sun from the left of a camera looking towards -Z is at 270, at the height the time of day gave: ' + JSON.stringify([r.s4.sunAz, r.s4.sunEl]));
   ok(r.h.ok && r.s5.env === 'overcast' && r.s5.clouds.cover === 1 && r.s5.clouds.look === 'flat' && r.i.ok && r.s6.clouds.cover === 0 && r.s6.env === 'overcast', 'preset then clouds: ' + JSON.stringify([r.s5.clouds, r.s6.clouds]));
   ok(r.steps === 1 && r.saved.clouds.cover === 0 && r.saved.tod === 18.5, 'one undo step, and the file keeps the sky: ' + JSON.stringify([r.steps, r.saved.clouds, r.saved.tod]));
   noErrors(p);
@@ -16268,5 +16268,23 @@ check('AI agent: a step that hangs says so, then is given up so the answer carri
   });
   ok(r.ok && r.text === 'Carried on.' && r.err === true && /took too long/.test(r.said) && r.ms < 3000, 'hung step: ' + JSON.stringify(r));
   ok(r.seen.includes('step-slow'), 'no "still working" status: ' + JSON.stringify(r.seen));
+  noErrors(p);
+});
+
+check('AI set_scene: choosing the sun\'s side after a sunset or a time of day keeps the low sun; set_path with one point leaves a car\'s heading alone', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, st = S.state.settings;
+    A.run('set_scene', { time_of_day: 18.5 }); const el0 = st.sunEl;
+    const a = A.run('set_scene', { sun_from: 'back' }); const el1 = st.sunEl, tod = st.tod;
+    A.run('add_items', { items: [{ type: 'car', name: 'Parked', x: 2, z: 2 }] });
+    const car = S.state.objects.find(o => o.name === 'Parked'); car.opts.faceTravel = false;
+    A.run('set_path', { id: 'Parked', points: [{ t: 0, x: 3, z: 2 }] }); const parked = car.opts.faceTravel;
+    A.run('set_path', { id: 'Parked', points: [{ t: 0, x: 3, z: 2 }, { t: 4, x: 20, z: 2 }] }); const drives = car.opts.faceTravel;
+    A.finish();
+    return { ok: a.ok, el0, el1, tod, parked, drives };
+  });
+  ok(r.ok && r.el0 === r.el1 && r.tod === 18.5, 'the sun\'s height changed with its side: ' + JSON.stringify(r));
+  ok(r.parked === false && r.drives === true, 'faceTravel: ' + JSON.stringify(r));
   noErrors(p);
 });

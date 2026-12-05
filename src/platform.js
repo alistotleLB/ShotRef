@@ -122,7 +122,7 @@ const ai = {
     let idle = null, last = Date.now();
     const g = ev => { if (ev && ev.id === id) last = Date.now(); };
     aiListeners.add(g); aiListeners.add(f); ai.current = id;
-    const giveUp = new Promise(res => { idle = setInterval(() => { if (Date.now() - last > ai.idleLimit) { try { aiLink.cancel(id); } catch (e) { /* gone */ } res({ ok: false, code: 'stalled', error: 'No answer from the assistant\'s connection.' }); } }, 1000); });
+    const giveUp = new Promise(res => { idle = setInterval(() => { if (Date.now() - last > ai.idleLimit) { try { aiLink.cancel(id); } catch (e) { /* gone */ } res({ ok: false, code: 'nolink', error: 'No answer from the assistant\'s connection.' }); } }, 1000); });
     try { return (await Promise.race([aiLink.send(id, req), giveUp])) || { ok: false, code: 'other', error: 'no answer' }; }
     catch (e) { return { ok: false, code: 'other', error: errText(e) }; }
     finally { clearInterval(idle); aiListeners.delete(g); aiListeners.delete(f); if (ai.current === id) ai.current = null; }

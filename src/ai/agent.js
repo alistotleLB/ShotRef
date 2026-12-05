@@ -89,6 +89,7 @@ export function createAgent({ engine, send, system, tools, sceneText, model = ()
             let slow = null, cut = null;
             r = await Promise.race([run, new Promise(res => { slow = setTimeout(() => status('step-slow', u.name), stepSlow); cut = setTimeout(() => res({ ok: false, text: 'That step took too long (over ' + Math.round(stepLimit / 1000) + ' s) and was given up. Carry on without it.', say: 'A step took too long', why: 'It ran for over ' + Math.round(stepLimit / 1000) + ' s, so it was skipped.', changed: false }), stepLimit); })]);
             clearTimeout(slow); clearTimeout(cut);
+            if (r && r.ok === false && /took too long/.test(r.text) && engine.cancelSlow) engine.cancelSlow(); /* the given-up step renders nothing later */
           }
           if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
           if (stopping) { /* Stop (or another project) came while this call ran: it is answered, the rest are answered as not run */

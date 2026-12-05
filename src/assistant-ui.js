@@ -265,6 +265,7 @@ export function createAssistantUI(host) {
     nokey: ['No API key yet', 'Add your Anthropic API key to use the assistant.'],
     refusal: ['I can\'t help with that one.', 'Try describing the scene a different way.'],
     stalled: ['Anthropic stopped answering', 'It went quiet for 3 minutes, so I stopped waiting. Try again; if it keeps happening, check status.anthropic.com.'],
+    nolink: ['The assistant lost its connection', 'ShotRef heard nothing back for 4 minutes, so it stopped waiting. Try again; if it keeps happening, restart ShotRef.'],
   };
   function errorCard(res, again) {
     const [title, text] = ERR[res.code] || ['Something went wrong', String(res.error || 'The assistant ran into a problem.')];
@@ -301,7 +302,7 @@ export function createAssistantUI(host) {
     const bubble = again ? null : thread.lastElementChild;
     const turn = el('div.aiAi'); thread.append(turn);
     const pre = el('div.aiTxt', { hidden: true }); turn.append(pre);
-    let cur = pre, buf = '', L = null;
+    let cur = pre, buf = '', L = null, lastSt = null, before = null;
     run = { get count() { return L ? L.done : 0; } };
     const n0 = agent.messages.length, proj = project;
     setBusy(true); scroll();
@@ -309,7 +310,8 @@ export function createAssistantUI(host) {
     if (img && host.reference) host.reference(img.url); /* look_through_camera can lay it over the frame */
     const res = await agent.ask(text || 'Build a scene from this photo.', {
       images,
-      onStatus: (st, name) => { stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
+      onStatus: (st, name) => { if (st === 'resumed') { if (!before) return; [st, name] = before; before = null; } else if (st === 'quiet') before = before || lastSt; else lastSt = [st, name]; /* back from a quiet spell: what it was doing before */
+        stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
       onText: d => { buf += d; paintText(cur, buf, true); scroll(); },
       onTool: (name, r) => {
         if (!r || !r.say) return; /* look_at_scene says nothing */

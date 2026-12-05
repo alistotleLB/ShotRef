@@ -122,7 +122,7 @@ async function send(sender, id, req) {
     running.set(id, { stream, sender });
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
     const Q = global.__shotrefAiQuiet || QUIET;
-    let last = Date.now(), warned = false;
+    let last = Date.now(), warned = false, beat = last;
     dog = setInterval(() => {
       const q = Date.now() - last;
       if (q >= Q.stop) { stalled = true; clearInterval(dog); try { stream.abort(); } catch (e) { /* already over */ } }
@@ -131,7 +131,7 @@ async function send(sender, id, req) {
     stream.on('text', delta => tell({ type: 'text', text: String(delta) }));
     /* what it is doing, for the chat's working line: thinking, or which tool it is writing a call for */
     stream.on('streamEvent', ev => {
-      if (ev && ev.type !== 'ping') { last = Date.now(); if (warned) { warned = false; tell({ type: 'status', status: 'resumed' }); } }
+      if (ev && ev.type !== 'ping') { last = Date.now(); if (warned) { warned = false; tell({ type: 'status', status: 'resumed' }); } else if (last - beat > 20000) { beat = last; tell({ type: 'beat' }); } } /* the page's own guard hears it is alive through long thinking or a big tool input */
       if (!ev || ev.type !== 'content_block_start' || !ev.content_block) return;
       const b = ev.content_block;
       if (b.type === 'thinking' || b.type === 'redacted_thinking') tell({ type: 'status', status: 'thinking' });
