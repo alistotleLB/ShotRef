@@ -5,6 +5,7 @@
  *   eng.run(name, input) -> { ok, text, say, changed, content? } (a Promise for look_through_camera)   one tool call; text is what the model reads back, say the chat's build-list
  *                                                   line in plain words (null for look_at_scene); never put into the page as markup
  *   eng.finish()         -> bool                     after all the calls of one answer: one undo step if anything changed
+ *   eng.finish(true)                                 the same at the very end of an answer: also drops recipes this answer made that nothing uses
  *
  * The engine edits `state` directly (plain JSON), never through the UI functions: no toasts, no placing mode. host.commit() then
  * rebuilds the views and makes the undo step, so Ctrl+Z takes a whole answer back.
@@ -16,7 +17,7 @@
  *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
  *         sceneText() -> string, busy() -> string|null, show() (draw the scene as it is now, no undo step), commit(), historyAt(),
  *         worldPose(o, t) / localPose(o, worldPose, t)  (an item riding on another stores its pose in the parent's frame),
- *         removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
+ *         detach(o) (optional: attachTo(o, null), stop riding and keep the place in the world), removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
  *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
  *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time() }
  */
@@ -45,15 +46,39 @@ const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't chan
 const bad = msg => { throw new InputError(msg); };
 
 export function createEngine(host) {
-  let dirty = false, say = null; /* say: this call's line for the chat's build list (plain words, no ids) */
+  let dirty = false, say = null;
+  const madeKits = new Set(); /* recipes make_model added during this answer (ids), for dropping the unused ones when it ends */ /* say: this call's line for the chat's build list (plain words, no ids) */
   const S = () => host.state;
   /* an item by id, or by exact name (case-insensitive) when no id matches */
   function find(ref, what = 'item') {
     if (typeof ref !== 'string' || !ref.trim()) bad('Give the ' + what + "'s id or name.");
-    const objs = S().objects, r = ref.trim();
-    const o = objs.find(x => x.id === r) || objs.find(x => x.name.toLowerCase() === r.toLowerCase());
-    if (!o) bad('There is no ' + what + ' "' + r + '". Call look_at_scene for the ids.');
-    return o;
+    const objs = S().objects, r = ref.trim(), byId = objs.find(x => x.id === r);
+    if (byId) return byId;
+    const named = objs.filter(x => x.name.toLowerCase() === r.toLowerCase());
+    if (named.length > 1) bad(named.length + ' items are named "' + r + '": use the id (' + named.slice(0, 12).map(x => x.id).join(', ') + ').');
+    if (!named.length) bad('There is no ' + what + ' "' + r + '". Call look_at_scene for the ids.');
+    return named[0];
+  }
+  /* another item already has this name (case-insensitive) */
+  const nameTaken = (nm, o) => S().objects.some(x => x !== o && x.name.toLowerCase() === nm.toLowerCase());
+  /* what the app's own Stand up does (main.js standPerson), without its toast or undo step: out of the car they sit in (keeping their
+     place in the world), feet on the floor, no seat, a standing pose. False when they were not seated. host.detach(o) is attachTo(o, null). */
+  function standUp(o) {
+    if (o.type !== 'person' || !o.opts.seated) return false;
+    const par = o.parent && S().objects.find(x => x.id === o.parent);
+    if (par && (par.type === 'car' || host.isVehicle(par) || par.id === o.opts.seated)) {
+      if (host.detach) host.detach(o);
+      else { /* the same as attachTo(o, null): every key keeps its world pose, the base becomes the world pose at 0 s */
+        const ks = o.keys.map(k => ({ k, w: host.worldPose(o, k.t) })), b = host.worldPose(o, 0);
+        delete o.parent;
+        o.base = { p: b.p.map(r4), r: b.r.map(r4), s: b.s.map(r4) };
+        for (const { k, w } of ks) { k.p = w.p.map(r4); k.r = w.r.map(r4); }
+      }
+    }
+    o.opts.seated = null;
+    if (host.sitPose(o.opts.pose)) o.opts.pose = 'stand';
+    if (!o.parent) { o.base.p[1] = 0; for (const k of o.keys) k.p[1] = 0; } /* on the floor (the ground rule then settles them on what is under them) */
+    return true;
   }
   const yawOf = v => r4(((v % 360) + 540) % 360 - 180);
   function place(x, z, y) {
@@ -67,9 +92,17 @@ export function createEngine(host) {
     return s.map(v => r4(clamp(Math.abs(v), 0.01, 100)));
   }
   /* the look and pose fields shared by add_items and change_items */
-  function applyLook(o, it) {
+  function applyLook(o, it, fresh = false) { /* fresh: a new item (add_items), whose name is made free instead of refused */
     const person = o.type === 'person';
-    if (it.name != null) { if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.'); o.name = it.name.trim().slice(0, 60); }
+    if (it.name != null) {
+      if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.');
+      const nm = it.name.trim().slice(0, 60);
+      if (nm !== o.name && nameTaken(nm, o)) {
+        if (!fresh) bad('Another item is already named "' + nm + '": choose a different name.');
+        let n = 2; while (nameTaken(nm.slice(0, 56) + ' ' + n, o)) n++; /* a new item gets a free name instead: "Chair 2" */
+        o.name = nm.slice(0, 56) + ' ' + n;
+      } else o.name = nm;
+    }
     if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
     if (it.scale != null) { o.base.s = scaleOf(it.scale); for (const k of o.keys) k.s = o.base.s.slice(); }
     if (person) {
@@ -88,7 +121,8 @@ export function createEngine(host) {
         const p = own(host.POSES, it.pose); if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
         const seated = host.sitPose(it.pose);
         if (seated && !o.opts.seated) bad('"' + it.pose + '" needs a seat: use seat_person.');
-        o.opts.pose = it.pose; if (!seated) o.opts.seated = null;
+        if (!seated) standUp(o); /* a standing pose gets them up out of the seat, as Stand up does */
+        o.opts.pose = it.pose;
       }
       if (it.looks_at != null) {
         if (it.looks_at === '' ) delete o.opts.lookAt;
@@ -131,7 +165,7 @@ export function createEngine(host) {
         if (it.y != null) o.opts.free = true;
         const { body, ...rest } = it; void body;
         S().objects.push(o); dirty = true;
-        try { applyLook(o, rest); } catch (e) { S().objects.splice(S().objects.indexOf(o), 1); throw e; }
+        try { applyLook(o, rest, true); } catch (e) { S().objects.splice(S().objects.indexOf(o), 1); throw e; }
         made.push(o);
       }
       say = 'Added ' + listNames(made.map(o => o.name));
@@ -145,6 +179,7 @@ export function createEngine(host) {
         if (!isObj(it)) bad('Each item must be an object.');
         const o = find(it.id);
         if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
+        if (it.x != null || it.z != null) standUp(o); /* moved somewhere else: they get up first (a seated person can only sit where the seat is) */
         if (it.x != null || it.z != null || it.y != null || fin(it.turn)) {
           /* the scene text gives places in the world: an item riding on another stores them in its parent's frame */
           const w = host.worldPose(o, 0), p = place(it.x != null ? it.x : w.p[0], it.z != null ? it.z : w.p[2], it.y != null ? it.y : w.p[1]);
@@ -190,6 +225,7 @@ export function createEngine(host) {
       const o = find(id);
       if (o.locked) bad(o.name + ' is locked by the user.');
       if (!Array.isArray(points)) bad('points must be a list.');
+      if (points.length) standUp(o); /* a path gets a seated person up first */
       const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
       if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; say = o.name + ' stays in place'; return o.name + ' stays still now.'; }
       const pts = points.slice(0, 40).map(q => {
@@ -201,6 +237,7 @@ export function createEngine(host) {
       const r0 = w0.r;
       o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
       o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
+      if (o.type !== 'person' && points.some(q => isObj(q) && fin(q.y))) o.opts.free = true; /* given heights: it floats there, as add_items does (people stay on the floor) */
       if (o.type === 'person') {
         if (pose != null) { const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
         if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
@@ -221,6 +258,7 @@ export function createEngine(host) {
       if (o.locked) bad(o.name + ' is locked by the user.');
       if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
       if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
+      if (Math.round(t * host.fps()) / host.fps() < 0.5 / host.fps() && !host.sitPose(pose)) standUp(o); /* a standing starting pose gets them up */
       host.poseAt(o, pose, t); dirty = true;
       say = o.name + ': ' + (own(host.POSES, pose).label || pose).toLowerCase() + (t ? ' at ' + fmt(t) + ' s' : '');
       return o.name + ' ' + (t < 0.5 / host.fps() ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.';
@@ -232,14 +270,16 @@ export function createEngine(host) {
       const kit = normalizeKit(raw, { id: 'k' + host.uid() });
       if (!kit) bad('None of the parts could be used: each needs shape, size [x, y, z] and position [x, y, z].');
       kit.id = 'k' + host.uid(); /* never the model's own id */
-      const k = host.projectKit(kit), z = kitSize(k), dropped = parts.length - k.parts.length;
+      const had = new Set((S().kits || []).map(x => x.id)), k = host.projectKit(kit);
+      if (!had.has(k.id)) madeKits.add(k.id); /* new in this answer: dropped at its end if nothing uses it */
+      const z = kitSize(k), dropped = parts.length - k.parts.length;
       dirty = true;
       say = 'Made a model: ' + k.name;
       return 'Made "' + k.name + '" (model_id ' + k.id + '): ' + k.parts.length + ' parts' + (dropped > 0 ? ' (' + dropped + ' left out: bad shape or size)' : '') + ', ' + fmt(z.w) + ' m wide, ' + fmt(z.d) + ' m deep, ' + fmt(z.h) + ' m tall. Add it with add_items type "custom".';
     },
 
     set_camera({ position, aim, aim_item, lens, roll }) {
-      const c = S().camera, b = camPose({ position, aim, aim_item, lens, roll }, host.evalCamRaw());
+      const c = S().camera, b = camPose({ position, aim, aim_item, lens, roll }, (host.evalCam || host.evalCamRaw)());
       c.keys = []; c.base = b; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
       dirty = true;
       say = 'Camera ' + camWords(b) + ', ' + fmt(Math.round(b.f)) + ' mm';
@@ -249,7 +289,7 @@ export function createEngine(host) {
     set_camera_move({ keys, feel }) {
       if (!Array.isArray(keys) || keys.length < 2) bad('A move needs at least 2 keys.');
       const end = host.duration(), fps = host.fps(), c = S().camera;
-      let prev = host.evalCamRaw();
+      let prev = (host.evalCam || host.evalCamRaw)();
       for (const k of keys) if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
       /* in time order first, so a key leaves out lens, aim or roll and takes them from the key before it in time */
       const list = keys.slice(0, 12).slice().sort((a, b) => a.t - b.t).map(k => {
@@ -346,7 +386,7 @@ export function createEngine(host) {
      scene changes; the popup previews one in the camera picture while pointed at, and its own button adds it as a new shot) */
   function suggest({ angles }) {
     if (!Array.isArray(angles) || angles.length < 2 || angles.length > 4) return { ok: false, text: 'Give 2 to 4 angles. Nothing was changed.', why: 'It needs 2 to 4 angles.', changed: false };
-    const now = host.evalCamRaw(), t = host.time ? host.time() : 0, list = [];
+    const now = (host.evalCam || host.evalCamRaw)(), t = host.time ? host.time() : 0, list = [];
     try {
       for (const a of angles) {
         if (!isObj(a) || typeof a.name !== 'string' || !a.name.trim()) bad('Each angle needs a name.');
@@ -413,7 +453,21 @@ export function createEngine(host) {
     /* after a round of calls (and at the end of an answer): an undo step if anything changed. The agent commits between rounds, so a
        hand edit made while the next request is out never takes the assistant's changes into its own step, then squash() makes the
        answer's steps one again when nothing came between them. */
-    finish() { const d = dirty; dirty = false; if (d) host.commit(); return d; },
+    /* last: the end of the answer (the agent's final commit). Recipes made during this answer that no item uses go then, so models the
+       assistant tried and dropped don't pile up; recipes from before this answer, or that any item uses, always stay. Not between
+       rounds: a model made in one round is usually placed in the next. */
+    finish(last = false) {
+      if (last && madeKits.size) {
+        const st = S(), used = new Set(st.objects.filter(o => o.opts && o.opts.kit).map(o => o.opts.kit));
+        /* a take's or a picture's copy that has an item of it keeps it too (the copies hold no recipes of their own: they use the project's) */
+        const copies = [...(st.takes || []), ...(st.frames || [])].map(x => x && x.snap).filter(x => typeof x === 'string');
+        for (const id of madeKits) if (copies.some(x => x.includes('"kit":' + JSON.stringify(id)))) used.add(id);
+        const keep = (st.kits || []).filter(k => !madeKits.has(k.id) || used.has(k.id));
+        if (st.kits && keep.length !== st.kits.length) { st.kits = keep; dirty = true; }
+        madeKits.clear();
+      }
+      const d = dirty; dirty = false; if (d) host.commit(); return d;
+    },
     /* steps: the history ids this answer made, oldest first; true when they are now one step (the newest) */
     squash: steps => host.squash(steps),
     /* the undo step the last finish() made (the history position), for "Undo this" on an answer */

@@ -8,7 +8,7 @@
  * IPC (preload.cjs):
  *   shotref:ai-status          -> { hasKey, canStore }
  *   shotref:ai-set-key (key)   -> { ok, error? }      checks the key with one tiny request before keeping it
- *   shotref:ai-clear-key       -> { ok }
+ *   shotref:ai-clear-key       -> { ok }               also stops any request still running (they answer code 'nokey')
  *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   events 'shotref:ai-event' { id, type: 'text', text } and
  *                              { id, type: 'status', status: 'thinking' | 'tool' | 'writing', name? } while it streams; req.model one of MODELS
  *   shotref:ai-cancel (id)
@@ -50,19 +50,27 @@ function writeKey(key) {
   fs.renameSync(tmp, file);
   cachedKey = key;
 }
-/* true when no key is left on disk (a file that can't be deleted keeps the key, and the cache stays as it is) */
+/* true when no key is left on disk (a file that can't be deleted keeps the key, and the cache stays as it is).
+   Removing the key also stops every request still running with it, and a key check still under way is not kept afterwards (keyGen). */
+let keyGen = 0;
 function clearKey() {
+  keyGen++;
+  abortWhere(() => true, 'nokey');
   try { fs.unlinkSync(keyFile()); } catch (e) { if (!e || e.code !== 'ENOENT') { console.error('ShotRef AI: could not remove the key', e && e.code); return false; } }
   cachedKey = null; return true;
 }
 
 let SDK = null;
 function sdk() { if (!SDK) { const m = require('@anthropic-ai/sdk'); SDK = m.default || m; } return SDK; }
-function client(key) {
+/* pinned to Anthropic: an explicit baseURL (ANTHROPIC_BASE_URL is never read) and the key as the only credential (authToken null, so an
+   ANTHROPIC_AUTH_TOKEN in the environment can't add a second one) */
+const BASE_URL = 'https://api.anthropic.com';
+function client(key, opts) {
   if (global.__shotrefAiClient) return global.__shotrefAiClient;
   const Anthropic = sdk();
-  return new Anthropic({ apiKey: key, maxRetries: 2, timeout: 10 * 60 * 1000 });
+  return new Anthropic({ apiKey: key, authToken: null, baseURL: BASE_URL, maxRetries: 2, timeout: 10 * 60 * 1000, ...(opts || {}) });
 }
+const CHECK = { timeout: 15 * 1000, maxRetries: 0 }; /* a key check never hangs: one try, 15 s */
 
 /* plain words for what went wrong (never the key) */
 function plain(e) {
@@ -73,7 +81,13 @@ function plain(e) {
   if (st === 402 || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at platform.claude.com.' };
   if (st === 529 || st === 503) return { code: 'busy', error: 'Anthropic is very busy right now. Try again in a moment.' };
   if ((A.APIUserAbortError && e instanceof A.APIUserAbortError) || (e && e.name === 'AbortError')) return { code: 'cancelled', error: 'Stopped.' };
-  if ((A.APIConnectionError && e instanceof A.APIConnectionError) || (e && /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network/i.test(String(e.message)))) return { code: 'offline', error: 'Could not reach Anthropic. Check the internet connection.' };
+  if ((A.APIConnectionTimeoutError && e instanceof A.APIConnectionTimeoutError) || (e && !st && /timed? ?out/i.test(String(e.message)))) return { code: 'offline', error: 'Anthropic did not answer in time. Check the internet connection and try again.' };
+  /* a connection that failed, or dropped in the middle of a reply */
+  const NET = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket hang up|terminated|fetch failed|network/i;
+  const cause = e && e.cause, causeCode = cause && (cause.code || (cause.cause && cause.cause.code));
+  if ((A.APIConnectionError && e instanceof A.APIConnectionError) || (e && !st && (NET.test(String(e.message)) || NET.test(String(causeCode || '')) || NET.test(String(cause && cause.message || ''))))) return { code: 'offline', error: 'Could not reach Anthropic, or the connection dropped. Check the internet connection and try again.' };
+  /* the conversation or its pictures are over the API's size limits */
+  if (st === 413 || ((st === 400 || !st) && /prompt is too long|too many tokens|context (window|length)|request_too_large|too large|exceeds? the maximum|maximum (context|size|number)|too long/i.test(String(e && e.message)))) return { code: 'long', error: 'This chat is too long for the assistant now. Start a new chat.' };
   if (st === 400) return { code: 'request', error: 'The request was refused (' + String(e && e.message || '').slice(0, 200) + ').' };
   return { code: 'other', error: 'The assistant ran into a problem (' + String(e && e.message || e || 'unknown').slice(0, 200) + ').' };
 }
@@ -99,17 +113,40 @@ function cleanRequest(req) {
   return { system, messages, tools, model, effort };
 }
 
-const running = new Map(); /* id -> stream (for cancel) */
+const running = new Map(); /* id -> { stream, sender, why } (for cancel) */
+/* stop the running requests that match; why (a code) is what they answer instead of 'cancelled'. They leave the map at once, so the
+   window's next message isn't refused as one still in flight. */
+function abortWhere(match, why) {
+  for (const [id, r] of [...running]) {
+    if (!match(r)) continue;
+    r.why = r.why || why; running.delete(id);
+    try { r.stream.abort(); } catch (e) { /* already over */ }
+  }
+}
+/* a page that crashes, reloads or navigates, or a window that closes, stops its own requests (nothing keeps billing for a page that is gone) */
+const watched = new WeakSet();
+function watchSender(sender) {
+  if (watched.has(sender)) return; watched.add(sender);
+  const drop = () => abortWhere(r => r.sender === sender, 'cancelled');
+  sender.on('render-process-gone', drop);
+  sender.on('destroyed', drop);
+  /* Electron 45 passes an event with isMainFrame / isSameDocument first (the older loose arguments follow) */
+  sender.on('did-start-navigation', (ev, url, inPlace, mainFrame) => {
+    const main = ev && typeof ev.isMainFrame === 'boolean' ? ev.isMainFrame : !!mainFrame;
+    const same = ev && typeof ev.isSameDocument === 'boolean' ? ev.isSameDocument : !!inPlace;
+    if (main && !same) drop();
+  });
+}
 /* the watchdog: a reply that goes quiet (no stream events but pings) gets a "still waiting" status after QUIET.warn and is stopped
    after QUIET.stop, so nobody waits on the SDK's 10-minute timeout. Tests shorten it with global.__shotrefAiQuiet. */
 const QUIET = { warn: 60 * 1000, stop: 3 * 60 * 1000, total: 12 * 60 * 1000 }; /* total: no single reply runs longer, even while events keep coming */
 async function send(sender, id, req) {
-  if (running.has(id)) return { ok: false, code: 'busy', error: 'That request is already running.' };
-  if ([...running.values()].some(r => r.sender === sender)) return { ok: false, code: 'busy', error: 'The assistant is still answering the last message.' }; /* one at a time per window */
+  if (running.has(id)) return { ok: false, code: 'inflight', error: 'That request is already running.' };
+  if ([...running.values()].some(r => r.sender === sender)) return { ok: false, code: 'inflight', error: 'The assistant is still answering the last message.' }; /* one at a time per window */
   const key = readKey();
   if (!key && !global.__shotrefAiClient) return { ok: false, code: 'nokey', error: 'Add your Anthropic API key in Settings, AI assistant.' };
   let body;
-  try { body = cleanRequest(req); } catch (e) { return { ok: false, code: 'request', error: 'The request was not valid (' + e.message + ').' }; }
+  try { body = cleanRequest(req); } catch (e) { return /too long/.test(e.message) ? { ok: false, code: 'long', error: 'This chat is too long for the assistant now. Start a new chat.' } : { ok: false, code: 'request', error: 'The request was not valid (' + e.message + ').' }; }
   const params = {
     model: body.model, max_tokens: MAX_TOKENS,
     ...MODELS[body.model], output_config: { effort: body.effort },
@@ -118,10 +155,12 @@ async function send(sender, id, req) {
     /* one fixed breakpoint after the system prompt (tools come before it, so both are cached and shared by every chat), plus the automatic one for the conversation's tail */
     ...(body.system ? { system: [{ type: 'text', text: body.system, cache_control: { type: 'ephemeral' } }] } : {}), messages: body.messages, tools: body.tools,
   };
-  let dog = null, stalled = false;
+  let dog = null, stalled = false, entry = null;
   try {
+    watchSender(sender);
     const stream = client(key).beta.messages.stream(params);
-    running.set(id, { stream, sender });
+    entry = { stream, sender, why: null };
+    running.set(id, entry);
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
     const Q = global.__shotrefAiQuiet || QUIET;
     const began = Date.now(); let last = began, warned = false, beat = last;
@@ -141,12 +180,13 @@ async function send(sender, id, req) {
       else if (b.type === 'text') tell({ type: 'status', status: 'writing' });
     });
     const m = await stream.finalMessage();
-    return { ok: true, message: { id: m.id, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } };
+    return { ok: true, message: { id: m.id, model: typeof m.model === 'string' ? m.model : null, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } }; /* model: the one that answered (a fallback after a refusal may differ from the one asked for) */
   } catch (e) {
     if (stalled) { console.error('ShotRef AI: no answer for', Math.round((global.__shotrefAiQuiet || QUIET).stop / 1000), 's, stopped'); return stalled === 'long' ? { ok: false, code: 'toolong', error: 'One reply ran for over 12 minutes, so the assistant stopped it.' } : { ok: false, code: 'stalled', error: 'Anthropic stopped answering, so the assistant stopped waiting.' }; }
+    if (entry && entry.why === 'nokey') return { ok: false, code: 'nokey', error: 'The API key was removed, so the assistant stopped.' };
     console.error('ShotRef AI: request failed', e && e.status, e && e.message);
     return { ok: false, ...plain(e) };
-  } finally { clearInterval(dog); const r = running.get(id); if (r && r.sender === sender) running.delete(id); }
+  } finally { clearInterval(dog); if (entry && running.get(id) === entry) running.delete(id); }
 }
 
 /* a key is checked with the smallest possible request before it is kept */
@@ -154,19 +194,24 @@ async function setKey(key) {
   key = typeof key === 'string' ? key.trim() : '';
   if (!/^sk-ant-[\w-]{20,}$/.test(key)) return { ok: false, error: 'That does not look like an Anthropic API key (it starts with sk-ant-).' };
   if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'This computer cannot store the key safely, so ShotRef will not keep it.' };
+  const gen = keyGen;
   try {
-    /* free: proves the key works and may use one of the models (the default first) */
+    /* free: proves the key works and may use one of the models (the default first); one try each, 15 s at most (CHECK) */
     let ok = false, lastErr = null;
+    const c = client(key, CHECK);
     for (const id of [MODEL, ...Object.keys(MODELS).filter(m => m !== MODEL)]) {
-      try { await client(key).models.retrieve(id); ok = true; break; } catch (e) { lastErr = e; if (!(e && e.status === 404)) break; }
+      try { await c.models.retrieve(id, {}, CHECK); ok = true; break; } catch (e) { lastErr = e; if (!(e && e.status === 404)) break; }
     }
     if (!ok) throw lastErr;
   } catch (e) {
     const p = plain(e), st = e && e.status;
     if (st === 404) return { ok: false, error: 'This key can\'t use any of the assistant\'s models.' };
+    const A = SDK || {};
+    if ((A.APIConnectionTimeoutError && e instanceof A.APIConnectionTimeoutError) || (e && !st && /timed? ?out/i.test(String(e.message)))) return { ok: false, error: 'Couldn\'t reach Anthropic to check the key (no answer in 15 seconds). Check the internet connection and try again.' };
     /* only "too many requests" shows the key itself was accepted; anything else leaves it unchecked, so it isn't kept */
     if (st !== 429) return { ok: false, error: p.code === 'key' || p.code === 'offline' || p.code === 'credit' ? p.error : 'Couldn\'t check the key with Anthropic just now. Try again in a moment.' };
   }
+  if (gen !== keyGen) return { ok: false, error: 'The key was removed while it was being checked, so it was not kept.' };
   try { writeKey(key); return { ok: true }; }
   catch (e) { console.error('ShotRef AI: could not store the key', e); return { ok: false, error: 'Could not store the key on this computer.' }; }
 }

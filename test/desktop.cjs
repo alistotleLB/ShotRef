@@ -868,9 +868,13 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(params))]);
         if (mode.offline) { const e = new Error('Connection error: getaddrinfo ENOTFOUND api.anthropic.com'); return { on: () => {}, abort: () => {}, finalMessage: async () => { throw e; } }; }
         const n = globalThis.__aiCalls.filter(c => c[0] === 'stream').length, cbs = [];
-        const msg = n === 1 && mode.first ? mode.first : n === 1
+        const er = mode.errs && (mode.errs[n] || mode.errs.all);
+        if (er) { const e = new Error(er.message || 'error ' + er.status); e.status = er.status; return { on: () => {}, abort: () => {}, finalMessage: async () => { await new Promise(r => setTimeout(r, 30)); throw e; } }; }
+        if (mode.hangAt === n) { let rej; const p = new Promise((_, r) => { rej = r; }); return { on: () => {}, abort: () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, finalMessage: () => p }; }
+        const base = mode.script ? mode.script[Math.min(n, mode.script.length) - 1] : n === 1 && mode.first ? mode.first : n === 1
           ? { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Setting it up. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] } }] }
           : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: mode.reply || 'Rami is in the middle.' }] };
+        const msg = { id: 'm' + n, ...base, ...(mode.usage ? { usage: mode.usage } : {}) };
         const evs = [];
         return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); if (ev === 'streamEvent') evs.push(cb); }, abort: () => {}, finalMessage: async () => {
           for (const b of msg.content) {
@@ -1117,6 +1121,204 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
+
+  /* PART 2: NEW CHECKS (append after the existing "AI assistant:" checks). They reuse launch, kill, check, ok, sleep as the others do. */
+
+  /* shared: a person added by one call, then a plain answer */
+  const addCall = (id, name, x) => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'add_items', input: { items: [{ type: 'person', name, x, z: 0 }] } }] });
+  const endCall = text => ({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
+  const openChat = async page => {
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+  };
+  const say = async (page, text) => {
+    await page.locator('#assistant textarea').fill(text); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__shotref.ai.agent().busy, null, { timeout: 8000 }).catch(() => {});
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 15000 });
+  };
+
+  await check('AI assistant: a refused message leaves no empty turn behind, so the next message works', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { script: [{ stop_reason: 'refusal', stop_details: { type: 'refusal', category: null }, content: [] }, addCall('r1', 'Rami', 0), endCall('Rami is in the middle.')] });
+    await openChat(page);
+    await say(page, 'something it refuses');
+    const r1 = await page.evaluate(() => ({ card: (document.querySelector('#assistant .aiErr') || {}).innerText || '', btns: document.querySelectorAll('#assistant .aiErr .aiBtns button').length, n: window.__shotref.ai.agent().messages.length }));
+    ok(/I can't help with that one/.test(r1.card) && r1.btns === 0 && r1.n === 0, 'refusal: ' + JSON.stringify(r1));
+    await say(page, 'one man in the middle');
+    const r2 = await page.evaluate(() => ({ rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), list: (document.querySelector('#assistant .aiList') || {}).innerText || '', msgs: window.__shotref.ai.agent().messages.map(m => m.role + ':' + (Array.isArray(m.content) ? m.content.length : 0)) }));
+    const sent = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1].messages.length));
+    ok(r2.rami && /Shot ready/.test(r2.list), 'the next message should build: ' + JSON.stringify(r2));
+    ok(sent[1] === 1 && r2.msgs.every(m => !/^assistant:0$/.test(m)), 'the refused turn stayed in the history: ' + JSON.stringify({ sent, msgs: r2.msgs }));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: each answer shows about what it cost, and the chat total is in the header and New chat tooltips', async () => {
+    const { app, page, errors } = await launch([]);
+    /* per reply on Opus 5.5: 2000 x $4 + 3000 x $20 + 50000 x $0.20 + 4000 x $5 per million = $0.098 */
+    const usage = { input_tokens: 2000, output_tokens: 3000, cache_read_input_tokens: 50000, cache_creation_input_tokens: 4000 };
+    await app.evaluate(AI_STUB, { usage });
+    await openChat(page);
+    await say(page, 'one man in the middle');
+    const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').length);
+    const want = '$' + (calls * 0.098).toFixed(2);
+    const r = await page.evaluate(() => ({ cost: (document.querySelector('#assistant .aiFt .aiCost') || {}).textContent || '', head: document.querySelector('#assistant header b').title, nw: [...document.querySelectorAll('#assistant header button')].find(b => b.textContent === 'New chat').title, chat: window.__shotref.ai.agent().cost }));
+    ok(r.cost === 'About ' + want, 'answer cost: ' + JSON.stringify([r.cost, want, calls]));
+    ok(r.head.includes('about ' + want) && r.nw.includes('about ' + want) && Math.abs(r.chat - calls * 0.098) < 1e-6, 'chat total: ' + JSON.stringify(r));
+    /* a tiny answer says under a cent; New chat starts the total again */
+    await app.evaluate(AI_STUB, { usage: { input_tokens: 10, output_tokens: 10 }, script: [addCall('t1', 'Bea', 2), endCall('Bea is on the right.')] });
+    await say(page, 'add Bea');
+    ok(await page.evaluate(() => [...document.querySelectorAll('#assistant .aiFt .aiCost')].pop().textContent) === 'Under 1¢', 'a tiny answer should say under 1 cent');
+    await page.locator('#assistant header button', { hasText: 'New chat' }).click(); await sleep(200);
+    const z = await page.evaluate(() => ({ chat: window.__shotref.ai.agent().cost, head: document.querySelector('#assistant header b').hasAttribute('title') }));
+    ok(z.chat === null && !z.head, 'New chat should start the total again: ' + JSON.stringify(z));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: an answer that passes its cost limit pauses with what it built kept and undoable, and Keep going carries on', async () => {
+    const { app, page, errors } = await launch([]);
+    /* $1.20 a reply on Opus 5.5 (60,000 output tokens): the limit ($2) is passed after the second reply */
+    await app.evaluate(AI_STUB, { usage: { input_tokens: 0, output_tokens: 60000 }, script: [addCall('b1', 'Rami', 0), addCall('b2', 'Bea', 2), addCall('b3', 'Cal', 4), endCall('All three are in.')] });
+    await openChat(page);
+    const h0 = await page.evaluate(() => window.__shotref.history.at);
+    await say(page, 'three people');
+    const r = await page.evaluate(() => ({ card: (document.querySelector('#assistant .aiErr') || {}).innerText || '', list: (document.querySelector('#assistant .aiList') || {}).innerText || '', undo: !!document.querySelector('#assistant .aiFt button[data-undo]:not(:disabled)'), names: window.__shotref.state.objects.map(o => o.name), at: window.__shotref.history.at }));
+    const n1 = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').length);
+    ok(n1 === 2 && /Paused to keep the cost down/.test(r.card) && /about \$2\.40 so far/.test(r.card) && /Keep going/.test(r.card) && !/Try again/.test(r.card), 'budget card: ' + JSON.stringify({ n1, card: r.card }));
+    ok(r.names.includes('Rami') && r.names.includes('Bea') && !r.names.includes('Cal') && /Stopped/.test(r.list) && r.undo && r.at === h0 + 1, 'what was built should stay as one undoable step: ' + JSON.stringify(r));
+    await page.locator('#assistant .aiErr button', { hasText: 'Keep going' }).click();
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && window.__shotref.state.objects.some(o => o.name === 'Cal'), null, { timeout: 15000 });
+    const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1].messages));
+    const carry = JSON.stringify(calls[2][calls[2].length - 1].content);
+    ok(/Carry on\./.test(carry) && /"type":"tool_result"/.test(JSON.stringify(calls[2][calls[2].length - 2].content)), 'Keep going should send "Carry on." after the last tool results: ' + carry.slice(0, 300));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: a full chat says so plainly and offers New chat, not Try again', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { script: [{ stop_reason: 'model_context_window_exceeded', content: [] }] });
+    await openChat(page);
+    await say(page, 'one more thing');
+    const card = await page.evaluate(() => ({ text: document.querySelector('#assistant .aiErr').innerText, btns: [...document.querySelectorAll('#assistant .aiErr .aiBtns button')].map(b => b.textContent) }));
+    ok(/This chat is full/.test(card.text) && /Start a new chat to carry on\. The scene stays as it is\./.test(card.text) && JSON.stringify(card.btns) === '["New chat"]', 'long card: ' + JSON.stringify(card));
+    await page.locator('#assistant .aiErr button', { hasText: 'New chat' }).click(); await sleep(200);
+    const after = await page.evaluate(() => ({ empty: /What's the shot\?/.test(document.getElementById('assistant').innerText), n: window.__shotref.ai.agent().messages.length }));
+    ok(after.empty && after.n === 0, 'New chat from the card: ' + JSON.stringify(after));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: "Anthropic is busy" retries by itself at most 3 times, then waits for Try again', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { errs: { all: { status: 429, message: 'rate_limit_error' } } });
+    await openChat(page);
+    await say(page, 'anything');
+    /* Try now stands in for the 20 s countdown (each counts as one of the 3 retries) */
+    for (let i = 0; i < 3; i++) {
+      ok(/Trying again in/.test(await page.evaluate(() => document.querySelector('#assistant .aiErr').innerText)), 'retry ' + i + ' should count down');
+      await page.locator('#assistant .aiErr button', { hasText: 'Try now' }).click();
+      await page.waitForFunction(() => window.__shotref.ai.agent().busy, null, { timeout: 4000 }).catch(() => {});
+      await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiErr'), null, { timeout: 8000 });
+    }
+    const last = await page.evaluate(() => ({ text: document.querySelector('#assistant .aiErr').innerText, btns: [...document.querySelectorAll('#assistant .aiErr .aiBtns button')].map(b => b.textContent), cards: document.querySelectorAll('#assistant .aiErr').length }));
+    const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').length);
+    ok(calls === 4 && /still busy after 3 tries/.test(last.text) && JSON.stringify(last.btns) === '["Try again"]' && last.cards === 1, 'after 3 retries: ' + JSON.stringify({ calls, last }));
+    await sleep(1500);
+    ok(await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').length) === 4, 'it kept retrying by itself');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: removing the key mid-answer keeps what was built (with Undo this) and shows the key card under it', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { script: [addCall('k1', 'Rami', 0), endCall('never')], hangAt: 2 });
+    await openChat(page);
+    await page.locator('#assistant textarea').fill('one man'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__shotref.state.objects.some(o => o.name === 'Rami') && window.__shotref.ai.agent().busy, null, { timeout: 8000 });
+    await page.evaluate(() => window.shotrefDesktop.ai.clearKey());
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 8000 });
+    const r = await page.evaluate(() => ({ me: document.querySelectorAll('#assistant .aiMe').length, list: (document.querySelector('#assistant .aiList') || {}).innerText || '', undo: !!document.querySelector('#assistant .aiFt button[data-undo]:not(:disabled)'), card: (document.querySelector('#assistant .aiErr') || {}).innerText || '', setup: /Connect your Anthropic account/.test(document.getElementById('assistant').innerText) }));
+    ok(r.me === 1 && /Rami|change/.test(r.list) && r.undo && /No API key yet/.test(r.card) && /Open Settings/.test(r.card) && !r.setup, 'key removed mid-answer: ' + JSON.stringify(r));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: an answer that ends never takes focus away from the rest of the app, and no photo drop shows while it works', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { slow: 300 });
+    await openChat(page);
+    await page.locator('#assistant textarea').fill('one man'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__shotref.ai.agent().busy, null, { timeout: 8000 });
+    /* a file dragged over the popup while it works: no "Drop the photo" overlay */
+    const dragged = await page.evaluate(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'a.jpg', { type: 'image/jpeg' })); const p = document.getElementById('assistant'); p.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true })); return document.querySelector('#assistant .aiDrop').hidden; });
+    ok(dragged, 'the photo drop overlay showed while an answer was running');
+    await page.evaluate(() => document.getElementById('bAssist').focus()); /* the person moved on to something outside the popup */
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 15000 });
+    const f = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    ok(f === 'bAssist', 'focus was taken back to the chat box: ' + f);
+    /* not busy: the overlay does show */
+    const shown = await page.evaluate(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'a.jpg', { type: 'image/jpeg' })); document.getElementById('assistant').dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true })); const s = !document.querySelector('#assistant .aiDrop').hidden; document.getElementById('assistant').dispatchEvent(new DragEvent('dragleave', { bubbles: true })); return s; });
+    ok(shown, 'the photo drop overlay should show when idle');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: a message stops at 20,000 characters and says so', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, {});
+    await openChat(page);
+    await page.locator('#assistant textarea').focus();
+    await page.keyboard.insertText('x'.repeat(25000)); /* a paste: the box keeps 20,000 (maxlength) */
+    await sleep(100);
+    const r = await page.evaluate(() => ({ n: document.querySelector('#assistant textarea').value.length, note: !document.querySelector('#assistant .aiLong').hidden, text: document.querySelector('#assistant .aiLong').textContent }));
+    ok(r.n === 20000 && r.note && /20,000 characters/.test(r.text), 'long message: ' + JSON.stringify(r));
+    await page.locator('#assistant textarea').fill('short'); await sleep(50);
+    ok(await page.evaluate(() => document.querySelector('#assistant .aiLong').hidden), 'the note stayed for a short message');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  /* While a reply streams, the thread follows it only when it was within about 40 px of the bottom */
+  await check('AI assistant: a streaming reply doesn\'t pull the thread down while the person reads further up', async () => {
+    const { app, page, errors } = await launch([]);
+    const long = Array.from({ length: 40 }, (_, i) => 'Line ' + i + ' of a long answer.').join('\n\n');
+    await app.evaluate(AI_STUB, { script: [endCall(long), { stop_reason: 'end_turn', content: Array.from({ length: 12 }, (_, i) => ({ type: 'text', text: 'Word ' + i + '. ' })) }], slow: 150 });
+    await openChat(page);
+    await say(page, 'tell me a lot');
+    await page.locator('#assistant textarea').fill('more'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__shotref.ai.agent().busy, null, { timeout: 8000 });
+    await page.evaluate(() => { const b = document.querySelector('#assistant .aiBody'); b.scrollTop = 0; });
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 15000 });
+    const top = await page.evaluate(() => document.querySelector('#assistant .aiBody').scrollTop);
+    ok(top < 40, 'the thread jumped to the bottom while the person read: ' + top);
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+    await check('AI assistant: the real Anthropic SDK loads in the main process (no stub), pinned to api.anthropic.com', async () => {
+      const { app, page, errors } = await launch([]);
+      const r = await app.evaluate(async (_e, from) => {
+        const req = process.getBuiltinModule('module').createRequire(from); /* resolves as electron/ai.cjs does */
+        const out = { stub: !!globalThis.__shotrefAiClient };
+        try { out.path = req.resolve('@anthropic-ai/sdk'); } catch (e) { out.err = String(e && e.message || e); return out; }
+        try {
+          const m = req('@anthropic-ai/sdk'), Anthropic = m.default || m;
+          const c = new Anthropic({ apiKey: 'sk-ant-api03-' + 'z'.repeat(40), authToken: null, baseURL: 'https://api.anthropic.com', maxRetries: 0 }); /* no request is made */
+          out.base = c.baseURL; out.token = c.authToken; out.retrieve = typeof c.models.retrieve; out.stream = typeof c.beta.messages.stream;
+        } catch (e) { out.err = String(e && e.message || e); }
+        return out;
+      }, path.join(ROOT, 'electron', 'ai.cjs'));
+      ok(!r.stub, 'the AI stub should not be installed in this check');
+      ok(!r.err && /node_modules[\\/]@anthropic-ai[\\/]sdk/.test(r.path || ''), 'the main process could not load @anthropic-ai/sdk: ' + (r.err || r.path));
+      ok(r.base === 'https://api.anthropic.com' && r.token === null, 'the client is not pinned to Anthropic: ' + JSON.stringify(r));
+      ok(r.retrieve === 'function' && r.stream === 'function', 'the SDK lacks models.retrieve or beta.messages.stream: ' + JSON.stringify(r));
+      const st = await page.evaluate(() => window.shotrefDesktop.ai.status());
+      ok(st && st.hasKey === false, 'a fresh profile should have no key: ' + JSON.stringify(st));
+      ok(!errors.length, errors.join(' | '));
+      await kill(app);
+    });
 
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }

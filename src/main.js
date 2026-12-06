@@ -29,8 +29,11 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  *   pipOn, editRev, ...Dirty     editRev counts edits: changed, quietChange; uiDirty/propsDirty ask frame() to rebuild lists/panel
  * hist, hi                       undo snapshots and position: pushHistory, undo, redo, replaceProject, enterPractice/leavePractice
  * histId, histSeq               a lasting id per undo step (the assistant's "Undo this"): pushHistory, replaceProject, enterPractice/leavePractice
- * aiInterrupt                   ends an assistant answer under way (replaceProject, enterPractice): set after aiAgent
+ * aiInterrupt                   ends an assistant answer under way (replaceProject, enterPractice, deleting the answer's shot): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
+ * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t }): aiPinned (set at ask, cleared when it ends),
+ *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
+ *                                aiSwapped: the person's shot set aside while aiOnShot has the answer's in place. aiLastPin: the last answer's (aiPinned)
  * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
  * tourStill                      true while a quick tour that started in Still mode shows the Video screen: stateForSave() writes still: true then (set and cleared in startTour; replaceProject reads it)
@@ -667,6 +670,8 @@ function settleSpot() {
 /* ---- history ---- */
 let hist = [], hi = -1;
 let aiInterrupt = () => {}; /* set once the assistant exists: another project or the practice stage is taking over, so an answer under way ends now */
+let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
+let aiLastPin = null; /* the last answer's shot { agent, shot, t, doc, take }: a retry or Keep going of it stays there (aiPinned) */
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
 let spotSeen = ''; /* spotSig() of the state last accepted (pushed, restored or switched to): settleSpot looks only at a change from it */
 let practicing = null; /* the set-aside real scene while the practice stage shows. While it is set nothing is written (autosave, Recent, unsaved mark, title): see enterPractice */
@@ -3851,6 +3856,7 @@ function groundPointInView() {
 }
 const SHIRTS = ['#3d6fd8', '#c0392b', '#2e8b57', '#d4a017', '#7d3c98', '#e67e22', '#16a085', '#555b66'];
 function addObject(type, extra, place = false, at = null, init = null) {
+  if (rec) return null; /* a camera move is being recorded: the scene stays as it is (callers check for null) */
   if (placing) commitPlacing();
   if (pathMode) cancelPath();
   const o = makeObject(type, at || groundPointInView(), extra);
@@ -4685,7 +4691,7 @@ function renderTimeline() {
 function timeFromX(clientX, laneEl) { const r = laneEl.getBoundingClientRect(); return clamp((clientX - r.left) / r.width, 0, 1) * lastT(); }
 function scrubOn(laneEl) {
   laneEl.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || rec) return; /* the recording owns the playhead */
     if (e.shiftKey) { keyBoxOn(laneEl, e); return; } /* Shift on empty track space draws a box round keys instead of scrubbing */
     clearKeySel();
     if (playing) setPlaying(false);
@@ -4709,6 +4715,7 @@ function keyDrag(d, id, k, laneEl) {
   d.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    if (rec) return; /* no retiming while a move is recorded */
     if (e.shiftKey) { toggleKeySel(id, k.t); return; } /* Shift-click picks or unpicks the key: no retime, the playhead stays */
     if (playing) setPlaying(false);
     d.setPointerCapture(e.pointerId);
@@ -4737,7 +4744,7 @@ function actDrag(tag, o, act, laneEl) {
   tag.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); removeAct(o, act); });
   tag.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
-    e.stopPropagation(); if (playing) setPlaying(false);
+    e.stopPropagation(); if (rec) return; if (playing) setPlaying(false);
     tag.setPointerCapture(e.pointerId);
     const sx = e.clientX; let moved = false;
     const mv = ev => {
@@ -5406,7 +5413,7 @@ function endTileDrag(drop, e) {
 function wireTileDrag() {
   window.addEventListener('pointerdown', () => { tileClickBlock = 0; tileSwallowUp = false; }, true);
   $('#addArea').addEventListener('pointerdown', e => {
-    if (e.button !== 0 || e.pointerType === 'touch' || tileDrag || openModals().length) return;
+    if (e.button !== 0 || e.pointerType === 'touch' || tileDrag || rec || openModals().length) return; /* rec: nothing is dropped in while a move is recorded */
     if (menuOpen()) hideMenu();
     const el = e.target.closest('.tile'), act = el && tileAct.get(el);
     if (act) tileDrag = { el, act, x0: e.clientX, y0: e.clientY, on: false, made: false, id: null };
@@ -5877,6 +5884,9 @@ function setShotEnd(which) {
    (even with it switched off) and the mouse steers the shot camera, not the view. R starts and stops it, Esc cancels. */
 function startRecord() {
   if (rec || dragActive || vpDown || tileDrag) return; /* not in the middle of a drag (R can come while the mouse is held) */
+  /* the assistant builds on the scene and a tour drives the screen: a recording would fight them for the camera */
+  if (aiAnswering()) { toast('Wait for the assistant to finish, then record.', null, 'bad'); return; }
+  if (tourActive()) { toast('Finish or close the tour first, then record.', null, 'bad'); return; }
   if (placing) commitPlacing(); if (pathMode) cancelPath();
   if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
   setPlaying(false); setTime(0, false); applyAll(0); /* the take starts from the shot's opening framing */
@@ -6462,6 +6472,7 @@ async function importModel(file) {
   if (/\.gltf$/i.test(file.name)) { const txt = new TextDecoder().decode(buf); if (/"uri"\s*:\s*"(?!data:)/.test(txt)) { toast('This .gltf uses separate files. Please export it as a single .glb.', 4000, 'bad'); return; } }
   const id = uid(); assets[id] = { kind: 'model', name: file.name, b64: bufToB64(buf), mime: 'model/gltf-binary' };
   const o = addObject('model', { asset: id }, true);
+  if (!o) { delete assets[id]; return; } /* a move is being recorded */
   o.name = nextName(file.name.replace(/\.(glb|gltf)$/i, '')); changed(false, true); autosave(); if (placing === o.id) startPlacing(o.id);
 }
 async function importPlate(file) {
@@ -6509,6 +6520,7 @@ async function importImage(file) {
   const aspect = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1.5;
   const id = uid(); assets[id] = { kind: 'image', name: file.name, b64, mime };
   const o = addObject('image', { asset: id }, true);
+  if (!o) { delete assets[id]; return; } /* a move is being recorded */
   o.opts.aspect = r4(aspect); o.name = nextName(file.name.replace(/\.[^.]+$/, '')); syncScene(); changed(false, true); autosave(); if (placing === o.id) startPlacing(o.id);
 }
 
@@ -6519,8 +6531,10 @@ async function importImage(file) {
    A project that never made a second shot has no state.shots at all; the bar then shows one "Shot 1" chip. */
 const hasShots = () => !!(state.shots && state.shots.length);
 function ensureShots() {
-  if (!hasShots()) { const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration }]; state.shotId = id; }
-  else if (!state.shots.some(s => s.id === state.shotId)) state.shotId = state.shots[0].id;
+  if (!hasShots()) {
+    const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration }]; state.shotId = id;
+    for (const a of [aiAns, aiLastPin]) if (a && a.shot === '_') a.shot = a.one = id; /* an answer pinned to the one shot: it is this one now (one: an undo back to no list makes it '_' again) */
+  } else if (!state.shots.some(s => s.id === state.shotId)) state.shotId = state.shots[0].id;
   return state.shots;
 }
 const activeShot = () => hasShots() ? state.shots.find(s => s.id === state.shotId) || state.shots[0] : null;
@@ -6534,6 +6548,8 @@ function syncShot() { const s = activeShot(); if (s) { s.camera = clone(state.ca
 const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name : null;
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
+  if (aiPreview && !aiAngleDraw) aiPreviewSet(null); /* a proposed angle belongs to the shot it was made for */
+  if (aiAns && aiAns.agent.busy && !aiSwapped && s.id !== state.shotId && state.shotId === aiShotOf()) aiAns.t = T; /* the person leaves the answer's shot: its playhead stays for the answer (aiOnShot) */
   state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; clearKeySel();
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset(); spotSeen = spotSig(); /* a switch is not a move: settleSpot leaves it be */
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
@@ -6543,7 +6559,7 @@ function switchShot(id) {
   if (exporting || rec) return;
   id = realShotId(id); if (id === state.shotId) return;
   const s = (state.shots || []).find(x => x.id === id); if (!s) return;
-  aiInterrupt(); /* an answer under way was about the shot it saw: its camera edits must not land on this one */
+  /* an answer under way keeps going on its own shot (aiOnShot): only the person's view moves */
   syncShot(); loadShot(s); changed(true, true); syncTopUI();
 }
 function newShotName() {
@@ -6568,6 +6584,7 @@ function deleteShot(id) {
   if (state.shots.length < 2) { toast('A project needs at least one shot', null, 'bad'); return; }
   const i = state.shots.findIndex(s => s.id === id); if (i < 0) return;
   const name = state.shots[i].name;
+  if (aiAns && aiAns.agent.busy && id === aiShotOf()) aiInterrupt(); /* the shot an answer is building: the answer ends first (its work so far is a step of its own) */
   if (id === state.shotId) { state.shots.splice(i, 1); loadShot(state.shots[Math.max(0, i - 1)]); }
   else { syncShot(); state.shots.splice(i, 1); }
   changed(true, true); syncTopUI(); toast(name + ' deleted. Ctrl+Z brings it back.', 4000);
@@ -6963,7 +6980,7 @@ async function exportAllShots() {
       loadShot(s);
       if (!(await exportVideo({ label: `Shot ${i + 1} of ${list.length}: ${s.name}`, batch: { i, n: list.length } }))) break;
     }
-  } finally { loadShot(state.shots.find(s => s.id === keepId) || state.shots[0]); setTime(keepT); applyAll(T); requestRender(); syncTopUI(); }
+  } finally { loadShot(state.shots.find(s => s.id === keepId) || state.shots[0]); setTime(keepT); applyAll(T); requestRender(); syncTopUI(); if (aiCommitLater && !practicing) aiCommitNow(); }
 }
 
 /* ============================== takes ============================== */
@@ -6998,21 +7015,32 @@ function takeReadable(t) {
   }
   return r;
 }
-/* what a copy never owns: the project's takes, name, strip and mode (a copy written by 1.8.0 may still carry them) */
-const PIC_NOT_OWN = ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame'];
-/* the live scene as the text kept in a take or a picture (everything except the takes themselves, the project name, the film strip and the mode) */
+/* what a copy never owns: the project's takes, name, strip and mode (a copy written by 1.8.0 may still carry them), and its custom models
+   (kits: the project's recipes, shared by every take and picture; older copies may carry their own, which loadScene merges in) */
+const PIC_NOT_OWN = ['takes', 'takeId', 'meta', 'frames', 'still', 'fromFrame', 'kits'];
+/* the live scene as the text kept in a take or a picture (everything except the takes themselves, the project name, the film strip, the mode and the custom models) */
 function takeSceneJSON() { syncShot(); const scene = { ...state }; for (const k of PIC_NOT_OWN) delete scene[k]; return JSON.stringify(scene); }
+/* a scene drawn for a moment (a picture, a take in Compare) has the project's custom models, and any an older copy carries itself */
+function withProjectKits(ns, own = ns.kits, base = state.kits) {
+  const kits = (base || []).slice();
+  for (const k of Array.isArray(own) ? own : []) if (k && !kits.some(x => x.id === k.id)) kits.push(k);
+  if (kits.length) ns.kits = kits; else delete ns.kits;
+  return ns;
+}
 /* a take's copy read back through the one loader (copies made by the claude.ai version get the same repairs as an opened file) */
 function takeState(text) { return normalizeProject({ app: 'ShotRef', state: JSON.parse(text) }, projectDefaults()).state; }
 /* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step.
-   The takes, the project name, the film strip and the mode stay the project's own (a copy written by 1.8.0 may carry a strip or a mode:
-   they are ignored). `from` is the picture the scene was loaded from ("from picture 2"), null for anything else. */
-function loadScene(ns, from = null) {
+   The takes, the project name, the film strip, the mode and the custom models stay the project's own (a copy written by 1.8.0 may carry a
+   strip or a mode: they are ignored; an older copy's own custom models join the project's, one of each id). `from` is the picture the scene was loaded from ("from picture 2"), null for anything else. */
+function loadScene(ns, from = null) { /* the callers end an answer under way first (aiInterrupt), before they touch the takes or the history */
   setPlaying(false);
   ns.takes = state.takes; ns.takeId = state.takeId; if (state.meta) ns.meta = state.meta; else delete ns.meta;
   if (state.frames) ns.frames = state.frames; else delete ns.frames;
   if (state.still === true) ns.still = true; else delete ns.still;
   if (from != null) ns.fromFrame = from; else delete ns.fromFrame;
+  const kits = (state.kits || []).slice();
+  for (const k of Array.isArray(ns.kits) ? ns.kits : []) if (k && !kits.some(x => x.id === k.id)) kits.push(k);
+  if (kits.length || state.kits) ns.kits = kits; else delete ns.kits;
   state = ns; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; shotBarKey = '';
   migrateAll(); restore(snapshot());
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset();
@@ -7022,6 +7050,9 @@ function loadScene(ns, from = null) {
 function takeChanged() { editRev++; uiDirty = true; propsDirty = true; pushHistory(); syncTopUI(); requestRender(); }
 function switchTake(id) {
   if (exporting || rec || id === '_') return false;
+  const t0 = hasTakes() && id !== state.takeId ? state.takes.find(x => x.id === id) : null;
+  if (!t0 || !takeReadable(t0)) return false;
+  aiInterrupt(); /* another take swaps the whole scene: an answer under way ends first, while its step is still about this take */
   ensureTakes(); if (id === state.takeId) return false;
   const t = state.takes.find(x => x.id === id); if (!t || !takeReadable(t)) return false;
   let ns; try { ns = takeState(t.snap); } catch (e) { console.error('ShotRef: could not open the take', e); toast("That take couldn't be opened.", null, 'bad'); return false; }
@@ -7039,6 +7070,7 @@ function nextTakeName() {
 /* a copy of the take on screen. New take (go = true) moves to the copy; Duplicate keeps you where you are. */
 function newTake(go) {
   if (exporting || rec) return;
+  if (go) aiInterrupt(); /* the take on screen becomes a copy: an answer under way ends first, its work in the take it was building */
   ensureTakes(); const from = activeTake(), text = takeSceneJSON();
   if (go) clearKeySel(); /* New take moves to a copy without showState */
   const t = { id: uid(), name: nextTakeName(), snap: go ? null : text };
@@ -7054,6 +7086,7 @@ function deleteTake(id) {
   const i = state.takes.findIndex(t => t.id === id); if (i < 0) return;
   const t = state.takes[i];
   if (id === state.takeId) {
+    aiInterrupt(); /* another take's scene comes on screen: an answer under way ends first */
     const near = state.takes.filter(x => x !== t && takeReadable(x)).sort((x, y) => Math.abs(state.takes.indexOf(x) - i) - Math.abs(state.takes.indexOf(y) - i)), next = near[0];
     if (!next) { toast("The other takes can't be opened, so nothing was deleted.", null, 'bad'); return; }
     let ns; try { ns = takeState(next.snap); } catch (e) { console.error('ShotRef: could not open the take', e); toast("The other take couldn't be opened, so nothing was deleted.", null, 'bad'); return; }
@@ -7102,6 +7135,8 @@ function openCompare() {
   $('#cmpView').hidden = true; $('#cmpMsg').textContent = ''; cmp = null;
   openModal('mCompare'); renderCompare();
 }
+/* another take's scene for Compare, drawn with the project's custom models */
+const compareScene = (t, keep) => withProjectKits(takeState(t.snap), undefined, keep.kits);
 async function renderCompare() {
   if (exporting || cmpBusy) return;
   cmpBusy = true; cmp = null; $('#cmpView').hidden = true; $('#cmpMsg').textContent = 'Rendering…';
@@ -7115,7 +7150,7 @@ async function renderCompare() {
         const r = getExportRenderer(cw, ch);
         for (const id of ids) {
           const t = keep.state.takes.find(x => x.id === id) || activeTake();
-          const ns = t.id === keep.state.takeId ? keep.state : takeState(t.snap);
+          const ns = t.id === keep.state.takeId ? keep.state : compareScene(t, keep.state);
           if (ns !== keep.state) { ns.takes = keep.state.takes; ns.takeId = keep.state.takeId; }
           if (cmpStop) throw new Error('cancelled');
           swapping = true; state = ns; syncScene(); applyEnv(); ensurePlate(); editRev++;
@@ -7213,7 +7248,9 @@ const PIC_OUTPUT = ['size', 'style', 'exportGrid', 'guides', 'depthAuto', 'depth
 function picState(f) {
   let ns;
   try { ns = takeState(f.snap); } catch (e) { return null; }
+  const own = ns.kits;
   for (const k of PIC_NOT_OWN) delete ns[k];
+  withProjectKits(ns, own);
   for (const k of PIC_OUTPUT) { if (k in state.settings) ns.settings[k] = state.settings[k]; else delete ns.settings[k]; }
   return ns;
 }
@@ -7291,6 +7328,7 @@ function loadPicture(id) {
   const i = picIndex(id); if (i < 0) return false;
   const f = state.frames[i], ns = picState(f);
   if (!ns) { toast(PIC_UNREAD, null, 'bad'); return false; }
+  aiInterrupt(); /* the picture's scene replaces the set: an answer under way ends first */
   stampStepTime();
   loadScene(ns, f.id); setTime(f.t);
   pushHistory(); syncTopUI();
@@ -8152,6 +8190,7 @@ async function exportVideo(opts = {}) {
     if (wtrack) { try { wtrack.stop(); } catch (e) { } }
     if (exCancel) exProgress(0, '');
     exporting = false; exCancel = false; $('#exCancel').hidden = true; setTime(saveT, false); applyAll(T); setExportLock(false);
+    if (aiCommitLater && !practicing && !opts.batch) aiCommitNow(); /* an answer that ended during the export: its edits become their undo step now (as whileLocked does); Export all shots does it once the person's shot is back */
     if (!$('#mExport').classList.contains('hidden')) exEnd(outcome, failMsg, !opts.batch || opts.batch.i === opts.batch.n - 1); /* focus stays in the window (M8) */
   }
   return done;
@@ -8714,8 +8753,11 @@ function aiSceneText() {
   L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.');
   L.push('Sky and sun: ' + lightLine(evalCam(0), true));
   if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map(x => '"' + x.name + '"' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
-  const c = st.camera, b = evalCamRaw(0);
-  L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => fx(k.t) + ' s at ' + fx3(k.p) + ' aiming ' + fx3(k.tg) + ' ' + fx(k.f) + ' mm').join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm') + (c.lookAtId && getObj(c.lookAtId) ? ', keeps aiming at ' + getObj(c.lookAtId).name : '') + (c.mount && getObj(c.mount) ? ', mounted on ' + getObj(c.mount).name : '') + '.');
+  /* places in the world, as every other line gives them: a mounted (or following) camera stores its own in the mount's terms, so each key
+     is put where the mount is at that key's time (as setMount does); an aim that a subject overrides is left as stored */
+  const c = st.camera, subj = subject(), world = (k, t) => { const f = mountFrame(t); return { p: camToWorld(k.p, t, f), tg: subj ? k.tg : camToWorld(k.tg, t, f) }; };
+  const b = { ...evalCamRaw(0), ...world(evalCamRaw(0), 0) };
+  L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => { const w = world(k, k.t); return fx(k.t) + ' s at ' + fx3(w.p) + ' aiming ' + fx3(w.tg) + ' ' + fx(k.f) + ' mm'; }).join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm') + (c.lookAtId && getObj(c.lookAtId) ? ', keeps aiming at ' + getObj(c.lookAtId).name : '') + (c.mount && getObj(c.mount) ? ', mounted on ' + getObj(c.mount).name : '') + '.');
   if (!st.objects.length) L.push('Items: none yet.');
   else {
     L.push('Items (' + st.objects.length + '):');
@@ -9008,15 +9050,16 @@ function aiScanShotNow() {
   const kmh = v => Math.round(v * 3.6), m1 = v => v.toFixed(1), wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
   /* is a person hidden from the lens: something else nearer than both their eyes and their chest (as one look measures it)? Returns that thing's name */
   const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), ray = new THREE.Raycaster();
-  let skip = null, skipAt = -1;
+  let skip = null, skipAt = -1, near = null; /* near: each thing with its box at this moment, so a ray only looks inside the ones it passes through */
   const hiddenBy = (o, rig, b, i) => {
-    if (skipAt !== i) { scene.updateMatrixWorld(); skip = new Set(mountHidden(renderCam)); skipAt = i; }
+    if (skipAt !== i) { scene.updateMatrixWorld(); skip = new Set(mountHidden(renderCam)); skipAt = i; near = groups.map(g => ({ g, box: new THREE.Box3().setFromObject(g) })); }
     const ctr = b.getCenter(new THREE.Vector3()), hgt = b.max.y - b.min.y, pts = rig ? [rig.eye, rig.chest] : [new THREE.Vector3(ctr.x, b.max.y - hgt * 0.07, ctr.z), new THREE.Vector3(ctr.x, b.min.y + hgt * 0.68, ctr.z)];
     let by = null;
     for (const p of pts) {
       const d = cam.position.distanceTo(p) - 0.05; if (d <= 0) return null;
       ray.set(cam.position, P.copy(p).sub(cam.position).normalize()); ray.far = d;
-      const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object) && seen(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent;
+      const hit = near.filter(x => { if (x.box.containsPoint(cam.position)) return true; const q = ray.ray.intersectBox(x.box, Q); return q && q.distanceTo(cam.position) <= d; }).map(x => x.g); /* (in a crowd, most things are nowhere near the line; a lens inside a thing's box may be behind its parts) */
+      const h = ray.intersectObjects(hit, true).find(x => !skip.has(x.object) && seen(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent;
       if (!g || g.userData.objId === o.id) return null;
       by = getObj(g.userData.objId);
     }
@@ -9104,7 +9147,8 @@ function aiScanShotNow() {
         if (faces || !who) continue;
         flag(o.id + ':eye', t, 'eyeline', f => o.name + ' is talking but faces ' + Math.round(f.v) + '° away from ' + nm + ': turn them towards each other (or set looks_at)', 0.5, ang(bm[8], bm[10], who.position.x - bm[12], who.position.z - bm[14]));
       }
-      for (let a = 0; a < ppl.length; a++) for (let b = a + 1; b < ppl.length; b++) if (shrink(pb.get(ppl[a].id), 0.55).intersectsBox(shrink(pb.get(ppl[b].id), 0.55))) flag(ppl[a].id + '+' + ppl[b].id, t, 'overlap', ppl[a].name + ' and ' + ppl[b].name + ' walk into each other');
+      const core = ppl.map(pp => shrink(pb.get(pp.id), 0.55)); /* each person's middle, measured once a moment, not once a pair */
+      for (let a = 0; a < ppl.length; a++) for (let b = a + 1; b < ppl.length; b++) if (core[a].intersectsBox(core[b])) flag(ppl[a].id + '+' + ppl[b].id, t, 'overlap', ppl[a].name + ' and ' + ppl[b].name + ' walk into each other');
       /* a person inside a thing: a point at shin height on their centre line, their hips, chest and each shoulder (as the rig is posed) */
       const pts = ppl.map(pp => { const b = pb.get(pp.id), c = b.getCenter(new THREE.Vector3()), r = rigs.get(pp.id); c.y = b.min.y + Math.min(0.5, (b.max.y - b.min.y) / 2); return r ? [c, r.hip, r.chest, r.lSh, r.rSh] : [c]; });
       for (const s of sol) {
@@ -9261,9 +9305,14 @@ async function aiLookThrough(t, mode) {
   const gen0 = aiLookGen;
   const tt = t == null ? T : clamp(snapT(t), 0, lastT());
   /* the photo first: nothing waits between posing the scene at tt and copying the picture */
-  let photo = null;
-  if (mode !== 'none' && aiRefPhoto) { const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
+  let photo = null, waited = false;
+  if (mode !== 'none' && aiRefPhoto) { waited = true; const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
   if (gen0 !== aiLookGen) throw new Error('the answer was stopped');
+  if (exporting || practicing) throw new Error('an export or the practice stage took over'); /* the export renderer is theirs now */
+  /* after a wait for the photo the person may be on another shot: the picture is still the answer's (aiOnShot, nothing waits inside it) */
+  return waited ? aiOnShot(() => aiLookDraw(tt, mode, photo)) : aiLookDraw(tt, mode, photo);
+}
+function aiLookDraw(tt, mode, photo) {
   const side = mode === 'side' && !!photo;
   /* the API refuses pictures over 2000 px once a chat holds many, so side by side is two 1000 px halves */
   const ar = arOf(state.settings.aspect), L = side ? 1000 : 1024, ev = x => Math.max(2, Math.round(x / 2) * 2);
@@ -9290,8 +9339,11 @@ function aiAngleShots(list) {
   syncScene();
   const r = getExportRenderer(w, hh), out = [], c = document.createElement('canvas'); c.width = w; c.height = hh;
   aiAngleDraw = true;
+  const shot = aiCurShot();
+  if (aiAngleOwner.size > 400) aiAngleOwner.clear();
   try {
     for (const v of list) {
+      aiAngleOwner.set(aiAngleKey(v), shot);
       aiPreview = v;
       const people = aiShotFrame(r, T, w, hh);
       c.getContext('2d').drawImage(r.domElement, 0, 0, w, hh);
@@ -9301,12 +9353,16 @@ function aiAngleShots(list) {
   } finally { aiAngleDraw = false; aiPreview = null; applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
   return out;
 }
-/* any key or press outside the angle rows ends a preview first, so a shortcut (fly keys, P, Ctrl+C) or a camera drag acts on the real camera */
+/* the shot each proposed angle was drawn for (by its pose): a preview shows only while the person is on that shot */
+const aiAngleOwner = new Map(), aiAngleKey = v => JSON.stringify([v.p, v.tg, v.f, v.roll || 0]);
+/* any key, press or wheel outside the angle rows ends a preview first, so a shortcut (fly keys, P, Ctrl+C), a camera drag or a lens wheel acts on the real camera */
 addEventListener('keydown', e => { if (aiPreview && !aiAngleDraw && e.key !== 'Tab' && e.key !== 'Shift') aiPreviewSet(null); }, true); /* Tab moves to the next row, which previews that one */
 addEventListener('pointerdown', e => { if (aiPreview && !aiAngleDraw && !(e.target && e.target.closest && e.target.closest('.aiAngle'))) aiPreviewSet(null); }, true);
+addEventListener('wheel', e => { if (aiPreview && !aiAngleDraw && !(e.target && e.target.closest && e.target.closest('.aiAngle'))) aiPreviewSet(null); }, { capture: true, passive: true });
 /* pointing at an angle in the chat: the camera picture (and the camera in the views) shows it; null puts the shot camera back */
 function aiPreviewSet(v) {
-  const next = v && Array.isArray(v.p) && Array.isArray(v.tg) ? { p: v.p.slice(), tg: v.tg.slice(), f: v.f, roll: v.roll || 0, name: String(v.name || '') } : null;
+  let next = v && Array.isArray(v.p) && Array.isArray(v.tg) ? { p: v.p.slice(), tg: v.tg.slice(), f: v.f, roll: v.roll || 0, name: String(v.name || '') } : null;
+  if (next && aiAngleOwner.has(aiAngleKey(next)) && aiAngleOwner.get(aiAngleKey(next)) !== aiCurShot()) next = null; /* made for another shot */
   if (!next && !aiPreview) return;
   aiPreview = next; $('#pipFrame span').textContent = next ? 'PREVIEW \u00b7 ' + next.name : 'CAMERA';
   prepRenderCam(T); requestRender();
@@ -9328,11 +9384,83 @@ function aiAddAngle(a) {
   return { name: nm, id: sh.id };
 }
 let aiCommitLater = false; /* an answer's edits waiting for the practice stage or an export to end (aiCommitNow) */
-const aiEngine = createEngine({
+/* ---- the answer's own shot. An answer works on the shot that was on screen when it started (aiPinned records it in aiAns), even when the
+   person opens another shot meanwhile. Every tool call, look, scan and scene text of the answer runs through aiOnShot: when the person is
+   on another shot, the answer's shot is put in place of theirs for that synchronous call only (state.shotId, state.camera, the shot length
+   and the playhead), then written back into shots[] and the person's shot put back exactly (the same camera object, length and playhead),
+   so nothing of the answer's shot is ever drawn on screen. add_shot moves the answer to the new shot (the person's view follows only when
+   they were on the answer's shot). Deleting the answer's shot ends the answer (deleteShot, or aiEngine.run when an undo took it away). ---- */
+const aiCurShot = () => hasShots() ? activeShot().id : '_'; /* '_': the one shot of a project without a shots list */
+const aiPinOf = a => (!hasShots() && a.one && a.shot === a.one ? '_' : a.shot); /* the one shot that became Shot 1, while an undo (or a failed call) has no list again */
+function aiShotOf() {
+  if (!aiAns) return null;
+  if (aiAns.shot === '_' && hasShots()) aiAns.shot = aiAns.one = state.shots[0].id; /* a list that came without ensureShots (an undo or redo) */
+  return aiPinOf(aiAns);
+}
+const aiShotGone = () => { const id = aiShotOf(); return !!id && id !== '_' && !(state.shots || []).some(s => s.id === id); }; /* an undo back to no shots list takes it too */
+const aiAnswering = () => !!(aiAns && aiAns.agent.busy) || !!aiAgent.busy;
+function aiOnShot(fn) {
+  if (aiSwapped || !aiAns) return fn();
+  if (aiShotGone()) { /* never on the person's shot instead: the answer ends, and this call (a tool, a look, the scene text, the check) runs nothing */
+    if (aiAns.agent.busy) aiInterrupt();
+    throw new Error('the shot this answer was working on is gone');
+  }
+  const id = aiShotOf(), cur = activeShot(), s = cur && id !== cur.id ? state.shots.find(x => x.id === id) : null;
+  if (!s) { /* the person is on the answer's shot (or there is only one): as it is, and add_shot takes the answer (and the view) along */
+    try { return fn(); } finally { if (aiAns && !aiShotGone()) aiAns.shot = aiCurShot(); }
+  }
+  const mine = { id: state.shotId, camera: state.camera, duration: state.settings.duration, T };
+  /* the person flying or dragging their camera: the answer's shot is read from its own camera, and their camera comes back as they left it */
+  const pilot = pilotActive ? { p: shotCam.position.clone(), q: shotCam.quaternion.clone(), up: shotCam.up.clone(), tg: camControls.target.clone() } : null;
+  syncShot();
+  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; pilotActive = false;
+  const at = typeof aiAns.t === 'number' ? aiAns.t : T; /* the answer's own playhead on its shot (loadShot kept it when the person left) */
+  T = clamp(snapT(Math.min(at, lastT())), 0, lastT()); /* the playhead set directly, never setTime: the person's comes back below */
+  aiSwapped = mine;
+  try { return fn(); }
+  finally {
+    aiSwapped = null;
+    if (pilot) { pilotActive = true; shotCam.position.copy(pilot.p); shotCam.quaternion.copy(pilot.q); shotCam.up.copy(pilot.up); camControls.target.copy(pilot.tg); }
+    /* the answer's shot as the call left it (add_shot made a new one current; a failed call's restore put the lists back) */
+    const a = (state.shots || []).find(x => x.id === state.shotId);
+    if (a) { a.camera = state.camera; a.duration = state.settings.duration; if (aiAns) aiAns.shot = a.id; }
+    /* the person's camera object itself, unless the call changed their shot's copy (a removed item the camera rode on: keepCamerasPut) */
+    const u = (state.shots || []).find(x => x.id === mine.id), theirs = u && JSON.stringify(u.camera) !== JSON.stringify(mine.camera) ? clone(u.camera) : mine.camera;
+    state.shotId = mine.id; state.camera = theirs; state.settings.duration = mine.duration; T = mine.T;
+    depthCache.v = -1; headCacheRev = -1; /* worked out for the answer's camera */
+    applyAll(T); prepRenderCam(T); placeSun(); requestRender();
+  }
+}
+/* a call's shot switch (add_shot) while the answer's shot stands in for the person's: the state only, nothing on screen moves */
+const aiLoadShot = s => { if (!aiSwapped) { loadShot(s); return; } state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; };
+/* the answer's start: the shot it works on. Wraps an agent (createAgent) so every ask records it; the rest is the agent's own */
+/* opts.continue (a retry or Keep going): the last answer's shot and playhead, while that shot is still there in the same project and take */
+function aiPinned(agent) {
+  return Object.assign(Object.create(agent), {
+    ask(text, opts) {
+      if (agent.busy || (aiAns && aiAns.agent.busy)) return agent.ask(text, opts); /* refused as busy (or another answer has the shot) */
+      const L = aiLastPin, doc = platform.getDoc(), take = state.takeId || null;
+      const ls = L && aiPinOf(L), back = opts && opts.continue && L && L.agent === agent && L.doc === doc && L.take === take && (ls === '_' ? !hasShots() : (state.shots || []).some(s => s.id === ls));
+      const me = back ? { agent, shot: ls, t: L.t } : { agent, shot: aiCurShot() };
+      aiAns = me;
+      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { agent, shot: me.shot, one: me.one, t: me.t, doc, take: state.takeId || null }; } });
+    },
+  });
+}
+/* an undo step that only opened another shot: the two snapshots are the same project once each one's live camera is put in its shot */
+function aiOnlySwitch(a, b) {
+  const sa = JSON.parse(a), sb = JSON.parse(b); /* a step with no shots list, or on the same shot, is an edit (a camera or length change), never a switch */
+  if (!(sa.shots || []).length || !(sb.shots || []).length || sa.shotId === sb.shotId) return false;
+  const norm = text => { const st = JSON.parse(text); delete st._t; const e = (st.shots || []).find(x => x.id === st.shotId); if (e) { e.camera = st.camera; e.duration = st.settings.duration; } delete st.shotId; delete st.camera; delete st.settings.duration; return JSON.stringify(st); };
+  return norm(a) === norm(b);
+}
+const aiEngineCore = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
   setEnv: k => setEnv(state.settings, k), setSky: aiSetSky, SKY: { covers: COVER.map(c => c[0]), looks: LOOKS.map(l => l[0]), sides: Object.keys(LIGHT_FROM) }, isVehicle, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
-  ensureShots, syncShot, loadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
+  ensureShots, syncShot, loadShot: aiLoadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
+  evalCam: () => clone(evalCam(T)), /* the camera at the playhead in the world (a mounted camera's own terms are the mount's): a new still camera's fallback aim */
+  detach: o => attachTo(o, null),
   commitViews: () => syncScene(),
   worldPose: (o, t) => clone(evalObj(o, t)), localPose: (o, tr, t) => toLocalPose(o, tr, t),
   removeObjects(gone) {
@@ -9350,12 +9478,27 @@ const aiEngine = createEngine({
   },
   lookThrough: aiLookThrough, lookStrip: aiLookStrip, cancelLook: () => { aiLookGen++; }, angleShots: aiAngleShots, time: () => T,
   historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */
-  /* one answer's undo steps (ids, oldest first) become one, its last, when they are the newest steps with nothing between them */
+  /* one answer's undo steps (ids, oldest first) become one, its last, when they are the newest steps with nothing between them but the
+     person opening other shots. Those switches go too; when the person ends on another shot than before the answer, one step that only
+     opens it (the project as it was before the answer) comes first, so Undo takes the answer back and leaves the person where they are */
   squash(steps) {
-    const n = steps.length, i = hi - n + 1;
+    const n = steps.length;
     if (n < 2) return n === 1 && histId[hi] === steps[0];
-    if (i < 1 || steps.some((id, k) => histId[i + k] !== id)) return false;
-    hist.splice(i, n - 1); histDoc.splice(i, n - 1); histId.splice(i, n - 1); hi -= n - 1;
+    const at = steps.map(id => histId.indexOf(id)), i = at[0];
+    if (i < 1 || at[n - 1] !== hi || at.some((x, k) => x < 0 || (k && x <= at[k - 1]))) return false;
+    if (hi - i + 1 > n) {
+      const mine = new Set(at);
+      for (let j = i + 1; j < hi; j++) if (!mine.has(j) && !aiOnlySwitch(hist[j - 1], hist[j])) return false;
+      const v = JSON.parse(hist[i - 1]), endId = JSON.parse(hist[hi]).shotId, view = [];
+      if (v.shotId !== endId) {
+        const e = (v.shots || []).find(x => x.id === endId); if (!e) return false; /* a shot the answer made itself: no clean step without the answer */
+        const was = v.shots.find(x => x.id === v.shotId); if (was) { was.camera = v.camera; was.duration = v.settings.duration; }
+        v.shotId = endId; v.camera = clone(e.camera); v.settings.duration = e.duration; view.push(JSON.stringify(v));
+      }
+      const doc = histDoc[i - 1];
+      hist.splice(i, hi - i, ...view); histDoc.splice(i, hi - i, ...view.map(() => doc)); histId.splice(i, hi - i, ...view.map(() => ++histSeq));
+      hi = i + view.length; /* the answer's step; a redo tail after it (an Undo meanwhile) stays as it was */
+    } else { hist.splice(i, n - 1); histDoc.splice(i, n - 1); histId.splice(i, n - 1); hi -= n - 1; }
     if (snapLive > 0) pruneSnapPool();
     return true;
   },
@@ -9367,16 +9510,27 @@ const aiEngine = createEngine({
     aiCommitNow();
   },
 });
+/* the engine every caller uses: each call on the answer's shot; once that shot is gone the answer ends instead */
+const aiEngine = Object.assign(Object.create(aiEngineCore), {
+  run(name, input) {
+    if (aiAns && aiAns.agent.busy && aiShotGone()) { aiInterrupt(); return { ok: false, text: 'The shot this answer was working on was deleted, so nothing more was changed.', changed: false }; }
+    return aiOnShot(() => aiEngineCore.run(name, input));
+  },
+});
 function aiCommitNow() {
   aiCommitLater = false;
-  clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT()));
+  /* the key selection and the playhead move only when the shot on screen changed (its items, camera or length), not for work on another shot */
+  const was = hi >= 0 ? JSON.parse(hist[hi]) : null;
+  if (!was || was.shotId !== state.shotId || was.settings.duration !== state.settings.duration || JSON.stringify(was.camera) !== JSON.stringify(state.camera) || JSON.stringify(was.objects) !== JSON.stringify(state.objects)) { clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); }
   syncScene(); sanitizeSel(); applyEnv(); updateGizmo(); pathRev = -1;
   changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
 }
 /* the conversation (step 2's chat window drives it; tests drive it through __shotref.ai.agent()) */
 /* the measured problems of the shot as an answer leaves it (notes left out), for the agent's one check before it says it is done */
 const aiFinalCheck = () => { return aiScanShot().filter(f => AI_RANK[f.kind] !== 5).map(f => f.text); };
-const aiAgent = createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneText, model: () => pref('aiModel'), check: aiFinalCheck });
+/* the scene text and the final check read the answer's shot too */
+const aiSceneTextPinned = () => aiOnShot(aiSceneText), aiCheckPinned = () => aiOnShot(aiFinalCheck);
+const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), check: aiCheckPinned }));
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
@@ -9390,11 +9544,12 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
 }) : null;
 if (assistant) $('#modeSeg').before(assistant.launcher);
 /* synchronous, before the swap: a reply still on its way runs no tools, and what the answer built so far becomes a step of the project it was built in */
-aiInterrupt = () => { aiLookGen++; if (!aiAgent.busy) return; aiAgent.stop(); platform.ai.cancel(); aiEngine.finish(); };
+aiInterrupt = () => { aiLookGen++; aiPreviewSet(null); const a = aiAns && aiAns.agent.busy ? aiAns.agent : aiAgent; if (!a.busy) return; a.stop(); platform.ai.cancel(); aiEngine.finish(); };
 
 /* the new objects follow the pointer until it is clicked on the floor, then they are one undo step */
 let placeRest = [], placeSetName = null;
 function placeSet(set) {
+  if (rec) return; /* not while a camera move is being recorded */
   if (placing) commitPlacing();
   if (pathMode) cancelPath();
   const at = groundPointInView(), made = [], gid = set.items.length > 1 ? 'g' + uid() : null;
@@ -10124,7 +10279,11 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneText, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiFinalCheck }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiCheckPinned })), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
+    /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
+    onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
+    picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
+    takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
@@ -10149,7 +10308,7 @@ async function boot() {
     get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },
     /* batch F (camera UX and light) hooks for the smoke test */
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },
-    frameEditorView, frameStats, newShot, switchShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
+    frameEditorView, frameStats, newShot, switchShot, deleteShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
     editCamPos: () => edCam.position.toArray(), editCamTarget: () => edControls.target.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
     handles: () => {
       const hex = m => '#' + m.material.color.getHexString(), kind = m => m.geometry === ckGeo ? 'arrow' : 'dot';

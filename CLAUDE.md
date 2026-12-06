@@ -19,7 +19,7 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 
 - `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: about 760 checks. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
 - Checks run side by side, each in its own browser context (`--workers <n>` or `SHOTREF_WORKERS`; default half the processor cores, at most 4; `--workers 1` runs them one at a time, as before, about 28 minutes). Checks marked `{ serial: true }` run after the rest, one at a time. Mark a check serial when it measures speed, frame counts or timing, or fails only when the machine is busy; never loosen it to make it pass side by side.
-- Every run writes the names of the checks that failed to `test/.last-failed.json` (not committed). `node test/smoke.cjs --failed` runs only those.
+- Every run writes the names of the checks that failed to `test/.last-failed.json` (not committed). `node test/smoke.cjs --failed` runs only those (a name that no longer matches a check, after a rename, is listed and the run is not a pass).
 - **When to run what** (a full run costs Ali's PC about half an hour):
   - While working, run `npm run build` and only the checks that cover what you changed (`node test/smoke.cjs --only <name>`).
   - Run the full `npm run build && npm test` **once per round, at the end**: after the code, the reviews and their fixes are in, not after each fix. Don't start a full run while code is still changing; its result is out of date before it ends.

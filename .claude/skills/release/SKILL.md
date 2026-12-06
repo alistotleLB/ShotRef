@@ -29,8 +29,10 @@ Show Ali the What's new items and **ASK**: "Ship with these words?"
 
 - Nothing personal (Ali's rule, 2026-12-04): no personal files (his footage, photos, projects, documents) and no personal email addresses in the installers, release files, README, screenshots, notes or commits. Check `build.files` in package.json, `git log --format=%ae | sort -u` (only the GitHub no-reply address), and `git grep -i -E "@(gmail|outlook|hotmail|yahoo|icloud)\."` prints nothing.
 
-## 2. Tests (full suite, the one time it is required)
+## 2. Clean install, then tests (full suite, the one time it is required)
 
+- Clean install that matches the lockfile, so the installers ship exactly what was tested: `npm ci`. If `node_modules/electron/dist` is missing afterwards, run `node node_modules/electron/install.js`.
+- Confirm the AI assistant's runtime dependency is there: `node -e "require.resolve('@anthropic-ai/sdk')"` must print nothing and exit 0 (otherwise the shipped app can't reach Anthropic). Stop and report if it fails.
 - `npm run build && npm test` (about 9 min, run in the background), then `npm run test:desktop`.
 - Afterwards `tasklist | grep -ci electron` must print 0.
 - Any failure: stop. Fix it or report it with the check's name. Never release on a failing test.
@@ -66,5 +68,5 @@ Show Ali the What's new items and **ASK**: "Ship with these words?"
 ## Traps already met
 
 - Never `dialog.showMessageBox` in Electron code. Use `electron/popup.cjs` (CLAUDE.md).
-- `three` and `mp4-muxer` stay devDependencies; only `electron-updater` is a runtime dependency.
+- `three` and `mp4-muxer` stay devDependencies; only `electron-updater` and `@anthropic-ai/sdk` are runtime dependencies. Build the installers only after the `npm ci` of step 2, never from a hand-patched `node_modules`.
 - A silent failed build makes old results look new: check that the `release/` file times are newer than the last commit.
