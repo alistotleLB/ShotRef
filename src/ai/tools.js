@@ -29,6 +29,15 @@ const ITEM_FIELDS = {
   light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },
 };
 
+/* the fields only change_items takes: riding, the floor, how it turns and how fast it goes */
+const MOVE_FIELDS = {
+  rides_with: { type: 'string', description: 'id or name of the item it rides with: it moves and turns with it from now on (a cup on a tray, someone standing in a truck, a sign on a car), keeping its place at 0 s and its own path on top. "" stops riding (it stays where it is). Seated people go with seat_person.' },
+  free: { type: 'boolean', description: 'false: back on the floor (or on what is under it). true: it may float at its height (a drone, a hanging lamp); giving y does that too.' },
+  face_travel: { type: 'boolean', description: 'true: it turns to face where its path goes. false: it keeps the turn it is given (walking backwards, a car sliding).' },
+  path_speed: { type: 'number', description: 'Retimes its path to one steady speed in metres a second, from its first point (a walk 1.4, a run 3 to 6, a car 8 to 14, a chase up to 30). Holds keep their length.' },
+  action_speed: { type: 'number', description: 'People only: how fast an animated pose plays (talk, wave, phone, ...), 0.2 to 3 (1 normal).' },
+};
+
 export const AI_TOOLS = [
   {
     name: 'look_at_scene',
@@ -42,13 +51,13 @@ export const AI_TOOLS = [
   },
   {
     name: 'add_items',
-    description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model. People face +Z at turn 0. Returns the new ids.',
+    description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model, or one of the person\'s My models (model_id my:..., listed in the scene text). People face +Z at turn 0. Returns the new ids.',
     input_schema: {
       type: 'object',
       properties: {
         items: {
           type: 'array', minItems: 1, maxItems: 60,
-          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned.' }, ...ITEM_FIELDS }, required: ['type', 'x', 'z'] },
+          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned, a custom model\'s in this project, or my:... from My models.' }, ...ITEM_FIELDS }, required: ['type', 'x', 'z'] },
         },
       },
       required: ['items'],
@@ -56,11 +65,11 @@ export const AI_TOOLS = [
   },
   {
     name: 'change_items',
-    description: 'Change items that are already in the scene (by id or exact name). Only the fields given change. Moving an item that has a path moves its whole path.',
+    description: 'Change items that are already in the scene (by id or exact name). Only the fields given change. Moving an item that has a path moves its whole path. Places are where it is at 0 s, in the world, also for an item that rides with another.',
     input_schema: {
       type: 'object',
       properties: {
-        items: { type: 'array', minItems: 1, maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, visible: { type: 'boolean' }, ...ITEM_FIELDS }, required: ['id'] } },
+        items: { type: 'array', minItems: 1, maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, visible: { type: 'boolean' }, ...ITEM_FIELDS, ...MOVE_FIELDS }, required: ['id'] } },
       },
       required: ['items'],
     },
@@ -69,6 +78,11 @@ export const AI_TOOLS = [
     name: 'remove_items',
     description: 'Delete items (by id or exact name).',
     input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' }, minItems: 1 } }, required: ['ids'] },
+  },
+  {
+    name: 'group_items',
+    description: 'Group items so the person can select and move them as one with a click (a table and its chairs, a market stall and its goods). items (ids or names) become one group called name; when a group already has that name they join it. An item is in one group at a time, and a group left with one item goes. ungroup true instead takes items out of their groups, or with name alone dissolves that group. Groups change nothing in the shot, and the tools still change items one by one.',
+    input_schema: { type: 'object', properties: { items: { type: 'array', maxItems: 60, items: { type: 'string' } }, name: { type: 'string' }, ungroup: { type: 'boolean' } } },
   },
   {
     name: 'seat_person',

@@ -17716,3 +17716,203 @@ check('AI shots and fps: an fps change re-snaps every shot\'s camera keys (the p
   ok(r.switchOk && r.now && !r.notes.length && r.calls === 2, 'the switched-to shot\'s own problem is not sent back as new: ' + JSON.stringify(r));
   noErrors(p);
 });
+
+/* ---------------- AI assistant, Batch 3: items and people (riding, the floor, turning, speeds, groups, My models) ---------------- */
+check('AI change_items rides_with: an item rides with another from where it is at 0 s, stops riding where it is, and a cycle, itself, a mark or a seated person are refused with nothing changed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {}, g = n => S.state.objects.find(o => o.name === n), at = (n, t) => S.evalObj(g(n), t).p.map(v => Math.round(v * 100) / 100);
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('set_scene', { duration: 6 });
+    A.run('add_items', { items: [{ type: 'car', name: 'Truck', x: 0, z: -10 }, { type: 'box', name: 'Crate', x: 0.5, z: -10, y: 1, scale: 0.4 }, { type: 'mark', x: 3, z: 3 }, { type: 'person', name: 'Dan', x: 4, z: 0 }, { type: 'chair', x: 6, z: 0 }] });
+    A.run('set_path', { id: 'Truck', points: [{ t: 0, x: 0, z: -10 }, { t: 4, x: 0, z: 10 }] });
+    A.run('seat_person', { person: 'Dan', on: 'Chair 1' });
+    A.finish(); S.setT(2); const h0 = S.history.at;
+    out.w0 = at('Crate', 0);
+    out.ride = A.run('change_items', { items: [{ id: 'Crate', rides_with: 'Truck' }] });
+    out.parent = g('Crate').parent === g('Truck').id; out.a0 = at('Crate', 0); out.a4 = at('Crate', 4);
+    out.text = A.sceneText();
+    out.again = A.run('change_items', { items: [{ id: 'Crate', rides_with: 'truck' }] });
+    const snap = JSON.stringify(S.state.objects);
+    out.cycle = A.run('change_items', { items: [{ id: 'Truck', rides_with: 'Crate' }] });
+    out.self = A.run('change_items', { items: [{ id: 'Truck', rides_with: 'Truck' }] });
+    out.mark = A.run('change_items', { items: [{ id: 'Crate', rides_with: 'Mark A' }] });
+    out.seated = A.run('change_items', { items: [{ id: 'Dan', rides_with: 'Truck' }] });
+    out.partial = A.run('change_items', { items: [{ id: 'Crate', rides_with: '' }, { id: 'Nobody', x: 1 }] });
+    out.same = JSON.stringify(S.state.objects) === snap;
+    A.finish(); out.steps = S.history.at - h0;
+    out.off = A.run('change_items', { items: [{ id: 'Crate', rides_with: '' }] });
+    out.free = !g('Crate').parent; out.b0 = at('Crate', 0); out.b4 = at('Crate', 4);
+    out.none = A.run('change_items', { items: [{ id: 'Crate', rides_with: 'none' }] });
+    return out;
+  });
+  ok(r.ride.ok && r.parent && JSON.stringify(r.a0) === JSON.stringify(r.w0) && Math.abs(r.a4[2] - (r.w0[2] + 20)) < 0.05 && /rides with Truck now, from where it is at 0 s/.test(r.ride.text), 'the crate rides with the truck from its place at 0 s (the playhead was at 2 s): ' + JSON.stringify(r));
+  ok(/"Crate" id \S+: box, .*rides with Truck/.test(r.text) && /already rides with Truck/.test(r.again.text), 'the scene text and a repeat: ' + JSON.stringify([r.text, r.again.text]));
+  ok(!r.cycle.ok && /Crate rides with Truck, so Truck cannot ride with it/.test(r.cycle.text) && !r.self.ok && /itself/.test(r.self.text) && !r.mark.ok && /Floor marks/.test(r.mark.text) && !r.seated.ok && /seated/.test(r.seated.text), 'refusals: ' + JSON.stringify([r.cycle.text, r.self.text, r.mark.text, r.seated.text]));
+  ok(!r.partial.ok && r.same && r.steps === 1, 'a call that fails part way changes nothing, and the good calls are one undo step: ' + JSON.stringify([r.partial.text, r.same, r.steps]));
+  ok(r.off.ok && r.free && JSON.stringify(r.b0) === JSON.stringify(r.w0) && JSON.stringify(r.b4) === JSON.stringify(r.w0) && /no longer rides with Truck/.test(r.off.text) && /was not riding/.test(r.none.text), 'off the truck it stays where it was at 0 s: ' + JSON.stringify([r.off.text, r.b0, r.b4, r.none.text]));
+  noErrors(p);
+});
+
+check('AI change_items free, face_travel, path_speed and action_speed: back on the floor, steering, a path retimed to a speed (holds kept, too slow for the shot refused), an animated pose paced, each in the scene text', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {}, g = n => S.state.objects.find(o => o.name === n);
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('set_scene', { duration: 10 });
+    A.run('add_items', { items: [{ type: 'box', name: 'Drone', x: 2, z: 0, y: 3, scale: 0.3 }, { type: 'person', name: 'Ann', x: 0, z: 0, pose: 'talk' }, { type: 'person', name: 'Bo', x: -3, z: 0 }] });
+    A.run('set_path', { id: 'Bo', points: [{ t: 0, x: -3, z: 0 }, { t: 1, x: -3, z: -7 }, { t: 2, x: -3, z: -7 }, { t: 3, x: 0, z: -7 }], pose: 'walk' });
+    A.finish();
+    out.t1 = A.sceneText();
+    out.bothY = A.run('change_items', { items: [{ id: 'Drone', y: 2, free: false }] });
+    out.down = A.run('change_items', { items: [{ id: 'Drone', free: false }] }); out.dFree = !!g('Drone').opts.free;
+    A.finish(); await new Promise(res => setTimeout(res, 400));
+    out.dy = Math.round(S.evalObj(g('Drone'), 0).p[1] * 100) / 100;
+    out.up = A.run('change_items', { items: [{ id: 'Drone', free: true }] }); out.uFree = g('Drone').opts.free === true;
+    out.face = A.run('change_items', { items: [{ id: 'Bo', face_travel: false }] }); out.ft = g('Bo').opts.faceTravel;
+    out.t2 = A.sceneText();
+    out.faceNone = A.run('change_items', { items: [{ id: 'Ann', face_travel: false }] });
+    out.slow = A.run('change_items', { items: [{ id: 'Bo', path_speed: 0.5 }] }); out.keysSlow = g('Bo').keys.map(k => k.t);
+    out.speed = A.run('change_items', { items: [{ id: 'Bo', path_speed: 3.5 }] }); out.keys = g('Bo').keys.map(k => Math.round(k.t * 100) / 100);
+    out.nopath = A.run('change_items', { items: [{ id: 'Ann', path_speed: 1 }] });
+    out.act = A.run('change_items', { items: [{ id: 'Ann', action_speed: 1.5 }] }); out.as = g('Ann').opts.speed;
+    out.actBox = A.run('change_items', { items: [{ id: 'Drone', action_speed: 2 }] });
+    out.actStill = A.run('change_items', { items: [{ id: 'Bo', action_speed: 9 }] }); out.bs = g('Bo').opts.speed;
+    out.badBool = A.run('change_items', { items: [{ id: 'Bo', face_travel: 'yes' }] });
+    out.t3 = A.sceneText();
+    return out;
+  });
+  ok(/"Drone" id \S+: box, .*floats/.test(r.t1), 'a raised item floats in the scene text: ' + r.t1);
+  ok(!r.bothY.ok && /not both/.test(r.bothY.text) && r.down.ok && !r.dFree && /rests on the floor/.test(r.down.text) && r.dy < 0.5, 'free false puts it back on the floor: ' + JSON.stringify([r.bothY.text, r.down.text, r.dy]));
+  ok(r.up.ok && r.uFree && /may float/.test(r.up.text), 'free true: ' + JSON.stringify(r.up));
+  ok(r.face.ok && r.ft === false && /"Bo" id \S+: person, .*face travel off/.test(r.t2) && /no path yet/.test(r.faceNone.text), 'face travel: ' + JSON.stringify([r.face.text, r.faceNone.text, r.t2]));
+  ok(!r.slow.ok && /ends at 2\d(\.\d+)? s, after the shot ends \(10 s\)/.test(r.slow.text) && r.keysSlow.join() === '0,1,2,3', 'too slow for the shot: refused, keys kept: ' + JSON.stringify([r.slow.text, r.keysSlow]));
+  /* Bo walks at a steady pace: 7 m at 3.5 m/s = 2 s plus the walker's start and stop ease (0.4 s), the hold keeps its 1 s, then about 3 m
+     (a little more round the curve) at 3.5 m/s plus the ease */
+  ok(r.speed.ok && r.keys[0] === 0 && Math.abs(r.keys[1] - 2.4) < 0.15 && Math.abs(r.keys[2] - r.keys[1] - 1) < 0.05 && Math.abs(r.keys[3] - r.keys[2] - 3 / 3.5 - 0.4) < 0.15 && /run's speed, so give pose run/.test(r.speed.text), 'path_speed: ' + JSON.stringify([r.speed.text, r.keys]));
+  ok(!r.nopath.ok && /no path/.test(r.nopath.text), 'no path to retime: ' + r.nopath.text);
+  ok(r.act.ok && r.as === 1.5 && /action speed 1\.5x/.test(r.act.text) && /"Ann" id \S+: person, .*action speed 1\.5x/.test(r.t3), 'action speed: ' + JSON.stringify([r.act.text, r.t3]));
+  ok(!r.actBox.ok && /people only/.test(r.actBox.text) && r.actStill.ok && r.bs === 3 && /none of their poses is animated/.test(r.actStill.text) && !r.badBool.ok && /true or false/.test(r.badBool.text), 'action speed refusals and clamps: ' + JSON.stringify([r.actBox.text, r.actStill.text, r.bs, r.badBool.text]));
+  noErrors(p);
+});
+
+check('AI group_items: items grouped by name, joined, taken out and dissolved; a group left with one item goes; locked items and unknown groups are refused; one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {}, g = n => S.state.objects.find(o => o.name === n), grp = n => { const o = g(n); return o.grp ? S.state.groups[o.grp].name : null; };
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('add_items', { items: [{ type: 'table', name: 'Table', x: 0, z: 0 }, { type: 'chair', name: 'Chair A', x: 1, z: 0 }, { type: 'chair', name: 'Chair B', x: -1, z: 0 }, { type: 'box', name: 'Lamp', x: 3, z: 0 }, { type: 'box', name: 'Safe', x: 5, z: 0 }] });
+    A.finish(); const h0 = S.history.at;
+    out.one = A.run('group_items', { items: ['Table'] });
+    out.make = A.run('group_items', { items: ['Table', 'Chair A', 'Chair B'], name: 'Table set' });
+    out.text = A.sceneText();
+    out.join = A.run('group_items', { items: ['Lamp'], name: 'table SET' }); out.lamp = grp('Lamp');
+    out.dupe = A.run('group_items', { items: ['Lamp', 'Table'], name: 'Table set' });
+    A.finish(); out.steps = S.history.at - h0;
+    out.out = A.run('group_items', { items: ['Lamp', 'Chair B'], ungroup: true }); out.after = [grp('Table'), grp('Chair B'), grp('Lamp')];
+    out.pair = A.run('group_items', { items: ['Lamp', 'Safe'] }); out.pairName = grp('Lamp');
+    out.steal = A.run('group_items', { items: ['Table', 'Chair A', 'Lamp'], name: 'Corner' }); out.left = [grp('Safe'), Object.values(S.state.groups).map(x => x.name)];
+    out.unknown = A.run('group_items', { name: 'Nope', ungroup: true });
+    out.both = A.run('group_items', { items: ['Lamp'], name: 'Corner', ungroup: true });
+    S.state.objects.find(o => o.name === 'Safe').locked = true;
+    out.locked = A.run('group_items', { items: ['Safe', 'Lamp'], name: 'Corner' });
+    out.dissolve = A.run('group_items', { name: 'corner', ungroup: true }); out.end = [grp('Table'), grp('Lamp'), Object.keys(S.state.groups || {}).length];
+    return out;
+  });
+  ok(!r.one.ok && /two or more/.test(r.one.text), 'one item is no group: ' + r.one.text);
+  ok(r.make.ok && /Grouped Table, Chair A, Chair B as "Table set"/.test(r.make.text) && /Groups: "Table set" \("Table", "Chair A", "Chair B"\)/.test(r.text), 'grouped, in the scene text: ' + JSON.stringify([r.make.text, r.text]));
+  ok(r.join.ok && r.lamp === 'Table set' && /\(4 items now\)/.test(r.join.text) && r.dupe.ok && /already/.test(r.dupe.text) && r.steps === 1, 'joining by name (any case), a repeat changes nothing, one undo step: ' + JSON.stringify([r.join.text, r.dupe.text, r.steps]));
+  ok(r.out.ok && JSON.stringify(r.after) === '["Table set",null,null]', 'taken out of the group: ' + JSON.stringify([r.out.text, r.after]));
+  ok(r.pair.ok && r.pairName === 'Group 1' && r.steal.ok && r.left[0] === null && /"Table set", "Group 1" were left with one item or none, so they are gone/.test(r.steal.text) && JSON.stringify(r.left[1].sort()) === '["Corner"]', 'a group left with one item goes (and "Table set" lost its last two): ' + JSON.stringify([r.steal.text, r.left]));
+  ok(!r.unknown.ok && /no group "Nope". Groups: "Corner"/.test(r.unknown.text) && !r.both.ok && /not both/.test(r.both.text) && !r.locked.ok && /Safe is locked/.test(r.locked.text), 'refusals: ' + JSON.stringify([r.unknown.text, r.both.text, r.locked.text]));
+  ok(r.dissolve.ok && /Dissolved the group "Corner"/.test(r.dissolve.text) && JSON.stringify(r.end) === '[null,null,0]', 'dissolved by name: ' + JSON.stringify([r.dissolve.text, r.end]));
+  noErrors(p);
+});
+
+check('AI My models: the person\'s library is listed in the scene text (less what the project has), add_items copies a recipe in once, an unused copy goes at the end of the answer, and the library itself never changes', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(B => {
+    const lib = [{ id: 'kLibBench', name: 'Library bench', cat: 'Furniture', parts: B.parts.map(q => ({ shape: q.shape, size: q.size, p: q.position, r: q.turn, color: q.color, glass: q.glass })) },
+      { id: 'kLibPost', name: 'Post', cat: 'Props', parts: [{ shape: 'cylinder', size: [0.2, 1.2, 0.2], p: [0, 0.6, 0], color: '#555555' }] }];
+    try { localStorage.setItem('shotref.kits', JSON.stringify(lib)); } catch (e) { }
+  }, BENCH);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {}, libBefore = localStorage.getItem('shotref.kits');
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); A.finish(true);
+    S.state.kits = [];
+    out.t0 = A.sceneText();
+    out.add = A.run('add_items', { items: [{ type: 'custom', model_id: 'my:kLibBench', x: 0, z: 0 }, { type: 'custom', model_id: 'my:kLibBench', x: 3, z: 0 }] });
+    out.kits = (S.state.kits || []).map(k => k.id + ':' + k.name); out.items = S.state.objects.map(o => o.opts.kit + ':' + o.name);
+    out.t1 = A.sceneText();
+    out.bad = A.run('add_items', { items: [{ type: 'custom', model_id: 'my:nope', x: 0, z: 0 }] });
+    out.post = A.run('add_items', { items: [{ type: 'custom', model_id: 'my:kLibPost', x: 5, z: 0 }] });
+    const post = S.state.objects.find(o => o.name.startsWith('Post'));
+    A.run('remove_items', { ids: [post.id] });
+    A.finish(true);
+    out.kitsEnd = (S.state.kits || []).map(k => k.id);
+    out.libSame = localStorage.getItem('shotref.kits') === libBefore;
+    return out;
+  });
+  ok(/My models \(the person's library; add_items type custom adds one\): "Library bench" model_id my:kLibBench \(1\.8 x/.test(r.t0) && /"Post" model_id my:kLibPost/.test(r.t0), 'the library in the scene text: ' + r.t0);
+  ok(r.add.ok && JSON.stringify(r.kits) === '["kLibBench:Library bench"]' && r.items.every(x => x.startsWith('kLibBench:Library bench')) && r.items.length === 2, 'two benches, one copy of the recipe: ' + JSON.stringify([r.add.text, r.kits, r.items]));
+  ok(/Custom models in this project: "Library bench" model_id kLibBench/.test(r.t1) && !/my:kLibBench/.test(r.t1) && /my:kLibPost/.test(r.t1), 'once in the project it is listed there, not under My models: ' + r.t1);
+  ok(!r.bad.ok && /no "my:nope" in My models/.test(r.bad.text) && r.post.ok, 'an unknown library model: ' + r.bad.text);
+  ok(JSON.stringify(r.kitsEnd) === '["kLibBench"]' && r.libSame, 'the unused Post copy went at the end of the answer, and the library is untouched: ' + JSON.stringify([r.kitsEnd, r.libSame]));
+  noErrors(p);
+});
+
+check('AI Batch 3 review fixes: path_speed holds the speed on uneven key times and through a steady walk\'s eases, refuses a path with no distance and says when it is relative to a parent or clamped up; standing up out of a car keeps the place at 0 s; locked group-mates; the riding note; a My models item keeps the library name', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai, out = {}, g = n => S.state.objects.find(o => o.name === n);
+    const speedOver = (n, t0, t1, fn) => { let d = 0, a = fn(g(n), t0); for (let k = 1; k <= 60; k++) { const b = fn(g(n), t0 + (t1 - t0) * k / 60); d += Math.hypot(b[0] - a[0], b[2] - a[2]); a = b; } return d / (t1 - t0); };
+    const ev = (o, t) => S.evalObj(o, t).p;
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('set_scene', { duration: 40, interpolation: 'smooth' });
+    A.run('add_items', { items: [{ type: 'box', name: 'Cart', x: 0, z: 0, scale: 0.5 }, { type: 'person', name: 'Eve', x: 10, z: 0 }, { type: 'box', name: 'Post', x: -5, z: 0 }, { type: 'car', name: 'Truck', x: 20, z: -10 }, { type: 'box', name: 'Cup', x: 20.3, z: -10, scale: 0.2 }, { type: 'person', name: 'Dan', x: 30, z: 0 }] });
+    /* 1: uneven key times on a smooth curve */
+    A.run('set_path', { id: 'Cart', points: [{ t: 0, x: 0, z: 0 }, { t: 1, x: 0, z: 1 }, { t: 2, x: 0, z: 20 }, { t: 3, x: 5, z: 20 }] });
+    out.cart = A.run('change_items', { items: [{ id: 'Cart', path_speed: 1.4 }] });
+    const ck = g('Cart').keys.map(k => k.t); out.cartSpeeds = [0, 1, 2].map(i => Math.round(speedOver('Cart', ck[i], ck[i + 1], ev) * 100) / 100);
+    /* 6: a steady walk cruises at the speed asked between its eases */
+    A.run('set_path', { id: 'Eve', points: [{ t: 0, x: 10, z: 0 }, { t: 2, x: 10, z: -20 }], pose: 'walk' });
+    out.eve = A.run('change_items', { items: [{ id: 'Eve', path_speed: 1.4 }] });
+    const ek = g('Eve').keys.map(k => k.t); out.eveMid = Math.round(speedOver('Eve', ek[0] + 0.25 * (ek[1] - ek[0]), ek[0] + 0.75 * (ek[1] - ek[0]), (o, t) => S.shownObj(o.id, t).p) * 100) / 100;
+    A.run('set_scene', { duration: 90 });
+    out.low = A.run('change_items', { items: [{ id: 'Eve', path_speed: 0.1 }] });
+    A.run('set_path', { id: 'Post', points: [{ t: 0, x: -5, z: 0 }, { t: 2, x: -5, z: 0 }] });
+    out.holds = A.run('change_items', { items: [{ id: 'Post', path_speed: 2 }] });
+    /* 5 and 6: the cup rides the truck (relative speed), then gets off: it settles */
+    A.run('set_path', { id: 'Truck', points: [{ t: 0, x: 20, z: -10 }, { t: 4, x: 20, z: 10 }] });
+    A.run('change_items', { items: [{ id: 'Cup', rides_with: 'Truck' }] });
+    A.run('set_path', { id: 'Cup', points: [{ t: 0, x: 20.3, z: -10 }, { t: 2, x: 20.3, z: -8 }] });
+    out.rel = A.run('change_items', { items: [{ id: 'Cup', path_speed: 1 }] });
+    out.off = A.run('change_items', { items: [{ id: 'Cup', rides_with: '' }] });
+    /* 2: Dan drives; the playhead is at 3 s; standing up keeps where he is at 0 s */
+    A.run('set_path', { id: 'Truck', points: [{ t: 0, x: 20, z: -10 }, { t: 4, x: 20, z: 10 }] });
+    A.run('seat_person', { person: 'Dan', on: 'Truck', pose: 'drive' }); A.finish();
+    const d0 = S.evalObj(g('Dan'), 0).p; S.setT(3);
+    out.stand = A.run('change_items', { items: [{ id: 'Dan', pose: 'stand', rides_with: 'Truck' }] });
+    const d1 = S.evalObj(g('Dan'), 0).p; out.danMoved = Math.round(Math.hypot(d1[0] - d0[0], d1[2] - d0[2]) * 100) / 100; out.danRides = g('Dan').parent === g('Truck').id;
+    /* 4: a locked group-mate left alone */
+    A.run('add_items', { items: [{ type: 'box', name: 'Desk', x: 40, z: 0 }, { type: 'chair', name: 'Seat', x: 41, z: 0 }, { type: 'box', name: 'Bin', x: 42, z: 0 }, { type: 'box', name: 'Rug', x: 43, z: 0 }] });
+    A.run('group_items', { items: ['Desk', 'Seat'], name: 'Office' }); g('Desk').locked = true;
+    out.lockOut = A.run('group_items', { items: ['Seat'], ungroup: true });
+    out.lockMove = A.run('group_items', { items: ['Seat', 'Bin'], name: 'Corner' });
+    out.lockKeep = A.run('group_items', { items: ['Bin', 'Rug'], name: 'Corner' }); out.office = [g('Desk').grp === g('Seat').grp, !!g('Desk').grp];
+    /* 7: the project's recipe with the same parts under another name */
+    const parts = B.parts.map(q => ({ shape: q.shape, size: q.size, p: q.position, r: q.turn, color: q.color, glass: q.glass }));
+    try { localStorage.setItem('shotref.kits', JSON.stringify([{ id: 'kFood', name: 'Food truck', cat: 'Vehicles', parts }])); } catch (e) { }
+    S.state.kits = [Object.assign(JSON.parse(JSON.stringify(A.kitLibrary()[0])), { id: 'kVan', name: 'Van' })];
+    out.lib = A.run('add_items', { items: [{ type: 'custom', model_id: 'my:kFood', x: 50, z: 0 }] }); out.kits = S.state.kits.length;
+    return out;
+  }, BENCH);
+  ok(r.cart.ok && r.cartSpeeds.every(v => Math.abs(v - 1.4) < 0.2), 'each segment of an unevenly timed smooth path moves at about 1.4 m/s: ' + JSON.stringify([r.cart.text, r.cartSpeeds]));
+  ok(r.eve.ok && Math.abs(r.eveMid - 1.4) < 0.12, 'a steady walk cruises at the speed asked: ' + JSON.stringify([r.eve.text, r.eveMid]));
+  ok(r.low.ok && /0\.3 m\/s \(the least is 0\.3\)/.test(r.low.text) && !r.holds.ok && /no distance to travel/.test(r.holds.text), 'clamped up, and a path of holds: ' + JSON.stringify([r.low.text, r.holds.text]));
+  ok(r.rel.ok && /relative to Truck/.test(r.rel.text) && /then rests on the floor or on what is under it there/.test(r.off.text), 'relative speed and the settle note: ' + JSON.stringify([r.rel.text, r.off.text]));
+  ok(r.stand.ok && r.danMoved < 0.5 && r.danRides, 'standing up at the 3 s playhead keeps Dan where he was at 0 s: ' + JSON.stringify([r.stand.text, r.danMoved, r.danRides]));
+  ok(!r.lockOut.ok && /Desk is locked/.test(r.lockOut.text) && !r.lockMove.ok && /Desk is locked/.test(r.lockMove.text) && r.lockKeep.ok && JSON.stringify(r.office) === '[true,true]', 'a locked group-mate is never left alone: ' + JSON.stringify([r.lockOut.text, r.lockMove.text, r.lockKeep.text, r.office]));
+  ok(r.lib.ok && /Added Food truck 1/.test(r.lib.text) && r.kits === 1, 'the library item keeps its name and reuses the project recipe: ' + JSON.stringify([r.lib.text, r.kits]));
+  noErrors(p);
+});

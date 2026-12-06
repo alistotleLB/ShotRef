@@ -20,7 +20,10 @@
  *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
  *         sceneText() -> string, busy() -> string|null, show() (draw the scene as it is now, no undo step), commit(), historyAt(),
  *         worldPose(o, t) / localPose(o, worldPose, t)  (an item riding on another stores its pose in the parent's frame),
- *         detach(o) (optional: attachTo(o, null), stop riding and keep the place in the world), removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
+ *         detach(o) (optional: attachTo(o, null), stop riding and keep the place in the world), attach(o, parentId|null) -> bool (attachTo at 0 s:
+ *         the place at 0 s and every key's world pose stay; false when the parent rides on o), pruneGroups(), pathLengths(o) -> [m] (each
+ *         path segment's length, as the app measures it), library() -> [kit] (My models), useKit(kit) (the project's copy of a recipe),
+ *         groundOn() (the app's ground rule), removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
  *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
  *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time(),
  *         LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
@@ -51,7 +54,7 @@ const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.sli
 /* how a camera sits, in an operator's words */
 const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
 /* what a failed call was trying to do, for the build list */
-const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots" };
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots", group_items: "Couldn't group the items" };
 /* the mount spots in the words the tools use */
 const SPOT_WORD = { eyes: 'eyes', dash: 'dashboard', top: 'top' };
 const bad = msg => { throw new InputError(msg); };
@@ -330,6 +333,85 @@ export function createEngine(host) {
     return { ok: true, text, say: null, changed: false };
   }
 
+  /* a model from the person's own library (My models, "my:<id>"): its recipe is copied into the project, as the Add panel does (the
+     project's own copy when it already has the same parts). New in this answer: dropped at its end if nothing uses it, like make_model's */
+  function libraryKit(ref) {
+    const lk = (host.library ? host.library() : []).find(k => k.id === ref.slice(3));
+    if (!lk) bad('There is no "' + ref + '" in My models. The scene text lists them.');
+    const had = new Set((S().kits || []).map(x => x.id)), k = host.useKit ? host.useKit(lk) : host.projectKit(lk);
+    if (!had.has(k.id)) madeKits.add(k.id);
+    return { kit: k, name: lk.name }; /* the item is named after the library's model, even when the project's copy has another name */
+  }
+  /* change_items' riding, floor, turning and speed fields, after its place and pose. Every value is checked here; notes for the model */
+  function moveFields(o, it) {
+    const notes = [], bool = (v, n) => { if (v != null && typeof v !== 'boolean') bad(n + ' is true or false.'); };
+    bool(it.free, 'free'); bool(it.face_travel, 'face_travel');
+    if (it.rides_with != null) {
+      if (typeof it.rides_with !== 'string') bad('rides_with is an id or name, or "" to stop riding.');
+      const ref = it.rides_with.trim(), par = ['', 'none'].includes(ref.toLowerCase()) ? null : find(ref, 'item to ride with');
+      const cur = o.parent ? S().objects.find(x => x.id === o.parent) : null;
+      if (o.opts.seated) bad(o.name + ' is seated' + (cur ? ' in ' + cur.name : '') + ': seat_person seats people, and a standing pose gets them up first.');
+      if (par && par.id === o.id) bad('An item cannot ride with itself.');
+      if (par && par.type === 'mark') bad('Floor marks cannot carry anything.');
+      if ((par ? par.id : null) === (cur ? cur.id : null)) notes.push(par ? 'already rides with ' + par.name : 'was not riding with anything');
+      else {
+        if (!host.attach(o, par ? par.id : null)) bad(par.name + ' rides with ' + o.name + ', so ' + o.name + ' cannot ride with it.');
+        /* off its parent, the ground rule takes it again (as the panel's Ride with does): it settles on the floor or on what is under it */
+        const settles = !par && o.type !== 'mark' && !o.opts.free && !(host.groundOn && !host.groundOn()) && it.free !== true;
+        notes.push(par ? 'rides with ' + par.name + ' now, from where it is at 0 s' : 'no longer rides with ' + cur.name + '; it stays where it was at 0 s' + (settles ? ', then rests on the floor or on what is under it there (free true keeps it at its height)' : ''));
+      }
+    }
+    if (it.free != null) {
+      if (it.free === false && it.y != null) bad('Give y (it floats there) or free false (back on the floor), not both.');
+      if (o.parent) bad(o.name + ' rides with ' + S().objects.find(x => x.id === o.parent).name + ', so it neither rests on the floor nor floats: give rides_with "" first.');
+      if (o.opts.seated) bad(o.name + ' is seated, so free does not apply.');
+      if (o.type === 'mark') bad('Floor marks always lie on the floor.');
+      if (it.free) o.opts.free = true; else delete o.opts.free;
+      notes.push((it.free ? 'may float at its height' : 'rests on the floor or on what is under it') + (host.groundOn && !host.groundOn() ? ' (the ground rule is switched off in this app, so it keeps its height for now)' : ''));
+    }
+    if (it.face_travel != null) {
+      o.opts.faceTravel = it.face_travel;
+      notes.push((it.face_travel ? 'faces where it goes' : 'keeps the turn it is given') + (o.keys.length < 2 ? ' (it has no path yet)' : ''));
+    }
+    if (it.action_speed != null) {
+      if (o.type !== 'person') bad('action_speed is for people only.');
+      if (!fin(it.action_speed)) bad('action_speed is a number from 0.2 to 3 (1 is normal).');
+      const v = r4(clamp(it.action_speed, 0.2, 3)), anim = [o.opts.pose, ...(o.acts || []).map(a => a.pose)].some(k => { const P = own(host.POSES, k || 'stand'); return P && P.anim && !P.loco; });
+      o.opts.speed = v;
+      notes.push('action speed ' + fmt(v) + 'x' + (anim ? '' : ' (none of their poses is animated yet: it plays animated poses such as talk or wave)'));
+    }
+    if (it.path_speed != null) notes.push(retime(o, it.path_speed));
+    return notes;
+  }
+  /* path_speed: the path's keys retimed to one steady speed from its first key; a hold (a key at the same place) keeps its length.
+     The curve's shape depends a little on the key times (smooth and natural motion), so it is measured again on the new times a few
+     times, as drawing a path does. A person at a steady pace (evenPace) sets off and stops with the walker's ease (K.PACE_EASE): half
+     of it is added after each start from a standstill and before each stop, as drawing a path does, so they cruise at the speed asked */
+  function retime(o, sp) {
+    if (!fin(sp) || sp <= 0) bad('path_speed is metres a second.');
+    if (o.keys.length < 2) bad(o.name + ' has no path to retime: give it one with set_path.');
+    const top = host.isVehicle(o) ? 30 : 8, v = r4(clamp(sp, 0.3, top)), fps = host.fps(), ks = o.keys, HOLD = 0.01;
+    const pace = o.type === 'person' && o.opts.evenPace === true, e = pace ? (host.PACE_EASE || 0) : 0;
+    let L = host.pathLengths(ks), ts = null;
+    if (!L.some(d => d > HOLD)) bad(o.name + "'s path has no distance to travel (it only holds its place), so it has no speed to change.");
+    for (let round = 0; round < 4; round++) {
+      ts = [ks[0].t];
+      for (let i = 1; i < ks.length; i++) {
+        const d = L[i - 1], moving = d > HOLD, startStill = i === 1 || !(L[i - 2] > HOLD), endStill = i === ks.length - 1 || !(L[i] > HOLD);
+        const next = ts[i - 1] + (moving ? d / v + (startStill ? e / 2 : 0) + (endStill ? e / 2 : 0) : ks[i].t - ks[i - 1].t);
+        ts.push(Math.max(Math.round(next * fps) / fps, ts[i - 1] + 1 / fps)); /* on a frame, never on the key before it */
+      }
+      L = host.pathLengths(ks.map((k, i) => ({ ...k, t: ts[i] })));
+    }
+    const end = ts[ts.length - 1];
+    if (end > host.duration() + 1e-6) bad('At ' + fmt(v) + ' m/s ' + o.name + "'s path ends at " + fmt(Math.round(end * 100) / 100) + ' s, after the shot ends (' + fmt(host.duration()) + ' s): make the shot longer with set_scene, or go faster.');
+    ks.forEach((k, i) => { k.t = ts[i]; });
+    const runs = o.type === 'person' && v > 2.6 && o.opts.pose === 'walk', walks = o.type === 'person' && v < 2 && o.opts.pose === 'run';
+    const par = o.parent ? S().objects.find(x => x.id === o.parent) : null;
+    return 'path retimed to ' + fmt(v) + ' m/s' + (par ? ' relative to ' + par.name + ' (it rides with it)' : '') + (v !== r4(sp) ? (sp < v ? ' (the least is 0.3)' : ' (the most is ' + top + ')') : '') + ', ' + fmt(ts[0]) + ' to ' + fmt(Math.round(end * 100) / 100) + ' s'
+      + (runs ? '; that is a run\'s speed, so give pose run' : walks ? '; that is a walk\'s speed, so give pose walk' : '') + ((o.acts || []).length ? '; their actions keep their times' : '');
+  }
+
   const tools = {
     look_at_scene: () => host.sceneText(),
 
@@ -338,10 +420,11 @@ export function createEngine(host) {
       const made = [];
       for (const it of items.slice(0, 60)) {
         if (!isObj(it)) bad('Each item must be an object.');
-        let type = it.type, kit = null;
+        let type = it.type, kit = null, kitName = null;
         if (type === 'custom' || type === 'kit') {
-          kit = (S().kits || []).find(k => k.id === it.model_id);
-          if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id.');
+          if (typeof it.model_id === 'string' && it.model_id.startsWith('my:')) ({ kit, name: kitName } = libraryKit(it.model_id));
+          else kit = (S().kits || []).find(k => k.id === it.model_id);
+          if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id; My models are listed in the scene text as my:....');
           type = 'kit';
         } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
         const o = host.makeObject(type, place(it.x, it.z, it.y));
@@ -352,7 +435,7 @@ export function createEngine(host) {
           o.color = n ? host.SHIRTS[(n + 2) % host.SHIRTS.length] : b.color; o.name = host.nextName(b.label);
           if (it.y == null) o.base.p[1] = 0;
         }
-        if (kit) { o.opts.kit = kit.id; o.name = host.nextName(kit.name); }
+        if (kit) { o.opts.kit = kit.id; o.name = host.nextName(kitName || kit.name); }
         if (type === 'mark') { o.opts.letter = String.fromCharCode(65 + (S().objects.filter(q => q.type === 'mark').length % 26)); o.name = 'Mark ' + o.opts.letter; }
         if (it.y != null) o.opts.free = true;
         const { body, ...rest } = it; void body;
@@ -366,7 +449,7 @@ export function createEngine(host) {
 
     change_items({ items }) {
       if (!Array.isArray(items) || !items.length) bad('items must be a list.');
-      const out = [];
+      const out = [], said = [];
       for (const it of items.slice(0, 60)) {
         if (!isObj(it)) bad('Each item must be an object.');
         const o = find(it.id);
@@ -384,10 +467,11 @@ export function createEngine(host) {
         }
         if (it.visible != null) o.visible = !!it.visible;
         applyLook(o, it);
-        dirty = true; out.push(o.name);
+        const notes = moveFields(o, it); /* after the place and the pose: riding, the floor, turning and speeds */
+        dirty = true; out.push(o.name); if (notes.length) said.push(o.name + ': ' + notes.join('; ') + '.');
       }
       say = 'Changed ' + listNames(out);
-      return 'Changed ' + out.join(', ') + '.';
+      return 'Changed ' + out.join(', ') + '.' + (said.length ? ' ' + said.join(' ') : '');
     },
 
     remove_items({ ids }) {
@@ -398,6 +482,69 @@ export function createEngine(host) {
       dirty = true;
       say = 'Removed ' + listNames(gone.map(o => o.name));
       return 'Removed ' + gone.map(o => o.name).join(', ') + '.';
+    },
+
+    /* groups (the app's Group, G): only for the person's selection; pruneGroups dissolves a group left with fewer than two items */
+    group_items({ items, name, ungroup }) {
+      const st = S();
+      if (ungroup != null && typeof ungroup !== 'boolean') bad('ungroup is true or false.');
+      const nm = name == null ? null : typeof name === 'string' && name.trim() ? name.trim().replace(/\s+/g, ' ').slice(0, 40) : bad('name must be text.');
+      let list = null;
+      if (items != null) {
+        if (!Array.isArray(items) || !items.length) bad('items must be a list of ids or names.');
+        if (items.length > 60) bad('At most 60 items in one call.');
+        list = [...new Set(items.map(r => find(r)))];
+        for (const o of list) if (o.locked) bad(o.name + ' is locked by the user: ask before grouping it.');
+      }
+      const named = n => Object.entries(st.groups || {}).filter(([, g]) => g && typeof g.name === 'string' && g.name.toLowerCase() === n.toLowerCase());
+      const groupNames = () => new Set(Object.values(st.groups || {}).map(g => g.name));
+      const before = groupNames(), gone = () => [...before].filter(n => !groupNames().has(n));
+      /* a group the change leaves with one item goes (pruneGroups), and so does that item's membership: refused when that item is locked */
+      const lockedLeft = moved => {
+        const n = {}; for (const o of st.objects) { const g = moved.has(o) ? moved.get(o) : o.grp; if (g) n[g] = (n[g] || 0) + 1; }
+        const stuck = st.objects.find(o => o.locked && o.grp && !moved.has(o) && !(n[o.grp] >= 2));
+        if (stuck) bad(stuck.name + ' is locked by the user, and this would leave it alone in its group (which then goes): ask before changing it.');
+      };
+      if (ungroup === true) {
+        if (list && nm) bad('To ungroup give name (the whole group) or items (taken out of their groups), not both.');
+        if (!list && !nm) bad('Give name (the group to dissolve) or items to take out of their groups.');
+        if (nm) {
+          const g = named(nm);
+          if (!g.length) bad('There is no group "' + nm + '".' + (before.size ? ' Groups: ' + [...before].map(x => '"' + x + '"').join(', ') + '.' : ' This scene has no groups.'));
+          if (g.length > 1) bad(g.length + ' groups are named "' + nm + '": ungroup by items instead.');
+          const gid = g[0][0], mem = st.objects.filter(o => o.grp === gid);
+          for (const o of mem) if (o.locked) bad(o.name + ' is locked by the user: ask before ungrouping it.');
+          for (const o of mem) o.grp = null;
+          delete st.groups[gid]; dirty = true;
+          say = 'Ungrouped ' + g[0][1].name;
+          return 'Dissolved the group "' + g[0][1].name + '" (' + mem.map(o => o.name).join(', ') + ').';
+        }
+        const had = list.filter(o => o.grp);
+        if (!had.length) bad('None of them is in a group.');
+        lockedLeft(new Map(had.map(o => [o, null])));
+        for (const o of had) o.grp = null;
+        host.pruneGroups(); dirty = true;
+        const left = gone();
+        say = 'Took ' + listNames(had.map(o => o.name)) + ' out of their group';
+        return 'Took ' + had.map(o => o.name).join(', ') + ' out of their group' + (had.length > 1 ? 's' : '') + '.' + (left.length ? ' ' + left.map(n => '"' + n + '"').join(', ') + (left.length > 1 ? ' were left with one item or none, so they are gone.' : ' was left with one item or none, so it is gone.') : '');
+      }
+      if (!list) bad('Give items: the ids or names to group.');
+      const g = nm ? named(nm) : [];
+      if (g.length > 1) bad(g.length + ' groups are named "' + nm + '": choose another name.');
+      let gid, gname, join = false;
+      if (g.length) { gid = g[0][0]; gname = g[0][1].name; join = true; if (list.every(o => o.grp === gid)) { say = null; return 'They are all in "' + gname + '" already: nothing changed.'; } }
+      else {
+        if (list.length < 2) bad('A group needs two or more items.');
+        let n = 1; const used = groupNames(); while (used.has('Group ' + n)) n++;
+        gid = 'g' + host.uid(); gname = nm || 'Group ' + n;
+      }
+      lockedLeft(new Map(list.map(o => [o, gid])));
+      if (!join) { st.groups = st.groups || {}; st.groups[gid] = { name: gname }; }
+      for (const o of list) o.grp = gid;
+      host.pruneGroups(); dirty = true;
+      const left = gone().filter(n => n !== gname);
+      say = (join ? 'Added ' + listNames(list.map(o => o.name)) + ' to ' : 'Grouped ' + listNames(list.map(o => o.name)) + ' as ') + gname;
+      return (join ? 'Added ' + list.map(o => o.name).join(', ') + ' to the group "' + gname + '" (' + st.objects.filter(o => o.grp === gid).length + ' items now)' : 'Grouped ' + list.map(o => o.name).join(', ') + ' as "' + gname + '"') + ': a click on one selects them all.' + (left.length ? ' ' + left.map(n => '"' + n + '"').join(', ') + (left.length > 1 ? ' were left with one item or none, so they are gone.' : ' was left with one item or none, so it is gone.') : '');
     },
 
     seat_person({ person, on, pose }) {

@@ -8758,7 +8758,7 @@ const fx = v => String(r4(v)), fx3 = a => a.map(v => fx(Math.round(v * 100) / 10
 /* the scene as text for the model (look_at_scene): plain lines, names are data */
 function aiSceneText() {
   const st = state, se = st.settings, L = [];
-  L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.');
+  L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.' + (groundOn() ? '' : ' The ground rule is off: items keep the height they are given.'));
   L.push('Sky and sun: ' + lightLine(evalCam(0), true));
   if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + ' ' + fx(x.id === st.shotId ? se.duration : x.duration) + ' s' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
   /* places in the world, as every other line gives them: a mounted (or following) camera stores its own in the mount's terms, so each key
@@ -8798,12 +8798,18 @@ function aiSceneText() {
       if (o.parent && getObj(o.parent)) bits.push('rides with ' + getObj(o.parent).name);
       if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : (getObj(o.opts.lookAt) || {}).name || '?'));
       if (o.type === 'car') { if (o.opts.convertible) bits.push('convertible'); if (o.opts.police) bits.push('police'); }
+      if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
+      if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
+      if (o.type === 'person' && typeof o.opts.speed === 'number' && Math.abs(o.opts.speed - 1) > 1e-3) bits.push('action speed ' + fx(o.opts.speed) + 'x');
       if (o.locked) bits.push('LOCKED');
       if (o.visible === false) bits.push('hidden');
       L.push('- ' + JSON.stringify(o.name) + ' id ' + o.id + ': ' + bits.join(', '));
     }
   }
   if (state.kits && state.kits.length) L.push('Custom models in this project: ' + state.kits.map(k => JSON.stringify(k.name) + ' model_id ' + k.id + ' (' + kitSizeText(k) + ')').join('; ') + '.');
+  /* the person's own library (My models), less the ones this project has already; read only: saving to it is the person's */
+  const sigs = new Set((state.kits || []).map(kitSig)), lib = kitLibrary().filter(k => !sigs.has(kitSig(k)));
+  if (lib.length) L.push('My models (the person\'s library; add_items type custom adds one): ' + lib.slice(0, 60).map(k => JSON.stringify(k.name) + ' model_id my:' + k.id + ' (' + kitSizeText(k) + ')').join('; ') + (lib.length > 60 ? '; ' + (lib.length - 60) + ' more not listed' : '') + '.');
   return L.join('\n');
 }
 /* what never changes in this build: item types, their sizes and the poses. It goes at the end of the system prompt (aiSystem), so it is
@@ -9493,6 +9499,7 @@ function aiPlanShot(kind, pid, f) {
   const keep = T; T = 0; syncScene(); applyAll(0);
   try { return planShot(kind, pid, f, evalCam(0).p); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
 }
+function aiAttach(o, pid) { const keep = T; T = 0; try { return attachTo(o, pid); } finally { T = keep; } }
 const aiEngineCore = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
@@ -9506,7 +9513,11 @@ const aiEngineCore = createEngine({
   prompt: () => { const text = writePrompt(); return { text, still: isStill() ? writeStillPrompt(T) : null, edited: !aiSwapped && promptEdit != null && promptEdit.trim() && promptEdit !== text ? promptEdit : null }; }, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
   ensureShots, syncShot, loadShot: aiLoadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
   evalCam: () => clone(evalCam(T)), /* the camera at the playhead in the world (a mounted camera's own terms are the mount's): a new still camera's fallback aim */
-  detach: o => attachTo(o, null),
+  /* rides_with and standing up out of a car: attachTo with the place kept where it is at 0 s (the scene text's time), not at the playhead */
+  detach: o => aiAttach(o, null), attach: (o, pid) => aiAttach(o, pid),
+  pruneGroups, pathLengths: ks => K.pathLengths(ks, state.settings.interp), PACE_EASE: K.PACE_EASE, groundOn,
+  /* My models: the library's recipes, and the project's copy of one (the project's own when it has the same parts, as the Add panel lists it) */
+  library: () => kitLibrary(), useKit: k => (state.kits || []).find(x => kitSig(x) === kitSig(k)) || projectKit(k),
   commitViews: () => syncScene(),
   LENS: [LENS_MIN, LENS_MAX], LAG_MAX, NATURAL_MAX,
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
