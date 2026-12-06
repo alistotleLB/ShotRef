@@ -65,7 +65,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
        the follow-up has run anything, a stop or failure is reported as it is, with the history of what ran */
     const out = r => { if (!kept || !live() || msgs.length !== kept.len + 1) return r; msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: unfixed(), built }; };
     /* the finished answer, with what the final check found and nothing fixed: never a clean bill the shot didn't earn */
-    const unfixed = () => kept.text + '\n\n**Still to fix** (found by ShotRef\'s final check):\n' + kept.found.map(x => '- ' + x).join('\n');
+    const unfixed = () => (kept.text ? kept.text + '\n\n' : '') + '**Still to fix** (found by ShotRef\'s final check):\n' + kept.found.map(x => '- ' + x).join('\n');
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
     let seenBefore0, wholeBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
@@ -116,13 +116,13 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { const had = new Map(); for (const x of base || []) had.set(x, (had.get(x) || 0) + 1); /* counted: a second finding worded like an old one is new */
             return (check() || []).filter(x => { const k = had.get(x) || 0; if (k) { had.set(x, k - 1); return false; } return true; }).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
           if (found.length && live() && !stopping) {
-            kept = { len: msgs.length, text: textOf(content) || said.trim(), scene: afterTools, found, step: engine.step() };
+            kept = { len: msgs.length, text: textOf(content) || said.trim(), scene: afterTools, found, n: steps.length }; /* n: this answer's own undo steps so far (a hand edit or Undo meanwhile is not the answer's) */
             msgs.push({ role: 'user', content: [{ type: 'text', text: '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps). Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)' }] });
             status('checking'); said = ''; /* the next words replace the answer, so the first draft is not their fallback */
             continue;
           }
           /* an empty last reply after the check: say what changed since, or that nothing did */
-          const quiet = kept && !(textOf(content) || said.trim()) ? (engine.step() !== kept.step || engine.dirty ? 'I changed the shot after the final check (the list above shows what).' : unfixed()) : '';
+          const quiet = kept && !(textOf(content) || said.trim()) ? (steps.length !== kept.n ? 'I changed the shot after the final check (the list above shows what).' : unfixed()) : '';
           return { ok: true, text: textOf(content) || said.trim() || quiet, built };
         }
         /* before the first call that could change the shot: what the check would find already (once per answer, and only when it will be checked) */
