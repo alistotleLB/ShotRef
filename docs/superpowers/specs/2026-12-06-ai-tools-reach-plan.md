@@ -1,7 +1,7 @@
 # AI assistant: reaching (almost) the whole app
 
 2026-12-06. Ali: "I want the AI to be able to use as much of the app" (as much of the app's features as possible).
-Builds on `2026-12-05-ai-assistant-design.md`. Status: plan, waiting for Ali's go-ahead. Nothing built yet.
+Builds on `2026-12-05-ai-assistant-design.md`. Status: approved by Ali; Batches 0 and 1 next, in a fresh session.
 
 ## Where we are
 
@@ -81,8 +81,16 @@ The AI edits the scene only through 14 tools (`src/ai/tools.js`), run by `src/ai
 - Exports, copy frame, imports (files, models, images), locking, Still mode on or off, recording, practice, writing to
   My models or My sets.
 
-## Open questions for Ali
+## Ali's decisions (2026-12-06)
 
-1. Order: Batches 0 and 1 first, as above?
-2. The longest lens: keep 300 mm (the app's limit) or allow 600 mm everywhere?
-3. Starter sets: as a button the AI offers (this plan), or should the AI also be allowed to open one itself?
+1. Order: Batches 0 and 1 first, as above. ("yes, good order")
+2. The longest lens is 300 mm everywhere (the engine's 600 becomes 300). ("300")
+3. Starter sets: a button the AI offers in the chat; the AI never opens one itself. ("As a button")
+
+## Keeping the drawbacks small
+
+- Add fields to existing tools where that reads naturally (look_at, follow, lag, focus per key, preset, shot_size) rather than
+  a new tool for each; a few clearly named tools beat many look-alikes.
+- The prompt says to use Handheld, Natural motion, depth of field and render style only when asked or when the shot clearly
+  calls for it, and the answer says in words what it set, so nothing changes the look unnoticed.
+- After Batch 1, Ali runs his paid tests again (tokens per answer, quality); the later batches go ahead only if those hold.

@@ -17,7 +17,7 @@ Known:   Walking feet slide slightly at heel strike. Every finding of the 2026-1
 Loose:   none. 2026-12-06 cleanup: only main is left (local and GitHub); every other branch and spare copy (worktrees, Shotref-ai, the release copy) was
          fully in main and is deleted. The old worktrees' review ledgers are kept in .superpowers/archive-<name> (git-ignored).
 Not checked: a real update from an installed copy to 1.10.0; the assistant with Ali's key in the released app; the live claude.ai page.
-Next:    AI tools that reach most of the app: plan in docs/superpowers/specs/2026-12-06-ai-tools-reach-plan.md, waiting for Ali's go-ahead. Release the audit fixes when Ali says; code signing (Ali's call).
+Next:    AI tools that reach most of the app: plan in docs/superpowers/specs/2026-12-06-ai-tools-reach-plan.md, approved; Batches 0 and 1 next (fresh session). Release the audit fixes when Ali says; code signing (Ali's call).
 Go back: tag v1.9.2 is the previous release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
