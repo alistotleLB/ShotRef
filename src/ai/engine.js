@@ -12,7 +12,10 @@
  *
  * host: { state (getter), CATALOG, BODIES, POSES: {key: {label, seat?, loco?}}, ENVS: [keys], ASPECTS: [keys], SHIRTS,
  *         makeObject(type, p), nextName(label), uid(), clone, sitPose(p), fps(), duration(),
- *         setEnv(k), setSky({ clouds, look, tod, sunFrom }) (the sky and sun over the preset, see set_scene), SKY: { covers, looks, sides } (the words set_scene takes), isVehicle(o),
+ *         setEnv(k), setSky({ clouds, look, drift, tod, sunFrom }) (the sky and sun over the preset, see set_scene), SKY: { covers, looks, drifts, sides } (the words set_scene takes), isVehicle(o),
+ *         OUTPUT: { styles, interps, fps, sizes } (the render styles, interpolations, frame rates and export sizes set_scene takes), setFps(n) (the rate, every key
+ *         and action moved to the nearest frame, as the FPS menu does), viewShot() (optional: the shot on the person's screen), scanShot() -> { issues, scan } (the
+ *         shot scan, check_shot), prompt() -> { text, still, edited } (the AI-video prompt, get_prompt),
  *         projectKit(kit), seat(person, item, pose) -> string|null, poseAt(person, pose, t),
  *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
  *         sceneText() -> string, busy() -> string|null, show() (draw the scene as it is now, no undo step), commit(), historyAt(),
@@ -48,7 +51,7 @@ const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.sli
 /* how a camera sits, in an operator's words */
 const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
 /* what a failed call was trying to do, for the build list */
-const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus" };
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots" };
 /* the mount spots in the words the tools use */
 const SPOT_WORD = { eyes: 'eyes', dash: 'dashboard', top: 'top' };
 const bad = msg => { throw new InputError(msg); };
@@ -214,6 +217,119 @@ export function createEngine(host) {
     return mv[1] + ' from the camera as it is now, ' + fmt(plan.keys[0].t) + ' to ' + fmt(plan.keys[plan.keys.length - 1].t) + ' s (' + plan.keys.length + ' keys, strength ' + fmt(amt) + ')' + (s0 ? ', keeping ' + s0.name + ' in frame' + (c.follow && !m ? ' and following them' : '') : '') + (m ? (leaves ? '. It travels off its spot on ' + m.name + ', so it may then ride along with them from where it is (only pans, tilts and zooms stay on the spot)' : ', still mounted on ' + m.name) : '') + '.' + lagNote();
   }
 
+  /* one path (set_path): an item moves through timed points in world terms; an empty list removes its path */
+  function onePath({ id, points, pose, even_pace }) {
+    const o = find(id);
+    if (o.locked) bad(o.name + ' is locked by the user.');
+    if (!Array.isArray(points)) bad('points must be a list.');
+    if (points.length) standUp(o); /* a path gets a seated person up first */
+    const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
+    if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return { name: o.name, say: o.name + ' stays in place', text: o.name + ' stays still now.' }; }
+    const pts = points.slice(0, 40).map(q => {
+      if (!isObj(q) || !fin(q.t)) bad('Each point needs t (seconds), x and z.');
+      if (q.t < 0 || q.t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
+      return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
+    }).sort((a, b) => a.t - b.t);
+    for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
+    const r0 = w0.r;
+    o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
+    o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
+    if (o.type !== 'person' && points.some(q => isObj(q) && fin(q.y))) o.opts.free = true; /* given heights: it floats there, as add_items does (people stay on the floor) */
+    if (o.type === 'person') {
+      if (pose != null) { const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
+      if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
+      o.opts.faceTravel = true;
+    } else {
+      if (pose != null) bad('pose is for people only.');
+      /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
+      if (host.isVehicle(o) && points.length > 1) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn)); /* one point only parks it: a hand-set heading stays */
+    }
+    dirty = true;
+    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' };
+  }
+  /* one action (add_action): a pose at t, or remove: the action at t taken away (no t: all of them; the starting pose stays) */
+  function oneAction({ id, t, pose, remove }) {
+    const o = find(id, 'person');
+    if (o.type !== 'person') bad(o.name + ' is not a person.');
+    if (o.locked) bad(o.name + ' is locked by the user.');
+    const eps = 0.5 / host.fps();
+    if (remove != null && typeof remove !== 'boolean') bad('remove is true or false.');
+    if (remove === true) {
+      if (pose != null) bad('Give pose or remove, not both.');
+      const acts = o.acts || [];
+      if (t == null) {
+        if (!acts.length) bad(o.name + ' has no actions to remove.');
+        delete o.acts; dirty = true;
+        return { name: o.name, say: o.name + ': actions removed', text: 'Removed all ' + acts.length + ' of ' + o.name + "'s actions; they keep their starting pose (" + (o.opts.pose || 'stand') + ').' };
+      }
+      if (!fin(t)) bad('t is seconds.');
+      const ts = Math.round(t * host.fps()) / host.fps();
+      if (ts < eps) bad('t 0 is the starting pose, not an action: set another pose there instead.');
+      const hit = acts.find(a => Math.abs(a.t - ts) < eps);
+      if (!hit) bad(o.name + ' has no action at ' + fmt(ts) + ' s' + (acts.length ? ' (actions at ' + acts.map(a => fmt(a.t) + ' s').join(', ') + ')' : '') + '.');
+      o.acts = acts.filter(a => a !== hit); if (!o.acts.length) delete o.acts;
+      dirty = true;
+      return { name: o.name, say: o.name + ': action at ' + fmt(ts) + ' s removed', text: 'Removed ' + o.name + "'s " + hit.pose + ' at ' + fmt(ts) + ' s.' };
+    }
+    if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
+    if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
+    if (Math.round(t * host.fps()) / host.fps() < eps && !host.sitPose(pose)) standUp(o); /* a standing starting pose gets them up */
+    host.poseAt(o, pose, t); dirty = true;
+    return { name: o.name, say: o.name + ': ' + (own(host.POSES, pose).label || pose).toLowerCase() + (t ? ' at ' + fmt(t) + ' s' : ''), text: o.name + ' ' + (t < eps ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.' };
+  }
+  /* a list call (paths, actions) or the single form: every entry checked and applied in order, all or nothing (run's snapshot) */
+  function many(list, single, key, fn, max, what) {
+    if (list != null) {
+      if (Object.values(single).some(v => v != null)) bad('Give ' + key + ' or the single ' + what + ' fields, not both.');
+      if (!Array.isArray(list) || !list.length) bad(key + ' must be a list with at least one entry.');
+      if (list.length > max) bad('At most ' + max + ' ' + key + ' in one call.');
+      const rs = list.map((it, i) => { if (!isObj(it)) bad('Each entry of ' + key + ' must be an object.'); try { return fn(it); } catch (e) { if (e instanceof InputError) bad('Entry ' + (i + 1) + ' of ' + key + ': ' + e.message); throw e; } });
+      say = rs.length === 1 ? rs[0].say : rs.length + ' ' + key + ' for ' + listNames([...new Set(rs.map(r => r.name))]);
+      return rs.map(r => r.text).join(' ');
+    }
+    const r = fn(single); say = r.say; return r.text;
+  }
+
+  /* a shot by id, exact name (case-insensitive) or number in the list (1 is the first) */
+  function findShot(ref) {
+    const list = S().shots || [];
+    if (typeof ref === 'number' && Number.isInteger(ref)) ref = String(ref);
+    if (typeof ref !== 'string' || !ref.trim()) bad('Give shot: its id, its name or its number in the list.');
+    const r = ref.trim(), byId = list.find(x => x.id === r);
+    if (byId) return byId;
+    const named = list.filter(x => x.name.toLowerCase() === r.toLowerCase());
+    if (named.length > 1) bad(named.length + ' shots are named "' + r + '": use the id (' + named.map(x => x.id).join(', ') + ').');
+    if (named.length) return named[0];
+    if (/^\d+$/.test(r) && +r >= 1 && +r <= list.length) return list[+r - 1];
+    bad('There is no shot "' + r + '". Shots: ' + list.map((x, i) => (i + 1) + '. "' + x.name + '" id ' + x.id).join(', ') + '.');
+  }
+  /* the shot scan in words (a strip look and check_shot): what was checked, in true numbers, then the findings, the most serious first */
+  function scanText(issues, sc, strip) {
+    const t1 = v => (Math.round(v * 10) / 10).toFixed(1), iss = (issues || []).map(f => '- ' + t1(f.t) + (f.t1 - f.t >= 0.1 ? ' to ' + t1(f.t1) : '') + ' s' + (f.peak != null && f.t1 - f.t >= 1 && Math.abs(f.peak - (f.t + f.t1) / 2) > 0.1 ? ' (worst at ' + t1(f.peak) + ')' : '') + ': ' + f.text);
+    sc = sc || {};
+    /* every frame when the scan could afford it, else how many moments and how far apart */
+    const how = sc.every === false ? 'The shot was ' + (strip ? 'also ' : '') + 'checked without pictures at ' + sc.samples + ' moments, ' + (+sc.step.toFixed(2)) + ' s apart (not every frame: something that happens between two of them can be missed)' : 'Every frame was ' + (strip ? 'also ' : '') + 'checked without pictures';
+    const more = sc.left ? '\n(' + sc.left + ' more left out, the least serious' + (sc.leftNotes === sc.left ? ', all notes about the frame' : sc.leftNotes ? ', ' + sc.leftNotes + ' of them notes about the frame' : '') + ': fix these and ' + (strip ? 'look' : 'check') + ' again.)' : '';
+    return how + ': ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, the most serious first (' + (strip ? 'the strip shows the worst moment of each, as far as it has room; ' : '') + 'fix each one unless it is clearly intended; entering and leaving the frame often is):\n' + iss.join('\n') + more : 'nothing found (framing, eyelines, how people and vehicles move, the camera move: all within the measured limits; judge the look of it yourself).');
+  }
+  /* check_shot: the scan alone, no picture (host.scanShot() -> { issues, scan }). Read-only, outside the all-or-nothing calls */
+  function checkShot() {
+    let s;
+    try { if (dirty) host.show(); s = host.scanShot(); }
+    catch (e) { console.error('ShotRef AI: check_shot failed', e); return { ok: false, text: 'Could not check the shot (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
+    return { ok: true, text: scanText(s.issues, s.scan, false) + ' (Shot length ' + fmt(host.duration()) + ' s.)', say: null, changed: false };
+  }
+  /* get_prompt: the AI-video prompt ShotRef writes for this shot (host.prompt() -> { text, still, edited }). Read-only */
+  function getPrompt() {
+    let p;
+    try { if (dirty) host.show(); p = host.prompt(); }
+    catch (e) { console.error('ShotRef AI: get_prompt failed', e); return { ok: false, text: 'Could not write the prompt (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
+    const text = 'The prompt ShotRef writes from this shot (Export panel, Video):\n' + p.text
+      + (p.still ? '\nIn Still mode the person sees the still prompt for the picture at the playhead:\n' + p.still : '')
+      + (p.edited ? '\nThe person has edited the prompt by hand in the Export panel; their version (what they copy) is:\n' + p.edited : '');
+    return { ok: true, text, say: null, changed: false };
+  }
+
   const tools = {
     look_at_scene: () => host.sceneText(),
 
@@ -297,48 +413,9 @@ export function createEngine(host) {
       return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
     },
 
-    set_path({ id, points, pose, even_pace }) {
-      const o = find(id);
-      if (o.locked) bad(o.name + ' is locked by the user.');
-      if (!Array.isArray(points)) bad('points must be a list.');
-      if (points.length) standUp(o); /* a path gets a seated person up first */
-      const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
-      if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; say = o.name + ' stays in place'; return o.name + ' stays still now.'; }
-      const pts = points.slice(0, 40).map(q => {
-        if (!isObj(q) || !fin(q.t)) bad('Each point needs t (seconds), x and z.');
-        if (q.t < 0 || q.t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
-        return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
-      }).sort((a, b) => a.t - b.t);
-      for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
-      const r0 = w0.r;
-      o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
-      o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
-      if (o.type !== 'person' && points.some(q => isObj(q) && fin(q.y))) o.opts.free = true; /* given heights: it floats there, as add_items does (people stay on the floor) */
-      if (o.type === 'person') {
-        if (pose != null) { const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
-        if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
-        o.opts.faceTravel = true;
-      } else {
-        if (pose != null) bad('pose is for people only.');
-        /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
-        if (host.isVehicle(o) && points.length > 1) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn)); /* one point only parks it: a hand-set heading stays */
-      }
-      dirty = true;
-      say = o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s';
-      return o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.';
-    },
+    set_path({ id, points, pose, even_pace, paths }) { return many(paths, { id, points, pose, even_pace }, 'paths', onePath, 60, 'path'); },
 
-    add_action({ id, t, pose }) {
-      const o = find(id, 'person');
-      if (o.type !== 'person') bad(o.name + ' is not a person.');
-      if (o.locked) bad(o.name + ' is locked by the user.');
-      if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
-      if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
-      if (Math.round(t * host.fps()) / host.fps() < 0.5 / host.fps() && !host.sitPose(pose)) standUp(o); /* a standing starting pose gets them up */
-      host.poseAt(o, pose, t); dirty = true;
-      say = o.name + ': ' + (own(host.POSES, pose).label || pose).toLowerCase() + (t ? ' at ' + fmt(t) + ' s' : '');
-      return o.name + ' ' + (t < 0.5 / host.fps() ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.';
-    },
+    add_action({ id, t, pose, remove, actions }) { return many(actions, { id, t, pose, remove }, 'actions', oneAction, 120, 'action'); },
 
     make_model({ name, category, parts }) {
       if (!Array.isArray(parts) || !parts.length) bad('parts must be a list.');
@@ -508,32 +585,104 @@ export function createEngine(host) {
       return d.on ? 'Depth of field on: f/' + fmt(d.fstop) + ', blur strength ' + fmt(d.strength) + (at ? ', ' + at : d.auto ? ', focus on the aim point' : '') + '.' + styleNote() : 'Depth of field off.';
     },
 
-    set_scene({ duration, light, aspect, clouds, cloud_look, time_of_day, sun_from }) {
-      const st = S(), out = [], K = host.SKY;
+    set_scene(f) {
+      const st = S(), se = st.settings, out = [], K = host.SKY, O = host.OUTPUT || {};
+      const { duration, light, aspect, clouds, cloud_look, cloud_drift, time_of_day, sun_from, sun_heading, sun_height, sun_strength, sun_color, sky_color, ground_color, fog, fog_amount, render_style, interpolation, fps, export_size, motion_blur, loop, shadows } = f;
       /* every field is checked before anything changes; the run() snapshot covers the rest */
-      if (clouds != null && !K.covers.includes(clouds)) bad('clouds is one of ' + K.covers.join(', ') + '.');
-      if (cloud_look != null && !K.looks.includes(cloud_look)) bad('cloud_look is one of ' + K.looks.join(', ') + '.');
+      const oneOf = (v, list, name, extra = '') => { if (v != null && !list.includes(v)) bad(name + ' is one of ' + list.join(', ') + extra + '.'); };
+      const num = (v, a, b, name, unit) => { if (v != null && (!fin(v) || v < a || v > b)) bad(name + ' is a number from ' + a + ' to ' + b + unit + '.'); };
+      const bool = (v, name) => { if (v != null && typeof v !== 'boolean') bad(name + ' is true or false.'); };
+      const col = (v, name) => { if (v != null && !okColor(v)) bad(name + ' must be #rrggbb.'); };
+      oneOf(clouds, K.covers, 'clouds'); oneOf(cloud_look, K.looks, 'cloud_look'); oneOf(cloud_drift, K.drifts || [], 'cloud_drift');
       if (time_of_day != null && (!fin(time_of_day) || time_of_day < 5 || time_of_day > 20)) bad('time_of_day is the hour from 5 to 20 (17.5 is half past five in the afternoon). For night use light "night".');
-      if (sun_from != null && !K.sides.includes(sun_from)) bad('sun_from is one of ' + K.sides.join(', ') + ' (where the main light stands, as the camera sees it).');
-      if (duration != null) {
-        if (!fin(duration)) bad('duration is seconds.');
-        st.settings.duration = r4(clamp(duration, 1, 120)); out.push('length ' + fmt(st.settings.duration) + ' s');
-      }
-      if (light != null) { if (!host.ENVS.includes(light)) bad('light is one of ' + host.ENVS.join(', ') + '.'); host.setEnv(light); out.push(light + ' light'); }
-      if (aspect != null) { if (!host.ASPECTS.includes(aspect)) bad('aspect is one of ' + host.ASPECTS.join(', ') + '.'); st.settings.aspect = aspect; out.push(aspect + ' frame'); }
-      /* after the preset, which brings its own sun and clouds */
-      if (clouds != null || cloud_look != null || time_of_day != null || sun_from != null) {
-        const lit = light != null ? light : st.settings.env;
-        if (time_of_day != null && (lit === 'studio' || lit === 'night')) bad('time_of_day needs daylight: use it with light day, overcast or sunset, not ' + lit + '.');
-        host.setSky({ clouds, look: cloud_look, tod: time_of_day, sunFrom: sun_from });
+      oneOf(sun_from, K.sides, 'sun_from', ' (where the main light stands, as the camera sees it)');
+      if (sun_from != null && sun_heading != null) bad('Give sun_from or sun_heading, not both.');
+      if (sun_heading != null && !fin(sun_heading)) bad('sun_heading is degrees (0 is +Z, 90 is +X).');
+      num(sun_height, 2, 90, 'sun_height', ' degrees'); num(sun_strength, 0, 5, 'sun_strength', ''); num(fog_amount, 0.002, 0.08, 'fog_amount', '');
+      col(sun_color, 'sun_color'); col(sky_color, 'sky_color'); col(ground_color, 'ground_color');
+      bool(fog, 'fog'); bool(motion_blur, 'motion_blur'); bool(loop, 'loop'); bool(shadows, 'shadows');
+      oneOf(render_style, O.styles || [], 'render_style'); oneOf(interpolation, O.interps || [], 'interpolation');
+      oneOf(fps, O.fps || [], 'fps'); oneOf(export_size, O.sizes || [], 'export_size', ' (pixels on the long side)');
+      if (light != null) oneOf(light, host.ENVS, 'light');
+      if (aspect != null) oneOf(aspect, host.ASPECTS, 'aspect');
+      if (duration != null && !fin(duration)) bad('duration is seconds.');
+      const lit = light != null ? light : se.env;
+      if (time_of_day != null && (lit === 'studio' || lit === 'night')) bad('time_of_day needs daylight: use it with light day, overcast or sunset, not ' + lit + '.');
+      if (duration != null) { se.duration = r4(clamp(duration, 1, 120)); out.push('length ' + fmt(se.duration) + ' s'); }
+      if (light != null) { host.setEnv(light); out.push(light + ' light'); }
+      if (aspect != null) { se.aspect = aspect; out.push(aspect + ' frame'); }
+      /* after the preset, which brings its own sun, colours and clouds */
+      if (clouds != null || cloud_look != null || cloud_drift != null || time_of_day != null || sun_from != null) {
+        host.setSky({ clouds, look: cloud_look, drift: cloud_drift, tod: time_of_day, sunFrom: sun_from });
         if (clouds != null || cloud_look != null) out.push('sky ' + [clouds, cloud_look].filter(Boolean).join(', '));
+        if (cloud_drift != null) out.push('clouds ' + (cloud_drift === 'still' ? 'still' : 'drift ' + cloud_drift));
         if (time_of_day != null) out.push('time of day ' + fmt(time_of_day) + ' h');
         if (sun_from != null) out.push({ front: 'front light', left: 'side light from the left', right: 'side light from the right', back: 'backlight', top: 'top light' }[sun_from]);
       }
-      if (!out.length) bad('Give duration, light, aspect, clouds, cloud_look, time_of_day or sun_from.');
+      /* the exact values last, so they win over a preset or a time of day given in the same call (as the panel's Advanced sliders do) */
+      if (sun_heading != null) { se.sunAz = Math.round(((sun_heading % 360) + 360) % 360); out.push('sun at heading ' + se.sunAz); }
+      if (sun_height != null) { se.sunEl = Math.round(sun_height); out.push('sun ' + se.sunEl + ' degrees up'); }
+      if (sun_strength != null) { se.sunInt = r4(sun_strength); out.push('sun strength ' + fmt(se.sunInt)); }
+      if (sun_color != null) { se.sunColor = sun_color.trim().toLowerCase(); out.push('sun colour ' + se.sunColor); }
+      if (sky_color != null) { se.sky = sky_color.trim().toLowerCase(); se.env = 'custom'; out.push('sky colour ' + se.sky); } /* as the panel's Sky colour: the preset is now custom */
+      if (ground_color != null) { se.groundColor = ground_color.trim().toLowerCase(); out.push('ground colour ' + se.groundColor); }
+      if (fog != null) { se.fog = fog; out.push(fog ? 'fog on' : 'fog off'); }
+      if (fog_amount != null) { se.fogDensity = r4(fog_amount); out.push('fog amount ' + fmt(se.fogDensity) + (se.fog ? '' : ' (fog is off)')); }
+      if (shadows != null) { se.shadows = shadows; out.push(shadows ? 'shadows on' : 'shadows off'); }
+      if (render_style != null) { se.style = render_style; out.push(render_style + ' style'); }
+      if (interpolation != null) { se.interp = interpolation; out.push(interpolation + ' motion between keys'); }
+      if (fps != null) { if (fps !== se.fps) host.setFps(fps); out.push(fps + ' fps'); } /* every key and action moves to the nearest frame, as the FPS menu does */
+      if (export_size != null) { se.size = export_size; out.push('exports ' + export_size + ' px'); }
+      if (motion_blur != null) { se.motionBlur = motion_blur; out.push(motion_blur ? 'motion blur on (MP4 exports)' : 'motion blur off'); }
+      if (loop != null) { se.loop = loop; out.push(loop ? 'playback loops' : 'playback stops at the end'); }
+      if (!out.length) bad('Give at least one field (duration, light, aspect, the sky, the sun, colours, fog, render_style, interpolation, fps, export_size, motion_blur, loop or shadows).');
       dirty = true;
       say = out.map(x => x[0].toUpperCase() + x.slice(1)).join(', ');
       return 'Scene: ' + out.join(', ') + '.';
+    },
+
+    /* the shots: switch (the answer's pin follows: aiOnShot), rename, delete (never the answer's own shot, the one on the person's screen
+       or the last one) and move */
+    manage_shot({ action, shot, new_name, position }) {
+      const st = S();
+      if (!['switch', 'rename', 'delete', 'move'].includes(action)) bad('action is switch, rename, delete or move.');
+      /* a project without a shots list has one shot, "Shot 1": a rename makes the list first, and that is a change even when the name stays */
+      if (action === 'rename' && !(st.shots && st.shots.length)) { host.ensureShots(); dirty = true; }
+      const list = st.shots || [];
+      if (!list.length) bad('This scene has one shot only: add_shot makes another.');
+      const s = findShot(shot), cur = host.activeShot();
+      if (action !== 'rename' && new_name != null) bad('new_name goes with rename.');
+      if (action !== 'move' && position != null) bad('position goes with move.');
+      host.syncShot(); /* the current shot's camera and length into its entry first */
+      if (action === 'switch') {
+        if (s.id === cur.id) { say = null; return '"' + s.name + '" is already the current shot: nothing changed.'; }
+        host.loadShot(s); dirty = true;
+        say = 'Switched to ' + s.name;
+        return 'Now working on "' + s.name + '" (' + fmt(s.duration) + ' s): later camera, length and shot calls change this shot. The Camera lines of the scene text describe it now (look_at_scene).';
+      }
+      if (action === 'rename') {
+        if (typeof new_name !== 'string' || !new_name.trim()) bad('Give new_name: the shot\'s new name.');
+        const nm = new_name.trim().replace(/\s+/g, ' ').slice(0, 40), was = s.name;
+        if (list.some(x => x !== s && x.name.toLowerCase() === nm.toLowerCase())) bad('Another shot is already named "' + nm + '": choose a different name.');
+        if (nm === was) { say = null; return 'It is already called "' + nm + '": nothing changed.'; }
+        s.name = nm; dirty = true;
+        say = 'Renamed ' + was + ' to ' + nm;
+        return 'Renamed "' + was + '" to "' + nm + '".';
+      }
+      if (action === 'delete') {
+        if (list.length < 2) bad('A scene needs at least one shot.');
+        if (s.id === cur.id) bad('"' + s.name + '" is the shot you are working on: switch to another shot first, then delete it.');
+        if (host.viewShot && host.viewShot() === s.id) bad('The person has "' + s.name + '" on screen right now: ask them before deleting it.');
+        list.splice(list.indexOf(s), 1); dirty = true;
+        say = 'Deleted ' + s.name;
+        return 'Deleted "' + s.name + '" (' + list.length + ' shot' + (list.length > 1 ? 's' : '') + ' left; the person can bring it back with Undo).';
+      }
+      if (!Number.isInteger(position) || position < 1 || position > list.length) bad('position is a whole number from 1 to ' + list.length + '.');
+      const from = list.indexOf(s);
+      if (from === position - 1) { say = null; return '"' + s.name + '" is already shot ' + position + ': nothing changed.'; }
+      list.splice(from, 1); list.splice(position - 1, 0, s); dirty = true;
+      say = 'Moved ' + s.name + ' to ' + position;
+      return 'Moved "' + s.name + '" to position ' + position + ': ' + list.map((x, i) => (i + 1) + '. ' + x.name).join(', ') + '.';
     },
 
     add_shot({ name, copy }) {
@@ -559,11 +708,7 @@ export function createEngine(host) {
     catch (e) { console.error('ShotRef AI: look_through_camera strip failed', e); return { ok: false, text: 'Could not render the strip (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
     const pc = v => Math.round(v) + '%';
     const per = f => f.people.map(q => '  ' + q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.facing ? ', ' + q.facing : '') + (q.hidden ? ' (mostly hidden)' : '') : 'out of frame')).join('\n');
-    const t1 = v => (Math.round(v * 10) / 10).toFixed(1), iss = (s.issues || []).map(f => '- ' + t1(f.t) + (f.t1 - f.t >= 0.1 ? ' to ' + t1(f.t1) : '') + ' s' + (f.peak != null && f.t1 - f.t >= 1 && Math.abs(f.peak - (f.t + f.t1) / 2) > 0.1 ? ' (worst at ' + t1(f.peak) + ')' : '') + ': ' + f.text);
-    /* what was checked, in true numbers: every frame when the scan could afford it, else how many moments and how far apart */
-    const sc = s.scan || {}, how = sc.every === false ? 'The shot was also checked without pictures at ' + sc.samples + ' moments, ' + (+sc.step.toFixed(2)) + ' s apart (not every frame: something that happens between two of them can be missed)' : 'Every frame was also checked without pictures';
-    const more = sc.left ? '\n(' + sc.left + ' more left out, the least serious' + (sc.leftNotes === sc.left ? ', all notes about the frame' : sc.leftNotes ? ', ' + sc.leftNotes + ' of them notes about the frame' : '') + ': fix these and look again.)' : '';
-    const checked = how + ': ' + (iss.length ? iss.length + ' thing' + (iss.length > 1 ? 's' : '') + ' to look at, the most serious first (the strip shows the worst moment of each, as far as it has room; fix each one unless it is clearly intended; entering and leaving the frame often is):\n' + iss.join('\n') + more : 'nothing found (framing, eyelines, how people and vehicles move, the camera move: all within the measured limits; judge the look of it yourself).');
+    const checked = scanText(s.issues, s.scan, true);
     const text = checked + '\nThe shot over time, ' + s.frames.length + ' frames numbered in reading order (' + s.w + ' x ' + s.h + ' in all). Positions are % of each frame from its top-left; top is the head, or the hands when raised.\n' + s.frames.map((f, i) => (i + 1) + ' at ' + fmt(f.t) + ' s' + (f.people.length ? ':\n' + per(f) : '')).join('\n');
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: s.jpeg } }] };
   }
@@ -631,6 +776,8 @@ export function createEngine(host) {
       if (why) return { ok: false, text: why, changed: false };
       if (name === 'look_through_camera') return look(isObj(input) ? input : {});
       if (name === 'suggest_angles') return suggest(isObj(input) ? input : {});
+      if (name === 'check_shot') return checkShot();
+      if (name === 'get_prompt') return getPrompt();
       const fn = own(tools, name);
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */

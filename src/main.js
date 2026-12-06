@@ -5935,12 +5935,12 @@ function finishRecord() {
 /* Re-times one track with map(t) and snaps it to frames so no two keys share a frame (A6).
    A clash moves forward a frame, or back if that would pass the last frame. Only when the track has
    more keys than frames do keys on the same frame merge (the later key's values win). */
-function resnapKeys(keys, map) {
-  if (!keys.length) return;
+function resnapKeys(keys, map, last = frames() - 1) {
+  if (!keys || !keys.length) return;
   const fps = state.settings.fps;
   keys.sort((a, b) => a.t - b.t);
   const want = keys.map(k => Math.round(map(k.t) * fps));
-  const start = Math.min(0, want[0]), end = Math.max(frames() - 1, want[want.length - 1]);
+  const start = Math.min(0, want[0]), end = Math.max(last, want[want.length - 1]);
   if (keys.length > end - start + 1) {
     const byFrame = new Map();
     keys.forEach((k, i) => { k.t = want[i] / fps; byFrame.set(want[i], k); });
@@ -5961,6 +5961,8 @@ function resnapActs(o, map) {
   setActs(o, [...byFrame.values()]);
 }
 const resnapAll = map => { resnapKeys(state.camera.keys, map); state.objects.forEach(o => { resnapKeys(o.keys, map); resnapActs(o, map); }); };
+/* after an fps change: the other shots' camera keys onto the new frames too, each within its own length (the current shot's are state.camera's) */
+const resnapOtherShots = () => (state.shots || []).forEach(s => { if (s.id !== state.shotId && s.camera) resnapKeys(s.camera.keys, t => t, Math.max(2, Math.round((s.duration || state.settings.duration) * state.settings.fps)) - 1); });
 
 /* ---- shot length presets (stretch animation to fit) ---- */
 function setDuration(v) {
@@ -8759,7 +8761,7 @@ function aiSceneText() {
   const st = state, se = st.settings, L = [];
   L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.');
   L.push('Sky and sun: ' + lightLine(evalCam(0), true));
-  if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map(x => '"' + x.name + '"' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
+  if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + ' ' + fx(x.id === st.shotId ? se.duration : x.duration) + ' s' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
   /* places in the world, as every other line gives them: a mounted (or following) camera stores its own in the mount's terms, so each key
      is put where the mount is at that key's time (as setMount does); an aim that a subject overrides is left as stored */
   const c = st.camera, subj = subject(), world = (k, t) => { const f = mountFrame(t); return { p: camToWorld(k.p, t, f), tg: subj ? k.tg : camToWorld(k.tg, t, f) }; };
@@ -8774,7 +8776,10 @@ function aiSceneText() {
   L.push('Focus: ' + (!dof.on ? 'depth of field off' : 'depth of field on, f/' + fx(dof.fstop) + ', blur strength ' + fx(dofS) + ', ' + (dof.auto ? 'focus follows the aim point'
     : c.keys.length && c.keys.every(k => typeof k.fd === 'number') ? 'focus distance by key ' + c.keys.map(k => fx(k.t) + ' s ' + fx(Math.round(k.fd * 100) / 100) + ' m').join(' / ') : 'focus distance ' + fx(Math.round(evalCamRaw(0).fd * 100) / 100) + ' m')
     + (se.style === 'shaded' || se.style === 'clay' ? '' : ' (not shown in the ' + se.style + ' style)')) + '.');
-  L.push('Look: render style ' + se.style + ', motion between keys ' + se.interp + '.');
+  L.push('Look: render style ' + se.style + ', motion between keys ' + se.interp + ', shadows ' + (se.shadows === false ? 'off' : 'on') + '.');
+  L.push('Output: exports ' + se.size + ' px on the long side, motion blur ' + (se.motionBlur === true ? 'on (MP4)' : 'off') + ', playback ' + (se.loop ? 'loops' : 'stops at the end') + '.');
+  /* the exact sun and colours (set_scene's Advanced fields), so a leftover from a hand edit is seen */
+  L.push('Sun exactly: heading ' + fx(Math.round(se.sunAz)) + ', ' + fx(Math.round(se.sunEl)) + ' degrees up, strength ' + fx(se.sunInt) + ', colour ' + se.sunColor + '. Colours: sky ' + se.sky + ', ground ' + se.groundColor + (se.groundOn === false ? ' (ground hidden)' : '') + ', fog ' + (se.fog ? fx(se.fogDensity) : 'off') + ', clouds ' + (cleanClouds(se.clouds).drift === 'still' ? 'still' : 'drift ' + cleanClouds(se.clouds).drift) + '.');
   const pl = st.plate && plateAsset() ? st.plate : null;
   if (pl) L.push('Location photo behind the scene: see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ hide: 'hidden', solid: 'solid' }[pl.ground] || 'shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + '.');
   const gs = Object.entries(st.groups || {}).map(([g, v]) => [v.name, st.objects.filter(o => o.grp === g)]).filter(x => x[1].length);
@@ -8849,12 +8854,12 @@ function aiSeat(p, item, pose) {
   p.opts.pose = pose; p.opts.seated = item.id; p.opts.faceTravel = false;
   return null;
 }
-/* the sky and the sun over the light preset (set_scene), as the Sky and Sun panels set them: cloud cover and look, the time of day
+/* the sky and the sun over the light preset (set_scene), as the Sky and Sun panels set them: cloud cover, look and drift, the time of day
    (sun height, colour and strength), and the side the sun stands on as the shot's camera sees it at 0 s (with a time of day given, that
    keeps the sun's height). Only fields that exist; no redraw (the engine's show() does that) */
-function aiSetSky({ clouds, look, tod, sunFrom }) {
+function aiSetSky({ clouds, look, drift, tod, sunFrom }) {
   const s = state.settings;
-  if (clouds != null || look != null) s.clouds = cleanClouds({ ...s.clouds, ...(clouds != null ? { cover: COVER.find(c => c[0] === clouds)[1] } : {}), ...(look != null ? { look } : {}) });
+  if (clouds != null || look != null || drift != null) s.clouds = cleanClouds({ ...s.clouds, ...(clouds != null ? { cover: COVER.find(c => c[0] === clouds)[1] } : {}), ...(look != null ? { look } : {}), ...(drift != null ? { drift } : {}) });
   if (tod != null) { const a = todSun(tod); s.tod = r4(tod); s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; }
   if (sunFrom != null) { const d = LIGHT_FROM[sunFrom], c = evalCam(0); s.sunAz = Math.round(((Math.atan2(c.p[0] - c.tg[0], c.p[2] - c.tg[2]) * R2D + d[0]) % 360 + 360) % 360); if (tod == null && sunFrom === 'top') s.sunEl = Math.max(s.sunEl, d[1]); } /* the side only: a sunset or time of day set before keeps its low sun */
 }
@@ -9492,7 +9497,14 @@ function aiPlanShot(kind, pid, f) {
 const aiEngineCore = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
-  setEnv: k => setEnv(state.settings, k), setSky: aiSetSky, SKY: { covers: COVER.map(c => c[0]), looks: LOOKS.map(l => l[0]), sides: Object.keys(LIGHT_FROM) }, isVehicle, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
+  setEnv: k => setEnv(state.settings, k), setSky: aiSetSky, SKY: { covers: COVER.map(c => c[0]), looks: LOOKS.map(l => l[0]), drifts: DRIFTS.map(d => d[0]), sides: Object.keys(LIGHT_FROM) }, isVehicle,
+  /* set_scene's look and output: the Export panel's styles and sizes, the FPS menu's rates, the interpolations a file may hold */
+  OUTPUT: { styles: STYLES.map(x => x[0]), interps: SETTING_ENUMS.interp.slice(), fps: [24, 25, 30, 50, 60], sizes: SIZES.map(x => x[0]) },
+  setFps: n => { clearKeySel(); state.settings.fps = n; resnapAll(t => t); resnapOtherShots(); }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
+  viewShot: () => aiSwapped ? aiSwapped.id : state.shotId, /* the shot on the person's screen (aiOnShot may have the answer's in its place) */
+  scanShot: () => { const iss = aiScanShot(); return { issues: iss, scan: { samples: iss.samples, every: iss.every, step: iss.step, left: iss.left, leftNotes: iss.leftNotes } }; },
+  /* the Video prompt worked out now (the cache is the shot on screen's), the still prompt in Still mode, and the person's hand edit when it is their shot */
+  prompt: () => { const text = writePrompt(); return { text, still: isStill() ? writeStillPrompt(T) : null, edited: !aiSwapped && promptEdit != null && promptEdit.trim() && promptEdit !== text ? promptEdit : null }; }, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
   ensureShots, syncShot, loadShot: aiLoadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
   evalCam: () => clone(evalCam(T)), /* the camera at the playhead in the world (a mounted camera's own terms are the mount's): a new still camera's fallback aim */
   detach: o => attachTo(o, null),
@@ -9568,7 +9580,7 @@ function aiCommitNow() {
   aiCommitLater = false;
   /* the key selection and the playhead move only when the shot on screen changed (its items, camera or length), not for work on another shot */
   const was = hi >= 0 ? JSON.parse(hist[hi]) : null;
-  if (!was || was.shotId !== state.shotId || was.settings.duration !== state.settings.duration || JSON.stringify(was.camera) !== JSON.stringify(state.camera) || JSON.stringify(was.objects) !== JSON.stringify(state.objects)) { clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); }
+  if (!was || was.shotId !== state.shotId || was.settings.duration !== state.settings.duration || was.settings.fps !== state.settings.fps || JSON.stringify(was.camera) !== JSON.stringify(state.camera) || JSON.stringify(was.objects) !== JSON.stringify(state.objects)) { clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); }
   syncScene(); sanitizeSel(); applyEnv(); updateGizmo(); pathRev = -1;
   changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
 }
@@ -9807,7 +9819,7 @@ function wire() {
     else if (v > 120) toast('120 s is the maximum shot length, so it was set to 120 s.', 3500);
     setDuration(v);
   };
-  $('#inFps').onchange = e => { if (exporting) return; clearKeySel(); state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); changed(true, true); };
+  $('#inFps').onchange = e => { if (exporting) return; clearKeySel(); state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); resnapOtherShots(); changed(true, true); };
   for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') e.target.blur(); });
   // files
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };

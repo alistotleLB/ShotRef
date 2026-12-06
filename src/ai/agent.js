@@ -29,6 +29,9 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
   for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { add(b); if (b && b.type === 'tool_result' && Array.isArray(b.content)) b.content.forEach(add); }
   return { n, bytes }; };
 
+/* the tools that never change the scene (no baseline check is taken before them) */
+const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'get_prompt']);
+
 export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, check = null, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
   let chatCost = 0, chatPriced = false; /* what this chat has cost (from each reply's usage) */
@@ -191,7 +194,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           return { ok: true, text: said0 || quiet, built, ...(cut ? { cut: true } : {}) };
         }
         /* before the first call that could change the shot: what the check would find already (once per answer, and only when it will be checked) */
-        if (check && base == null && !checked && uses.some(u => u.name !== 'look_through_camera' && u.name !== 'look_at_scene' && u.name !== 'suggest_angles')) { try { base = check() || []; } catch (e) { base = []; } }
+        if (check && base == null && !checked && uses.some(u => !READ_ONLY.has(u.name))) { try { base = check() || []; } catch (e) { base = []; } }
         const results = [];
         pend = { msg: msgs[msgs.length - 1], uses, results };
         for (const u of uses) {
@@ -218,6 +221,8 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
             return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
           }
           changedBy(r);
+          /* a switch to another shot: the final check measures that shot, so what it had before this answer is measured again */
+          if (check && !checked && u.name === 'manage_shot' && r.ok && r.changed && u.input && u.input.action === 'switch') { try { base = check() || []; } catch (e) { base = []; } }
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
           let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);

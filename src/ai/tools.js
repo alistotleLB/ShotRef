@@ -5,6 +5,7 @@
  */
 const V3 = d => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: d });
 const COLOR = { type: 'string', description: 'Colour as #rrggbb' };
+const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', properties: { t: { type: 'number' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['t', 'x', 'z'] } };
 
 /* the fields an item can be given when it is added or changed */
 const ITEM_FIELDS = {
@@ -80,25 +81,28 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give one point to just hold a place; an empty list removes the path.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace }, one per person or item, all in one call.',
     input_schema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
-        points: {
-          type: 'array', maxItems: 40,
-          items: { type: 'object', properties: { t: { type: 'number' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['t', 'x', 'z'] },
-        },
+        points: PATH_POINTS,
         pose: { type: 'string', description: 'People only: the pose while moving, usually walk or run.' },
         even_pace: { type: 'boolean', description: 'People only: one steady speed between points (default true).' },
+        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' } }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
       },
-      required: ['id', 'points'],
     },
   },
   {
     name: 'add_action',
-    description: 'A person changes pose at a moment in the shot (e.g. stands, then starts talking at 2 s). At t 0 it sets their starting pose.',
-    input_schema: { type: 'object', properties: { id: { type: 'string' }, t: { type: 'number' }, pose: { type: 'string' } }, required: ['id', 't', 'pose'] },
+    description: 'A person changes pose at a moment in the shot (e.g. stands, then starts talking at 2 s). At t 0 it sets their starting pose. remove true takes their action at t away instead (with no t, all their actions; the starting pose stays). For a crowd, give actions: a list of { id, t, pose, remove }, all in one call.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' }, t: { type: 'number' }, pose: { type: 'string' }, remove: { type: 'boolean' },
+        actions: { type: 'array', maxItems: 120, items: { type: 'object', properties: { id: { type: 'string' }, t: { type: 'number' }, pose: { type: 'string' }, remove: { type: 'boolean' } }, required: ['id'] }, description: 'Many actions at once (instead of id, t and pose).' },
+      },
+    },
   },
   {
     name: 'make_model',
@@ -171,13 +175,17 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_scene',
-    description: 'Shot length, light, sky and frame shape. light is the preset: studio, day, overcast, sunset or night; it brings its own sun and clouds, and the other light fields then change those (in one call, or later). clouds: how much of the sky they cover. cloud_look: fluffy (fair weather), wispy (high, thin), flat (a grey layer) or storm (heavy, dark). time_of_day: the hour, 5 to 20, sets the sun\'s height, colour and strength (7 or 18.5 for a low golden sun, 12 for high noon); not for studio or night. sun_from: where the main light stands as the camera sees it at 0 s: front (flat, clear), left or right (side light, shape), back (backlight: rims and silhouettes), top (raises a low sun); it keeps the sun\'s height (time_of_day or the preset sets that); set it after the camera is placed. aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9.',
+    description: 'Shot length, light, sky, frame shape, the look and the output. light is the preset: studio, day, overcast, sunset or night; it brings its own sun, colours and clouds, and the other light fields then change those (in one call, or later). clouds: how much of the sky they cover. cloud_look: fluffy (fair weather), wispy (high, thin), flat (a grey layer) or storm (heavy, dark); cloud_drift: how fast they move during the shot. time_of_day: the hour, 5 to 20, sets the sun\'s height, colour and strength (7 or 18.5 for a low golden sun, 12 for high noon); not for studio or night. sun_from: where the main light stands as the camera sees it at 0 s: front (flat, clear), left or right (side light, shape), back (backlight: rims and silhouettes), top (raises a low sun); it keeps the sun\'s height (time_of_day or the preset sets that); set it after the camera is placed. Exact sun: sun_heading (where it stands, degrees like turn: 0 is +Z, 90 is +X; not with sun_from), sun_height (2 to 90 degrees), sun_strength (0 to 5), sun_color. sky_color, ground_color, fog (a haze in the sky\'s colour) and fog_amount (0.002 to 0.08). aspect: 16:9, 9:16, 1:1, 4:5, 4:3, 2.39:1 or 21:9. render_style: shaded (colours and light), clay (all grey), depth (white near, black far) or normal (surface directions). interpolation: how things move between keys: smooth (eases in at the first key and out at the last), natural (already moving at both ends), linear (straight, steady) or ease (stops at every key). fps, export_size (the long side in pixels: 1280 is 720p, 3840 is 4K), motion_blur (MP4 exports only), loop (playback repeats), shadows.',
     input_schema: {
       type: 'object',
       properties: {
         duration: { type: 'number', description: 'Seconds (1 to 120)' }, light: { type: 'string', enum: ['studio', 'day', 'overcast', 'sunset', 'night'] }, aspect: { type: 'string' },
-        clouds: { type: 'string', enum: ['clear', 'few', 'scattered', 'mostly', 'overcast'] }, cloud_look: { type: 'string', enum: ['fluffy', 'wispy', 'flat', 'storm'] },
+        clouds: { type: 'string', enum: ['clear', 'few', 'scattered', 'mostly', 'overcast'] }, cloud_look: { type: 'string', enum: ['fluffy', 'wispy', 'flat', 'storm'] }, cloud_drift: { type: 'string', enum: ['still', 'slow', 'breezy', 'fast'] },
         time_of_day: { type: 'number', description: 'Hour of the day, 5 to 20' }, sun_from: { type: 'string', enum: ['front', 'left', 'right', 'back', 'top'] },
+        sun_heading: { type: 'number' }, sun_height: { type: 'number' }, sun_strength: { type: 'number' }, sun_color: COLOR,
+        sky_color: COLOR, ground_color: COLOR, fog: { type: 'boolean' }, fog_amount: { type: 'number' },
+        render_style: { type: 'string', enum: ['shaded', 'clay', 'depth', 'normal'] }, interpolation: { type: 'string', enum: ['smooth', 'natural', 'linear', 'ease'] },
+        fps: { type: 'integer', enum: [24, 25, 30, 50, 60] }, export_size: { type: 'integer', enum: [1280, 1920, 2560, 3840] }, motion_blur: { type: 'boolean' }, loop: { type: 'boolean' }, shadows: { type: 'boolean' },
       },
     },
   },
@@ -196,6 +204,25 @@ export const AI_TOOLS = [
     name: 'add_shot',
     description: 'Start another shot of the same action (another camera on the same scene), made the current one. copy true keeps the current camera move; otherwise it starts from the current framing with no move. Then use set_camera or set_camera_move for it.',
     input_schema: { type: 'object', properties: { name: { type: 'string' }, copy: { type: 'boolean' } } },
+  },
+  {
+    name: 'manage_shot',
+    description: 'The shots of this scene (each is another camera on the same action; the scene text lists them with ids, the current one marked). shot is a shot\'s id, exact name or number in the list (1 is the first). switch: make it the current shot, so later camera, length and shot calls work on it. rename: give it new_name. delete: remove it (never the current shot or the last one; switch away first). move: put it at position (1 is the first).',
+    input_schema: {
+      type: 'object',
+      properties: { action: { type: 'string', enum: ['switch', 'rename', 'delete', 'move'] }, shot: { type: 'string' }, new_name: { type: 'string' }, position: { type: 'integer' } },
+      required: ['action', 'shot'],
+    },
+  },
+  {
+    name: 'check_shot',
+    description: 'Measure the whole shot without a picture: the same scan as a strip look (framing, eyelines, how people and vehicles move, the camera move), as a list with times. It is cheap and does not count as a look: use it to confirm a fix, and take a picture only when you need to see the frame.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_prompt',
+    description: 'Read the prompt ShotRef writes from this shot for AI video generators (shot size, lens, angle, move, who does what, light, frame and length), to quote it or see how the scene reads in words. When it reads wrong, change the scene; ShotRef rewrites it.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ];
 

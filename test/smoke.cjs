@@ -17479,7 +17479,7 @@ check('AI scene text: the camera rig, feel, focus, render style, groups and the 
     out.diff = ag.messages.filter(m => m.role === 'user').pop().content.find(b => b.type === 'text').text;
     return out;
   });
-  ok(r.d[0] === 'Camera rig: not mounted, no subject, handheld off, natural motion off, operator lag off.' && r.d[1] === 'Focus: depth of field off.' && r.d[2] === 'Look: render style shaded, motion between keys smooth.' && r.d[3] === null && r.d[4] === null, 'a new scene: ' + JSON.stringify(r.d));
+  ok(r.d[0] === 'Camera rig: not mounted, no subject, handheld off, natural motion off, operator lag off.' && r.d[1] === 'Focus: depth of field off.' && r.d[2] === 'Look: render style shaded, motion between keys smooth, shadows on.' && r.d[3] === null && r.d[4] === null, 'a new scene: ' + JSON.stringify(r.d));
   ok(r.m === 'Camera rig: mounted at the eyes of "Ann" (point of view), no subject, handheld 0.5, natural motion 1 (not used while mounted on a spot), operator lag off.', 'mounted: ' + r.m);
   ok(r.f === 'Camera rig: not mounted, keeps aiming at "Bo" and follows them, handheld 0.5, natural motion 1, operator lag 0.5.', 'lock-on: ' + r.f);
   ok(/^Focus: depth of field on, f\/2, blur strength 3, focus distance [\d.]+ m\.$/.test(r.fo), 'focus: ' + r.fo);
@@ -17516,5 +17516,203 @@ check('AI camera rig, review fixes: focus by item is measured from each key itse
   ok(r.ride.ok && Math.abs(r.end[0]) < 0.2 && r.end[2] < r.start[2] - 1 && r.end[2] > 0.3, 'a dolly in on a riding camera goes towards its subject: ' + JSON.stringify([r.start, r.end, r.ride.text]));
   ok(/still mounted on Ann/.test(r.pan) && /travels off its spot on Ann/.test(r.dolly), 'mount spot wording: ' + JSON.stringify([r.pan, r.dolly]));
   ok(!r.self.ok && /mounted on Ann, so it cannot focus on them/.test(r.self.text) && /not used while the camera is on a mount spot/.test(r.lag), 'own mount and lag on a spot: ' + JSON.stringify([r.self.text, r.lag]));
+  noErrors(p);
+});
+
+check('AI manage_shot: switch, rename, move and delete by name, number or id; the answer\'s own shot, the one on screen and the last one are never deleted', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, names = () => S.state.shots.map(s => s.name), cur = () => S.state.shots.find(s => s.id === S.state.shotId).name, out = {};
+    out.one = A.run('manage_shot', { action: 'switch', shot: '1' });
+    out.ren1 = A.run('manage_shot', { action: 'rename', shot: '1', new_name: 'Wide' }); out.n1 = names();
+    A.run('add_shot', { name: 'Close' }); A.run('add_shot', { name: 'Low' });
+    A.finish(); const h0 = S.history.at;
+    out.text = A.sceneText().split('\n').find(l => l.startsWith('Shots:'));
+    out.sw = A.run('manage_shot', { action: 'switch', shot: 'wide' }); out.c1 = cur();
+    out.cam = A.run('set_camera', { position: [9, 2, 9], aim: [0, 1, 0] }).ok && S.state.shots.find(s => s.id === S.state.shotId).name === 'Wide' && S.state.camera.base.p[0] === 9;
+    out.dupe = A.run('manage_shot', { action: 'rename', shot: 'Low', new_name: 'close' });
+    out.ren = A.run('manage_shot', { action: 'rename', shot: 'Low', new_name: 'Low angle' });
+    out.mv = A.run('manage_shot', { action: 'move', shot: 'Low angle', position: 1 }); out.n2 = names();
+    out.badPos = A.run('manage_shot', { action: 'move', shot: '2', position: 9 });
+    out.self = A.run('manage_shot', { action: 'delete', shot: 'Wide' });
+    out.none = A.run('manage_shot', { action: 'switch', shot: 'Medium' });
+    const closeId = S.state.shots.find(s => s.name === 'Close').id;
+    out.del = A.run('manage_shot', { action: 'delete', shot: closeId }); out.n3 = names();
+    out.same = A.run('manage_shot', { action: 'switch', shot: 'Wide' });
+    A.finish(); out.steps = S.history.at - h0;
+    S.undo(); out.back = names();
+    return out;
+  });
+  ok(!r.one.ok && /one shot only/.test(r.one.text) && r.ren1.ok && JSON.stringify(r.n1) === '["Wide"]', 'one shot: switch refused, rename makes the list: ' + JSON.stringify([r.one.text, r.ren1, r.n1]));
+  ok(/^Shots: 1\. "Wide" id \S+ 5 s, 2\. "Close" id \S+ 5 s, 3\. "Low" id \S+ 5 s \(current\)\.$/.test(r.text), 'the scene text lists the shots with ids: ' + r.text);
+  ok(r.sw.ok && r.c1 === 'Wide' && /Now working on "Wide"/.test(r.sw.text) && r.cam, 'switch by name (any case), and the camera call lands on it: ' + JSON.stringify([r.sw, r.c1, r.cam]));
+  ok(!r.dupe.ok && /already named/.test(r.dupe.text) && r.ren.ok && r.mv.ok && JSON.stringify(r.n2) === '["Low angle","Wide","Close"]', 'rename and move: ' + JSON.stringify([r.dupe.text, r.ren, r.mv, r.n2]));
+  ok(!r.badPos.ok && /1 to 3/.test(r.badPos.text) && !r.self.ok && /shot you are working on/.test(r.self.text) && !r.none.ok && /There is no shot "Medium"\. Shots: 1\. "Low angle"/.test(r.none.text), 'refusals: ' + JSON.stringify([r.badPos.text, r.self.text, r.none.text]));
+  ok(r.del.ok && JSON.stringify(r.n3) === '["Low angle","Wide"]' && r.same.ok && !r.same.changed, 'delete by id: ' + JSON.stringify([r.del, r.n3, r.same]));
+  ok(r.steps === 1 && JSON.stringify(r.back) === '["Wide","Close","Low"]', 'one undo step that puts the shots back: ' + JSON.stringify([r.steps, r.back]));
+  noErrors(p);
+});
+
+check('AI manage_shot in an answer: a switch moves the answer to that shot and the person\'s view stays; the shot on their screen is never deleted', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const reply = (id, name, input) => ({ ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+    const done = { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } };
+    S.newShot(false); S.newShot(false); const ids = S.state.shots.map(s => s.id); S.switchShot(ids[0]);
+    const cam = i => JSON.stringify(S.state.shots[i].camera), cam1 = cam(1), cam0 = JSON.stringify(S.state.camera);
+    let n = 0, release; const gate = new Promise(res => { release = res; }); const results = [];
+    const ag = A.agentWith(async q => {
+      n++; const last = q.messages[q.messages.length - 1]; if (Array.isArray(last.content)) results.push(...last.content.filter(b => b.type === 'tool_result').map(b => String(b.content)));
+      if (n === 1) { await gate; return reply('a', 'manage_shot', { action: 'switch', shot: '3' }); }
+      if (n === 2) return reply('b', 'set_camera', { position: [7, 1.6, 7], aim: [0, 1, 0], lens: 85 });
+      if (n === 3) return reply('c', 'manage_shot', { action: 'delete', shot: '2' });
+      if (n === 4) return reply('d', 'manage_shot', { action: 'delete', shot: '1' });
+      return done;
+    }, { check: false });
+    const h0 = S.history.at;
+    const pr = ag.ask('work on shot 3');
+    S.switchShot(ids[1]); /* the person looks at shot 2 meanwhile */
+    release();
+    const res = await pr;
+    out.ok = res.ok; out.on = S.state.shotId === ids[1]; out.camB = JSON.stringify(S.state.camera) === cam1;
+    out.c = S.state.shots.find(s => s.id === ids[2]).camera.base; out.left = S.state.shots.map(s => ids.indexOf(s.id));
+    out.results = results; out.steps = S.history.at - h0;
+    return out;
+  });
+  ok(r.ok && r.on && r.camB, 'the answer moved to shot 3 and the person stayed on shot 2: ' + JSON.stringify(r));
+  ok(JSON.stringify(r.c.p) === '[7,1.6,7]' && r.c.f === 85, 'the camera call after the switch landed on shot 3: ' + JSON.stringify(r.c));
+  ok(r.results.some(t => /on screen right now/.test(t)) && JSON.stringify(r.left) === '[1,2]', 'the shot on screen is refused, shot 1 deleted: ' + JSON.stringify([r.results, r.left]));
+  ok(r.steps === 2, 'the person\'s switch and the answer: two steps: ' + r.steps);
+  noErrors(p);
+});
+
+check('AI set_scene look and output: render style, interpolation, fps (keys move to the new frames), export size, motion blur, loop, shadows, the exact sun, colours, fog and cloud drift; bad values change nothing; the scene text says each', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, se = () => S.state.settings, L = pre => A.sceneText().split('\n').find(l => l.startsWith(pre)) || null, out = {};
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] });
+    A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 0 }, { t: 0.5, x: 0, z: -1 }], pose: 'walk' });
+    A.finish(); const h0 = S.history.at;
+    out.before = [L('Look:'), L('Output:'), L('Sun exactly:')];
+    out.set = A.run('set_scene', { render_style: 'clay', interpolation: 'linear', fps: 25, export_size: 3840, motion_blur: true, loop: false, shadows: false });
+    out.a = [se().style, se().interp, se().fps, se().size, se().motionBlur, se().loop, se().shadows, S.state.objects.find(o => o.name === 'Ann').keys[1].t];
+    out.sun = A.run('set_scene', { light: 'sunset', sun_heading: 450, sun_height: 30, sun_strength: 1.5, sun_color: '#FFAA00', sky_color: '#112233', ground_color: '#445566', fog: true, fog_amount: 0.03, cloud_drift: 'fast' });
+    out.b = [se().sunAz, se().sunEl, se().sunInt, se().sunColor, se().sky, se().env, se().groundColor, se().fog, se().fogDensity, se().clouds.drift];
+    const snap = JSON.stringify(se());
+    out.bad = [A.run('set_scene', { render_style: 'toon', duration: 9 }), A.run('set_scene', { fps: 12 }), A.run('set_scene', { sun_from: 'left', sun_heading: 10 }), A.run('set_scene', { sun_height: 95 }), A.run('set_scene', { sky_color: 'blue' }), A.run('set_scene', { loop: 'yes' })].map(x => x.ok ? 'OK' : x.text);
+    out.same = JSON.stringify(se()) === snap;
+    out.after = [L('Look:'), L('Output:'), L('Sun exactly:')];
+    A.finish(); out.steps = S.history.at - h0; out.t = S.T * 25;
+    return out;
+  });
+  ok(r.before[0] === 'Look: render style shaded, motion between keys smooth, shadows on.' && r.before[1] === 'Output: exports 1920 px on the long side, motion blur off, playback loops.' && /^Sun exactly: heading 40, 52 degrees up, strength 2\.6, colour #fff3dc\. Colours: sky #9cc2ea, ground #8c9286, fog off, clouds drift slow\.$/.test(r.before[2]), 'a new scene: ' + JSON.stringify(r.before));
+  ok(r.set.ok && JSON.stringify(r.a) === '["clay","linear",25,3840,true,false,false,0.52]', 'look and output (a key at 0.5 s moves to the nearest 25 fps frame): ' + JSON.stringify([r.set, r.a]));
+  ok(r.sun.ok && JSON.stringify(r.b) === '[90,30,1.5,"#ffaa00","#112233","custom","#445566",true,0.03,"fast"]', 'the exact sun and colours win over the preset: ' + JSON.stringify([r.sun, r.b]));
+  ok(/render_style is one of shaded, clay, depth, normal/.test(r.bad[0]) && /fps is one of 24, 25, 30, 50, 60/.test(r.bad[1]) && /sun_from or sun_heading/.test(r.bad[2]) && /2 to 90/.test(r.bad[3]) && /#rrggbb/.test(r.bad[4]) && /true or false/.test(r.bad[5]) && r.same, 'refusals change nothing (not even the length): ' + JSON.stringify(r.bad));
+  ok(r.after[0] === 'Look: render style clay, motion between keys linear, shadows off.' && r.after[1] === 'Output: exports 3840 px on the long side, motion blur on (MP4), playback stops at the end.' && r.after[2] === 'Sun exactly: heading 90, 30 degrees up, strength 1.5, colour #ffaa00. Colours: sky #112233, ground #445566, fog 0.03, clouds drift fast.', 'the scene text: ' + JSON.stringify(r.after));
+  ok(r.steps === 1 && Math.abs(r.t - Math.round(r.t)) < 1e-6, 'one undo step, the playhead on a frame: ' + JSON.stringify([r.steps, r.t]));
+  noErrors(p);
+});
+
+check('AI crowds: set_path takes many paths and add_action many actions in one call; remove takes one action or all away; a bad entry is named and nothing changes', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, o = n => S.state.objects.find(x => x.name === n), out = {};
+    A.run('add_items', { items: [1, 2, 3, 4].map(i => ({ type: 'person', name: 'P' + i, x: i * 2, z: 0 })) });
+    out.paths = A.run('set_path', { paths: [1, 2, 3, 4].map(i => ({ id: 'P' + i, points: [{ t: 0, x: i * 2, z: 0 }, { t: 3, x: i * 2, z: -4 }], pose: 'walk' })) });
+    out.keys = [1, 2, 3, 4].map(i => o('P' + i).keys.length + o('P' + i).opts.pose);
+    out.acts = A.run('add_action', { actions: [1, 2, 3, 4].flatMap(i => [{ id: 'P' + i, t: 3, pose: 'talk' }, { id: 'P' + i, t: 4, pose: 'point' }]) });
+    out.n = [1, 2, 3, 4].map(i => (o('P' + i).acts || []).length);
+    const snap = JSON.stringify(S.state.objects);
+    out.badEntry = A.run('set_path', { paths: [{ id: 'P1', points: [{ t: 0, x: 0, z: 0 }] }, { id: 'Nobody', points: [] }] });
+    out.both = A.run('add_action', { id: 'P1', t: 1, pose: 'talk', actions: [{ id: 'P2', t: 1, pose: 'talk' }] });
+    out.badAct = A.run('add_action', { actions: [{ id: 'P1', t: 2, pose: 'talk' }, { id: 'P2', t: 2, pose: 'fly' }] });
+    out.same = JSON.stringify(S.state.objects) === snap;
+    out.rm = A.run('add_action', { id: 'P1', t: 3, remove: true }); out.p1 = o('P1').acts.map(a => a.t + a.pose);
+    out.rmMiss = A.run('add_action', { id: 'P1', t: 2, remove: true });
+    out.rmZero = A.run('add_action', { id: 'P1', t: 0, remove: true });
+    out.rmAll = A.run('add_action', { actions: [{ id: 'P2', remove: true }, { id: 'P3', remove: true }] }); out.p23 = [o('P2').acts, o('P3').acts];
+    out.single = A.run('add_action', { id: 'P4', t: 1, pose: 'wave' }).ok && A.run('set_path', { id: 'P4', points: [] }).ok && o('P4').keys.length === 0;
+    A.finish();
+    out.text = A.sceneText().split('\n').find(l => l.includes('"P1"'));
+    return out;
+  });
+  ok(r.paths.ok && /4 paths for P1, P2, P3 and P4/.test(r.paths.say) && JSON.stringify(r.keys) === '["2walk","2walk","2walk","2walk"]', 'four paths in one call: ' + JSON.stringify([r.paths, r.keys]));
+  ok(r.acts.ok && JSON.stringify(r.n) === '[2,2,2,2]' && /8 actions/.test(r.acts.say), 'eight actions in one call: ' + JSON.stringify([r.acts, r.n]));
+  ok(!r.badEntry.ok && /^Entry 2 of paths: There is no item "Nobody"/.test(r.badEntry.text) && !r.both.ok && /not both/.test(r.both.text) && !r.badAct.ok && /Entry 2 of actions: Unknown pose "fly"/.test(r.badAct.text) && r.same, 'a bad entry is named and nothing changes: ' + JSON.stringify([r.badEntry.text, r.both.text, r.badAct.text, r.same]));
+  ok(r.rm.ok && JSON.stringify(r.p1) === '["4point"]' && !r.rmMiss.ok && /no action at 2 s \(actions at 4 s\)/.test(r.rmMiss.text) && !r.rmZero.ok && /starting pose/.test(r.rmZero.text), 'removing one action: ' + JSON.stringify([r.rm, r.p1, r.rmMiss.text, r.rmZero.text]));
+  ok(r.rmAll.ok && r.p23[0] == null && r.p23[1] == null && r.single, 'removing all of two people\'s actions, and the single forms still work: ' + JSON.stringify([r.rmAll, r.p23, r.single]));
+  ok(/actions 4 s point/.test(r.text) && !/3 s talk/.test(r.text), 'the scene text: ' + r.text);
+  noErrors(p);
+});
+
+check('AI check_shot and get_prompt: the shot scan in words with no picture and no look spent, and the AI-video prompt of the answer\'s own shot; neither changes anything', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'person', name: 'Bo', x: 0.2, z: 0 }] });
+    A.run('set_path', { id: 'Bo', points: [{ t: 0, x: 4, z: 0 }, { t: 2, x: 0.2, z: 0 }], pose: 'walk' });
+    A.run('set_camera', { position: [0, 1.6, 6], aim: [0, 1.2, 0], lens: 35 });
+    A.finish(); const h0 = S.history.at, snap = JSON.stringify(S.state);
+    out.check = A.run('check_shot', {});
+    out.prompt = A.run('get_prompt', {});
+    out.same = JSON.stringify(S.state) === snap; A.finish(); out.steps = S.history.at - h0;
+    /* inside an answer on another shot than the one on screen: a check is not a look, and the prompt is the answer's shot's */
+    S.newShot(false); const ids = S.state.shots.map(s => s.id); S.switchShot(ids[0]);
+    let n = 0, release; const gate = new Promise(res => { release = res; }); const results = [];
+    const ag = A.agentWith(async q => {
+      n++; const last = q.messages[q.messages.length - 1]; if (Array.isArray(last.content)) results.push(...last.content.filter(b => b.type === 'tool_result').map(b => ({ t: String(typeof b.content === 'string' ? b.content : JSON.stringify(b.content)), err: !!b.is_error })));
+      if (n === 1) { await gate; return reply('a', 'set_camera', { position: [0, 1.6, 2], aim: [0, 1.6, 0], lens: 135 }); }
+      if (n === 2) return { ok: true, message: { stop_reason: 'tool_use', content: [1, 2, 3, 4, 5].map(i => ({ type: 'tool_use', id: 'k' + i, name: 'check_shot', input: {} })).concat([{ type: 'tool_use', id: 'g', name: 'get_prompt', input: {} }]) } };
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } };
+    }, { check: false });
+    function reply(id, name, input) { return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } }; }
+    const pr = ag.ask('tight');
+    S.switchShot(ids[1]); release(); await pr;
+    out.inAnswer = results; out.screen = S.promptText();
+    return out;
+  });
+  ok(r.check.ok && !r.check.content && r.check.say === null && /^Every frame was checked without pictures: \d+ things? to look at/.test(r.check.text) && /Ann|Bo/.test(r.check.text) && /Shot length 5 s/.test(r.check.text), 'check_shot: ' + JSON.stringify(r.check));
+  ok(r.prompt.ok && /^The prompt ShotRef writes from this shot/.test(r.prompt.text) && /16:9, 5 seconds\./.test(r.prompt.text) && r.same && r.steps === 0, 'get_prompt, and nothing changed: ' + JSON.stringify([r.prompt.text, r.same, r.steps]));
+  const checks = r.inAnswer.filter(x => /checked without pictures/.test(x.t)), pr = r.inAnswer.find(x => /prompt ShotRef writes/.test(x.t));
+  ok(checks.length === 5 && checks.every(x => !x.err), 'five checks in an answer, none refused as a look: ' + JSON.stringify(r.inAnswer));
+  ok(pr && /close-up|close up/i.test(pr.t) && !/close-up|close up/i.test(r.screen), 'the prompt is the answer\'s own (135 mm close) shot, not the one on screen: ' + JSON.stringify([pr, r.screen]));
+  noErrors(p);
+});
+check('AI shots and fps: an fps change re-snaps every shot\'s camera keys (the person\'s own shot too while the answer works on another); after a switch the final check compares with that shot; a rename that makes the shots list is an undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const reply = (id, name, input) => ({ ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+    const done = { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } };
+    /* 3: a rename to the same name on a project with no shots list still makes the list, so it is one undo step */
+    const h0 = S.history.at;
+    out.rename = A.run('manage_shot', { action: 'rename', shot: '1', new_name: 'Shot 1' }); A.finish();
+    out.list = (S.state.shots || []).length; out.renameSteps = S.history.at - h0;
+    /* 1: the answer works on shot 1 while the person looks at shot 2, whose camera has a key at 0.5 s */
+    S.newShot(false); const ids = S.state.shots.map(s => s.id); S.switchShot(ids[0]);
+    const k0 = JSON.parse(JSON.stringify(S.state.camera.base));
+    S.state.shots[1].camera.keys = [Object.assign({}, k0, { t: 0 }), Object.assign({}, k0, { t: 0.5 })];
+    let release; const gate = new Promise(res => { release = res; }); let n = 0;
+    const ag = A.agentWith(async () => { n++; if (n === 1) { await gate; return reply('a', 'set_scene', { fps: 25 }); } return done; }, { check: false });
+    const pr = ag.ask('25 fps please'); S.switchShot(ids[1]); release(); out.fpsOk = (await pr).ok;
+    out.fps = S.state.settings.fps; out.on = S.state.shotId === ids[1]; out.theirs = S.state.camera.keys.map(k => k.t);
+    /* 2: shot 2 already has a problem the person chose; the answer switches to it and ends: nothing is sent back as new */
+    S.switchShot(ids[0]);
+    const notes = []; let m = 0;
+    const ag2 = A.agentWith(async q => {
+      m++; const last = q.messages[q.messages.length - 1];
+      if (Array.isArray(last.content)) last.content.forEach(b => { if (b.type === 'text' && /whole shot was measured/.test(b.text)) notes.push(b.text); });
+      if (m === 1) return reply('b', 'manage_shot', { action: 'switch', shot: '2' });
+      return done;
+    }, { check: () => S.state.shotId === ids[1] ? ['the horizon is tilted'] : [] });
+    out.switchOk = (await ag2.ask('work on shot 2')).ok; out.notes = notes; out.calls = m; out.now = S.state.shotId === ids[1];
+    return out;
+  });
+  ok(r.rename.ok && r.list === 1 && r.renameSteps === 1, 'the no-op rename that made the list is one undo step: ' + JSON.stringify(r));
+  ok(r.fpsOk && r.fps === 25 && r.on && JSON.stringify(r.theirs) === '[0,0.52]', 'the person\'s shot 2 keys moved to 25 fps frames: ' + JSON.stringify(r));
+  ok(r.switchOk && r.now && !r.notes.length && r.calls === 2, 'the switched-to shot\'s own problem is not sent back as new: ' + JSON.stringify(r));
   noErrors(p);
 });
