@@ -17,7 +17,7 @@ const ITEM_FIELDS = {
   color: COLOR,
   body: { type: 'string', enum: ['man', 'woman', 'child'], description: 'People only.' },
   height: { type: 'number', description: 'People only: height in metres (0.8 to 2.2).' },
-  pose: { type: 'string', description: 'People only: one of the poses listed by look_at_scene (stand, walk, run, sit, drive, talk, point, ...). Seated poses need seat_person.' },
+  pose: { type: 'string', description: 'People only: one of the poses in the catalogue at the end of your instructions (stand, walk, run, sit, drive, talk, point, ...). Seated poses need seat_person.' },
   shirt: { ...COLOR, description: 'People only: top colour.' },
   trousers: { ...COLOR, description: 'People only: trousers colour.' },
   hair: { ...COLOR, description: 'People only: hair colour.' },
@@ -41,7 +41,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'add_items',
-    description: 'Add people and objects to the scene. type is a catalogue type from look_at_scene (person, car, table, wall, tree, ...) or "custom" with model_id from make_model. People face +Z at turn 0. Returns the new ids.',
+    description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model. People face +Z at turn 0. Returns the new ids.',
     input_schema: {
       type: 'object',
       properties: {

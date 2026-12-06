@@ -16553,3 +16553,22 @@ check('AI agent: the scene goes whole in the first message, then only what chang
   ok(r.sysSame && /The catalogue \(fixed\)\nCatalogue types: person/.test(r.sys) && /Poses: stand/.test(r.sys) && !/Catalogue types/.test(r.full), 'catalogue placement');
   noErrors(p);
 });
+
+check('AI agent: after Undo this, the next message tells the model the item is gone; a very long chat asks for a new one instead of trimming', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai; let n = 0;
+    const ag = A.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'c', name: 'add_items', input: { items: [{ type: 'chair', name: 'Undone chair', x: 2, z: 2 }] } }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }));
+    await ag.ask('add a chair');
+    S.undo();
+    await ag.ask('what now');
+    const last = ag.messages.filter(m => m.role === 'user' && m.content.some(b => b.type === 'text')).pop().content.find(b => b.type === 'text').text;
+    const ag2 = A.agentWith(async () => ({ ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }));
+    for (let i = 0; i < 190; i++) await ag2.ask('m' + i);
+    const full = await ag2.ask('one more');
+    return { last, code: full.code, n2: ag2.messages.length };
+  });
+  ok(/Lines now gone:\n[^]*Undone chair/.test(r.last), 'the undo did not reach the model: ' + r.last.slice(0, 300));
+  ok(r.code === 'long' && r.n2 === 380, 'long chat: ' + JSON.stringify([r.code, r.n2]));
+  noErrors(p);
+});

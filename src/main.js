@@ -6520,6 +6520,7 @@ function switchShot(id) {
   if (exporting || rec) return;
   id = realShotId(id); if (id === state.shotId) return;
   const s = (state.shots || []).find(x => x.id === id); if (!s) return;
+  aiInterrupt(); /* an answer under way was about the shot it saw: its camera edits must not land on this one */
   syncShot(); loadShot(s); changed(true, true); syncTopUI();
 }
 function newShotName() {

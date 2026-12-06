@@ -14,6 +14,7 @@
  */
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
 const STEP_SLOW = 15 * 1000, STEP_LIMIT = 90 * 1000; /* a step that waits (a look renders) says so after 15 s and is given up after 90 s */
+const MAX_MESSAGES = 380; /* under the main process's own trim (400), which this chat then never reaches */
 const MAX_LOOKS = 4; /* looks through the camera in one answer (the prompt asks for the same) */
 const MAX_PICTURES = 40, MAX_PICTURE_BYTES = 12 * 1024 * 1024; /* pictures kept in one chat, and their base64 size (the main process refuses requests over 24 MB); past either a look answers in words only */
 const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.type === 'image') { n++; bytes += (b.source && typeof b.source.data === 'string' ? b.source.data.length : 0); } };
@@ -31,8 +32,11 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const all = () => { whole = cur; return 'Current scene:\n' + cur; };
     if (seen == null) return all();
     if (cur === seen) return 'Scene: unchanged since you last saw it.';
-    const was = new Set(seen.split('\n')), now = new Set(cur.split('\n'));
-    const gone = [...was].filter(l => !now.has(l)), added = [...now].filter(l => !was.has(l));
+    /* lines counted, so a repeated line removed or added shows; only the order changing sends it whole */
+    const count = t => { const m = new Map(); for (const l of t.split('\n')) m.set(l, (m.get(l) || 0) + 1); return m; };
+    const was = count(seen), now = count(cur), gone = [], added = [];
+    for (const [l, k] of was) for (let i = now.get(l) || 0; i < k; i++) gone.push(l);
+    for (const [l, k] of now) for (let i = was.get(l) || 0; i < k; i++) added.push(l);
     if (!gone.length && !added.length) return all(); /* only the order changed: the whole text says it plainly */
     const d = 'Scene changes since you last saw it (by the person or by you). Lines now gone:\n' + (gone.join('\n') || '(none)') + '\nLines now:\n' + (added.join('\n') || '(none)');
     return d.length < cur.length * 0.6 ? d : all();
@@ -51,7 +55,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
-    let built = false, said = '', start = msgs.length, looks = 0;
+    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null;
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
     const before = engine.step();
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
@@ -69,6 +73,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
       for (let round = 0; round < MAX_ROUNDS; round++) {
         if (stopping || !live()) { unsend(); return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; }
         if (round) commit(); /* between rounds: a hand edit made while the next request is out gets a step of its own */
+        if (msgs.length > MAX_MESSAGES) { unsend(); return { ok: false, code: 'long', error: 'This chat is too long now. Start a new chat to carry on.', text: said, built }; } /* never trimmed: that would drop the only whole scene and the earlier thinking */
         status(round ? 'thinking' : 'sending');
         const res = await send({ system, messages: msgs, tools, ...(convModel ? { model: convModel } : {}) }, d => { if (!live()) return; said += d; if (onText) onText(d); }, ev => { if (ev && ev.status) status(ev.status, ev.name); });
         if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; /* a new chat began meanwhile */
@@ -129,12 +134,15 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
         }
         msgs.push({ role: 'user', content: results });
+        if (results.length) afterTools = sceneText(); /* the scene as its own calls left it (a hand edit after this is news for the next message) */
         said += '\n';
       }
       return { ok: false, code: 'rounds', error: 'The assistant took too many steps and stopped. What it built so far is kept.', text: said, built };
     } finally {
       try {
         commit();
+        /* what the model now believes is the scene after its own edits: the next message says what differs from that (an undo shows), and a look gives it whole */
+        if (built && live() && afterTools != null) { seen = afterTools; whole = null; }
         /* "Undo this" only when the answer's steps are one step again and it is the newest (a change back to how things were makes none) */
         lastStep = steps.length && engine.squash(steps) ? engine.step() : null;
         if (lastStep === before) lastStep = null;
