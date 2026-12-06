@@ -100,6 +100,7 @@ button.icon svg,.ib svg,.tp svg{width:17px;height:17px;stroke:currentColor;fill:
 #pipFrame{border:1.5px solid var(--acc);border-radius:3px;pointer-events:auto;cursor:pointer;box-shadow:0 4px 22px rgba(0,0,0,.5)}
 #pipFrame span{position:absolute;left:6px;top:4px;font-size:12px;font-weight:700;color:var(--acc2);text-shadow:0 1px 2px #000;letter-spacing:.5px}
 #camFrame{border:1px solid rgba(255,255,255,.25)}
+#pipFrame.rec::after,#camFrame.rec::after{content:'';position:absolute;top:8px;right:8px;width:12px;height:12px;border-radius:50%;background:var(--red);box-shadow:0 0 0 2px rgba(0,0,0,.45);z-index:2}
 #camFrame svg{position:absolute;inset:0;width:100%;height:100%}
 .plateImg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;display:none}
 #pipFrame span{z-index:1}
@@ -611,7 +612,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <button id="cbReplace" title="Put this setup in place of picture 1">Replace picture 1</button>
       <button id="cbStart" title="Save this framing as the first frame">Set start</button>
       <button id="cbEnd" title="Save this framing as the last frame">Set end</button>
-      <button id="cbRec" class="recbtn" title="Operate the camera live while the shot plays">● Record</button>
+      <button id="cbRec" class="recbtn" title="Operate the camera live while the shot plays (R)">● Record</button>
       <button id="cbPlate" title="Put a photo of the location behind the scene">Location photo</button>
       <button id="cbCopy" title="Copy this frame to the clipboard (Ctrl+C)">Copy frame</button>
     </div>
@@ -801,6 +802,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div><span class="kbd">Space</span></div><div>Play / pause</div>
     <div><span class="kbd">1</span> <span class="kbd">2</span> <span class="kbd">3</span></div><div>Step 1 Build · step 2 Frame (camera view) · step 3 Export</div>
     <div><span class="kbd">C</span> · <span class="kbd">T</span></div><div>Camera view · Top view</div>
+    <div><span class="kbd">R</span></div><div>Record a camera move from the view you are in (press again to stop). While recording, the mouse and W A S D Q E steer the camera.</div>
     <div><span class="kbd">Enter</span> · <span class="kbd">Esc</span></div><div>Finish a path · cancel placing, a path or a recording</div>
     <div><span class="kbd">W</span> <span class="kbd">E</span> <span class="kbd">R</span></div><div>Move / Rotate / Scale arrows while Precise move is on (Advanced mode, selection toolbar)</div>
     <div><span class="kbd">K</span></div><div>Add key for the selection (camera in Camera view)</div>
