@@ -8,7 +8,6 @@ export const AI_MODELS = [
   { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: 'Faster, about half the price' },
 ];
 export const AI_DEFAULT_MODEL = AI_MODELS[0].id;
-export const aiModelName = id => (AI_MODELS.find(m => m.id === id) || AI_MODELS[0]).name;
 
 /* Anthropic's list prices, US dollars per million tokens (the claude-api skill's model table and caching notes, cached 2026-11-03):
    input, output, cache read, and a cache write (5-minute; a 1-hour write costs twice the input price). Check them when a model changes. */

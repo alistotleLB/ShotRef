@@ -1,6 +1,6 @@
 # UI audit fixes (all 18 findings)
 
-Spec: `UI-AUDIT.md` in the project root (the audit Ali approved in full on 2026-11-26: "How about we do everything?").
+Spec: `docs/UI-AUDIT.md` (the audit Ali approved in full on 2026-11-26: "How about we do everything?").
 Evidence pictures: `docs/ui-audit/`. Branch: `ui/audit-fixes`. Save point before any change: tag `before-ui-audit-fixes`.
 
 ## Global Constraints

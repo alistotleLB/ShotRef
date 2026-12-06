@@ -4052,7 +4052,6 @@ function ungroupSel() {
   for (const g of gids) if (state.groups) delete state.groups[g];
   changed(true, true); toast('Ungrouped');
 }
-const toggleGroupSel = () => { if (isGroupSel(selObjs()) || (selObjs().length === 1 && selObjs()[0].grp)) ungroupSel(); else groupSel(); };
 function selectAll() {
   const all = state.objects.filter(o => o.visible !== false); if (!all.length) return;
   selIds = all.map(o => o.id); selected = selIds[selIds.length - 1];
