@@ -10,3 +10,4 @@ Thumbs.db
 reference/
 .claude/settings.local.json
 .claude/worktrees/
+test/.last-failed.json

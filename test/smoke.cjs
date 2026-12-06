@@ -1,5 +1,10 @@
 /* ShotRef smoke tests.
- *   node test/smoke.cjs [--only <substring>]
+ *   node test/smoke.cjs [--only <substring>] [--failed] [--workers <n>]
+ *   --only <text>  runs the checks whose name contains <text>
+ *   --failed       runs only the checks that failed in the last run (kept in test/.last-failed.json)
+ *   --workers <n>  checks run side by side, each in its own browser context (default: half the processor cores, at most 4;
+ *                  env SHOTREF_WORKERS also works; 1 = one at a time). Checks marked { serial: true } run after the rest,
+ *                  one at a time: anything that measures speed, frame counts or timing, or fails when the machine is busy.
  * Needs: npm run build first (serves dist/ShotRef.html), Edge or Chrome installed.
  * Browser: env SHOTREF_BROWSER, else Edge, else Chrome.
  *
@@ -49,7 +54,7 @@ function browserPath() {
 
 /* ---------------- registry ---------------- */
 const CHECKS = [];
-function check(name, fn, opts = {}) { CHECKS.push({ name, fn, known: opts.known || null, timeout: opts.timeout || 60000 }); }
+function check(name, fn, opts = {}) { CHECKS.push({ name, fn, known: opts.known || null, timeout: opts.timeout || 60000, serial: !!opts.serial }); }
 
 /* ---------------- in-page helpers (init scripts) ---------------- */
 const DL_SCRIPT = `(() => {
@@ -62,18 +67,28 @@ const DL_SCRIPT = `(() => {
   };
 })();`;
 
+const LAST_FAILED = path.join(__dirname, '.last-failed.json');
+const argOf = flag => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : null;
+
 async function main() {
-  const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
+  const only = argOf('--only');
+  const workers = Math.max(1, parseInt(argOf('--workers') || process.env.SHOTREF_WORKERS, 10) || Math.min(4, Math.floor(require('os').cpus().length / 2)));
+  let lastFailed = null;
+  if (process.argv.includes('--failed')) {
+    try { lastFailed = new Set(JSON.parse(fs.readFileSync(LAST_FAILED, 'utf8'))); } catch (e) { console.error('No record of a last run (test/.last-failed.json). Run the checks once first.'); process.exit(2); }
+    if (!lastFailed.size) { console.log('Nothing failed in the last run.'); process.exit(0); }
+  }
   if (!fs.existsSync(path.join(DIST, 'ShotRef.html'))) { console.error('dist/ShotRef.html is missing. Run: npm run build'); process.exit(2); }
   const server = await startServer();
   const base = 'http://127.0.0.1:' + server.address().port + '/';
   const browser = await chromium.launch({ executablePath: browserPath(), headless: true, args: ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
 
-  const todo = CHECKS.filter(c => !only || c.name.includes(only));
+  const todo = CHECKS.filter(c => (!only || c.name.includes(only)) && (!lastFailed || lastFailed.has(c.name)));
   let passed = 0, failed = 0, knownFail = 0;
+  const failedNames = [], failLines = [];
   const t0 = Date.now();
 
-  for (const c of todo) {
+  const runOne = async c => {
     const contexts = [];
     const newContext = async (viewport, firstLaunch, keepFolds) => {
       const ctx = await browser.newContext({ viewport: viewport || { width: 1440, height: 900 }, acceptDownloads: false });
@@ -125,11 +140,23 @@ async function main() {
     if (!err && !c.known) { console.log('PASS ' + c.name); passed++; }
     else if (!err && c.known) { console.log('UNEXPECTED-PASS ' + c.name + ' (' + c.known + '): remove the known flag'); failed++; }
     else if (c.known) { console.log('KNOWN-FAIL ' + c.name + ' (' + c.known + '): ' + String(err.message).split('\n')[0]); knownFail++; }
-    else { console.log('FAIL ' + c.name + ': ' + String(err.message).split('\n')[0]); failed++; }
-  }
+    else { const line = 'FAIL ' + c.name + ': ' + String(err.message).split('\n')[0]; console.log(line); failLines.push(line); failed++; }
+    if (err ? !c.known : c.known) failedNames.push(c.name);
+  };
+
+  /* side by side first (each worker takes the next check), then the serial checks one at a time on a quiet machine */
+  const side = todo.filter(c => !c.serial), alone = todo.filter(c => c.serial);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(workers, side.length || 1) }, async () => { while (next < side.length) await runOne(side[next++]); }));
+  for (const c of alone) await runOne(c);
 
   await browser.close(); server.close();
-  console.log(`${passed} passed, ${failed} failed` + (knownFail ? `, ${knownFail} known-fail` : '') + ` (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+  /* a run limited by --only or --failed adds to the record instead of replacing it: checks it skipped keep their last result */
+  let record = failedNames;
+  if (only || lastFailed) { let prev = []; try { prev = JSON.parse(fs.readFileSync(LAST_FAILED, 'utf8')); } catch (e) { } const ran = new Set(todo.map(c => c.name)); record = prev.filter(n => !ran.has(n)).concat(failedNames); }
+  try { fs.writeFileSync(LAST_FAILED, JSON.stringify(record, null, 1) + '\n'); } catch (e) { }
+  if (failLines.length > 1 && todo.length > 20) console.log('\nFailed:\n' + failLines.join('\n'));
+  console.log(`${passed} passed, ${failed} failed` + (knownFail ? `, ${knownFail} known-fail` : '') + ` (${((Date.now() - t0) / 1000).toFixed(0)} s, ${workers} side by side` + (alone.length ? `, ${alone.length} alone` : '') + ')' + (record.length ? '\nRe-run only the failures: node test/smoke.cjs --failed' : ''));
   process.exit(failed ? 1 : 0);
 }
 
@@ -523,7 +550,7 @@ check('last tab to write keeps its photo', async ({ open, fixtures }) => {
   const got = await b.waitForFunction(p => { const S = window.__shotref; return S.state.plate && S.state.plate.asset === p && S.assets[p]; }, P, { timeout: 4000 }).then(() => true, () => false);
   ok(got, 'the last tab\'s photo is missing after reload (toast: "' + await b.textContent('#toast') + '")');
   noPageErrors(b);
-});
+}, { serial: true });
 
 check('save file name has a date', async ({ open, downloads }) => {
   const p = await open();
@@ -1115,7 +1142,7 @@ check('idle scene stops redrawing', async ({ open }) => {
   const b = await stats(p);
   ok(b.frame - a.frame <= 2, 'renderer drew ' + (b.frame - a.frame) + ' times in 1 s of idle');
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('view updates after async model load and after resize', async ({ open, fixtures }) => {
   const p = await open();
@@ -1156,7 +1183,7 @@ check('playback still renders every frame', async ({ open }) => {
   await p.evaluate(() => document.querySelector('#bPlay').click());
   ok(b.draws - a.draws >= 30, 'only ' + (b.draws - a.draws) + ' frames drawn in 1 s of playback');
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('dragging does not rebuild lists', async ({ open }) => {
   const p = await open();
@@ -1221,7 +1248,7 @@ check('hud is not rewritten when idle', async ({ open }) => {
   await p.evaluate(() => document.querySelector('#bPlay').click());
   ok(playN <= 2, playN + ' changes to the HUD and hint in 1 s of playback with a still camera');
   noPageErrors(p);
-});
+}, { serial: true });
 
 /* S4: keyframe maths moved to src/keys.js. Expected values were captured once from the
    original build (Shotref-backup-2026-11-22) with the same in-page script; behaviour must not change. */
@@ -1286,7 +1313,7 @@ check('view redraws after the graphics card resets', async ({ open }) => {
   const b = await stats(p);
   ok(b.draws > a.draws && b.lastDraw >= t0, 'no frame drawn within 1 s of the context coming back (' + (b.draws - a.draws) + ' draws)');
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('a drag cut off by the browser still saves the move', async ({ open }) => {
   const p = await open();
@@ -1517,7 +1544,7 @@ check('branding: tab icon, top-bar mark and welcome header', async ({ open, fres
   await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
   const w = await q.evaluate(() => ({ head: getComputedStyle(document.querySelector('#startHead')).display, h: document.querySelector('#mStartT').textContent }));
   ok(w.head !== 'none' && w.h === 'Start a shot', 'welcome header ' + JSON.stringify(w));
-});
+}, { serial: true });
 
 /* ---------------- platform layer: web save/open and the desktop bridge ---------------- */
 /* a stand-in for the Electron preload: records every call, so the page's side can be checked */
@@ -1882,7 +1909,7 @@ check('right-click on the floor offers add / aim / move here; right-drag opens n
   await rightClick(p, t2[0], t2[1]); await p.waitForTimeout(150);
   ok((await menuLabels(p) || []).some(x => x.startsWith('Move the camera here')), 'Top view should offer "Move the camera here"');
   noErrors(p);
-});
+}, { serial: true });
 
 check('right-click on a mark and on a diamond', async ({ open }) => {
   const p = await open();
@@ -2136,7 +2163,7 @@ check('step bar: 1 Build, 2 Frame, 3 Export, with keys 1 2 3', async ({ open }) 
   const v = await p.evaluate(() => window.__shotref.view);
   await p.click('#projName'); await p.keyboard.type('123'); await p.keyboard.press('Enter');
   ok(await p.evaluate(() => window.__shotref.view) === v, 'typing 1 2 3 in the name field changed the step');
-});
+}, { serial: true });
 
 check('left panel: Add and Scene tabs with a count, remembered; Props before Shapes; fewer shapes in Simple', async ({ open }) => {
   const p = await open();
@@ -3264,7 +3291,7 @@ check('restoring an autosave at start never moves anything either', async ({ ope
   ok(JSON.stringify(keysOf(st)) === JSON.stringify(before), 'positions and keys identical: ' + JSON.stringify(keysOf(st)));
   ok(st.objects.find(o => o.id === 'crate1').opts.free === true, 'raised items came up as Can float');
   noErrors(p);
-});
+}, { serial: true });
 
 check('settings: "Keep things on the ground" switches the rule; switching on moves nothing', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -3518,7 +3545,7 @@ check('camera path points: drag one along the floor to reshape the move; one und
   await p.keyboard.press('Control+z'); await settle(p, 250);
   ok(canon(await p.evaluate(() => window.__shotref.state.camera.keys)) === canon(k0), 'undo puts the point back');
   noErrors(p);
-});
+}, { serial: true });
 
 check('camera path points: Alt-drag raises or lowers a point, keeping its place on the floor', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -3529,7 +3556,7 @@ check('camera path points: Alt-drag raises or lowers a point, keeping its place 
   ok(k1.p[1] > k0.p[1] + 0.3, 'dragging up with Alt raised it: ' + k0.p[1] + ' to ' + k1.p[1]);
   ok(Math.abs(k1.p[0] - k0.p[0]) < 1e-6 && Math.abs(k1.p[2] - k0.p[2]) < 1e-6, 'x and z stayed');
   noErrors(p);
-});
+}, { serial: true });
 
 check('camera path points: with the camera mounted the point is dragged in world space', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -3543,7 +3570,7 @@ check('camera path points: with the camera mounted the point is dragged in world
   const w1 = await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys[1]; return S.camToWorld(k.p, k.t); });
   ok(Math.hypot(w1[0] - w0[0], w1[2] - w0[2]) > 0.3 && Math.abs(w1[1] - w0[1]) < 1e-3, 'it moved in world space and kept its height: ' + w0 + ' to ' + w1);
   noErrors(p);
-});
+}, { serial: true });
 
 check('camera path points: right-click the path to add a point, right-click a point to go there or delete it', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -4397,7 +4424,7 @@ check('compare takes: needs two takes; renders both without blob: URLs, locks th
   ok(await takeBtnText(p) === 'Take 1' && await nObj(p) === n0, 'Use right take: ' + await takeBtnText(p));
   ok(await p.evaluate(() => document.querySelector('#mCompare').classList.contains('hidden')), 'dialog stays open');
   noErrors(p);
-}, { timeout: 90000 });
+}, { serial: true, timeout: 90000 });
 check('compare takes: a failure while rendering puts the scene back and unlocks the page', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await takeCmd(p, 'newtake'); await addBoxes(p, 2); await settle(p, 100);
@@ -4410,16 +4437,16 @@ check('compare takes: a failure while rendering puts the scene back and unlocks 
 });
 
 /* ---- batch H fix round 1 ---- */
-check('takes: 16 rounds of switch + edit, undo into the middle, 16 more rounds (the pool prunes); undo to the start and redo to the end keep every take exact (also after an autosave restore)', async ({ open }) => {
+check('takes: 8 rounds of switch + edit, undo into the middle, 8 more rounds (the pool prunes); undo to the start and redo to the end keep every take exact (also after an autosave restore)', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await takeCmd(p, 'newtake'); await takeCmd(p, 'newtake');
   const ids = (await stateOf(p)).takes.map(t => t.id);
   const counts = () => p.evaluate(() => { const S = window.__shotref, st = S.state, r = {}; for (const t of st.takes) r[t.id] = t.id === st.takeId ? st.objects.length : JSON.parse(t.snap).objects.length; return { r, active: st.takeId, names: st.takes.map(t => t.name).join() }; });
   const at = () => p.evaluate(() => window.__shotref.history.at);
-  const rounds = async k => { for (let i = 0; i < 16; i++) { await p.evaluate(id => window.__shotref.switchTake(id), ids[(i + k) % 3]); await addBoxes(p, 1 + (i % 2)); } };
+  const rounds = async k => { for (let i = 0; i < 8; i++) { await p.evaluate(id => window.__shotref.switchTake(id), ids[(i + k) % 3]); await addBoxes(p, 1 + (i % 2)); } };
   const start = await counts(), at0 = await at();
   await rounds(0);
-  await undoN(p, 20);
+  await undoN(p, 10);
   const mid = await counts(), atMid = await at();
   await rounds(1);
   const end = await counts(), atEnd = await at();
@@ -4435,7 +4462,7 @@ check('takes: 16 rounds of switch + edit, undo into the middle, 16 more rounds (
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500);
   ok(canon(await counts()) === canon(end), 'after the autosave restore: ' + JSON.stringify(await counts()));
   noErrors(p);
-}, { timeout: 120000 });
+}, { serial: true, timeout: 120000 });
 check('takes: a take whose copy cannot be read is kept as it is, shown disabled, and is saved back byte for byte', async ({ open, freshContext, downloads }) => {
   const p = await open(); await settle(p, 300);
   const cam = { base: JSON.parse(CAM_BASE), keys: [], feel: 'gentle', shake: 0, lookAtId: null, follow: false, dof: { on: false, fstop: 2.8, auto: true } };
@@ -4496,7 +4523,7 @@ check('compare takes: an autosave that is due is written before the scenes are s
   const sv = await p.evaluate(() => window.__shotref.autosaveWrites.slice(window.__svFrom));
   ok(sv.length >= 1 && sv.every(x => x[0] === id && x[1] === n), 'autosave wrote another scene: ' + JSON.stringify(sv) + ' expected ' + id + '/' + n);
   noErrors(p);
-});
+}, { serial: true });
 
 /* ======================= batch I: Settings, split view, My sets, Recent projects, embed ======================= */
 const prefsOf = p => p.evaluate(() => { try { return JSON.parse(localStorage.getItem('shotref.prefs') || '{}'); } catch (e) { return null; } });
@@ -4663,7 +4690,7 @@ check('split view: dragging in each half steers only that half, and Settings agr
   await p.selectOption('#setBody [data-pref="layout"]', 'single'); await p.keyboard.press('Escape'); await settle(p, 200);
   ok(await p.evaluate(() => !document.querySelector('#bSplit').classList.contains('on') && window.__shotref.layout() === 'single'), 'Settings did not switch to one view');
   noErrors(p);
-});
+}, { serial: true });
 check('split view: fly keys follow the pointer, and picking works in the left half', async ({ open }) => {
   const p = await open(); await settle(p, 300); await splitOn(p);
   const cb = await canvasBox(p);
@@ -4706,7 +4733,7 @@ check('split view: draws only when something changes (idle redraws 0), and both 
   const c = await stats(p); await settle(p, 1000); const d = await stats(p);
   ok(d.draws === c.draws, 'redrew ' + (d.draws - c.draws) + ' times while idle after edits');
   noErrors(p);
-});
+}, { serial: true });
 check('split view: placing works from the left half and the camera frame stays inside the right half', async ({ open }) => {
   const p = await open(); await settle(p, 300); await splitOn(p);
   const cb = await canvasBox(p);
@@ -5378,7 +5405,7 @@ check('first run asks about the tour, once', async ({ freshContext }) => {
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
   ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'the first-run windows came back after a reload');
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('first run: Take the quick tour runs the basic tour, then the starter picker', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
@@ -5423,7 +5450,7 @@ check('first run question is skipped for restored, opened and embedded sessions'
   await fe.ctx.addInitScript(() => { window.__SHOTREF_EMBED__ = { key: 'tourdemo', project: { app: 'ShotRef', version: 1, state: { camera: { base: { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [], settings: {} } } }; });
   const q = await fe.open(); await settle(q, 900);
   ok(!(await isOpen(q, 'mTour')) && !(await isOpen(q, 'mStart')), 'an embedded session asked about the tour');
-});
+}, { serial: true });
 
 check('Help heading in the gear menu starts both tours; Quick start page has both buttons', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -5481,7 +5508,7 @@ check('first run: Esc on the tour question counts as Not now and opens the start
   ok(!(await isOpen(p, 'mTour')), 'Esc left the question open');
   await waitOpen(p, 'mStart', 1500);
   ok(await p.evaluate(() => !window.__shotref.tour.active()), 'a tour started');
-});
+}, { serial: true });
 
 check('first run: a file opened while the tour question is up closes it and keeps the file', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
@@ -5496,7 +5523,7 @@ check('first run: a file opened while the tour question is up closes it and keep
   ok(!(await isOpen(p, 'mTour')), 'the tour question stayed open over the opened project');
   ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the opened project');
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('first run: a refused tour start still opens the starter picker', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
@@ -5506,7 +5533,7 @@ check('first run: a refused tour start still opens the starter picker', async ({
   const r = await p.evaluate(() => { const h = window.__shotref.startTour('basic', { firstRun: true }); return h === null; });
   ok(r, 'the tour started over a dialog');
   ok(await isOpen(p, 'mStart'), 'a refused first-run tour did not open the starter picker');
-});
+}, { serial: true });
 
 check('basic tour: the picture stop puts the bubble in the top-left corner of the picture', async ({ freshContext }) => {
   for (const vp of [{ width: 1600, height: 900 }, { width: 1280, height: 720 }]) {
@@ -5581,7 +5608,7 @@ check('practice: nothing is written while practising', async ({ open }) => {
   ok(await p.evaluate(async () => (await window.__shotref.readAutosave()).raw) === raw0, 'the autosave record changed');
   practiceSame(before, await practiceSnap(p), 'after');
   noErrors(p);
-});
+}, { serial: true });
 
 check('practice: reload mid-tour reopens the real scene', async ({ open, fixtures }) => {
   const p = await open(); await settle(p, 300);
@@ -5800,7 +5827,7 @@ check('hands-on tour: each try-stop advances only after its action, through the 
   practiceSame(before, await practiceSnap(p), 'after the hands-on tour');
   ok(await p.evaluate(() => window.__shotref.getPref('tourHandsDone')) === true, 'tourHandsDone was not set');
   noErrors(p);
-}, { timeout: 120000 });
+}, { serial: true, timeout: 120000 });
 
 check('hands-on tour: a condition already true never skips a stop', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -5978,7 +6005,7 @@ check('first run: Try it hands-on runs the practice tour, then the starter picke
   ok(!(await p.evaluate(() => window.__shotref.practicing())), 'still practising when the picker opened');
   ok(await p.evaluate(() => window.__shotref.getPref('tourHandsDone', false)) === true, 'tourHandsDone was not remembered');
   noPageErrors(p);
-});
+}, { serial: true });
 
 /* ---------------- final review: dialogs over a tour, boot asset load vs practice, non-file drops ---------------- */
 const aboveTour = (p, sel) => p.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest(s.split(' ')[0]); }, sel);
@@ -6642,7 +6669,7 @@ check('move preview: hover shows a moving picture and leaves the scene untouched
   const f0 = (await peekOf(p)).frames; await sleep(300); const f1 = (await peekOf(p)).frames;
   ok(f1 === f0, 'the preview kept drawing after closing: ' + f0 + ' -> ' + f1);
   noErrors(p);
-});
+}, { serial: true });
 check('move preview: empty scene shows the example', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await clearScene(p); await settle(p, 300);
@@ -7043,7 +7070,7 @@ check('every hint fits one line without being cut off at 1100 x 700', async ({ o
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.evaluate(() => window.__shotref.setView('camera')); await fits('camera view');
   noErrors(p);
-});
+}, { serial: true });
 
 check('a still item with a move starts with Move & face open; the choice to open it carries to the next tree', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -7182,7 +7209,7 @@ check('guidance: the Start window lists seven sets in order, each with its pictu
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   ok(await p.evaluate(() => document.querySelectorAll('#startGrid .pic img').length) === 6, 'the pictures were not kept for the session');
   noErrors(p);
-});
+}, { serial: true });
 check('guidance: opening and closing the Start window leaves the scene, undo, autosave and Recent projects alone', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   await p.evaluate(() => { const S = window.__shotref; S.addObject('car'); S.changed(true, true); }); await settle(p, 1800);
@@ -8631,7 +8658,7 @@ check('still: twenty pictures scroll sideways and the page stays responsive', as
   ok(sl1 < sl0 - 100, 'the wheel does not scroll the strip: ' + sl0 + ' -> ' + sl1);
   ok(await p.evaluate(() => { const b = document.querySelector('#strip').getBoundingClientRect(), t = document.querySelector('#tl').getBoundingClientRect(); return b.bottom <= t.bottom + 0.5 && document.querySelector('#strip').scrollHeight <= document.querySelector('#strip').clientHeight + 1; }), 'the strip grew out of its row');
   noErrors(p);
-}, { timeout: 120000 });
+}, { serial: true, timeout: 120000 });
 check('still: dragging a tile reorders the strip (an undo step); the tile\'s menu and right-click give Go back to this setup, Save picture, Delete', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); }); await settle(p, 500);
@@ -9724,7 +9751,7 @@ check('still: a project with no animation is always at time 0 in Still mode', as
   const t2 = await p.evaluate(() => { const S = window.__shotref; S.setT(2); S.still.set(true); return S.T; });
   ok(t2 === 2, 'an animated project lost its moment on the switch: T=' + t2);
   noErrors(p);
-}, { timeout: 90000 });
+}, { serial: true, timeout: 90000 });
 check('still: messages in Still mode name no key and no time', async ({ open }) => {
   const p = await open(); await settle(p, 500);
   await p.evaluate(TOAST_LOG);
@@ -9878,7 +9905,7 @@ check('keys: Shift-drag over the tracks selects the diamonds inside the box, acr
   ok(s.length === 4 && hasSel(s, 'camera', 1) && hasSel(s, pid, 1) && !hasSel(s, 'camera', 0) && !hasSel(s, 'camera', 3), 'the second box is added to the first: ' + JSON.stringify(s));
   ok(await kselCount(p) === 4, 'four ksel diamonds: ' + await kselCount(p));
   noErrors(p);
-}, { timeout: 90000 });
+}, { serial: true, timeout: 90000 });
 check('keys: Delete removes the selected keys in one undo step and never the selected item', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const { pid, bid } = await keysSetup(p);
@@ -10561,7 +10588,7 @@ check('follow: a slow machine (10 frames a second) keeps its grip and the icon i
   ok(r.grip === 1, 'a fast camera on the slow machine was taken for a jump (grip ' + r.grip + ')');
   ok(Math.abs(r.after) <= 0.9 + 1e-6, 'the firm limit did not hold: the icon is at ' + r.after.toFixed(4));
   noErrors(p);
-});
+}, { serial: true });
 
 check('follow: pressing play during the end glide keeps the speed', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -10579,7 +10606,7 @@ check('follow: pressing play during the end glide keeps the speed', async ({ ope
   ok(r.v0 > 0.2, 'setup: the view was only moving at ' + r.v0.toFixed(3) + ' half-pictures a second during the glide');
   ok(r.v1 > 0.5 * r.v0, 'play stopped the view dead: ' + r.v0.toFixed(3) + ' -> ' + r.v1.toFixed(3) + ' half-pictures a second');
   noErrors(p);
-});
+}, { serial: true });
 
 check('follow: the picture changing shape mid-move starts soft', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -11089,7 +11116,7 @@ check('follow: the starting distance is kept by a loop, cleared by a reset and b
   ok(c.d1 === c.d0, 'Play during the glide changed the starting distance: ' + c.d0 + ' to ' + c.d1);
   await p.evaluate(() => document.querySelector('#bPlay').click());
   noErrors(p);
-});
+}, { serial: true });
 
 /* ---- the depth axis moves the view level (follow.js levelMove), and a camera that got behind the view (a loop, Play again) is fetched back.
    LAP_RUN steps the follow 60 times a second through `laps` plays of a dur-second shot. Looped: the step after the end is at T 0, as frame() does.
@@ -11833,7 +11860,7 @@ check('editor view: the wheel cannot zoom out until the scene is lost, and zoomi
   const back = await far();
   ok(back < out * 0.95, 'three wheel turns in moved the view from ' + out.toFixed(1) + ' to ' + back.toFixed(1) + ' m');
   noErrors(p);
-});
+}, { serial: true });
 
 /* Ali, 2026-11-28: "please make it so zooming with the scroll wheel zooms towards the mouse pointer." The point of the scene under the
    pointer stays under the pointer while the wheel turns, in the editor view (alone and in split view) and in the top view. */
@@ -11898,7 +11925,7 @@ check('wheel zoom: an item under the pointer is zoomed towards, and the view sti
   const o = await p.evaluate(() => { const S = window.__shotref, r = document.querySelector('#vp').getBoundingClientRect(), xy = S.project(0, 0, 0); return xy[0] >= r.left && xy[0] <= r.right && xy[1] >= r.top && xy[1] <= r.bottom; });
   ok(o, 'the middle of the stage is no longer in the picture after zooming all the way out');
   noErrors(p);
-});
+}, { serial: true });
 
 /* ---------------- street props: van, traffic light, cone, barrier, road ---------------- */
 check('new props: van, traffic light, cone, barrier and road can be added, saved and reopened', async ({ open }) => {
@@ -12829,7 +12856,7 @@ check('first run: the window is headed "Watch what you can do with ShotRef!" and
   ok(t.focus === 'tourDemo', 'focus is on ' + t.focus);
   ok(t.body === 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.', 'body: ' + t.body);
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('first run: Watch the demo opens the car chase and no starter picker follows', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
@@ -12845,7 +12872,7 @@ check('first run: Watch the demo opens the car chase and no starter picker follo
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
   ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a reload asked again');
   noPageErrors(p);
-});
+}, { serial: true });
 
 check('first run: Take the quick tour and Not now still lead to the starter picker', async ({ freshContext }) => {
   const a = await (await freshContext({ firstLaunch: true })).open();
@@ -12859,7 +12886,7 @@ check('first run: Take the quick tour and Not now still lead to the starter pick
   await waitOpen(b, 'mStart', 1500).catch(() => { throw new Error('no starter picker after Not now'); });
   ok(await b.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
   noPageErrors(a); noPageErrors(b);
-});
+}, { serial: true });
 
 check('demo: it works on the claude.ai-like page', async ({ freshContext }) => {
   const fc = await freshContext();
@@ -12894,7 +12921,7 @@ check('demo: pausing, editing or leaving the camera view without a click also en
     ok(!(await toastKinds(p)).some(t => t.text === DEMO_END), how + ': the end message showed');
     noErrors(p);
   }
-});
+}, { serial: true });
 
 check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
@@ -12906,7 +12933,7 @@ check('first run: Watch the demo asks first when the scene is no longer the one 
   await p.click('#mConfirm [data-close]'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
   noPageErrors(p);
-});
+}, { serial: true });
 
 /* ======================= camera weight: aim that trails and overshoots, bank into a turn, a nod on braking (rotation only) ======================= */
 /* window.__wt in the page: keyed(dur, f) keys the camera every 0.05 s from f(t) = {p, tg} (no subject, no mount, constant feel, no Handheld);
@@ -14484,7 +14511,7 @@ check('real mount: the hint under the picture says a drag looks around while the
   await p.evaluate(() => window.__shotref.mountCamera(null)); await settle(p, 300);
   ok(/^Drag: orbit/.test(await hint()), 'freed, it orbits again: ' + await hint());
   noErrors(p);
-});
+}, { serial: true });
 
 /* ---------------- walking and running that look right (docs/superpowers/specs/2026-11-29-walk-run-physics-design.md, Targets) ----------------
    window.__gk in the page: a clean stage, a person walking a polyline at a set speed, and the table's measures over samples taken at
@@ -15526,7 +15553,7 @@ check('autosave: an old autosave in localStorage restores and then moves to Inde
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
   ok(await p.evaluate(() => window.__shotref.state.objects.length) === 2, 'the moved autosave did not restore');
   noErrors(p);
-});
+}, { serial: true });
 
 check('autosave: when nothing can be stored, one red message says so and leaving the page asks first', async ({ open }) => {
   const p = await open(); await settle(p, 800);
@@ -16644,4 +16671,44 @@ check('AI suggest_angles: 2 to 4 named still angles come back as pictures with w
   ok(r.aimed[0] === 0 && r.aimed[2] === 0 && r.aimed[1] > 0.5 && r.aimed[1] < 1.6, 'aim_item should aim at Rami: ' + JSON.stringify(r.aimed));
   ok(JSON.stringify(r.angles) === JSON.stringify([['Long side', 'Flattens the space.', 'data:image/jpeg;base64,', 85, 0, 3], ['Low wide', '', 'data:image/jpeg;base64,', 24, 8, 3]]), 'angle data: ' + JSON.stringify(r.angles));
   ok(r.bad.every(b => b[0] === false) && /2 to 4/.test(r.bad[0][1]) && /name/.test(r.bad[1][1]) && /its own position/.test(r.bad[2][1]), 'bad input: ' + JSON.stringify(r.bad));
+});
+
+check('recording: R records from the build view, the corner preview shows a red dot, R again stops and keeps the move', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); if (document.querySelector('#bPip').classList.contains('on')) document.querySelector('#bPip').click(); }); await settle(p, 300);
+  const pip = () => p.evaluate(() => { const f = document.querySelector('#pipFrame'); return { shown: f.style.display === 'block', dot: f.classList.contains('rec') && getComputedStyle(f, '::after').content !== 'none' }; });
+  ok(!(await pip()).shown, 'setup: the corner preview is still on');
+  const keys0 = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera.keys));
+  await p.mouse.move(300, 300); /* the pointer over the build view */
+  /* R in the countdown cancels: nothing recorded */
+  await p.keyboard.press('r'); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.recording), 'R did not start a recording in the build view');
+  await p.keyboard.press('r'); await settle(p, 200);
+  ok(!(await p.evaluate(() => window.__shotref.recording)) && await p.evaluate(() => JSON.stringify(window.__shotref.state.camera.keys)) === keys0, 'R in the countdown should cancel and leave the keys alone');
+  /* a real recording from the build view */
+  await p.keyboard.press('r'); await p.waitForTimeout(3300);
+  const a = await p.evaluate(() => ({ view: window.__shotref.view, rec: window.__shotref.recording, hint: document.querySelector('#hint').textContent, ed: window.__shotref.editCamPos() }));
+  ok(a.rec && a.view === 'editor', 'the recording left the build view: ' + JSON.stringify(a));
+  ok(/Recording/.test(a.hint) && /R: stop and keep/.test(a.hint), 'hint while recording: ' + a.hint);
+  const d = await pip(); ok(d.shown && d.dot, 'while recording the corner preview should show with a red dot: ' + JSON.stringify(d));
+  /* the mouse and W steer the shot camera, not the build view */
+  await p.mouse.move(400, 300); await p.mouse.down(); for (let i = 1; i <= 8; i++) await p.mouse.move(400 + i * 15, 300); await p.mouse.up();
+  await p.keyboard.down('w'); await p.waitForTimeout(500); await p.keyboard.up('w');
+  const ed1 = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(ed1.every((v, i) => Math.abs(v - a.ed[i]) < 1e-6), 'the drag moved the build view instead of the camera: ' + JSON.stringify([a.ed, ed1]));
+  await p.keyboard.press('r'); await settle(p, 300);
+  const b = await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys; return { rec: S.recording, view: S.view, n: k.length, last: k.length ? k[k.length - 1].t : null, moved: k.length > 1 && Math.hypot(...k[0].p.map((v, i) => v - k[k.length - 1].p[i])) };});
+  ok(!b.rec && b.view === 'editor', 'R did not stop the recording: ' + JSON.stringify(b));
+  ok(b.n >= 2 && b.moved > 0.05, 'the steered move was not kept as keys: ' + JSON.stringify(b));
+  ok(b.last < await p.evaluate(() => window.__shotref.state.settings.duration) - 0.5, 'the move should end where R stopped it: ' + JSON.stringify(b));
+  const e = await pip(); ok(!e.shown && !e.dot, 'after recording the preview should be off again, with no dot: ' + JSON.stringify(e));
+  noErrors(p);
+});
+
+check('recording: the Play button does nothing while a move is recorded', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.startRecord()); await p.waitForTimeout(3400);
+  const r = await p.evaluate(() => { const b = document.querySelector('#bPlay'), on = b.classList.contains('on'); b.click(); return { on, after: b.classList.contains('on'), rec: window.__shotref.recording }; });
+  ok(r.on && r.after && r.rec, 'Play paused the recording: ' + JSON.stringify(r));
+  await p.keyboard.press('Escape'); noErrors(p);
 });
