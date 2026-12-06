@@ -1,6 +1,6 @@
 /* Compare the assistant at two thinking efforts on the same prompts, with the owner's own API key (it costs real money: a few dollars).
    Run on the desktop with ShotRef closed (it uses the key stored by the app):  npm run build && node scripts/ai-effort.cjs
-   Options: --efforts high,medium  --model claude-opus-5-5  --only 1,3
+   Options: --efforts high,medium  --model claude-opus-5-5  --only 1,3  --max 6 (stop once the spend passes this many dollars; default 6)
    Writes dist/effort/: report.json, and per run a strip of the finished shot (<prompt>-<effort>.jpg) for a side-by-side look. */
 const { _electron: electron } = require('playwright-core');
 const path = require('path'), fs = require('fs');
@@ -12,6 +12,7 @@ const PROMPTS = [
   'A couple argues across a kitchen table, slow push in.',
   'A bride and groom walk out of a church towards the camera while six guests clap on both sides, handheld feel.',
 ].map((t, i) => ({ n: i + 1, text: t + ' Don\'t ask me questions: pick sensible defaults and build it.' }));
+const MAX = +arg('max', '6');
 const ONLY = arg('only', '') ? arg('only').split(',').map(Number) : null;
 /* $ per million tokens: input, cache write (5 min), cache read, output */
 const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5, 0.1, 10], 'claude-fable-5-2': [8, 10, 0.2, 40] };
@@ -23,7 +24,9 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
   const st = await page.evaluate(() => window.shotrefDesktop.ai.status());
   if (!st.hasKey) { console.log('No API key stored in ShotRef. Add it in Settings, AI assistant, then run this again.'); process.exit(2); }
   const runs = [];
-  for (const p of PROMPTS.filter(p => !ONLY || ONLY.includes(p.n))) for (const effort of EFFORTS) {
+  const spent = () => runs.reduce((a, r) => a + r.cost, 0);
+  outer: for (const p of PROMPTS.filter(p => !ONLY || ONLY.includes(p.n))) for (const effort of EFFORTS) {
+    if (spent() >= MAX) { console.log('Stopped: $' + spent().toFixed(2) + ' spent, the limit is $' + MAX + '.'); break outer; }
     console.log('prompt ' + p.n + ' at ' + effort + '…');
     const r = await page.evaluate(async ({ text, effort, model }) => {
       const S = window.__shotref, A = S.ai; S.newProject(); await new Promise(r => setTimeout(r, 300));
@@ -52,6 +55,7 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
   const report = { model: MODEL, when: new Date().toISOString(), runs, totals: Object.fromEntries(EFFORTS.map(e => [e, { cost: total(by(e)), output: by(e).reduce((a, r) => a + r.tokens.output, 0), secs: Math.round(by(e).reduce((a, r) => a + r.secs, 0)), problems: by(e).reduce((a, r) => a + r.issues.length, 0) }])) };
   fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report.totals, null, 2));
-  try { process.kill(app.process().pid); } catch (e) { /* gone */ }
+  /* the whole Electron tree (on Windows, killing the main process leaves its helpers running) */
+  try { if (process.platform === 'win32') require('child_process').execSync('taskkill /T /F /PID ' + app.process().pid, { stdio: 'ignore' }); else process.kill(app.process().pid); } catch (e) { /* gone */ }
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
