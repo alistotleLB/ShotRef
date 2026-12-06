@@ -5,6 +5,7 @@
  *   await agent.ask(text, { onText, onTool }) -> { ok, text, built, error?, code? }
  *     onText(delta)            streamed words of the answer
  *     onTool(name, result)     after each building action ({ ok, text })
+ *   check() -> [problem text]  optional: the finished shot measured (no request); problems send the model back once per answer
  *   agent.stop()               stops: a reply still on its way runs no tools (the work so far is kept as one undo step)
  *   agent.reset()              a new conversation (a reply still on its way to the old one is dropped)
  *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
@@ -21,7 +22,7 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
   for (const m of msgs) for (const b of Array.isArray(m.content) ? m.content : []) { add(b); if (b && b.type === 'tool_result' && Array.isArray(b.content)) b.content.forEach(add); }
   return { n, bytes }; };
 
-export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT }) {
+export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, check = null, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
   let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
   let seen = null; /* the scene as the model knows it in this conversation (whole or pieced from changes): later messages carry only what changed */
@@ -55,7 +56,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
-    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null;
+    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false;
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
     const before = engine.step();
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
@@ -102,6 +103,14 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         }
         if (m.stop_reason !== 'tool_use' || !uses.length) {
           if (uses.length) msgs.push(notRun(uses, 'the answer had ended.'));
+          /* once per answer that built: the whole shot measured as it now stands (no pictures, no request), so the answer never calls a
+             shot clean that is not. Problems send the model back once to fix them; its next words replace this answer */
+          const found = built && check && !checked && !uses.length ? (() => { checked = true; try { return (check() || []).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
+          if (found.length && live() && !stopping) {
+            msgs.push({ role: 'user', content: [{ type: 'text', text: '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps). Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)' }] });
+            status('checking'); said += '\n';
+            continue;
+          }
           return { ok: true, text: textOf(content) || said.trim(), built };
         }
         const results = [];

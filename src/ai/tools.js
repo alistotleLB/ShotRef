@@ -102,7 +102,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'make_model',
-    description: 'Make a new custom model for something the catalogue does not have (a bench, a kiosk, a boat, a microphone stand, ...) out of simple parts. Item space: metres, +Y up, the front faces +Z, the model is centred on x 0, z 0; it is stood on the floor for you. Each part: shape, size [x, y, z] (its full width, height and depth before turning; a cylinder\'s height is size y; a torus lies flat), position [x, y, z] of its centre, optional turn [x, y, z] in degrees and colour. Use real-world sizes and enough parts to read clearly in silhouette (usually 4 to 30). The model belongs to this project only. Returns model_id for add_items with type "custom".',
+    description: 'Make a new custom model for something the catalogue does not have (a bench, a kiosk, a boat, a microphone stand, ...) out of simple parts. Item space: metres, +Y up, the front faces +Z, the model is centred on x 0, z 0; it is stood on the floor for you. Each part: shape, size [x, y, z] (its full width, height and depth before turning; a cylinder\'s height is size y; a torus lies flat), position [x, y, z] of its centre, optional turn [x, y, z] in degrees and colour. Use real-world sizes and enough parts to read clearly in silhouette (usually 4 to 30). Every part is solid: leave a doorway, an arch or any gap people walk through empty (no dark box filling it in). The model belongs to this project only. Returns model_id for add_items with type "custom".',
     input_schema: {
       type: 'object',
       properties: {

@@ -15820,7 +15820,7 @@ check('AI agent: runs the tool loop with a stand-in for the API, answers every c
       if (round === 2) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu3', name: 'set_camera', input: { position: [0, 1.6, 4], aim_item: 'Ana', lens: 50 } }] } };
       return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done: Ana stands in the middle.' }] } };
     };
-    const ag = S.ai.agentWith(send);
+    const ag = S.ai.agentWith(send, { check: false }); /* the final check has its own test */
     const res = await ag.ask('one woman in the middle, medium shot');
     return { res, h0, h1: S.history.at, msgs: ag.messages, seen: seen.length, first: seen[0][0].content.map(b => b.type + ':' + (b.text || '').slice(0, 14)), ana: S.state.objects.some(o => o.name === 'Ana'), lens: S.state.camera.base.f };
   });
@@ -16571,4 +16571,36 @@ check('AI agent: after Undo this, the next message tells the model the item is g
   ok(/Lines now gone:\n[^]*Undone chair/.test(r.last), 'the undo did not reach the model: ' + r.last.slice(0, 300));
   ok(r.code === 'long' && r.n2 === 380, 'long chat: ' + JSON.stringify([r.code, r.n2]));
   noErrors(p);
+});
+
+check('AI agent: an answer that built is measured before it ends: problems send the model back once and its next words replace the answer; a clean shot or a chat answer costs no extra request', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref; S.newProject();
+    const run = async (problems, build) => {
+      const seen = []; let round = 0, checks = 0;
+      const send = async req => {
+        seen.push(JSON.parse(JSON.stringify(req.messages))); round++;
+        if (build && round === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'b1', name: 'add_items', input: { items: [{ type: 'box', x: 2, z: 2 }] } }] } };
+        return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Answer ' + round + ': it plays cleanly.' }] } };
+      };
+      const ag = S.ai.agentWith(send, { check: () => { checks++; return problems; } });
+      const res = await ag.ask('build it');
+      const last = seen[seen.length - 1], note = last[last.length - 1];
+      return { text: res.text, requests: seen.length, checks, note: note.role === 'user' ? JSON.stringify(note.content) : '' };
+    };
+    const bad = await run(['The bottom of the frame cuts Ana at the knees: cut mid-thigh or mid-shin, or show the feet'], true);
+    const clean = await run([], true), talk = await run(['never asked'], false);
+    /* the real check, on a person standing inside a custom model's solid part: the part is named */
+    S.ai.run('make_model', { name: 'Gate', category: 'Buildings', parts: [{ shape: 'box', size: [3, 3, 0.4], position: [0, 1.5, 0], color: '#666666' }] });
+    const kit = S.state.kits[S.state.kits.length - 1].id;
+    S.ai.run('add_items', { items: [{ type: 'custom', model_id: kit, x: 0, z: 0, name: 'Gate' }, { type: 'person', x: 0, z: 0, name: 'Bea' }] });
+    S.ai.finish();
+    const scan = S.ai.scan().map(f => f.text).filter(t => /Bea is inside Gate/.test(t));
+    return { bad, clean, talk, scan };
+  });
+  ok(r.bad.requests === 3 && r.bad.checks === 1 && /knees/.test(r.bad.note) && /replaces the one above/.test(r.bad.note) && r.bad.text === 'Answer 3: it plays cleanly.', 'problems should send the model back once, and its next answer replaces the first: ' + JSON.stringify(r.bad));
+  ok(r.clean.requests === 2 && r.clean.checks === 1, 'a clean shot should cost no extra request: ' + JSON.stringify(r.clean));
+  ok(r.talk.requests === 1 && r.talk.checks === 0, 'an answer that built nothing is not checked: ' + JSON.stringify(r.talk));
+  ok(r.scan.length === 1 && /part 1 of its model: a box 3\.0 x 3\.0 x 0\.4 m/.test(r.scan[0]) && /opening left empty/.test(r.scan[0]), 'a person inside a custom model should name its part: ' + JSON.stringify(r.scan));
 });

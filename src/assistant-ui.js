@@ -75,7 +75,7 @@ const TOOL_WORDS = {
   remove_items: 'Removing items', seat_person: 'Seating someone', set_path: 'Setting a path', add_action: 'Setting an action', make_model: 'Making a model',
   set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot',
 };
-const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'step-slow' ? 'Still working on that step…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
+const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
 const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
 const IMG_MAX = 1568; /* long side sent to the model */
