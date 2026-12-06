@@ -17,8 +17,16 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 
 ## Testing
 
-- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: about 740 checks, about 28 minutes. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
-- While working, run `npm run build` and only the checks that cover what you changed (`node test/smoke.cjs --only <name>`). Before finishing a task, run the full `npm run build && npm test` once, and `npm run test:desktop` too when you touched `src/platform.js`, `electron/` or anything that differs on the desktop. Never finish with a failing test.
+- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: about 760 checks. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
+- Checks run side by side, each in its own browser context (`--workers <n>` or `SHOTREF_WORKERS`; default half the processor cores, at most 4; `--workers 1` runs them one at a time, as before, about 28 minutes). Checks marked `{ serial: true }` run after the rest, one at a time. Mark a check serial when it measures speed, frame counts or timing, or fails only when the machine is busy; never loosen it to make it pass side by side.
+- Every run writes the names of the checks that failed to `test/.last-failed.json` (not committed). `node test/smoke.cjs --failed` runs only those.
+- **When to run what** (a full run costs Ali's PC about half an hour):
+  - While working, run `npm run build` and only the checks that cover what you changed (`node test/smoke.cjs --only <name>`).
+  - Run the full `npm run build && npm test` **once per round, at the end**: after the code, the reviews and their fixes are in, not after each fix. Don't start a full run while code is still changing; its result is out of date before it ends.
+  - A fix after a passing full run (a review finding, a flaky check) re-runs only the checks that cover the fix. Run the full suite again only when the fix touches shared code (`src/main.js` beyond one feature, `src/project.js`, the build) or many areas.
+  - A full run that fails: fix, then `node test/smoke.cjs --failed`, then the checks for whatever the fix touched. Don't repeat the full run for one or two failures.
+  - Never run two full suites on the same machine at once (two threads, or a page and a desktop run): both slow down and timing checks fail. Ask first, or wait.
+  - `npm run test:desktop` too when you touched `src/platform.js`, `electron/` or anything that differs on the desktop. Never finish with a failing test.
 - `node test/smoke.cjs --only <part of a check name>` runs single checks. To add one, append a `check('what it proves', async ({ open }) => …)` at the end; the header of the file explains the helpers.
 - Browser: `SHOTREF_BROWSER`, else the system Edge, else Chrome. The test file uses LF line endings only.
 - `npm run visual` (`test/visual.cjs`, about 30 s) saves 29 fixed screenshots of the built page to `dist/visual/`. After a visible change, look at them with the `visual-check` skill before calling it done.
@@ -82,7 +90,7 @@ Where the details are in `docs/ARCHITECTURE.md`: Desktop app; `state.settings` a
 - Units are metres and degrees. +Y is up, and characters face +Z.
 - Camera lens maths uses a 36 mm (full-frame) sensor across the frame's long side, via `filmGauge = 36`.
 - UI text: plain English and sentence case. Use the real terms an operator knows (dolly, truck, rack focus) with short notes.
-- After a change, rebuild and run the matching checks; run the full `npm test` (and `npm run test:desktop` for desktop changes) before finishing. For visible changes, also check the page in Chrome: the camera view and an export too.
+- After a change, rebuild and run the matching checks; run the full `npm test` once at the end of the round (and `npm run test:desktop` for desktop changes) before finishing (see Testing, When to run what). For visible changes, also check the page in Chrome: the camera view and an export too.
 
 ## Design rules
 

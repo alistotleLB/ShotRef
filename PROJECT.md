@@ -45,7 +45,7 @@ Out (ideas only, see CLAUDE.md): photo-to-scene, prompt card, OpenPose styles, s
 Build: `npm install` once, then `npm run build` -> `dist/ShotRef.html` (0.7 s)
 Run:   open `dist/ShotRef.html` in Chrome or Edge. Desktop: `npm run desktop`.
 Windows installers: `npm run dist:win` -> release/ (about 3 min). Desktop tests: `npm run test:desktop`.
-Test:  `npm test` (78 checks, headless Edge, ~2 min; `node test/smoke.cjs --only <word>` for one). Speed: `node test/perf.cjs [file]`. Readable build: `npm run build:debug`.
+Test:  `npm test` (about 760 checks, headless Edge, side by side; `--only <word>` for some, `--failed` for the last failures, `--workers 1` one at a time; when to run the full suite: CLAUDE.md, Testing). Speed: `node test/perf.cjs [file]`. Readable build: `npm run build:debug`.
 Sandbox (claude.ai rules): see CLAUDE.md.
 
 ## Machine and tool quirks  (add the moment a trap is found)
