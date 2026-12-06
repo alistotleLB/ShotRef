@@ -12,12 +12,12 @@ Works:   ShotRef 1.10.0, RELEASED 2026-12-06 (https://github.com/alistotleLB/Sho
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
 Tests:   1.10.0 (71ee0c5) on Ali's PC: npm test 789/789 (4 workers, 578 s; 3 failed side by side and passed on --failed), test:desktop 56/56, 0 Electron left.
 Code:    PUBLIC GitHub main = 1.10.0 (PRs 2, 3, 4 all in). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.10.0 (version 15; no assistant there, it needs the desktop app).
-Known:   Walking feet slide slightly at heel strike. Every finding of the 2026-12-06 audit is fixed (uncommitted). AI prices in src/ai/models.js come from the
+Known:   Walking feet slide slightly at heel strike. Every finding of the 2026-12-06 audit is fixed (committed 2940764, not released). AI prices in src/ai/models.js come from the
          claude-api skill (checked again 2026-12-06; check them on the Anthropic billing page before relying on the $2 stop).
 Loose:   none. 2026-12-06 cleanup: only main is left (local and GitHub); every other branch and spare copy (worktrees, Shotref-ai, the release copy) was
          fully in main and is deleted. The old worktrees' review ledgers are kept in .superpowers/archive-<name> (git-ignored).
 Not checked: a real update from an installed copy to 1.10.0; the assistant with Ali's key in the released app; the live claude.ai page.
-Next:    Ali decides on committing and releasing the audit fixes (uncommitted on main). Then he tries the assistant with his key; code signing (Ali's call).
+Next:    Planning AI tools that reach most of the app (an inventory is under way). Release the audit fixes when Ali says; code signing (Ali's call).
 Go back: tag v1.9.2 is the previous release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
