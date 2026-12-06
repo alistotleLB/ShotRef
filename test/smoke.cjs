@@ -16609,14 +16609,19 @@ check('AI agent: an answer that built is measured before it ends: problems send 
     let q = 0;
     const ag3 = S.ai.agentWith(async () => (++q === 1 || q === 3 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'h' + q, name: 'add_items', input: { items: [{ type: 'box', x: q, z: 5 }] } }] } } : q === 2 ? { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'All clean.' }] } } : { ok: false, code: 'offline', error: 'offline' }), { check: (() => { let k = 0; return () => (++k === 1 ? [] : ['a problem']); })() });
     const half = await ag3.ask('build'); const fix = { ok: half.ok, code: half.code, built: half.built, len: ag3.messages.length, q };
-    return { bad, clean, talk, scan, failed, kept, fix };
+    /* a second finding worded like one the shot already had is still new; an empty reply that fixed nothing says what is left */
+    let w = 0;
+    const ag4 = S.ai.agentWith(async () => (++w === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'w1', name: 'add_items', input: { items: [{ type: 'box', x: 6, z: 6 }] } }] } } : w === 2 ? { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Clean.' }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [] } }), { check: (() => { let k = 0; return () => (++k === 1 ? ['Bea is inside Wall'] : ['Bea is inside Wall', 'Bea is inside Wall']); })() });
+    const twice = await ag4.ask('build'); const same = { n: w, text: twice.text };
+    return { bad, clean, talk, scan, failed, kept, fix, same };
   });
+  ok(r.same.n === 3 && /^Clean\.\n\n\*\*Still to fix\*\*.*- Bea is inside Wall$/s.test(r.same.text), 'a repeated finding should still go back, and an empty reply that fixed nothing should say what is left: ' + JSON.stringify(r.same));
   ok(r.kept.ok && r.kept.n === 2, 'a problem the shot already had should not send the model back: ' + JSON.stringify(r.kept));
   ok(!r.fix.ok && r.fix.code === 'offline' && r.fix.built && r.fix.q === 4 && r.fix.len === 7, 'a follow-up that ran a fix and then failed should say so and keep its history: ' + JSON.stringify(r.fix));
   ok(r.bad.requests === 3 && r.bad.checks === 2 && /knees/.test(r.bad.note) && /replaces the one above/.test(r.bad.note) && r.bad.text === 'Answer 3: it plays cleanly.', 'problems should send the model back once, and its next answer replaces the first: ' + JSON.stringify(r.bad));
   ok(r.clean.requests === 2 && r.clean.checks === 2, 'a clean shot should cost no extra request: ' + JSON.stringify(r.clean));
   ok(r.talk.requests === 1 && r.talk.checks === 0, 'an answer that built nothing is not checked: ' + JSON.stringify(r.talk));
-  ok(r.failed.res.ok && r.failed.res.text === 'First answer.' && r.failed.n === 3 && r.failed.len === 4 && r.failed.lastRole === 'assistant', 'a failed follow-up should keep the finished answer and its history: ' + JSON.stringify(r.failed));
+  ok(r.failed.res.ok && /^First answer\.\n\n\*\*Still to fix\*\* .*\n- a problem$/s.test(r.failed.res.text) && r.failed.n === 3 && r.failed.len === 4 && r.failed.lastRole === 'assistant', 'a failed follow-up should keep the finished answer and its history: ' + JSON.stringify(r.failed));
   ok(r.scan.length === 1 && /part 1 of its model: a box 3\.0 x 3\.0 x 0\.4 m/.test(r.scan[0]) && /opening left empty/.test(r.scan[0]), 'a person inside a custom model should name its part: ' + JSON.stringify(r.scan));
 });
 

@@ -261,22 +261,27 @@ export function createAssistantUI(host) {
   function angleBlock(into, angles) {
     const rows = angles.map(a => {
       const add = el('button.aiLine', { type: 'button', on: { click: () => {
-        if (agent.busy || add.dataset.added) return;
+        if (agent.busy || isAdded(add)) return;
         const got = host.addAngle(a); if (!got) return;
-        add.dataset.added = got.id || '1'; add.disabled = true; add.replaceChildren(icon('tick'), 'Added as ' + got.name); refreshAngles();
+        add.dataset.shot = got.id || ''; add.dataset.name = got.name; refreshAngles();
       } } });
       const pv = () => { if (!agent.busy) host.preview({ ...a.pose, name: a.name }); }, off = e => { if (!e.relatedTarget || !row.contains(e.relatedTarget)) host.preview(null); };
       const row = el('div.aiAngle', { tabindex: '0', 'aria-label': a.name + (a.why ? '. ' + a.why : '') + '. Preview in the camera picture', on: { mouseenter: pv, focusin: pv, mouseleave: off, focusout: off } },
         el('img', { src: a.img, alt: '' }), el('div', null, el('b', { text: a.name }), a.why ? el('span', { text: a.why }) : null, add));
       return row;
     });
-    into.append(el('div.aiAngles', null, el('p.aiNote', { text: 'Point at one to preview it in the camera picture.' }), ...rows));
+    into.append(el('div.aiAngles', null, el('p.aiNote', { text: angles.length + ' camera angles. Point at one to preview it in the camera picture.' }), ...rows));
     refreshAngles();
   }
+  /* added while its shot exists: an Undo makes the card addable again, a Redo brings "Added" back */
+  const isAdded = b => !!b.dataset.name && (!host.hasShot || !b.dataset.shot || host.hasShot(b.dataset.shot));
   function refreshAngles() {
     const nm = host.nextShotName ? host.nextShotName() : 'a new shot';
-    for (const b of thread.querySelectorAll('.aiAngle .aiLine')) if (b.dataset.added && host.hasShot && !host.hasShot(b.dataset.added)) delete b.dataset.added; /* that shot was undone: it can be added again */
-    for (const b of thread.querySelectorAll('.aiAngle .aiLine')) if (!b.dataset.added) { b.disabled = agent.busy; const t = 'Add as ' + nm; if (b.textContent !== t) b.textContent = t; }
+    for (const b of thread.querySelectorAll('.aiAngle .aiLine')) {
+      const on = isAdded(b), t = on ? 'Added as ' + b.dataset.name : 'Add as ' + nm;
+      b.disabled = on || agent.busy; b.classList.toggle("added", on);
+      if (b.textContent !== t) b.replaceChildren(...(on ? [icon('tick')] : []), t);
+    }
   }
   function refreshUndo() {
     for (const u of thread.querySelectorAll('.aiFt button[data-undo]')) {

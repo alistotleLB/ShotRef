@@ -63,7 +63,9 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
        follow-up's own edits stay in the scene, and the next message shows them as changes) */
     /* only when nothing of the follow-up was answered (its note is the last message): the finished answer stands and the note goes. Once
        the follow-up has run anything, a stop or failure is reported as it is, with the history of what ran */
-    const out = r => { if (!kept || !live() || msgs.length !== kept.len + 1) return r; msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: kept.text, built }; };
+    const out = r => { if (!kept || !live() || msgs.length !== kept.len + 1) return r; msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: unfixed(), built }; };
+    /* the finished answer, with what the final check found and nothing fixed: never a clean bill the shot didn't earn */
+    const unfixed = () => kept.text + '\n\n**Still to fix** (found by ShotRef\'s final check):\n' + kept.found.map(x => '- ' + x).join('\n');
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
     let seenBefore0, wholeBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
@@ -111,14 +113,17 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           /* once per answer that built: the whole shot measured as it now stands (no pictures, no request), so the answer never calls a
              shot clean that is not. Problems send the model back once to fix them; its next words replace this answer */
           /* only problems this answer brought in: what the shot already had before it (a pose or tilt the person chose) is not sent back */
-          const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { const had = new Set(base || []); return (check() || []).filter(x => !had.has(x)).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
+          const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { const had = new Map(); for (const x of base || []) had.set(x, (had.get(x) || 0) + 1); /* counted: a second finding worded like an old one is new */
+            return (check() || []).filter(x => { const k = had.get(x) || 0; if (k) { had.set(x, k - 1); return false; } return true; }).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
           if (found.length && live() && !stopping) {
-            kept = { len: msgs.length, text: textOf(content) || said.trim(), scene: afterTools };
+            kept = { len: msgs.length, text: textOf(content) || said.trim(), scene: afterTools, found, step: engine.step() };
             msgs.push({ role: 'user', content: [{ type: 'text', text: '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps). Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)' }] });
             status('checking'); said = ''; /* the next words replace the answer, so the first draft is not their fallback */
             continue;
           }
-          return { ok: true, text: textOf(content) || said.trim() || (kept ? 'I fixed what the final check found.' : ''), built };
+          /* an empty last reply after the check: say what changed since, or that nothing did */
+          const quiet = kept && !(textOf(content) || said.trim()) ? (engine.step() !== kept.step || engine.dirty ? 'I changed the shot after the final check (the list above shows what).' : unfixed()) : '';
+          return { ok: true, text: textOf(content) || said.trim() || quiet, built };
         }
         /* before the first call that could change the shot: what the check would find already (once per answer, and only when it will be checked) */
         if (check && base == null && !checked && uses.some(u => u.name !== 'look_through_camera' && u.name !== 'look_at_scene' && u.name !== 'suggest_angles')) { try { base = check() || []; } catch (e) { base = []; } }
