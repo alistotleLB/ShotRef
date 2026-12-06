@@ -17,7 +17,8 @@
  *         sceneText() -> string, busy() -> string|null, show() (draw the scene as it is now, no undo step), commit(), historyAt(),
  *         worldPose(o, t) / localPose(o, worldPose, t)  (an item riding on another stores its pose in the parent's frame),
  *         removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
- *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below) }
+ *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
+ *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time() }
  */
 import { normalizeKit, kitSize } from '../kits.js';
 
@@ -40,7 +41,7 @@ const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.sli
 /* how a camera sits, in an operator's words */
 const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
 /* what a failed call was trying to do, for the build list */
-const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot" };
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles" };
 const bad = msg => { throw new InputError(msg); };
 
 export function createEngine(host) {
@@ -341,6 +342,32 @@ export function createEngine(host) {
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.jpeg } }] };
   }
 
+  /* other ways to cover the shot: 2 to 4 still camera angles at the playhead, each pictured, shown to the person as choices (nothing in the
+     scene changes; the popup previews one in the camera picture while pointed at, and its own button adds it as a new shot) */
+  function suggest({ angles }) {
+    if (!Array.isArray(angles) || angles.length < 2 || angles.length > 4) return { ok: false, text: 'Give 2 to 4 angles. Nothing was changed.', why: 'It needs 2 to 4 angles.', changed: false };
+    const now = host.evalCamRaw(), t = host.time ? host.time() : 0, list = [];
+    try {
+      for (const a of angles) {
+        if (!isObj(a) || typeof a.name !== 'string' || !a.name.trim()) bad('Each angle needs a name.');
+        const pose = camPose(a, now, t);
+        const input = { position: pose.p, aim: pose.tg, lens: pose.f, ...(pose.roll ? { roll: pose.roll } : {}) };
+        list.push({ name: a.name.trim().replace(/\s+/g, ' ').slice(0, 40), why: typeof a.why === 'string' ? a.why.trim().replace(/\s+/g, ' ').slice(0, 160) : '', pose, input });
+      }
+    } catch (e) { if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing was changed.', why: e.message.split(/(?<=\.)\s/)[0].slice(0, 120), changed: false }; throw e; }
+    let shots;
+    try { if (dirty) host.show(); shots = host.angleShots(list.map(a => ({ ...a.pose, name: a.name }))); }
+    catch (e) { console.error('ShotRef AI: suggest_angles failed', e); return { ok: false, text: 'Could not render the angles (' + (e && e.message || 'unknown') + ').', changed: false }; }
+    const pc = v => Math.round(v) + '%';
+    const content = [{ type: 'text', text: 'Shown to the person as ' + list.length + ' choices, each with its picture (in this order). Nothing in the scene changed: they point at one to preview it, and add the one they want as a new shot themselves. Say in a line or two how they differ; don\'t list them again.' }];
+    list.forEach((a, i) => {
+      const ppl = (shots[i].people || []).map(q => q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) : 'out of frame')).join('; ');
+      a.img = 'data:image/jpeg;base64,' + shots[i].jpeg;
+      content.push({ type: 'text', text: (i + 1) + '. ' + a.name + ' (' + fmt(Math.round(a.pose.f)) + ' mm)' + (ppl ? ' - ' + ppl : '') }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shots[i].jpeg } });
+    });
+    return { ok: true, text: content.map(b => b.text || '').join('\n'), content, angles: list, changed: false };
+  }
+
   /* a camera pose from a tool's position / aim / aim_item / lens / roll; prev fills what is left out */
   function camPose(k, prev, t = 0) {
     if (!vec3(k.position)) bad('position must be [x, y, z].');
@@ -361,6 +388,7 @@ export function createEngine(host) {
       const why = host.busy();
       if (why) return { ok: false, text: why, changed: false };
       if (name === 'look_through_camera') return look(isObj(input) ? input : {});
+      if (name === 'suggest_angles') return suggest(isObj(input) ? input : {});
       const fn = own(tools, name);
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */

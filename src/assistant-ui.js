@@ -5,15 +5,14 @@
  *   host: agent (src/ai/agent.js), ai (platform.ai: status, setKey, cancel, open), undo(), historyAt() (a token of the newest undo step),
  *         contextLine() ("Car chase · Shot 1"), projectKey() (changes when another project opens), blocked() (tour, practice, export,
  *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind), models ([{ id, name, note }]), getModel(), setModel(id),
- *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame), play()
+ *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame), play(),
+ *         preview(pose|null) (an angle shown in the camera picture), addAngle(angle) -> the new shot's name or null, nextShotName()
  *
  * Everything from the assistant or the project goes into the page as text (textContent); only **bold** becomes <b>, built as nodes.
  * A final line "Choices: A | B | C" in the assistant's reply becomes tap-to-answer buttons (the system prompt asks for it).
  */
 const SVG = {
   chat: 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z',
-  newc: 'M8 3v10M3 8h10',
-  down: 'M4 6l4 4 4-4',
   tick: 'M3 8.5l3 3 7-7',
   x: 'M4 4l8 8M12 4l-8 8',
   photo: 'M3.5 3h9A1.5 1.5 0 0 1 14 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7A1.5 1.5 0 0 1 3.5 3zM2.5 12l4-4 3 3 2-2 2.5 2.5',
@@ -73,7 +72,7 @@ export function parseReply(text) {
 const TOOL_WORDS = {
   look_at_scene: 'Reading the scene', look_through_camera: 'Checking the frame', add_items: 'Placing items', change_items: 'Adjusting items',
   remove_items: 'Removing items', seat_person: 'Seating someone', set_path: 'Setting a path', add_action: 'Setting an action', make_model: 'Making a model',
-  set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot',
+  set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot', suggest_angles: 'Picturing angles',
 };
 const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
@@ -85,15 +84,15 @@ export function createAssistantUI(host) {
   const { agent, ai } = host;
   let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = null /* the photo waiting in the box */, project = host.projectKey();
   let run = null; /* the answer being built: { list, count } */
-  let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = false;
+  let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = false, ready = false; /* ready: the last answer built a shot (the launcher says so while hidden) */
 
   /* ---- launcher (top bar) ---- */
   const lText = el('span', { text: 'Assistant' }), lIcon = icon('chat'), lDot = el('span.aiDot', { hidden: true, 'aria-hidden': 'true' });
   const launcher = el('button', { type: 'button', id: 'bAssist', title: 'Assistant: build a scene from a description or a photo (Ctrl+K)', 'aria-expanded': 'false', on: { click: () => toggle() } }, lIcon, lText, lDot);
 
   /* ---- popup ---- */
-  const btnNew = el('button.aiIb', { type: 'button', title: 'New chat', 'aria-label': 'New chat', on: { click: () => newChat() } }, icon('newc'));
-  const btnHide = el('button.aiIb', { type: 'button', title: 'Hide (the chat keeps going)', 'aria-label': 'Hide the assistant', on: { click: () => hide() } }, icon('down'));
+  const btnNew = el('button.aiHb', { type: 'button', title: 'Start a new chat (the scene stays as it is)', on: { click: () => newChat() } }, 'New chat');
+  const btnHide = el('button.aiHb', { type: 'button', title: 'Hide the assistant (the chat keeps going; Ctrl+K brings it back)', on: { click: () => hide() } }, 'Hide');
   const ctx = el('div.aiCtx', { hidden: true });
   const models = host.models || [];
   const modelSel = el('select.aiModel', { 'aria-label': 'Model', title: 'Which Claude model answers. A new choice applies from the next new chat.', on: { change: () => { host.setModel(modelSel.value); paintCtx(); } } },
@@ -102,13 +101,13 @@ export function createAssistantUI(host) {
   const statusLine = el('div.aiStatus', { hidden: true, role: 'status' }, spinner(), stText, stTime);
   const body = el('div.aiBody');
   const thread = el('div.aiThread', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' });
-  const box = el('textarea.aiText', { rows: '2', 'aria-label': 'Message to the assistant', placeholder: 'Describe a scene, or drop a photo here', spellcheck: 'true' });
+  const box = el('textarea.aiText', { rows: '1', 'aria-label': 'Message to the assistant', placeholder: 'Describe a scene or drop a photo', spellcheck: 'true' });
   const file = el('input', { type: 'file', accept: IMG_TYPES.join(','), hidden: true });
   const btnPhoto = el('button.aiIb', { type: 'button', title: 'Add a photo', 'aria-label': 'Add a photo', on: { click: () => file.click() } }, icon('photo'));
   const btnSend = el('button.aiSend', { type: 'button', title: 'Send (Enter)', 'aria-label': 'Send', on: { click: () => submit() } }, icon('send'));
   const btnStop = el('button.aiStop', { type: 'button', hidden: true, on: { click: () => stop() } }, icon('stop'), 'Stop');
   const att = el('div.aiAtt', { hidden: true });
-  const comp = el('div.aiComp', null, att, el('div.aiBox', null, box, el('div.aiRow', null, btnPhoto, el('span.aiSp'), btnSend, btnStop)), file);
+  const comp = el('div.aiComp', null, att, el('div.aiBox', null, btnPhoto, box, btnSend, btnStop), file); /* one row: the box grows only as the text does */
   const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop the photo to build from it', el('small', { text: 'JPG, PNG or WebP' }));
   const pop = el('section', { id: 'assistant', role: 'dialog', 'aria-label': 'Assistant', hidden: true },
     el('header', null, el('b', { text: 'Assistant' }), models.length > 1 ? modelSel : null, btnNew, btnHide), ctx, body, statusLine, comp, drop); /* the working line sits just above the message box, where the eye is after sending (Ali, 2026-12-05) */
@@ -131,7 +130,7 @@ export function createAssistantUI(host) {
     if (!agent.busy) await setView(); /* a key saved or removed in Settings meanwhile */
     if (view === 'chat') setTimeout(() => box.focus(), 0);
   }
-  function hide() { open = false; pop.hidden = true; paintLauncher(); if (pop.contains(document.activeElement)) launcher.focus(); }
+  function hide() { if (host.preview) host.preview(null); open = false; pop.hidden = true; paintLauncher(); if (pop.contains(document.activeElement)) launcher.focus(); }
   function toggle() { if (host.blocked()) return; if (open) hide(); else show(); }
 
   /* setup (no key) or the chat */
@@ -178,7 +177,7 @@ export function createAssistantUI(host) {
 
   function newChat(note) {
     if (agent.busy) return;
-    agent.reset(); run = null; clearPending(); stopCountdown(); if (host.reference) host.reference(null);
+    agent.reset(); run = null; ready = false; if (host.preview) host.preview(null); clearPending(); stopCountdown(); if (host.reference) host.reference(null);
     thread.replaceChildren(); emptyState();
     if (note) thread.prepend(el('p.aiNote.aiSys', { text: note }));
     if (open && view === 'chat') box.focus();
@@ -238,16 +237,39 @@ export function createAssistantUI(host) {
   function closeList(L, res, moved) {
     L.now.remove();
     const stopped = !res.ok && (res.code === 'cancelled' || res.code === 'rounds' || res.built);
-    L.head.textContent = stopped ? 'Stopped' : res.built ? 'Built' : 'Not built';
+    L.head.textContent = stopped ? 'Stopped' : res.built ? 'Shot ready' : 'Not built';
+    L.box.classList.toggle('ready', !stopped && !!res.built);
     const step = res.built && !moved ? agent.lastStep : null, n = L.done + (L.done === 1 ? ' change' : ' changes');
     L.sub.textContent = !res.built ? 'nothing changed' : step != null ? n + ' · one undo step' : n;
+    /* Play shot first and clear: watching it is what comes next */
+    if (res.built && !moved && host.play) L.ft.append(el('button.aiPlay', { type: 'button', title: 'Play the shot from the start', on: { click: () => host.play() } }, icon('play'), 'Play shot'));
     if (step != null) {
       const u = el('button.aiQuiet', { type: 'button', on: { click: () => { if (!agent.busy && host.historyAt() === step) { host.undo(); refreshUndo(); box.focus(); } } } }, icon('undo'), 'Undo this');
       u.dataset.undo = '1'; u._step = step;
       L.ft.append(u);
     }
-    if (res.built && !moved && host.play) L.ft.append(el('button.aiQuiet', { type: 'button', title: 'Play the shot from the start', on: { click: () => host.play() } }, icon('play'), 'Play'));
     L.ft.hidden = !L.ft.childElementCount; refreshUndo();
+  }
+  /* suggest_angles: a row per angle (its picture, name and why). Pointing at a row (or focusing it) shows it in the camera picture; only its
+     own button adds it, as a new shot */
+  function angleBlock(into, angles) {
+    const rows = angles.map(a => {
+      const add = el('button.aiLine', { type: 'button', on: { click: () => {
+        if (agent.busy || add.dataset.added) return;
+        const nm = host.addAngle(a); if (!nm) return;
+        add.dataset.added = '1'; add.disabled = true; add.replaceChildren(icon('tick'), 'Added as ' + nm); refreshAngles();
+      } } });
+      const pv = () => { if (!agent.busy) host.preview({ ...a.pose, name: a.name }); }, off = e => { if (!e.relatedTarget || !row.contains(e.relatedTarget)) host.preview(null); };
+      const row = el('div.aiAngle', { tabindex: '0', 'aria-label': a.name + (a.why ? '. ' + a.why : '') + '. Preview in the camera picture', on: { mouseenter: pv, focusin: pv, mouseleave: off, focusout: off } },
+        el('img', { src: a.img, alt: '' }), el('div', null, el('b', { text: a.name }), a.why ? el('span', { text: a.why }) : null, add));
+      return row;
+    });
+    into.append(el('div.aiAngles', null, el('p.aiNote', { text: 'Point at one to preview it in the camera picture.' }), ...rows));
+    refreshAngles();
+  }
+  function refreshAngles() {
+    const nm = host.nextShotName ? host.nextShotName() : 'a new shot';
+    for (const b of thread.querySelectorAll('.aiAngle .aiLine')) if (!b.dataset.added) { b.disabled = agent.busy; const t = 'Add as ' + nm; if (b.textContent !== t) b.textContent = t; }
   }
   function refreshUndo() {
     for (const u of thread.querySelectorAll('.aiFt button[data-undo]')) {
@@ -316,9 +338,10 @@ export function createAssistantUI(host) {
         stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
       onText: d => { buf += d; paintText(cur, buf, true); scroll(); },
       onTool: (name, r) => {
-        if (!r || !r.say) return; /* look_at_scene says nothing */
-        if (!L) L = makeList(turn);
-        listLine(L, r, name);
+        const angles = name === 'suggest_angles' && r && r.ok && Array.isArray(r.angles);
+        if (!r || (!r.say && !angles)) return; /* look_at_scene says nothing */
+        if (angles) angleBlock(turn, r.angles);
+        else { if (!L) L = makeList(turn); listLine(L, r, name); }
         /* the words after the list start in a block of their own; words between two rounds stay where they were said */
         if (cur === pre || buf.trim()) { if (cur !== pre) paintText(cur, buf, false); cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
         buf = ''; paintText(cur, '', true);
@@ -347,6 +370,7 @@ export function createAssistantUI(host) {
     if (turn.isConnected && !turn.querySelector('.aiTxt:not([hidden]), .aiList, .aiErr, .aiNote')) turn.remove();
     setBusy(false);
     if (resetAfter) { resetAfter = false; newChat('New project, new chat.'); }
+    ready = !!(res.ok && res.built);
     if (!open) unseen = true;
     paintLauncher(); refreshUndo(); scroll();
     if (open) box.focus();
@@ -369,10 +393,13 @@ export function createAssistantUI(host) {
   }
   function setBusy(on) {
     working(on);
+    if (on && host.preview) host.preview(null);
     btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on;
     btnNew.title = on ? 'New chat (after this answer)' : 'New chat';
-    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice above' : 'Describe a scene, or drop a photo here';
+    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice' : 'Describe a scene or drop a photo';
     for (const b of thread.querySelectorAll('.aiChips button')) b.disabled = on;
+    refreshAngles();
+    if (!box.value) autoGrow(); /* the placeholder changed */
   }
 
   /* ---- photos ---- */
@@ -405,7 +432,7 @@ export function createAssistantUI(host) {
   });
 
   /* ---- keys: the popup's own; the app's shortcuts never see them ---- */
-  const autoGrow = () => { box.style.height = 'auto'; box.style.height = Math.min(160, box.scrollHeight) + 'px'; };
+  const autoGrow = () => { box.style.height = 'auto'; box.style.height = Math.min(160, Math.max(60, Math.round(pop.clientHeight * 0.25)), box.scrollHeight) + 'px'; }; /* at most a quarter of the popup */
   box.addEventListener('input', autoGrow);
   pop.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
@@ -423,12 +450,13 @@ export function createAssistantUI(host) {
     launcher.setAttribute('aria-expanded', String(open));
     const working = agent.busy && !open;
     if (working) { lIcon.replaceWith(lIcon.__spin || (lIcon.__spin = spinner())); lText.textContent = stText.textContent || 'Working…'; }
-    else { if (lIcon.__spin && lIcon.__spin.parentNode) lIcon.__spin.replaceWith(lIcon); lText.textContent = 'Assistant'; }
+    else { if (lIcon.__spin && lIcon.__spin.parentNode) lIcon.__spin.replaceWith(lIcon); lText.textContent = unseen && !open && ready ? 'Shot ready' : 'Assistant'; }
     lDot.hidden = !(unseen && !open && !agent.busy);
   }
   function tick() {
     const blocked = host.blocked();
     if (blocked && agent.busy) stop(); /* the tour, practice stage or an export takes over the scene: the answer ends here */
+    if (blocked && host.preview) host.preview(null);
     if (blocked && open) { wasBlocked = true; pop.hidden = true; }
     else if (!blocked && wasBlocked) { wasBlocked = false; if (open) { pop.hidden = false; place(); } }
     launcher.disabled = blocked;
@@ -442,6 +470,7 @@ export function createAssistantUI(host) {
     } else if (!ctx.hidden) paintCtx();
     if (host.getModel && document.activeElement !== modelSel && modelSel.value !== host.getModel()) modelSel.value = host.getModel(); /* a pick made in Settings */
     if (thread.querySelector('.aiFt button[data-undo]')) refreshUndo();
+    if (thread.querySelector('.aiAngle')) refreshAngles();
     paintLauncher();
   }
   setInterval(tick, 500);

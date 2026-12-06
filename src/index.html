@@ -568,10 +568,13 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 @media (prefers-reduced-motion:reduce){.aiSpin{animation:none}}
 #assistant{position:fixed;right:4px;bottom:90px;width:328px;max-height:700px;z-index:48;display:flex;flex-direction:column;background:var(--aiPanel);border:1px solid rgba(165,148,255,.55);border-radius:10px;box-shadow:0 24px 60px rgba(0,0,0,.7),0 2px 6px rgba(0,0,0,.45);font-size:13px;line-height:1.45}
 #assistant header{flex:none;display:flex;align-items:center;gap:4px;padding:8px 8px 8px 14px;background:var(--aiBand);border-radius:10px 10px 0 0;border-bottom:2px solid var(--ai)}
-#assistant header b{font-size:15px;font-weight:600;flex:1;color:var(--ai)}
+#assistant header b{font-size:15px;font-weight:600;flex:none;color:var(--ai)}
+#assistant header .aiModel{margin-right:auto}
 #assistant button{min-height:32px}
 #assistant .aiIb{padding:7px;min-width:32px;justify-content:center;display:flex;background:transparent;color:var(--ink2)}
 #assistant .aiIb:hover{background:var(--panel2);color:var(--ink)}
+#assistant .aiHb{display:flex;align-items:center;padding:4px 8px;background:transparent;color:var(--ink2);font-size:12px;white-space:nowrap}
+#assistant .aiHb:hover:not(:disabled){background:var(--panel2);color:var(--ink)}
 .aiStatus{flex:none;display:flex;align-items:center;gap:8px;padding:6px 14px;border-top:1px solid var(--line);color:var(--ink);background:var(--aiTint)}
 .aiStatus .aiTime{margin-left:auto;color:var(--ink2);font-variant-numeric:tabular-nums}
 .aiModel{background:transparent;border:1px solid transparent;color:var(--ink2);padding:4px 4px;border-radius:6px;font-size:12px;cursor:pointer;min-height:32px}
@@ -608,6 +611,19 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiFt{display:flex;gap:6px;padding:0 8px 8px}
 .aiFt button,.aiQuiet{display:flex;align-items:center;gap:6px;padding:4px 9px;background:transparent;color:var(--ink2)}
 .aiFt button:hover:not(:disabled){background:var(--panel2);color:var(--ink)}
+.aiFt .aiPlay{background:var(--ai);border-color:var(--ai);color:#17132b;font-weight:600}
+.aiFt .aiPlay:hover:not(:disabled){background:#b9abff;color:#17132b}
+.aiFt .aiPlay path{fill:currentColor}
+.aiList.ready .aiHd span{color:var(--ok)}
+.aiAngles{display:flex;flex-direction:column;gap:8px;margin:2px 0 8px}
+.aiAngles .aiNote{margin:0}
+.aiAngle{display:flex;gap:10px;padding:6px;border:1px solid var(--line);border-radius:7px;background:#1b1d22;outline:none}
+.aiAngle:hover,.aiAngle:focus-within{border-color:var(--ai)}
+.aiAngle img{width:112px;flex:none;align-self:flex-start;border-radius:4px}
+.aiAngle>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.aiAngle span{color:var(--ink2);font-size:12px;line-height:1.35}
+.aiAngle .aiLine{align-self:flex-start;display:flex;align-items:center;gap:5px;padding:3px 9px;margin-top:3px}
+.aiAngle .aiLine:disabled{opacity:1;color:var(--ok);border-color:transparent;padding-left:0}
 .aiNote{font-size:12px;color:var(--mute);margin:4px 0}
 .aiSys{text-align:center}
 .aiErr{border:1px solid #5a2a2a;background:var(--dangerbg);border-radius:7px;padding:9px 11px;margin:2px 0 8px}
@@ -619,13 +635,11 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiLink:hover{background:transparent;color:var(--ink)}
 .aiPrimary,.aiSend{background:var(--acc);border-color:var(--acc);color:#1b1206;font-weight:600}
 .aiPrimary:hover,.aiSend:hover{background:var(--acc2)}
-.aiComp{flex:none;border-top:1px solid var(--line);padding:10px}
-.aiBox{background:#1a1c20;border:1px solid var(--line2);border-radius:7px;padding:6px 6px 6px 10px}
+.aiComp{flex:none;border-top:1px solid var(--line);padding:8px 10px}
+.aiBox{display:flex;align-items:flex-end;gap:4px;background:#1a1c20;border:1px solid var(--line2);border-radius:7px;padding:3px}
 .aiBox:focus-within{border-color:var(--ink2)}
-.aiText{display:block;width:100%;min-height:38px;max-height:160px;resize:none;border:0;background:transparent;padding:2px 0;outline:none;font:inherit;color:var(--ink);line-height:1.45}
+.aiText{display:block;flex:1;min-width:0;min-height:22px;max-height:160px;align-self:center;resize:none;border:0;background:transparent;padding:5px 2px;outline:none;font:inherit;color:var(--ink);line-height:1.45}
 .aiText::placeholder{color:var(--mute)}
-.aiRow{display:flex;align-items:center;gap:6px;margin-top:4px}
-.aiSp{flex:1}
 .aiSend{padding:5px 8px;min-width:34px;justify-content:center;display:flex}
 .aiStop{display:flex;gap:6px;align-items:center;padding:4px 9px;background:transparent;border-color:var(--line2);color:var(--ink)}
 .aiStop path{fill:currentColor}

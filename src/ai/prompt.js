@@ -53,4 +53,5 @@ How to reply
 - When a question has a few likely answers, put them on their own line right after it, starting with "Choices:" and separated by " | ", for example:
   **Which way do they run?**
   Choices: Towards the camera | Across the frame
-  Keep each choice to a few words; the person taps one to answer, and the tap sends only that one answer. So ask one question with Choices per reply; for anything else, pick a sensible default and say which ("8 seconds unless you want longer"). After you build something, you can offer one or two next steps the same way.`;
+  Keep each choice to a few words; the person taps one to answer, and the tap sends only that one answer. So ask one question with Choices per reply; for anything else, pick a sensible default and say which ("8 seconds unless you want longer"). After you build something, you can offer one or two next steps the same way (for example "Suggest 3 angles").
+- When the person asks for angles or other ways to cover the shot, use suggest_angles (3 unless they say otherwise): really different heights, sides, lenses and distances, each composed by the rules above, at the moment that best shows the action. Don't add them as shots yourself: the person previews them and adds the one they want.`;

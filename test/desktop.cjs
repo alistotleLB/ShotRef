@@ -868,7 +868,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(params))]);
         if (mode.offline) { const e = new Error('Connection error: getaddrinfo ENOTFOUND api.anthropic.com'); return { on: () => {}, abort: () => {}, finalMessage: async () => { throw e; } }; }
         const n = globalThis.__aiCalls.filter(c => c[0] === 'stream').length, cbs = [];
-        const msg = n === 1
+        const msg = n === 1 && mode.first ? mode.first : n === 1
           ? { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Setting it up. ' }, { type: 'tool_use', id: 'tu1', name: 'add_items', input: { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] } }] }
           : { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: mode.reply || 'Rami is in the middle.' }] };
         const evs = [];
@@ -968,7 +968,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const r = await page.evaluate(() => { const L = document.querySelector('#assistant .aiList'); return { list: L.innerText, me: document.querySelector('#assistant .aiMe').innerText, ctx: document.querySelector('#assistant .aiCtx').innerText, chips: [...document.querySelectorAll('#assistant .aiChips button')].map(b => b.textContent), bold: [...document.querySelectorAll('#assistant .aiTxt b')].map(b => b.textContent), imgs: document.querySelectorAll('#assistant .aiAi img').length, txt: document.querySelector('#assistant .aiAi').innerText, undo: !document.querySelector('#assistant .aiFt button[data-undo]').disabled, rami: window.__shotref.state.objects.some(o => o.name === 'Rami'), focus: document.activeElement === document.querySelector('#assistant textarea') }; });
     const h1 = await page.evaluate(() => window.__shotref.history.at);
     ok(r.rami && h1 - h0 === 1, 'did not build in one step: ' + JSON.stringify({ rami: r.rami, steps: h1 - h0 }));
-    ok(/Built/.test(r.list) && /Added Rami/.test(r.list) && /1 change · one undo step/.test(r.list) && r.undo, 'build list: ' + r.list);
+    ok(/Shot ready/.test(r.list) && /Play shot/.test(r.list) && /Added Rami/.test(r.list) && /1 change · one undo step/.test(r.list) && r.undo, 'build list: ' + r.list);
     ok(r.me === 'one man in the middle' && /Shot 1 · Opus 5\.5$/.test(r.ctx), 'message or context line: ' + JSON.stringify([r.me, r.ctx]));
     ok(await page.evaluate(() => document.querySelector('#assistant .aiStatus').hidden), 'the working line stayed after the answer');
     const said = await page.evaluate(() => window.__aiSaid.join(' / '));
@@ -1009,6 +1009,32 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const picked = await page.evaluate(() => window.__shotref.ai.ui && document.querySelector('#assistant .aiModel').value);
     ok(!pick.dis && pick.bg !== 'rgba(0, 0, 0, 0)' && picked === 'claude-sonnet-5-5', 'model list: ' + JSON.stringify([pick, picked]));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: suggested angles show as pictures, pointing at one previews it in the camera picture, and its button adds it as the next shot in one undo step', async () => {
+    const { app, page, errors } = await launch([]);
+    const A = (name, p, lens) => ({ name, why: 'Because ' + name.toLowerCase() + '.', position: p, aim: [0, 1, 0], lens });
+    await app.evaluate(AI_STUB, { first: { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'sa', name: 'suggest_angles', input: { angles: [A('Low and wide', [0, 0.4, 5], 24), A('Long lens from the side', [9, 1.6, 1], 85), A('High overhead', [0, 7, 2], 35)] } }] }, reply: 'Three ways to cover it.' });
+    await page.evaluate(async () => { await window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)); });
+    await page.evaluate(() => { window.__shotref.ai.run('add_items', { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] }); window.__shotref.ai.finish(); window.__shotref.ai.ui().open(); });
+    await page.waitForFunction(() => document.querySelector('#assistant .aiText') && !document.querySelector('#assistant').hidden, null, { timeout: 8000 });
+    await page.evaluate(() => window.__shotref.ai.ui().send('three other angles please'));
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelectorAll('#assistant .aiAngle').length === 3, null, { timeout: 15000 });
+    const r = await page.evaluate(() => [...document.querySelectorAll('#assistant .aiAngle')].map(a => ({ img: a.querySelector('img').src.slice(0, 22), name: a.querySelector('b').textContent, btn: a.querySelector('.aiLine').textContent })));
+    ok(r.every(x => x.img === 'data:image/jpeg;base64' && x.btn === 'Add as Shot 2') && r[1].name === 'Long lens from the side', 'angle rows: ' + JSON.stringify(r));
+    const h0 = await page.evaluate(() => window.__shotref.history.at);
+    await page.hover('#assistant .aiAngle:nth-of-type(1) img');
+    await page.waitForFunction(() => window.__shotref.ai.previewing() === 'Low and wide', null, { timeout: 4000 }).catch(() => {});
+    const pv = await page.evaluate(() => window.__shotref.ai.previewing());
+    await page.hover('#assistant header');
+    const back = await page.evaluate(() => window.__shotref.ai.previewing());
+    ok(pv === 'Low and wide' && back === null, 'pointing should preview and leaving put the camera back: ' + JSON.stringify([pv, back]));
+    await page.click('#assistant .aiAngle:nth-of-type(2) .aiLine');
+    const s = await page.evaluate(() => { const S = window.__shotref; return { shots: S.state.shots.map(x => x.name), p: S.state.camera.base.p, f: S.state.camera.base.f, steps: S.history.at, btns: [...document.querySelectorAll('#assistant .aiAngle .aiLine')].map(b => b.textContent), prev: S.ai.previewing() }; });
+    ok(s.shots.join() === 'Shot 1,Shot 2' && s.p.join() === '9,1.6,1' && s.f === 85 && s.steps === h0 + 1 && s.prev === null, 'adding the angle: ' + JSON.stringify(s));
+    ok(s.btns[1] === 'Added as Shot 2' && s.btns[0] === 'Add as Shot 3' && s.btns[2] === 'Add as Shot 3', 'buttons after adding: ' + JSON.stringify(s.btns));
+    ok(!errors.length, 'page errors: ' + errors.join(' | '));
     await kill(app);
   });
 

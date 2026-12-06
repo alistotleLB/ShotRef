@@ -161,6 +161,17 @@ export const AI_TOOLS = [
     },
   },
   {
+    name: 'suggest_angles',
+    description: 'Offer the person other ways to cover the shot: 2 to 4 still camera angles at the current moment, each with a short name (a few words, such as "Low from behind the car") and why (one line: what it gives the shot). Each is placed like set_camera (position, aim or aim_item, lens, roll). They are shown as pictures the person can preview in the camera picture and add as a new shot themselves; nothing in the scene changes. Use it when they ask for angles or other ways to shoot it. Make the angles really different (height, side, lens, distance), each well composed by the rules in your instructions, and keep the action readable. You get the pictures back; if one is poorly framed, call it again with that one fixed.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        angles: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'object', properties: { name: { type: 'string' }, why: { type: 'string' }, position: V3('x, y, z in metres'), aim: V3('the point it looks at'), aim_item: { type: 'string', description: 'id or name: aim at this item instead of a point' }, lens: { type: 'number' }, roll: { type: 'number', description: 'Dutch angle in degrees' } }, required: ['name', 'position'] } },
+      },
+      required: ['angles'],
+    },
+  },
+  {
     name: 'add_shot',
     description: 'Start another shot of the same action (another camera on the same scene), made the current one. copy true keeps the current camera move; otherwise it starts from the current framing with no move. Then use set_camera or set_camera_move for it.',
     input_schema: { type: 'object', properties: { name: { type: 'string' }, copy: { type: 'boolean' } } },

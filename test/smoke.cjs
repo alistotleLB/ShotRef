@@ -16609,3 +16609,22 @@ check('AI agent: an answer that built is measured before it ends: problems send 
   ok(r.failed.res.ok && r.failed.res.text === 'First answer.' && r.failed.n === 3 && r.failed.len === 4 && r.failed.lastRole === 'assistant', 'a failed follow-up should keep the finished answer and its history: ' + JSON.stringify(r.failed));
   ok(r.scan.length === 1 && /part 1 of its model: a box 3\.0 x 3\.0 x 0\.4 m/.test(r.scan[0]) && /opening left empty/.test(r.scan[0]), 'a person inside a custom model should name its part: ' + JSON.stringify(r.scan));
 });
+
+check('AI suggest_angles: 2 to 4 named still angles come back as pictures with where people land; nothing in the scene or history changes; bad input says why', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.newProject();
+    S.ai.run('add_items', { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] }); S.ai.finish();
+    const h0 = S.history.at, cam0 = JSON.stringify(S.state.camera), shots0 = (S.state.shots || []).length;
+    const ok = S.ai.run('suggest_angles', { angles: [{ name: 'Long side', why: 'Flattens the space.', position: [9, 1.6, 1], aim_item: 'Rami', lens: 85 }, { name: 'Low wide', position: [0, 0.4, 5], aim: [0, 1, 0], lens: 24, roll: 8 }] });
+    const one = S.ai.run('suggest_angles', { angles: [{ name: 'Only', position: [1, 1, 1] }] });
+    const noName = S.ai.run('suggest_angles', { angles: [{ position: [1, 1, 1] }, { name: 'B', position: [2, 1, 1] }] });
+    const self = S.ai.run('suggest_angles', { angles: [{ name: 'A', position: [1, 1, 1], aim: [1, 1, 1] }, { name: 'B', position: [2, 1, 1] }] });
+    return { ok: ok.ok, imgs: ok.content.filter(b => b.type === 'image').length, rami: /2\. Low wide \(24 mm\) - .*Rami: top/.test(ok.text), angles: ok.angles.map(a => [a.name, a.why, a.img.slice(0, 23), a.input.lens, a.input.roll || 0, a.input.aim.length]), changed: ok.changed,
+      same: S.history.at === h0 && JSON.stringify(S.state.camera) === cam0 && (S.state.shots || []).length === shots0, prev: S.ai.previewing(),
+      bad: [one, noName, self].map(x => [x.ok, x.text.slice(0, 60)]) };
+  });
+  ok(r.ok && r.imgs === 2 && r.rami && !r.changed && r.same && r.prev === null, 'angles: ' + JSON.stringify(r));
+  ok(JSON.stringify(r.angles) === JSON.stringify([['Long side', 'Flattens the space.', 'data:image/jpeg;base64,', 85, 0, 3], ['Low wide', '', 'data:image/jpeg;base64,', 24, 8, 3]]), 'angle data: ' + JSON.stringify(r.angles));
+  ok(r.bad.every(b => b[0] === false) && /2 to 4/.test(r.bad[0][1]) && /name/.test(r.bad[1][1]) && /its own position/.test(r.bad[2][1]), 'bad input: ' + JSON.stringify(r.bad));
+});
