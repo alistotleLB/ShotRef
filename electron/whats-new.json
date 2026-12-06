@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.10.0",
+    "items": [
+      "Assistant: describe a scene or drop in a photo, and it builds it for you.",
+      "Angle ideas: the assistant pictures a few camera angles; add the one you like.",
+      "Record from the build view: press R, fly the camera, press R again to keep it.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.9.2",
     "items": [
       "General performance and stability improvements."
