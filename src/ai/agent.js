@@ -56,12 +56,14 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
-    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false, kept = null; /* kept: the finished answer the final check sent back, in case the follow-up fails */
+    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false, kept = null, base = null; /* base: the problems the shot had before this answer changed anything */ /* kept: the finished answer the final check sent back, in case the follow-up fails */
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
     const before = engine.step();
     /* the follow-up after the final check failed or was stopped: the finished answer stands, and the history goes back to it (the
        follow-up's own edits stay in the scene, and the next message shows them as changes) */
-    const out = r => { if (!kept || !live()) return r; msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: kept.text, built }; };
+    /* only when nothing of the follow-up was answered (its note is the last message): the finished answer stands and the note goes. Once
+       the follow-up has run anything, a stop or failure is reported as it is, with the history of what ran */
+    const out = r => { if (!kept || !live() || msgs.length !== kept.len + 1) return r; msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: kept.text, built }; };
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
     let seenBefore0, wholeBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
@@ -108,15 +110,18 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           if (uses.length) msgs.push(notRun(uses, 'the answer had ended.'));
           /* once per answer that built: the whole shot measured as it now stands (no pictures, no request), so the answer never calls a
              shot clean that is not. Problems send the model back once to fix them; its next words replace this answer */
-          const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { return (check() || []).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
+          /* only problems this answer brought in: what the shot already had before it (a pose or tilt the person chose) is not sent back */
+          const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { const had = new Set(base || []); return (check() || []).filter(x => !had.has(x)).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
           if (found.length && live() && !stopping) {
             kept = { len: msgs.length, text: textOf(content) || said.trim(), scene: afterTools };
             msgs.push({ role: 'user', content: [{ type: 'text', text: '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps). Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)' }] });
-            status('checking'); said += '\n';
+            status('checking'); said = ''; /* the next words replace the answer, so the first draft is not their fallback */
             continue;
           }
-          return { ok: true, text: textOf(content) || said.trim(), built };
+          return { ok: true, text: textOf(content) || said.trim() || (kept ? 'I fixed what the final check found.' : ''), built };
         }
+        /* before the first call that could change the shot: what the check would find already (once per answer, and only when it will be checked) */
+        if (check && base == null && !checked && uses.some(u => u.name !== 'look_through_camera' && u.name !== 'look_at_scene' && u.name !== 'suggest_angles')) { try { base = check() || []; } catch (e) { base = []; } }
         const results = [];
         for (const u of uses) {
           status('running', u.name);

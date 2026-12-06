@@ -194,7 +194,7 @@ export function createAssistantUI(host) {
     modelSel.value = host.getModel ? host.getModel() : modelSel.value;
     const name = id => (models.find(m => m.id === id) || {}).name || '';
     const now = agent.model, next = host.getModel ? host.getModel() : null;
-    ctx.textContent = host.contextLine() + (now ? ' · ' + name(now) + (next && next !== now ? ' (' + name(next) + ' from the next new chat)' : '') : '');
+    ctx.textContent = host.contextLine() + (now && next && next !== now ? ' · ' + name(now) + ' here, ' + name(next) + ' from the next new chat' : ''); /* the header's select already names the model */
   }
   function meBubble(text, img) {
     const b = el('div.aiMe', null, img ? el('img', { src: img.url, alt: 'Your photo' }) : null);
@@ -248,6 +248,12 @@ export function createAssistantUI(host) {
       u.dataset.undo = '1'; u._step = step;
       L.ft.append(u);
     }
+    /* a clean build: the result and its actions first, the changes one click away (a failure that was never fixed keeps the list open) */
+    if (!stopped && res.built && !L.ol.querySelector('li.bad')) {
+      L.ol.hidden = true;
+      const more = el('button.aiQuiet.aiMore', { type: 'button', 'aria-expanded': 'false', on: { click: () => { L.ol.hidden = !L.ol.hidden; more.setAttribute('aria-expanded', String(!L.ol.hidden)); more.textContent = L.ol.hidden ? 'Changes' : 'Hide changes'; } } }, 'Changes');
+      L.ft.append(more);
+    }
     L.ft.hidden = !L.ft.childElementCount; refreshUndo();
   }
   /* suggest_angles: a row per angle (its picture, name and why). Pointing at a row (or focusing it) shows it in the camera picture; only its
@@ -256,8 +262,8 @@ export function createAssistantUI(host) {
     const rows = angles.map(a => {
       const add = el('button.aiLine', { type: 'button', on: { click: () => {
         if (agent.busy || add.dataset.added) return;
-        const nm = host.addAngle(a); if (!nm) return;
-        add.dataset.added = '1'; add.disabled = true; add.replaceChildren(icon('tick'), 'Added as ' + nm); refreshAngles();
+        const got = host.addAngle(a); if (!got) return;
+        add.dataset.added = got.id || '1'; add.disabled = true; add.replaceChildren(icon('tick'), 'Added as ' + got.name); refreshAngles();
       } } });
       const pv = () => { if (!agent.busy) host.preview({ ...a.pose, name: a.name }); }, off = e => { if (!e.relatedTarget || !row.contains(e.relatedTarget)) host.preview(null); };
       const row = el('div.aiAngle', { tabindex: '0', 'aria-label': a.name + (a.why ? '. ' + a.why : '') + '. Preview in the camera picture', on: { mouseenter: pv, focusin: pv, mouseleave: off, focusout: off } },
@@ -269,6 +275,7 @@ export function createAssistantUI(host) {
   }
   function refreshAngles() {
     const nm = host.nextShotName ? host.nextShotName() : 'a new shot';
+    for (const b of thread.querySelectorAll('.aiAngle .aiLine')) if (b.dataset.added && host.hasShot && !host.hasShot(b.dataset.added)) delete b.dataset.added; /* that shot was undone: it can be added again */
     for (const b of thread.querySelectorAll('.aiAngle .aiLine')) if (!b.dataset.added) { b.disabled = agent.busy; const t = 'Add as ' + nm; if (b.textContent !== t) b.textContent = t; }
   }
   function refreshUndo() {
@@ -328,13 +335,18 @@ export function createAssistantUI(host) {
     const pre = el('div.aiTxt', { hidden: true }); turn.append(pre);
     let cur = pre, buf = '', L = null, lastSt = null, before = null;
     run = { get count() { return L ? L.done : 0; } };
-    const n0 = agent.messages.length, proj = project;
+    const n0 = agent.messages.length, proj = project, live0 = () => turn.isConnected;
     setBusy(true); scroll();
     const images = img ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.b64 } }] : undefined;
     if (img && host.reference) host.reference(img.url); /* look_through_camera can lay it over the frame */
     const res = await agent.ask(text || 'Build a scene from this photo.', {
       images,
-      onStatus: (st, name) => { if (st === 'resumed') { if (!before) return; [st, name] = before; before = null; } else if (st === 'quiet') before = before || lastSt; else lastSt = [st, name]; /* back from a quiet spell: what it was doing before */
+      onStatus: (st, name) => {
+        if (st === 'checking' && live0()) { /* the finished shot is being fixed: the draft answer is superseded (the build list stays) */
+          for (const b of turn.querySelectorAll('.aiTxt')) b.remove();
+          cur = el('div.aiTxt', { hidden: true }); turn.append(cur); buf = '';
+        }
+        if (st === 'resumed') { if (!before) return; [st, name] = before; before = null; } else if (st === 'quiet') before = before || lastSt; else lastSt = [st, name]; /* back from a quiet spell: what it was doing before */
         stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
       onText: d => { buf += d; paintText(cur, buf, true); scroll(); },
       onTool: (name, r) => {
@@ -396,7 +408,8 @@ export function createAssistantUI(host) {
     if (on && host.preview) host.preview(null);
     btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on;
     btnNew.title = on ? 'New chat (after this answer)' : 'New chat';
-    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice' : 'Describe a scene or drop a photo';
+    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice' : thread.querySelector('.aiList') ? 'Ask for a change to this shot' : 'Describe a scene or drop a photo';
+    paintSend();
     for (const b of thread.querySelectorAll('.aiChips button')) b.disabled = on;
     refreshAngles();
     if (!box.value) autoGrow(); /* the placeholder changed */
@@ -418,8 +431,8 @@ export function createAssistantUI(host) {
     } catch (e) { if (my === photoSeq) host.toast('Couldn\'t read that photo.', null, 'bad'); }
     finally { if (my === photoSeq) { decoding = false; btnSend.disabled = false; } }
   }
-  function restorePending(img) { pending = img; att.replaceChildren(el('img', { src: img.url, alt: '' }), el('span.aiNote', { text: img.name || 'photo' }), el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x'))); att.hidden = false; }
-  function clearPending() { pending = null; photoSeq++; decoding = false; btnSend.disabled = false; att.hidden = true; att.replaceChildren(); }
+  function restorePending(img) { pending = img; setTimeout(paintSend, 0); att.replaceChildren(el('img', { src: img.url, alt: '' }), el('span.aiNote', { text: img.name || 'photo' }), el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x'))); att.hidden = false; }
+  function clearPending() { pending = null; setTimeout(paintSend, 0); photoSeq++; decoding = false; btnSend.disabled = false; att.hidden = true; att.replaceChildren(); }
   file.addEventListener('change', () => { takePhoto(file.files && file.files[0]); file.value = ''; });
   const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
   pop.addEventListener('dragover', e => { if (!hasFiles(e) || view !== 'chat') return; e.preventDefault(); e.stopPropagation(); drop.hidden = false; });
@@ -432,7 +445,9 @@ export function createAssistantUI(host) {
   });
 
   /* ---- keys: the popup's own; the app's shortcuts never see them ---- */
-  const autoGrow = () => { box.style.height = 'auto'; box.style.height = Math.min(160, Math.max(60, Math.round(pop.clientHeight * 0.25)), box.scrollHeight) + 'px'; }; /* at most a quarter of the popup */
+  const paintSend = () => btnSend.classList.toggle('idle', !box.value.trim() && !pending); /* Send stays quiet until there is something to send */
+  const autoGrow = () => { paintSend(); box.style.height = 'auto'; box.style.height = Math.min(160, Math.max(60, Math.round(pop.clientHeight * 0.25)), box.scrollHeight) + 'px'; }; /* at most a quarter of the popup */
+  paintSend();
   box.addEventListener('input', autoGrow);
   pop.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();

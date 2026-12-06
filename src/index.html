@@ -98,7 +98,7 @@ button.icon svg,.ib svg,.tp svg{width:17px;height:17px;stroke:currentColor;fill:
 #tip{position:fixed;left:0;top:0;z-index:65;max-width:calc(100vw - 12px);width:max-content;background:var(--bg);color:#e7e9ec;border:1px solid var(--line2);font-size:12px;font-weight:400;line-height:1.35;padding:4px 8px;border-radius:6px;pointer-events:none;visibility:hidden}
 #tip.show{visibility:visible}
 #pipFrame{border:1.5px solid var(--acc);border-radius:3px;pointer-events:auto;cursor:pointer;box-shadow:0 4px 22px rgba(0,0,0,.5)}
-#pipFrame span{position:absolute;left:6px;top:4px;font-size:12px;font-weight:700;color:var(--acc2);text-shadow:0 1px 2px #000;letter-spacing:.5px}
+#pipFrame span{position:absolute;left:6px;top:4px;max-width:calc(100% - 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:700;color:var(--acc2);text-shadow:0 1px 2px #000;letter-spacing:.5px}
 #camFrame{border:1px solid rgba(255,255,255,.25)}
 #camFrame svg{position:absolute;inset:0;width:100%;height:100%}
 .plateImg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;display:none}
@@ -608,7 +608,8 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiList li .aiWhy{flex-basis:100%;padding-left:22px;color:var(--ink2);font-size:12px;line-height:1.35;overflow-wrap:anywhere}
 .aiList li.fixed{color:var(--ink2)}
 .aiList li.fixed svg{color:var(--mute)}
-.aiFt{display:flex;gap:6px;padding:0 8px 8px}
+.aiFt{display:flex;flex-wrap:wrap;gap:6px;padding:0 8px 8px}
+.aiFt button{flex:none;white-space:nowrap}
 .aiFt button,.aiQuiet{display:flex;align-items:center;gap:6px;padding:4px 9px;background:transparent;color:var(--ink2)}
 .aiFt button:hover:not(:disabled){background:var(--panel2);color:var(--ink)}
 .aiFt .aiPlay{background:var(--ai);border-color:var(--ai);color:#17132b;font-weight:600}
@@ -621,7 +622,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiAngle:hover,.aiAngle:focus-within{border-color:var(--ai)}
 .aiAngle img{width:112px;flex:none;align-self:flex-start;border-radius:4px}
 .aiAngle>div{display:flex;flex-direction:column;gap:3px;min-width:0}
-.aiAngle span{color:var(--ink2);font-size:12px;line-height:1.35}
+.aiAngle span{color:var(--ink2);font-size:12px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .aiAngle .aiLine{align-self:flex-start;display:flex;align-items:center;gap:5px;padding:3px 9px;margin-top:3px}
 .aiAngle .aiLine:disabled{opacity:1;color:var(--ok);border-color:transparent;padding-left:0}
 .aiNote{font-size:12px;color:var(--mute);margin:4px 0}
@@ -635,6 +636,8 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiLink:hover{background:transparent;color:var(--ink)}
 .aiPrimary,.aiSend{background:var(--acc);border-color:var(--acc);color:#1b1206;font-weight:600}
 .aiPrimary:hover,.aiSend:hover{background:var(--acc2)}
+.aiSend.idle{background:transparent;border-color:var(--line2);color:var(--ink2)}
+.aiFt .aiMore{margin-left:auto}
 .aiComp{flex:none;border-top:1px solid var(--line);padding:8px 10px}
 .aiBox{display:flex;align-items:flex-end;gap:4px;background:#1a1c20;border:1px solid var(--line2);border-radius:7px;padding:3px}
 .aiBox:focus-within{border-color:var(--ink2)}

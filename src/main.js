@@ -8932,6 +8932,10 @@ const AI_SCAN_WORK = 150000, AI_SCAN_MAX = 4000, AI_CAR_GRIP = 8, AI_PAN_WIDTHS 
 const AI_WHIP = [0.4, 0.8, 2.5]; /* a pan this short (s) is a whip; so is one up to this long (s) that is committed: over this many frame widths a second at its fastest */
 const AI_RANK = { camera: 0, overlap: 1, subject: 2, framing: 3, lead: 3, eyeline: 3, move: 4, cammove: 4, jump: 4, frame: 5, note: 5 };
 function aiScanShot() {
+  const pv = aiPreview; aiPreview = null; /* the shot as it is, never a pointed-at angle */
+  try { return aiScanShotNow(); } finally { aiPreview = pv; if (pv) { prepRenderCam(T); requestRender(); } }
+}
+function aiScanShotNow() {
   const E = lastT(), fps = state.settings.fps || 30, frames = Math.max(1, Math.round(E * fps));
   const stride = Math.max(1, Math.ceil(frames / Math.max(240, Math.min(AI_SCAN_MAX, Math.floor(AI_SCAN_WORK / Math.max(20, state.objects.length))))));
   const n = Math.max(2, Math.ceil(frames / stride) + 1), dt = E / (n - 1) || 1 / fps, every = stride === 1;
@@ -9091,7 +9095,7 @@ function aiScanShot() {
       for (const s of sol) {
         if (!s.still) { s.g.updateMatrixWorld(true); s.gi.copy(s.g.matrixWorld).invert(); s.c.copy(s.c0).applyMatrix4(s.g.matrixWorld); s.rect = null; }
         const reach = (s.r + 1.6) * (s.r + 1.6);
-        for (let k = 0; k < ppl.length; k++) { if (pts[k][0].distanceToSquared(s.c) > reach) continue; let pi = 0; for (const w of pts[k]) if ((pi = inside(s, w))) break; if (pi) flag(ppl[k].id + '>' + s.o.id, t, 'overlap', ppl[k].name + ' is inside ' + s.o.name + partWords(s, pi)); }
+        for (let k = 0; k < ppl.length; k++) { if (pts[k][0].distanceToSquared(s.c) > reach) continue; let pi = 0; for (const w of pts[k]) if ((pi = inside(s, w))) break; if (pi) flag(ppl[k].id + '>' + s.o.id + (partWords(s, pi) ? '#' + pi : ''), t, 'overlap', ppl[k].name + ' is inside ' + s.o.name + partWords(s, pi)); }
         if (s.o.id !== mount && inside(s, cam.position)) flag('cam>' + s.o.id, t, 'camera', 'The camera is inside ' + s.o.name + ' (fine if it is meant to film from inside)');
       }
       for (const pp of ppl) if (pp.id !== mount && pb.get(pp.id).clone().expandByScalar(0.1).containsPoint(cam.position)) flag('cam>' + pp.id, t, 'camera', 'The camera passes through ' + pp.name + ': move its path round them');
@@ -9289,7 +9293,7 @@ addEventListener('pointerdown', e => { if (aiPreview && !aiAngleDraw && !(e.targ
 function aiPreviewSet(v) {
   const next = v && Array.isArray(v.p) && Array.isArray(v.tg) ? { p: v.p.slice(), tg: v.tg.slice(), f: v.f, roll: v.roll || 0, name: String(v.name || '') } : null;
   if (!next && !aiPreview) return;
-  aiPreview = next; $('#pipFrame span').textContent = next ? 'PREVIEW' : 'CAMERA';
+  aiPreview = next; $('#pipFrame span').textContent = next ? 'PREVIEW \u00b7 ' + next.name : 'CAMERA';
   prepRenderCam(T); requestRender();
 }
 /* the shot an angle would become ("Shot 3"), as add_shot names it */
@@ -9298,14 +9302,15 @@ const aiNextShotName = () => { const used = new Set((state.shots || []).map(s =>
 function aiAddAngle(a) {
   if (aiAgent.busy || !a || !a.input) return null;
   aiPreviewSet(null);
+  if (snapshot() !== hist[hi]) changed(true); /* a hand edit still waiting for its step (a lens wheel settles after 350 ms) gets its own first */
   const r1 = aiEngine.run('add_shot', {});
   if (!r1.ok) { aiEngine.finish(); toast(r1.text, null, 'bad'); return null; }
   const r2 = aiEngine.run('set_camera', a.input);
   aiEngine.finish();
-  const nm = (activeShot() || {}).name || '';
-  if (!r2.ok) { toast('Added ' + nm + ', but its camera could not be placed: ' + r2.text, null, 'bad'); return nm; }
-  toast(nm + ' added', 2500, 'ok');
-  return nm;
+  const sh = activeShot() || {}, nm = sh.name || '';
+  if (!r2.ok) toast('Added ' + nm + ', but its camera could not be placed: ' + r2.text, null, 'bad');
+  else toast(nm + ' added', 2500, 'ok');
+  return { name: nm, id: sh.id };
 }
 let aiCommitLater = false; /* an answer's edits waiting for the practice stage or an export to end (aiCommitNow) */
 const aiEngine = createEngine({
@@ -9363,7 +9368,7 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
   models: AI_MODELS, getModel: () => pref('aiModel'), setModel: v => { if (AI_MODELS.some(m => m.id === v)) setPref('aiModel', v); },
   reference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; },
   play: () => { if (isStill() || exporting) return; setTime(0); if (!playing) $('#bPlay').click(); },
-  preview: v => aiPreviewSet(v), addAngle: a => aiAddAngle(a), nextShotName: aiNextShotName,
+  preview: v => aiPreviewSet(v), addAngle: a => aiAddAngle(a), nextShotName: aiNextShotName, hasShot: id => !!(state.shots || []).some(x => x.id === id),
   contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
   projectKey: () => platform.getDoc(),
   blocked: () => !!(tourActive() || practicing || exporting || rec),

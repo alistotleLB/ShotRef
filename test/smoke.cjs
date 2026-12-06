@@ -16584,7 +16584,7 @@ check('AI agent: an answer that built is measured before it ends: problems send 
         if (build && round === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'b1', name: 'add_items', input: { items: [{ type: 'box', x: 2, z: 2 }] } }] } };
         return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Answer ' + round + ': it plays cleanly.' }] } };
       };
-      const ag = S.ai.agentWith(send, { check: () => { checks++; return problems; } });
+      const ag = S.ai.agentWith(send, { check: () => (++checks === 1 ? [] : problems) }); /* the first call is the shot before the answer changed it */
       const res = await ag.ask('build it');
       const last = seen[seen.length - 1], note = last[last.length - 1];
       return { text: res.text, requests: seen.length, checks, note: note.role === 'user' ? JSON.stringify(note.content) : '' };
@@ -16593,7 +16593,7 @@ check('AI agent: an answer that built is measured before it ends: problems send 
     const clean = await run([], true), talk = await run(['never asked'], false);
     /* the follow-up fails: the finished answer stands, and the history goes back to it */
     let n = 0;
-    const ag = S.ai.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'f1', name: 'add_items', input: { items: [{ type: 'box', x: 3, z: 3 }] } }] } } : n === 2 ? { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'First answer.' }] } } : { ok: false, code: 'offline', error: 'offline' }), { check: () => ['a problem'] });
+    const ag = S.ai.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'f1', name: 'add_items', input: { items: [{ type: 'box', x: 3, z: 3 }] } }] } } : n === 2 ? { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'First answer.' }] } } : { ok: false, code: 'offline', error: 'offline' }), { check: (() => { let k = 0; return () => (++k === 1 ? [] : ['a problem']); })() });
     const fr = await ag.ask('build'), failed = { res: fr, n, len: ag.messages.length, lastRole: ag.messages[ag.messages.length - 1].role };
     /* the real check, on a person standing inside a custom model's solid part: the part is named */
     S.ai.run('make_model', { name: 'Gate', category: 'Buildings', parts: [{ shape: 'box', size: [3, 3, 0.4], position: [0, 1.5, 0], color: '#666666' }] });
@@ -16601,10 +16601,20 @@ check('AI agent: an answer that built is measured before it ends: problems send 
     S.ai.run('add_items', { items: [{ type: 'custom', model_id: kit, x: 0, z: 0, name: 'Gate' }, { type: 'person', x: 0, z: 0, name: 'Bea' }] });
     S.ai.finish();
     const scan = S.ai.scan().map(f => f.text).filter(t => /Bea is inside Gate/.test(t));
-    return { bad, clean, talk, scan, failed };
+    /* a problem the shot already had before the answer is not sent back */
+    let m = 0;
+    const ag2 = S.ai.agentWith(async () => (++m === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'g1', name: 'add_items', input: { items: [{ type: 'box', x: 4, z: 4 }] } }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Added a box.' }] } }), { check: () => ['Ana has their back to the camera for the whole shot'] });
+    const old = await ag2.ask('add a box'); const kept = { ok: old.ok, n: m };
+    /* the follow-up ran a fix and then failed: reported as it is, with what ran kept in the history */
+    let q = 0;
+    const ag3 = S.ai.agentWith(async () => (++q === 1 || q === 3 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'h' + q, name: 'add_items', input: { items: [{ type: 'box', x: q, z: 5 }] } }] } } : q === 2 ? { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'All clean.' }] } } : { ok: false, code: 'offline', error: 'offline' }), { check: (() => { let k = 0; return () => (++k === 1 ? [] : ['a problem']); })() });
+    const half = await ag3.ask('build'); const fix = { ok: half.ok, code: half.code, built: half.built, len: ag3.messages.length, q };
+    return { bad, clean, talk, scan, failed, kept, fix };
   });
-  ok(r.bad.requests === 3 && r.bad.checks === 1 && /knees/.test(r.bad.note) && /replaces the one above/.test(r.bad.note) && r.bad.text === 'Answer 3: it plays cleanly.', 'problems should send the model back once, and its next answer replaces the first: ' + JSON.stringify(r.bad));
-  ok(r.clean.requests === 2 && r.clean.checks === 1, 'a clean shot should cost no extra request: ' + JSON.stringify(r.clean));
+  ok(r.kept.ok && r.kept.n === 2, 'a problem the shot already had should not send the model back: ' + JSON.stringify(r.kept));
+  ok(!r.fix.ok && r.fix.code === 'offline' && r.fix.built && r.fix.q === 4 && r.fix.len === 7, 'a follow-up that ran a fix and then failed should say so and keep its history: ' + JSON.stringify(r.fix));
+  ok(r.bad.requests === 3 && r.bad.checks === 2 && /knees/.test(r.bad.note) && /replaces the one above/.test(r.bad.note) && r.bad.text === 'Answer 3: it plays cleanly.', 'problems should send the model back once, and its next answer replaces the first: ' + JSON.stringify(r.bad));
+  ok(r.clean.requests === 2 && r.clean.checks === 2, 'a clean shot should cost no extra request: ' + JSON.stringify(r.clean));
   ok(r.talk.requests === 1 && r.talk.checks === 0, 'an answer that built nothing is not checked: ' + JSON.stringify(r.talk));
   ok(r.failed.res.ok && r.failed.res.text === 'First answer.' && r.failed.n === 3 && r.failed.len === 4 && r.failed.lastRole === 'assistant', 'a failed follow-up should keep the finished answer and its history: ' + JSON.stringify(r.failed));
   ok(r.scan.length === 1 && /part 1 of its model: a box 3\.0 x 3\.0 x 0\.4 m/.test(r.scan[0]) && /opening left empty/.test(r.scan[0]), 'a person inside a custom model should name its part: ' + JSON.stringify(r.scan));
