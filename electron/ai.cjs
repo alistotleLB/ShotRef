@@ -95,7 +95,8 @@ function cleanRequest(req) {
     .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
   if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
   const model = Object.prototype.hasOwnProperty.call(MODELS, req.model) ? req.model : MODEL;
-  return { system, messages, tools, model };
+  const effort = ['low', 'medium', 'high'].includes(req.effort) ? req.effort : 'high'; /* high unless asked (scripts/ai-effort.cjs compares) */
+  return { system, messages, tools, model, effort };
 }
 
 const running = new Map(); /* id -> stream (for cancel) */
@@ -111,7 +112,7 @@ async function send(sender, id, req) {
   try { body = cleanRequest(req); } catch (e) { return { ok: false, code: 'request', error: 'The request was not valid (' + e.message + ').' }; }
   const params = {
     model: body.model, max_tokens: MAX_TOKENS,
-    ...MODELS[body.model], output_config: { effort: 'high' },
+    ...MODELS[body.model], output_config: { effort: body.effort },
     betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
     cache_control: { type: 'ephemeral' },
     /* one fixed breakpoint after the system prompt (tools come before it, so both are cached and shared by every chat), plus the automatic one for the conversation's tail */
