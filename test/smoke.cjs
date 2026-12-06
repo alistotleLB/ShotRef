@@ -17295,3 +17295,226 @@ check('AI scan: a crowd of 150 people, half of them walking, is scanned in about
   ok(r.n >= 150 && r.ms < 550, 'a 150-person scan took ' + Math.round(r.ms) + ' ms: ' + JSON.stringify(r));
   noErrors(p);
 }, { serial: true });
+
+check('AI engine fixes: a car\'s top moves its riders and its dashcam, a new height or body keeps a point of view at the eyes, lenses stop at 300 mm, and a move keeps focus per key', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, ob = n => S.state.objects.find(o => o.name === n), out = {};
+    A.run('add_items', { items: [{ type: 'car', name: 'Cab', x: 0, z: 0 }, { type: 'person', name: 'Ann', x: 5, z: 5 }, { type: 'person', name: 'Bo', x: -5, z: 5 }] });
+    A.run('seat_person', { person: 'Bo', on: 'Cab', pose: 'drive' });
+    out.mount = A.run('mount_camera', { on: 'Cab' }).ok;
+    const y0 = ob('Bo').base.p[1], c0 = S.state.camera.base.p[1];
+    out.conv = A.run('change_items', { items: [{ id: 'Cab', convertible: true }] }).ok;
+    out.riderDy = ob('Bo').base.p[1] - y0; out.camDy = S.state.camera.base.p[1] - c0;
+    A.finish(); out.spotCar = S.state.camera.mountSpot;
+    A.run('mount_camera', { on: 'Ann' });
+    const e0 = S.state.camera.base.p[1];
+    A.run('change_items', { items: [{ id: 'Ann', height: 2.0 }] }); out.eyeUp = S.state.camera.base.p[1] - e0;
+    A.run('change_items', { items: [{ id: 'Ann', body: 'child' }] }); out.eyeChild = S.state.camera.base.p[1];
+    A.finish(); out.spotEyes = S.state.camera.mountSpot;
+    out.long = A.run('set_camera', { position: [0, 1.6, 8], aim: [0, 1, 0], lens: 600 }).ok; out.f = S.state.camera.base.f;
+    A.run('set_camera', { position: [0, 1.6, 8], aim: [0, 1, 0], lens: 2 }); out.f2 = S.state.camera.base.f;
+    A.run('set_camera_move', { keys: [{ t: 0, position: [0, 1.6, 8], aim: [0, 1, 0] }, { t: 3, position: [0, 1.6, 4], aim: [0, 1, 0], lens: 400 }] });
+    out.fds = S.state.camera.keys.map(k => k.fd); out.kf = S.state.camera.keys.map(k => k.f);
+    A.finish();
+    return out;
+  });
+  ok(r.mount && r.conv && Math.abs(r.riderDy - 0.22) < 0.02, 'the driver should move up with the open top\'s higher seat: ' + JSON.stringify(r));
+  ok(Math.abs(r.camDy + 0.02) < 0.005 && r.spotCar === 'dash', 'the dashcam should move with the open top\'s dashboard and stay on it: ' + JSON.stringify(r));
+  ok(r.eyeUp > 0.15 && r.eyeChild < 1.4 && r.spotEyes === 'eyes', 'a point of view should stay at the eyes through height and body changes: ' + JSON.stringify(r));
+  ok(r.long && r.f === 300 && r.f2 === 8 && r.kf[1] === 300, 'lenses should be held to 8 to 300 mm: ' + JSON.stringify(r));
+  ok(r.fds.length === 2 && Math.abs(r.fds[0] - 8.02) < 0.05 && Math.abs(r.fds[1] - 4.04) < 0.05, 'each key keeps its focus distance: ' + JSON.stringify(r.fds));
+  noErrors(p);
+});
+
+check('AI mount_camera: a person\'s eyes, a van\'s dashboard on another lens, a ride from where the camera is, and off again, in one undo step; things that cannot carry it are refused', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, c = () => S.state.camera, W = t => S.evalCam(t).p.map(v => Math.round(v * 100) / 100), out = {};
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 4, z: 4 }, { type: 'van', name: 'Truck', x: 0, z: -10 }, { type: 'chair', name: 'Seat', x: -4, z: 0 }] });
+    A.finish(); const h0 = S.history.at;
+    out.eyes = A.run('mount_camera', { on: 'Ann' }); out.e = [c().mount === S.state.objects.find(o => o.name === 'Ann').id, c().mountSpot, c().base.f];
+    out.wrong = A.run('mount_camera', { on: 'Ann', spot: 'dashboard' });
+    out.chair = A.run('mount_camera', { on: 'Seat' });
+    out.dash = A.run('mount_camera', { on: 'Truck', lens: 35 }); out.d = [c().mountSpot, c().base.f];
+    out.freeText = A.run('set_camera', { position: [3, 1.2, 2], aim: [3, 1.2, 10] }).text; out.free = c().mount;
+    out.ride = A.run('mount_camera', { on: 'Truck', spot: 'ride' }); out.r = [c().mountSpot, W(0)];
+    A.run('set_path', { id: 'Truck', points: [{ t: 0, x: 0, z: -10 }, { t: 4, x: 0, z: 0 }] });
+    out.rode = W(4);
+    S.setT(4);
+    out.off = A.run('mount_camera', { on: 'none' }); out.o = [c().mount, W(4), W(0)];
+    out.again = A.run('mount_camera', { on: 'none' });
+    A.finish(); out.steps = S.history.at - h0;
+    S.setT(0);
+    return out;
+  });
+  ok(r.eyes.ok && r.e[0] && r.e[1] === 'eyes' && r.e[2] === 24 && /eyes/.test(r.eyes.say), 'on Ann\'s eyes: ' + JSON.stringify([r.eyes, r.e]));
+  ok(!r.wrong.ok && /spot "eyes"/.test(r.wrong.text) && !r.chair.ok && /cannot carry the camera.*person, car, van/.test(r.chair.text), 'refusals: ' + r.wrong.text + ' | ' + r.chair.text);
+  ok(r.dash.ok && r.d[0] === 'dash' && r.d[1] === 35 && /shakes with the road/.test(r.dash.text) && r.free === null && /It was mounted on Truck: it is free now/.test(r.freeText), 'the dashcam, then placing the camera says it came off: ' + JSON.stringify([r.dash, r.d, r.freeText]));
+  ok(r.ride.ok && r.r[0] === null && JSON.stringify(r.r[1]) === '[3,1.2,2]' && Math.abs(r.rode[2] - 12) < 0.05 && Math.abs(r.rode[0] - 3) < 0.05, 'a ride keeps its place and travels with the van: ' + JSON.stringify([r.r, r.rode]));
+  ok(r.off.ok && r.o[0] === null && JSON.stringify(r.o[1]) === JSON.stringify(r.rode) && !r.again.changed && /not mounted/.test(r.again.text), 'off keeps the camera where it is: ' + JSON.stringify([r.off, r.o, r.again]));
+  ok(r.steps === 1, 'one undo step: ' + r.steps);
+  noErrors(p);
+});
+
+check('AI camera rig: look_at locks on, follow carries the camera along, lag is set, and look_at, follow or lag alone leave the camera where it is in the picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, c = () => S.state.camera, R = v => v.map(x => Math.round(x * 100) / 100), out = {};
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] });
+    A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 0 }, { t: 4, x: 0, z: -8 }], pose: 'walk' });
+    out.set = A.run('set_camera', { position: [4, 1.6, 4], look_at: 'Ann', follow: true, lag: 0.6 });
+    out.a = [c().lookAtId === S.state.objects.find(o => o.name === 'Ann').id, c().follow, c().lag, R(S.evalCam(0).p), R(S.evalCam(4).p), Math.round(S.evalCam(4).tg[2])];
+    out.noSubj = A.run('set_camera', { position: [4, 1.6, 4], follow: true });
+    const base = JSON.stringify(c().base);
+    out.lag = A.run('set_camera', { lag: 1.2 }); out.b = [c().lag, JSON.stringify(c().base) === base, c().follow];
+    S.setT(2); const before = S.evalCam(2);
+    out.drop = A.run('set_camera', { look_at: '' }); const after = S.evalCam(2);
+    out.c = [c().lookAtId, c().follow, R(before.p), R(after.p), R(before.tg), R(after.tg)];
+    S.setT(0);
+    A.run('set_camera_move', { keys: [{ t: 0, position: [4, 1.6, 4] }, { t: 4, position: [4, 1.6, -4] }], look_at: 'Ann' });
+    out.k = c().keys.map(k => Math.round(k.tg[2])).concat(c().lookAtId ? 1 : 0);
+    A.finish();
+    return out;
+  });
+  ok(r.set.ok && r.a[0] && r.a[1] === true && r.a[2] === 0.6 && JSON.stringify(r.a[3]) === '[4,1.6,4]' && JSON.stringify(r.a[4]) === '[4,1.6,-4]' && r.a[5] === -8, 'lock-on and follow: ' + JSON.stringify([r.set, r.a]));
+  ok(!r.noSubj.ok && /follow needs look_at/.test(r.noSubj.text), 'follow without a subject: ' + r.noSubj.text);
+  ok(r.lag.ok && r.b[0] === 1.2 && r.b[1] && r.b[2] === true, 'lag alone changes only the lag: ' + JSON.stringify([r.lag, r.b]));
+  ok(r.drop.ok && r.c[0] === null && r.c[1] === false && JSON.stringify(r.c[2]) === JSON.stringify(r.c[3]) && JSON.stringify(r.c[4]) === JSON.stringify(r.c[5]), 'dropping the subject keeps the picture: ' + JSON.stringify([r.drop, r.c]));
+  ok(JSON.stringify(r.k) === '[0,-8,1]', 'keys without an aim aim at the look_at item where it is then: ' + JSON.stringify(r.k));
+  noErrors(p);
+});
+
+check('AI camera_feel and set_focus: handheld and natural motion amounts, depth of field on an item, back to the aim, off, and a rack focus by key; other styles are named', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, c = () => S.state.camera, out = {};
+    out.feel = A.run('camera_feel', { handheld: 0.5, natural: 3 }); out.fv = [c().shake, c().natural];
+    out.none = A.run('camera_feel', {});
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'person', name: 'Bo', x: 0, z: -6 }, { type: 'box', name: 'Back', x: 0, z: 12 }] });
+    A.run('set_camera', { position: [0, 1.6, 6], aim: [0, 1, 0] });
+    out.on = A.run('set_focus', { focus_on: 'Bo', fstop: 1.4 }); out.d = JSON.parse(JSON.stringify(c().dof)); out.fd = c().base.fd;
+    out.behind = A.run('set_focus', { focus_on: 'Back' });
+    out.aim = A.run('set_focus', { focus_on: 'aim' }); out.auto = c().dof.auto;
+    out.off = A.run('set_focus', { on: false }); out.offOn = c().dof.on;
+    out.rack = A.run('set_camera_move', { keys: [{ t: 0, position: [0, 1.6, 6], aim: [0, 1, -3], focus_on: 'Ann' }, { t: 2, position: [0, 1.6, 6] }, { t: 4, position: [0, 1.6, 6], focus_on: 'Bo' }] });
+    out.rd = [c().keys.map(k => Math.round(k.fd)), c().dof.on, c().dof.auto];
+    S.state.settings.style = 'depth';
+    out.style = A.run('set_focus', { fstop: 2 });
+    out.text = A.sceneText().split('\n').find(l => l.startsWith('Focus:'));
+    A.finish();
+    return out;
+  });
+  ok(r.feel.ok && r.fv[0] === 0.5 && r.fv[1] === 2 && !r.none.ok, 'camera feel: ' + JSON.stringify([r.feel, r.fv, r.none.text]));
+  ok(r.on.ok && r.d.on && !r.d.auto && r.d.fstop === 1.4 && Math.abs(r.fd - 12) < 0.3, 'focus on Bo: ' + JSON.stringify([r.on, r.d, r.fd]));
+  ok(!r.behind.ok && /behind the camera/.test(r.behind.text) && r.aim.ok && r.auto === true && r.off.ok && r.offOn === false, 'behind, aim and off: ' + JSON.stringify([r.behind.text, r.auto, r.offOn]));
+  ok(r.rack.ok && JSON.stringify(r.rd) === '[[6,6,12],true,false]' && /Focus by key/.test(r.rack.text), 'a rack focus by key: ' + JSON.stringify([r.rack, r.rd]));
+  ok(r.style.ok && /shaded and clay/.test(r.style.text) && /focus distance by key 0 s 6 m .* 4 s 1[12][.\d]* m .*not shown in the depth style/.test(r.text), 'the style is named: ' + JSON.stringify([r.style.text, r.text]));
+  noErrors(p);
+});
+
+check('AI preset moves and shot sizes: the app\'s own moves from the camera as it is (a mounted one stays mounted), and wide to close-up framings on a person; the tool lists match the app', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, c = () => S.state.camera, d = q => Math.round(Math.hypot(q[0], q[2]) * 100) / 100, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); /* Ann alone */
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] });
+    A.run('set_camera', { position: [0, 1.6, 6], aim_item: 'Ann' });
+    out.dolly = A.run('set_camera_move', { preset: 'dollyIn' }); out.dk = c().keys.map(k => d(k.p));
+    out.orbit = A.run('set_camera_move', { preset: 'orbitL', strength: 2 }); out.ok = c().keys.length;
+    out.both = A.run('set_camera_move', { preset: 'panL', keys: [{ t: 0, position: [0, 1, 1] }, { t: 1, position: [0, 1, 2] }] });
+    out.bogus = A.run('set_camera_move', { preset: 'swoosh' });
+    A.run('mount_camera', { on: 'Ann' });
+    out.pan = A.run('set_camera_move', { preset: 'panL' }); out.pm = [c().mountSpot, c().keys.length];
+    const sizes = {};
+    for (const k of ['wide', 'medium', 'cu']) { const x = A.run('set_camera', { shot_size: k }); sizes[k] = x.ok ? d(S.evalCam(0).p) : x.text; out.cuText = x.text; }
+    out.sizes = sizes; out.mountAfter = c().mount;
+    out.two = A.run('set_camera', { shot_size: 'two', person: 'Ann' });
+    A.run('add_items', { items: [{ type: 'person', name: 'Bo', x: 2, z: 0 }] });
+    out.which = A.run('set_camera', { shot_size: 'medium' });
+    out.ots = A.run('set_camera', { shot_size: 'ots', person: 'Ann', lens: 50 }); out.of = c().base.f;
+    A.finish();
+    let req = null;
+    const ag = A.agentWith(async q => { req = q; return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; });
+    await ag.ask('hello');
+    const tool = n => req.tools.find(t => t.name === n);
+    out.enum = tool('set_camera_move').input_schema.properties.preset.enum.join(', ');
+    out.sizesEnum = tool('set_camera').input_schema.properties.shot_size.enum;
+    out.names = req.tools.map(t => t.name);
+    out.sys = typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
+    return out;
+  });
+  ok(r.dolly.ok && r.dk.length === 2 && r.dk[1] < r.dk[0] - 1 && /Dolly in/.test(r.dolly.say), 'dolly in: ' + JSON.stringify([r.dolly, r.dk]));
+  ok(r.orbit.ok && r.ok === 5 && !r.both.ok && /keys or preset, not both/.test(r.both.text), 'orbit and both: ' + JSON.stringify([r.orbit.text, r.ok, r.both.text]));
+  ok(!r.bogus.ok && r.bogus.text.includes('preset is one of ' + r.enum + '.'), 'the tool\'s presets are the app\'s moves: ' + r.bogus.text + ' vs ' + r.enum);
+  ok(r.pan.ok && r.pm[0] === 'eyes' && r.pm[1] === 5 && /still mounted on Ann/.test(r.pan.text), 'a preset keeps the mount: ' + JSON.stringify([r.pan, r.pm]));
+  ok(typeof r.sizes.wide === 'number' && r.sizes.cu < r.sizes.medium && r.sizes.medium < r.sizes.wide && /Close-up shot of Ann/.test(r.cuText) && r.mountAfter === null, 'shot sizes: ' + JSON.stringify([r.sizes, r.cuText]));
+  ok(!r.two.ok && /second person/.test(r.two.text) && !r.which.ok && /Say which person/.test(r.which.text) && r.ots.ok && r.of === 50, 'two-shot, which person, over the shoulder: ' + JSON.stringify([r.two.text, r.which.text, r.ots.text]));
+  ok(JSON.stringify(r.sizesEnum) === '["wide","full","medium","mcu","cu","ecu","low","high","top","ots","two"]', 'shot sizes match the app: ' + JSON.stringify(r.sizesEnum));
+  ok(['mount_camera', 'camera_feel', 'set_focus'].every(n => r.names.includes(n)), 'tools: ' + r.names.join(', '));
+  for (const w of ['mount_camera', 'look_at', 'follow', 'shot size', 'rack focus', 'only when the person asks', 'say in your answer']) ok(r.sys.includes(w), 'the prompt does not mention ' + w);
+  noErrors(p);
+});
+
+check('AI scene text: the camera rig, feel, focus, render style, groups and the location photo are all said, and a change sends only its own line', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, L = pre => A.sceneText().split('\n').find(l => l.startsWith(pre)) || null, out = {};
+    out.d = [L('Camera rig:'), L('Focus:'), L('Look:'), L('Location photo'), L('Groups:')];
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'person', name: 'Bo', x: 2, z: 0 }] });
+    A.run('mount_camera', { on: 'Ann' }); A.run('camera_feel', { handheld: 0.5, natural: 1 });
+    out.m = L('Camera rig:');
+    A.run('set_camera', { position: [0, 1.6, 6], look_at: 'Bo', follow: true, lag: 0.5 }); out.f = L('Camera rig:');
+    A.run('set_focus', { focus_on: 'Bo', fstop: 2 }); out.fo = L('Focus:');
+    S.state.groups = { g1: { name: 'Crew' } }; for (const o of S.state.objects) o.grp = ['Ann', 'Bo'].includes(o.name) ? 'g1' : null;
+    S.assets.ph1 = { kind: 'image', name: 'x.png', b64: '', mime: 'image/png' };
+    S.state.plate = { asset: 'ph1', overlay: 0.4, ground: 'hide', export: false };
+    out.g = [L('Groups:'), L('Location photo')];
+    S.state.plate = null; delete S.assets.ph1; S.state.groups = {}; for (const o of S.state.objects) o.grp = null;
+    A.finish();
+    const ag = A.agentWith(async () => ({ ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }));
+    await ag.ask('one');
+    A.run('camera_feel', { handheld: 1 }); A.finish();
+    await ag.ask('two');
+    out.diff = ag.messages.filter(m => m.role === 'user').pop().content.find(b => b.type === 'text').text;
+    return out;
+  });
+  ok(r.d[0] === 'Camera rig: not mounted, no subject, handheld off, natural motion off, operator lag off.' && r.d[1] === 'Focus: depth of field off.' && r.d[2] === 'Look: render style shaded, motion between keys smooth.' && r.d[3] === null && r.d[4] === null, 'a new scene: ' + JSON.stringify(r.d));
+  ok(r.m === 'Camera rig: mounted at the eyes of "Ann" (point of view), no subject, handheld 0.5, natural motion 1 (not used while mounted on a spot), operator lag off.', 'mounted: ' + r.m);
+  ok(r.f === 'Camera rig: not mounted, keeps aiming at "Bo" and follows them, handheld 0.5, natural motion 1, operator lag 0.5.', 'lock-on: ' + r.f);
+  ok(/^Focus: depth of field on, f\/2, blur strength 3, focus distance [\d.]+ m\.$/.test(r.fo), 'focus: ' + r.fo);
+  ok(r.g[0] === 'Groups: "Crew" ("Ann", "Bo").' && r.g[1] === 'Location photo behind the scene: see-through 40%, ground hidden, not in exports.', 'groups and photo: ' + JSON.stringify(r.g));
+  ok(/^Scene changes since you last saw it/.test(r.diff) && /handheld 1/.test(r.diff) && !/Focus:|Look:|Items/.test(r.diff), 'only the rig line changed: ' + r.diff);
+  noErrors(p);
+});
+
+check('AI camera rig, review fixes: focus by item is measured from each key itself, a preset on a riding camera aims at its subject, a travelling preset says it leaves a mount spot, and aims or a focus that cannot work are refused', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, c = () => S.state.camera, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'person', name: 'Bo', x: 0, z: -6 }, { type: 'van', name: 'Truck', x: 20, z: 20 }] });
+    const keys = [0, 1, 3, 5].map((t, i) => ({ t, position: [0, 1.6, 9 - i * 2], aim: [0, 1, 0] }));
+    A.run('set_camera_move', { keys: keys.map((k, i) => i ? k : { ...k, focus_on: 'Bo' }) }); out.own = c().keys.map(k => k.fd);
+    A.run('set_focus', { focus_on: 'Bo' }); out.after = c().keys.map(k => k.fd);
+    out.aimed = A.run('set_camera', { position: [0, 1.6, 6], aim: [0, 1, 0], look_at: 'Ann' });
+    out.keyAim = A.run('set_camera_move', { look_at: 'Ann', keys: [{ t: 0, position: [0, 1.6, 6], aim: [0, 1, 0] }, { t: 2, position: [0, 1.6, 4] }] });
+    A.run('set_camera', { position: [0, 1.6, 6], look_at: 'Ann' });
+    A.run('mount_camera', { on: 'Truck', spot: 'ride' });
+    out.ride = A.run('set_camera_move', { preset: 'dollyIn' }); const end = S.evalCam(c().keys[1].t).p;
+    out.end = end.map(v => Math.round(v * 100) / 100); out.start = S.evalCam(0).p.map(v => Math.round(v * 100) / 100);
+    A.run('mount_camera', { on: 'Ann' });
+    out.pan = A.run('set_camera_move', { preset: 'panL' }).text;
+    out.dolly = A.run('set_camera_move', { preset: 'dollyIn' }).text;
+    out.self = A.run('set_focus', { focus_on: 'Ann' });
+    out.lag = A.run('set_camera', { look_at: 'Bo', lag: 0.8 }).text;
+    A.finish();
+    return out;
+  });
+  ok(r.own.every((v, i) => Math.abs(v - r.after[i]) < 0.01), 'set_focus and the move\'s own focus should agree at every key: ' + JSON.stringify([r.own, r.after]));
+  ok(!r.aimed.ok && /leave aim and aim_item out/.test(r.aimed.text) && !r.keyAim.ok && /out of the keys/.test(r.keyAim.text), 'an aim with look_at: ' + JSON.stringify([r.aimed.text, r.keyAim.text]));
+  ok(r.ride.ok && Math.abs(r.end[0]) < 0.2 && r.end[2] < r.start[2] - 1 && r.end[2] > 0.3, 'a dolly in on a riding camera goes towards its subject: ' + JSON.stringify([r.start, r.end, r.ride.text]));
+  ok(/still mounted on Ann/.test(r.pan) && /travels off its spot on Ann/.test(r.dolly), 'mount spot wording: ' + JSON.stringify([r.pan, r.dolly]));
+  ok(!r.self.ok && /mounted on Ann, so it cannot focus on them/.test(r.self.text) && /not used while the camera is on a mount spot/.test(r.lag), 'own mount and lag on a spot: ' + JSON.stringify([r.self.text, r.lag]));
+  noErrors(p);
+});

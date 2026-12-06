@@ -19,7 +19,13 @@
  *         worldPose(o, t) / localPose(o, worldPose, t)  (an item riding on another stores its pose in the parent's frame),
  *         detach(o) (optional: attachTo(o, null), stop riding and keep the place in the world), removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
  *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
- *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time() }
+ *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time(),
+ *         LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
+ *         a car's seats takes the camera on it and the riders along, as the panel does),
+ *         rig: { isMountable(o), spotOf(o) -> 'eyes'|'dash'|'top'|null, mountOn(o) -> { sp, had } (the camera on o's spot), ride(id|null) (rides
+ *         along from where it is, or is freed), mounted(), subject(), keep(fn) (fn changes the subject, follow or mount; the camera stays put in
+ *         the world), toLocal(worldPt, t) (into the camera's stored terms: the mount's, or minus the follow offset), keyAt(key, t) (a stored key
+ *         or the base in the world at t), MOVES / planMove(kind, amount) (the Move tab's presets), SHOTS / planShot(kind, personId, lens) -> { p, tg } | { err } } }
  */
 import { normalizeKit, kitSize } from '../kits.js';
 
@@ -42,7 +48,9 @@ const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.sli
 /* how a camera sits, in an operator's words */
 const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
 /* what a failed call was trying to do, for the build list */
-const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles" };
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus" };
+/* the mount spots in the words the tools use */
+const SPOT_WORD = { eyes: 'eyes', dash: 'dashboard', top: 'top' };
 const bad = msg => { throw new InputError(msg); };
 
 export function createEngine(host) {
@@ -91,6 +99,8 @@ export function createEngine(host) {
     if (!vec3(s)) bad('scale must be a number or [x, y, z].');
     return s.map(v => r4(clamp(Math.abs(v), 0.01, 100)));
   }
+  /* fn changes o's build (height, body, size, a car's top): a camera on o's mount spot moves with that spot */
+  const reseat = (o, fn) => { if (host.reseatSpot) host.reseatSpot(o, fn); else fn(); };
   /* the look and pose fields shared by add_items and change_items */
   function applyLook(o, it, fresh = false) { /* fresh: a new item (add_items), whose name is made free instead of refused */
     const person = o.type === 'person';
@@ -104,14 +114,14 @@ export function createEngine(host) {
       } else o.name = nm;
     }
     if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
-    if (it.scale != null) { o.base.s = scaleOf(it.scale); for (const k of o.keys) k.s = o.base.s.slice(); }
+    if (it.scale != null) { const sc = scaleOf(it.scale); reseat(o, () => { o.base.s = sc; for (const k of o.keys) k.s = sc.slice(); }); }
     if (person) {
       if (it.body != null) {
         const b = own(host.BODIES, it.body); if (!b) bad('body must be man, woman or child.');
-        Object.assign(o.opts, { body: it.body, height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
+        reseat(o, () => Object.assign(o.opts, { body: it.body, height: b.height, pants: b.pants, hair: b.hair, skin: b.skin })); /* a point of view stays at their eyes */
         if (it.shirt == null && it.color == null) o.color = b.color;
       }
-      if (it.height != null) { if (!fin(it.height)) bad('height must be metres.'); o.opts.height = r4(clamp(it.height, 0.8, 2.2)); }
+      if (it.height != null) { if (!fin(it.height)) bad('height must be metres.'); const hgt = r4(clamp(it.height, 0.8, 2.2)); reseat(o, () => { o.opts.height = hgt; }); }
       for (const [k, f] of [['shirt', null], ['trousers', 'pants'], ['hair', 'hair'], ['skin', 'skin']]) {
         if (it[k] == null) continue;
         if (!okColor(it[k])) bad(k + ' must be #rrggbb.');
@@ -132,10 +142,76 @@ export function createEngine(host) {
     } else for (const k of ['body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + ' is for people only.');
     if (it.convertible != null || it.police != null) {
       if (o.type !== 'car') bad('convertible and police are for cars only.');
-      if (it.convertible != null) { o.opts.convertible = !!it.convertible; o.opts.cockpit = 1; }
+      if (it.convertible != null) { /* the seats change height: riders and a dashcam move with them, as the panel's switch does */
+        const was = host.seatsOf ? host.seatsOf(o) : [];
+        reseat(o, () => { o.opts.convertible = !!it.convertible; o.opts.cockpit = 1; });
+        if (host.reseatRiders) host.reseatRiders(o, was);
+      }
       if (it.police != null) o.opts.police = !!it.police;
     }
     if (it.light != null) { if (o.type !== 'trafficlight' || !['red', 'amber', 'green'].includes(it.light)) bad('light is red, amber or green, for traffic lights.'); o.opts.light = it.light; }
+  }
+
+  /* ---- the camera rig (mount, subject, follow, lag, focus): every input checked here, the app's own functions do the rest ---- */
+  const prevCam = () => (host.evalCam || host.evalCamRaw)(); /* the camera at the playhead in the world */
+  const L0 = () => (host.LENS || [8, 300]);
+  const lensOf = v => fin(v) ? r4(clamp(v, L0()[0], L0()[1])) : bad('lens is in mm (' + L0()[0] + ' to ' + L0()[1] + ').');
+  /* look_at: undefined when not given, null for none ("" or "none"), else the item */
+  function lookTarget(v) {
+    if (v == null) return undefined;
+    if (typeof v !== 'string') bad('look_at is an id or name, or "" for none.');
+    return ['', 'none'].includes(v.trim().toLowerCase()) ? null : find(v, 'item to aim at');
+  }
+  const lagOf = v => v == null ? null : fin(v) ? r4(clamp(v, 0, host.LAG_MAX || 2)) : bad('lag is a number from 0 (off) to ' + (host.LAG_MAX || 2) + '.');
+  const lagNote = () => { const c = S().camera; return !c.lag ? '' : !c.lookAtId ? ' Operator lag (' + fmt(c.lag) + ') shows only with a subject (look_at).' : c.mountSpot && host.rig.mounted() ? ' Operator lag is not used while the camera is on a mount spot.' : ''; };
+  /* what placing the camera takes away, said rather than done silently */
+  function offNotes(subj) {
+    const R = host.rig, m = R.mounted(), s0 = R.subject(), out = [];
+    if (m) out.push('It was mounted on ' + m.name + ': it is free now.');
+    if (s0 && (!subj || subj.id !== s0.id)) out.push('It no longer keeps aiming at ' + s0.name + '.');
+    return out.length ? ' ' + out.join(' ') : '';
+  }
+  function rigWords() {
+    const R = host.rig, c = S().camera, s0 = R.subject(), m = R.mounted();
+    return (s0 ? 'keeps aiming at ' + s0.name + (c.follow && !m ? ' and follows them' : '') : 'no subject') + (c.lag ? ', operator lag ' + fmt(c.lag) : '');
+  }
+  /* the only person in the scene (shot_size without person) */
+  function soloPerson() {
+    const ps = S().objects.filter(o => o.type === 'person');
+    if (ps.length !== 1) bad(ps.length ? 'Say which person: person (id or name).' : 'Add a person first: shot sizes frame people.');
+    return ps[0];
+  }
+  const dofOf = () => { const c = S().camera; if (!c.dof) c.dof = { on: false, fstop: 2.8, auto: true, strength: 3 }; return c.dof; };
+  const styleNote = () => { const st = S().settings.style; return st === 'shaded' || st === 'clay' || st == null ? '' : ' Depth of field shows only in the shaded and clay render styles; this shot is ' + st + '.'; };
+  /* the focus distance of a camera pose (world p and tg) on src: { m } metres, or { item } measured along the view to where it is at t */
+  function focusAt(pose, src, t) {
+    if (src.m != null) return src.m;
+    const pt = host.aimPoint(src.item, t), v = [0, 1, 2].map(i => pose.tg[i] - pose.p[i]), l = Math.hypot(v[0], v[1], v[2]) || 1;
+    const d = [0, 1, 2].reduce((a, i) => a + (pt[i] - pose.p[i]) * v[i] / l, 0);
+    if (d < 0.1) bad(src.item.name + ' is behind the camera at ' + fmt(t) + ' s, so it cannot be in focus there.');
+    return r4(d);
+  }
+  /* a preset move (the Move tab's): from the camera as it is now, over the whole shot; a mounted camera stays mounted */
+  function presetMove({ keys, feel, preset, strength, subj, follow, lagV }) {
+    const c = S().camera, R = host.rig;
+    if (keys != null) bad('Give keys or preset, not both.');
+    const mv = R.MOVES.find(x => x[0] === preset) || bad('preset is one of ' + R.MOVES.map(x => x[0]).join(', ') + '.');
+    const amt = strength == null ? 1 : fin(strength) ? r4(clamp(strength, 0.25, 2.5)) : bad('strength is a number from 0.25 to 2.5 (1 is normal).');
+    const m = R.mounted(), will = subj !== undefined ? subj : R.subject();
+    if (follow === true && !will) bad('follow needs a subject: give look_at too.');
+    if (follow === true && m) bad('The camera is mounted on ' + m.name + ' and rides along with it already: follow is for a free camera.');
+    if (subj !== undefined || follow != null) R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
+    const plan = R.planMove(preset, amt);
+    if (!plan) bad('That preset makes no move.');
+    c.keys = plan.keys; c.base = plan.base;
+    /* a move that travels takes the lens off its mount spot: at the commit settleSpot makes it ride along from there (only pans, tilts and zooms stay on) */
+    const leaves = m && c.mountSpot && plan.keys.some(k => Math.hypot(k.p[0] - plan.keys[0].p[0], k.p[1] - plan.keys[0].p[1], k.p[2] - plan.keys[0].p[2]) > 0.05);
+    if (feel) c.feel = feel;
+    if (lagV != null) c.lag = lagV;
+    dirty = true;
+    const s0 = R.subject();
+    say = mv[1] + (amt !== 1 ? ' x' + fmt(amt) : '') + (s0 ? ', on ' + s0.name : '');
+    return mv[1] + ' from the camera as it is now, ' + fmt(plan.keys[0].t) + ' to ' + fmt(plan.keys[plan.keys.length - 1].t) + ' s (' + plan.keys.length + ' keys, strength ' + fmt(amt) + ')' + (s0 ? ', keeping ' + s0.name + ' in frame' + (c.follow && !m ? ' and following them' : '') : '') + (m ? (leaves ? '. It travels off its spot on ' + m.name + ', so it may then ride along with them from where it is (only pans, tilts and zooms stay on the spot)' : ', still mounted on ' + m.name) : '') + '.' + lagNote();
   }
 
   const tools = {
@@ -278,32 +354,158 @@ export function createEngine(host) {
       return 'Made "' + k.name + '" (model_id ' + k.id + '): ' + k.parts.length + ' parts' + (dropped > 0 ? ' (' + dropped + ' left out: bad shape or size)' : '') + ', ' + fmt(z.w) + ' m wide, ' + fmt(z.d) + ' m deep, ' + fmt(z.h) + ' m tall. Add it with add_items type "custom".';
     },
 
-    set_camera({ position, aim, aim_item, lens, roll }) {
-      const c = S().camera, b = camPose({ position, aim, aim_item, lens, roll }, (host.evalCam || host.evalCamRaw)());
-      c.keys = []; c.base = b; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
+    set_camera({ position, aim, aim_item, lens, roll, shot_size, person, look_at, follow, lag }) {
+      const c = S().camera, R = host.rig;
+      const subj = lookTarget(look_at), lagV = lagOf(lag);
+      if (follow != null && typeof follow !== 'boolean') bad('follow is true or false.');
+      if (position == null && shot_size == null) {
+        /* the rig alone: subject, follow or lag change and the camera (its move too) stays where it is */
+        if (look_at == null && follow == null && lag == null) bad('Give position (or shot_size and person), or look_at, follow or lag to change only those.');
+        if (aim != null || aim_item != null || lens != null || roll != null || person != null) bad('aim, aim_item, lens, roll and person go with position or shot_size.');
+        const m = R.mounted(), will = subj !== undefined ? subj : R.subject();
+        if (follow === true && !will) bad('follow needs a subject: give look_at too.');
+        if (follow === true && m) bad('The camera is mounted on ' + m.name + ' and rides along with it already: follow is for a free camera (mount_camera on "none" frees it).');
+        R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
+        if (lagV != null) c.lag = lagV;
+        dirty = true;
+        const words = rigWords(); say = 'Camera ' + words;
+        return 'The camera stays where it is: ' + words + '.' + lagNote();
+      }
+      let pos = position, aimV = aim, aimIt = aim_item, size = null, who = null;
+      if (shot_size != null) {
+        if (position != null) bad('Give position or shot_size, not both.');
+        size = R.SHOTS.find(x => x[0] === shot_size) || bad('shot_size is one of ' + R.SHOTS.map(x => x[0]).join(', ') + '.');
+        who = person != null ? find(person, 'person') : soloPerson();
+        if (who.type !== 'person') bad(who.name + ' is not a person: shot sizes frame people.');
+        const r = R.planShot(shot_size, who.id, lens != null ? lensOf(lens) : prevCam().f);
+        if (r.err) bad(r.err + '.');
+        pos = r.p; aimV = r.tg; aimIt = null;
+      } else if (person != null) bad('person goes with shot_size.');
+      if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
+      const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens, roll }, prevCam());
+      if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
+      const notes = offNotes(subj);
+      c.keys = []; c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
+      c.base = { ...b, p: R.toLocal(b.p, 0), tg: R.toLocal(b.tg, 0) }; /* where it is at 0 s (a following camera travels on from there) */
+      if (lagV != null) c.lag = lagV;
       dirty = true;
-      say = 'Camera ' + camWords(b) + ', ' + fmt(Math.round(b.f)) + ' mm';
-      return 'Camera at ' + where(b.p) + ', aiming at ' + where(b.tg) + ', ' + fmt(b.f) + ' mm.';
+      say = (size ? size[1] + ' on ' + who.name : 'Camera ' + camWords(b)) + ', ' + fmt(Math.round(b.f)) + ' mm' + (subj ? ', on ' + subj.name + (c.follow ? ', following' : '') : '');
+      return (size ? size[1] + ' shot of ' + who.name + ': camera' : 'Camera') + ' at ' + where(b.p) + ', ' + (subj ? 'keeps aiming at ' + subj.name + (c.follow ? ' and follows them (that place is at 0 s)' : '') : 'aiming at ' + where(b.tg)) + ', ' + fmt(b.f) + ' mm.' + notes + lagNote();
     },
 
-    set_camera_move({ keys, feel }) {
-      if (!Array.isArray(keys) || keys.length < 2) bad('A move needs at least 2 keys.');
-      const end = host.duration(), fps = host.fps(), c = S().camera;
-      let prev = (host.evalCam || host.evalCamRaw)();
+    set_camera_move({ keys, feel, preset, strength, look_at, follow, lag }) {
+      const c = S().camera, R = host.rig;
+      if (feel != null && !['constant', 'gentle', 'strong'].includes(feel)) bad('feel is constant, gentle or strong.');
+      if (follow != null && typeof follow !== 'boolean') bad('follow is true or false.');
+      const subj = lookTarget(look_at), lagV = lagOf(lag);
+      if (preset != null) return presetMove({ keys, feel, preset, strength, subj, follow, lagV });
+      if (strength != null) bad('strength goes with preset.');
+      if (!Array.isArray(keys) || keys.length < 2) bad('A move needs at least 2 keys, or a preset.');
+      const end = host.duration(), fps = host.fps();
+      let prev = prevCam();
       for (const k of keys) if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
-      /* in time order first, so a key leaves out lens, aim or roll and takes them from the key before it in time */
+      if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
+      if (subj && keys.some(k => k.aim != null || k.aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out of the keys.');
+      /* in time order first, so a key leaves out lens, aim, roll or focus and takes them from the key before it in time */
+      let fsrc = null;
       const list = keys.slice(0, 12).slice().sort((a, b) => a.t - b.t).map(k => {
-        const pose = camPose(k, prev, k.t); prev = pose;
-        return { t: Math.round(k.t * fps) / fps, ...pose };
+        const pose = camPose(k.aim == null && k.aim_item == null && subj ? { ...k, aim_item: subj.id } : k, prev, k.t); prev = pose;
+        if (k.focus_on != null && k.focus != null) bad('Give a key focus_on or focus, not both.');
+        if (k.focus_on != null) fsrc = { item: find(k.focus_on, 'item to focus on') };
+        else if (k.focus != null) fsrc = { m: fin(k.focus) && k.focus > 0 ? r4(clamp(k.focus, 0.1, REACH)) : bad('focus is the distance in metres.') };
+        const t = Math.round(k.t * fps) / fps;
+        if (fsrc) pose.fd = focusAt(pose, fsrc, t); /* else the aim's distance: focus on what it aims at */
+        return { t, ...pose };
       });
       for (let i = 1; i < list.length; i++) if (list[i].t - list[i - 1].t < 0.5 / fps) bad('Two keys share the time ' + fmt(list[i].t) + ' s.');
-      for (const k of list) delete k.fd;
-      if (feel != null && !['constant', 'gentle', 'strong'].includes(feel)) bad('feel is constant, gentle or strong.');
-      c.keys = list; c.base = { ...list[0] }; delete c.base.t; c.lookAtId = null; c.follow = false; c.mount = null; c.mountSpot = null;
+      const notes = offNotes(subj);
+      c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
+      for (const k of list) { k.p = R.toLocal(k.p, k.t); k.tg = R.toLocal(k.tg, k.t); } /* each where it is at its time */
+      c.keys = list; c.base = { ...list[0] }; delete c.base.t;
       if (feel) c.feel = feel;
+      if (lagV != null) c.lag = lagV;
+      let rack = '';
+      if (fsrc) { const d = dofOf(); d.on = true; d.auto = false; rack = ' Focus by key: ' + list.map(k => fmt(k.t) + ' s ' + fmt(Math.round(k.fd * 100) / 100) + ' m').join(', ') + '; depth of field is on.' + styleNote(); }
       dirty = true;
-      say = 'Camera move, ' + camWords(list[0]) + ', ' + fmt(list[0].t) + ' to ' + fmt(list[list.length - 1].t) + ' s';
-      return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s.';
+      say = 'Camera move, ' + camWords(list[0]) + ', ' + fmt(list[0].t) + ' to ' + fmt(list[list.length - 1].t) + ' s' + (subj ? ', on ' + subj.name : '') + (fsrc ? ', focus pull' : '');
+      return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s' + (subj ? ', keeping ' + subj.name + ' in frame' + (c.follow ? ' and following them' : '') : '') + '.' + rack + notes + lagNote();
+    },
+
+    mount_camera({ on, spot, lens }) {
+      const c = S().camera, R = host.rig, was = R.mounted();
+      if (typeof on !== 'string' || !on.trim()) bad('Give on: the id or name of a person or vehicle, or "none" to take the camera off.');
+      if (spot != null && !['eyes', 'dashboard', 'top', 'ride'].includes(spot)) bad('spot is eyes, dashboard, top or ride.');
+      const f = lens != null ? lensOf(lens) : null;
+      if (['none', 'off'].includes(on.trim().toLowerCase())) {
+        if (spot != null || f != null) bad('spot and lens are for mounting.');
+        if (!was) { say = null; return 'The camera was not mounted: nothing changed.'; }
+        R.ride(null); dirty = true;
+        say = 'Camera off ' + was.name;
+        return 'The camera is off ' + was.name + ' and stays where it was, free.';
+      }
+      const o = find(on, 'item to mount on');
+      if (!R.isMountable(o)) bad(o.name + ' cannot carry the camera. Types that can: ' + Object.keys(host.CATALOG).filter(k => host.CATALOG[k].mountable === true).join(', ') + '.');
+      const own = SPOT_WORD[R.spotOf(o)];
+      if (spot != null && spot !== 'ride' && spot !== own) bad(o.name + "'s spot is " + (own === 'top' ? 'its top' : 'the ' + own) + ': use spot "' + own + '", or "ride" to carry the camera from where it is.');
+      if (spot === 'ride') {
+        R.ride(o.id); /* keeps its place (and its move) and travels with the item */
+        if (f != null) { c.base.f = f; for (const k of c.keys) k.f = f; }
+        dirty = true;
+        say = 'Camera rides with ' + o.name;
+        return 'The camera rides along with ' + o.name + ' from where it is' + (c.keys.length ? ', its move on top' : '') + (f != null ? ', ' + fmt(f) + ' mm' : '') + '.';
+      }
+      const m = R.mountOn(o);
+      if (f != null) c.base.f = f;
+      dirty = true;
+      say = own === 'eyes' ? 'Camera at ' + o.name + "'s eyes" : own === 'dashboard' ? 'Dashcam on ' + o.name : 'Camera on top of ' + o.name;
+      return (own === 'eyes' ? 'The camera is ' + o.name + "'s eyes: it sees what they see and moves with their head"
+        : own === 'dashboard' ? 'The camera is on ' + o.name + "'s dashboard, looking out through the windscreen: it shakes with the road and nods when the vehicle brakes"
+          : 'The camera is on top of ' + o.name + ', riding with it') + ', level and looking ahead, ' + fmt(c.base.f) + ' mm.'
+        + (m.had ? ' Its move and subject were cleared.' : '') + (was && was.id !== o.id ? ' It was on ' + was.name + ' before.' : '')
+        + ' Natural motion and lag are not used on a mount spot; handheld is. set_camera or keys in set_camera_move take it off again.';
+    },
+
+    camera_feel({ handheld, natural }) {
+      const c = S().camera, out = [], max = host.NATURAL_MAX || 2;
+      if (handheld == null && natural == null) bad('Give handheld or natural (0 is off, up to 2).');
+      const amt = (v, n, top) => fin(v) ? r4(clamp(v, 0, top)) : bad(n + ' is a number from 0 (off) to ' + top + '.');
+      const hh = handheld != null ? amt(handheld, 'handheld', 2) : null, nat = natural != null ? amt(natural, 'natural', max) : null;
+      if (hh != null) { c.shake = hh; out.push('handheld ' + (hh ? fmt(hh) : 'off')); }
+      if (nat != null) { c.natural = nat; out.push('natural motion ' + (nat ? fmt(nat) : 'off')); }
+      dirty = true;
+      say = out.map((x, i) => i ? x : x[0].toUpperCase() + x.slice(1)).join(', ');
+      return 'Camera feel: ' + out.join(', ') + ' (layers on the picture: the keys and the path stay as they are).' + (nat && c.mountSpot && host.rig.mounted() ? ' Natural motion is not used while the camera is on a mount spot.' : '');
+    },
+
+    set_focus({ on, fstop, strength, focus_on }) {
+      const c = S().camera, R = host.rig;
+      if (on == null && fstop == null && strength == null && focus_on == null) bad('Give on, fstop, strength or focus_on.');
+      if (on != null && typeof on !== 'boolean') bad('on is true or false.');
+      const fs = fstop != null ? (fin(fstop) ? r4(clamp(fstop, 1, 22)) : bad('fstop is a number from 1 to 22.')) : null;
+      const st = strength != null ? (fin(strength) ? r4(clamp(strength, 1, 4.5)) : bad('strength is a number from 1 to 4.5.')) : null;
+      let item = null, auto = null;
+      if (focus_on != null) {
+        if (typeof focus_on !== 'string') bad('focus_on is an id or name, or "aim".');
+        if (['', 'aim', 'auto'].includes(focus_on.trim().toLowerCase())) auto = true;
+        else {
+          item = find(focus_on, 'item to focus on'); auto = false;
+          if (c.mountSpot && R.mounted() && R.mounted().id === item.id) bad('The camera is mounted on ' + item.name + ', so it cannot focus on them: use "aim" or another item.');
+        }
+      }
+      const d = dofOf();
+      if (fs != null) d.fstop = fs;
+      if (st != null) d.strength = st;
+      let at = '';
+      if (auto === true) { d.auto = true; at = 'focus on whatever the camera aims at'; }
+      if (item) { /* each key (or the still camera) focused at the item's distance along the view, where both are at that time */
+        d.auto = false;
+        if (c.keys.length) { for (const k of c.keys) k.fd = focusAt(R.keyAt(k, k.t), { item }, k.t); at = 'focus on ' + item.name + ' at each key (' + c.keys.map(k => fmt(Math.round(k.fd * 100) / 100) + ' m').join(', ') + ')'; }
+        else { c.base.fd = focusAt(R.keyAt(c.base, 0), { item }, 0); at = 'focus on ' + item.name + ' where they are at 0 s (' + fmt(Math.round(c.base.fd * 100) / 100) + ' m; for something that moves, look_at it and focus on "aim")'; }
+      }
+      d.on = on != null ? on : true; /* asking for an aperture, a strength or a focus turns it on */
+      dirty = true;
+      say = d.on ? 'Depth of field, f/' + fmt(d.fstop) + (item ? ', focus on ' + item.name : '') : 'Depth of field off';
+      return d.on ? 'Depth of field on: f/' + fmt(d.fstop) + ', blur strength ' + fmt(d.strength) + (at ? ', ' + at : d.auto ? ', focus on the aim point' : '') + '.' + styleNote() : 'Depth of field off.';
     },
 
     set_scene({ duration, light, aspect, clouds, cloud_look, time_of_day, sun_from }) {
@@ -418,7 +620,7 @@ export function createEngine(host) {
     else tg = prev.tg.slice();
     tg = tg.map(v => r4(clamp(v, -REACH, REACH)));
     if (Math.hypot(tg[0] - p[0], tg[1] - p[1], tg[2] - p[2]) < 0.05) bad('The camera cannot aim at its own position.');
-    const f = k.lens != null ? (fin(k.lens) ? r4(clamp(k.lens, 8, 600)) : bad('lens is in mm.')) : prev.f;
+    const f = k.lens != null ? lensOf(k.lens) : prev.f;
     const roll = k.roll != null ? (fin(k.roll) ? r4(clamp(k.roll, -90, 90)) : bad('roll is degrees.')) : (prev.roll || 0);
     return { p, tg, f, roll, fd: r4(Math.hypot(tg[0] - p[0], tg[1] - p[1], tg[2] - p[2])) };
   }

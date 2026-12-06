@@ -126,27 +126,48 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_camera',
-    description: 'A still camera: where it stands, what it aims at (a point, or an item: its middle) and the lens in mm (full frame: 14 very wide, 24 wide, 35 natural, 50 normal, 85 portrait, 135+ long). Removes any camera move. Eye level is about 1.6 m.',
+    description: 'A still camera: where it stands, what it aims at (a point, or an item: its middle) and the lens in mm (full frame: 14 very wide, 24 wide, 35 natural, 50 normal, 85 portrait, 135 to 300 long). Removes any camera move and takes the camera off a mount. Eye level is about 1.6 m. Or give shot_size (and person) instead of position and aim: the app frames that person where they are at 0 s, from a three-quarter front angle, on the lens given or the current one. look_at keeps the camera aimed at an item all shot (lock-on; then leave aim out); follow true also carries it along with that item at the same distance (the position is then where it is at 0 s); lag 0 to 2 makes it react a moment late when the subject speeds up, stops or turns (only with look_at). Give only look_at, follow or lag (no position) to change just those: the camera, its move included, stays where it is.',
     input_schema: {
       type: 'object',
-      properties: { position: V3('x, y, z in metres'), aim: V3('the point it looks at'), aim_item: { type: 'string', description: 'id or name: aim at this item instead of a point' }, lens: { type: 'number' }, roll: { type: 'number', description: 'Dutch angle in degrees' } },
-      required: ['position'],
+      properties: {
+        position: V3('x, y, z in metres'), aim: V3('the point it looks at'), aim_item: { type: 'string', description: 'id or name: aim at this item instead of a point' }, lens: { type: 'number' }, roll: { type: 'number', description: 'Dutch angle in degrees' },
+        shot_size: { type: 'string', enum: ['wide', 'full', 'medium', 'mcu', 'cu', 'ecu', 'low', 'high', 'top', 'ots', 'two'], description: 'wide, full (whole body), medium (waist up), mcu (chest up), cu (close-up), ecu (extreme close-up), low or high angle, top (straight down), ots (over the shoulder of the nearest other person), two (two-shot with the nearest other person)' },
+        person: { type: 'string', description: 'id or name of the person a shot_size frames (may be left out when there is only one)' },
+        look_at: { type: 'string', description: 'id or name of the item to keep aimed at, or "" for none' }, follow: { type: 'boolean' }, lag: { type: 'number' },
+      },
     },
   },
   {
     name: 'set_camera_move',
-    description: 'A camera move: the camera passes through each key at its time (dolly, truck, crane, orbit, push in, pull out, ...). 2 to 12 keys; the first at 0 s, the last at or before the shot\'s end. feel: constant (steady speed), gentle (eases in and out, the default) or strong.',
+    description: 'A camera move: the camera passes through each key at its time (dolly, truck, crane, orbit, push in, pull out, ...). 2 to 12 keys; the first at 0 s, the last at or before the shot\'s end. Keys take the camera off a mount. feel: constant (steady speed), gentle (eases in and out, the default) or strong. A key may give focus_on (an item) or focus (metres): the focus passes through each key\'s value for a rack focus, later keys keep the last one, and depth of field turns on. Or give preset instead of keys: one of the app\'s own moves, from the camera as it is now over the whole shot, strength 0.25 to 2.5 (1 normal); a mounted camera stays mounted (a move that travels takes it off a spot, so it rides along from there; pans, tilts and zooms stay on). look_at, follow and lag work as in set_camera; with look_at the keys give no aim.',
     input_schema: {
       type: 'object',
       properties: {
         keys: {
           type: 'array', minItems: 2, maxItems: 12,
-          items: { type: 'object', properties: { t: { type: 'number' }, position: V3('x, y, z'), aim: V3('point it looks at'), aim_item: { type: 'string' }, lens: { type: 'number' }, roll: { type: 'number' } }, required: ['t', 'position'] },
+          items: { type: 'object', properties: { t: { type: 'number' }, position: V3('x, y, z'), aim: V3('point it looks at'), aim_item: { type: 'string' }, lens: { type: 'number' }, roll: { type: 'number' }, focus_on: { type: 'string', description: 'id or name of the item in focus at this key' }, focus: { type: 'number', description: 'focus distance in metres at this key' } }, required: ['t', 'position'] },
         },
         feel: { type: 'string', enum: ['constant', 'gentle', 'strong'] },
+        preset: { type: 'string', enum: ['dollyIn', 'dollyOut', 'orbitL', 'orbitR', 'truckL', 'truckR', 'craneUp', 'craneDown', 'panL', 'panR', 'tiltUp', 'tiltDown', 'zoomIn', 'dollyZoom', 'arcPush', 'droneRise', 'reveal'] },
+        strength: { type: 'number' },
+        look_at: { type: 'string', description: 'id or name of the item to keep aimed at, or "" for none' }, follow: { type: 'boolean' }, lag: { type: 'number' },
       },
-      required: ['keys'],
     },
+  },
+  {
+    name: 'mount_camera',
+    description: 'Put the camera on a person or a vehicle so it rides with them: a person\'s eyes (their point of view, moving with their head), a car\'s or van\'s dashboard (a dashcam that shakes with the road and nods when it brakes), or the top of anything else that can carry it. It sits on that spot level and looking ahead, on the spot\'s lens (24 mm eyes, 22 mm dashboard) unless lens is given; any move and look_at are cleared. spot "ride" instead keeps the camera where it is now (place it with set_camera first) and carries it along, move and all: a rig on a car\'s side or bonnet. on "none" takes it off where it is. Natural motion and lag are not used on a spot; handheld is.',
+    input_schema: { type: 'object', properties: { on: { type: 'string', description: 'id or name, or "none"' }, spot: { type: 'string', enum: ['eyes', 'dashboard', 'top', 'ride'] }, lens: { type: 'number' } }, required: ['on'] },
+  },
+  {
+    name: 'camera_feel',
+    description: 'How the camera is held, as layers on the picture (keys and path stay as they are). handheld: the slow sway of a camera on the shoulder. natural: the faint tremor and drift of a real rig, growing as the camera works harder. Each 0 (off) to 2; about 0.5 is subtle, 1 clear.',
+    input_schema: { type: 'object', properties: { handheld: { type: 'number' }, natural: { type: 'number' } } },
+  },
+  {
+    name: 'set_focus',
+    description: 'Depth of field: what is nearer or farther than the focus blurs. fstop 1 to 22 (lower blurs more; 1.4 to 2.8 for a soft background), strength 1 (a real lens) to 4.5 (dreamy), 3 cinematic. focus_on: an item (id or name), focused where it is at 0 s (or at each camera key; between keys the distance blends), or "aim" (best for something that moves: look_at it and focus on the aim) to focus on whatever the camera aims at (the default). Giving any of these turns it on unless on is false. Set it after placing the camera (placing it resets a focus distance); for a rack focus give focus_on per key in set_camera_move. Shown in the shaded and clay render styles only.',
+    input_schema: { type: 'object', properties: { on: { type: 'boolean' }, fstop: { type: 'number' }, strength: { type: 'number' }, focus_on: { type: 'string' } } },
   },
   {
     name: 'set_scene',

@@ -4,7 +4,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX } from './project.js';
+import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
@@ -3527,8 +3527,8 @@ let moveAmt = 1;
 function planMove(kind, amt, from) {
   const a = amt, start = from ? clone(from) : clone(evalCamRaw(T));
   const subj = from ? null : subject();
-  const off = from ? [0, 0, 0] : followOffset(T);
-  const P = new THREE.Vector3().fromArray(start.p), G = new THREE.Vector3().fromArray(subj ? aimPoint(subj, T).map((v, i) => v - off[i]) : start.tg);
+  /* the subject's aim point in the camera's stored terms, as P is (minus the follow offset, or in a ride's mount space) */
+  const P = new THREE.Vector3().fromArray(start.p), G = new THREE.Vector3().fromArray(subj ? camToLocal(aimPoint(subj, T), T) : start.tg);
   const up = new THREE.Vector3(0, 1, 0);
   const D = Math.max(0.3, P.distanceTo(G));
   const fwd = G.clone().sub(P).normalize(), right = new THREE.Vector3().crossVectors(fwd, up).normalize();
@@ -5157,14 +5157,21 @@ function focusLensAt(pt, name) {
    cleared. An item that is not mountable is refused (false, nothing changes). null frees it where it is */
 function mountCamera(id) {
   if (!id) { setMount(null); changed(true, true); toast('The camera is free again'); return true; }
-  const o = getObj(id), sp = o && mountSpotFor(o); if (!sp) return false;
+  const o = getObj(id), m = mountOnSpot(o); if (!m) return false;
+  const { sp, had } = m;
+  changed(true, true);
+  toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s dashboard` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
+  return true;
+}
+/* the state part of mountCamera (no undo step, no message), shared with the assistant's mount_camera: null when o is not mountable;
+   had: a move or a subject was cleared */
+function mountOnSpot(o) {
+  const sp = o && mountSpotFor(o); if (!sp) return null;
   const c = state.camera, s = shownObj(o, T).s, at = v => v.map((x, i) => r4(x * s[i])), p = at(sp.p), tg = at(sp.aim);
   const had = c.keys.length > 0 || !!c.lookAtId; /* what mounting wipes is said, not done silently */
   c.keys = []; c.lookAtId = null; c.follow = false; c.mount = o.id; c.mountSpot = sp.spot;
   c.base = { p, tg, f: sp.f, roll: 0, fd: r4(dist3(p, tg)) };
-  changed(true, true);
-  toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s dashboard` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
-  return true;
+  return { sp, had };
 }
 function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = aimStored(); changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
 function ctxItems(hit, floor) {
@@ -5815,10 +5822,10 @@ function defaultShotPerson() {
 }
 let shotPerson = null;
 /* Pure: where the camera would go for this shot size on that person (world p and tg at the playhead), or {err} with the reason */
-function planShot(kind, pid) {
+function planShot(kind, pid, f = camState.f, camP = camState.p) { /* f: the lens it frames for (the assistant may set one in the same call); camP: the camera a two-shot keeps its side from */
   const o = pid && getObj(pid); if (!o) return { err: 'Add a person first' };
   const g = personGeom(o), He = g.top - g.P.y;
-  const f = camState.f, ar = arOf(state.settings.aspect), sv = ar >= 1 ? 36 / ar : 36;
+  const ar = arOf(state.settings.aspect), sv = ar >= 1 ? 36 / ar : 36;
   const vfov = 2 * Math.atan(sv / (2 * f)), hfov = 2 * Math.atan(Math.tan(vfov / 2) * ar);
   const dist = vh => (vh / 2) / Math.tan(vfov / 2);
   // pick a viewing angle (three-quarter front) whose line of sight is not blocked by other people
@@ -5850,7 +5857,7 @@ function planShot(kind, pid) {
     } else {
       const mid = g.P.clone().add(g2.P).multiplyScalar(0.5), ab = new THREE.Vector3(g2.P.x - g.P.x, 0, g2.P.z - g.P.z);
       const span = ab.length() + 1.0, perp = new THREE.Vector3(-ab.z, 0, ab.x).normalize();
-      if (perp.dot(new THREE.Vector3().fromArray(camState.p).sub(mid)) < 0) perp.negate();
+      if (perp.dot(new THREE.Vector3().fromArray(camP).sub(mid)) < 0) perp.negate();
       const He2 = (He + g2.top - g2.P.y) / 2;
       p = mid.clone().addScaledVector(perp, Math.max((span / 2) / Math.tan(hfov / 2), dist(1.15 * He2))); p.y = mid.y + 0.8 * He2;
       tg = new THREE.Vector3(mid.x, mid.y + 0.62 * He2, mid.z);
@@ -8757,7 +8764,21 @@ function aiSceneText() {
      is put where the mount is at that key's time (as setMount does); an aim that a subject overrides is left as stored */
   const c = st.camera, subj = subject(), world = (k, t) => { const f = mountFrame(t); return { p: camToWorld(k.p, t, f), tg: subj ? k.tg : camToWorld(k.tg, t, f) }; };
   const b = { ...evalCamRaw(0), ...world(evalCamRaw(0), 0) };
-  L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => { const w = world(k, k.t); return fx(k.t) + ' s at ' + fx3(w.p) + ' aiming ' + fx3(w.tg) + ' ' + fx(k.f) + ' mm'; }).join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm') + (c.lookAtId && getObj(c.lookAtId) ? ', keeps aiming at ' + getObj(c.lookAtId).name : '') + (c.mount && getObj(c.mount) ? ', mounted on ' + getObj(c.mount).name : '') + '.');
+  L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => { const w = world(k, k.t); return fx(k.t) + ' s at ' + fx3(w.p) + ' aiming ' + fx3(w.tg) + ' ' + fx(k.f) + ' mm' + (k.roll ? ' roll ' + fx(k.roll) : ''); }).join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm' + (b.roll ? ', roll ' + fx(b.roll) : '')) + '.');
+  /* the rig and the layers on the picture, so leftovers are seen (each on its own line: a change re-sends only that line) */
+  const m = mountObj(), sp = m ? c.mountSpot : null, nv = v => v ? fx(Math.round(v * 100) / 100) : 'off';
+  L.push('Camera rig: ' + [m ? (sp === 'eyes' ? 'mounted at the eyes of ' + JSON.stringify(m.name) + ' (point of view)' : sp === 'dash' ? 'mounted on the dashboard of ' + JSON.stringify(m.name) : sp === 'top' ? 'mounted on top of ' + JSON.stringify(m.name) : 'rides along with ' + JSON.stringify(m.name) + ' from where it was placed') : 'not mounted',
+    subj ? 'keeps aiming at ' + JSON.stringify(subj.name) + (c.follow && !m ? ' and follows them' : '') : 'no subject', 'handheld ' + nv(c.shake),
+    'natural motion ' + nv(c.natural) + (sp && c.natural ? ' (not used while mounted on a spot)' : ''), 'operator lag ' + nv(c.lag) + (c.lag && (!subj || sp) ? ' (works only with a subject and no mount spot)' : '')].join(', ') + '.');
+  const dof = c.dof || {}, dofS = typeof dof.strength === 'number' && dof.strength > 0 ? clamp(dof.strength, 0.5, 4.5) : 3;
+  L.push('Focus: ' + (!dof.on ? 'depth of field off' : 'depth of field on, f/' + fx(dof.fstop) + ', blur strength ' + fx(dofS) + ', ' + (dof.auto ? 'focus follows the aim point'
+    : c.keys.length && c.keys.every(k => typeof k.fd === 'number') ? 'focus distance by key ' + c.keys.map(k => fx(k.t) + ' s ' + fx(Math.round(k.fd * 100) / 100) + ' m').join(' / ') : 'focus distance ' + fx(Math.round(evalCamRaw(0).fd * 100) / 100) + ' m')
+    + (se.style === 'shaded' || se.style === 'clay' ? '' : ' (not shown in the ' + se.style + ' style)')) + '.');
+  L.push('Look: render style ' + se.style + ', motion between keys ' + se.interp + '.');
+  const pl = st.plate && plateAsset() ? st.plate : null;
+  if (pl) L.push('Location photo behind the scene: see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ hide: 'hidden', solid: 'solid' }[pl.ground] || 'shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + '.');
+  const gs = Object.entries(st.groups || {}).map(([g, v]) => [v.name, st.objects.filter(o => o.grp === g)]).filter(x => x[1].length);
+  if (gs.length) L.push('Groups: ' + gs.map(([n, l]) => JSON.stringify(n) + ' (' + l.map(o => JSON.stringify(o.name)).join(', ') + ')').join('; ') + '.');
   if (!st.objects.length) L.push('Items: none yet.');
   else {
     L.push('Items (' + st.objects.length + '):');
@@ -9454,6 +9475,20 @@ function aiOnlySwitch(a, b) {
   const norm = text => { const st = JSON.parse(text); delete st._t; const e = (st.shots || []).find(x => x.id === st.shotId); if (e) { e.camera = st.camera; e.duration = st.settings.duration; } delete st.shotId; delete st.camera; delete st.settings.duration; return JSON.stringify(st); };
   return norm(a) === norm(b);
 }
+/* the camera's rig changes (fn: its subject, follow or mount) while it stays where it is in the world at the playhead and at every key, as
+   setMount does. The stored aim becomes the aim as seen (a subject's aim point while it had one), so dropping a subject keeps the picture */
+function rigKeep(fn) {
+  const c = state.camera, s0 = subject(), aimW = (t, tg) => s0 ? aimPoint(s0, t) : camToWorld(tg, t);
+  const keys = c.keys.map(k => ({ k, p: camToWorld(k.p, k.t), tg: aimW(k.t, k.tg) })), bp = camToWorld(c.base.p, T), bt = aimW(T, c.base.tg);
+  fn();
+  c.base.p = camToLocal(bp, T).map(r4); c.base.tg = camToLocal(bt, T).map(r4);
+  for (const r of keys) { r.k.p = camToLocal(r.p, r.k.t).map(r4); r.k.tg = camToLocal(r.tg, r.k.t).map(r4); }
+}
+/* a shot size on a person for the assistant: framed where they are at 0 s (its still camera's time), with the lens it is about to use */
+function aiPlanShot(kind, pid, f) {
+  const keep = T; T = 0; syncScene(); applyAll(0);
+  try { return planShot(kind, pid, f, evalCam(0).p); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
+}
 const aiEngineCore = createEngine({
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
   makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
@@ -9462,6 +9497,18 @@ const aiEngineCore = createEngine({
   evalCam: () => clone(evalCam(T)), /* the camera at the playhead in the world (a mounted camera's own terms are the mount's): a new still camera's fallback aim */
   detach: o => attachTo(o, null),
   commitViews: () => syncScene(),
+  LENS: [LENS_MIN, LENS_MAX], LAG_MAX, NATURAL_MAX,
+  /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
+  reseatSpot, seatsOf, reseatRiders,
+  /* the camera rig (engine.js checks every input before calling these; none commits or shows a message) */
+  rig: {
+    isMountable, spotOf: o => { const sp = mountSpotFor(o); return sp ? sp.spot : null; }, mountOn: mountOnSpot, ride: id => setMount(id),
+    mounted: () => mountObj(), subject: () => subject(), keep: rigKeep, toLocal: (pt, t) => camToLocal(pt, t).map(r4),
+    /* a key (or the still base at t) in the world, as the scene text gives it: the aim is the subject's while it has one */
+    keyAt: (k, t) => { const s = subject(); return { p: camToWorld(k.p, t), tg: s ? aimPoint(s, t) : camToWorld(k.tg, t) }; },
+    MOVES: MOVES.filter(x => x[0] !== 'static').map(x => [x[0], x[2]]), planMove: (kind, amt) => planMove(kind, amt),
+    SHOTS: SHOTS.map(x => [x[0], x[1]]), planShot: aiPlanShot,
+  },
   worldPose: (o, t) => clone(evalObj(o, t)), localPose: (o, tr, t) => toLocalPose(o, tr, t),
   removeObjects(gone) {
     keepCamerasPut(gone); releaseRiders(gone);
