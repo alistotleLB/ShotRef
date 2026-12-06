@@ -1195,7 +1195,8 @@ function shotPass(rd, pxW, pxH) {
   const rt = dofTarget(rd, pxW, pxH);
   /* the sky dome is part of this pass and tone-mapped by the post shader like the old gradient background was (the same parity, on purpose) */
   withShotStyle(style, () => { rd.setRenderTarget(rt); rd.clear(); rd.render(scene, renderCam); rd.setRenderTarget(null); });
-  const d = ensureDof(), f = camState.f, N = Math.max(0.7, d.fstop), S = focusDist(camState), Smm = Math.max(S * 1000, f * 1.05);
+  const cs = aiPreview ? { ...camState, p: aiPreview.p, tg: aiPreview.tg, f: aiPreview.f, fd: dist3(aiPreview.p, aiPreview.tg) } : camState; /* a previewed angle focuses on its own aim */
+  const d = ensureDof(), f = cs.f, N = Math.max(0.7, d.fstop), S = focusDist(cs), Smm = Math.max(S * 1000, f * 1.05);
   const longPx = Math.max(pxW, pxH);
   const u = dofMat.uniforms;
   u.tColor.value = rt.texture; u.tDepth.value = rt.depthTexture; u.uRes.value.set(pxW, pxH);
@@ -2369,7 +2370,7 @@ function prepRenderCam(t) {
 }
 /* the assistant's proposed angle shown in place of the shot camera: { p, tg, f, roll, name }, or null. Never saved, never an undo step;
    set only while the person points at an angle in the chat (aiPreviewSet) or while aiAngleShots draws them */
-let aiPreview = null;
+let aiPreview = null, aiAngleDraw = false; /* aiAngleDraw: aiAngleShots is drawing the angles (the only export-path render that shows one) */
 
 /* ============================== helpers (editor-only visuals) ============================== */
 const helpers = new THREE.Group(); scene.add(helpers);
@@ -7848,10 +7849,13 @@ function getExportRenderer(w, hh) {
   return exRenderer;
 }
 function renderExportFrame(r, t, w, hh) {
-  applyAll(t); prepRenderCam(t); placeSun();
-  r.setViewport(0, 0, w, hh); r.setScissorTest(false);
-  exportingRender = true;
-  try { shotPass(r, w, hh); } finally { exportingRender = false; }
+  const pv = aiPreview; if (!aiAngleDraw) aiPreview = null; /* a pointed-at angle is never in an export, a picture or a copied frame */
+  try {
+    applyAll(t); prepRenderCam(t); placeSun();
+    r.setViewport(0, 0, w, hh); r.setScissorTest(false);
+    exportingRender = true;
+    try { shotPass(r, w, hh); } finally { exportingRender = false; }
+  } finally { aiPreview = pv; }
 }
 /* ---- motion blur (settings.motionBlur; the offline MP4 and Every shot only): a frame is the average of BLUR_N full draws spread evenly over
    half the frame's time (a 180 degree shutter), centred on the frame's time and kept inside the shot. Each moment is drawn onto the export
@@ -9266,6 +9270,7 @@ function aiAngleShots(list) {
   const ar = arOf(state.settings.aspect), ev = x => Math.max(2, Math.round(x / 2) * 2), w = ev(ar >= 1 ? 512 : 512 * ar), hh = ev(ar >= 1 ? 512 / ar : 512);
   syncScene();
   const r = getExportRenderer(w, hh), out = [], c = document.createElement('canvas'); c.width = w; c.height = hh;
+  aiAngleDraw = true;
   try {
     for (const v of list) {
       aiPreview = v;
@@ -9274,9 +9279,12 @@ function aiAngleShots(list) {
       const url = c.toDataURL('image/jpeg', 0.82);
       out.push({ jpeg: url.slice(url.indexOf(',') + 1), people });
     }
-  } finally { aiPreview = null; applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
+  } finally { aiAngleDraw = false; aiPreview = null; applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
   return out;
 }
+/* any key or press outside the angle rows ends a preview first, so a shortcut (fly keys, P, Ctrl+C) or a camera drag acts on the real camera */
+addEventListener('keydown', e => { if (aiPreview && !aiAngleDraw && e.key !== 'Tab' && e.key !== 'Shift') aiPreviewSet(null); }, true); /* Tab moves to the next row, which previews that one */
+addEventListener('pointerdown', e => { if (aiPreview && !aiAngleDraw && !(e.target && e.target.closest && e.target.closest('.aiAngle'))) aiPreviewSet(null); }, true);
 /* pointing at an angle in the chat: the camera picture (and the camera in the views) shows it; null puts the shot camera back */
 function aiPreviewSet(v) {
   const next = v && Array.isArray(v.p) && Array.isArray(v.tg) ? { p: v.p.slice(), tg: v.tg.slice(), f: v.f, roll: v.roll || 0, name: String(v.name || '') } : null;
@@ -10094,7 +10102,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneText, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiFinalCheck }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: () => aiEngine.finish(), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneText, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiFinalCheck }), hasFeature, openSettings }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),

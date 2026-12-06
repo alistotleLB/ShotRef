@@ -16620,11 +16620,13 @@ check('AI suggest_angles: 2 to 4 named still angles come back as pictures with w
     const one = S.ai.run('suggest_angles', { angles: [{ name: 'Only', position: [1, 1, 1] }] });
     const noName = S.ai.run('suggest_angles', { angles: [{ position: [1, 1, 1] }, { name: 'B', position: [2, 1, 1] }] });
     const self = S.ai.run('suggest_angles', { angles: [{ name: 'A', position: [1, 1, 1], aim: [1, 1, 1] }, { name: 'B', position: [2, 1, 1] }] });
-    return { ok: ok.ok, imgs: ok.content.filter(b => b.type === 'image').length, rami: /2\. Low wide \(24 mm\) - .*Rami: top/.test(ok.text), angles: ok.angles.map(a => [a.name, a.why, a.img.slice(0, 23), a.input.lens, a.input.roll || 0, a.input.aim.length]), changed: ok.changed,
+    const pics = ok.content.filter(b => b.type === 'image').map(b => b.source.data);
+    return { differ: pics[0] !== pics[1] && pics[0].length > 2000, aimed: ok.angles[0].input.aim.map(v => Math.round(v * 10) / 10), ok: ok.ok, imgs: pics.length, rami: /2\. Low wide \(24 mm\) - .*Rami: top/.test(ok.text), angles: ok.angles.map(a => [a.name, a.why, a.img.slice(0, 23), a.input.lens, a.input.roll || 0, a.input.aim.length]), changed: ok.changed,
       same: S.history.at === h0 && JSON.stringify(S.state.camera) === cam0 && (S.state.shots || []).length === shots0, prev: S.ai.previewing(),
       bad: [one, noName, self].map(x => [x.ok, x.text.slice(0, 60)]) };
   });
-  ok(r.ok && r.imgs === 2 && r.rami && !r.changed && r.same && r.prev === null, 'angles: ' + JSON.stringify(r));
+  ok(r.ok && r.imgs === 2 && r.differ && r.rami && !r.changed && r.same && r.prev === null, 'angles: ' + JSON.stringify(r));
+  ok(r.aimed[0] === 0 && r.aimed[2] === 0 && r.aimed[1] > 0.5 && r.aimed[1] < 1.6, 'aim_item should aim at Rami: ' + JSON.stringify(r.aimed));
   ok(JSON.stringify(r.angles) === JSON.stringify([['Long side', 'Flattens the space.', 'data:image/jpeg;base64,', 85, 0, 3], ['Low wide', '', 'data:image/jpeg;base64,', 24, 8, 3]]), 'angle data: ' + JSON.stringify(r.angles));
   ok(r.bad.every(b => b[0] === false) && /2 to 4/.test(r.bad[0][1]) && /name/.test(r.bad[1][1]) && /its own position/.test(r.bad[2][1]), 'bad input: ' + JSON.stringify(r.bad));
 });

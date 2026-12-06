@@ -351,7 +351,7 @@ export function createEngine(host) {
       for (const a of angles) {
         if (!isObj(a) || typeof a.name !== 'string' || !a.name.trim()) bad('Each angle needs a name.');
         const pose = camPose(a, now, t);
-        const input = { position: pose.p, aim: pose.tg, lens: pose.f, ...(pose.roll ? { roll: pose.roll } : {}) };
+        const input = { position: pose.p, aim: pose.tg, lens: pose.f, roll: pose.roll || 0 }; /* roll always: set_camera would keep the current shot's */
         list.push({ name: a.name.trim().replace(/\s+/g, ' ').slice(0, 40), why: typeof a.why === 'string' ? a.why.trim().replace(/\s+/g, ' ').slice(0, 160) : '', pose, input });
       }
     } catch (e) { if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing was changed.', why: e.message.split(/(?<=\.)\s/)[0].slice(0, 120), changed: false }; throw e; }

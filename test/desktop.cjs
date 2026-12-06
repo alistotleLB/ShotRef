@@ -1026,10 +1026,15 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const h0 = await page.evaluate(() => window.__shotref.history.at);
     await page.hover('#assistant .aiAngle:nth-of-type(1) img');
     await page.waitForFunction(() => window.__shotref.ai.previewing() === 'Low and wide', null, { timeout: 4000 }).catch(() => {});
-    const pv = await page.evaluate(() => window.__shotref.ai.previewing());
+    const pv = await page.evaluate(() => window.__shotref.ai.previewing()), pos = await page.evaluate(() => window.__shotref.ai.renderCamPos());
     await page.hover('#assistant header');
-    const back = await page.evaluate(() => window.__shotref.ai.previewing());
-    ok(pv === 'Low and wide' && back === null, 'pointing should preview and leaving put the camera back: ' + JSON.stringify([pv, back]));
+    const back = await page.evaluate(() => window.__shotref.ai.previewing()), pos2 = await page.evaluate(() => window.__shotref.ai.renderCamPos());
+    ok(pv === 'Low and wide' && pos.join() === '0,0.4,5' && back === null && pos2.join() !== '0,0.4,5', 'pointing should preview and leaving put the camera back: ' + JSON.stringify([pv, pos, back, pos2]));
+    /* a key outside the row ends the preview first, so a shortcut acts on the real camera */
+    await page.hover('#assistant .aiAngle:nth-of-type(1) img'); await page.waitForFunction(() => window.__shotref.ai.previewing() === 'Low and wide', null, { timeout: 4000 });
+    await page.keyboard.down('Control'); await page.keyboard.up('Control');
+    ok(await page.evaluate(() => window.__shotref.ai.previewing()) === null, 'a key press should end the preview');
+    await page.hover('#assistant header');
     await page.click('#assistant .aiAngle:nth-of-type(2) .aiLine');
     const s = await page.evaluate(() => { const S = window.__shotref; return { shots: S.state.shots.map(x => x.name), p: S.state.camera.base.p, f: S.state.camera.base.f, steps: S.history.at, btns: [...document.querySelectorAll('#assistant .aiAngle .aiLine')].map(b => b.textContent), prev: S.ai.previewing() }; });
     ok(s.shots.join() === 'Shot 1,Shot 2' && s.p.join() === '9,1.6,1' && s.f === 85 && s.steps === h0 + 1 && s.prev === null, 'adding the angle: ' + JSON.stringify(s));
