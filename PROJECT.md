@@ -248,9 +248,8 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     main = 1.10.0 released, plus 7 local commits not pushed (audit fixes 2940764, AI tools plan, Batches 0-2). See Current state.
-OPEN      Uncommitted work in 7 files on 2026-12-06 evening (src/ai/engine.js, prompt.js, tools.js, assistant-ui.js, main.js, test/smoke.cjs,
-          docs/ARCHITECTURE.md; about 400 lines, looks like the next AI batch). Not from the cleanup session; leave it to whoever started it.
+STATE     main = 1.10.0 released, plus local commits not pushed (audit fixes 2940764, AI tools plan, Batches 0-3, the cleanup). See Current state.
+OPEN      none: the AI tools Batch 3 work found uncommitted on 2026-12-06 evening is committed (958bb5f).
 NEXT      See Current state, Next. Older handoffs (still mode, street chase, real mount, AI assistant) are in PROJECT-archive.md.
 
 ## Log                       (append only, dated, real numbers; always last)
