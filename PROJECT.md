@@ -13,11 +13,11 @@ Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DE
 Tests:   1.10.0 (71ee0c5) on Ali's PC: npm test 789/789 (4 workers, 578 s; 3 failed side by side and passed on --failed), test:desktop 56/56, 0 Electron left.
 Code:    PUBLIC GitHub main = 1.10.0 (PRs 2, 3, 4 all in). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.10.0 (version 15; no assistant there, it needs the desktop app).
 Known:   side-by-side flakes to mark { serial: true }: "groups: Ctrl+G, click selects all..." (group name in the panel), "motion blur: Cancel in the middle of an export...",
-         "motion blur: stills stay sharp". Walking feet slide slightly at heel strike. docs/img screenshots are still the 1.8.0 ones (no Assistant button).
+         "motion blur: stills stay sharp". Walking feet slide slightly at heel strike.
 Loose:   none. 2026-12-06 cleanup: only main is left (local and GitHub); every other branch and spare copy (worktrees, Shotref-ai, the release copy) was
          fully in main and is deleted. The old worktrees' review ledgers are kept in .superpowers/archive-<name> (git-ignored).
 Not checked: a real update from an installed copy to 1.10.0; the assistant with Ali's key in the released app; the live claude.ai page.
-Next:    Ali installs the 1.10.0 update and tries the assistant. Then: mark the 3 flaky checks serial; fresh docs/img screenshots; code signing (Ali's call).
+Next:    Ali installs the 1.10.0 update and tries the assistant. Then: mark the 3 flaky checks serial; code signing (Ali's call).
 Go back: tag v1.9.2 is the previous release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
@@ -404,3 +404,4 @@ WHERE     The Shotref-ai test copy, with its review screenshots (dist\ai-review)
 - 2026-12-06 1.10.0 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.10.0): PR 2 (AI assistant) and PR 4 (faster tests, which also carried the last recording fixes of PR 3) merged; one clash at the end of test/smoke.cjs, both sides kept. main fast-forwarded bba7a51 -> 71ee0c5 from the PC. Tests on the PC: 789/789 page (578 s with 4 workers; 3 side-by-side flakes passed on --failed), 56/56 desktop, 0 Electron left. Setup 123.9 MB, portable 112.4 MB, blockmap 131 KB, ShotRef.html 1.44 MB; release latest.yml says 1.10.0. claude.ai page republished (version 15). Branch deletion refused by both permission checks (cloud proxy, PC auto mode). Not checked: update from an installed copy, the live claude.ai page.
 - 2026-12-06 Back from Projects to the PC session. Deleted the merged branches claude/project-thread-vsc82o, -o2q76s, -hja3di, -x64q5p on GitHub (Ali's request); their work was already in main.
 - 2026-12-06 Cleanup (Ali: "delete everything we no longer need. Please be careful removing anything we need."): checked every branch (none had a commit missing from main) and spare copy (no uncommitted changes); unlinked the shared node_modules first, archived the .superpowers ledgers, then removed 8 spare copies, 11 local branches and 2 more GitHub branches. Only main remains. The Handoff sections that name worktrees are history now.
+- 2026-12-06 README updated for 1.10.0 (Ali: "update the repo homepage with the new information and screenshots ... general public friendly"): one-click download button and 4 install steps at the top, an AI assistant section, honest internet wording, FAQ on cost and why the browser version has no assistant. All 6 screenshots retaken plus 2 new assistant ones (07, 08), made by scripts/readme-shots.cjs in quiet mode with a stand-in for the API (no cost); foreground polled, nothing came to the front, 0 Electron left. Release skill now says to bump the versioned download link each release.

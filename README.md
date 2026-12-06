@@ -8,7 +8,7 @@
 
 <p align="center">
   A simple 3D tool for blocking scenes and camera moves, then exporting reference clips and frames for AI video models like Kling, Runway, Veo and Higgsfield.<br>
-  No 3D skills needed. Free. Works offline.
+  No 3D skills needed. Free. Works offline. New: describe a shot or drop in a photo, and the AI assistant builds it for you.
 </p>
 
 <p align="center">
@@ -17,11 +17,22 @@
   <img alt="Windows, or any browser" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Chrome%20%7C%20Edge-444">
 </p>
 
+<h3 align="center">
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.10.0.exe">⬇ Download ShotRef for Windows</a>
+</h3>
+
 <p align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest"><b>⬇ Download</b></a> ·
-  <a href="docs/GUIDE.md">User guide</a> ·
-  <a href="#quick-start">Quick start</a>
+  Free · Windows 10 and 11 · <a href="#download">Other downloads (Mac, Linux, no install)</a> · <a href="docs/GUIDE.md">User guide</a>
 </p>
+
+**How to install it**
+
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.10.0.exe`.
+2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
+3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
+4. ShotRef opens on **Start a shot**. Pick a starter set and you're working.
+
+ShotRef updates itself: when a new version is out, it tells you and offers **Restart to update**.
 
 <p align="center">
   <img src="docs/img/03-frame-the-camera-move.png" alt="ShotRef: a living-room scene in camera view with an orbit-right move set up on the timeline">
@@ -58,8 +69,31 @@ ShotRef is for that. Put simple mannequins and props on a floor, set where the c
 
 It was made by a TV producer and videographer, for people who think in shots, not in meshes. The words in the app are the ones on set: dolly, truck, crane, rack focus, mark.
 
+## New: the AI assistant
+
+Tell ShotRef the shot in your own words, or show it a photo, and the assistant sets it up for you: the people, the props, the light and the camera move. It's like a chat with a first AD who knows the app. Then you change anything by hand, or ask it for more.
+
+<p align="center">
+  <img src="docs/img/07-assistant-builds-a-scene.png" alt="The assistant chat on the right: asked for two friends at a café table at golden hour with a slow push in, it has built the scene, which shows in the camera view, and asks how Sam reacts with three choices to tap">
+</p>
+<p align="center"><sub>Asked for "two friends at a café table at golden hour, slow push in on her", the assistant builds the shot, then asks a question with choices you can tap.</sub></p>
+
+- **Describe it.** "A detective walks into a dark alley, camera follows from behind." The assistant places everything and sets the move. If something isn't clear, it asks you.
+- **Show it a photo.** Attach a still from a film, a storyboard frame or a location photo. It recreates the people, the props, the light and the framing, then compares its shot with your photo.
+- **Get angle ideas.** Ask for other ways to cover the scene. It shows 2 to 4 angles as small pictures. Point at one to see it in the camera view, and click **Add as Shot 2** to keep it.
+- **Undo it in one go.** Everything the assistant does in one answer is one step: **Undo this** (or Ctrl+Z) takes it all back.
+- **It checks its own work.** Before it hands a shot back, it looks through the camera for problems like a head cut off or someone walking through a table, and fixes them.
+
+<p align="center">
+  <img src="docs/img/08-assistant-angle-ideas.png" alt="The assistant offering three angles as small pictures (over her shoulder, wide through the window, low and close on Maya); pointing at one shows it in the camera view">
+</p>
+<p align="center"><sub>Angle ideas: point at a picture to preview it in the camera view, then add the one you like as a new shot.</sub></p>
+
+**What you need:** the Windows app and your own Anthropic account. Open the assistant with the **Assistant** button (top right) or Ctrl+K, click **Get a key**, and paste the key it gives you. Anthropic charges your account a small amount for each request, and you can see your spending on their site. Your key stays on your computer.
+
 ## What you can do
 
+- **Let the AI set it up** (Windows app). Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#new-the-ai-assistant).
 - **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
 - **Start from a set.** Two-person dialogue, walk and talk, living room, café table, street, blocking practice. Or an empty stage.
 - **Video or stills.** Make a moving shot, or switch to **Still** and keep a film strip of still setups, each with its own prompt.
@@ -107,7 +141,7 @@ Get the latest build from the **[Releases page](https://github.com/alistotleLB/S
 
 > **Windows says "Windows protected your PC".** The Windows builds are not code-signed yet, so SmartScreen warns about any new app. Click **More info**, then **Run anyway**. The whole source is in this repository, and you can build the same files yourself (see [docs/DEVELOPING.md](docs/DEVELOPING.md)).
 
-ShotRef never connects to the internet. Your scenes, photos and models stay on your computer.
+Your scenes, photos and models stay on your computer. ShotRef only goes online to check for updates (Windows app), and when you use the AI assistant: then your request, any photo you attach and a description of your scene go to Anthropic, the company that makes Claude.
 
 ## Quick start
 
@@ -135,7 +169,11 @@ ShotRef is not affiliated with any of these tools.
 
 **Is it really free?** Yes. It is open source under the MIT license.
 
-**Does it need an account or internet?** No, neither.
+**Does it need an account or internet?** No. Everything works offline without an account. Only the optional AI assistant needs the internet and your own Anthropic account.
+
+**What does the AI assistant cost?** ShotRef is free. Anthropic charges your account for what the assistant uses: a small amount per request, more for big scenes and photos. You choose the model at the top of the chat: Opus 5.5 is the default, Fable 5.2 is the most capable (about twice the price), and Sonnet 5.5 is faster (about half the price).
+
+**Why isn't the assistant in the browser version?** The browser version (`ShotRef.html`) never goes online. The assistant needs to reach Anthropic, so it's only in the Windows app.
 
 **Where are my projects?** Your work is autosaved in the app. Use **File, Save** to keep a `.shotref` file you can back up or send to someone.
 
@@ -158,4 +196,4 @@ More about the code, tests and the Windows build is in [docs/DEVELOPING.md](docs
 
 ShotRef is released under the [MIT license](LICENSE).
 
-Built with [three.js](https://threejs.org) for 3D, [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) for MP4 files, [esbuild](https://esbuild.github.io) and [Electron](https://www.electronjs.org) for the Windows app.
+Built with [three.js](https://threejs.org) for 3D, [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) for MP4 files, [esbuild](https://esbuild.github.io) and [Electron](https://www.electronjs.org) for the Windows app, and Anthropic's [Claude](https://www.anthropic.com/claude) for the AI assistant.

@@ -23,6 +23,7 @@ Ali is not a coder: report in plain words, one line per step. Stop and ask at ev
   - Example (1.9.0): "Still mode: set up still pictures and keep each one on a film strip." / "Car chase demo: a 30-second chase to learn from, in the gear menu." / "See through their eyes: mount the camera on a person, or on a car's dashboard." / "A camera that feels real: natural float, operator lag and motion blur." / "General performance and stability improvements."
 - `docs/RELEASE-NOTES-<v>.md`: the same points for GitHub readers, plus "Download: ShotRef-Setup-<v>.exe (installer) or ShotRef-<v>-portable.exe. Unsigned: Windows may warn; choose More info, Run anyway."
 - Screenshots in `docs/img/` only if the look changed. Say which ones changed.
+- README download button and install steps name the installer with its version (`ShotRef-Setup-<v>.exe`, two places): change them to the new version, or the button breaks once the release is out. README screenshots are made with the app in quiet mode and a stand-in for the AI (`node scripts/readme-shots.cjs . docs/img`, after `npm run build`).
 
 Show Ali the What's new items and **ASK**: "Ship with these words?"
 
