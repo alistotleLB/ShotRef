@@ -56,9 +56,12 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
-    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false;
+    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false, kept = null; /* kept: the finished answer the final check sent back, in case the follow-up fails */
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
     const before = engine.step();
+    /* the follow-up after the final check failed or was stopped: the finished answer stands, and the history goes back to it (the
+       follow-up's own edits stay in the scene, and the next message shows them as changes) */
+    const out = r => { if (!kept || !live()) return r; msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: kept.text, built }; };
     const commit = () => { const b = engine.step(); if (engine.finish()) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
     let seenBefore0, wholeBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
@@ -72,27 +75,27 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
       first.push({ type: 'text', text: String(userText || '').slice(0, 20000) });
       msgs.push({ role: 'user', content: first });
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        if (stopping || !live()) { unsend(); return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; }
+        if (stopping || !live()) { unsend(); return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); }
         if (round) commit(); /* between rounds: a hand edit made while the next request is out gets a step of its own */
-        if (msgs.length > MAX_MESSAGES) { unsend(); return { ok: false, code: 'long', error: 'This chat is too long now. Start a new chat to carry on.', text: said, built }; } /* never trimmed: that would drop the only whole scene and the earlier thinking */
+        if (msgs.length > MAX_MESSAGES) { unsend(); return out({ ok: false, code: 'long', error: 'This chat is too long now. Start a new chat to carry on.', text: said, built }); } /* never trimmed: that would drop the only whole scene and the earlier thinking */
         status(round ? 'thinking' : 'sending');
         const res = await send({ system, messages: msgs, tools, ...(convModel ? { model: convModel } : {}) }, d => { if (!live()) return; said += d; if (onText) onText(d); }, ev => { if (ev && ev.status) status(ev.status, ev.name); });
-        if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }; /* a new chat began meanwhile */
-        if (!res || !res.ok) { unsend(); return { ok: false, code: res && res.code || 'other', error: res && res.error || 'No answer.', text: said, built }; }
+        if (!live()) return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); /* a new chat began meanwhile */
+        if (!res || !res.ok) { unsend(); return out({ ok: false, code: res && res.code || 'other', error: res && res.error || 'No answer.', text: said, built }); }
         const m = res.message, content = Array.isArray(m.content) ? m.content : [];
         const uses = content.filter(b => b && b.type === 'tool_use');
         msgs.push({ role: 'assistant', content });
         if (stopping) { /* Stop was pressed while this reply was on its way: its tools don't run */
           if (uses.length) msgs.push(notRun(uses, 'the user pressed Stop.'));
-          return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
+          return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
         }
         if (m.stop_reason === 'refusal') {
           if (uses.length) msgs.push(notRun(uses, 'the answer was refused.'));
-          return { ok: false, code: 'refusal', error: 'The assistant can\'t help with that request.', text: said, built };
+          return out({ ok: false, code: 'refusal', error: 'The assistant can\'t help with that request.', text: said, built });
         }
         if (m.stop_reason === 'model_context_window_exceeded') {
           if (uses.length) msgs.push(notRun(uses, 'the conversation is too long.'));
-          return { ok: false, code: 'long', error: 'This chat is too long now. Start a new chat to carry on.', text: said, built };
+          return out({ ok: false, code: 'long', error: 'This chat is too long now. Start a new chat to carry on.', text: said, built });
         }
         if (m.stop_reason === 'max_tokens') {
           /* a cut-off answer: its tool calls may be incomplete, so none run; they are answered as not run */
@@ -105,8 +108,9 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           if (uses.length) msgs.push(notRun(uses, 'the answer had ended.'));
           /* once per answer that built: the whole shot measured as it now stands (no pictures, no request), so the answer never calls a
              shot clean that is not. Problems send the model back once to fix them; its next words replace this answer */
-          const found = built && check && !checked && !uses.length ? (() => { checked = true; try { return (check() || []).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
+          const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { return (check() || []).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
           if (found.length && live() && !stopping) {
+            kept = { len: msgs.length, text: textOf(content) || said.trim(), scene: afterTools };
             msgs.push({ role: 'user', content: [{ type: 'text', text: '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps). Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)' }] });
             status('checking'); said += '\n';
             continue;
@@ -126,12 +130,12 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
             clearTimeout(slow); clearTimeout(cut);
             if (r && r.ok === false && /took too long/.test(r.text) && engine.cancelSlow) engine.cancelSlow(); /* the given-up step renders nothing later */
           }
-          if (!live()) return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
+          if (!live()) return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
           if (stopping) { /* Stop (or another project) came while this call ran: it is answered, the rest are answered as not run */
             results.push({ type: 'tool_result', tool_use_id: u.id, content: u.name === 'look_at_scene' && r.ok ? sceneResult(String(r.text)) : String(r.text).slice(0, 60000), ...(r.ok ? {} : { is_error: true }) });
             msgs.push({ role: 'user', content: results.concat(notRun(uses.slice(uses.indexOf(u) + 1), 'the user pressed Stop.').content) });
             if (r.changed) built = true;
-            return { ok: false, code: 'cancelled', error: 'Stopped.', text: said, built };
+            return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
           }
           if (r.changed) built = true;
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
@@ -146,7 +150,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         if (results.length) afterTools = sceneText(); /* the scene as its own calls left it (a hand edit after this is news for the next message) */
         said += '\n';
       }
-      return { ok: false, code: 'rounds', error: 'The assistant took too many steps and stopped. What it built so far is kept.', text: said, built };
+      return out({ ok: false, code: 'rounds', error: 'The assistant took too many steps and stopped. What it built so far is kept.', text: said, built });
     } finally {
       try {
         commit();
