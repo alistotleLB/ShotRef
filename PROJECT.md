@@ -6,19 +6,19 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.9.2, RELEASED 2026-12-04 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.2): the technical audit fixes (autosave of big projects, crash recovery, safer saving and exports, editing guards). 1.9.1 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.1): updater fixes. 1.9.0 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.9.0): Still mode and the film strip, key selection,
-         car chase demo, street props and police lights, car cabins, new poses, Stormy clouds, Natural motion, operator lag, motion blur,
-         real camera mount (eyes, dashcam), walking and running physics, follow camera, wheel zoom, calm handles; plus everything in 1.8.0 and earlier.
+Works:   ShotRef 1.10.0, RELEASED 2026-12-06 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.10.0): the AI assistant (desktop only, own Anthropic API key,
+         Ctrl+K: text or photo to scene, look through the camera, angle ideas), recording a camera move from the build view (R), faster test runs.
+         1.9.2 (audit fixes), 1.9.1 (updater fixes), 1.9.0 (Still mode, car chase demo, mounts, Natural motion...) and everything before.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Tests:   1.9.2: npm test 754/754 (1649 s), test:desktop 49/49, 0 Electron left (2026-12-04).
-Code:    PUBLIC GitHub main = 1.9.2. claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.9.2 (version 14); every release republishes it (release skill, Ali's rule 2026-12-04).
-Docs:    README, docs/GUIDE.md (new Still pictures section), docs/DEVELOPING.md and the 1.9.0 What's new / release notes updated. docs/img screenshots are still the 1.8.0 ones.
-Known:   walking feet slide slightly at heel strike (may be better after N-034; not rechecked).
-         A file with pictures re-saved by 1.8.0 loses photos/models that only a picture uses; an animated project in Still mode reopens
-         at the start of the shot, so "You changed the set since your last picture" can show although nothing changed.
-Not checked: a real update from an installed copy to 1.9.2; the page inside the real claude.ai frame.
-Next:    Ali installs the 1.9.2 update. Audit finding 9 (unsigned installers: buy a code-signing certificate?) is Ali's decision. Then: fresh screenshots for docs/img?
-Go back: tag v1.9.0 is the previous release; tag before-ui-audit-fixes (8651127) is the 1.7.0 code.
+Tests:   1.10.0 (71ee0c5) on Ali's PC: npm test 789/789 (4 workers, 578 s; 3 failed side by side and passed on --failed), test:desktop 56/56, 0 Electron left.
+Code:    PUBLIC GitHub main = 1.10.0 (PRs 2, 3, 4 all in). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.10.0 (version 15; no assistant there, it needs the desktop app).
+Known:   side-by-side flakes to mark { serial: true }: "groups: Ctrl+G, click selects all..." (group name in the panel), "motion blur: Cancel in the middle of an export...",
+         "motion blur: stills stay sharp". Walking feet slide slightly at heel strike. docs/img screenshots are still the 1.8.0 ones (no Assistant button).
+Loose:   branches claude/project-thread-vsc82o, -o2q76s, -hja3di, -x64q5p are fully in main and Ali approved deleting them, but both the cloud and the PC session
+         were refused: delete on GitHub's Branches page. feature/onboarding-tour (PR 1, closed, old unrelated history) kept. Release worktree %TEMP%\shotref-rel-1.10.0 on the PC can go.
+Not checked: a real update from an installed copy to 1.10.0; the assistant with Ali's key in the released app; the live claude.ai page.
+Next:    Ali installs the 1.10.0 update and tries the assistant. Then: mark the 3 flaky checks serial; fresh docs/img screenshots; code signing (Ali's call).
+Go back: tag v1.9.2 is the previous release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -338,7 +338,7 @@ FINDINGS  three.js draws shadows for a mesh on a layer the main camera does not 
           evalCam is called about 39 times a frame by camHistory and 141 times per edit by the camera path, so anything under mountFrame must be cached per editRev.
 NEXT      Ali runs C11. On his yes: commit on feature/real-mount; merge only with or after feature/street-chase.
 
-## Handoff: AI assistant (branch claude/project-thread-vsc82o, PR #2, updated 2026-12-06)
+## Handoff: AI assistant (MERGED to main and RELEASED in 1.10.0 on 2026-12-06; was PR #2)
 STATE     All 4 planned steps of the AI assistant (N-038 on) are built. Desktop only, behind hasFeature('assistant') (src/features.js, the one gate for a later Pro version).
           1. Engine (src/ai/), custom models (src/kits.js); key and requests in the main process only (electron/ai.cjs).
           2. Violet chat popup (src/assistant-ui.js, Ctrl+K), model picker (Opus 5.5 default, Fable 5.2, Sonnet 5.5), text to scene.
@@ -350,8 +350,8 @@ DECIDED   Thinking effort stays high: "I agree, keep it on high" - Ali, 2026-12-
           Known and accepted: the angle preview is a plain still camera, so Handheld/Natural motion on the shot add their movement only after Add; a look-at-camera person turns only after Add.
 REVIEWS   Every step had a technical review and an Astra fresh-eyes review (Ali's rule; Astra only on Ali's PC: %USERPROFILE%\.claude\bin\ask-codex.ps1). When Astra hits its usage limit, use a Fable reviewer on medium effort instead (Ali, 2026-12-06).
 TESTS     Full runs go on Ali's PC DESKTOP-VQ0EAP6 in a throwaway worktree under %TEMP% (his open Shotref-ai copy stays untouched): npm ci, npm run build, npm test, npm run test:desktop; kill Electron with taskkill /T /F. Last full pass: 240edd5, 787 page, 56 desktop. On Linux 12 desktop checks fail on main too (Windows-only behaviour), and "move preview: hover" fails in the cloud but passes on the PC. Cloud quick checks: SHOTREF_BROWSER=<chromium> node test/smoke.cjs --only "AI" (32) and xvfb-run -a node test/desktop.cjs --only "AI assistant" (7).
-OPEN      Ali hasn't tried steps 3-4 with his key in the app. PR #2 not merged. Video reference to scene is parked: Ali wants edge cases (multiple shots, locations, scenes) thought through first.
-NEXT      Ali tries the assistant in Shotref-ai (update it to the PR's latest commit), then merge PR #2 and release with the release skill.
+OPEN      Ali hasn't tried steps 3-4 with his key in the app. Merged and released in 1.10.0. Video reference to scene is parked: Ali wants edge cases (multiple shots, locations, scenes) thought through first.
+NEXT      Ali tries the assistant in the installed 1.10.0 (the Shotref-ai worktree is no longer needed).
 WHERE     Ali's test copy: worktree Shotref-ai next to his checkout (still on 084eb24). Review screenshots: Shotref-ai\dist\ai-review; effort test: Shotref-ai\dist\effort. Specs: docs/superpowers/specs/2026-12-05-ai-assistant-design.md, 2026-12-05-ai-chat-popup-design.md. Details: docs/ARCHITECTURE.md (AI paragraphs). Effort test script: scripts/ai-effort.cjs (spends money; ask Ali first).
 
 ## Log                       (append only, dated, real numbers; always last)
@@ -401,3 +401,4 @@ WHERE     Ali's test copy: worktree Shotref-ai next to his checkout (still on 08
 - 2026-12-05 AI assistant steps 1 and 2 (N-038 to N-040) on claude/project-thread-vsc82o, PR #2. Long runs on Ali's PC through Remote Control (his choice). Full tests at 13b56bb: 760/760 page, 51/51 desktop; after the step-2 popup and all review fixes at 003bfdd: 761/761 (1633 s), 52/52, 0 Electron left. Cloud box: one undo/takes check times out at 120 s there on the step-1 commit too (slow software WebGL), passes on the PC. Astra reached only via the PC session (ask-codex.ps1). Not checked: a real API call, Ali's try-out.
 - 2026-12-06 AI assistant step 3 and quality round on PR #2 (photo matching, scan, watchdog, token savings, final check). Effort test with Ali's key: $1.75, high kept (Ali agreed). Handoff above rewritten for working outside Projects.
 - 2026-12-06 Step 4 (angles) and Astra's design notes done; final check hardened through two Astra rounds and Fable reviews. Full tests at 240edd5: 787/787 page (1684 s), 56/56 desktop.
+- 2026-12-06 1.10.0 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.10.0): PR 2 (AI assistant) and PR 4 (faster tests, which also carried the last recording fixes of PR 3) merged; one clash at the end of test/smoke.cjs, both sides kept. main fast-forwarded bba7a51 -> 71ee0c5 from the PC. Tests on the PC: 789/789 page (578 s with 4 workers; 3 side-by-side flakes passed on --failed), 56/56 desktop, 0 Electron left. Setup 123.9 MB, portable 112.4 MB, blockmap 131 KB, ShotRef.html 1.44 MB; release latest.yml says 1.10.0. claude.ai page republished (version 15). Branch deletion refused by both permission checks (cloud proxy, PC auto mode). Not checked: update from an installed copy, the live claude.ai page.
