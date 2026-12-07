@@ -3029,11 +3029,11 @@ function draw() {
   if (view === 'editor') {
     edCam.aspect = o.w / o.h; edCam.updateProjectionMatrix();
     camRig.visible = true;
-    renderer.render(scene, edCam);
+    setPhotoBefore(false); renderer.render(scene, edCam);
   } else {
     const half = TOP_HALF; topCam.left = -half * o.w / o.h; topCam.right = half * o.w / o.h; topCam.top = half; topCam.bottom = -half; topCam.updateProjectionMatrix();
     const gv = grid.visible; grid.visible = true;
-    renderer.render(scene, topCam);
+    setPhotoBefore(true); renderer.render(scene, topCam);
     grid.visible = gv;
   }
   renderer.setScissorTest(false);
@@ -3048,6 +3048,116 @@ function draw() {
     if (pipOn || rec) { const r = pipRect(w, hh); /* a recording always shows the shot */ renderShotInto(renderer, r, hh); place(pip, r); pip.style.display = 'block'; } else pip.style.display = 'none';
     cf.style.display = 'none';
   }
+}
+/* ================= the location photo on the set (build and top views) =================
+   The shot's location photo is projected from where the shot starts (the camera at 0 s; the live camera when the playhead is at 0
+   or in Still mode, so a camera drag shows at once) onto the floor and a backdrop that curves up behind the action,
+   like a studio cyc. Pinned there, it stays put while a moving camera travels through it. The backdrop's foot stands plate.wall metres
+   ahead of that camera along the floor (none: from where it aims, setAuto); the white handle at its foot drags it (drag kind 'pwall').
+   plate.build === false hides it. Everything lives in `helpers`, so shot renders, pictures and exports never show it. */
+const SET_FS = `uniform sampler2D map; uniform mat4 uPV; uniform mat3 uUv; uniform vec3 uCam; uniform vec3 uFwd; uniform float uFar; varying vec3 vW;
+void main() {
+  vec4 c = uPV * vec4(vW, 1.0); if (c.w <= 0.0) discard;
+  vec2 n = c.xy / c.w; if (abs(n.x) > 1.0 || abs(n.y) > 1.0) discard;
+  if (dot(vW - uCam, uFwd) > uFar) discard; /* the floor stops where the backdrop curves up */
+  float a = (1.0 - smoothstep(0.92, 1.0, abs(n.x))) * (1.0 - smoothstep(0.92, 1.0, abs(n.y))); /* soft edges: where the photo ends shows */
+  gl_FragColor = vec4(texture2D(map, (uUv * vec3(n * 0.5 + 0.5, 1.0)).xy).rgb, a);
+  #include <colorspace_fragment>
+}`;
+const setU = { map: { value: null }, uPV: { value: new THREE.Matrix4() }, uUv: { value: new THREE.Matrix3() }, uCam: { value: new THREE.Vector3() }, uFwd: { value: new THREE.Vector3() } };
+const setMat = solid => new THREE.ShaderMaterial({
+  uniforms: { ...setU, uFar: { value: 1e6 } }, transparent: true, depthWrite: solid, /* the floor is a decal on the ground; the backdrop hides what stands behind it */
+  vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: SET_FS, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+});
+const noPick = m => { m.raycast = () => {}; m.visible = false; helpers.add(m); return m; };
+const setFloor = noPick(new THREE.Mesh(new THREE.PlaneGeometry(400, 400), setMat(false))); setFloor.rotation.x = -Math.PI / 2;
+const setBack = noPick(new THREE.Mesh(new THREE.BufferGeometry(), setMat(true)));
+setFloor.renderOrder = setBack.renderOrder = -1; /* before see-through glass, which writes no depth: a car's windows in front keep their tint */
+/* the handle at the backdrop's foot: a white bar with an arrow each way, dragged along the floor towards or away from the camera */
+const setHandle = new THREE.Group(); setHandle.visible = false; helpers.add(setHandle);
+{
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.95 });
+  const bar = mk(new THREE.BoxGeometry(0.9, 0.03, 0.08), m), fwd = mk(new THREE.ConeGeometry(0.08, 0.16, 12), m, 0, 0, -0.17), back = mk(new THREE.ConeGeometry(0.08, 0.16, 12), m, 0, 0, 0.17);
+  fwd.rotation.x = -Math.PI / 2; back.rotation.x = Math.PI / 2;
+  const pick = mk(new THREE.BoxGeometry(1, 0.25, 0.5), new THREE.MeshBasicMaterial({ visible: false })); pick.userData.pick = 'pwall';
+  for (const x of [bar, fwd, back]) x.renderOrder = 6;
+  setHandle.add(bar, fwd, back, pick);
+}
+const setProj = new THREE.PerspectiveCamera();
+let setAt = null; /* where the backdrop was last drawn (projector place, flat forward, foot distance): the handle's drag reads it */
+/* the camera the photo is projected from: the shot's start, as the camera stores it (Handheld, Natural motion and lag left out) */
+function setProjector() {
+  const c = T < 1e-3 || isStill() ? camState : evalCam(0); /* a riding or following camera without keys still moves: its start, too */
+  if (!c || !c.p || !c.tg) return null;
+  const pc = setProj; pc.position.fromArray(c.p); pc.up.set(0, 1, 0); pc.lookAt(c.tg[0], c.tg[1], c.tg[2]); pc.rotateZ((c.roll || 0) * D2R);
+  pc.aspect = arOf(state.settings.aspect); pc.filmGauge = 36; pc.setFocalLength(c.f); pc.updateMatrixWorld();
+  return { f: new THREE.Vector3(0, 0, -1).applyQuaternion(pc.quaternion), aim: Math.hypot(c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]) };
+}
+let setDeep = { key: '', d: 0 };
+/* how far along the floor (from the projector) the farthest thing in its picture reaches: measured again only after an edit */
+function setDepth(fh) {
+  const key = editRev + ':' + state.shotId + ':' + setProj.position.toArray().map(v => v.toFixed(2)) + ':' + fh.x.toFixed(3) + ',' + fh.z.toFixed(3);
+  if (setDeep.key === key || ((dragActive || gizmo.dragging) && setDeep.key)) return setDeep.d; /* a drag re-measures on release */
+  let d = 0; const bb = new THREE.Box3(), c = new THREE.Vector3();
+  for (const v of views.values()) {
+    if (!v.group.visible || v.isMark) continue;
+    bb.setFromObject(v.group); if (bb.isEmpty()) continue;
+    let seen = false, far = -Infinity; /* any corner in the picture counts it (a wide building whose middle is out of frame too) */
+    for (let i = 0; i < 8; i++) {
+      c.set(i & 1 ? bb.max.x : bb.min.x, i & 2 ? bb.max.y : bb.min.y, i & 4 ? bb.max.z : bb.min.z);
+      far = Math.max(far, (c.x - setProj.position.x) * fh.x + (c.z - setProj.position.z) * fh.z);
+      const n = c.project(setProj); if (n.z < 1 && Math.abs(n.x) <= 1.1 && Math.abs(n.y) <= 1.1) seen = true;
+    }
+    if (seen) d = Math.max(d, far);
+  }
+  setDeep = { key, d }; return d;
+}
+/* behind what the camera aims at and everything in its picture, with room for the action */
+const setAuto = (aim, deep) => clamp(Math.max(aim * 1.6, aim + 4, deep + 1.5), 5, 80);
+let setShape = '';
+/* the backdrop in its own space (forward is -Z): flat floor to D - r, a quarter circle of radius r up into a wall at D, W wide, H high */
+function shapeBackdrop(D, r, W, H) {
+  const key = [D, r, W, H].map(v => v.toFixed(2)).join(); if (key === setShape) return; setShape = key;
+  const prof = [], pos = [], idx = [];
+  for (let i = 0; i <= 12; i++) { const a = i / 12 * Math.PI / 2; prof.push([-(D - r) - r * Math.sin(a), r - r * Math.cos(a)]); }
+  prof.push([-D, H]);
+  for (const [z, y] of prof) pos.push(-W / 2, y, z, W / 2, y, z);
+  for (let i = 0; i < prof.length - 1; i++) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); } /* facing the camera */
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+  setBack.geometry.dispose(); setBack.geometry = g;
+}
+/* before the build view (or the top view) renders: place the photo on the set, or hide it */
+function setPhotoBefore(top) {
+  setFloor.visible = setBack.visible = setHandle.visible = false; setAt = null;
+  const pl = state.plate;
+  if (!pl || pl.build === false || !plateAsset()) return;
+  ensurePlate(); if (!plateTex || plateKey !== pl.asset) return; /* still decoding: it shows when ready */
+  const g = setProjector(); if (!g) return;
+  fitPlate(); /* the photo's crop to the frame shape, as the camera picture uses it */
+  const pc = setProj, fh = new THREE.Vector3(g.f.x, 0, g.f.z), flat = fh.lengthSq() < 0.01; if (!flat) fh.normalize();
+  setU.map.value = plateTex; setU.uPV.value.multiplyMatrices(pc.projectionMatrix, pc.matrixWorldInverse); setU.uUv.value.copy(plateTex.matrix);
+  setU.uCam.value.copy(pc.position); setU.uFwd.value.copy(flat ? g.f : fh);
+  setFloor.position.set(pc.position.x, 0.003, pc.position.z); setFloor.visible = true;
+  if (flat) { setFloor.material.uniforms.uFar.value = 1e6; return; } /* looking straight down: the floor only */
+  const D = clamp(pl.wall > 0 ? pl.wall : setAuto(g.aim, setDepth(fh)), 2, 150), r = clamp(D * 0.2, 0.5, 4);
+  setFloor.material.uniforms.uFar.value = D - r;
+  const yaw = Math.atan2(-fh.x, -fh.z);
+  { /* sized by the frame's diagonal, so a rolled (Dutch) camera's corners stay on it; the top view shows its curve too */
+    const tv = Math.tan(pc.fov * D2R / 2), dg = Math.hypot(tv, tv * pc.aspect), up = Math.asin(clamp(g.f.y, -1, 1)) + Math.atan(dg);
+    const W = 2 * (D + 2) * dg * 1.3 + 4, H = clamp(up < 1.4 ? pc.position.y + D * Math.tan(up) + 1 : 300, r + 0.5, 300);
+    shapeBackdrop(D, r, W, H); setBack.position.set(pc.position.x, 0.003, pc.position.z); setBack.rotation.set(0, yaw, 0); setBack.visible = true;
+  }
+  const foot = new THREE.Vector3(pc.position.x + fh.x * D, 0.02, pc.position.z + fh.z * D);
+  setHandle.position.copy(foot); setHandle.rotation.set(0, yaw, 0); setHandle.scale.setScalar(markScale(top ? topCam : edCam, top, foot)); setHandle.visible = true;
+  setAt = { p: pc.position.clone(), fh, D };
+}
+/* the photo wall's handle, dragged: its foot follows the pointer along the camera's floor direction (one undo step on release) */
+function dragPhotoWall(rc) {
+  const pl = state.plate, a = setAt, g = a && planeHit(rc, 0); if (!pl || !g) return;
+  const d = (g.x - a.p.x) * a.fh.x + (g.z - a.p.z) * a.fh.z, D = clamp(Math.round(d / (snapOn ? 0.5 : 0.1)) * (snapOn ? 0.5 : 0.1), 2, 150);
+  pl.wall = Math.round(D * 10) / 10; quietChange(false);
+  showModeBar('Photo wall: ' + pl.wall.toFixed(1) + ' m from the camera', []);
 }
 function drawGuides() {
   const g = state.settings.guides, s = $('#guides');
@@ -5212,6 +5322,11 @@ function ctxItems(hit, floor) {
     if (state.camera.keys.length && !isStill()) items.push({ label: 'Clear move', fn: makeCameraStatic });
     return items;
   }
+  if (hit && hit.id === 'pwall' && state.plate) {
+    const pl = state.plate;
+    return [{ head: 'Location photo backdrop' }, { label: 'Place it automatically', disabled: !(pl.wall > 0), fn: () => { delete pl.wall; changed(true, true); } },
+      { label: 'Hide the photo on the set', fn: () => { pl.build = false; changed(true, true); toast('Photo hidden in the Build view. Location photo in the Shot tab brings it back.'); } }];
+  }
   if (hit && hit.id.startsWith('ck:')) {
     const i = +hit.id.slice(3), k = state.camera.keys[i]; select('camera');
     return k ? [{ head: 'Camera point at ' + k.t.toFixed(2) + ' s' }, { label: 'Go to this moment', fn: () => setTime(k.t) }, { label: 'Look through the camera here', fn: () => { setTime(k.t); navView('camera'); } }, '-',
@@ -5365,6 +5480,7 @@ function pickAt(rc, noRing = false) {
     const hs = ckPts.filter(m => m.visible);
     const hh = hs.length ? rc.intersectObjects(hs, false) : [];
     if (hh.length) return { id: hh[0].object.userData.pick, point: hh[0].point };
+    if (setHandle.visible && !noRing && rc.intersectObject(setHandle.children[3], false).length && !(ringGrp.visible && rc.intersectObjects([ringPick, ringKnob], false).length) && !(liftGrp.visible && rc.intersectObject(liftPick, false).length)) return { id: 'pwall', point: null }; /* the photo wall's handle, drawn on top */
     if (sunGrp.visible) targets.push(sunBall); /* the sun is picked by distance like everything else, so an object in front of it wins */
     targets.push(camBody); if (targetMarker.visible) targets.push(targetMarker); if (ringGrp.visible && !noRing) targets.push(ringPick, ringKnob); if (liftGrp.visible && !noRing) targets.push(liftPick);
   }
@@ -6523,7 +6639,7 @@ async function importPlate(file) {
   const ia = c.width / c.height;
   const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) };
   const prev = state.plate || {};
-  state.plate = { asset: id, overlay: prev.overlay ?? 0, export: prev.export ?? true, ground: prev.ground || 'shadow' };
+  state.plate = { asset: id, overlay: prev.overlay ?? 0, export: prev.export ?? true, ground: prev.ground || 'shadow', ...(prev.build === false ? { build: false } : {}) }; /* a new place: the backdrop finds its own distance */
   const close = ASPECTS.reduce((b, a) => Math.abs(Math.log(a[1] / ia)) < Math.abs(Math.log(b[1] / ia)) ? a : b);
   if (Math.abs(Math.log(close[1] / ia)) < 0.04 && close[0] !== state.settings.aspect) state.settings.aspect = close[0];
   setPref('camTab', 'shot'); revealSec = 'Location photo'; /* the panel opens at the new photo's settings */
@@ -6542,12 +6658,15 @@ function plateSection() {
   const many = hasShots() && state.shots.length > 1;
   const differs = many && state.shots.some(s => s.id !== state.shotId && 'plate' in s && (s.plate || {}).asset !== pl.asset);
   const perShot = many ? h('div', { class: 'row' }, h('span', { class: 'note', style: 'margin:0;flex:1' }, 'For this shot only. Each shot keeps its own photo.'),
-    differs ? h('button', { onclick: () => { for (const s of state.shots) if (s.id !== state.shotId) s.plate = plateCopy(state.plate); changed(true, true); toast('Every shot uses this photo now. Ctrl+Z undoes it.'); } }, 'Use on all shots') : null) : null;
+    differs ? h('button', { onclick: () => { for (const s of state.shots) if (s.id !== state.shotId) { s.plate = plateCopy(state.plate); delete s.plate.wall; } /* the backdrop distance is this shot's camera's */ changed(true, true); toast('Every shot uses this photo now. Ctrl+Z undoes it.'); } }, 'Use on all shots') : null) : null;
   return sec('Location photo', thumb, perShot,
     slider('See-through', () => pl.overlay || 0, (v, cm) => { pl.overlay = v; changed(cm); }, { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' }),
     h('p', { class: 'note', style: 'margin:-2px 0 6px' }, 'Raise it to see the photo on top of your 3D scene while you line things up.'),
     selectRow('Ground', [['shadow', 'Shadows only (blend with photo)'], ['hide', 'Hidden'], ['solid', 'Solid 3D ground']], () => pl.ground || 'shadow', v => { pl.ground = v; changed(true); }),
     check('Include the photo in exports', () => pl.export !== false, v => { pl.export = v; changed(true); }),
+    check('Show on the set in the Build view', () => pl.build !== false, v => { pl.build = v; changed(true, true); }),
+    pl.build !== false ? h('div', { class: 'row' }, h('span', { class: 'note', style: 'margin:0;flex:1' }, "Laid on the floor and a backdrop, as the shot's first frame sees it. Drag the white handle to move the backdrop."),
+      pl.wall > 0 ? h('button', { onclick: () => { delete pl.wall; changed(true, true); } }, 'Reset') : null) : null,
     Math.abs(Math.log(fa / ia)) > 0.04 ? h('div', { class: 'row' }, h('span', { class: 'note', style: 'margin:0;flex:1' }, `The photo is ${close[0]}-ish; the frame is ${state.settings.aspect}, so the photo is cropped to fill it.`), h('button', { onclick: () => { state.settings.aspect = close[0]; changed(true, true); syncTopUI(); } }, 'Use ' + close[0])) : null,
     h('div', { class: 'btns' }, h('button', { onclick: () => pickImport('#fPlate', importPlate, PLATE_FILTER) }, 'Replace…'), h('button', { style: 'color:#ff9c9c', onclick: () => { state.plate = null; changed(true, true); toast('Location photo removed'); } }, 'Remove')),
     h('p', { class: 'note' }, 'How to match it: set the lens to roughly what the photo was shot with, and the camera at eye height (about 1.6 m) unless it was high or low. Then raise See-through and adjust until the 3D grid floor sits on the photo floor. Depth and Normals exports leave the photo out.'));
@@ -7307,7 +7426,7 @@ function picState(f) {
    A copy's key is its scene read back through the one loader, without the output choices, written with its object keys sorted. */
 const sortedKeys = v => Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortedKeys(v[k])])) : v;
 function sceneKey(text) {
-  try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const x of PIC_OUTPUT) delete st.settings[x]; return JSON.stringify(sortedKeys(st)); }
+  try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const pl of [st.plate, ...(st.shots || []).map(x => x.plate)]) if (pl) { delete pl.wall; delete pl.build; } /* Build view aids, not in a picture */ for (const x of PIC_OUTPUT) delete st.settings[x]; return JSON.stringify(sortedKeys(st)); }
   catch (e) { return null; }
 }
 const picKeyCache = new Map(); /* a picture's copy text -> its key (null when the copy can't be read); the live set's key is never kept here */
@@ -10155,6 +10274,9 @@ function wire() {
       select('camera'); setTime(k.t);
       const cur = camToWorld(k.p, k.t), g = planeHit(rc, cur[1]);
       drag = { kind: 'ck', id: 'camera', i: +hit.id.slice(3), cur, ox: g ? g.x - cur[0] : 0, oz: g ? g.z - cur[2] : 0, items: [] }; ckHot = drag.i;
+    } else if (hit.id === 'pwall') {
+      if (!setAt) return;
+      drag = { kind: 'pwall', id: 'pwall', items: [] };
     } else if (hit.id === 'sun') {
       select('sun'); sunDragging = true;
       drag = { kind: 'sun', id: 'sun', items: [] };
@@ -10227,6 +10349,7 @@ function wire() {
         showModeBar('Camera point at ' + k.t.toFixed(2) + ' s · ' + d[1].toFixed(2) + ' m high' + (view !== 'top' ? ' · hold Alt to raise or lower' : ''), []);
         return;
       }
+      if (drag.kind === 'pwall') { dragPhotoWall(rc); return; }
       if (drag.kind === 'sun') {
         const s = state.settings, c = sun.target.position, u = new THREE.Vector3();
         if (view !== 'top' && rc.ray.intersectSphere(new THREE.Sphere(c, sunDist), u)) { u.sub(c).normalize(); s.sunAz = (Math.atan2(u.x, u.z) * R2D % 360 + 360) % 360; s.sunEl = clamp(Math.asin(clamp(u.y, -1, 1)) * R2D, 2, 89); }
@@ -10297,14 +10420,14 @@ function wire() {
     if (!e.buttons && !focusPick && !camPane() && performance.now() - hoverT > 50) {
       hoverT = performance.now();
       const rc = rayFromEvent(e), hit = rc && !gizmo.axis && pickAt(rc);
-      canvas.style.cursor = hit ? (hit.id === 'ring' ? 'ew-resize' : hit.id === 'lift' ? 'ns-resize' : hit.id === 'sun' || hit.id.startsWith('ck:') ? 'move' : hit.id === 'cpath' ? 'pointer' : (getObj(hit.id) || {}).locked ? '' : 'grab') : '';
+      canvas.style.cursor = hit ? (hit.id === 'ring' ? 'ew-resize' : hit.id === 'lift' ? 'ns-resize' : hit.id === 'sun' || hit.id === 'pwall' || hit.id.startsWith('ck:') ? 'move' : hit.id === 'cpath' ? 'pointer' : (getObj(hit.id) || {}).locked ? '' : 'grab') : '';
     }
   });
   /* a drag ends on mouse-up, or when the browser cuts it off (pointercancel, lost capture): either way it is saved (K2) */
   const endDrag = e => {
     const d = drag; drag = null; dragActive = false; syncControls(); canvas.style.cursor = ''; sunDragging = false; ckHot = -1;
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { }
-    if (/^(Release|On top|Raised|Camera point at|Sun:)|above the floor$/.test($('#modeBar').textContent)) hideModeBar();
+    if (/^(Release|On top|Raised|Camera point at|Sun:|Photo wall:)|above the floor$/.test($('#modeBar').textContent)) hideModeBar();
     /* a click that did not drag narrows the selection to what was clicked (its group, or just it with Alt) */
     if (!d.moved && d.kind === 'move' && getObj(d.id)) select(d.id, d.alt ? 'single' : undefined);
     if (d.moved && d.kind === 'move' && getObj(d.id) && getObj(d.id).type === 'person' && d.items.length <= 1) {
@@ -10634,6 +10757,7 @@ async function boot() {
     gaitWork: () => pathEvals,
     gaitInfo: id => { const v = views.get(id), g = v && v.person && v.person.gaitLast; return g ? { phase: g.phase, stride: g.stride, speed: g.speed, planted: { ...g.planted } } : null; },
     tiles: () => ({ n: Object.keys(TILE_PICS).length }),
+    photoSet: () => ({ floor: setFloor.visible, back: setBack.visible, handle: setHandle.visible, wall: setAt ? Math.round(setAt.D * 100) / 100 : null, from: setAt ? setAt.p.toArray().map(v => Math.round(v * 100) / 100) : null, handleAt: (() => { if (!setHandle.visible) return null; const v = setHandle.position.clone().project(view === 'top' ? topCam : edCam), r = canvas.getBoundingClientRect(); return [r.left + (v.x * 0.5 + 0.5) * r.width, r.top + (-v.y * 0.5 + 0.5) * r.height]; })() }),
     renderStats: () => ({ shadows: renderer.shadowMap.enabled, pixelRatio: renderer.getPixelRatio(), split: splitOn(), frame: renderer.info.render.frame, calls: renderer.info.render.calls, draws: drawCount, lastDraw, lastAsync, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }) };
 }
 boot();

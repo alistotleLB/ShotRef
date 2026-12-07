@@ -91,7 +91,12 @@ function cleanCamera(c, defaults, ids) {
 }
 
 /* a location photo { asset, overlay, export, ground }, or null */
-const cleanPlate = p => isObj(p) && typeof p.asset === 'string' ? p : null;
+const cleanPlate = p => {
+  if (!isObj(p) || typeof p.asset !== 'string') return null;
+  if ('wall' in p && !(Number.isFinite(p.wall) && p.wall > 0)) delete p.wall; /* the photo wall's distance (Build view): a positive number or none (auto) */
+  if ('build' in p && typeof p.build !== 'boolean') delete p.build;
+  return { ...p }; /* its own object: shots from an older file that share the project's photo never share one object */
+};
 
 export function normalizeProject(raw, defaults = {}) {
   if (!isObj(raw) || (raw.app !== undefined && raw.app !== 'ShotRef') || !isObj(raw.state) || !isObj(raw.state.camera)) throw new Error('NOT_SHOTREF');

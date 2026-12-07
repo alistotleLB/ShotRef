@@ -18281,3 +18281,49 @@ check('per-shot location photo: set_plate picks a chat photo by number for the c
   ok(o[0] === r.ids[1] && o[1] === r.ids[1], 'an older file\'s shots share its photo: ' + JSON.stringify(o));
   noErrors(p);
 });
+
+check('location photo on the set: the Build view lays the photo on the floor and a backdrop from the shot\'s start, still while the camera moves; the handle drags the backdrop (one undo step); the panel hides it and resets the distance; the loader keeps only good values', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
+  await p.waitForFunction(() => window.__shotref.state.plate, null, { timeout: 5000 }); await settle(p, 600);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 500);
+  const ps = () => p.evaluate(() => window.__shotref.photoSet());
+  const a = await ps();
+  ok(a.floor && a.back && a.handle && a.wall >= 5 && a.wall <= 80, 'the photo is not on the set: ' + JSON.stringify(a));
+  /* the backdrop clears everything in the picture */
+  const far = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera.base.p; return Math.max(...S.state.objects.map(o => Math.hypot(o.base.p[0] - c[0], o.base.p[2] - c[2]))); });
+  ok(a.wall > far, 'the automatic backdrop stands in front of an item: wall ' + a.wall + ' m, farthest item ' + far.toFixed(2) + ' m');
+  /* pinned to the shot's start: a dolly in leaves it where it was */
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera.base; S.state.camera.keys = [{ t: 0, p: c.p.slice(), tg: c.tg.slice(), f: c.f, roll: 0, fd: 6 }, { t: 4, p: [c.p[0] + 3, c.p[1], c.p[2] - 4], tg: c.tg.slice(), f: c.f, roll: 0, fd: 6 }]; S.changed(true, true); S.setT(4); });
+  await settle(p, 400);
+  const m = await ps();
+  ok(JSON.stringify(m.from) === JSON.stringify(a.from) && m.wall === a.wall, 'the photo moved with the camera: ' + JSON.stringify([a.from, m.from, a.wall, m.wall]));
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 300);
+  /* it draws: the picture where the backdrop stands changes when it is switched off */
+  const h0 = (await ps()).handleAt, clip = { x: Math.round(h0[0]) - 60, y: Math.round(h0[1]) - 90, width: 120, height: 50 };
+  const shotOn = await p.screenshot({ clip });
+  /* drag the handle towards the camera: the mode bar says how far, and one undo puts it back */
+  await p.mouse.move(h0[0], h0[1]); await p.mouse.down(); await p.mouse.move(h0[0], h0[1] + 60, { steps: 10 });
+  const bar = await p.evaluate(() => document.getElementById('modeBar').textContent); await p.mouse.up(); await settle(p, 300);
+  const d = await p.evaluate(() => ({ wall: window.__shotref.state.plate.wall, set: window.__shotref.photoSet().wall, bar: getComputedStyle(document.getElementById('modeBar')).display }));
+  ok(/^Photo wall: [\d.]+ m from the camera$/.test(bar) && d.wall > 0 && d.wall < a.wall && d.set === d.wall && d.bar === 'none', 'dragging the handle: ' + JSON.stringify({ bar, d, auto: a.wall }));
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(await p.evaluate(() => !('wall' in window.__shotref.state.plate)), 'Ctrl+Z did not put the backdrop back');
+  /* the panel: the switch hides it; Reset shows once the distance is set and clears it */
+  await p.evaluate(() => { const S = window.__shotref; S.state.plate.wall = 9; S.changed(true, true); S.select('camera'); }); await settle(p, 400);
+  const pan = await p.evaluate(() => { const L = [...document.querySelectorAll('#props label')].find(l => /Show on the set in the Build view/.test(l.textContent)), b = [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Reset'); return { has: !!L, on: !!(L && L.querySelector('input').checked), reset: !!b }; });
+  ok(pan.has && pan.on && pan.reset, 'the photo panel: ' + JSON.stringify(pan));
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Reset').click()); await settle(p, 300);
+  ok(await p.evaluate(() => !('wall' in window.__shotref.state.plate)), 'Reset did not clear the distance');
+  await p.evaluate(() => { [...document.querySelectorAll('#props label')].find(l => /Show on the set in the Build view/.test(l.textContent)).querySelector('input').click(); window.__shotref.select(null); }); await settle(p, 400);
+  const off = await ps();
+  ok(await p.evaluate(() => window.__shotref.state.plate.build === false) && !off.floor && !off.back && !off.handle, 'switching it off: ' + JSON.stringify(off));
+  const shotOff = await p.screenshot({ clip });
+  ok(!shotOn.equals(shotOff), 'the backdrop drew nothing where it stands');
+  /* the loader: a distance only when a positive number, the switch only when true or false */
+  const norm = await p.evaluate(() => { const S = window.__shotref, raw = JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.stateForSave(), assets: {} })), out = [];
+    for (const [w, b] of [[7.5, false], [-1, 'no'], ['9', true], [0, null]]) { raw.state.plate.wall = w; raw.state.plate.build = b; const pl = S.normalize(JSON.parse(JSON.stringify(raw))).state.plate; out.push(['wall' in pl ? pl.wall : '-', 'build' in pl ? pl.build : '-']); }
+    return out; });
+  ok(JSON.stringify(norm) === JSON.stringify([[7.5, false], ['-', '-'], ['-', true], ['-', '-']]), 'normalizeProject: ' + JSON.stringify(norm));
+  noErrors(p);
+});
