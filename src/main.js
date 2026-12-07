@@ -7018,7 +7018,7 @@ function takeReadable(t) {
   let r = readableCache.get(t.snap);
   if (r === undefined) {
     try { const o = JSON.parse(t.snap); r = !!o && typeof o === 'object' && !!o.camera && typeof o.camera === 'object'; } catch (e) { r = false; }
-    if (readableCache.size > 40) readableCache.clear();
+    if (readableCache.size > 400) readableCache.clear(); /* room for every take of a big project: the assistant's scene text asks often */
     readableCache.set(t.snap, r);
   }
   return r;
@@ -8781,6 +8781,9 @@ function aiSceneText() {
   L.push('Sun exactly: heading ' + fx(Math.round(se.sunAz)) + ', ' + fx(Math.round(se.sunEl)) + ' degrees up, strength ' + fx(se.sunInt) + ', colour ' + se.sunColor + '. Colours: sky ' + se.sky + ', ground ' + se.groundColor + (se.groundOn === false ? ' (ground hidden)' : '') + ', fog ' + (se.fog ? fx(se.fogDensity) : 'off') + ', clouds ' + (cleanClouds(se.clouds).drift === 'still' ? 'still' : 'drift ' + cleanClouds(se.clouds).drift) + '.');
   const pl = st.plate && plateAsset() ? st.plate : null;
   if (pl) L.push('Location photo behind the scene: see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ hide: 'hidden', solid: 'solid' }[pl.ground] || 'shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + '.');
+  /* takes and Still mode's film strip (manage_take, take_picture), each on its own line */
+  if (hasTakes()) L.push('Takes: ' + st.takes.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + (x.id === st.takeId ? ' (current)' : !takeReadable(x) ? ' (damaged, can\'t be opened)' : '')).join(', ') + '.');
+  if (isStill() || pics().length) L.push('Film strip (Still mode pictures): ' + (pics().length ? pics().length + ', at ' + pics().map((f, i) => (i + 1) + ': ' + fx(f.t) + ' s').join(', ') : 'none yet') + '; the person is in ' + (isStill() ? 'Still' : 'Video') + ' mode.');
   const gs = Object.entries(st.groups || {}).map(([g, v]) => [v.name, st.objects.filter(o => o.grp === g)]).filter(x => x[1].length);
   if (gs.length) L.push('Groups: ' + gs.map(([n, l]) => JSON.stringify(n) + ' (' + l.map(o => JSON.stringify(o.name)).join(', ') + ')').join('; ') + '.');
   if (!st.objects.length) L.push('Items: none yet.');
@@ -8882,6 +8885,23 @@ function aiPoseAt(o, pose, t) {
 /* ---- the assistant looks through the camera (look_through_camera): the shot's picture as a JPEG, where each person lands in it, and
    optionally the person's last photo laid over it or beside it. Read-only: the scene and the playhead come back as they were. ---- */
 let aiRefPhoto = null; /* the data: URL of the last photo sent in the chat (assistant-ui sets it; a new chat clears it) */
+/* a JPEG's or PNG's size in pixels from its base64 bytes, without decoding the picture (so set_plate stays synchronous); null when unreadable */
+function imageSize(b64) {
+  let s; try { s = atob(b64); } catch (e) { return null; }
+  const u = i => s.charCodeAt(i), be = (i, n) => { let v = 0; for (let k = 0; k < n; k++) v = v * 256 + u(i + k); return v; };
+  if (s.length > 24 && u(0) === 0x89 && s.slice(1, 4) === 'PNG') return { w: be(16, 4), h: be(20, 4) };
+  if (s.length > 4 && u(0) === 0xFF && u(1) === 0xD8) {
+    for (let i = 2; i + 9 < s.length;) {
+      if (u(i) !== 0xFF) return null;
+      const m = u(i + 1);
+      if (m === 0xFF) { i++; continue; }
+      if (m === 0x01 || (m >= 0xD0 && m <= 0xD8)) { i += 2; continue; } /* markers with no length */
+      if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) return { h: be(i + 5, 2), w: be(i + 7, 2) }; /* a start of frame */
+      i += 2 + be(i + 2, 2);
+    }
+  }
+  return null;
+}
 /* render the shot at tt into r and measure where each person lands (% of the frame); the caller restores the playhead */
 function aiShotFrame(r, tt, w, hh) {
   renderExportFrame(r, tt, w, hh);
@@ -9309,7 +9329,24 @@ function aiStripTimes(issues, E, thorough, keys) {
   }
   return [...new Set(ts)].sort((a, b) => a - b);
 }
+/* a location photo set moments ago (set_plate) is still being decoded: a look waits for it (3 s at most), so its picture shows the photo.
+   null when nothing needs waiting for */
+function aiPlateWait() {
+  const pl = state.plate; if (!pl || !plateAsset() || plateKey === pl.asset) return null;
+  ensurePlate();
+  if (plateKey === pl.asset) return null;
+  return new Promise(res => { const t0 = performance.now(), tick = () => (plateKey === pl.asset || plateBusy !== pl.asset || performance.now() - t0 > 3000 ? res() : setTimeout(tick, 30)); tick(); });
+}
+/* after a wait the person may be on another shot: the picture is still the answer's (aiOnShot, nothing waits inside it) */
 async function aiLookStrip(thorough) {
+  const wait = aiPlateWait();
+  if (!wait) return aiStripDraw(thorough);
+  const gen0 = aiLookGen; await wait;
+  if (gen0 !== aiLookGen) throw new Error('the answer was stopped');
+  if (exporting || practicing) throw new Error('an export or the practice stage took over');
+  return aiOnShot(() => aiStripDraw(thorough));
+}
+function aiStripDraw(thorough) {
   const issues = aiScanShot(), E = lastT(), ts = aiStripTimes(issues, E, thorough, state.camera.keys);
   const ar = arOf(state.settings.aspect), cols = ts.length <= 4 ? 2 : ts.length <= 9 ? 3 : 4, L = cols === 4 ? 480 : 512, ev = x => Math.max(2, Math.round(x / 2) * 2);
   const w = ev(ar >= 1 ? L : L * ar), hh = ev(ar >= 1 ? L / ar : L), rows = Math.ceil(ts.length / cols);
@@ -9338,6 +9375,7 @@ async function aiLookThrough(t, mode) {
   /* the photo first: nothing waits between posing the scene at tt and copying the picture */
   let photo = null, waited = false;
   if (mode !== 'none' && aiRefPhoto) { waited = true; const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
+  const plateWait = aiPlateWait(); if (plateWait) { waited = true; await plateWait; }
   if (gen0 !== aiLookGen) throw new Error('the answer was stopped');
   if (exporting || practicing) throw new Error('an export or the practice stage took over'); /* the export renderer is theirs now */
   /* after a wait for the photo the person may be on another shot: the picture is still the answer's (aiOnShot, nothing waits inside it) */
@@ -9538,12 +9576,60 @@ const aiEngineCore = createEngine({
     for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } }
     selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null; pruneGroups();
   },
-  /* the parts of state the tools change, for all-or-nothing calls */
-  snapshot: () => JSON.stringify({ objects: state.objects, kits: state.kits, settings: state.settings, camera: state.camera, shots: state.shots, shotId: state.shotId, groups: state.groups }),
+  /* the whole scene, for all-or-nothing calls: a take switch replaces all of it, and the location photo, the takes and the pictures are tools'
+     too. The takes' and pictures' copies are immutable text, so their entries are copied, not their text; the mode (still) is the screen's */
+  snapshot: () => { const { still, takes, frames, ...rest } = state; void still; return { json: JSON.stringify(rest), takes: takes && takes.map(t => ({ ...t })), frames: frames && frames.map(f => ({ ...f })) }; },
   restore(snap) {
-    const v = JSON.parse(snap);
-    for (const k of ['objects', 'kits', 'settings', 'camera', 'shots', 'shotId', 'groups']) { if (v[k] === undefined) delete state[k]; else state[k] = v[k]; }
-    syncScene(); sanitizeSel();
+    const v = JSON.parse(snap.json);
+    if (snap.takes) v.takes = snap.takes; if (snap.frames) v.frames = snap.frames;
+    for (const k of Object.keys(state)) if (k !== 'still' && !(k in v)) delete state[k];
+    Object.assign(state, v);
+    syncScene(); sanitizeSel(); applyEnv();
+  },
+  /* the location photo from the chat (set_plate): its bytes become a project asset once (the same photo again reuses it) */
+  plate: {
+    chat: () => { const m = aiRefPhoto && /^data:(image\/[a-z+.-]+);base64,/i.exec(aiRefPhoto); if (!m) return null; const z = imageSize(aiRefPhoto.slice(m[0].length)); return { aspect: z && z.w && z.h ? r4(z.w / z.h) : null }; },
+    useChat() {
+      const m = /^data:(image\/[a-z+.-]+);base64,/i.exec(aiRefPhoto), b64 = aiRefPhoto.slice(m[0].length), z = imageSize(b64);
+      for (const [id, a] of Object.entries(assets)) if (a && a.kind === 'plate' && a.b64 === b64) return id;
+      const id = uid(); assets[id] = { kind: 'plate', name: 'Photo from the chat', b64, mime: m[1].toLowerCase(), aspect: r4(z.w / z.h) };
+      return id;
+    },
+    current: () => { const a = plateAsset(); return a ? { aspect: a.aspect || 1.5 } : null; },
+    closest: ia => ASPECTS.reduce((b, a) => Math.abs(Math.log(a[1] / ia)) < Math.abs(Math.log(b[1] / ia)) ? a : b).slice(0, 2),
+  },
+  /* takes (manage_take): newTake(true) and switchTake without their toast, undo step or aiInterrupt (the answer is the one doing it) */
+  takes: {
+    list: () => state.takes || [], current: () => activeTake(), ensure: ensureTakes, readable: takeReadable,
+    make(nm) {
+      ensureTakes(); const from = activeTake(), text = takeSceneJSON();
+      clearKeySel();
+      const t = { id: uid(), name: nm || nextTakeName(), snap: null };
+      state.takes.push(t); from.snap = text; state.takeId = t.id; /* the scene on screen is already the copy */
+      $('#bTake').textContent = activeTakeName(); /* now, not at the round's commit (syncTopUI would show the answer's shot while it stands in) */
+      return t;
+    },
+    rename(t, nm) { t.name = nm; $('#bTake').textContent = activeTakeName(); },
+    /* typing a take switch would drop: a hand-edited Video or Still prompt, a shot name being typed (loadScene clears them, undo can't bring them back) */
+    unsaved: () => shotEditId ? 'a shot name they are typing' : promptEdit != null && promptEdit.trim() && promptEdit !== writePrompt() ? 'the AI-video prompt they edited by hand in Export' : stillEdit != null && stillEdit.trim() ? 'the still prompt they edited by hand in Export' : null,
+    open(t) {
+      let ns; try { ns = takeState(t.snap); } catch (e) { console.error('ShotRef AI: could not open the take', e); return '"' + t.name + '" can\'t be opened: its copy of the scene is damaged.'; }
+      const from = activeTake(); from.snap = takeSceneJSON(); t.snap = null; state.takeId = t.id;
+      loadScene(ns);
+      if (aiAns) { aiAns.shot = aiCurShot(); aiAns.one = undefined; } /* the answer works on in this take, on its current shot */
+      return null;
+    },
+  },
+  /* Still mode's film strip (take_picture): takePicture and replacePicture without their toast and undo step */
+  pictures: {
+    count: () => pics().length, still: isStill,
+    take(t, i) {
+      const tt = clamp(snapT(t == null ? (i != null ? state.frames[i].t : T) : t), 0, lastT()), snap = takeSceneJSON(); /* a replaced picture keeps its moment unless t is given (within the shot as it is now) */
+      if (i != null) state.frames[i] = { ...state.frames[i], snap, t: tt };
+      else { let id; do id = uid(); while (picIndex(id) >= 0); if (!state.frames) state.frames = []; state.frames.push({ id, snap, t: tt }); }
+      delete state.fromFrame;
+      return { n: i != null ? i + 1 : state.frames.length, t: tt };
+    },
   },
   lookThrough: aiLookThrough, lookStrip: aiLookStrip, cancelLook: () => { aiLookGen++; }, angleShots: aiAngleShots, time: () => T,
   historyAt: () => histId[hi], /* a lasting id of the current undo step (indexes shift when old steps drop off; snapshots are rewritten as things settle) */

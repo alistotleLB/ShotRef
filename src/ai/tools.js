@@ -229,6 +229,21 @@ export const AI_TOOLS = [
     },
   },
   {
+    name: 'set_plate',
+    description: 'The location photo: a still of the real or AI-made location standing behind the 3D scene in the camera picture (shaded and clay styles), so people and the camera are blocked on top of it. photo "chat" uses the last photo shared in this chat (when the person wants to stage on that place, not only rebuild it); the frame takes its shape when one is very close, else it is cropped to fill the frame. Then match the camera to it: lens, height, aim. "none" removes it. see_through 0 to 1 lays the 3D scene over it to line things up (0 for the finished shot). ground: shadow (only the 3D shadows fall on the photo, the default), hide or solid. in_exports false leaves it out of exports.',
+    input_schema: { type: 'object', properties: { photo: { type: 'string', enum: ['chat', 'none'] }, see_through: { type: 'number' }, ground: { type: 'string', enum: ['shadow', 'hide', 'solid'] }, in_exports: { type: 'boolean' } } },
+  },
+  {
+    name: 'manage_take',
+    description: 'Takes are whole other versions of the scene (people, props, camera, shots, light) to compare, such as a day and a night version or another blocking; the scene text lists them, the current one marked. new: a copy of the current take becomes the current one (name optional), so the calls after it change only the copy. switch: take (id, exact name or number, 1 is the first) becomes the current one, with its whole scene. rename: take (default the current one) gets name. Only the person deletes takes.',
+    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['new', 'switch', 'rename'] }, take: { type: 'string' }, name: { type: 'string' } }, required: ['action'] },
+  },
+  {
+    name: 'take_picture',
+    description: 'Add a picture to Still mode\'s film strip, a storyboard: it keeps a copy of the whole scene as it is now at moment t (seconds, default the current time), so build or change the scene for each panel, then take its picture, in story order. replace n puts the scene as it is now in picture n instead (at its own moment unless t is given). The scene text lists the pictures; the person switches Still mode on to see them.',
+    input_schema: { type: 'object', properties: { t: { type: 'number' }, replace: { type: 'integer', description: 'the picture\'s number in the strip (1 is the first)' } } },
+  },
+  {
     name: 'check_shot',
     description: 'Measure the whole shot without a picture: the same scan as a strip look (framing, eyelines, how people and vehicles move, the camera move), as a list with times. It is cheap and does not count as a look: use it to confirm a fix, and take a picture only when you need to see the frame.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },

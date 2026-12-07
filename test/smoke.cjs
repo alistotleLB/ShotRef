@@ -17916,3 +17916,204 @@ check('AI Batch 3 review fixes: path_speed holds the speed on uneven key times a
   ok(r.lib.ok && /Added Food truck 1/.test(r.lib.text) && r.kits === 1, 'the library item keeps its name and reuses the project recipe: ' + JSON.stringify([r.lib.text, r.kits]));
   noErrors(p);
 });
+
+check('AI set_plate: the chat photo becomes the location photo (one asset, the frame takes a close shape, a look waits for it to show), see-through, ground and exports change it, none removes it; bad input or no photo changes nothing; one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const photo = (w, h, type) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.fillStyle = '#ff0000'; x.fillRect(0, 0, w, h); return c.toDataURL(type || 'image/jpeg', 0.9); };
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); A.run('set_scene', { aspect: '16:9', render_style: 'shaded' }); A.finish();
+    A.setReference(null);
+    out.none = A.run('set_plate', { photo: 'chat' }); out.noPlate = A.run('set_plate', { see_through: 0.5 });
+    const h0 = S.history.at;
+    A.setReference(photo(400, 300));
+    out.set = A.run('set_plate', { photo: 'chat', ground: 'hide' });
+    out.aspect = S.state.settings.aspect; out.plate = JSON.parse(JSON.stringify(S.state.plate)); out.kind = (S.assets[S.state.plate.asset] || {}).kind;
+    out.again = A.run('set_plate', { photo: 'chat' }); out.same = S.state.plate.asset === out.plate.asset && out.again.ok;
+    out.badSee = A.run('set_plate', { see_through: 'lots' }); out.badGround = A.run('set_plate', { ground: 'grass' }); out.badNone = A.run('set_plate', { photo: 'none', ground: 'hide' });
+    out.after = JSON.stringify(S.state.plate) === JSON.stringify(out.plate);
+    /* the look shows the photo at once (it waits for the photo to be read) */
+    const look = await A.run('look_through_camera', {});
+    const im = new Image(); im.src = 'data:image/jpeg;base64,' + look.content[1].source.data; await im.decode();
+    const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const cx = c.getContext('2d'); cx.drawImage(im, 0, 0);
+    out.px = Array.from(cx.getImageData(8, 8, 1, 1).data.slice(0, 3));
+    out.edit = A.run('set_plate', { see_through: 0.3, in_exports: false });
+    out.scene = A.sceneText().split('\n').find(l => /^Location photo/.test(l)) || '';
+    A.finish(); out.steps = S.history.at - h0;
+    /* a 3:2 photo: no frame shape fits, so it is cropped; a square PNG: the frame turns 1:1 */
+    A.setReference(photo(600, 400)); out.wide = A.run('set_plate', { photo: 'chat' }); out.wideAspect = S.state.settings.aspect;
+    A.setReference(photo(200, 200, 'image/png')); out.sq = A.run('set_plate', { photo: 'chat' }); out.sqAspect = S.state.settings.aspect; out.sqMime = S.assets[S.state.plate.asset].mime;
+    A.run('set_scene', { render_style: 'depth' }); out.depth = A.run('set_plate', { ground: 'solid' });
+    out.gone = A.run('set_plate', { photo: 'none' }); out.goneText = /Location photo/.test(A.sceneText()); out.gone2 = A.run('set_plate', { photo: 'none' });
+    A.finish(); S.undo(); out.undone = JSON.stringify(S.state.plate) === JSON.stringify(Object.assign({}, out.plate, { overlay: 0.3, export: false })) && S.state.settings.aspect === '4:3';
+    S.undo(); out.undone2 = !S.state.plate && S.state.settings.aspect === '16:9';
+    return out;
+  });
+  ok(!r.none.ok && /no photo in this chat/.test(r.none.text) && !r.noPlate.ok && /no location photo yet/.test(r.noPlate.text), 'no photo, no plate: ' + JSON.stringify([r.none.text, r.noPlate.text]));
+  ok(r.set.ok && r.aspect === '4:3' && /frame is 4:3 now/.test(r.set.text) && r.plate.ground === 'hide' && r.plate.overlay === 0 && r.plate.export === true && r.kind === 'plate', 'the photo is the plate and the frame 4:3: ' + JSON.stringify([r.set.text, r.aspect, r.plate, r.kind]));
+  ok(r.same, 'the same photo again reuses its asset');
+  ok(!r.badSee.ok && !r.badGround.ok && !r.badNone.ok && r.after, 'bad input changes nothing: ' + JSON.stringify([r.badSee.text, r.badGround.text, r.badNone.text]));
+  ok(r.px[0] > 180 && r.px[1] < 90 && r.px[2] < 90, 'the look shows the red photo behind the empty scene: ' + JSON.stringify(r.px));
+  ok(r.edit.ok && /see-through 30%/.test(r.scene) && /ground hidden/.test(r.scene) && /not in exports/.test(r.scene), 'the scene text says the settings: ' + JSON.stringify([r.edit.text, r.scene]));
+  ok(r.steps === 1, 'one undo step for the photo and its settings: ' + r.steps);
+  ok(r.wide.ok && /cropped to fill the frame/.test(r.wide.text) && r.wideAspect === '4:3', 'a 3:2 photo is cropped: ' + JSON.stringify([r.wide.text, r.wideAspect]));
+  ok(r.sq.ok && r.sqAspect === '1:1' && r.sqMime === 'image/png', 'a square PNG turns the frame 1:1: ' + JSON.stringify([r.sq.text, r.sqAspect, r.sqMime]));
+  ok(r.depth.ok && /only in the shaded and clay render styles/.test(r.depth.text), 'the style note: ' + r.depth.text);
+  ok(r.gone.ok && !r.goneText && r.gone2.ok && /nothing changed/.test(r.gone2.text), 'none removes it: ' + JSON.stringify([r.gone.text, r.gone2.text]));
+  ok(r.undone && r.undone2, 'undo brings the photo and its settings back, then takes the photo away: ' + JSON.stringify([r.undone, r.undone2]));
+  noErrors(p);
+});
+
+check('AI manage_take: new copies the take on screen and works on in the copy, switch brings another take\'s whole scene, rename; names, numbers and bad input are checked with nothing changed; the scene text lists the takes; one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); A.run('set_scene', { light: 'day' }); A.finish();
+    const h0 = S.history.at;
+    out.one = A.run('manage_take', { action: 'switch', take: '1' });
+    out.badRename = A.run('manage_take', { action: 'rename', take: 'Nope', name: 'Day' }); out.noList = !S.state.takes;
+    out.rename = A.run('manage_take', { action: 'rename', name: 'Day' });
+    out.newT = A.run('manage_take', { action: 'new', name: 'Night' });
+    A.run('set_scene', { light: 'night' }); A.run('add_items', { items: [{ type: 'person', name: 'Guard', x: 0, z: 0 }] });
+    const day = S.state.takes.find(t => t.name === 'Day'), dayScene = JSON.parse(day.snap);
+    out.dayKept = dayScene.settings.env === 'day' && !dayScene.objects.some(o => o.name === 'Guard');
+    out.taken = A.run('manage_take', { action: 'new', name: 'day' }); out.takeOnNew = A.run('manage_take', { action: 'new', take: '1' });
+    out.bad = A.run('manage_take', { action: 'delete', take: '1' }); out.nope = A.run('manage_take', { action: 'switch', take: 'Nope' });
+    out.scene = A.sceneText().split('\n').find(l => /^Takes:/.test(l)) || '';
+    out.sw = A.run('manage_take', { action: 'switch', take: 'day' });
+    out.onDay = S.state.settings.env === 'day' && !S.state.objects.some(o => o.name === 'Guard');
+    out.same = A.run('manage_take', { action: 'switch', take: 'Day' });
+    out.sw2 = A.run('manage_take', { action: 'switch', take: '2' }); out.onNight = S.state.settings.env === 'night' && S.state.objects.some(o => o.name === 'Guard');
+    out.dup = A.run('manage_take', { action: 'rename', take: '1', name: 'night' });
+    out.ren = A.run('manage_take', { action: 'rename', take: '1', name: 'Morning' }); out.names = S.state.takes.map(t => t.name);
+    A.finish(); out.steps = S.history.at - h0;
+    S.undo(); out.undone = !S.state.takes && S.state.settings.env === 'day' && !S.state.objects.length;
+    return out;
+  });
+  ok(!r.one.ok && /one take only/.test(r.one.text), 'a scene with one take: ' + r.one.text);
+  ok(!r.badRename.ok && /no take "Nope"/.test(r.badRename.text) && r.noList, 'a failed rename leaves no takes list behind: ' + JSON.stringify([r.badRename.text, r.noList]));
+  ok(r.rename.ok && r.newT.ok && /copy of "Day"/.test(r.newT.text) && r.dayKept, 'the copy is worked on, Day keeps its scene: ' + JSON.stringify([r.rename.text, r.newT.text, r.dayKept]));
+  ok(!r.taken.ok && /already named/.test(r.taken.text) && !r.takeOnNew.ok && !r.bad.ok && /new, switch or rename/.test(r.bad.text) && !r.nope.ok && /Takes: 1\. "Day"/.test(r.nope.text), 'names and actions are checked: ' + JSON.stringify([r.taken.text, r.takeOnNew.text, r.bad.text, r.nope.text]));
+  ok(/^Takes: 1\. "Day" id \S+, 2\. "Night" id \S+ \(current\)\.$/.test(r.scene), 'the scene text lists the takes: ' + r.scene);
+  ok(r.sw.ok && r.onDay && r.same.ok && /already the current take/.test(r.same.text) && r.sw2.ok && r.onNight, 'switching by name and number brings each take\'s scene: ' + JSON.stringify([r.sw.text, r.onDay, r.sw2.text, r.onNight]));
+  ok(!r.dup.ok && r.ren.ok && JSON.stringify(r.names) === '["Morning","Night"]', 'rename: ' + JSON.stringify([r.dup.text, r.ren.text, r.names]));
+  ok(r.steps === 1 && r.undone, 'one undo step takes it all back: ' + JSON.stringify([r.steps, r.undone]));
+  noErrors(p);
+});
+
+check('AI manage_take in an answer: after a switch the answer works on in that take (its shot pin follows, even to a take with no shots list); a switch while the person looks at another shot is refused', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const reply = (id, name, input) => ({ ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+    const done = { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } };
+    const steps = [['manage_take', { action: 'new', name: 'B' }], ['add_shot', { name: 'Close' }], ['manage_take', { action: 'switch', take: '1' }], ['set_camera', { position: [6, 1.6, 6], aim: [0, 1, 0], lens: 85 }]];
+    let n = 0; const results = [];
+    const ag = A.agentWith(async q => {
+      const last = q.messages[q.messages.length - 1]; if (Array.isArray(last.content)) results.push(...last.content.filter(b => b.type === 'tool_result').map(b => String(b.content)));
+      const s = steps[n]; n++; return s ? reply('t' + n, s[0], s[1]) : done;
+    }, { check: false });
+    const res = await ag.ask('make take B with a close shot, then frame take 1');
+    out.ok = res.ok; out.results = results; out.take = (S.state.takes.find(t => t.id === S.state.takeId) || {}).name;
+    out.cam = S.state.camera.base; out.noShots = !(S.state.shots && S.state.shots.length);
+    /* the person on another shot than the answer's: a take switch would change their screen */
+    S.newShot(false); const ids = S.state.shots.map(s => s.id); S.switchShot(ids[0]);
+    let m = 0, release; const gate = new Promise(res2 => { release = res2; }); const res2 = [];
+    const ag2 = A.agentWith(async q => {
+      m++; const last = q.messages[q.messages.length - 1]; if (Array.isArray(last.content)) res2.push(...last.content.filter(b => b.type === 'tool_result').map(b => String(b.content)));
+      if (m === 1) { await gate; return reply('a', 'manage_take', { action: 'switch', take: 'B' }); }
+      return done;
+    }, { check: false });
+    const pr = ag2.ask('switch to take B'); S.switchShot(ids[1]); release(); await pr;
+    out.refused = res2; out.still1 = (S.state.takes.find(t => t.id === S.state.takeId) || {}).name;
+    return out;
+  });
+  ok(r.ok && r.results.length === 4 && !r.results.some(t => /deleted|gone|Not run/.test(t)), 'every call ran: ' + JSON.stringify(r.results));
+  ok(r.take !== 'B' && r.noShots && JSON.stringify(r.cam.p) === '[6,1.6,6]' && r.cam.f === 85, 'the camera call after the switch landed on take 1: ' + JSON.stringify([r.take, r.noShots, r.cam]));
+  ok(r.refused.some(t => /looking at another shot/.test(t)) && r.still1 !== 'B', 'the switch is refused while the person is on another shot: ' + JSON.stringify([r.refused, r.still1]));
+  noErrors(p);
+});
+
+check('AI take_picture: a storyboard picture keeps a copy of the scene at its moment, replace puts the scene in an existing one, bad numbers and a full strip are refused, the scene text lists them; one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); A.run('set_scene', { duration: 6 }); A.finish();
+    const h0 = S.history.at, has = (i, n) => JSON.parse(S.state.frames[i].snap).objects.some(o => o.name === n);
+    out.noRep = A.run('take_picture', { replace: 1 });
+    out.p1 = A.run('take_picture', { t: 1 }); out.t1 = S.state.frames[0].t;
+    A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: 0, z: 0 }] }); S.setT(2);
+    out.p2 = A.run('take_picture', {}); out.t2 = S.state.frames[1].t;
+    out.kept = !has(0, 'Ana') && has(1, 'Ana');
+    out.rep = A.run('take_picture', { replace: 1 }); out.repHas = has(0, 'Ana') && S.state.frames.length === 2;
+    out.badT = A.run('take_picture', { t: 99 }); out.badRep = A.run('take_picture', { replace: 5 }); out.badRep2 = A.run('take_picture', { replace: 1.5 });
+    out.scene = A.sceneText().split('\n').find(l => /^Film strip/.test(l)) || '';
+    A.finish(); out.steps = S.history.at - h0;
+    S.still.set(true); out.still = A.run('take_picture', { t: 0 }); out.stillScene = A.sceneText().split('\n').find(l => /^Film strip/.test(l)) || '';
+    const f = S.state.frames[0]; S.state.frames = Array.from({ length: 60 }, (_, i) => Object.assign({}, f, { id: 'p' + i }));
+    out.full = A.run('take_picture', {}); out.fullRep = A.run('take_picture', { replace: 60 });
+    A.finish(); S.still.set(false);
+    S.undo(); S.undo(); out.undone = !(S.state.frames && S.state.frames.length);
+    return out;
+  });
+  ok(!r.noRep.ok && /no pictures yet/.test(r.noRep.text), 'replace on an empty strip: ' + r.noRep.text);
+  ok(r.p1.ok && r.t1 === 1 && /Still mode's film strip/.test(r.p1.text) && r.p2.ok && r.t2 === 2 && r.kept, 'pictures at their moments keep their scene: ' + JSON.stringify([r.p1.text, r.t1, r.p2.text, r.t2, r.kept]));
+  ok(r.rep.ok && /Replaced picture 1/.test(r.rep.text) && r.repHas, 'replace: ' + JSON.stringify([r.rep.text, r.repHas]));
+  ok(!r.badT.ok && !r.badRep.ok && /from 1 to 2/.test(r.badRep.text) && !r.badRep2.ok, 'bad input: ' + JSON.stringify([r.badT.text, r.badRep.text, r.badRep2.text]));
+  ok(r.scene === 'Film strip (Still mode pictures): 2, at 1: 1 s, 2: 2 s; the person is in Video mode.', 'the scene text: ' + r.scene);
+  ok(r.steps === 1, 'one undo step: ' + r.steps);
+  ok(r.still.ok && !/switches on/.test(r.still.text) && /Still mode\.$/.test(r.stillScene), 'in Still mode: ' + JSON.stringify([r.still.text, r.stillScene]));
+  ok(!r.full.ok && /60 pictures already/.test(r.full.text) && r.fullRep.ok, 'a full strip takes no more, but replace works: ' + JSON.stringify([r.full.text, r.fullRep.text]));
+  ok(r.undone, 'undo takes the pictures back');
+  noErrors(p);
+});
+
+check('AI Batch 4 review fixes: a take switch never drops a hand-edited prompt, tells the model to read the new scene, "Take 1" is taken before a takes list exists, the Take button follows new and rename at once, a new take waits while the person is on another shot, a replaced picture stays inside the shot, the same photo again changes nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r0 = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); A.finish();
+    const h0 = S.history.at;
+    out.new1 = A.run('manage_take', { action: 'new', name: 'take 1' }); out.ren1 = A.run('manage_take', { action: 'rename', name: 'Take 1' });
+    out.noList = !S.state.takes; out.ren1Changed = out.ren1.changed; A.finish(); out.noStep = S.history.at === h0;
+    out.newB = A.run('manage_take', { action: 'new', name: 'B' }); out.btnB = document.querySelector('#bTake').textContent;
+    A.run('manage_take', { action: 'rename', name: 'Second' }); out.btnRen = document.querySelector('#bTake').textContent;
+    /* a picture at 7 s, then the shot shortened to 4 s: replacing it keeps it inside the shot */
+    A.run('set_scene', { duration: 8 }); A.run('take_picture', { t: 7 }); A.run('set_scene', { duration: 4 });
+    out.rep = A.run('take_picture', { replace: 1 }); out.repT = S.state.frames[0].t;
+    /* the same photo again: nothing changes, the frame shape chosen since stays */
+    const c = document.createElement('canvas'); c.width = 400; c.height = 300; A.setReference(c.toDataURL('image/jpeg'));
+    A.run('set_plate', { photo: 'chat' }); A.run('set_scene', { aspect: '16:9' });
+    out.again = A.run('set_plate', { photo: 'chat' }); out.againAspect = S.state.settings.aspect;
+    out.againMore = A.run('set_plate', { photo: 'chat', see_through: 0.4 }); out.againMoreAspect = S.state.settings.aspect;
+    A.finish();
+    return out;
+  });
+  await p.click('#bExport'); await settle(p, 200);
+  await p.fill('.promptbox', 'My own words for the video model');
+  const r1 = await p.evaluate(() => { const A = window.__shotref.ai; return A.run('manage_take', { action: 'switch', take: '1' }); });
+  await p.click('#xoRewrite');
+  const r2 = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    out.sw = A.run('manage_take', { action: 'switch', take: '1' }); A.finish();
+    /* the person on another shot than the answer's: a new take waits */
+    S.newShot(false); const ids = S.state.shots.map(s => s.id); S.switchShot(ids[0]);
+    let m = 0, release; const gate = new Promise(res => { release = res; }); const results = [];
+    const ag = A.agentWith(async q => {
+      m++; const last = q.messages[q.messages.length - 1]; if (Array.isArray(last.content)) results.push(...last.content.filter(b => b.type === 'tool_result').map(b => String(b.content)));
+      if (m === 1) { await gate; return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'manage_take', input: { action: 'new', name: 'C' } }] } }; }
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } };
+    }, { check: false });
+    const pr = ag.ask('make take C'); S.switchShot(ids[1]); release(); await pr;
+    out.results = results; out.takes = S.state.takes.map(t => t.name);
+    return out;
+  });
+  ok(!r0.new1.ok && /already named/.test(r0.new1.text) && r0.ren1.ok && /nothing changed/.test(r0.ren1.text) && !r0.ren1Changed && r0.noList && r0.noStep, '"Take 1" before a list exists: ' + JSON.stringify([r0.new1.text, r0.ren1.text, r0.ren1Changed, r0.noList, r0.noStep]));
+  ok(r0.newB.ok && r0.btnB === 'B' && r0.btnRen === 'Second', 'the Take button follows at once: ' + JSON.stringify([r0.btnB, r0.btnRen]));
+  ok(r0.rep.ok && r0.repT <= 4, 'the replaced picture stays inside the 4 s shot: ' + JSON.stringify([r0.rep.text, r0.repT]));
+  ok(r0.again.ok && /already: nothing changed/.test(r0.again.text) && !r0.again.changed && r0.againAspect === '16:9' && r0.againMore.ok && r0.againMoreAspect === '16:9', 'the same photo again: ' + JSON.stringify([r0.again.text, r0.againAspect, r0.againMore.text, r0.againMoreAspect]));
+  ok(!r1.ok && /prompt they edited by hand/.test(r1.text), 'a hand-edited prompt holds the switch: ' + r1.text);
+  ok(r2.sw.ok && /Call look_at_scene/.test(r2.sw.text), 'after Rewrite the switch runs and asks for the new scene: ' + r2.sw.text);
+  ok(r2.results.some(t => /looking at another shot/.test(t)) && !r2.takes.includes('C'), 'a new take waits while the person is on another shot: ' + JSON.stringify([r2.results, r2.takes]));
+  noErrors(p);
+});

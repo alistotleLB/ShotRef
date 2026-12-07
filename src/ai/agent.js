@@ -222,7 +222,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           }
           changedBy(r);
           /* a switch to another shot: the final check measures that shot, so what it had before this answer is measured again */
-          if (check && !checked && u.name === 'manage_shot' && r.ok && r.changed && u.input && u.input.action === 'switch') { try { base = check() || []; } catch (e) { base = []; } }
+          if (check && !checked && (u.name === 'manage_shot' || u.name === 'manage_take') && r.ok && r.changed && u.input && u.input.action === 'switch') { try { base = check() || []; } catch (e) { base = []; } } /* a take switch too: another whole scene */
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
           let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);

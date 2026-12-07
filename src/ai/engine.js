@@ -23,7 +23,13 @@
  *         detach(o) (optional: attachTo(o, null), stop riding and keep the place in the world), attach(o, parentId|null) -> bool (attachTo at 0 s:
  *         the place at 0 s and every key's world pose stay; false when the parent rides on o), pruneGroups(), pathLengths(o) -> [m] (each
  *         path segment's length, as the app measures it), library() -> [kit] (My models), useKit(kit) (the project's copy of a recipe),
- *         groundOn() (the app's ground rule), removeObjects(idSet), snapshot() / restore(snap) (the editable parts of state, for all-or-nothing calls),
+ *         groundOn() (the app's ground rule), removeObjects(idSet), snapshot() / restore(snap) (the whole scene: takes and pictures too, for all-or-nothing calls),
+ *         plate: { chat() -> { aspect } | null (the chat's last photo; aspect null when unreadable), useChat() -> asset id (that photo in the
+ *         project's assets, once), current() -> { aspect } | null, closest(ratio) -> [aspect name, ratio] },
+ *         takes: { list(), current(), ensure(), readable(t), make(name|null) -> take (a copy of the one on screen, made current),
+ *         open(t) -> error text | null (that take's scene on screen; the answer's shot pin follows), rename(t, name), unsaved() -> what of the
+ *         person's typing a switch would drop | null },
+ *         pictures: { count(), still() (Still mode on), take(t|null, index|null) -> { n, t } (a new picture, or picture index replaced) },
  *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
  *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time(),
  *         LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
@@ -54,7 +60,8 @@ const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.sli
 /* how a camera sits, in an operator's words */
 const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
 /* what a failed call was trying to do, for the build list */
-const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots", group_items: "Couldn't group the items" };
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots", group_items: "Couldn't group the items", set_plate: "Couldn't set the location photo", manage_take: "Couldn't change the takes", take_picture: "Couldn't take the picture" };
+const PICS_MAX = 60; /* the film strip's pictures the assistant may add to (each is a whole copy of the scene) */
 /* the mount spots in the words the tools use */
 const SPOT_WORD = { eyes: 'eyes', dash: 'dashboard', top: 'top' };
 const bad = msg => { throw new InputError(msg); };
@@ -305,6 +312,19 @@ export function createEngine(host) {
     if (named.length) return named[0];
     if (/^\d+$/.test(r) && +r >= 1 && +r <= list.length) return list[+r - 1];
     bad('There is no shot "' + r + '". Shots: ' + list.map((x, i) => (i + 1) + '. "' + x.name + '" id ' + x.id).join(', ') + '.');
+  }
+  /* a take by id, exact name (case-insensitive) or number in the list (1 is the first) */
+  function findTake(ref) {
+    const list = host.takes.list();
+    if (typeof ref === 'number' && Number.isInteger(ref)) ref = String(ref);
+    if (typeof ref !== 'string' || !ref.trim()) bad('Give take: its id, its name or its number in the list.');
+    const r = ref.trim(), byId = list.find(x => x.id === r);
+    if (byId) return byId;
+    const named = list.filter(x => x.name.toLowerCase() === r.toLowerCase());
+    if (named.length > 1) bad(named.length + ' takes are named "' + r + '": use the id (' + named.map(x => x.id).join(', ') + ').');
+    if (named.length) return named[0];
+    if (/^\d+$/.test(r) && +r >= 1 && +r <= list.length) return list[+r - 1];
+    bad('There is no take "' + r + '". Takes: ' + (list.length ? list.map((x, i) => (i + 1) + '. "' + x.name + '" id ' + x.id).join(', ') : 'only Take 1') + '.');
   }
   /* the shot scan in words (a strip look and check_shot): what was checked, in true numbers, then the findings, the most serious first */
   function scanText(issues, sc, strip) {
@@ -845,6 +865,114 @@ export function createEngine(host) {
       host.loadShot(s); dirty = true;
       say = 'Added ' + nm;
       return 'Added "' + nm + '" (now the current shot, ' + st.shots.length + ' shots in all).';
+    },
+
+    /* the location photo (the Shot tab's Location photo): the chat's last photo behind the scene, its see-through, ground and export.
+       state.plate is part of the scene (undo, takes, pictures); the photo's bytes go into the project's assets (host.plate.useChat), which
+       undo never drops, so Ctrl+Z on the answer takes the photo away and Redo brings it back */
+    set_plate({ photo, see_through, ground, in_exports }) {
+      const st = S(), se = st.settings, P = host.plate;
+      if (photo != null && !['chat', 'none'].includes(photo)) bad('photo is "chat" (the last photo shared in this chat) or "none" (no location photo).');
+      if (see_through != null && !fin(see_through)) bad('see_through is a number from 0 (the photo alone) to 1 (the 3D scene over it at full strength).');
+      if (ground != null && !['shadow', 'hide', 'solid'].includes(ground)) bad('ground is shadow, hide or solid.');
+      if (in_exports != null && typeof in_exports !== 'boolean') bad('in_exports is true or false.');
+      const more = see_through != null || ground != null || in_exports != null;
+      if (photo === 'none') {
+        if (more) bad('see_through, ground and in_exports go with a photo, not with "none".');
+        if (!P.current()) { say = null; return 'There is no location photo: nothing changed.'; }
+        st.plate = null; dirty = true;
+        say = 'Location photo removed';
+        return 'The location photo is gone: the 3D sky and ground show again.';
+      }
+      if (photo == null && !more) bad('Give photo "chat", or see_through, ground or in_exports to change the location photo.');
+      const out = [];
+      let frame = '';
+      if (photo === 'chat') {
+        const ph = P.chat();
+        if (!ph) bad('There is no photo in this chat to use: the person adds one with the photo button.');
+        if (!ph.aspect) bad('The photo in this chat could not be read (it must be a JPG or PNG).');
+        const prev = P.current() ? st.plate : {}, asset = P.useChat();
+        if (prev.asset === asset) { /* already the location photo: its frame shape stays as it is now (it may have been set on purpose since) */
+          if (!more) { say = null; return 'That photo is the location photo already: nothing changed.'; }
+        } else {
+          st.plate = { asset, overlay: prev.overlay != null ? prev.overlay : 0, export: prev.export != null ? prev.export : true, ground: prev.ground || 'shadow' };
+          /* the frame takes the photo's shape when one is very close (as importing a photo does); otherwise the photo is cropped to fill it */
+          const [cn, cr] = P.closest(ph.aspect), near = Math.abs(Math.log(cr / ph.aspect)) < 0.04;
+          if (near && cn !== se.aspect) { se.aspect = cn; frame = ' The frame is ' + cn + ' now, the photo\'s shape.'; }
+          else if (!near || cn !== se.aspect) frame = ' The photo is ' + fmt(Math.round(ph.aspect * 100) / 100) + ':1 and the frame ' + se.aspect + ', so the photo is cropped to fill the frame' + (cn !== se.aspect ? ' (set_scene aspect ' + cn + ' is the closest shape)' : '') + '.';
+          out.push('the photo from the chat');
+        }
+      } else if (!P.current()) bad('There is no location photo yet: give photo "chat" to use the photo from this chat.');
+      const pl = st.plate;
+      if (see_through != null) { pl.overlay = r4(clamp(see_through, 0, 1)); out.push('see-through ' + Math.round(pl.overlay * 100) + '%'); }
+      if (ground != null) { pl.ground = ground; out.push({ shadow: 'ground as shadows only', hide: 'ground hidden', solid: 'solid 3D ground' }[ground]); }
+      if (in_exports != null) { pl.export = in_exports; out.push(in_exports ? 'in exports' : 'left out of exports'); }
+      dirty = true;
+      const fresh = out[0] === 'the photo from the chat';
+      say = fresh ? 'Location photo from the chat' : 'Location photo: ' + out.join(', ');
+      const style = se.style === 'shaded' || se.style === 'clay' || se.style == null ? '' : ' It shows only in the shaded and clay render styles; this shot is ' + se.style + '.';
+      return 'Location photo: ' + out.join(', ') + '. It stands behind the scene in the camera picture (see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ shadow: 'as shadows only', hide: 'hidden', solid: 'solid' }[pl.ground] || 'as shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + ').' + frame + style
+        + (fresh ? ' Match the camera to it: lens, height and aim (look_through_camera shows it).' : '');
+    },
+
+    /* takes: other versions of the whole scene. new copies the take on screen and works on in the copy (nothing on screen moves); switch
+       puts another take's whole scene on screen and the answer follows it (host.takes.open moves the answer's shot pin). Both are part of
+       the answer's one undo step: the history holds the takes. Deleting a take is the person's */
+    manage_take({ action, take, name }) {
+      const K = host.takes;
+      if (!['new', 'switch', 'rename'].includes(action)) bad('action is new, switch or rename.');
+      const nm = name == null ? null : typeof name === 'string' && name.trim() ? name.trim().replace(/\s+/g, ' ').slice(0, 60) : bad('name must be text.');
+      const taken = (n, t) => K.list().length ? K.list().some(x => x !== t && x.name.toLowerCase() === n.toLowerCase()) : n.toLowerCase() === 'take 1'; /* no list yet: the one take is "Take 1" */
+      const swapped = () => host.viewShot && host.viewShot() !== S().shotId; /* the person is on another shot than the answer's */
+      if (action === 'new') {
+        if (take != null) bad('take goes with switch and rename: new copies the current take.');
+        if (nm && taken(nm)) bad('Another take is already named "' + nm + '": choose a different name.');
+        if (swapped()) bad('The person is looking at another shot than the one you work on, and the take they leave would keep your shot as its current one: ask them first, or make the take when they are back on your shot.');
+        const was = K.current() ? K.current().name : 'Take 1', t = K.make(nm);
+        dirty = true;
+        say = 'New take: ' + t.name;
+        return 'Made "' + t.name + '", a copy of "' + was + '", and it is the current take now (' + K.list().length + ' takes): later calls change it, and "' + was + '" keeps the scene as it was.';
+      }
+      if (action === 'switch') {
+        if (nm != null) bad('name goes with new and rename.');
+        if (!K.list().length) bad('This scene has one take only: action new makes another.');
+        const t = findTake(take), cur = K.current();
+        if (t.id === cur.id) { say = null; return '"' + t.name + '" is already the current take: nothing changed.'; }
+        if (!K.readable(t)) bad('"' + t.name + '" can\'t be opened: its copy of the scene is damaged.');
+        const busy = host.takes.unsaved();
+        if (busy) bad('A take switch would drop ' + busy + ': ask them first (they can switch takes themselves).');
+        if (swapped()) bad('The person is looking at another shot than the one you work on, and a take switch changes the whole scene on their screen: ask them first.');
+        const err = K.open(t);
+        if (err) bad(err);
+        dirty = true;
+        say = 'Switched to ' + t.name;
+        return 'Now working on take "' + t.name + '": the whole scene (items, camera, shots, light) is that take\'s now; "' + cur.name + '" keeps the scene as it was. Call look_at_scene before changing anything: its items, places and camera may differ from the scene text you have.';
+      }
+      if (!nm) bad('Give name: the take\'s new name.');
+      if (!K.list().length && nm.toLowerCase() === 'take 1' && (take == null || ['1', 'take 1'].includes(String(take).trim().toLowerCase()))) { say = null; return 'It is already called "Take 1": nothing changed.'; }
+      if (!K.list().length) { K.ensure(); dirty = true; } /* the one take becomes a list first: that is a change even when the name stays (a failed call puts it back) */
+      const t = take != null ? findTake(take) : K.current(), was = t.name;
+      if (taken(nm, t)) bad('Another take is already named "' + nm + '": choose a different name.');
+      if (nm === was) { say = null; return 'It is already called "' + nm + '": nothing changed.'; }
+      K.rename(t, nm); dirty = true;
+      say = 'Renamed ' + was + ' to ' + nm;
+      return 'Renamed take "' + was + '" to "' + nm + '".';
+    },
+
+    /* Still mode's film strip (a storyboard): a picture holds a copy of the whole scene and its moment, as the strip's camera button
+       takes it; replace n puts the scene as it is now in picture n instead. Showing Still mode is the person's */
+    take_picture({ t, replace }) {
+      const end = host.duration(), P = host.pictures;
+      if (t != null && (!fin(t) || t < 0 || t > end + 1e-6)) bad('t must be between 0 and the shot length (' + fmt(end) + ' s).');
+      const n = P.count();
+      if (replace != null) {
+        if (!Number.isInteger(replace) || replace < 1 || replace > n) bad(n ? 'replace is a picture number from 1 to ' + n + '.' : 'The film strip has no pictures yet: leave replace out to take one.');
+      } else if (n >= PICS_MAX) bad('The film strip has ' + n + ' pictures already, the most the assistant adds: replace one instead.');
+      const r = P.take(t == null ? null : t, replace == null ? null : replace - 1);
+      dirty = true;
+      say = (replace != null ? 'Replaced picture ' : 'Picture ') + r.n + ' at ' + fmt(r.t) + ' s';
+      return (replace != null ? 'Replaced picture ' : 'Took picture ') + r.n + ' at ' + fmt(r.t) + ' s: a copy of the whole scene as it is now (items, camera, light), so later changes leave it as it is.'
+        + (P.still() ? '' : ' Pictures show in Still mode\'s film strip, which the person switches on.');
     },
   };
 

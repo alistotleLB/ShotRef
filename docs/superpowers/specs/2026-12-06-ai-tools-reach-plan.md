@@ -69,6 +69,8 @@ The AI edits the scene only through 14 tools (`src/ai/tools.js`), run by `src/ai
 - Models from My models (the library): list them, and add one with `addKitItem`. Saving to the library stays the user's.
 
 **Batch 4: outside the undo snapshot (riskier, needs care)**
+Built 2026-12-07 (not committed yet) as `set_plate`, `manage_take {new | switch | rename}` and `take_picture {t, replace}`; how undo and the
+answer's pin work: docs/ARCHITECTURE.md, "AI assistant, location photo, takes and pictures".
 - `set_plate`: use the photo from the chat as the location photo, with see-through, ground and export settings. The asset
   and `plate` need their own undo step, and the aspect may change.
 - Takes: make and switch takes. Today these interrupt the answer, so they need their own design for the answer's pin.
