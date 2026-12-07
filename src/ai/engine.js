@@ -2,7 +2,7 @@
  * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
  *
  *   const eng = createEngine(host)
- *   eng.run(name, input) -> { ok, text, say, changed, content? } (a Promise for look_through_camera)   one tool call; text is what the model reads back, say the chat's build-list
+ *   eng.run(name, input) -> { ok, text, say, changed, content?, pic? } (a Promise for look_through_camera; pic: take_picture's moment)   one tool call; text is what the model reads back, say the chat's build-list
  *                                                   line in plain words (null for look_at_scene); never put into the page as markup
  *   eng.finish()         -> bool                     after all the calls of one answer: one undo step if anything changed
  *   eng.finish(true)                                 the same at the very end of an answer: also drops recipes this answer made that nothing uses
@@ -255,7 +255,7 @@ export function createEngine(host) {
       if (host.isVehicle(o) && points.length > 1) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn)); /* one point only parks it: a hand-set heading stays */
     }
     dirty = true;
-    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' };
+    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks', walkcarry: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' };
   }
   /* one action (add_action): a pose at t, or remove: the action at t taken away (no t: all of them; the starting pose stays) */
   function oneAction({ id, t, pose, remove }) {
@@ -969,12 +969,15 @@ export function createEngine(host) {
         if (!Number.isInteger(replace) || replace < 1 || replace > n) bad(n ? 'replace is a picture number from 1 to ' + n + '.' : 'The film strip has no pictures yet: leave replace out to take one.');
       } else if (n >= PICS_MAX) bad('The film strip has ' + n + ' pictures already, the most the assistant adds: replace one instead.');
       const r = P.take(t == null ? null : t, replace == null ? null : replace - 1);
-      dirty = true;
+      dirty = true; picT = r.t;
       say = (replace != null ? 'Replaced picture ' : 'Picture ') + r.n + ' at ' + fmt(r.t) + ' s';
       return (replace != null ? 'Replaced picture ' : 'Took picture ') + r.n + ' at ' + fmt(r.t) + ' s: a copy of the whole scene as it is now (items, camera, light), so later changes leave it as it is.'
         + (P.still() ? '' : ' Pictures show in Still mode\'s film strip, which the person switches on.');
     },
   };
+
+  let picT = null; /* the moment of the picture take_picture just took or replaced (null after any other call): run() reports it as pic,
+                      so the agent can show the model that picture (the camera at that moment, the scene as the picture holds it) */
 
   /* the shot over time in one picture: start, end, the worst moment of each thing the scan found and the camera keys (thorough: 16 even moments with those in), numbered, with where each person lands in each */
   async function lookStrip(thorough) {
@@ -1057,12 +1060,12 @@ export function createEngine(host) {
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
       const before = host.snapshot(), wasDirty = dirty;
-      say = null; dirty = false; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
+      say = null; dirty = false; picT = null; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
       try {
         const text = fn.call(tools, isObj(input) ? input : {});
         const mine = dirty; dirty = wasDirty || mine;
         if (mine) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
-        return { ok: true, text, say, changed: mine };
+        return { ok: true, text, say, changed: mine, ...(picT != null ? { pic: picT } : {}) };
       }
       catch (e) {
         host.restore(before); dirty = wasDirty;

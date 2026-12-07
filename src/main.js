@@ -1699,6 +1699,7 @@ function buildPerson(o) {
 /* the gait fields (gait.js): pelvis turn, body place, rise (the lowest sole's height: a run's flight), gait (1 for a walk or run) and the
    ankles' offset from the flat-foot rule; every other pose leaves them at 0, so a blend scales them by the gait's share */
 const STAND = { spine: [2, 0, 0], neck: [0, 0, 0], lSh: [3, 7, 0], rSh: [3, 7, 0], lEl: [10, 0], rEl: [10, 0], lHip: [0, 1], rHip: [0, 1], lKnee: 2, rKnee: 2, flat: 1, pelvis: [0, 0, 0], body: [0, 0, 0], gait: 0, rise: 0, lAnk: 0, rAnk: 0 };
+const CARRY_ARMS = { lSh: [10, 6, 0], rSh: [10, 6, 0], lEl: [80, 0], rEl: [80, 0] };
 const POSES = {
   stand: { label: 'Stand', f: () => ({}) },
   /* walking and running come from gait.js (gait: which one); f gets the gait's pose and can lay an arm or the head on top */
@@ -1729,6 +1730,10 @@ const POSES = {
   film: { label: 'Film', f: () => ({ rSh: [80, -15, 0], rEl: [87, -12], lSh: [3, 7], lEl: [20], neck: [3, 0, 0] }) },
   /* Walk with the phone at the ear (the head tilt of On phone); standing still it settles into On phone */
   walkphone: { label: 'Walk on phone', anim: true, loco: true, gait: 'walk', rest: () => POSES.phone.f(), f: (ph, g, gi) => ({ ...g, rSh: [24, 18, 0], rEl: [140, 0], neck: [g.neck[0] + 6 * gi.act, g.neck[1] + 12 * gi.act, g.neck[2]] }) },
+  /* carrying a tray or a box: upper arms down by the sides, forearms level in front, the hands about a forearm ahead of the hips
+     (the rides_with line in src/ai/prompt.js gives the assistant those numbers). Walk carrying keeps the arms still over the walk's legs and body */
+  carry: { label: 'Carry', f: () => ({ ...CARRY_ARMS, spine: [-2, 0, 0] }) },
+  walkcarry: { label: 'Walk carrying', anim: true, loco: true, gait: 'walk', rest: () => POSES.carry.f(), f: (ph, g) => ({ ...g, ...CARRY_ARMS }) },
 };
 /* poses that are sat in: a seated person keeps their seat (and the car they ride in) when they switch between them */
 const sitPose = p => p === 'sit' || !!(POSES[p] && POSES[p].seat);
@@ -6665,8 +6670,10 @@ function describeObj(o) {
   return 'the ' + kindLabel(o);
 }
 const theOf = s => s.replace(/^an? /, 'the ');
-const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone', clasp: 'stands with hands joined in front', behind: 'stands with hands behind the back', pockets: 'stands with hands in the pockets', folded: 'stands with arms folded' };
-const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone', clasp: 'joins their hands in front', behind: 'puts their hands behind the back', pockets: 'puts their hands in the pockets', folded: 'folds their arms' };
+/* what a person in Carry or Walk carrying holds, for the prompt: the first visible item riding with them (a tray, a box), else "something" */
+const carriedWord = o => { const x = state.objects.find(c => c.parent === o.id && c.visible !== false && c.type !== 'person'); return x ? describeObj(x) : 'something'; };
+const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone', clasp: 'stands with hands joined in front', behind: 'stands with hands behind the back', pockets: 'stands with hands in the pockets', folded: 'stands with arms folded', carry: 'stands carrying something', walkcarry: 'walks carrying something' };
+const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone', clasp: 'joins their hands in front', behind: 'puts their hands behind the back', pockets: 'puts their hands in the pockets', folded: 'folds their arms', carry: 'picks something up to carry', walkcarry: 'starts walking, carrying something' };
 const MOVE_WORDS = { 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'subtle move': 'drifts subtly' };
 /* where a world point lands in the frame at time t: x and y from -1 to 1, in front of the lens or not, and whether it is in shot */
 function frameOf(pt, t) {
@@ -6772,10 +6779,10 @@ function writePrompt() {
       if (par) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
         const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
-        s += ` ${DOES[mid] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${mid === 'walkphone' ? ', on the phone' : ''}`;
+        s += ` ${DOES[mid] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${mid === 'walkphone' ? ', on the phone' : mid === 'walkcarry' ? ', carrying ' + carriedWord(o) : ''}`;
         if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
-      } else s += ` ${DOES[pose] || 'stands'}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
-      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()}`;
+      } else s += ` ${(DOES[pose] || 'stands').replace(/something$/, () => carriedWord(o))}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
+      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()).replace(/something$/, () => carriedWord(o))}`;
       s += faceWords(o, 0, !moves && !par);
     }
     out.push(s + '.');
@@ -9037,6 +9044,7 @@ function aiFacing(cam, g) {
    checked by scripts/check-street-chase.cjs) gives nothing new. Returns the 20 worst [{ t, t1, peak, kind, text }], worst kind first
    (AI_RANK), with samples, every, step, left (how many more were left out) and leftNotes (how many of those are frame notes) on the array. */
 const AI_SCAN_WORK = 150000, AI_SCAN_MAX = 4000, AI_CAR_GRIP = 8, AI_PAN_WIDTHS = 1.2;
+const AI_NEAR_LENS = 2.5, AI_NEAR_COVER = 0.2, AI_NEAR_MID = 0.3; /* something nearer the lens than this (m), and than the people, that covers this share of the frame's middle, or spans half of it through the middle, is flagged (fills AI_NEAR_COVER or more: worded as filling the frame) */
 const AI_WHIP = [0.4, 0.8, 2.5]; /* a pan this short (s) is a whip; so is one up to this long (s) that is committed: over this many frame widths a second at its fastest */
 const AI_RANK = { camera: 0, overlap: 1, subject: 2, framing: 3, lead: 3, eyeline: 3, move: 4, cammove: 4, jump: 4, frame: 5, note: 5 };
 function aiScanShot() {
@@ -9080,7 +9088,7 @@ function aiScanShotNow() {
      box. An arch, a doorway or a room is hollow where its parts are not, so a point counts as inside only when it is inside one of them */
   const partsOf = s => s.parts || (s.parts = (() => {
     const L = []; s.g.updateMatrixWorld(true); s.gi.copy(s.g.matrixWorld).invert();
-    s.g.traverse(m => { if (!m.isMesh || !m.geometry || !seen(m)) return; const bb = m.geometry.boundingBox; if (!bb || bb.isEmpty()) return; L.push({ inv: new THREE.Matrix4().multiplyMatrices(s.gi, m.matrixWorld).invert(), box: new THREE.Box3().setFromCenterAndSize(bb.getCenter(new THREE.Vector3()), bb.getSize(new THREE.Vector3()).multiplyScalar(0.9)) }); });
+    s.g.traverse(m => { if (!m.isMesh || !m.geometry || !seen(m)) return; const bb = m.geometry.boundingBox; if (!bb || bb.isEmpty()) return; L.push({ glass: !!m.userData.seeThrough, inv: new THREE.Matrix4().multiplyMatrices(s.gi, m.matrixWorld).invert(), box: new THREE.Box3().setFromCenterAndSize(bb.getCenter(new THREE.Vector3()), bb.getSize(new THREE.Vector3()).multiplyScalar(0.9)) }); });
     return L;
   })());
   const inside = (s, w) => {
@@ -9093,6 +9101,86 @@ function aiScanShotNow() {
   const partWords = (s, k) => {
     const kit = s.o.type === 'kit' ? kitOf(s.o) : null, pt = kit && kit.parts.length === partsOf(s).length ? kit.parts[k - 1] : null;
     return pt ? ' (part ' + k + ' of its model: a ' + pt.shape + ' ' + pt.size.map(m1).join(' x ') + ' m at ' + pt.p.map(m1).join(', ') + '). If that part fills a doorway or an opening they walk through, remake the model with the opening left empty; otherwise move them' : '';
+  };
+  /* something right by the lens (a post, a wall's end, a car door): each of its parts, cut to what lies between the lens and AI_NEAR_LENS m,
+     marks the cells of a 16 x 9 grid over the frame its outline touches (zf: how far counts, see lensFar). Returns [how near, share of the frame,
+     cuts across the middle] or null when it covers under AI_NEAR_MID of the frame's middle and does not cut across it (a wall along the frame's
+     edge or a table along its bottom is framing, not a block).
+     Only things that never move (a car passing close is a chase shot's point; a post the camera stops by is not), and not what the camera rides on or with (its mount and everything on it), nor the camera's subject */
+  const lensOwn = new Set(); for (let q = mount ? getObj(mount) : null; q; q = q.parent ? getObj(q.parent) : null) lensOwn.add(q.id);
+  const lensRiders = persons().filter(o => shown(o) && o.parent), LV = new THREE.Vector3();
+  /* what people ride in or on (a car and its driver): filmed through on purpose, its cabin's frame is not a block */
+  const lensCarry = new Set(); for (const o of lensRiders) for (let q = o.parent ? getObj(o.parent) : null; q; q = q.parent ? getObj(q.parent) : null) lensCarry.add(q.id);
+  /* can its sphere be in the picture between the lens and zf? By depth, not distance (off to the side on a wide lens still counts) */
+  const lensReach = (s, zf) => {
+    LV.copy(s.c).applyMatrix4(inv); const z = -LV.z, r = s.r;
+    if (z + r <= 0.02 || z - r >= zf) return false;
+    const zm = Math.min(z + r, zf), ty = Math.tan(cam.fov * D2R / 2), tx = ty * cam.aspect;
+    return Math.abs(LV.x) - r < tx * zm && Math.abs(LV.y) - r < ty * zm;
+  };
+  const lensSkip = o => { if (o.id === camSubj || lensOwn.has(o.id) || lensCarry.has(o.id)) return true; for (let q = o; q; q = q.parent ? getObj(q.parent) : null) if (q.id === mount) return true; return false; };
+  const GX = 16, GY = 9, cells = new Uint8Array(GX * GY), K = new THREE.Matrix4(), K2 = new THREE.Matrix4(), LP = new THREE.Vector3(), cnr = Array.from({ length: 8 }, () => new THREE.Vector3());
+  const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+  /* a convex hull on the picture (Andrew's monotone chain), and whether it touches a cell [ax, bx] x [ay, by]: a corner of it in the cell,
+     the cell's middle inside it, or one of its edges crossing the cell */
+  const hull2 = P0 => {
+    const P = P0.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]); if (P.length < 3) return P;
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+    for (const q of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+    for (let k = P.length - 1; k >= 0; k--) { const q = P[k]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  };
+  const hullTouches = (H, ax, bx, ay, by) => {
+    if (!H.length) return false;
+    for (const q of H) if (q[0] >= ax && q[0] <= bx && q[1] >= ay && q[1] <= by) return true;
+    const mx = (ax + bx) / 2, my = (ay + by) / 2;
+    if (H.length >= 3) { let inside = true; for (let k = 0; k < H.length; k++) { const a = H[k], b = H[(k + 1) % H.length]; if ((b[0] - a[0]) * (my - a[1]) - (b[1] - a[1]) * (mx - a[0]) < 0) { inside = false; break; } } if (inside) return true; }
+    for (let k = 0; k < H.length; k++) { /* an edge crossing the cell (Liang-Barsky) */
+      const a = H[k], b = H[(k + 1) % H.length], dx = b[0] - a[0], dy = b[1] - a[1]; let u0 = 0, u1 = 1, ok = true;
+      for (const [pp, qq] of [[-dx, a[0] - ax], [dx, bx - a[0]], [-dy, a[1] - ay], [dy, by - a[1]]]) {
+        if (pp === 0) { if (qq < 0) { ok = false; break; } continue; }
+        const u = qq / pp; if (pp < 0) { if (u > u1) { ok = false; break; } if (u > u0) u0 = u; } else { if (u < u0) { ok = false; break; } if (u < u1) u1 = u; }
+      }
+      if (ok) return true;
+    }
+    return false;
+  };
+  const nearLens = (s, zf) => {
+    const zn = Math.max(cam.near, 0.02), ty = Math.tan(cam.fov * D2R / 2), tx = ty * cam.aspect;
+    cells.fill(0); let any = false, dmin = Infinity;
+    if (zf <= zn) return null;
+    for (const L of partsOf(s)) {
+      if (L.glass) continue; /* see-through glass frames what is behind it (a driver through the windscreen); it blocks nothing */
+      if (!L.rel) L.rel = L.inv.clone().invert();
+      K.multiplyMatrices(inv, s.g.matrixWorld).multiply(L.rel);
+      const b = L.box; for (let k = 0; k < 8; k++) cnr[k].set(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(K);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      const pts = [];
+      const add = (x, y, z) => { const nx = x / -z / tx, ny = y / -z / ty; pts.push([nx, ny]); if (nx < x0) x0 = nx; if (nx > x1) x1 = nx; if (ny < y0) y0 = ny; if (ny > y1) y1 = ny; };
+      for (const c of cnr) if (-c.z >= zn && -c.z <= zf) add(c.x, c.y, c.z); /* corners between the two cuts, and where edges cross either cut */
+      for (const [a, e] of EDGES) { const A = cnr[a], B = cnr[e]; for (const zc of [-zn, -zf]) if ((A.z - zc) * (B.z - zc) < 0) { const u = (zc - A.z) / (B.z - A.z); add(A.x + (B.x - A.x) * u, A.y + (B.y - A.y) * u, zc); } }
+      if (x0 > 1 || x1 < -1 || y0 > 1 || y1 < -1 || x0 === Infinity) continue;
+      const c0 = Math.max(0, Math.floor((x0 + 1) / 2 * GX)), c1 = Math.min(GX - 1, Math.ceil((x1 + 1) / 2 * GX) - 1), r0 = Math.max(0, Math.floor((1 - y1) / 2 * GY)), r1 = Math.min(GY - 1, Math.ceil((1 - y0) / 2 * GY) - 1);
+      /* the cells the part's outline (the convex hull of its points on the picture) touches, not its whole bounding rectangle: a thin diagonal
+         brace marks the cells along it, not the empty corners beside it */
+      const H = hull2(pts); let hit = false;
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++)
+        if (hullTouches(H, c / GX * 2 - 1, (c + 1) / GX * 2 - 1, 1 - (r + 1) / GY * 2, 1 - r / GY * 2)) { cells[r * GX + c] = 1; any = true; hit = true; }
+      /* how near: the lens to the nearest point of this part's box (a part in the picture only; a wall that runs past the lens is as near as its side) */
+      if (hit) { K2.copy(K).invert(); LP.set(0, 0, 0).applyMatrix4(K2); L.box.clampPoint(LP, LP); dmin = Math.min(dmin, LP.applyMatrix4(K).length()); }
+    }
+    if (!any) return null;
+    /* mid: share of the middle (columns 5 to 12, rows 3 to 7) covered. across: it touches the central third and reaches over half the frame's
+       height or width (a post, a rail, a diagonal brace through the middle; a table along the bottom or a wall along the edge does not) */
+    let n = 0, mid = 0, centre = false; const rows = new Set(), cols = new Set();
+    for (let r = 0; r < GY; r++) for (let c = 0; c < GX; c++) if (cells[r * GX + c]) {
+      n++; rows.add(r); cols.add(c);
+      if (r >= 2 && r < GY - 2 && c >= 4 && c < GX - 4) mid++;
+      if (r >= 3 && r < GY - 3 && c >= 5 && c < GX - 5) centre = true;
+    }
+    const across = centre && (rows.size * 2 >= GY || cols.size * 2 >= GX), cover = n / cells.length;
+    if (mid / ((GY - 4) * (GX - 8)) < AI_NEAR_MID && !across) return null;
+    return [dmin, cover, across];
   };
   /* a vehicle's footprint on the ground (its own box, 85% of it), for two vehicles driving through each other */
   const rectOf = s => { const b = s.box, k = 0.85, cx = (b.min.x + b.max.x) / 2, cz = (b.min.z + b.max.z) / 2, hx = (b.max.x - b.min.x) / 2 * k, hz = (b.max.z - b.min.z) / 2 * k, y = (b.min.y + b.max.y) / 2; return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, c]) => { P.set(cx + a * hx, y, cz + c * hz).applyMatrix4(s.g.matrixWorld); return [P.x, P.z]; }); };
@@ -9202,11 +9290,23 @@ function aiScanShotNow() {
       for (let a = 0; a < ppl.length; a++) for (let b = a + 1; b < ppl.length; b++) if (core[a].intersectsBox(core[b])) flag(ppl[a].id + '+' + ppl[b].id, t, 'overlap', ppl[a].name + ' and ' + ppl[b].name + ' walk into each other');
       /* a person inside a thing: a point at shin height on their centre line, their hips, chest and each shoulder (as the rig is posed) */
       const pts = ppl.map(pp => { const b = pb.get(pp.id), c = b.getCenter(new THREE.Vector3()), r = rigs.get(pp.id); c.y = b.min.y + Math.min(0.5, (b.max.y - b.min.y) / 2); return r ? [c, r.hip, r.chest, r.lSh, r.rSh] : [c]; });
+      /* how far in front of the lens something counts as in the way: up to the nearest person (or the subject) in the picture, less a margin, and
+         never past AI_NEAR_LENS. Nobody in the picture: nothing to block (a wall behind the people is their backdrop, not a block) */
+      let lensFar = 0;
+      { const ty = Math.tan(cam.fov * D2R / 2), tx = ty * cam.aspect, V = new THREE.Vector3(); let dn = Infinity;
+        const at = w => { V.copy(w).applyMatrix4(inv); if (V.z < -0.1 && Math.abs(V.x / -V.z / tx) <= 1 && Math.abs(V.y / -V.z / ty) <= 1) dn = Math.min(dn, -V.z); };
+        /* a person counts by their middle, eyes or chest (a close-up may hold only the face); riders too, unless they ride with the camera */
+        for (const o of fr) { const b = pb.get(o.id), rg = rigs.get(o.id); if (b) at(b.getCenter(Q)); if (rg) { at(rg.eye); at(rg.chest); } }
+        for (const o of lensRiders) if (!lensSkip(o)) { at(boxOf(o).getCenter(Q)); const rg = aiRig(o.id); if (rg) { at(rg.eye); at(rg.chest); } }
+        if (camSubj && !pb.has(camSubj) && views.get(camSubj)) { at(boxOf(getObj(camSubj)).getCenter(Q)); const rg = aiRig(camSubj); if (rg) { at(rg.eye); at(rg.chest); } }
+        if (dn < Infinity) lensFar = Math.min(AI_NEAR_LENS, dn - 0.5); }
       for (const s of sol) {
         if (!s.still) { s.g.updateMatrixWorld(true); s.gi.copy(s.g.matrixWorld).invert(); s.c.copy(s.c0).applyMatrix4(s.g.matrixWorld); s.rect = null; }
         const reach = (s.r + 1.6) * (s.r + 1.6);
         for (let k = 0; k < ppl.length; k++) { if (pts[k][0].distanceToSquared(s.c) > reach) continue; let pi = 0; for (const w of pts[k]) if ((pi = inside(s, w))) break; if (pi) flag(ppl[k].id + '>' + s.o.id + (partWords(s, pi) ? '#' + pi : ''), t, 'overlap', ppl[k].name + ' is inside ' + s.o.name + partWords(s, pi)); }
-        if (s.o.id !== mount && inside(s, cam.position)) flag('cam>' + s.o.id, t, 'camera', 'The camera is inside ' + s.o.name + ' (fine if it is meant to film from inside)');
+        const camIn = s.o.id !== mount && inside(s, cam.position);
+        if (camIn) flag('cam>' + s.o.id, t, 'camera', 'The camera is inside ' + s.o.name + ' (fine if it is meant to film from inside)');
+        else if (lensFar > 0 && s.still && !lensSkip(s.o) && lensReach(s, lensFar)) { const nl = nearLens(s, lensFar); if (nl) flag('lens>' + s.o.id, t, 'framing', f => s.o.name + ' is ' + m1(f.d[0]) + ' m from the lens and ' + (f.d[1] >= AI_NEAR_COVER ? 'fills ' + Math.round(f.d[1] * 100) + '% of the frame' : 'cuts across the middle of the frame') + ': move it or the camera, unless shooting past it is meant', 0.75, nl[1], Infinity, nl); }
       }
       for (const pp of ppl) if (pp.id !== mount && pb.get(pp.id).clone().expandByScalar(0.1).containsPoint(cam.position)) flag('cam>' + pp.id, t, 'camera', 'The camera passes through ' + pp.name + ': move its path round them');
       /* two vehicles through each other: their footprints overlap (parked ones are compared once) */
@@ -9685,7 +9785,7 @@ function aiCommitNow() {
 const aiFinalCheck = () => { return aiScanShot().filter(f => AI_RANK[f.kind] !== 5).map(f => f.text); };
 /* the scene text and the final check read the answer's shot too */
 const aiSceneTextPinned = () => aiOnShot(aiSceneText), aiCheckPinned = () => aiOnShot(aiFinalCheck);
-const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), check: aiCheckPinned }));
+const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), check: aiCheckPinned, finalLook: true }));
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
@@ -10434,7 +10534,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiCheckPinned })), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
+  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
     /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },

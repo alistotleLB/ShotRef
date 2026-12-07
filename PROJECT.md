@@ -10,9 +10,14 @@ Works:   ShotRef 1.10.0, RELEASED 2026-12-06 (https://github.com/alistotleLB/Sho
          Ctrl+K: text or photo to scene, look through the camera, angle ideas), recording a camera move from the build view (R), faster test runs.
          1.9.2 (audit fixes), 1.9.1 (updater fixes), 1.9.0 (Still mode, car chase demo, mounts, Natural motion...) and everything before.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Tests:   AI Batch 4 (committed f6fb5ab, 2026-12-07) on Ali's PC: npm test 833/834 (569 s; "motion blur: stills stay sharp" failed under load, passed on --failed), test:desktop 66/66, 0 Electron left.
+Tests:   Self-review round plus the Opus, Gemini, Astra and Fable review fixes (2026-12-07, committed): npm test 837/837 (628 s), test:desktop 69/69, no test window in front, 0 Electron left.
 Code:    PUBLIC GitHub main = 1.10.0 (PRs 2, 3, 4 all in). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.10.0 (version 15; no assistant there, it needs the desktop app).
-Built:   AI tools Batch 4 (committed f6fb5ab, not pushed or released): set_plate (the chat photo as location photo), manage_take (new/switch/rename; a switch moves the
+Built:   Self-review round (2026-12-07, committed): a last look at the finished shot when it changed after the assistant's last look ("OK"
+         keeps the answer); each Still picture is shown to it as it is taken; the scan flags a still thing right by the lens (2.5 m, 20% of
+         the frame or across its middle); the chat shows the thinking's latest heading and keeps each plan heading above the changes it led to.
+         Paid-test follow-ups (committed): Carry and Walk carrying poses (a tray or box riding with a person; the prompt names it), and a request
+         that sends nothing for 90 s is sent once more by itself (electron/ai.cjs QUIET.first, STALL_TRIES).
+         AI tools Batch 4 (committed f6fb5ab, not pushed or released): set_plate (the chat photo as location photo), manage_take (new/switch/rename; a switch moves the
          answer's pin), take_picture (Still mode storyboard, replace n); the engine's all-or-nothing snapshot now covers the whole scene.
          Batch 3 (committed 958bb5f, not pushed or released): change_items rides_with (attach), free, face_travel, path_speed (retimes the path), action_speed;
          group_items (group, join, ungroup); My models listed in the scene text as my:<id> and added with add_items (saving stays Ali's).
@@ -24,7 +29,9 @@ Known:   Walking feet slide slightly at heel strike. Every finding of the 2026-1
 Loose:   none. 2026-12-06 cleanup: only main is left (local and GitHub); every other branch and spare copy (worktrees, Shotref-ai, the release copy) was
          fully in main and is deleted. The old worktrees' review ledgers are kept in .superpowers/archive-<name> (git-ignored). Second cleanup the same evening: see Log.
 Not checked: a real update from an installed copy to 1.10.0; the assistant with Ali's key in the released app; the live claude.ai page.
-Next:    Ali: optionally the paid test of Batch 4 (node scripts/ai-effort.cjs --set reach --only 5: takes + storyboard; needs his yes and a $ cap). Release the audit fixes when Ali says; code signing (Ali's call).
+Next:    Committed (with the paid-test follow-ups), not pushed or released. Optional: a paid
+         effort run (scripts/ai-effort.cjs, now with the final look) to see it work with the real model.
+         All four batches of the AI tools reach plan are built and paid-tested. Release when Ali says; code signing (Ali's call).
 Go back: tag v1.9.2 is the previous release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
@@ -274,3 +281,32 @@ NEXT      See Current state, Next. Older handoffs (still mode, street chase, rea
 - 2026-12-06 AI tools Batch 3 (items and people) built in a side session, committed 958bb5f: rides_with, free, face_travel, path_speed, action_speed on change_items; group_items; My models (my:<id>). Opus review (high): 7 findings (retime on uneven times and walk eases, standing up out of a car at the playhead, locked group-mates, clamp and riding notes, library model name), all fixed with a check. System prompt ~15.8k of 16k. Tests: npm test 829/829 (582 s), test:desktop 66/66, 0 Electron left. Not checked: a real request with Ali's key.
 - 2026-12-06 Paid test of the AI tools Batches 1-3 (Ali: "can you do the paid test yourself?", then "Yes, up to $5"): scripts/ai-effort.cjs --set reach (4 prompts: dashcam chase, dog walk with follow/handheld/focus, market crowd with two shots, waiter whose glasses ride on a tray plus table groups), Opus 5.5 high, quiet desktop app with the stored key; foreground polled, ShotRef never in front. Per answer: $0.46-0.79, 9-13 requests, 14-25k output tokens, 250-485k cache reads, 141-254 s; 0 problems from the checker on every finished shot. The tools were used as meant: mount_camera dashboard, camera_feel + set_focus, one set_path call for 12 shoppers, add_shot + manage_shot, rides_with and group_items (3 groups). The market prompt's first try stalled (one request never answered; the watchdog ended it after 181 s, $0); its rerun built. Total $2.32. Strips and report in dist/effort (not committed). Seen in the pictures: the waiter's arms hang down while carrying (no carry pose).
 - 2026-12-07 AI tools Batch 4 built in a side session, committed f6fb5ab (Ali: "Yes, commit it"): set_plate {photo chat|none, see_through, ground, in_exports} (the chat photo stored once as a plate asset, size read from its JPEG/PNG bytes; the frame takes a very close shape; looks wait up to 3 s for the photo to decode), manage_take {new, switch, rename} (new = a copy you work on; switch loads the take's whole scene and moves the answer's shot pin; refused while the person is on another shot or has a hand-edited prompt; deleting stays Ali's), take_picture {t, replace} (at most 60 pictures). The engine's all-or-nothing snapshot now holds the whole scene (take and picture entries copied, their text shared). Scene text: Takes: and Film strip: lines. Prompt: one line for the three, trimmed elsewhere (~15.88k of 16k). scripts/ai-effort.cjs --set reach gains prompt 5 (storyboard + sunset take). Opus review (high): 12 findings, 9 fixed with a check (dropped prompt edits on a switch, stale scene after a switch, "Take 1" before a list, Take button label, new take while on another shot, replaced picture time, same photo again, readable cache), 3 left and documented (angles right after set_plate, a picture taken while the person is on another shot, the chat photo's 1568 px). Tests: npm test 833/834 (motion blur stills check failed under load, passed alone), test:desktop 66/66, 0 Electron left. Not checked: a real request with Ali's key.
+- 2026-12-07 paid-test follow-ups (not committed): poses carry + walkcarry (CARRY_ARMS: hands 0.35 m ahead at 0.65 of height; prompt writer says "carrying the box"), the rides_with prompt line
+  points the assistant at them (system prompt 15,9xx of 16,000). electron/ai.cjs resends once a request with no event in 90 s (QUIET.first), never one that started.
+  New checks: 1 smoke, 2 desktop (+1 changed), visual screen 30-carry. npm test 835/835, test:desktop 68/68.
+- 2026-12-07 paid test of Batches 1-4 + the self-review ($2.86 in all; nothing came to the front): six prompts $1.80 (prompt 3, the market, stalled on its first request again);
+  cause found: Opus 5.5 hides thinking by default, so a long think streams nothing and the 3-min watchdog stopped it (not Anthropic). Fix: thinking display
+  "summarized" (electron/ai.cjs THINK); prompt 3 rerun built, $1.06, 337 s, no stall. scripts/ai-effort.cjs now records each look (warnings, picture
+  <set>-<n>-look<k>.jpg, changed after?) and the final check's note, has --dry, and a 6th prompt: a shot built badly on purpose (tilt 6°, a speaker
+  hidden behind a crate, knees cut). Self-review result: it fixed all three (two that the measured check cannot see). Gaps: it often changes the shot
+  after its last look and ends on measurements only; Still pictures are never looked at again (it said so); a lamp post filling the left edge of the
+  market wide shot was seen in 3 looks and left. The final check never sent an answer back (6 runs).
+2026-12-07  Self-review round built (Ali: "Build all three" plus showing the thinking): agent finalLook (unseen tracking, strip with the final check,
+  bare OK keeps the answer), take_picture returns its picture (engine pic, agent renders it), scan near-lens finding (nearLens, AI_NEAR_LENS 2.5 m,
+  AI_NEAR_COVER 0.2, still things only: the chase demo's passing cars stay quiet), electron/ai.cjs thought status (thoughtOf), popup li.th plan lines.
+  New checks: smoke 'near the lens', 'final look'; desktop 'thinking's latest heading'.
+  Opus fresh-eyes review: 7 findings, all fixed (a Stop while a picture renders, OK after a look, backdrops flagged as near the lens: now only
+  things nearer than the people count, a stopped final look keeps Still to fix, a slow strip render cancelled, the last thought heading sent, the depth
+  worded). Full runs after: npm test 837/837 (601 s), test:desktop 69/69, foreground never a test window, 0 Electron left.
+  Gemini review (gemini-4-hydrogen-high): 5 findings, 4 confirmed and fixed (a new chat during the final look now ends as stopped; words from earlier
+  rounds come back when the answer stands the check; a short bold word no longer hides the next thinking heading; the near-lens depth counts only
+  parts in the picture). Rejected: consecutive user turns after an empty reply (the API combines them; the path predates this round). After the fixes:
+  smoke 'AI ' 78/78, desktop 'AI assistant' 20/20, no test window in front, 0 Electron left.
+  Astra (gpt-6.2-astra) and Fable reviews, independent: Astra 10 findings, 7 fixed (the final look no longer sends the strip's scan report back,
+  which reopened problems the shot already had; hand edits while a picture renders are told; near-lens: close-ups measured by eyes and chest,
+  riders counted, sphere test by depth, part outlines by convex hull; a streamed **OK** hidden; a failed call no longer uses up the plan heading;
+  longer thinking buffer). Rejected: consecutive user turns (API combines them); Stop waiting out a render (renders take about a second, same as a
+  look). Fable 8 findings, 7 fixed (see-through glass and a car its riders sit in are not blocks; distance to the part's nearest point; "OK, ..." keeps
+  the answer; the subject's eyes count; headings only from bold on a line of its own; no half sentence; non-Latin text streams). Not fixed: a
+  retried answer gets no final look (the older built-only gate). After: smoke 'AI ' 78/78, test:desktop 69/69, no test window in front, 0 Electron.
+  Full npm test after all review fixes: 837/837 (628 s). Committed with the paid-test follow-ups.

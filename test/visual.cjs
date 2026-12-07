@@ -155,6 +155,13 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref, c = S.addObject('car'); c.base.p = [-4, 0, 8]; c.base.r = [0, 150, 0]; S.changed(true, true); S.mountCamera(c.id); S.select('camera', 'single'); S.setView('camera'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click(); await p.waitForTimeout(300);
   } },
+  { name: '30-carry', note: 'a man alone in Carry holding a tray (a flat box riding with him), camera view, his pose grid with Carry lit', run: S(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); const m = S.addObject('person', null, false, [0, 0, 0]); m.opts.pose = 'carry';
+    const t = S.addObject('box', null, false, [0, 1.16, 0.36]); t.base.s = [0.9, 0.05, 0.7]; t.opts.free = true; S.changed(true, true);
+    S.ai.run('change_items', { items: [{ id: t.id, rides_with: m.id, y: 1.16 }] }); S.ai.finish();
+    S.state.camera.base = { p: [2.4, 1.55, 2.8], tg: [0, 1.05, 0], f: 35, roll: 0, fd: 3.7 }; S.changed(true, true);
+    S.select(m.id, 'single'); S.setView('camera');
+  }) },
   { name: '29-mount-left-spot', note: 'a mounted camera moved 2 m off the eyes: it rides along, the Mount section says so and offers the way back', run: async p => {
     await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); o.base.p = [-3, 0, 6]; S.changed(true, true); S.mountCamera(o.id); S.select('camera', 'single'); S.setView('camera'); const c = S.evalCam(S.T); S.writeCam({ p: [c.p[0] + 1.2, c.p[1] + 0.3, c.p[2] + 1.8] }, true); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await p.waitForTimeout(300);

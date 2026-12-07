@@ -18117,3 +18117,107 @@ check('AI Batch 4 review fixes: a take switch never drops a hand-edited prompt, 
   ok(r2.results.some(t => /looking at another shot/.test(t)) && !r2.takes.includes('C'), 'a new take waits while the person is on another shot: ' + JSON.stringify([r2.results, r2.takes]));
   noErrors(p);
 });
+
+/* ---- paid-test follow-ups: a Carry pose for trays and boxes ---- */
+check('Carry and Walk carrying: forearms level in front at tray height, the walk keeps them, the prompt names what is carried', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const man = await mkObj(p, 'person', [0, 0, 0], { opts: { pose: 'carry' } });
+  const still = await jointsOf(p, man, 0);
+  const waiter = await mkObj(p, 'person', [-3, 0, 0], { opts: { pose: 'walkcarry' } });
+  await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i); o.keys = [{ t: 0, p: [-3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, { t: 4, p: [3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }]; S.changed(true, true); }, waiter);
+  const tray = await mkObj(p, 'box', [-2.6, 1, 0]);
+  const att = await p.evaluate(a => { const S = window.__shotref; return S.ai.run('change_items', { items: [{ id: a[0], rides_with: a[1] }] }); }, [tray, waiter]);
+  await p.evaluate(() => window.__shotref.ai.finish());
+  const mid = await jointsOf(p, waiter, 2);
+  const hy = (still.lHand[1] + still.rHand[1]) / 2, hz = (still.lHand[2] + still.rHand[2]) / 2 - still.pelvis[2];
+  ok(hy > 0.85 && hy < 1.15 && Math.abs(still.lHand[1] - still.rHand[1]) < 0.01, 'the hands are not at tray height: ' + JSON.stringify([still.lHand, still.rHand]));
+  ok(hz > 0.2 && hz < 0.55, 'the hands are not in front of the body: ' + hz);
+  ok(Math.abs(still.lHand[1] - still.lEl[1]) < 0.1, 'the forearms are not about level: ' + JSON.stringify([still.lEl, still.lHand]));
+  ok(still.lHand[0] * still.rHand[0] < 0 && Math.abs(still.lHand[0] - still.rHand[0]) > 0.2, 'the hands are not either side: ' + JSON.stringify([still.lHand, still.rHand]));
+  /* walking (facing +X): the hands stay level ahead of the hips, as high above them as standing, give or take the walk's lean */
+  const my = (mid.lHand[1] + mid.rHand[1]) / 2, ahead = (mid.lHand[0] + mid.rHand[0]) / 2 - mid.pelvis[0];
+  ok(Math.abs((my - mid.pelvis[1]) - (hy - still.pelvis[1])) < 0.06 && Math.abs(mid.lHand[1] - mid.rHand[1]) < 0.03 && ahead > 0.2, 'Walk carrying swings or drops the arms: ' + JSON.stringify([my, hy, ahead, mid.lHand, mid.rHand]));
+  ok(att.ok, 'the tray did not ride with the waiter: ' + att.text);
+  const t = await p.evaluate(() => { const S = window.__shotref; S.state.camera.base = { p: [0, 1.6, 9], tg: [0, 1, 0], f: 24, roll: 0, fd: 9 }; S.changed(true, true); return S.promptText(); });
+  ok(/walks [^.]*, carrying the box/.test(t) && /stands carrying something/.test(t) && !/walkcarry|\bcarry\b/.test(t), 'the prompt words: ' + t);
+  const sys = await p.evaluate(async () => {
+    let req = null;
+    const ag = window.__shotref.ai.agentWith(async q => { req = q; return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; });
+    await ag.ask('hello');
+    return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
+  });
+  ok(sys.length < 16000, 'the prompt grew to ' + sys.length + ' characters');
+  ok(/carry, walkcarry \(moving\)/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
+  noErrors(p);
+});
+
+check('AI scan, near the lens: a street lamp a metre in front, one before a close-up and a thin brace across the middle are found; moved off, a brace in a corner, a windscreen, a wall along the edge, a wall behind the person and the car the camera rides on are not', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {}, ch = items => L.must(L.A.run('change_items', { items }));
+    const near = () => L.scan().filter(x => /from the lens/.test(x));
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'lamp', name: 'Lamp post', x: 0.1, z: 4 }] }));
+    L.cam([0, 1.5, 5], [0, 1.1, 0]); out.lamp = near();
+    ch([{ id: 'Lamp post', x: 3, z: -2 }]); out.away = near();
+    L.must(L.A.run('remove_items', { ids: ['Lamp post'] }));
+    L.must(L.A.run('add_items', { items: [{ type: 'wall', name: 'Side wall', x: -1.2, z: 3, turn: 90 }] }));
+    L.cam([0, 1.5, 5], [0, 1.1, 0]); out.wall = near();
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'wall', name: 'Back wall', x: 0, z: -0.8 }] }));
+    L.cam([0, 1.5, 1.5], [0, 1.4, 0]); out.backdrop = near(); /* the wall behind her is her backdrop, however near */
+    /* a driver framed through the windscreen from just ahead of the car: the glass blocks nothing */
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Cab', x: 0, z: 0 }, { type: 'person', name: 'Dan', x: 3, z: 3 }] }));
+    L.must(L.A.run('seat_person', { person: 'Dan', on: 'Cab', pose: 'drive' })); L.A.finish();
+    L.cam([0.4, 1.25, 2.4], [0.35, 1.1, 0], 50); out.windscreen = near();
+    /* a close-up holds only her face: the lamp post between it and the lens still counts */
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'lamp', name: 'Lamp post', x: 0.05, z: 0.8 }] }));
+    L.cam([0, 1.6, 1.6], [0, 1.6, 0], 85); out.closeUp = near();
+    /* a thin brace across the middle cuts across it; the same brace in one corner of the frame is framing */
+    L.reset(); L.must(L.A.run('make_model', { name: 'Brace', category: 'Props', parts: [{ shape: 'box', size: [0.04, 3, 0.04], position: [0, 1.5, 0], turn: [0, 0, 45], color: '#777777' }] }));
+    const kit = L.S.state.kits[L.S.state.kits.length - 1].id;
+    L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'custom', model_id: kit, name: 'Brace', x: 0, z: 2.4 }] }));
+    L.cam([0, 1.5, 4], [0, 1.4, 0], 35); out.brace = near();
+    L.cam([-1.3, 1.5, 4], [-1.3, 1.4, 0], 35); out.braceAside = near();
+    L.reset(); L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Cab', x: 0, z: 0 }, { type: 'person', name: 'Ann', x: 0, z: -8 }] }));
+    L.must(L.A.run('mount_camera', { on: 'Cab', spot: 'dashboard' })); out.dash = near();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.lamp, /^framing: Lamp post is \d\.\d m from the lens and (fills \d+% of the frame|cuts across the middle of the frame): move it or the camera/, 'a lamp post right by the lens');
+  aiFinds(r.closeUp, /^framing: Lamp post is 0\.\d m from the lens/, 'a lamp post in front of a close-up'); aiFinds(r.brace, /^framing: Brace is \d\.\d m from the lens and cuts across the middle of the frame/, 'a thin brace across the middle'); aiQuiet(r.braceAside, 'a thin brace in a corner');
+  aiQuiet(r.windscreen, 'a driver through the windscreen'); aiQuiet(r.away, 'the lamp post moved away'); aiQuiet(r.backdrop, 'a wall behind the person'); aiQuiet(r.wall, 'a wall along the side of the frame'); aiQuiet(r.dash, 'the car the camera rides on');
+  noErrors(p);
+});
+
+check('AI agent, final look: a shot changed after the last look is shown once as a picture ("OK" keeps the answer, a fix replaces it); none after a look or a storyboard picture, which comes back as its picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref; S.newProject();
+    const tool = (id, name, input) => ({ ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+    const say = text => ({ ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+    const img = c => Array.isArray(c) && c.some(b => b && (b.type === 'image' || (b.type === 'tool_result' && Array.isArray(b.content) && b.content.some(x => x.type === 'image'))));
+    const run = async (replies, check) => {
+      const seen = []; let k = 0;
+      const ag = S.ai.agentWith(async req => { seen.push(JSON.parse(JSON.stringify(req.messages))); const f = replies[Math.min(k++, replies.length - 1)]; return typeof f === 'function' ? f() : f; }, { finalLook: true, check: check || false });
+      const res = await ag.ask('build it');
+      const last = seen[seen.length - 1], lastUser = last[last.length - 1];
+      return { text: res.text, ok: res.ok, requests: seen.length, len: ag.messages.length, note: seen.length > 1 ? JSON.stringify(seen[seen.length - 1].slice(-1)[0].content).slice(0, 2000) : '', pics: seen.map(m => img(m[m.length - 1].content)), lastUser: lastUser.role };
+    };
+    const box = n => tool('b' + n, 'add_items', { items: [{ type: 'box', name: 'Box ' + n, x: n, z: 2 }] });
+    const ok1 = await run([box(1), say('Built.'), say('OK')]);
+    const fix = await run([box(2), say('First.'), box(3), say('Fixed answer.')]);
+    const lookOk = await run([box(7), say('Built seven.'), tool('l3', 'look_through_camera', {}), say('OK.')]); /* a look before the OK changes nothing */
+    const okSaid = await run([box(8), say('Built eight.'), say('OK, the frame reads cleanly.')]); /* not quite a bare OK: still a pass */
+    const looked = await run([box(4), tool('l1', 'look_through_camera', {}), say('Looked.')]);
+    const pic = await run([box(5), tool('l2', 'look_through_camera', {}), tool('p1', 'take_picture', { t: 0 }), say('Storyboard.')]);
+    let c = 0;
+    const both = await run([box(6), say('One.'), say('Two.')], () => (++c === 1 ? [] : ['Box 6 is in the way']));
+    return { ok1, fix, looked, pic, both, lookOk, okSaid };
+  });
+  ok(r.ok1.ok && r.ok1.text === 'Built.' && r.ok1.requests === 3 && r.ok1.pics[2] && /reply with only: OK/.test(r.ok1.note) && /you changed it after your last look/.test(r.ok1.note) && r.ok1.len === 4, '"OK" after the look should keep the answer and drop the note: ' + JSON.stringify(r.ok1));
+  ok(r.okSaid.ok && r.okSaid.text === 'Built eight.' && r.okSaid.len === 4, '"OK, ..." with nothing changed should keep the answer: ' + JSON.stringify(r.okSaid));
+  ok(r.lookOk.ok && r.lookOk.text === 'Built seven.' && r.lookOk.requests === 4 && r.lookOk.len === 4, 'a look and then "OK" should keep the answer: ' + JSON.stringify(r.lookOk));
+  ok(r.fix.ok && r.fix.text === 'Fixed answer.' && r.fix.requests === 4, 'a fix after the look should replace the answer: ' + JSON.stringify(r.fix));
+  ok(r.looked.ok && r.looked.text === 'Looked.' && r.looked.requests === 3, 'no final look straight after a look: ' + JSON.stringify(r.looked));
+  ok(r.pic.ok && r.pic.text === 'Storyboard.' && r.pic.requests === 4 && r.pic.pics[3] && /This is that picture, as the person will see it in the strip/.test(r.pic.note), 'a storyboard picture comes back as its picture, and needs no final look after a look: ' + JSON.stringify(r.pic));
+  ok(r.both.ok && r.both.text === 'Two.' && r.both.requests === 3 && r.both.pics[2] && /Box 6 is in the way/.test(r.both.note) && /Also, here is the finished shot/.test(r.both.note), 'problems and the picture go back together: ' + JSON.stringify(r.both));
+  noErrors(p);
+});

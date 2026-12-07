@@ -77,7 +77,7 @@ const TOOL_WORDS = {
   manage_shot: 'Working on the shots', check_shot: 'Checking the shot', get_prompt: 'Reading the prompt', group_items: 'Grouping items',
   set_plate: 'Setting the location photo', manage_take: 'Working on the takes', take_picture: 'Taking a picture',
 };
-const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
+const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'retrying' ? 'No answer from Anthropic, asking again…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'thought' && name ? name.replace(/[.!?…\s]+$/, '') + '…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
 const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
 const IMG_MAX = 1568; /* long side sent to the model */
@@ -321,7 +321,7 @@ export function createAssistantUI(host) {
     key: ['Anthropic didn\'t accept the API key', 'Check the key in Settings, then try again.'],
     nokey: ['No API key yet', 'Add your Anthropic API key to use the assistant.'],
     refusal: ['I can\'t help with that one.', 'Try describing the scene a different way.'],
-    stalled: ['Anthropic stopped answering', 'It went quiet for 3 minutes, so I stopped waiting. Try again; if it keeps happening, check status.anthropic.com.'],
+    stalled: ['Anthropic stopped answering', 'It went quiet, so I stopped waiting. Try again; if it keeps happening, check status.anthropic.com.'],
     long: ['This chat is full', 'Start a new chat to carry on. The scene stays as it is.'],
     inflight: ['ShotRef is still finishing your last message', 'Wait a moment, then try again.'],
     budget: ['Paused to keep the cost down', ''],
@@ -377,6 +377,7 @@ export function createAssistantUI(host) {
     const turn = el('div.aiAi'); thread.append(turn);
     const pre = el('div.aiTxt', { hidden: true }); turn.append(pre);
     let cur = pre, buf = '', L = null, lastSt = null, before = null;
+    let thought = null, shownTh = null, reviewing = false, drafts = null, draftText = ''; /* drafts: the words hidden while the finished shot is checked */ /* the thinking's latest heading, the last one put in the build list, and the final check running */
     run = { get count() { return L ? L.done : 0; } };
     const n0 = agent.messages.length, proj = project, live0 = () => turn.isConnected;
     setBusy(true); scroll();
@@ -386,19 +387,26 @@ export function createAssistantUI(host) {
     try { res = await agent.ask(text || 'Build a scene from this photo.', {
       images, continue: again, renew,
       onStatus: (st, name) => {
-        if (st === 'checking' && live0()) { /* the finished shot is being fixed: the draft answer is superseded (the build list stays) */
-          for (const b of turn.querySelectorAll('.aiTxt')) b.remove();
-          cur = el('div.aiTxt', { hidden: true }); turn.append(cur); buf = '';
+        if (st === 'thought') thought = name;
+        if (st === 'checking') reviewing = true;
+        if (st === 'checking' && live0()) { /* the finished shot is being checked: the draft words step aside (the build list stays); they come back if the answer stands */
+          if (!drafts) { drafts = [...turn.querySelectorAll('.aiTxt')]; draftText = buf; for (const b of drafts) b.hidden = true; cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
+          buf = '';
         }
         if (st === 'resumed') { if (!before) return; [st, name] = before; before = null; } else if (st === 'quiet') before = before || lastSt; else lastSt = [st, name]; /* back from a quiet spell: what it was doing before */
         stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
-      onText: d => follow(() => { buf += d; paintText(cur, buf, true); }),
+      onText: d => follow(() => { buf += d; if (reviewing && /^[\s\p{P}\p{S}]*(o|ok([^\p{L}\p{N}][\s\S]*)?)?$/iu.test(buf)) return; paintText(cur, buf, true); }), /* the check's "OK" (or "OK, it reads well") never shows: the answer stands, and the final paint shows whatever does */
       onTool: (name, r) => {
         const angles = name === 'suggest_angles' && r && r.ok && Array.isArray(r.angles);
         if (!r || (!r.say && !angles)) return; /* look_at_scene says nothing */
         follow(() => {
           if (angles) angleBlock(turn, r.angles);
-          else { if (!L) L = makeList(turn); listLine(L, r, name); }
+          else {
+            if (!L) L = makeList(turn);
+            /* the plan step that led to this change, once, above it: what it set out to do reads with what it did */
+            if (r.ok && thought && thought !== shownTh) { L.ol.insertBefore(el('li.th', { text: thought.replace(/[.!?…\s]+$/, '') }), L.now); shownTh = thought; }
+            listLine(L, r, name);
+          }
           /* the words after the list start in a block of their own; words between two rounds stay where they were said */
           if (cur === pre || buf.trim()) { if (cur !== pre) paintText(cur, buf, false); cur = el('div.aiTxt', { hidden: true }); turn.append(cur); }
           buf = ''; paintText(cur, '', true);
@@ -410,7 +418,11 @@ export function createAssistantUI(host) {
     const pin = nearBottom();
     const moved = proj !== project || resetAfter; /* another project opened meanwhile: nothing here to undo */
     if (L) closeList(L, res, moved);
-    if (res.ok) paintText(cur, res.text, false);
+    if (res.ok && drafts && drafts.length && String(res.text).trim() === draftText.trim()) { /* the answer stood the check: its words come back where they were said */
+      cur.remove(); cur = drafts[drafts.length - 1];
+      for (const b of drafts) b.hidden = !b.childElementCount;
+      paintText(cur, res.text, false);
+    } else if (res.ok) { if (drafts) for (const b of drafts) b.remove(); paintText(cur, res.text, false); }
     else {
       paintText(cur, buf, false);
       if (res.code === 'cancelled' && !res.built && agent.messages.length === n0 && bubble && !again) {

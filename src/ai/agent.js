@@ -7,6 +7,10 @@
  *     onText(delta)            streamed words of the answer
  *     onTool(name, result)     after each building action ({ ok, text })
  *   check() -> [problem text]  optional: the finished shot measured (no request); problems send the model back once per answer
+ *   finalLook: true            optional: when the shot changed after the model's last look_through_camera, that same check also
+ *                              shows it the finished shot (engine.run('look_through_camera', { strip: true })) once, so a problem
+ *                              only a picture shows is not left in. "OK" back keeps the answer as it was written
+ *   a take_picture result with pic (its moment) comes back with that picture (look_through_camera at pic), not counted as a look
  *   agent.stop()               stops: a reply still on its way runs no tools (the work so far is kept as one undo step)
  *   agent.reset()              a new conversation (a reply still on its way to the old one is dropped)
  *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
@@ -31,8 +35,11 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
 
 /* the tools that never change the scene (no baseline check is taken before them) */
 const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'get_prompt']);
+/* changes that leave the shot's picture as it was (grouping, a picture for the film strip, a name): no final look for them alone */
+const UNSEEN = { group_items: 1, take_picture: 1 };
+const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
 
-export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, check = null, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost }) {
+export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null; /* a conversation keeps its model */
   let chatCost = 0, chatPriced = false; /* what this chat has cost (from each reply's usage) */
   let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
@@ -93,6 +100,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const live = () => g === gen;
     let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false, kept = null, base = null; /* base: the problems the shot had before this answer changed anything */ /* kept: the finished answer the final check sent back, in case the follow-up fails */
     let fixed = false; /* the follow-up after the final check changed the scene */
+    let unseen = false; /* the shot's picture changed after the model's last look (or it changed and was never looked at) */
     let pend = null; /* the tool calls of the reply being worked through ({ msg, uses, results }), so an error still answers each */
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
     const before = engine.step();
@@ -114,7 +122,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
       msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: unfixed(), built };
     };
     /* the finished answer, with what the final check found and nothing fixed: never a clean bill the shot didn't earn */
-    const unfixed = () => (kept.text ? kept.text + '\n\n' : '') + '**Still to fix** (found by ShotRef\'s final check):\n' + kept.found.map(x => '- ' + x).join('\n');
+    const unfixed = () => !kept.found.length ? kept.text : (kept.text ? kept.text + '\n\n' : '') + '**Still to fix** (found by ShotRef\'s final check):\n' + kept.found.map(x => '- ' + x).join('\n');
     /* last: the answer's final commit, which also drops custom models it made that no item uses */
     const commit = last => { const b = engine.step(); if (engine.finish(last)) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
@@ -179,14 +187,41 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           /* once per answer that built: the whole shot measured as it now stands (no pictures, no request), so the answer never calls a
              shot clean that is not. Problems send the model back once to fix them; its next words replace this answer */
           /* only problems this answer brought in: what the shot already had before it (a pose or tilt the person chose) is not sent back */
-          const found = built && check && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1 ? (() => { checked = true; try { const had = new Map(); for (const x of base || []) had.set(x, (had.get(x) || 0) + 1); /* counted: a second finding worded like an old one is new */
+          const can = built && !checked && !uses.length && round < MAX_ROUNDS - 1 && msgs.length < MAX_MESSAGES - 1;
+          const found = can && check ? (() => { checked = true; try { const had = new Map(); for (const x of base || []) had.set(x, (had.get(x) || 0) + 1); /* counted: a second finding worded like an old one is new */
             return (check() || []).filter(x => { const k = had.get(x) || 0; if (k) { had.set(x, k - 1); return false; } return true; }).slice(0, 12); } catch (e) { console.error('ShotRef AI: final check failed', e); return []; } })() : [];
-          if (found.length && live() && !stopping) {
-            kept = { len: msgs.length, text: said0, scene: afterTools, found, n: steps.length }; /* n: this answer's own undo steps so far (a hand edit or Undo meanwhile is not the answer's) */
-            msgs.push({ role: 'user', content: [{ type: 'text', text: '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps). Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)' }].concat(handBlock(hand)) });
+          /* and when the shot changed after its last look: the finished shot as a picture (the strip), so what only a picture shows is judged too */
+          let pic = null;
+          if (can && finalLook && unseen && live() && !stopping) {
+            checked = true; status('checking');
+            let cutoff = null;
+            try {
+              const r = await Promise.race([engine.run('look_through_camera', { strip: true }), new Promise(res => { cutoff = setTimeout(() => res(null), stepLimit); })]);
+              /* the picture and its frame list only: the strip's own scan report would bring back problems the shot had before this answer (a tilt
+                 the person chose), which the measured list above leaves out on purpose */
+              const im = r && r.ok && Array.isArray(r.content) ? r.content.find(b => b && b.type === 'image') : null;
+              if (im) { const at = String(r.text).indexOf('\nThe shot over time'); const c = [{ type: 'text', text: at >= 0 ? String(r.text).slice(at + 1) : 'The shot over time:' }, im];
+                const had = pictures(msgs.concat([{ content: c }])); if (had.n <= MAX_PICTURES && had.bytes <= MAX_PICTURE_BYTES) pic = c; }
+              if (!r && engine.cancelSlow) engine.cancelSlow(); /* given up: the strip renders nothing later */
+            } catch (e) { console.error('ShotRef AI: the final look failed', e); } finally { clearTimeout(cutoff); }
+            if (!live()) return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); /* a new chat began meanwhile */
+            if (stopping) { /* stopped meanwhile: the finished answer stands as it is, with what the measuring found */
+              pic = null;
+              if (found.length) { kept = { len: msgs.length, text: said0, scene: afterTools, found, n: steps.length }; return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); }
+            }
+          }
+          if ((found.length || pic) && live() && !stopping) {
+            kept = { len: msgs.length, text: said0, scene: afterTools, found, n: steps.length, look: !!pic }; /* n: this answer's own undo steps so far (a hand edit or Undo meanwhile is not the answer's) */
+            const seeIt = 'here is the finished shot as they will see it (you changed it after your last look). Judge it as they will: someone cut by the edge or hidden, something right in front of the lens, a crooked, empty or cluttered frame';
+            const note = found.length
+              ? '(ShotRef, not the person: before your answer reaches them, the whole shot was measured as it now stands and has these problems:\n' + found.map(x => '- ' + x).join('\n') + '\nFix each one that is not intended (look again if it helps).' + (pic ? ' Also, ' + seeIt + ', and fix what looks off.' : '') + ' Then write your whole answer to the person again: it replaces the one above. Name any problem you leave in on purpose, and why.)'
+              : '(ShotRef, not the person: before your answer reaches them, ' + seeIt + '. If something is off, fix it, then write your whole answer to the person again: it replaces the one above. If it is right as it is, reply with only: OK)';
+            msgs.push({ role: 'user', content: [{ type: 'text', text: note }].concat(pic || [], handBlock(hand)) });
             status('checking'); said = ''; /* the next words replace the answer, so the first draft is not their fallback */
             continue;
           }
+          /* "OK" straight after a look-only note: the shot passed, the answer stands as it was written, and the note and the OK leave the history */
+          if (kept && kept.look && !kept.found.length && ((steps.length === kept.n && !fixed && /^\W*ok\b/i.test(text)) || /^\W*ok\W*$/i.test(text))) { /* "OK, it reads well" too; a bare OK after a fix still leaves the written answer (better than "OK") */ /* (a look or check in between changed nothing: every call after the note goes with it) */ msgs.length = kept.len; afterTools = kept.scene; return { ok: true, text: kept.text, built }; }
           /* an empty reply straight after the check's note: the note goes and the finished answer stands, with what is left to fix */
           if (empty && kept && msgs.length === kept.len + 1) return out({ ok: true, text: '', built });
           /* an empty last reply after the check: say what changed since, or that nothing did */
@@ -221,15 +256,37 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
             return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
           }
           changedBy(r);
+          if (r.ok && r.changed && !pictureSame(u.name, u.input)) unseen = true;
           /* a switch to another shot: the final check measures that shot, so what it had before this answer is measured again */
           if (check && !checked && (u.name === 'manage_shot' || u.name === 'manage_take') && r.ok && r.changed && u.input && u.input.action === 'switch') { try { base = check() || []; } catch (e) { base = []; } } /* a take switch too: another whole scene */
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
           let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
           if (u.name === 'look_at_scene' && r.ok) content = sceneResult(String(r.text)); /* no second copy of the same long text */
+          /* a storyboard picture just taken comes back as the picture too (the camera at its moment, the scene as the picture holds it),
+             so the model judges each frame as the person will see it in the strip. A render that fails or is slow leaves the words alone */
+          const shown = r.ok && r.pic != null && live() && !stopping ? await (async () => {
+            let cutoff = null; const s0 = sceneText(); /* a hand edit while it renders is the person's, and told as such */
+            try {
+              const p = await Promise.race([engine.run('look_through_camera', { t: r.pic }), new Promise(res => { cutoff = setTimeout(() => res(null), stepLimit); })]);
+              if (live() && !stopping) watch(s0);
+              if (!p && engine.cancelSlow) engine.cancelSlow();
+              const img = p && p.ok && Array.isArray(p.content) ? p.content.find(b => b && b.type === 'image') : null;
+              return img ? [{ type: 'text', text: String(r.text) + '\nThis is that picture, as the person will see it in the strip (replace it if something is off). ' + String(p.text) }, img] : null;
+            } catch (e) { console.error('ShotRef AI: the picture could not be shown', e); return null; } finally { clearTimeout(cutoff); }
+          })() : null;
+          if (shown) content = shown;
+          if (!live()) return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
+          if (stopping) { /* Stop came while the picture rendered: this call is answered, the rest are answered as not run */
+            results.push({ type: 'tool_result', tool_use_id: u.id, content: String(r.text).slice(0, 60000) });
+            msgs.push({ role: 'user', content: results.concat(notRun(uses.slice(uses.indexOf(u) + 1), 'the user pressed Stop.').content) });
+            pend = null;
+            return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
+          }
           const had = pictures(msgs.concat([{ content: results }, { content }]));
           if (Array.isArray(content) && (had.n > MAX_PICTURES || had.bytes > MAX_PICTURE_BYTES)) content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]);
           results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
+          if ((look || shown) && r.ok && Array.isArray(content) && content.some(b => b && b.type === 'image')) unseen = false; /* it has seen the shot as it is now */
         }
         msgs.push({ role: 'user', content: results.concat(handBlock(hand)) }); /* tool results first, then any note about the person's edits */
         pend = null;
