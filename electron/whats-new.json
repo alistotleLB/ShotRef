@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.11.0",
+    "items": [
+      "Assistant does more: camera moves, shots, people, takes and storyboard pictures.",
+      "More photos in chat: send up to five at once, numbered Photo 1, 2…",
+      "A photo for each shot: every shot keeps its own location photo.",
+      "Experimental features: try the location photo as a 3D set (turn on in Settings).",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.10.0",
     "items": [
       "Assistant: describe a scene or drop in a photo, and it builds it for you.",
