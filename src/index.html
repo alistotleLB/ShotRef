@@ -132,6 +132,12 @@ body:has(#tour) #emptyHint{display:none!important}
 .qtip:hover,.qtip:focus{color:#1b1206;background:radial-gradient(circle,var(--acc2) 8.5px,transparent 9px);outline:none}
 .qtip:hover::after,.qtip:focus::after{content:attr(data-q);position:absolute;left:10px;right:10px;top:30px;background:var(--bg);border:1px solid var(--line2);color:#d9dce0;font-size:13px;font-weight:400;line-height:1.45;padding:8px 10px;border-radius:8px;white-space:pre-line;z-index:30;box-shadow:0 10px 30px rgba(0,0,0,.5);text-align:left}
 .row{display:flex;align-items:center;gap:6px;margin:8px 0}
+/* a "?" at the end of a panel row (infoTip): its words show under the row, across its width */
+.qtip.inl{margin:-3px -3px -3px 0}
+.row>.row{margin:0;flex:1;min-width:0}
+.qtip.inl:hover::after,.qtip.inl:focus::after{left:0;right:0;top:calc(100% + 4px)}
+/* Experimental: a quiet label next to a heading, nothing to click */
+.xtag{font-size:12px;font-weight:500;color:var(--ink2);background:var(--panel2);border-radius:4px;padding:1px 6px;line-height:16px}
 .row>label,.lbl{width:78px;flex:none;color:var(--ink2)}
 .row.wide>label{width:98px}
 .row .grow{flex:1}

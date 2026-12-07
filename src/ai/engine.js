@@ -897,7 +897,8 @@ export function createEngine(host) {
         if (prev.asset === asset) { /* already the location photo: its frame shape stays as it is now (it may have been set on purpose since) */
           if (!more) { say = null; return 'That photo is the location photo already: nothing changed.'; }
         } else {
-          st.plate = { asset, overlay: prev.overlay != null ? prev.overlay : 0, export: prev.export != null ? prev.export : true, ground: prev.ground || 'shadow', ...(prev.build === false ? { build: false } : {}) }; /* as importing one: the Build view switch stays, the backdrop finds its own distance */
+          st.plate = { asset, overlay: prev.overlay != null ? prev.overlay : 0, export: prev.export != null ? prev.export : true, ground: prev.ground || 'shadow', parallax: prev.asset ? !!prev.parallax : !!(host.experimental && host.experimental()), ...(prev.build === false ? { build: false } : {}) };
+          if (st.plate.parallax && host.pinView) st.plate.from = host.pinView(); /* taken from where this shot's camera starts now */ /* as importing one: the Build view switch stays, the backdrop finds its own distance */
           /* the frame takes the photo's shape when one is very close (as importing a photo does); otherwise the photo is cropped to fill it */
           const [cn, cr] = P.closest(ph.aspect), near = Math.abs(Math.log(cr / ph.aspect)) < 0.04;
           if (near && cn !== se.aspect) { se.aspect = cn; frame = ' The frame is ' + cn + ' now, the photo\'s shape.'; }

@@ -78,6 +78,7 @@ Rules:
 - **Names are text, never markup:** anything from a project file (item, shot, take, group or project names) goes into the page with `textContent` or `h()`; inside `putHTML` or an `html:` field wrap it in `esc()`. A name once ran as page code in the camera info line.
 - **Messages:** `toast(msg, ms, kind)` with `'info'`, `'ok'` or `'bad'`. Buttons take `data-tip` or `title`, never both.
 - **Practice stage:** every action that touches the real scene (Open, New, Save, a dropped file, an export, closing the window) goes through `endPracticeFirst(go)`.
+- **Experimental features** (Settings > Experimental, off by default) are gated by `expOn()` everywhere they show or act; the project data they store stays untouched when off. Today: the location photo on the set and the moving set.
 - **Still mode** only hides and shows (`isStill()`, `setStill(on)`); it never edits the scene and is never an undo step.
 - **People:** test seated poses with `sitPose(p)`, never `=== 'sit'`; every pose needs its words in the prompt writer's `DOES` and `THEN_DOES`.
 - **New object types** must set `CATALOG[type].mountable`; see-through glass goes through `seeThrough(mesh)`; a car's police lights follow shot time (`policeFlash(t)`), never the clock.

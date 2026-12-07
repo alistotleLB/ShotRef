@@ -15,7 +15,22 @@ Code:    PUBLIC GitHub main = 1.10.0 (PRs 2, 3, 4 all in). claude.ai artifact 6u
 Built:   Chat photos and per-shot location photos (2026-12-07, committed 82cb688): the chat takes up to 5 photos a message (button, drop, Ctrl+V),
          numbered Photo 1, 2… for the whole chat; set_plate and look_through_camera take photo_number; each shot keeps its own location photo
          (older files share one; panel says "For this shot only" + Use on all shots). Checks: smoke "per-shot location photo", desktop "photos paste". Fresh-eyes review (Opus): 6 of 7 findings fixed (7th harmless). npm test 838/838 (593 s), test:desktop 70/70.
-         Build-view photo (N-040, NOT committed): Ali tried three versions (A laid on the set, B screen in the cone, C line up; mockups in docs/mockups/build-photo)
+         Photo as a set for the camera (N-040 step 1, 2026-12-07, NOT committed): Ali asked for the background to move like a real set when the camera moves.
+         plate.parallax: the shot camera films the projected floor + backdrop (shaded style; clay keeps the flat photo); edges stretch; new photos get it on; panel "Camera moves".
+         Check "location photo as a set". Reviews: Codex Astra 6 and Opus 5 findings, fixed (exports from 0 s glued the photo to the lens; Still pictures; DoF seam; pull-back patch). npm test 840/840 (618 s), test:desktop 70/70; after the Fable fixes 840/840 (624 s), 70/70.
+         Ali: "Looks good", asked for a Fable (high) review: 3 high findings (items past the wall vanished, a frozen flat copy beside the set,
+         a camera travelling to the wall), all fixed: the set is filmed as a closed background (sphere), and a shot whose move goes too far keeps the flat
+         photo (panel says why). Also: depth measured over the whole shot, panel switch + line, See-through only at the start, assistant told.
+         Ali: moving the camera by hand left the photo stuck to it (the projector was the shot's start). Fix (his yes): the photo is pinned where it was
+         taken (plate.from): new photos pin to the view they load in, the switch pins, "Pin to this view" re-pins, the assistant's photo pins at the end of its answer.
+         Codex Astra on the pin: 9 findings, fixed (the assistant pins at set_plate, not at the end of its answer; Still pictures; rolls; See-through).
+         npm test 839/840 then the 1 failure ("motion blur: stills stay sharp", no photo involved) passed alone; test:desktop 70/70.
+         Step 2 (depth: stand-up cards or an AI depth model) waits for his verdict on step 1.
+         Experimental switch (2026-12-07, NOT committed; Ali: "let's not change anything right now ... add a 'Experimental' tag ... hide the wordiness
+         behind tool tips ... 'Enable experimental features' - it should be off be default"; his choice: hide only the new parts): Settings > Experimental,
+         off by default. Off: the photo works as before (flat behind the camera). On: set in the Build view, moving set, pin, Experimental tag on the panel.
+         Panel explanations moved into "?" tips. Check "experimental features".
+         Build-view photo (N-040, committed 3fd2b54): Ali tried three versions (A laid on the set, B screen in the cone, C line up; mockups in docs/mockups/build-photo)
          and chose A ("A is really good"). Finished: projected from the shot's start (stays still while the camera moves), curved backdrop with soft edges,
          white handle drags the backdrop (plate.wall, Reset in the panel), "Show on the set in the Build view" (plate.build). Try-out switch, B and C removed.
          Check "location photo on the set". Reviews: Codex Astra 6 findings and an Opus helper 11, all fixed except 2 minor (items behind the backdrop stay clickable; test hook ignores split view). npm test 839/839 (611 s), test:desktop 70/70.

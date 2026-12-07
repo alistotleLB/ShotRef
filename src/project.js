@@ -95,6 +95,12 @@ const cleanPlate = p => {
   if (!isObj(p) || typeof p.asset !== 'string') return null;
   if ('wall' in p && !(Number.isFinite(p.wall) && p.wall > 0)) delete p.wall; /* the photo wall's distance (Build view): a positive number or none (auto) */
   if ('build' in p && typeof p.build !== 'boolean') delete p.build;
+  if ('parallax' in p && typeof p.parallax !== 'boolean') delete p.parallax; /* the shot camera films the photo as a set */
+  if ('from' in p) { /* where the photo was taken: {p, tg, f, roll} in the world */
+    const v3 = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite), f = p.from;
+    if (!(isObj(f) && v3(f.p) && v3(f.tg) && Number.isFinite(f.f) && f.f > 0)) delete p.from;
+    else p.from = { p: f.p.slice(), tg: f.tg.slice(), f: f.f, roll: Number.isFinite(f.roll) ? f.roll : 0 };
+  }
   return { ...p }; /* its own object: shots from an older file that share the project's photo never share one object */
 };
 

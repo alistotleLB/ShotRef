@@ -4542,7 +4542,7 @@ const setPrefUI = async (p, key, val) => {
   else if (kind === 'range') await p.evaluate(([s, v]) => { const e = document.querySelector(s); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, val]);
   else { await p.fill(sel, String(val)); await p.dispatchEvent(sel, 'change'); }
 };
-const PREF_KEYS = ['recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'filePrefix', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
+const PREF_KEYS = ['experimental', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'filePrefix', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
 
 check('settings: every preference has a control, and the old placeholder text is gone', async ({ open }) => {
   const p = await open(); await openSettings(p);
@@ -18284,6 +18284,7 @@ check('per-shot location photo: set_plate picks a chat photo by number for the c
 
 check('location photo on the set: the Build view lays the photo on the floor and a backdrop from the shot\'s start, still while the camera moves; the handle drags the backdrop (one undo step); the panel hides it and resets the distance; the loader keeps only good values', async ({ open, fixtures }) => {
   const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setPref('experimental', true)); /* an experimental feature (Settings) */
   await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
   await p.waitForFunction(() => window.__shotref.state.plate, null, { timeout: 5000 }); await settle(p, 600);
   await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 500);
@@ -18311,11 +18312,11 @@ check('location photo on the set: the Build view lays the photo on the floor and
   ok(await p.evaluate(() => !('wall' in window.__shotref.state.plate)), 'Ctrl+Z did not put the backdrop back');
   /* the panel: the switch hides it; Reset shows once the distance is set and clears it */
   await p.evaluate(() => { const S = window.__shotref; S.state.plate.wall = 9; S.changed(true, true); S.select('camera'); }); await settle(p, 400);
-  const pan = await p.evaluate(() => { const L = [...document.querySelectorAll('#props label')].find(l => /Show on the set in the Build view/.test(l.textContent)), b = [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Reset'); return { has: !!L, on: !!(L && L.querySelector('input').checked), reset: !!b }; });
+  const pan = await p.evaluate(() => { const L = [...document.querySelectorAll('#props label')].find(l => /Show in the Build view/.test(l.textContent)), b = [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Reset'); return { has: !!L, on: !!(L && L.querySelector('input').checked), reset: !!b }; });
   ok(pan.has && pan.on && pan.reset, 'the photo panel: ' + JSON.stringify(pan));
   await p.evaluate(() => [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Reset').click()); await settle(p, 300);
   ok(await p.evaluate(() => !('wall' in window.__shotref.state.plate)), 'Reset did not clear the distance');
-  await p.evaluate(() => { [...document.querySelectorAll('#props label')].find(l => /Show on the set in the Build view/.test(l.textContent)).querySelector('input').click(); window.__shotref.select(null); }); await settle(p, 400);
+  await p.evaluate(() => { [...document.querySelectorAll('#props label')].find(l => /Show in the Build view/.test(l.textContent)).querySelector('input').click(); window.__shotref.select(null); }); await settle(p, 400);
   const off = await ps();
   ok(await p.evaluate(() => window.__shotref.state.plate.build === false) && !off.floor && !off.back && !off.handle, 'switching it off: ' + JSON.stringify(off));
   const shotOff = await p.screenshot({ clip });
@@ -18325,5 +18326,97 @@ check('location photo on the set: the Build view lays the photo on the floor and
     for (const [w, b] of [[7.5, false], [-1, 'no'], ['9', true], [0, null]]) { raw.state.plate.wall = w; raw.state.plate.build = b; const pl = S.normalize(JSON.parse(JSON.stringify(raw))).state.plate; out.push(['wall' in pl ? pl.wall : '-', 'build' in pl ? pl.build : '-']); }
     return out; });
   ok(JSON.stringify(norm) === JSON.stringify([[7.5, false], ['-', '-'], ['-', true], ['-', '-']]), 'normalizeProject: ' + JSON.stringify(norm));
+  noErrors(p);
+});
+
+check('location photo as a set: a new photo moves like a real set when the camera moves (the start frame matches the flat photo; later frames differ from it), the panel switches it, and older files stay flat', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setPref('experimental', true)); /* an experimental feature (Settings) */
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
+  await p.waitForFunction(() => window.__shotref.state.plate, null, { timeout: 5000 }); await settle(p, 600);
+  ok(await p.evaluate(() => window.__shotref.state.plate.parallax === true), 'a new photo does not move like a set');
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera.base; S.state.camera.keys = [{ t: 0, p: c.p.slice(), tg: c.tg.slice(), f: c.f, roll: 0, fd: 6 }, { t: 4, p: [c.p[0] + 2.5, c.p[1], c.p[2] - 3], tg: [c.tg[0] + 1.5, c.tg[1], c.tg[2]], f: c.f, roll: 0, fd: 6 }]; S.changed(true, true); S.setView('camera'); S.select(null); });
+  const frame = async (par, t) => { await p.evaluate(([v, t]) => { const S = window.__shotref; S.state.plate.parallax = v; S.changed(true, true); S.setT(t); }, [par, t]); await settle(p, 400);
+    const r = await p.evaluate(() => { const b = document.getElementById('camFrame').getBoundingClientRect(); return { x: Math.round(b.x) + 4, y: Math.round(b.y) + 4, width: Math.round(b.width) - 8, height: Math.round(b.height) - 8 }; });
+    return p.screenshot({ clip: r }); };
+  const diff = (a, b) => p.evaluate(async ([a, b]) => { const ld = async s => { const i = new Image(); i.src = 'data:image/png;base64,' + s; await i.decode(); const k = document.createElement('canvas'); k.width = i.width; k.height = i.height; const x = k.getContext('2d'); x.drawImage(i, 0, 0); return x.getImageData(0, 0, i.width, i.height).data; };
+    const A = await ld(a), B = await ld(b); let n = 0; for (let i = 0; i < A.length; i += 4) if (Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]) > 40) n++; return n / (A.length / 4); }, [a.toString('base64'), b.toString('base64')]);
+  const s0 = await frame(true, 0), f0 = await frame(false, 0), s4 = await frame(true, 4), f4 = await frame(false, 4);
+  const d0 = await diff(s0, f0), d4 = await diff(s4, f4);
+  ok(d0 < 0.01, 'at the shot\'s start the set differs from the flat photo: ' + (d0 * 100).toFixed(2) + '% of the frame');
+  ok(d4 > 0.05, 'at the end of a dolly the set looks like the flat photo: ' + (d4 * 100).toFixed(2) + '% of the frame differs');
+  /* an export from the shot's start films later frames without moving the playhead: the set stays where the shot starts */
+  const fl = await p.evaluate(() => { const S = window.__shotref; S.state.plate.parallax = true; S.changed(true, true); S.setT(0); const c = S.state.camera.keys[0].p.map(v => Math.round(v * 100) / 100); return { c, a: S.photoSetFilmed(0), b: S.photoSetFilmed(4) }; });
+  ok(fl.a && fl.b && fl.b.back && JSON.stringify(fl.a.from) === JSON.stringify(fl.c) && JSON.stringify(fl.b.from) === JSON.stringify(fl.c), 'filmed frames: ' + JSON.stringify(fl));
+  ok(fl.b.sky && fl.b.behind, 'filmed, the set is not a closed background behind every item: ' + JSON.stringify(fl.b));
+  /* the panel's switch */
+  await p.evaluate(() => { const S = window.__shotref; S.state.plate.parallax = false; S.changed(true, true); S.select('camera'); }); await settle(p, 300);
+  const sel = await p.evaluate(() => { const L = [...document.querySelectorAll('#props label')].find(l => /Moves like a real set/.test(l.textContent)); if (!L) return null; L.querySelector('input').click(); return window.__shotref.state.plate.parallax; });
+  ok(sel === true, 'the switch: ' + sel);
+  await settle(p, 300);
+  const pinTip = () => p.evaluate(() => { const n = document.querySelector('#props .pinstate'), q = n && n.parentElement.querySelector('.qtip.inl'); return n ? n.textContent + ' | ' + (q ? q.dataset.q : '') : null; });
+  const note1 = (await pinTip()) || ''; /* a short status on the panel; the explanation is in its "?" */
+  ok(/^Pinned \| Pinned where the photo was taken/.test(note1), 'the pin status: ' + note1);
+  /* a move that goes far past the photo keeps the flat photo for the whole shot, and the panel says why */
+  const far = await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys; k[1] = { ...k[1], p: [k[0].p[0], k[0].p[1], k[0].p[2] - 40], tg: [k[0].tg[0], k[0].tg[1], k[0].tg[2] - 40] }; S.changed(true, true); S.setT(0); return { a: S.photoSetFilmed(0), b: S.photoSetFilmed(2) }; });
+  ok(far.a && !far.a.back && !far.b.back, 'a long dolly still filmed the set: ' + JSON.stringify(far));
+  await settle(p, 300);
+  const note2 = await pinTip();
+  ok(note2 && /^Fixed in this shot \| .*goes too near the background.*stays fixed in the frame/.test(note2), 'the panel does not say why: ' + note2);
+  /* pinned: moving the camera itself (no keys, at 0 s) moves through the place; the photo stays where it was taken */
+  const pin = await p.evaluate(() => { const S = window.__shotref, pl = S.state.plate, b = S.state.camera.base, r = v => Math.round(v * 100) / 100, before = pl.from.p.map(r);
+    S.state.camera.keys = []; b.p = [b.p[0] + 1.5, b.p[1], b.p[2]]; b.tg = [b.tg[0] + 1.5, b.tg[1], b.tg[2]]; S.changed(true, true); S.setT(0);
+    return { before, f: S.photoSetFilmed(0), cam: b.p.map(r) }; });
+  ok(pin.f && pin.f.back && JSON.stringify(pin.f.from) === JSON.stringify(pin.before) && JSON.stringify(pin.f.from) !== JSON.stringify(pin.cam), 'moving the camera moved the photo: ' + JSON.stringify(pin));
+  /* Pin to this view pins it where the camera is now */
+  await settle(p, 300);
+  const re = await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Pin to this view'); if (!b) return null; b.click(); const S = window.__shotref; return { from: S.state.plate.from.p.map(v => Math.round(v * 100) / 100), cam: S.state.camera.base.p.map(v => Math.round(v * 100) / 100) }; });
+  ok(re && JSON.stringify(re.from) === JSON.stringify(re.cam), 'Pin to this view: ' + JSON.stringify(re));
+  /* an older file's photo (no field) stays flat; anything but true or false is dropped */
+  const norm = await p.evaluate(() => { const S = window.__shotref, raw = JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.stateForSave(), assets: {} })), out = [];
+    for (const v of [undefined, true, 'yes']) { if (v === undefined) delete raw.state.plate.parallax; else raw.state.plate.parallax = v; out.push(String(S.normalize(JSON.parse(JSON.stringify(raw))).state.plate.parallax)); }
+    return out; });
+  const nf = await p.evaluate(() => { const S = window.__shotref, raw = JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.stateForSave(), assets: {} })), out = [];
+    for (const f of [{ p: [1, 2, 3], tg: [0, 1, 0], f: 35 }, { p: [1, 2], tg: [0, 1, 0], f: 35 }, { p: [1, 2, 3], tg: [0, 1, 0], f: -5 }, 'x']) { raw.state.plate.from = f; const pl = S.normalize(JSON.parse(JSON.stringify(raw))).state.plate; out.push(pl.from ? pl.from.roll : '-'); }
+    return out; });
+  ok(JSON.stringify(nf) === '[0,"-","-","-"]', 'normalizeProject keeps only a well-formed pin: ' + JSON.stringify(nf));
+  ok(JSON.stringify(norm) === '["undefined","true","undefined"]', 'normalizeProject: ' + JSON.stringify(norm));
+  noErrors(p);
+});
+
+check('experimental features: off by default, the location photo stays flat behind the camera; Settings turns them on, and the Location photo panel then says Experimental and keeps its explanations in "?" tips', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await openSettings(p);
+  ok(await p.evaluate(() => { const c = document.querySelector('#setBody [data-pref="experimental"]'); return !!c && !c.checked && /Enable experimental features/.test(c.parentElement.textContent); }), 'Settings has no "Enable experimental features" switch that starts off');
+  await p.keyboard.press('Escape'); await settle(p, 300);
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
+  await p.waitForFunction(() => window.__shotref.state.plate, null, { timeout: 5000 }); await settle(p, 600);
+  const panel = () => p.evaluate(() => { const sc = [...document.querySelectorAll('#props .sec')].find(x => /^Location photo/.test(x.querySelector('h3').textContent)); if (!sc) return null;
+    const vis = n => getComputedStyle(n).display !== 'none' && n.getClientRects().length;
+    return { tag: !!sc.querySelector('h3 .xtag'), labels: [...sc.querySelectorAll('label')].map(l => l.textContent.trim()), tips: [...sc.querySelectorAll('.qtip.inl')].length,
+      long: [...sc.querySelectorAll('.note')].filter(vis).map(n => n.textContent.trim()).filter(t => t.length > 40) }; });
+  const off = await panel();
+  ok(off && !off.tag && !off.labels.some(l => /real set|Build view/.test(l)), 'with experimental features off the panel shows them: ' + JSON.stringify(off));
+  ok(await p.evaluate(() => window.__shotref.state.plate.parallax === false), 'a photo loaded with experimental features off moves like a set');
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
+  const b0 = await p.evaluate(() => window.__shotref.photoSet());
+  ok(!b0.floor && !b0.back && !b0.handle, 'with experimental features off the Build view shows the photo on the set: ' + JSON.stringify(b0));
+  /* a project that has the moving set on (made with them on) still films the flat photo while they are off, and keeps its data */
+  const f0 = await p.evaluate(() => { const S = window.__shotref; S.state.plate.parallax = true; S.state.plate.from = { p: S.state.camera.base.p.slice(), tg: S.state.camera.base.tg.slice(), f: S.state.camera.base.f, roll: 0 }; S.changed(true, true); return S.photoSetFilmed(0); });
+  ok(!f0 || !f0.back, 'with experimental features off the shot camera films the set: ' + JSON.stringify(f0));
+  /* on */
+  await openSettings(p); await setPrefUI(p, 'experimental', true); await p.keyboard.press('Escape');
+  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 500);
+  const on = await panel();
+  ok(on && on.tag && on.labels.includes('Moves like a real set') && on.labels.includes('Show in the Build view'), 'with experimental features on: ' + JSON.stringify(on));
+  ok(on.tips >= 3 && !on.long.length, 'the panel still shows long explanations instead of "?" tips: ' + JSON.stringify(on));
+  ok(await p.evaluate(() => window.__shotref.state.plate.parallax === true && !!window.__shotref.state.plate.from), 'turning them on changed the photo\'s settings');
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
+  const b1 = await p.evaluate(() => window.__shotref.photoSet());
+  ok(b1.floor && b1.back && b1.handle, 'with experimental features on the Build view has no photo on the set: ' + JSON.stringify(b1));
+  /* a "?" shows its words on keyboard focus */
+  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 300);
+  const q = await p.evaluate(() => { const t = document.querySelector('#props .qtip.inl'); t.focus(); const a = getComputedStyle(t, '::after'); return { c: a.content, d: a.display }; });
+  ok(q.c && q.c !== 'none' && q.c.length > 10, 'a "?" shows nothing on focus: ' + JSON.stringify(q));
   noErrors(p);
 });
