@@ -6,12 +6,12 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.10.0, RELEASED 2026-12-06 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.10.0): the AI assistant (desktop only, own Anthropic API key,
-         Ctrl+K: text or photo to scene, look through the camera, angle ideas), recording a camera move from the build view (R), faster test runs.
-         1.9.2 (audit fixes), 1.9.1 (updater fixes), 1.9.0 (Still mode, car chase demo, mounts, Natural motion...) and everything before.
+Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.11.0): the assistant does much more (camera, shots,
+         people, takes, storyboard pictures), up to 5 chat photos, a location photo per shot, and Settings > Experimental (off by default): the photo as a 3D set.
+         1.10.0 (the AI assistant, recording a move), 1.9.x and everything before.
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Tests:   Self-review round plus the Opus, Gemini, Astra and Fable review fixes (2026-12-07, committed): npm test 837/837 (628 s), test:desktop 69/69, no test window in front, 0 Electron left.
-Code:    PUBLIC GitHub main = 1.10.0 (PRs 2, 3, 4 all in). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.10.0 (version 15; no assistant there, it needs the desktop app).
+Tests:   1.11.0 release run (after npm ci): npm test 839/841 then the 2 failures (groups, motion blur stills) passed alone; test:desktop 69/70 then window position passed alone; 0 Electron left.
+Code:    PUBLIC GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16). docs/mockups/ stays local (not in git).
 Built:   Chat photos and per-shot location photos (2026-12-07, committed 82cb688): the chat takes up to 5 photos a message (button, drop, Ctrl+V),
          numbered Photo 1, 2… for the whole chat; set_plate and look_through_camera take photo_number; each shot keeps its own location photo
          (older files share one; panel says "For this shot only" + Use on all shots). Checks: smoke "per-shot location photo", desktop "photos paste". Fresh-eyes review (Opus): 6 of 7 findings fixed (7th harmless). npm test 838/838 (593 s), test:desktop 70/70.
@@ -334,3 +334,7 @@ NEXT      See Current state, Next. Older handoffs (still mode, street chase, rea
   the answer; the subject's eyes count; headings only from bold on a line of its own; no half sentence; non-Latin text streams). Not fixed: a
   retried answer gets no final look (the older built-only gate). After: smoke 'AI ' 78/78, test:desktop 69/69, no test window in front, 0 Electron.
   Full npm test after all review fixes: 837/837 (628 s). Committed with the paid-test follow-ups.
+- 2026-12-07 Released 1.11.0 (Ali: "yes, commit and release"; words and publish approved). Commits 5dd45db (moving set, pin, experimental switch) and
+  277d785 (release). npm ci, npm test 839/841 (602 s; groups and motion-blur stills passed alone), test:desktop 69/70 (window position passed alone).
+  Setup 123.9 MB, portable 112.4 MB; release has 5 files, latest.yml version 1.11.0. publish:win refused the untracked docs/mockups/, so it was set aside
+  during the publish and put back. claude.ai page republished (version 16). Not checked: an installed 1.10.0 offering the update.
