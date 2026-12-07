@@ -82,6 +82,7 @@ const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
 const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
 const IMG_MAX = 1568; /* long side sent to the model */
 const IMG_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const PER_MSG = 5; /* photos in one message */
 const MAX_CHARS = 20000; /* the longest message (the agent sends no more) */
 const BUSY_TRIES = 3; /* "Anthropic is busy" retries by itself this many times, then waits for Try again */
 /* what an answer or a chat cost: about, to the cent */
@@ -89,9 +90,9 @@ const money = (d, lower) => { const s = d < 0.01 ? 'Under 1¢' : 'About $' + d.t
 
 export function createAssistantUI(host) {
   const { agent, ai } = host;
-  let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = null /* the photo waiting in the box */, project = host.projectKey();
+  let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = [] /* the photos waiting in the box */, photos = [] /* every photo sent in this chat: photos[i] is Photo i + 1 */, project = host.projectKey();
   let run = null; /* the answer being built: { list, count } */
-  let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = false, ready = false; /* ready: the last answer built a shot (the launcher says so while hidden) */
+  let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = 0, ready = false; /* ready: the last answer built a shot (the launcher says so while hidden) */
   let busyTries = 0; /* automatic retries of the current message while Anthropic is busy */
 
   /* ---- launcher (top bar) ---- */
@@ -109,15 +110,15 @@ export function createAssistantUI(host) {
   const statusLine = el('div.aiStatus', { hidden: true, role: 'status' }, spinner(), stText, stTime);
   const body = el('div.aiBody');
   const thread = el('div.aiThread', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' });
-  const box = el('textarea.aiText', { rows: '1', 'aria-label': 'Message to the assistant', placeholder: 'Describe a scene or drop a photo', spellcheck: 'true', maxlength: String(MAX_CHARS) });
+  const box = el('textarea.aiText', { rows: '1', 'aria-label': 'Message to the assistant', placeholder: 'Describe a scene, or paste or drop photos', spellcheck: 'true', maxlength: String(MAX_CHARS) });
   const longNote = el('p.aiNote.aiLong', { hidden: true, role: 'status', text: 'A message can be up to 20,000 characters. Anything past that was left out.' });
-  const file = el('input', { type: 'file', accept: IMG_TYPES.join(','), hidden: true });
-  const btnPhoto = el('button.aiIb', { type: 'button', title: 'Add a photo', 'aria-label': 'Add a photo', on: { click: () => file.click() } }, icon('photo'));
+  const file = el('input', { type: 'file', accept: IMG_TYPES.join(','), multiple: true, hidden: true });
+  const btnPhoto = el('button.aiIb', { type: 'button', title: 'Add photos (up to 5; you can also paste them)', 'aria-label': 'Add photos', on: { click: () => file.click() } }, icon('photo'));
   const btnSend = el('button.aiSend', { type: 'button', title: 'Send (Enter)', 'aria-label': 'Send', on: { click: () => submit() } }, icon('send'));
   const btnStop = el('button.aiStop', { type: 'button', hidden: true, on: { click: () => stop() } }, icon('stop'), 'Stop');
   const att = el('div.aiAtt', { hidden: true });
   const comp = el('div.aiComp', null, att, longNote, el('div.aiBox', null, btnPhoto, box, btnSend, btnStop), file); /* one row: the box grows only as the text does */
-  const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop the photo to build from it', el('small', { text: 'JPG, PNG or WebP' }));
+  const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop photos here', el('small', { text: 'JPG, PNG or WebP, up to 5' }));
   const title = el('b', { text: 'Assistant' });
   const pop = el('section', { id: 'assistant', role: 'dialog', 'aria-label': 'Assistant', hidden: true },
     el('header', null, title, models.length > 1 ? modelSel : null, btnNew, btnHide), ctx, body, statusLine, comp, drop); /* the working line sits just above the message box, where the eye is after sending (Ali, 2026-12-05) */
@@ -187,7 +188,7 @@ export function createAssistantUI(host) {
 
   function newChat(note) {
     if (agent.busy) return;
-    agent.reset(); run = null; ready = false; if (host.preview) host.preview(null); clearPending(); stopCountdown(); if (host.reference) host.reference(null);
+    agent.reset(); run = null; ready = false; if (host.preview) host.preview(null); clearPending(); stopCountdown(); photos = []; if (host.reference) host.reference([]);
     thread.replaceChildren(); emptyState();
     if (note) thread.prepend(el('p.aiNote.aiSys', { text: note }));
     paintCost();
@@ -218,8 +219,10 @@ export function createAssistantUI(host) {
     const now = agent.model, next = host.getModel ? host.getModel() : null;
     ctx.textContent = host.contextLine() + (now && next && next !== now ? ' · ' + name(now) + ' here, ' + name(next) + ' from the next new chat' : ''); /* the header's select already names the model */
   }
-  function meBubble(text, img) {
-    const b = el('div.aiMe', null, img ? el('img', { src: img.url, alt: 'Your photo' }) : null);
+  /* a photo with its number, the one the person and the assistant call it by */
+  const numbered = (im, ...more) => el('figure', { title: im.name || null }, el('img', { src: im.url, alt: im.n ? 'Photo ' + im.n : 'Photo' }), im.n ? el('span.aiNum', { text: String(im.n), 'aria-hidden': 'true' }) : null, ...more);
+  function meBubble(text, imgs) {
+    const b = el('div.aiMe', null, imgs && imgs.length ? el('div.aiPics' + (imgs.length === 1 ? '.one' : ''), null, ...imgs.map(im => numbered(im))) : null);
     const t = el('div.aiMeText', { text });
     b.append(t); thread.append(b);
     if (text.split('\n').length > 8 || text.length > 600) {
@@ -365,14 +368,16 @@ export function createAssistantUI(host) {
 
   /* ---- sending ---- */
   /* again: a retry or Keep going of the last answer: it stays on that answer's shot and its cost limit carries on, unless renew (Keep going) */
-  async function send(text, img, again = false, renew = false) {
+  async function send(text, imgs, again = false, renew = false) {
     text = String(text || '').trim();
-    if ((!text && !img) || agent.busy) return;
+    imgs = imgs && imgs.length ? imgs : null;
+    if ((!text && !imgs) || agent.busy) return;
+    if (imgs && !again) { for (const im of imgs) { photos.push(im); im.n = photos.length; } if (host.reference) host.reference(photos.map(p => p.url)); } /* numbered for the whole chat */
     if (!again) busyTries = 0; /* a new message gets its own automatic retries */
     retireErrors();
     startThread();
     for (const c of thread.querySelectorAll('.aiChips')) c.remove(); /* an answered question's choices go */
-    if (!again) meBubble(text, img);
+    if (!again) meBubble(text, imgs);
     const bubble = again ? null : thread.lastElementChild;
     const turn = el('div.aiAi'); thread.append(turn);
     const pre = el('div.aiTxt', { hidden: true }); turn.append(pre);
@@ -381,10 +386,10 @@ export function createAssistantUI(host) {
     run = { get count() { return L ? L.done : 0; } };
     const n0 = agent.messages.length, proj = project, live0 = () => turn.isConnected;
     setBusy(true); scroll();
-    const images = img ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.b64 } }] : undefined;
-    if (img && host.reference) host.reference(img.url); /* look_through_camera can lay it over the frame */
+    /* each photo goes with its number, so "photo 2 is the car" reads the same to the assistant as to the person */
+    const images = imgs ? imgs.flatMap(im => [{ type: 'text', text: 'Photo ' + im.n + ':' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: im.b64 } }]) : undefined;
     let res;
-    try { res = await agent.ask(text || 'Build a scene from this photo.', {
+    try { res = await agent.ask(text || (imgs && imgs.length > 1 ? 'Build a scene from these photos.' : 'Build a scene from this photo.'), {
       images, continue: again, renew,
       onStatus: (st, name) => {
         if (st === 'thought') thought = name;
@@ -427,8 +432,8 @@ export function createAssistantUI(host) {
       paintText(cur, buf, false);
       if (res.code === 'cancelled' && !res.built && agent.messages.length === n0 && bubble && !again) {
         /* stopped before any answer: the message was never sent, so it goes back into the box */
-        if (!box.value.trim() && !pending && !decoding) { bubble.remove(); turn.remove(); box.value = text; autoGrow(); if (img) restorePending(img); }
-        else { turn.append(el('p.aiNote', { text: 'Stopped before it was sent.' }), el('div.aiBtns', null, el('button.aiLine', { type: 'button', on: { click: e => { if (agent.busy) return; e.currentTarget.parentNode.remove(); send(text, img, true); } } }, 'Send it again'))); }
+        if (!box.value.trim() && !pending.length && !decoding) { bubble.remove(); turn.remove(); box.value = text; autoGrow(); if (imgs) restorePending(unnumber(imgs)); }
+        else { turn.append(el('p.aiNote', { text: 'Stopped before it was sent.' }), el('div.aiBtns', null, el('button.aiLine', { type: 'button', on: { click: e => { if (agent.busy) return; e.currentTarget.parentNode.remove(); send(text, imgs, true); } } }, 'Send it again'))); }
       } else if (res.code === 'cancelled' || res.code === 'rounds') {
         turn.append(el('p.aiNote', { text: res.code === 'rounds' ? 'I hit my step limit, so I stopped there. What\'s built stays, or undo it in one go.' : 'Stopped. ' + (res.built ? 'What\'s built stays.' : 'Nothing on the stage changed.') }));
       } else {
@@ -436,8 +441,8 @@ export function createAssistantUI(host) {
         const partial = agent.messages.length > n0;
         /* the key went before anything was said or built: the message waits in the box for a key. Once the answer had begun, the turn
            (its build list and Undo this) stays, with the key card under it */
-        if (res.code === 'nokey' && !partial && !res.built && !(res.text && res.text.trim()) && !L) { setBusy(false); if (bubble) bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (img && !pending) restorePending(img); view = null; return setView(); }
-        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, img, true), () => send('Carry on.', null, true, true)));
+        if (res.code === 'nokey' && !partial && !res.built && !(res.text && res.text.trim()) && !L) { setBusy(false); if (bubble) bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (imgs && !pending.length) restorePending(unnumber(imgs)); view = null; return setView(); }
+        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, imgs, true), () => send('Carry on.', null, true, true)));
       }
     }
     if (turn.isConnected && !turn.querySelector('.aiTxt:not([hidden]), .aiList, .aiErr, .aiNote')) turn.remove();
@@ -450,10 +455,10 @@ export function createAssistantUI(host) {
   }
   function submit() {
     if (agent.busy || decoding) return;
-    const t = box.value, img = pending;
-    if (!t.trim() && !img) return;
+    const t = box.value, imgs = pending.slice();
+    if (!t.trim() && !imgs.length) return;
     box.value = ''; autoGrow(); clearPending();
-    send(t, img);
+    send(t, imgs);
   }
   function stop() { agent.stop(); ai.cancel(); }
   /* the working line above the message box: what it is doing and for how long (the seconds count, nothing else moves but the spinner) */
@@ -470,7 +475,7 @@ export function createAssistantUI(host) {
     btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on;
     if (on) drop.hidden = true; /* no photo goes in while an answer runs */
     paintCost(on);
-    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice' : thread.querySelector('.aiList') ? 'Ask for a change to this shot' : 'Describe a scene or drop a photo';
+    box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice' : thread.querySelector('.aiList') ? 'Ask for a change to this shot' : 'Describe a scene, or paste or drop photos';
     paintSend();
     for (const b of thread.querySelectorAll('.aiChips button')) b.disabled = on;
     refreshAngles();
@@ -478,24 +483,59 @@ export function createAssistantUI(host) {
   }
 
   /* ---- photos ---- */
-  async function takePhoto(f) {
-    if (!f) return;
-    if (!IMG_TYPES.includes(f.type)) { host.toast('Use a JPG, PNG or WebP photo.', null, 'bad'); return; }
-    const my = ++photoSeq; decoding = true; btnSend.disabled = true; /* Send waits for the photo, so a caption never goes without it */
-    try {
-      const bmp = await createImageBitmap(f), k = Math.min(1, IMG_MAX / Math.max(bmp.width, bmp.height));
-      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
-      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
-      const url = c.toDataURL('image/jpeg', 0.85);
-      if (my !== photoSeq) return; /* replaced, removed or a new chat meanwhile */
-      restorePending({ url, b64: url.slice(url.indexOf(',') + 1), name: f.name || 'photo' });
-      if (view === 'chat') { const e = thread.querySelector('.aiEmpty'); if (e) startThread(); box.focus(); }
-    } catch (e) { if (my === photoSeq) host.toast('Couldn\'t read that photo.', null, 'bad'); }
-    finally { if (my === photoSeq) { decoding = false; btnSend.disabled = false; } }
+  /* photos from the button, a drop or a paste: up to PER_MSG wait in the box, shrunk to what the model reads, in the order given */
+  async function takePhotos(list) {
+    const fs = [...(list || [])].filter(Boolean);
+    if (!fs.length) return;
+    const ok = fs.filter(f => IMG_TYPES.includes(f.type)), room = PER_MSG - pending.length - decoding;
+    if (!ok.length) { host.toast('Use a JPG, PNG or WebP photo.', null, 'bad'); return; }
+    if (room <= 0) { host.toast('Up to ' + PER_MSG + ' photos in one message. Send these first, then add more.', null, 'bad'); return; }
+    const use = ok.slice(0, room);
+    if (ok.length > room) host.toast('Up to ' + PER_MSG + ' photos in one message: the first ' + room + ' were added.', 4000, 'bad');
+    else if (ok.length < fs.length) host.toast('Only JPG, PNG and WebP photos were added.', 4000, 'bad');
+    const my = photoSeq; decoding += use.length; btnSend.disabled = true; /* Send waits for the photos, so a caption never goes without them */
+    const got = await Promise.all(use.map(async f => {
+      try {
+        const bmp = await createImageBitmap(f), k = Math.min(1, IMG_MAX / Math.max(bmp.width, bmp.height));
+        const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
+        const url = c.toDataURL('image/jpeg', 0.85);
+        return { url, b64: url.slice(url.indexOf(',') + 1), name: f.name || 'photo' };
+      } catch (e) { return null; }
+    }));
+    if (my !== photoSeq) return; /* removed or a new chat meanwhile */
+    decoding = Math.max(0, decoding - use.length); if (!decoding) btnSend.disabled = false;
+    if (got.some(x => !x)) host.toast(got.length > 1 ? 'Couldn\'t read one of those photos.' : 'Couldn\'t read that photo.', null, 'bad');
+    const fresh = got.filter(Boolean); if (!fresh.length) return;
+    restorePending(pending.concat(fresh));
+    if (view === 'chat') { const e = thread.querySelector('.aiEmpty'); if (e) startThread(); box.focus(); }
   }
-  function restorePending(img) { pending = img; setTimeout(paintSend, 0); att.replaceChildren(el('img', { src: img.url, alt: '' }), el('span.aiNote', { text: img.name || 'photo' }), el('button.aiIb', { type: 'button', title: 'Remove photo', 'aria-label': 'Remove photo', on: { click: clearPending } }, icon('x'))); att.hidden = false; }
-  function clearPending() { pending = null; setTimeout(paintSend, 0); photoSeq++; decoding = false; btnSend.disabled = false; att.hidden = true; att.replaceChildren(); }
-  file.addEventListener('change', () => { takePhoto(file.files && file.files[0]); file.value = ''; });
+  /* the box's photos, numbered as they will be once sent */
+  function restorePending(imgs) {
+    pending = imgs.slice(0, PER_MSG); setTimeout(paintSend, 0);
+    att.replaceChildren(...pending.map((im, i) => {
+      const n = photos.length + i + 1;
+      return numbered({ ...im, n }, el('button.aiIb.aiX', { type: 'button', title: 'Remove photo ' + n, 'aria-label': 'Remove photo ' + n, on: { click: () => { restorePending(pending.filter(x => x !== im)); if (!pending.length && !decoding) clearPending(); } } }, icon('x')));
+    }));
+    att.hidden = !pending.length;
+  }
+  function clearPending() { pending = []; setTimeout(paintSend, 0); photoSeq++; decoding = 0; btnSend.disabled = false; att.hidden = true; att.replaceChildren(); }
+  /* a message that went back into the box was never sent: its photos give their numbers back */
+  function unnumber(imgs) {
+    if (photos.length >= imgs.length && imgs.every((im, i) => photos[photos.length - imgs.length + i] === im)) photos.length -= imgs.length;
+    if (host.reference) host.reference(photos.map(p => p.url));
+    return imgs.map(({ url, b64, name }) => ({ url, b64, name }));
+  }
+  file.addEventListener('change', () => { takePhotos(file.files); file.value = ''; });
+  /* a pasted picture (a screenshot, or a photo copied from a browser or a folder) joins the box like a dropped one */
+  pop.addEventListener('paste', e => {
+    const fs = [...((e.clipboardData && e.clipboardData.files) || [])].filter(f => /^image\//.test(f.type));
+    const text = e.clipboardData && [...(e.clipboardData.types || [])].includes('text/plain');
+    if (!fs.length || text || view !== 'chat') return; /* plain text pastes as usual, also cells or text copied with a picture of them */
+    e.preventDefault(); e.stopPropagation();
+    if (agent.busy || btnPhoto.disabled) { host.toast('Paste the photo once this answer is done.', null, 'bad'); return; }
+    takePhotos(fs);
+  });
   const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
   pop.addEventListener('dragover', e => {
     if (!hasFiles(e) || view !== 'chat') return;
@@ -508,11 +548,11 @@ export function createAssistantUI(host) {
     drop.hidden = true;
     if (!hasFiles(e)) return;
     e.preventDefault(); e.stopPropagation(); /* never the stage's location photo */
-    if (view === 'chat' && !agent.busy) takePhoto(e.dataTransfer.files[0]);
+    if (view === 'chat' && !agent.busy) takePhotos(e.dataTransfer.files);
   });
 
   /* ---- keys: the popup's own; the app's shortcuts never see them ---- */
-  const paintSend = () => btnSend.classList.toggle('idle', !box.value.trim() && !pending); /* Send stays quiet until there is something to send */
+  const paintSend = () => btnSend.classList.toggle('idle', !box.value.trim() && !pending.length); /* Send stays quiet until there is something to send */
   const autoGrow = () => { paintSend(); longNote.hidden = box.value.length < MAX_CHARS; /* the box stops at 20,000 characters and says so */ box.style.height = 'auto'; box.style.height = Math.min(160, Math.max(60, Math.round(pop.clientHeight * 0.25)), box.scrollHeight) + 'px'; }; /* at most a quarter of the popup */
   paintSend();
   box.addEventListener('input', autoGrow);

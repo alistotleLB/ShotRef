@@ -18221,3 +18221,63 @@ check('AI agent, final look: a shot changed after the last look is shown once as
   ok(r.both.ok && r.both.text === 'Two.' && r.both.requests === 3 && r.both.pics[2] && /Box 6 is in the way/.test(r.both.note) && /Also, here is the finished shot/.test(r.both.note), 'problems and the picture go back together: ' + JSON.stringify(r.both));
   noErrors(p);
 });
+
+check('per-shot location photo: set_plate picks a chat photo by number for the current shot only; switching shots, saving, opening and old files keep each shot\'s photo; Use on all shots copies it', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const photo = col => { const c = document.createElement('canvas'); c.width = 400; c.height = 300; const x = c.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, 400, 300); return c.toDataURL('image/jpeg', 0.9); };
+    const px = async look => { const im = new Image(); im.src = 'data:image/jpeg;base64,' + look.content[1].source.data; await im.decode(); const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const x = c.getContext('2d'); x.drawImage(im, 0, 0); return Array.from(x.getImageData(8, 8, 1, 1).data.slice(0, 3)); };
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) }); A.run('set_scene', { aspect: '4:3', render_style: 'shaded' }); A.finish();
+    A.setReference([photo('#ff0000'), photo('#0000ff')]);
+    out.bad = A.run('set_plate', { photo: 'chat', photo_number: 3 });
+    out.badNone = A.run('set_plate', { photo: 'none', photo_number: 1 });
+    out.one = A.run('set_plate', { photo: 'chat', photo_number: 1 });
+    out.name1 = S.assets[S.state.plate.asset].name;
+    out.overlay = await px(await A.run('look_through_camera', { with_photo: 'overlay', photo_number: 2 })); /* red plate, blue laid over at half */
+    A.run('add_shot', { name: 'Reverse' });
+    out.shot2Has = !!S.state.plate; /* a new shot starts at the same location */
+    out.two = A.run('set_plate', { photo: 'chat', photo_number: 2 });
+    out.scene = A.sceneText().split('\n').filter(l => /^Shots:|^Location photo|^Photos shared/.test(l));
+    out.look2 = await px(await A.run('look_through_camera', {}));
+    A.finish();
+    const [s1, s2] = S.state.shots;
+    out.ids = [S.state.shots.find(s => s.id === s1.id).plate.asset, S.state.plate.asset];
+    await new Promise(r => setTimeout(r, 300)); [...document.querySelectorAll('#shotBar .shotchip:not(.add)')][0].click(); await new Promise(r => setTimeout(r, 300));
+    out.back = S.state.plate.asset === out.ids[0];
+    out.look1 = await px(await A.run('look_through_camera', {}));
+    A.finish();
+    out.s2kept = S.state.shots.find(s => s.id === s2.id).plate.asset === out.ids[1];
+    return out;
+  });
+  ok(!r.bad.ok && /no Photo 3 in this chat: it has Photo 1 to Photo 2/.test(r.bad.text) && !r.badNone.ok, 'bad numbers: ' + JSON.stringify([r.bad.text, r.badNone.text]));
+  ok(r.one.ok && r.name1 === 'Photo 1 from the chat', 'photo 1: ' + JSON.stringify([r.one.text, r.name1]));
+  ok(r.overlay[0] > 90 && r.overlay[2] > 90, 'the overlay is not photo 2 over photo 1: ' + JSON.stringify(r.overlay));
+  ok(r.shot2Has && r.two.ok && r.ids[0] !== r.ids[1], 'shot 2 has its own photo: ' + JSON.stringify([r.two.text, r.ids]));
+  ok(r.scene.some(l => /Reverse.*\(current\), with a location photo/.test(l) && /Each shot has its own location photo/.test(l)) && r.scene.some(l => /^Location photo behind the scene \(Photo 2 from this chat\)/.test(l)) && r.scene.some(l => /Photo 1 to Photo 2/.test(l)), 'scene text: ' + JSON.stringify(r.scene));
+  ok(r.look2[2] > 180 && r.look2[0] < 90, 'shot 2 does not show the blue photo: ' + JSON.stringify(r.look2));
+  ok(r.back && r.s2kept && r.look1[0] > 180 && r.look1[2] < 90, 'switching back: ' + JSON.stringify([r.back, r.s2kept, r.look1]));
+  /* a save keeps both photos and each shot's own */
+  await fileCmd(p, 'save');
+  const f = JSON.parse((await downloads(p).wait('.shotref')).text());
+  const sp = f.state.shots.map(s => s.plate && s.plate.asset);
+  ok(sp[0] === r.ids[0] && sp[1] === r.ids[1] && f.assets[r.ids[0]] && f.assets[r.ids[1]], 'the saved file: ' + JSON.stringify(sp) + ' assets ' + Object.keys(f.assets).length);
+  /* Use on all shots: the button shows with two different photos, copies this shot's, one undo step */
+  const u = await p.evaluate(async () => {
+    const S = window.__shotref; S.setPref('camTab', 'shot'); S.select('camera'); S.setView('camera'); await new Promise(r => setTimeout(r, 400));
+    const b = [...document.querySelectorAll('button')].find(x => x.textContent === 'Use on all shots'), note = /For this shot only/.test(document.body.innerText);
+    const h0 = S.history.at; if (b) b.click(); await new Promise(r => setTimeout(r, 200));
+    const same = S.state.shots.every(s => s.plate && s.plate.asset === S.state.plate.asset);
+    S.undo(); const pls = S.state.shots.map(s => s.id === S.state.shotId ? 'live:' + (S.state.plate || {}).asset : ('plate' in s ? (s.plate || {}).asset : 'none')); const undone = pls[0] !== pls[1];
+    return { b: !!b, note, same, steps: S.history.at - h0, undone, pls };
+  });
+  ok(u.b && u.note && u.same && u.undone, 'Use on all shots: ' + JSON.stringify(u));
+  /* a file from before shots had their own photo: every shot keeps the project's */
+  const old = JSON.parse(JSON.stringify(f));
+  for (const s of old.state.shots) delete s.plate;
+  old.state.plate = { asset: r.ids[1], overlay: 0, export: true, ground: 'shadow' }; old.state.shotId = old.state.shots[0].id;
+  await openFile(p, 'old-shots.shotref', JSON.stringify(old));
+  const o = await p.evaluate(async () => { const S = window.__shotref, a = S.state.plate && S.state.plate.asset; await new Promise(r => setTimeout(r, 300)); [...document.querySelectorAll('#shotBar .shotchip:not(.add)')][1].click(); await new Promise(r => setTimeout(r, 300)); return [a, S.state.plate && S.state.plate.asset]; });
+  ok(o[0] === r.ids[1] && o[1] === r.ids[1], 'an older file\'s shots share its photo: ' + JSON.stringify(o));
+  noErrors(p);
+});

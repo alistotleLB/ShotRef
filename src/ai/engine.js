@@ -24,8 +24,8 @@
  *         the place at 0 s and every key's world pose stay; false when the parent rides on o), pruneGroups(), pathLengths(o) -> [m] (each
  *         path segment's length, as the app measures it), library() -> [kit] (My models), useKit(kit) (the project's copy of a recipe),
  *         groundOn() (the app's ground rule), removeObjects(idSet), snapshot() / restore(snap) (the whole scene: takes and pictures too, for all-or-nothing calls),
- *         plate: { chat() -> { aspect } | null (the chat's last photo; aspect null when unreadable), useChat() -> asset id (that photo in the
- *         project's assets, once), current() -> { aspect } | null, closest(ratio) -> [aspect name, ratio] },
+ *         plate: { count() (photos shared in the chat), chat(n) -> { aspect, n } | null (Photo n of the chat, or the latest when n is null;
+ *         aspect null when unreadable), useChat(n) -> asset id (that photo in the project's assets, once), current() -> { aspect } | null, closest(ratio) -> [aspect name, ratio] },
  *         takes: { list(), current(), ensure(), readable(t), make(name|null) -> take (a copy of the one on screen, made current),
  *         open(t) -> error text | null (that take's scene on screen; the answer's shot pin follows), rename(t, name), unsaved() -> what of the
  *         person's typing a switch would drop | null },
@@ -860,7 +860,7 @@ export function createEngine(host) {
       const used = new Set(st.shots.map(s => s.name));
       let nm = typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : '';
       if (!nm) { let n = st.shots.length + 1; while (used.has('Shot ' + n)) n++; nm = 'Shot ' + n; }
-      const s = { id: host.uid(), name: nm, camera: cam, duration: st.settings.duration };
+      const s = { id: host.uid(), name: nm, camera: cam, duration: st.settings.duration, plate: st.plate ? host.clone(st.plate) : null }; /* the same location photo to start */
       st.shots.splice(st.shots.indexOf(cur) + 1, 0, s);
       host.loadShot(s); dirty = true;
       say = 'Added ' + nm;
@@ -870,9 +870,11 @@ export function createEngine(host) {
     /* the location photo (the Shot tab's Location photo): the chat's last photo behind the scene, its see-through, ground and export.
        state.plate is part of the scene (undo, takes, pictures); the photo's bytes go into the project's assets (host.plate.useChat), which
        undo never drops, so Ctrl+Z on the answer takes the photo away and Redo brings it back */
-    set_plate({ photo, see_through, ground, in_exports }) {
+    set_plate({ photo, photo_number, see_through, ground, in_exports }) {
       const st = S(), se = st.settings, P = host.plate;
       if (photo != null && !['chat', 'none'].includes(photo)) bad('photo is "chat" (the last photo shared in this chat) or "none" (no location photo).');
+      if (photo_number != null && (!Number.isInteger(photo_number) || photo_number < 1)) bad('photo_number is a whole number from 1: Photo 1 is the first photo shared in this chat.');
+      if (photo_number != null && photo !== 'chat') bad('photo_number goes with photo "chat".');
       if (see_through != null && !fin(see_through)) bad('see_through is a number from 0 (the photo alone) to 1 (the 3D scene over it at full strength).');
       if (ground != null && !['shadow', 'hide', 'solid'].includes(ground)) bad('ground is shadow, hide or solid.');
       if (in_exports != null && typeof in_exports !== 'boolean') bad('in_exports is true or false.');
@@ -888,10 +890,10 @@ export function createEngine(host) {
       const out = [];
       let frame = '';
       if (photo === 'chat') {
-        const ph = P.chat();
-        if (!ph) bad('There is no photo in this chat to use: the person adds one with the photo button.');
+        const ph = P.chat(photo_number == null ? null : photo_number);
+        if (!ph) bad(!P.count() ? 'There is no photo in this chat to use: the person adds one with the photo button, a paste or a drop.' : 'There is no Photo ' + photo_number + ' in this chat: it has ' + (P.count() === 1 ? 'Photo 1 only' : 'Photo 1 to Photo ' + P.count()) + '.');
         if (!ph.aspect) bad('The photo in this chat could not be read (it must be a JPG or PNG).');
-        const prev = P.current() ? st.plate : {}, asset = P.useChat();
+        const prev = P.current() ? st.plate : {}, asset = P.useChat(ph.n);
         if (prev.asset === asset) { /* already the location photo: its frame shape stays as it is now (it may have been set on purpose since) */
           if (!more) { say = null; return 'That photo is the location photo already: nothing changed.'; }
         } else {
@@ -900,7 +902,7 @@ export function createEngine(host) {
           const [cn, cr] = P.closest(ph.aspect), near = Math.abs(Math.log(cr / ph.aspect)) < 0.04;
           if (near && cn !== se.aspect) { se.aspect = cn; frame = ' The frame is ' + cn + ' now, the photo\'s shape.'; }
           else if (!near || cn !== se.aspect) frame = ' The photo is ' + fmt(Math.round(ph.aspect * 100) / 100) + ':1 and the frame ' + se.aspect + ', so the photo is cropped to fill the frame' + (cn !== se.aspect ? ' (set_scene aspect ' + cn + ' is the closest shape)' : '') + '.';
-          out.push('the photo from the chat');
+          out.push('Photo ' + ph.n + ' from the chat');
         }
       } else if (!P.current()) bad('There is no location photo yet: give photo "chat" to use the photo from this chat.');
       const pl = st.plate;
@@ -908,8 +910,8 @@ export function createEngine(host) {
       if (ground != null) { pl.ground = ground; out.push({ shadow: 'ground as shadows only', hide: 'ground hidden', solid: 'solid 3D ground' }[ground]); }
       if (in_exports != null) { pl.export = in_exports; out.push(in_exports ? 'in exports' : 'left out of exports'); }
       dirty = true;
-      const fresh = out[0] === 'the photo from the chat';
-      say = fresh ? 'Location photo from the chat' : 'Location photo: ' + out.join(', ');
+      const fresh = /^Photo \d+ from the chat$/.test(out[0] || '');
+      say = fresh ? 'Location photo: ' + out[0] : 'Location photo: ' + out.join(', ');
       const style = se.style === 'shaded' || se.style === 'clay' || se.style == null ? '' : ' It shows only in the shaded and clay render styles; this shot is ' + se.style + '.';
       return 'Location photo: ' + out.join(', ') + '. It stands behind the scene in the camera picture (see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ shadow: 'as shadows only', hide: 'hidden', solid: 'solid' }[pl.ground] || 'as shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + ').' + frame + style
         + (fresh ? ' Match the camera to it: lens, height and aim (look_through_camera shows it).' : '');
@@ -992,17 +994,18 @@ export function createEngine(host) {
   }
 
   /* the camera's picture (and where each person lands in it) for the model to judge: read-only, so outside the all-or-nothing calls.
-     host.lookThrough(t, withPhoto) -> Promise<{ jpeg (base64), w, h, t, people: [{ name, top, bottom, left, right, inFrame, hidden, facing }], notes: [text], photo: bool }> */
-  async function look({ t, with_photo, strip, thorough }) {
+     host.lookThrough(t, withPhoto, photoNumber) -> Promise<{ jpeg (base64), w, h, t, people: [{ name, top, bottom, left, right, inFrame, hidden, facing }], notes: [text], photo: bool }> */
+  async function look({ t, with_photo, photo_number, strip, thorough }) {
     if (strip === true) return lookStrip(thorough === true);
     if (t != null && (!fin(t) || t < 0 || t > host.duration() + 1e-6)) return { ok: false, text: 't must be between 0 and the shot length (' + fmt(host.duration()) + ' s).', changed: false };
     const mode = with_photo === 'overlay' || with_photo === 'side' ? with_photo : 'none';
     let shot;
-    try { if (dirty) host.show(); shot = await host.lookThrough(t == null ? null : t, mode); }
+    try { if (dirty) host.show(); shot = await host.lookThrough(t == null ? null : t, mode, Number.isInteger(photo_number) && photo_number >= 1 ? photo_number : null); }
     catch (e) { console.error('ShotRef AI: look_through_camera failed', e); return { ok: false, text: 'Could not render the picture (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
     const pc = v => Math.round(v) + '%';
     const lines = shot.people.map(q => q.name + ': ' + (q.inFrame ? 'top ' + pc(q.top) + ', feet ' + pc(q.bottom) + ', left ' + pc(q.left) + ', right ' + pc(q.right) + (q.facing ? ', ' + q.facing : '') + (q.hidden ? ' (mostly hidden behind something nearer)' : '') : 'out of frame'));
-    const note = mode !== 'none' && !shot.photo ? ' There is no photo from the person in this chat, so it is the frame alone.' : mode === 'overlay' ? ' The person\'s photo is laid over it at half strength.' : mode === 'side' ? ' Left: the person\'s photo. Right: your frame (the positions below are % of your frame alone).' : '';
+    const which = Number.isInteger(photo_number) ? 'Photo ' + photo_number : 'the person\'s latest photo';
+    const note = mode !== 'none' && !shot.photo ? (Number.isInteger(photo_number) ? ' There is no Photo ' + photo_number + ' in this chat, so it is the frame alone.' : ' There is no photo from the person in this chat, so it is the frame alone.') : mode === 'overlay' ? ' ' + which[0].toUpperCase() + which.slice(1) + ' is laid over it at half strength.' : mode === 'side' ? ' Left: ' + which + '. Right: your frame (the positions below are % of your frame alone).' : '';
     const text = 'The camera\'s picture at ' + fmt(shot.t) + ' s (' + shot.w + ' x ' + shot.h + ').' + note + (lines.length ? '\nPeople in frame (% from the top-left; top is the head, or the hands when raised):\n' + lines.join('\n') : '') + (shot.notes && shot.notes.length ? '\nMeasured problems in this frame (fix each unless it is clearly intended):\n' + shot.notes.map(x => '- ' + x).join('\n') : '');
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.jpeg } }] };
   }

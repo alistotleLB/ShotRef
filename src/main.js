@@ -788,7 +788,7 @@ function takeAssetIds(text) {
   let r = takeAssetCache.get(text);
   if (!r) {
     r = [];
-    try { const st = JSON.parse(text); r = [...usedAssetIds({ plate: st.plate, objects: st.objects })]; } catch (e) { }
+    try { const st = JSON.parse(text); r = [...usedAssetIds({ plate: st.plate, objects: st.objects, shots: st.shots })]; } catch (e) { }
     if (takeAssetCache.size > 400) takeAssetCache.clear(); /* room for every take and picture copy of a big strip */
     takeAssetCache.set(text, r);
   }
@@ -797,6 +797,7 @@ function takeAssetIds(text) {
 function usedAssetIds(st) {
   const ids = new Set();
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
+  for (const s of st.shots || []) if (s && s.plate && s.plate.asset) ids.add(s.plate.asset); /* each shot's own location photo */
   for (const o of st.objects || []) { const id = o.asset || (o.opts && o.opts.asset); if (id) ids.add(id); }
   for (const t of st.takes || []) if (t.id !== st.takeId && typeof t.snap === 'string') for (const id of takeAssetIds(t.snap)) ids.add(id); /* a photo only an inactive take uses is still part of the project */
   for (const f of st.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) ids.add(id); /* and so is one only a picture on the strip uses */
@@ -2897,26 +2898,49 @@ async function decodeToCanvas(blob, maxSide = 2560) {
   if (src.close) src.close();
   return c;
 }
-function ensurePlate() {
-  const a = plateAsset(), key = a ? state.plate.asset : null;
-  if (key === plateKey || key === plateBusy) return;
-  if (plateTex) { plateTex.dispose(); plateTex = null; }
-  plateURL = null; plateKey = null;
-  $$('.plateImg').forEach(i => { i.removeAttribute('src'); });
-  if (!a) { plateKey = null; return; }
-  plateBusy = key;
-  const url = assetURL(key);
-  Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { /* (a bad copy of the bytes lands in the catch below) */
-    if (plateBusy !== key) return;
+/* decoded location photos by asset id: each shot may have its own, so a switch (or an answer working on another shot) shows its
+   photo at once once it was decoded. plateBad: photos that would not decode (never tried again, so no toast every frame) */
+const plateCache = new Map(), plateJobs = new Map(), plateBad = new Set(), PLATE_KEEP = 6;
+function plateDecode(key) {
+  if (plateCache.has(key)) return Promise.resolve(plateCache.get(key));
+  if (plateBad.has(key)) return Promise.resolve(null);
+  let job = plateJobs.get(key); if (job) return job;
+  const a = assets[key]; if (!a) return Promise.resolve(null);
+  job = Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { /* (a bad copy of the bytes lands in the catch below) */
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    plateTex = tex; plateURL = url; plateKey = key; plateBusy = null;
-    $$('.plateImg').forEach(i => { i.src = url; });
-    requestRender();
-  }).catch(() => { plateBusy = null; plateKey = key; requestRender(); toast('Could not read the location photo', null, 'bad'); });
+    const e = { tex, url: assetURL(key) }; plateCache.set(key, e);
+    for (const k of [...plateCache.keys()]) { if (plateCache.size <= PLATE_KEEP) break; if (k !== key && k !== plateKey) { plateCache.get(k).tex.dispose(); plateCache.delete(k); } }
+    return e;
+  }).catch(() => { plateBad.add(key); toast('Could not read the location photo', null, 'bad'); return null; })
+    .finally(() => { plateJobs.delete(key); if (plateBusy === key) plateBusy = null; requestRender(); });
+  plateJobs.set(key, job); return job;
+}
+/* the photo of the shot on screen (state.plate) as plateTex: at once from the cache, else decoded in the background */
+function ensurePlate() {
+  if (picSwap) return; /* a Still mode picture is drawn with the photo withPic made ready */
+  const a = plateAsset(), key = a ? state.plate.asset : null;
+  if (key === plateKey) return;
+  const hit = key ? plateCache.get(key) : null;
+  if (hit || !key || plateBad.has(key)) {
+    plateTex = hit ? hit.tex : null; plateURL = hit ? hit.url : null; plateKey = key; plateBusy = null;
+    $$('.plateImg').forEach(i => { if (hit) i.src = hit.url; else i.removeAttribute('src'); });
+    requestRender(); return;
+  }
+  if (key === plateBusy) return;
+  plateTex = null; plateURL = null; plateKey = null; plateBusy = key;
+  $$('.plateImg').forEach(i => { i.removeAttribute('src'); });
+  plateDecode(key);
+}
+/* the shot on screen's photo decoded (5 s at most): an export or contact sheet waits for it after switching shots */
+async function plateReady() {
+  ensurePlate();
+  const key = state.plate && plateAsset() ? state.plate.asset : null;
+  if (!key || plateKey === key) return;
+  await Promise.race([plateDecode(key), sleep(5000)]); ensurePlate();
 }
 function plateActive(style) {
   const pl = state.plate;
-  return !!(pl && plateTex && plateTex.image && plateTex.image.width && (style === 'shaded' || style === 'clay') && (!exportingRender || pl.export !== false));
+  return !!(pl && plateTex && plateKey === pl.asset && plateTex.image && plateTex.image.width && (style === 'shaded' || style === 'clay') && (!exportingRender || pl.export !== false));
 }
 function fitPlate() {
   const img = plateTex.image, ia = img.width / img.height, fa = arOf(state.settings.aspect);
@@ -2951,6 +2975,7 @@ function mountHidden(cam) {
   return out;
 }
 function withShotStyle(style, fn) {
+  ensurePlate(); /* the photo of the shot being drawn (an answer may stand in for another shot) */
   const bg = scene.background, fog = scene.fog, gv = gizmoHelper.visible, dv = skyDome.mesh.visible;
   helpers.visible = false; gizmoHelper.visible = false;
   showDome(style === 'shaded'); /* clay, depth and normal keep their flat backgrounds (set below) */
@@ -6513,7 +6538,12 @@ function plateSection() {
   const fa = arOf(state.settings.aspect), ia = a.aspect || 1.5;
   const close = ASPECTS.reduce((b, x) => Math.abs(Math.log(x[1] / ia)) < Math.abs(Math.log(b[1] / ia)) ? x : b);
   const thumb = h('img', { src: assetURL(pl.asset), style: 'width:100%;border-radius:6px;display:block;border:1px solid var(--line2)' });
-  return sec('Location photo', thumb,
+  /* each shot keeps its own photo: with several shots the panel says so, and offers this one to the rest (a shot from an older file shares the one on screen) */
+  const many = hasShots() && state.shots.length > 1;
+  const differs = many && state.shots.some(s => s.id !== state.shotId && 'plate' in s && (s.plate || {}).asset !== pl.asset);
+  const perShot = many ? h('div', { class: 'row' }, h('span', { class: 'note', style: 'margin:0;flex:1' }, 'For this shot only. Each shot keeps its own photo.'),
+    differs ? h('button', { onclick: () => { for (const s of state.shots) if (s.id !== state.shotId) s.plate = plateCopy(state.plate); changed(true, true); toast('Every shot uses this photo now. Ctrl+Z undoes it.'); } }, 'Use on all shots') : null) : null;
+  return sec('Location photo', thumb, perShot,
     slider('See-through', () => pl.overlay || 0, (v, cm) => { pl.overlay = v; changed(cm); }, { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' }),
     h('p', { class: 'note', style: 'margin:-2px 0 6px' }, 'Raise it to see the photo on top of your 3D scene while you line things up.'),
     selectRow('Ground', [['shadow', 'Shadows only (blend with photo)'], ['hide', 'Hidden'], ['solid', 'Solid 3D ground']], () => pl.ground || 'shadow', v => { pl.ground = v; changed(true); }),
@@ -6545,7 +6575,7 @@ async function importImage(file) {
 const hasShots = () => !!(state.shots && state.shots.length);
 function ensureShots() {
   if (!hasShots()) {
-    const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration }]; state.shotId = id;
+    const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration, plate: plateCopy(state.plate) }]; state.shotId = id;
     for (const a of [aiAns, aiLastPin]) if (a && a.shot === '_') a.shot = a.one = id; /* an answer pinned to the one shot: it is this one now (one: an undo back to no list makes it '_' again) */
   } else if (!state.shots.some(s => s.id === state.shotId)) state.shotId = state.shots[0].id;
   return state.shots;
@@ -6553,17 +6583,20 @@ function ensureShots() {
 const activeShot = () => hasShots() ? state.shots.find(s => s.id === state.shotId) || state.shots[0] : null;
 /* the project as it is written to a file or an autosave: the active shot's own copy matches the live camera (the state itself is left alone) */
 function stateForSave() {
-  const out = hasShots() ? { ...state, shots: state.shots.map(s => s.id === state.shotId ? { ...s, camera: state.camera, duration: state.settings.duration } : s) } : state;
+  const out = hasShots() ? { ...state, shots: state.shots.map(s => s.id === state.shotId ? { ...s, camera: state.camera, duration: state.settings.duration, plate: state.plate } : s) } : state;
   return tourStill && out.still !== true ? { ...out, still: true } : out; /* a quick tour's temporary Video screen is never written (state itself stays as it is) */
 }
-function syncShot() { const s = activeShot(); if (s) { s.camera = clone(state.camera); s.duration = state.settings.duration; } }
+function syncShot() { const s = activeShot(); if (s) { s.camera = clone(state.camera); s.duration = state.settings.duration; s.plate = plateCopy(state.plate); } }
+/* each shot's own location photo; a shot from a file made before shots had their own keeps the one on screen */
+function plateCopy(pl) { return pl ? clone(pl) : null; }
+const shotPlate = (s, cur) => plateCopy('plate' in s ? s.plate : cur); /* always its own copy: two shots never share one object */
 /* the active shot's name, for file names and the summary: only when there is more than one */
 const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name : null;
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
   if (aiPreview && !aiAngleDraw) aiPreviewSet(null); /* a proposed angle belongs to the shot it was made for */
   if (aiAns && aiAns.agent.busy && !aiSwapped && s.id !== state.shotId && state.shotId === aiShotOf()) aiAns.t = T; /* the person leaves the answer's shot: its playhead stays for the answer (aiOnShot) */
-  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; clearKeySel();
+  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); clearKeySel();
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset(); spotSeen = spotSig(); /* a switch is not a move: settleSpot leaves it be */
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
@@ -6586,7 +6619,7 @@ function newShot(dup) {
   ensureShots(); syncShot();
   const cam = clone(state.camera), cur = activeShot();
   if (!dup) { cam.base = clone(evalCamRaw(T)); cam.keys = []; }
-  const s = { id: uid(), name: dup ? cur.name + ' copy' : newShotName(), camera: cam, duration: state.settings.duration };
+  const s = { id: uid(), name: dup ? cur.name + ' copy' : newShotName(), camera: cam, duration: state.settings.duration, plate: plateCopy(state.plate) }; /* a new shot starts at the same location */
   state.shots.splice(state.shots.indexOf(cur) + 1, 0, s);
   loadShot(s); changed(true, true); syncTopUI();
   toast(dup ? s.name + ' added' : s.name + ' starts from the current framing. Frame it and set its move.', 4000);
@@ -6958,7 +6991,7 @@ async function buildContactSheet() {
     const r = getExportRenderer(cw, ch);
     const grab = t => { renderExportFrame(r, t, cw, ch); return r.domElement.toDataURL('image/png'); };
     for (const s of list) {
-      loadShot(s); applyAll(0);
+      loadShot(s); await plateReady(); applyAll(0);
       const size = describeShot().split(' · ').slice(0, 2).join(' · '), move = detectMove().title;
       rows.push({ name: s.name, dur: s.duration, move, size, a: grab(0), b: grab(lastT()) });
       await new Promise(res => setTimeout(res, 0));
@@ -6992,6 +7025,7 @@ async function exportAllShots() {
   const keepId = state.shotId, keepT = T;
   try {
     for (const [i, s] of list.entries()) {
+      const pk = s.plate && s.plate.asset; if (pk && assets[pk]) await Promise.race([plateDecode(pk), sleep(5000)]); /* decoded before the shot loads: nothing can edit it in between */
       loadShot(s);
       if (!(await exportVideo({ label: `Shot ${i + 1} of ${list.length}: ${s.name}`, batch: { i, n: list.length } }))) break;
     }
@@ -7546,21 +7580,21 @@ function withPic(f, fn) {
   if ((exporting && !lockedRun) || cmpBusy || swapping || practicing || rec || pilotActive || !picReadable(f)) return null;
   const n = picNeeds(f.snap), ready = n && picReady(n), ns = ready && picState(f);
   if (!ns) return null;
-  const keep = { state, T, plateTex, depthCache }, mine = new Map(views), shown = new Map([...views].map(([id, v]) => [id, v.group.visible]));
+  const keep = { state, T, plateTex, plateKey, depthCache }, mine = new Map(views), shown = new Map([...views].map(([id, v]) => [id, v.group.visible]));
   let out = null;
   swapping = true;
   try {
     for (const v of mine.values()) v.group.visible = false;
     views.clear();
     picSwap = ready; plateTex = ready.plate; depthCache = { v: -1, near: 0.5, far: 25 };
-    state = ns; T = f.t;
+    state = ns; T = f.t; plateKey = ns.plate && ready.plate ? ns.plate.asset : null; /* the picture's own photo (ensurePlate leaves it alone while picSwap) */
     syncScene(false); applyEnv();
     out = fn();
   } catch (e) { console.error('ShotRef: could not draw the picture', e); out = null; }
   finally {
     for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); }
     views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
-    picSwap = null; state = keep.state; T = keep.T; plateTex = keep.plateTex; depthCache = keep.depthCache; swapping = false;
+    picSwap = null; state = keep.state; T = keep.T; plateTex = keep.plateTex; plateKey = keep.plateKey; depthCache = keep.depthCache; swapping = false;
     applyAll(T); prepRenderCam(T); applyEnv();
   }
   return out;
@@ -8767,7 +8801,8 @@ function aiSceneText() {
   const st = state, se = st.settings, L = [];
   L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.' + (groundOn() ? '' : ' The ground rule is off: items keep the height they are given.'));
   L.push('Sky and sun: ' + lightLine(evalCam(0), true));
-  if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + ' ' + fx(x.id === st.shotId ? se.duration : x.duration) + ' s' + (x.id === st.shotId ? ' (current)' : '')).join(', ') + '.');
+  const shotHasPhoto = x => !!(x.id === st.shotId ? st.plate : 'plate' in x ? x.plate : st.plate);
+  if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + ' ' + fx(x.id === st.shotId ? se.duration : x.duration) + ' s' + (x.id === st.shotId ? ' (current)' : '') + (shotHasPhoto(x) ? ', with a location photo' : '')).join(', ') + '.' + (st.shots.some(shotHasPhoto) ? ' Each shot has its own location photo.' : ''));
   /* places in the world, as every other line gives them: a mounted (or following) camera stores its own in the mount's terms, so each key
      is put where the mount is at that key's time (as setMount does); an aim that a subject overrides is left as stored */
   const c = st.camera, subj = subject(), world = (k, t) => { const f = mountFrame(t); return { p: camToWorld(k.p, t, f), tg: subj ? k.tg : camToWorld(k.tg, t, f) }; };
@@ -8787,7 +8822,11 @@ function aiSceneText() {
   /* the exact sun and colours (set_scene's Advanced fields), so a leftover from a hand edit is seen */
   L.push('Sun exactly: heading ' + fx(Math.round(se.sunAz)) + ', ' + fx(Math.round(se.sunEl)) + ' degrees up, strength ' + fx(se.sunInt) + ', colour ' + se.sunColor + '. Colours: sky ' + se.sky + ', ground ' + se.groundColor + (se.groundOn === false ? ' (ground hidden)' : '') + ', fog ' + (se.fog ? fx(se.fogDensity) : 'off') + ', clouds ' + (cleanClouds(se.clouds).drift === 'still' ? 'still' : 'drift ' + cleanClouds(se.clouds).drift) + '.');
   const pl = st.plate && plateAsset() ? st.plate : null;
-  if (pl) L.push('Location photo behind the scene: see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ hide: 'hidden', solid: 'solid' }[pl.ground] || 'shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + '.');
+  const plN = pl ? aiPhotoNumber(plateAsset().b64) : 0;
+  /* the photos' jobs, here and not in the system prompt: only a chat with photos pays for the words */
+  if (aiChatPhotos.length) L.push('Photos shared in this chat: ' + (aiChatPhotos.length === 1 ? 'Photo 1' : 'Photo 1 to Photo ' + aiChatPhotos.length) + ' (numbered in the order the person shared them, for the whole chat; call them that).'
+    + (aiChatPhotos.length > 1 ? ' Each may have its own job: use what the person says each is for. The location goes behind its shot with set_plate photo_number (each shot has its own); a photo of where people stand is matched with look_through_camera with_photo "overlay" and its photo_number (match places and turns, not its background); a car or prop is built with make_model at real size in its colours. When the job of a photo is unclear and it changes the build, ask one short question with choices.' : ''));
+  if (pl) L.push('Location photo behind the scene' + (plN ? ' (Photo ' + plN + ' from this chat)' : '') + ': see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ hide: 'hidden', solid: 'solid' }[pl.ground] || 'shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + '.');
   /* takes and Still mode's film strip (manage_take, take_picture), each on its own line */
   if (hasTakes()) L.push('Takes: ' + st.takes.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + (x.id === st.takeId ? ' (current)' : !takeReadable(x) ? ' (damaged, can\'t be opened)' : '')).join(', ') + '.');
   if (isStill() || pics().length) L.push('Film strip (Still mode pictures): ' + (pics().length ? pics().length + ', at ' + pics().map((f, i) => (i + 1) + ': ' + fx(f.t) + ' s').join(', ') : 'none yet') + '; the person is in ' + (isStill() ? 'Still' : 'Video') + ' mode.');
@@ -8891,7 +8930,12 @@ function aiPoseAt(o, pose, t) {
 }
 /* ---- the assistant looks through the camera (look_through_camera): the shot's picture as a JPEG, where each person lands in it, and
    optionally the person's last photo laid over it or beside it. Read-only: the scene and the playhead come back as they were. ---- */
-let aiRefPhoto = null; /* the data: URL of the last photo sent in the chat (assistant-ui sets it; a new chat clears it) */
+let aiChatPhotos = []; /* the data: URLs of the photos sent in this chat, in order: [0] is Photo 1 (assistant-ui sets them; a new chat clears them) */
+const aiPhotoList = v => (Array.isArray(v) ? v : v ? [v] : []).filter(u => typeof u === 'string' && u.startsWith('data:image/'));
+/* Photo n of this chat (1-based), or the latest when n is not given; null when there is none */
+const aiPhoto = n => n == null ? aiChatPhotos[aiChatPhotos.length - 1] || null : Number.isInteger(n) && n >= 1 ? aiChatPhotos[n - 1] || null : null;
+/* which chat photo (its number) an asset's bytes came from, or 0 */
+const aiPhotoNumber = b64 => { const i = aiChatPhotos.findIndex(u => u.slice(u.indexOf(',') + 1) === b64); return i + 1; };
 /* a JPEG's or PNG's size in pixels from its base64 bytes, without decoding the picture (so set_plate stays synchronous); null when unreadable */
 function imageSize(b64) {
   let s; try { s = atob(b64); } catch (e) { return null; }
@@ -9432,10 +9476,9 @@ function aiStripTimes(issues, E, thorough, keys) {
 /* a location photo set moments ago (set_plate) is still being decoded: a look waits for it (3 s at most), so its picture shows the photo.
    null when nothing needs waiting for */
 function aiPlateWait() {
-  const pl = state.plate; if (!pl || !plateAsset() || plateKey === pl.asset) return null;
-  ensurePlate();
-  if (plateKey === pl.asset) return null;
-  return new Promise(res => { const t0 = performance.now(), tick = () => (plateKey === pl.asset || plateBusy !== pl.asset || performance.now() - t0 > 3000 ? res() : setTimeout(tick, 30)); tick(); });
+  const pl = aiOnShot(() => state.plate); /* the answer's shot's photo */
+  if (!pl || !assets[pl.asset] || plateCache.has(pl.asset) || plateBad.has(pl.asset)) return null;
+  return Promise.race([plateDecode(pl.asset), sleep(3000)]);
 }
 /* after a wait the person may be on another shot: the picture is still the answer's (aiOnShot, nothing waits inside it) */
 async function aiLookStrip(thorough) {
@@ -9469,12 +9512,13 @@ function aiStripDraw(thorough) {
   } finally { applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
 }
 let aiLookGen = 0; /* bumped by aiInterrupt: a look that was waiting on its photo then renders nothing */
-async function aiLookThrough(t, mode) {
+async function aiLookThrough(t, mode, n) {
   const gen0 = aiLookGen;
   const tt = t == null ? T : clamp(snapT(t), 0, lastT());
   /* the photo first: nothing waits between posing the scene at tt and copying the picture */
   let photo = null, waited = false;
-  if (mode !== 'none' && aiRefPhoto) { waited = true; const im = new Image(); im.src = aiRefPhoto; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
+  const ref = mode !== 'none' ? aiPhoto(n) : null;
+  if (ref) { waited = true; const im = new Image(); im.src = ref; try { await im.decode(); photo = im; } catch (e) { photo = null; } }
   const plateWait = aiPlateWait(); if (plateWait) { waited = true; await plateWait; }
   if (gen0 !== aiLookGen) throw new Error('the answer was stopped');
   if (exporting || practicing) throw new Error('an export or the practice stage took over'); /* the export renderer is theirs now */
@@ -9578,11 +9622,11 @@ function aiOnShot(fn) {
   if (!s) { /* the person is on the answer's shot (or there is only one): as it is, and add_shot takes the answer (and the view) along */
     try { return fn(); } finally { if (aiAns && !aiShotGone()) aiAns.shot = aiCurShot(); }
   }
-  const mine = { id: state.shotId, camera: state.camera, duration: state.settings.duration, T };
+  const mine = { id: state.shotId, camera: state.camera, duration: state.settings.duration, plate: state.plate, T };
   /* the person flying or dragging their camera: the answer's shot is read from its own camera, and their camera comes back as they left it */
   const pilot = pilotActive ? { p: shotCam.position.clone(), q: shotCam.quaternion.clone(), up: shotCam.up.clone(), tg: camControls.target.clone() } : null;
   syncShot();
-  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; pilotActive = false;
+  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); pilotActive = false;
   const at = typeof aiAns.t === 'number' ? aiAns.t : T; /* the answer's own playhead on its shot (loadShot kept it when the person left) */
   T = clamp(snapT(Math.min(at, lastT())), 0, lastT()); /* the playhead set directly, never setTime: the person's comes back below */
   aiSwapped = mine;
@@ -9592,16 +9636,16 @@ function aiOnShot(fn) {
     if (pilot) { pilotActive = true; shotCam.position.copy(pilot.p); shotCam.quaternion.copy(pilot.q); shotCam.up.copy(pilot.up); camControls.target.copy(pilot.tg); }
     /* the answer's shot as the call left it (add_shot made a new one current; a failed call's restore put the lists back) */
     const a = (state.shots || []).find(x => x.id === state.shotId);
-    if (a) { a.camera = state.camera; a.duration = state.settings.duration; if (aiAns) aiAns.shot = a.id; }
+    if (a) { a.camera = state.camera; a.duration = state.settings.duration; a.plate = state.plate; if (aiAns) aiAns.shot = a.id; }
     /* the person's camera object itself, unless the call changed their shot's copy (a removed item the camera rode on: keepCamerasPut) */
     const u = (state.shots || []).find(x => x.id === mine.id), theirs = u && JSON.stringify(u.camera) !== JSON.stringify(mine.camera) ? clone(u.camera) : mine.camera;
-    state.shotId = mine.id; state.camera = theirs; state.settings.duration = mine.duration; T = mine.T;
+    state.shotId = mine.id; state.camera = theirs; state.settings.duration = mine.duration; state.plate = u && 'plate' in u && JSON.stringify(u.plate) !== JSON.stringify(mine.plate) ? plateCopy(u.plate) : mine.plate; T = mine.T;
     depthCache.v = -1; headCacheRev = -1; /* worked out for the answer's camera */
     applyAll(T); prepRenderCam(T); placeSun(); requestRender();
   }
 }
 /* a call's shot switch (add_shot) while the answer's shot stands in for the person's: the state only, nothing on screen moves */
-const aiLoadShot = s => { if (!aiSwapped) { loadShot(s); return; } state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; };
+const aiLoadShot = s => { if (!aiSwapped) { loadShot(s); return; } state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); };
 /* the answer's start: the shot it works on. Wraps an agent (createAgent) so every ask records it; the rest is the agent's own */
 /* opts.continue (a retry or Keep going): the last answer's shot and playhead, while that shot is still there in the same project and take */
 function aiPinned(agent) {
@@ -9688,11 +9732,12 @@ const aiEngineCore = createEngine({
   },
   /* the location photo from the chat (set_plate): its bytes become a project asset once (the same photo again reuses it) */
   plate: {
-    chat: () => { const m = aiRefPhoto && /^data:(image\/[a-z+.-]+);base64,/i.exec(aiRefPhoto); if (!m) return null; const z = imageSize(aiRefPhoto.slice(m[0].length)); return { aspect: z && z.w && z.h ? r4(z.w / z.h) : null }; },
-    useChat() {
-      const m = /^data:(image\/[a-z+.-]+);base64,/i.exec(aiRefPhoto), b64 = aiRefPhoto.slice(m[0].length), z = imageSize(b64);
+    count: () => aiChatPhotos.length,
+    chat: n => { const u = aiPhoto(n), m = u && /^data:(image\/[a-z+.-]+);base64,/i.exec(u); if (!m) return null; const z = imageSize(u.slice(m[0].length)); return { aspect: z && z.w && z.h ? r4(z.w / z.h) : null, n: n == null ? aiChatPhotos.length : n }; },
+    useChat(n) {
+      const u = aiPhoto(n), m = /^data:(image\/[a-z+.-]+);base64,/i.exec(u), b64 = u.slice(m[0].length), z = imageSize(b64);
       for (const [id, a] of Object.entries(assets)) if (a && a.kind === 'plate' && a.b64 === b64) return id;
-      const id = uid(); assets[id] = { kind: 'plate', name: 'Photo from the chat', b64, mime: m[1].toLowerCase(), aspect: r4(z.w / z.h) };
+      const id = uid(); assets[id] = { kind: 'plate', name: 'Photo ' + (n == null ? aiChatPhotos.length : n) + ' from the chat', b64, mime: m[1].toLowerCase(), aspect: r4(z.w / z.h) };
       return id;
     },
     current: () => { const a = plateAsset(); return a ? { aspect: a.aspect || 1.5 } : null; },
@@ -9790,7 +9835,7 @@ const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onS
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
   models: AI_MODELS, getModel: () => pref('aiModel'), setModel: v => { if (AI_MODELS.some(m => m.id === v)) setPref('aiModel', v); },
-  reference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; },
+  reference: list => { aiChatPhotos = aiPhotoList(list); },
   play: () => { if (isStill() || exporting) return; setTime(0); if (!playing) $('#bPlay').click(); },
   preview: v => aiPreviewSet(v), addAngle: a => aiAddAngle(a), nextShotName: aiNextShotName, hasShot: id => !!(state.shots || []).some(x => x.id === id),
   contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
@@ -10534,7 +10579,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: url => { aiRefPhoto = typeof url === 'string' && url.startsWith('data:image/') ? url : null; }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
+  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
     /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },

@@ -1380,6 +1380,61 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('AI assistant: photos paste, drop and add up to 5 a message, numbered for the whole chat; each goes to the model with its number', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { script: [endCall('Got them.'), endCall('Got that one too.')] });
+    await openChat(page);
+    /* a real picture as a File (the chat shrinks it on a canvas) */
+    const add = (how, n) => page.evaluate(async ([how, n]) => {
+      const dt = new DataTransfer();
+      for (let i = 0; i < n; i++) {
+        const c = document.createElement('canvas'); c.width = 40 + i; c.height = 30; const x = c.getContext('2d'); x.fillStyle = ['#c00', '#0c0', '#00c', '#cc0', '#0cc', '#c0c'][i % 6]; x.fillRect(0, 0, c.width, c.height);
+        const b = await new Promise(r => c.toBlob(r, 'image/png')); dt.items.add(new File([b], how + i + '.png', { type: 'image/png' }));
+      }
+      const box = document.querySelector('#assistant textarea'), pop = document.getElementById('assistant');
+      if (how === 'paste') box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      else pop.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }, [how, n]);
+    const nums = sel => page.evaluate(s => [...document.querySelectorAll(s + ' .aiNum')].map(e => e.textContent).join(','), sel);
+    await add('paste', 2); await page.waitForFunction(() => document.querySelectorAll('#assistant .aiAtt figure').length === 2, null, { timeout: 5000 });
+    await add('drop', 1); await page.waitForFunction(() => document.querySelectorAll('#assistant .aiAtt figure').length === 3, null, { timeout: 5000 });
+    ok(await nums('#assistant .aiAtt') === '1,2,3', 'numbers in the box: ' + await nums('#assistant .aiAtt'));
+    await page.locator('#assistant .aiAtt figure').nth(1).locator('button').click();
+    ok(await nums('#assistant .aiAtt') === '1,2', 'after removing photo 2: ' + await nums('#assistant .aiAtt'));
+    await add('drop', 4); await page.waitForFunction(() => document.querySelectorAll('#assistant .aiAtt figure').length === 5, null, { timeout: 5000 });
+    await sleep(200);
+    ok(await page.evaluate(() => document.querySelectorAll('#assistant .aiAtt figure').length) === 5, 'more than 5 photos waited in the box');
+    const order = await page.evaluate(() => [...document.querySelectorAll('#assistant .aiAtt figure')].map(f => f.title).join(','));
+    ok(order === 'paste0.png,drop0.png,drop0.png,drop1.png,drop2.png', 'photos kept the order they were added in: ' + order);
+    await page.locator('#assistant textarea').fill('1 is the location, 2 is where they stand, 3 is the car'); if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-photos-box.png') }); /* for a look by eye */
+    /* plain text still pastes as text */
+    const plain = await page.evaluate(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'hi'); const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); document.querySelector('#assistant textarea').dispatchEvent(e); return e.defaultPrevented; });
+    ok(!plain, 'a text paste was taken over');
+    const cells = await page.evaluate(async () => { const dt = new DataTransfer(); dt.setData('text/plain', 'A1	B1'); const c = document.createElement('canvas'); c.width = c.height = 8; const b = await new Promise(r => c.toBlob(r, 'image/png')); dt.items.add(new File([b], 'cells.png', { type: 'image/png' })); const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); document.querySelector('#assistant textarea').dispatchEvent(e); return e.defaultPrevented; });
+    ok(!cells, 'copied cells (text with a picture of them) were pasted as a photo');
+    await page.locator('#assistant textarea').fill('photo 1 is the location'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelectorAll('#assistant .aiAi').length, null, { timeout: 10000 });
+    const sent = await app.evaluate(() => { const c = globalThis.__aiCalls.filter(x => x[0] === 'stream').pop()[1]; const m = c.messages[c.messages.length - 1].content; return m.map(b => b.type === 'text' ? b.text.slice(0, 40) : b.type); });
+    const labels = sent.filter(t => /^Photo \d:$/.test(t)).join(','), imgs = sent.filter(t => t === 'image').length;
+    ok(labels === 'Photo 1:,Photo 2:,Photo 3:,Photo 4:,Photo 5:' && imgs === 5 && sent[sent.length - 1] === 'photo 1 is the location', 'what went to the model: ' + JSON.stringify(sent));
+    if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-photos-sent.png') });
+    ok(await nums('#assistant .aiMe') === '1,2,3,4,5' && await page.evaluate(() => !document.querySelector('#assistant .aiAtt figure')), 'the message shows its numbered photos: ' + await nums('#assistant .aiMe'));
+    ok(/Photos shared in this chat: Photo 1 to Photo 5 \(numbered/.test(await page.evaluate(() => window.__shotref.ai.sceneText())), 'the scene text does not list the chat photos');
+    /* the next photo is Photo 6, in the box and in the message */
+    await add('paste', 1); await page.waitForFunction(() => document.querySelectorAll('#assistant .aiAtt figure').length === 1, null, { timeout: 5000 });
+    ok(await nums('#assistant .aiAtt') === '6', 'the next photo number: ' + await nums('#assistant .aiAtt'));
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelectorAll('#assistant .aiMe').length === 2, null, { timeout: 10000 });
+    const sent2 = await app.evaluate(() => { const c = globalThis.__aiCalls.filter(x => x[0] === 'stream').pop()[1]; const m = c.messages[c.messages.length - 1].content; return m.map(b => b.type === 'text' ? b.text.slice(0, 40) : b.type); });
+    ok(sent2.includes('Photo 6:') && sent2[sent2.length - 1] === 'Build a scene from this photo.', 'the photo alone: ' + JSON.stringify(sent2));
+    /* a new chat starts from Photo 1 again */
+    await page.locator('#assistant .aiHb', { hasText: 'New chat' }).click(); await sleep(200);
+    await add('paste', 1); await page.waitForFunction(() => document.querySelectorAll('#assistant .aiAtt figure').length === 1, null, { timeout: 5000 });
+    ok(await nums('#assistant .aiAtt') === '1' && !/Photos shared/.test(await page.evaluate(() => window.__shotref.ai.sceneText())), 'a new chat kept the old numbers');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
     await check('AI assistant: the real Anthropic SDK loads in the main process (no stub), pinned to api.anthropic.com', async () => {
       const { app, page, errors } = await launch([]);
       const r = await app.evaluate(async (_e, from) => {

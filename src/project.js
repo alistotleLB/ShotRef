@@ -90,6 +90,9 @@ function cleanCamera(c, defaults, ids) {
   return out;
 }
 
+/* a location photo { asset, overlay, export, ground }, or null */
+const cleanPlate = p => isObj(p) && typeof p.asset === 'string' ? p : null;
+
 export function normalizeProject(raw, defaults = {}) {
   if (!isObj(raw) || (raw.app !== undefined && raw.app !== 'ShotRef') || !isObj(raw.state) || !isObj(raw.state.camera)) throw new Error('NOT_SHOTREF');
   const uid = defaults.uid || fallbackUid;
@@ -187,7 +190,8 @@ export function normalizeProject(raw, defaults = {}) {
     const sid = new Set();
     st.shots = (Array.isArray(src.shots) ? src.shots : []).filter(x => isObj(x) && isObj(x.camera)).map(x => {
       let id = str(x.id, uid()); while (sid.has(id)) id = uid(); sid.add(id);
-      return { ...x, id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5) };
+      return { ...x, id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
+        plate: cleanPlate('plate' in x ? x.plate : src.plate) }; /* its own location photo (a file from before shots had their own: the project's) */
     });
   }
   if ('shotId' in src || st.shots) st.shotId = st.shots && st.shots.length ? (st.shots.some(x => x.id === src.shotId) ? src.shotId : st.shots[0].id) : null;
@@ -234,7 +238,7 @@ export function normalizeProject(raw, defaults = {}) {
   if ('kits' in src) st.kits = normalizeKitList(src.kits);
 
   /* location photo */
-  if ('plate' in src) st.plate = isObj(src.plate) && typeof src.plate.asset === 'string' ? src.plate : null;
+  if ('plate' in src) st.plate = cleanPlate(src.plate);
 
   st.v = FORMAT_VERSION;
   /* photos and models: one whose data can't be decoded is left out, so the app reports it missing instead of failing on it later */
@@ -316,6 +320,7 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (sa.map(x => x.id).join() !== sb.map(x => x.id).join()) return 'reorder shots';
   if (a.shotId !== b.shotId) return 'switch to ' + ((sb.find(x => x.id === b.shotId) || {}).name || 'another shot');
   if (sa.some((x, i) => x.name !== sb[i].name)) return 'rename shot';
+  if (sa.some((x, i) => x.id !== b.shotId && !same(x.plate, sb[i].plate))) return 'location photo change'; /* the active shot's copy may be stale: its live photo is state.plate */
   if (!same(a.groups, b.groups)) return 'rename group';
   if (!same(a.meta, b.meta)) return 'rename project';
   if (!same(a.camera, b.camera)) {

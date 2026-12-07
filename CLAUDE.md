@@ -63,7 +63,7 @@ Files:
 
 State and files:
 
-- `state` is the single source of truth: plain JSON, saved as `.shotref`, snapshotted for undo. Three.js objects are rebuilt from it. Main parts: `settings`, `camera` (the active shot's; `shots[]` holds the others, `syncShot()`/`stateForSave()`), `objects[]`, `takes[]`, `frames[]` (Still mode pictures), `still`, `plate`, `meta`. `assets` (photos, models) are saved with the project but kept out of undo snapshots.
+- `state` is the single source of truth: plain JSON, saved as `.shotref`, snapshotted for undo. Three.js objects are rebuilt from it. Main parts: `settings`, `camera` (the active shot's; `shots[]` holds the others, `syncShot()`/`stateForSave()`), `objects[]`, `takes[]`, `frames[]` (Still mode pictures), `still`, `plate` (the active shot's location photo: each shot keeps its own, like its camera), `meta`. `assets` (photos, models) are saved with the project but kept out of undo snapshots.
 - Project file format 2: `{app:'ShotRef', version:2, state, assets}`. **Only add fields**, so older builds can still read new files. Swapping scenes (Open, starter sets, the demo) goes through `replaceProject()`.
 - Autosave: `localStorage` `shotref.autosave` plus IndexedDB `shotref` for assets and Recent projects; inline fallback where IndexedDB fails.
 

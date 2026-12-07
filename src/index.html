@@ -653,9 +653,16 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiSend{padding:5px 8px;min-width:34px;justify-content:center;display:flex}
 .aiStop{display:flex;gap:6px;align-items:center;padding:4px 9px;background:transparent;border-color:var(--line2);color:var(--ink)}
 .aiStop path{fill:currentColor}
-.aiAtt{display:flex;gap:8px;align-items:center;margin-bottom:8px}
-.aiAtt img{width:56px;height:38px;object-fit:cover;border-radius:4px}
-.aiAtt .aiNote{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aiAtt{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 8px}
+.aiAtt figure,.aiPics figure{position:relative;margin:0}
+.aiAtt img{display:block;width:54px;height:40px;object-fit:cover;border-radius:4px}
+#assistant .aiAtt .aiX{position:absolute;top:-7px;right:-7px;min-width:0;width:20px;height:20px;padding:3px;border-radius:50%;background:var(--panel2);border:1px solid var(--line2);color:var(--ink)}
+#assistant .aiAtt .aiX svg{width:12px;height:12px}
+.aiNum{position:absolute;left:3px;top:3px;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:10px;background:rgba(10,10,14,.78);color:#fff;font-size:13px;font-weight:600;line-height:20px;text-align:center}
+.aiPics{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:6px;width:222px;max-width:100%}
+#assistant .aiPics img{margin:0;aspect-ratio:4/3;object-fit:cover}
+.aiPics.one{display:block;width:auto}
+#assistant .aiPics.one img{aspect-ratio:auto}
 .aiEmpty{padding:4px 2px 2px}
 .aiBody>.aiEmpty{padding:18px 16px 12px}
 .aiEmpty h3{margin:0 0 4px;font-size:15px;font-weight:600}

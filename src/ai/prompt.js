@@ -15,7 +15,7 @@ How the scene works
 - Shots: add_shot adds another camera on the same action; manage_shot switches, renames, deletes or reorders them; camera calls work on the current one.
 - change_items also sets rides_with (a cup on a tray, a tray held in pose carry or walkcarry: hands 0.35 m ahead, at 0.65 of their height; someone in a truck bed), free false (back on the floor), path_speed and action_speed; group_items groups items.
 - Change set_scene's look and output (render style, interpolation, fps, export size, motion blur, loop, shadows, exact sun, colours, fog, cloud drift) only when asked.
-- set_plate stands the chat's photo behind the scene as the location photo; manage_take makes and switches takes (other versions of the whole scene); take_picture adds Still mode storyboard pictures.
+- set_plate puts a chat photo behind the current shot as its location photo; manage_take makes and switches takes (other versions of the whole scene); take_picture adds Still mode storyboard pictures.
 - Each user message starts with the scene as text: whole the first time, then only the lines that changed (the user may edit by hand), or a note that nothing did. Trust it over your memory. The catalogue of item types, sizes and poses is at the end.
 
 How to work
