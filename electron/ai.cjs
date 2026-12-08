@@ -41,7 +41,8 @@ const CACHE = { type: 'ephemeral', ttl: '1h' };
 /* old tool results (pictures, measurements) are cleared on Anthropic's side once a chat is long: what the person and the model said, the
    scene texts and the thinking stay. Server-side clearing is not an edit of the history, so earlier thinking stays valid (audit X7) */
 const CLEAR = { type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 120000 }, keep: { type: 'tool_uses', value: 12 }, clear_at_least: { type: 'input_tokens', value: 30000 }, exclude_tools: ['look_at_scene', 'get_prompt'] };
-const BETAS = ['server-side-fallback-2026-07-01', 'context-management-2025-06-27'];
+/* mid-conversation-output-config: the agent's effort-only system messages (routine rounds at a lower effort without losing the cache) */
+const BETAS = ['server-side-fallback-2026-07-01', 'context-management-2025-06-27', 'mid-conversation-output-config-2026-07-01'];
 const LIMITS = { system: 200000, messages: 400, json: 24 * 1024 * 1024, tools: 40 };
 
 /* the only pages the assistant's links open */
@@ -144,13 +145,19 @@ function cleanRequest(req) {
     messages = messages.slice(i);
   }
   if (!messages.length || messages[0].role !== 'user') throw new Error('the conversation must start with the user');
+  /* an effort-only system message (the agent's routine rounds): nothing but empty content and one of the efforts */
+  for (const m of messages) if (m && typeof m === 'object' && 'output_config' in m) {
+    const oc = m.output_config;
+    if (m.role !== 'system' || Object.keys(m).sort().join() !== 'content,output_config,role' || !Array.isArray(m.content) || m.content.length || !oc || typeof oc !== 'object' || Object.keys(oc).join() !== 'effort' || !EFFORTS.includes(oc.effort)) throw new Error('an effort message is not valid');
+  }
   const tools = (Array.isArray(req.tools) ? req.tools : []).slice(0, LIMITS.tools)
     .filter(t => t && typeof t.name === 'string' && t.input_schema && typeof t.input_schema === 'object')
     .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
   if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
   const model = Object.prototype.hasOwnProperty.call(MODELS, req.model) ? req.model : MODEL;
   const effort = EFFORTS.includes(req.effort) ? req.effort : 'high'; /* high unless asked (Settings, AI assistant, Effort; scripts/ai-effort.cjs compares) */
-  return { system, messages, tools, model, effort, timing: timingOf(req.timing, new Set(tools.map(t => t.name).concat('final_look'))) };
+  let level = null; for (const m of messages) if (m && m.output_config) level = m.output_config.effort; /* the conversation's latest per-message effort, for the log */
+  return { system, messages, tools, model, effort, level, timing: timingOf(req.timing, new Set(tools.map(t => t.name).concat('final_look'))) };
 }
 /* the agent's timing for the usage log: names of this request's own tools (or final_look; never a word the model made up) and whole
    milliseconds (numbers only: a missing gap stays missing, never 0), anything else dropped; more: calls past the 60 listed */
@@ -220,7 +227,7 @@ async function send(sender, id, req) {
     u.output_tokens = Math.max(useOut, +u.output_tokens || 0, est);
     return u;
   };
-  const fail = (r, e) => { const u = sofar(); logUse({ id, model: body.model, served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, code: r.code, usage: u, est: true, req: reqId(e) }); return u ? { ...r, usage: u, ...(served ? { model: served } : {}) } : r; };
+  const fail = (r, e) => { const u = sofar(); logUse({ id, model: body.model, served, effort: body.effort, level: body.level, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, code: r.code, usage: u, est: true, req: reqId(e) }); return u ? { ...r, usage: u, ...(served ? { model: served } : {}) } : r; };
   try {
     watchSender(sender);
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
@@ -264,7 +271,7 @@ async function send(sender, id, req) {
       });
       try {
         const m = await stream.finalMessage();
-        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
+        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, level: body.level, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
         return { ok: true, message: { id: m.id, model: typeof m.model === 'string' ? m.model : null, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } }; /* model: the one that answered (a fallback after a refusal may differ from the one asked for) */
       } catch (e) {
         clearInterval(dog);
@@ -303,7 +310,7 @@ function useNumbers(u) {
 let logChain = Promise.resolve();
 function logUse(r) {
   const line = JSON.stringify({ at: new Date().toISOString(), id: String(r.id || '').slice(0, 40), model: r.model || null, served: r.served && r.served !== r.model ? r.served : undefined,
-    effort: r.effort || null, ms: r.ms, first: r.first, delta: r.delta != null ? r.delta : undefined, tries: r.tries > 1 ? r.tries : undefined, stop: r.stop || undefined, code: r.code || undefined,
+    effort: r.effort || null, level: r.level && r.level !== r.effort ? r.level : undefined, ms: r.ms, first: r.first, delta: r.delta != null ? r.delta : undefined, tries: r.tries > 1 ? r.tries : undefined, stop: r.stop || undefined, code: r.code || undefined,
     usage: useNumbers(r.usage), est: r.est && r.usage ? true : undefined,
     cleared: Array.isArray(r.cleared) && r.cleared.length ? r.cleared.map(x => ({ type: String(x && x.type || ''), tokens: +(x && x.cleared_input_tokens) || 0 })) : undefined,
     req: typeof r.req === 'string' ? r.req.slice(0, 80) : undefined,

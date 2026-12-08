@@ -941,7 +941,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && Array.isArray(q.system) && /ShotRef/.test(q.system[0].text) && q.system[0].cache_control && q.system[0].cache_control.type === 'ephemeral' && q.system[0].cache_control.ttl === '1h' && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
     /* the hour-long cache, old tool results cleared on Anthropic's side (never the looks), and no SDK retries hidden under the app's own */
     const cm = q.context_management && q.context_management.edits && q.context_management.edits[0];
-    ok(q.cache_control && q.cache_control.ttl === '1h' && cm && cm.type === 'clear_tool_uses_20250919' && cm.exclude_tools.includes('look_at_scene') && q.betas.includes('context-management-2025-06-27') && q.betas.includes('server-side-fallback-2026-07-01'), 'cache and clearing: ' + JSON.stringify({ cc: q.cache_control, cm, betas: q.betas }));
+    ok(q.cache_control && q.cache_control.ttl === '1h' && cm && cm.type === 'clear_tool_uses_20250919' && cm.exclude_tools.includes('look_at_scene') && q.betas.includes('context-management-2025-06-27') && q.betas.includes('server-side-fallback-2026-07-01') && q.betas.includes('mid-conversation-output-config-2026-07-01'), 'cache and clearing: ' + JSON.stringify({ cc: q.cache_control, cm, betas: q.betas }));
     ok(calls[1].messages.length === 3 && calls[1].messages[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(calls[1].messages.map(m => m.role)));
     /* the model: one of the allowed ones (each with its thinking summary streamed, so a long think is not taken for a stall), anything else falls back to the default */
     await page.evaluate(async () => { const m = [{ role: 'user', content: 'x' }]; await window.shotrefDesktop.ai.send('m1', { model: 'claude-fable-5-2', system: '', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('m2', { model: 'claude-made-up', system: '', messages: m, tools: [] }); });
@@ -1347,10 +1347,18 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const b = await window.shotrefDesktop.ai.send('s2', { system: 's', messages: m, tools: [] });
       const c = await window.shotrefDesktop.ai.send('s3', { system: 's', messages: m, tools: [{ name: 'look_through_camera', description: '', input_schema: { type: 'object' } }], timing: { more: 3, tools: [{ n: 'look_through_camera', ms: 812.4, pic: 1 }, { n: 'a secret scene', ms: 5 }, { n: 'move_anna_to_door', ms: 4 }, { n: 'look_through_camera', ms: null }, { n: 'look_through_camera', ms: '7' }, { n: 'add_items', ms: 'x' }, { n: 'final_look', ms: 300, pic: 1 }], gap: 950.6 } });
       const d = await window.shotrefDesktop.ai.send('s4', { system: 's', messages: m, tools: [], timing: { tools: [], gap: null } }); /* an answer's first request */
-      return { a, b, c, d }; });
+      /* routine rounds: an effort-only system message goes out as it is; anything else on one is refused */
+      const lowered = m.concat([{ role: 'assistant', content: 'ok' }, { role: 'user', content: 'go on' }, { role: 'system', content: [], output_config: { effort: 'medium' } }]);
+      const e = await window.shotrefDesktop.ai.send('s5', { system: 's', messages: lowered, tools: [], effort: 'high' });
+      const bad = []; /* one at a time: each refused for its shape, never as a request already in flight */
+      for (const [i, x] of [{ role: 'system', content: [], output_config: { effort: 'huge' } }, { role: 'system', content: [], output_config: { effort: 'low', budget: 1 } }, { role: 'system', content: [{ type: 'text', text: 'x' }], output_config: { effort: 'low' } },
+        { role: 'user', content: [], output_config: { effort: 'low' } }, { role: 'system', content: [], output_config: { effort: 'low' }, extra: 1 }].entries())
+        bad.push(await window.shotrefDesktop.ai.send('s6' + i, { system: 's', messages: m.concat([x]), tools: [] }));
+      return { a, b, c, d, e, bad }; });
+    const sent = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1])); /* before the next stub clears the list */
     ok(!r.a.ok && r.a.code === 'busy' && r.a.usage && r.a.usage.input_tokens === 5000, 'an error inside the stream: ' + JSON.stringify(r.a));
     ok(!r.b.ok && r.b.code === 'model' && /Settings/.test(r.b.error), 'a model the key cannot use: ' + JSON.stringify(r.b));
-    ok(r.c.ok && r.d.ok, 'the next requests: ' + JSON.stringify([r.c, r.d]).slice(0, 300));
+    ok(r.c.ok && r.d.ok && r.e.ok && r.bad.length === 5 && r.bad.every(x => !x.ok && x.code === 'request'), 'the next requests, and effort messages that are not valid refused: ' + JSON.stringify([r.c, r.d, r.e, r.bad]).slice(0, 300));
     /* in the chat: the model card sends the person to Settings */
     await app.evaluate(AI_STUB, { errs: { all: { status: 404, message: 'model: claude-made-up' } } });
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
@@ -1368,8 +1376,10 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
        and the time to the first word (delta) next to the time to the first event (first) */
     const l3 = lines[2];
     ok(JSON.stringify(l3.tools) === '[{"n":"look_through_camera","ms":812,"pic":1},{"n":"final_look","ms":300,"pic":1}]' && l3.gap === 951 && l3.more === 3 && Number.isFinite(l3.delta) && l3.delta >= l3.first, 'the tool timing in the usage log: ' + JSON.stringify(l3));
+    ok(lines[4].stop === 'end_turn' && lines[4].effort === 'high' && lines[4].level === 'medium' && !('level' in lines[3]), 'the log has the routine level next to the chosen effort: ' + JSON.stringify([lines[3], lines[4]]));
+    ok((() => { const c = sent.find(q => q.messages.some(mm => mm.output_config)); const mm = c && c.messages[c.messages.length - 1]; return !!c && c.output_config.effort === 'high' && mm.role === 'system' && mm.output_config.effort === 'medium' && Array.isArray(mm.content) && !mm.content.length; })(), 'the effort message went out unchanged, behind the chosen effort');
     ok(lines[3].stop === 'end_turn' && !('gap' in lines[3]) && !('tools' in lines[3]), 'a first request (no reply before it) logs no gap: ' + JSON.stringify(lines[3]));
-    ok(await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').every(c => !/"timing"|"gap"|move_anna|812/.test(JSON.stringify(c[1])))), 'the timing went to Anthropic');
+    ok(sent.length >= 4 && sent.every(q => !/"timing"|"gap"|move_anna|812/.test(JSON.stringify(q))), 'the timing went to Anthropic: ' + sent.length + ' requests');
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });

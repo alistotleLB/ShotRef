@@ -46,7 +46,7 @@ const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angl
 const STAND_IN = () => {
   const use = { input_tokens: 1200, output_tokens: 400, cache_read_input_tokens: 18000, cache_creation_input_tokens: 2500, cache_creation: { ephemeral_1h_input_tokens: 2500, ephemeral_5m_input_tokens: 0 } };
   globalThis.__shotrefAiClient = { models: { retrieve: async id => ({ id }) }, beta: { messages: { stream: params => {
-    const ms = params.messages, last = ms[ms.length - 1], fresh = ms.length === 1 || (last.role === 'user' && Array.isArray(last.content) && !last.content.some(b => b.type === 'tool_result'));
+    const ms = params.messages.filter(m => !m.output_config), last = ms[ms.length - 1], /* effort-only messages (routine rounds) are not turns */ fresh = ms.length === 1 || (last.role === 'user' && Array.isArray(last.content) && !last.content.some(b => b.type === 'tool_result'));
     const content = last.role === 'system' ? [{ type: 'text', text: 'OK' }] : fresh
       ? [{ type: 'thinking', thinking: 'Placing them.', signature: 'x' }, { type: 'tool_use', id: 'tu' + ms.length, name: 'add_items', input: { items: [{ type: 'person', name: 'Ana', x: 0, z: 0 }] } }, { type: 'tool_use', id: 'tv' + ms.length, name: 'set_camera', input: { shot_size: 'medium', person: 'Ana' } }]
       : [{ type: 'text', text: 'Ana stands in a medium shot.' }];
@@ -72,9 +72,10 @@ async function run() {
   if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.log('--effort must be low, medium, high or xhigh.'); process.exit(2); }
   if (ONLY && (!ONLY.length || ONLY.some(n => !REQUESTS.some(q => q.n === n)))) { console.log('--only takes request numbers from 1 to ' + REQUESTS.length + '.'); process.exit(2); }
   let AGENT = {}; try { AGENT = JSON.parse(arg('agent', '{}')); } catch (e) { console.log('--agent must be JSON.'); process.exit(2); }
-  const AGENT_KEYS = []; /* the options agentWith hands to createAgent (src/main.js): anything else would be reported but never used */
+  const AGENT_KEYS = ['routine']; /* the options agentWith hands to createAgent (src/main.js): anything else would be reported but never used */
   const unknown = Object.keys(AGENT).filter(k => !AGENT_KEYS.includes(k));
   if (unknown.length) { console.log('--agent: ' + unknown.join(', ') + ' is not an option the agent takes here (' + (AGENT_KEYS.join(', ') || 'none') + ').'); process.exit(2); }
+  if ('routine' in AGENT && !(AGENT.routine === true || ['low', 'medium', 'high'].includes(AGENT.routine))) { console.log('--agent: routine is true (one level down) or low, medium or high.'); process.exit(2); }
   /* a name already used keeps its report: a new run never silently mixes with, or stands in for, an old one */
   if (fs.existsSync(path.join(OUT, 'report.json')) && !process.argv.includes('--force')) { console.log('dist/bench/' + NAME + ' already has a report. Choose another --name, or add --force to replace it.'); process.exit(2); }
   const { aiReplyCost } = await import(pathToFileURL(path.join(ROOT, 'src', 'ai', 'models.js')).href);
@@ -160,7 +161,7 @@ async function run() {
         const timed = (n, i) => { const t0 = performance.now(), out = A.run(n, i), done = x => { times.push({ name: n, ms: Math.round(performance.now() - t0), pic: !!(x && Array.isArray(x.content) && x.content.some(b => b && b.type === 'image')) }); return x; };
           return out && typeof out.then === 'function' ? out.then(done) : done(out); };
         /* a $6 limit for one answer (the chat's is $2, then the person presses Keep going): a long answer is measured whole, not cut */
-        const ag = A.agentWith(send, { ...agentOpts, finalLook: true, run: timed, budget: 6 }), t0 = performance.now();
+        const ag = A.agentWith(send, { ...agentOpts, finalLook: true, run: timed, budget: 6, model, effort }), t0 = performance.now();
         const res = await ag.ask(text, images ? { images } : {});
         const secs = (performance.now() - t0) / 1000;
         const img = await stripOf();
@@ -204,11 +205,11 @@ async function run() {
       if (['key', 'credit', 'nokey', 'model'].includes(r.code)) { console.log('Stopped: ' + r.code + ' (the key, the credit or the model): the other requests would fail the same way.'); break; }
     }
     /* the usage log's timing for each request, read once at the end (the main process appends it without waiting): time to the first
-       streamed event (first), to the first word of thinking or text (delta, where logged), the tries, and each tool's time (tools) */
+       streamed event (first), to the first word of thinking or text (delta, where logged), the tries, the routine level a request ran at when lower (level), and each tool's time (tools) */
     let log = [];
     { await new Promise(res => setTimeout(res, 1500)); try { log = fs.readFileSync(logFile, 'utf8').split('\n').filter(l => l.includes('"' + tag + '-')).map(l => JSON.parse(l)); } catch (e) { console.log('The usage log could not be read: no timing from it.'); } }
     for (const r of runs) {
-      for (const x of r.requests) { const l = log.find(y => y.id === x.id); if (l) { x.first = l.first; if (l.delta != null) x.delta = l.delta; if (l.tries) x.tries = l.tries; if (l.tools) x.tools = l.tools; } }
+      for (const x of r.requests) { const l = log.find(y => y.id === x.id); if (l) { x.first = l.first; if (l.delta != null) x.delta = l.delta; if (l.tries) x.tries = l.tries; if (l.level) x.level = l.level; if (l.tools) x.tools = l.tools; } }
       r.first = r.requests.length && r.requests[0].first != null ? r.requests[0].first : null;
       r.delta = r.requests.length && r.requests[0].delta != null ? r.requests[0].delta : null;
     }

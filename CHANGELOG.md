@@ -4,6 +4,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### Lower effort on routine rounds (2026-12-08)
+- The agent's `routine` option: after an answer's first round, fix-ups and the final check's round run one effort level lower through per-message effort, keeping the cache. Off in the app until the test set shows quality holds.
+
 ### Tool timing in the usage log (2026-12-08)
 - Each tool call the assistant runs is timed inside ShotRef (renders and pictures included, the final check's picture as `final_look`), and the usage log records the times with the next request, with `gap` (ShotRef's time between a reply and the next request) and `delta` (time to the first word). Numbers and ShotRef's own tool names only; nothing of it goes to Anthropic.
 

@@ -16,6 +16,16 @@
  *   agent.reset()              a new conversation (a reply still on its way to the old one is dropped)
  *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
  *   agent.cost                 dollars this chat has cost so far (null until a reply reported its usage)
+ *   routine: () => true | level | null   optional: the effort for routine rounds (true: one level below the chat's). The first round of an
+ *                              answer runs at the chat's effort; from the first round after tool results the model works at the lower
+ *                              level (the fix-ups, the final check's round), and the person's next message is back at the chat's. Done
+ *                              with per-message effort (beta mid-conversation-output-config-2026-07-01): an effort-only system message
+ *                              { role: 'system', content: [], output_config: { effort } } appended after a user turn with new input, so
+ *                              the cache holds. A turn of tool results alone is not new input for it, so that round's results carry one
+ *                              line of ShotRef's (a hand-edit round, whose note is a system message, waits for the next round). Effort
+ *                              messages are only ever appended, never moved, and never removed once a reply follows them (one left last by
+ *                              a failed or stopped request goes, as notes do); the chat's effort is the top-level one, which never changes.
+ *                              Raising the level back is a one-step raise, which the API applies less surely than a drop (measure it)
  *   timing: each request carries { tools: [{ n, ms, pic }], gap } for the usage log (numbers and tool names only): how long each tool
  *                              call since the last reply took inside ShotRef (renders included; pic: the pictures it returned; the
  *                              final check's picture is "final_look"), and gap, the milliseconds from that reply to this request
@@ -50,9 +60,15 @@ const UNSEEN = { group_items: 1, take_picture: 1 };
 /* milliseconds, for the tool timing in the usage log */
 const clock = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 const picsIn = c => (Array.isArray(c) ? c.filter(b => b && b.type === 'image').length : 0);
+/* the next level down, for routine rounds (low has none) */
+const LOWER = { xhigh: 'high', high: 'medium', medium: 'low' }; /* the levels electron/ai.cjs takes (no max) */
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+/* the effort the conversation is at: the last effort-only system message's, else the chat's own */
+const levelIn = (msgs, base) => { for (let i = msgs.length - 1; i >= 0; i--) { const m = msgs[i]; if (m && m.role === 'system' && m.output_config && m.output_config.effort) return m.output_config.effort; } return base; };
+const effortMsg = e => ({ role: 'system', content: [], output_config: { effort: e } });
 const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
 
-export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost }) {
+export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null }) {
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null, convEffort = null; /* a conversation keeps its model and effort (a change mid-chat would re-read it all) */
   let chatCost = 0, chatPriced = false; /* what this chat has cost (from each reply's usage) */
   let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
@@ -124,12 +140,18 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     /* a system message must stay last or before an assistant turn: one still at the end (the model's reply after a hand-edit note came
        back empty) joins the new note's instruction instead of standing before a user turn */
     const pushNote = (blocks, say) => {
-      const prev = msgs.length && msgs[msgs.length - 1].role === 'system' ? msgs.pop().content : null;
+      const prev = msgs.length && msgs[msgs.length - 1].role === 'system' && !msgs[msgs.length - 1].output_config ? msgs.pop().content : null; /* an effort-only message stays where it is */
       msgs.push({ role: 'user', content: blocks });
       const all = [prev, say].filter(Boolean).join('\n\n'); if (all) msgs.push({ role: 'system', content: all });
     };
-    /* a system note left last by an answer that ended early: the next user message may not follow it (nothing after it, so no thinking is lost) */
+    /* a system note or effort message left last by an answer that ended early: the next user message may not follow a note (nothing came
+       after either, so no thinking is lost) */
     while (msgs.length && msgs[msgs.length - 1].role === 'system') msgs.pop();
+    /* routine rounds: the lower level this answer drops to after its first round (null: none), and the chat's own level back for this message */
+    const low = (() => { if (!convEffort || !routine) return null; let v = null; try { v = typeof routine === 'function' ? routine() : routine; } catch (e) { console.error(e); }
+      const l = v === true ? LOWER[convEffort] : v; return l && EFFORT_LEVELS.includes(l) && EFFORT_LEVELS.indexOf(l) < EFFORT_LEVELS.indexOf(convEffort) ? l : null; })();
+    const start0 = msgs.length; /* the history before this message: a message never sent goes back to it, the level's restore too */
+    if (convEffort && levelIn(msgs, convEffort) !== convEffort) msgs.push(effortMsg(convEffort)); /* before the person's message: their turn starts at the chat's level */
     let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false, kept = null, base = null; /* base: the problems the shot had before this answer changed anything */ /* kept: the finished answer the final check sent back, in case the follow-up fails */
     let fixed = false; /* the follow-up after the final check changed the scene */
     let unseen = false; /* the shot's picture changed after the model's last look (or it changed and was never looked at) */
@@ -161,7 +183,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     const commit = last => { const b = engine.step(); if (engine.finish(last)) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
     let seenBefore0, wholeBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
-    const unsend = () => { if (live() && msgs.length === start + 1) { msgs.length = start; seen = seenBefore0; whole = wholeBefore0; } };
+    const unsend = () => { if (live() && msgs.length === start + 1) { msgs.length = start0; seen = seenBefore0; whole = wholeBefore0; } };
     const changedBy = r => { if (r && r.changed) { built = true; if (kept) fixed = true; } };
     try {
       if (system == null) system = typeof sys === 'function' ? sys() : sys;
@@ -342,7 +364,11 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           timed(u.name, t0, content); /* the call and its picture, if any */
           if ((look || shown) && r.ok && Array.isArray(content) && content.some(b => b && b.type === 'image')) unseen = false; /* it has seen the shot as it is now */
         }
-        pushNote(results.concat(handBlock(hand)), hand.length ? HAND_SAYS : null); /* tool results first, then what the person changed, then ShotRef's word on it */
+        /* the first round of tool results without a hand edit drops to the routine level: its line of ShotRef's makes it a turn with new input,
+           which the effort message right after it needs to apply now (a hand-edit round's note is a system message: it waits a round) */
+        const drop = !!low && !hand.length && levelIn(msgs, convEffort) !== low && !(msgs.length && msgs[msgs.length - 1].role === 'system' && !msgs[msgs.length - 1].output_config); /* never with a note pushNote would move after the results */
+        pushNote(results.concat(handBlock(hand), drop ? [{ type: 'text', text: '[From ShotRef, not the person] End of the results of this round.' }] : []), hand.length ? HAND_SAYS : null); /* tool results first, then what the person changed, then ShotRef's word on it */
+        if (drop) msgs.push(effortMsg(low));
         pend = null;
         if (results.length) afterTools = sceneText(); /* the scene as its own calls left it (a hand edit after this is news for the next message) */
         said += '\n';

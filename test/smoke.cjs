@@ -18551,3 +18551,63 @@ check('assistant: each request carries the timing of the tool calls since the la
   ok(c.tools.length === 1 && c.tools[0].n === 'check_shot' && Number.isInteger(c.gap), 'the third request times only the call since the second reply: ' + JSON.stringify(c));
   noErrors(p);
 });
+
+check('assistant: routine rounds drop one effort level with an effort message after the first tool results, and the person\'s next message is back at the chat\'s', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const A = window.__shotref.ai, run = async routine => {
+      const reqs = []; let n = 0;
+      const ag = A.agentWith(async req => {
+        reqs.push({ effort: req.effort, msgs: JSON.parse(JSON.stringify(req.messages)) });
+        n++;
+        if (n === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'add_items', input: { items: [{ type: 'person', name: 'Tess', x: 0, z: 0 }] } }] } };
+        if (n === 2) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'c', name: 'check_shot', input: {} }] } };
+        return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } };
+      }, { check: false, effort: 'high', routine });
+      const a = await ag.ask('add Tess');
+      const b = await ag.ask('and again');
+      return { ok: a.ok && b.ok, reqs };
+    };
+    return { on: await run(() => true), off: await run(null) };
+  });
+  const lv = m => m.role === 'system' && m.output_config ? m.output_config.effort : null;
+  const eff = q => q.msgs.map(lv).filter(Boolean);
+  const { on, off } = r;
+  ok(on.ok && on.reqs.length === 4 && on.reqs.every(q => q.effort === 'high'), 'four requests, the chat\'s effort at the top of each: ' + JSON.stringify(on.reqs.map(q => q.effort)));
+  const [, q2, q3, q4] = on.reqs, m2 = q2.msgs, last2 = m2[m2.length - 1], prev2 = m2[m2.length - 2];
+  ok(lv(last2) === 'medium' && last2.content.length === 0 && Object.keys(last2.output_config).join() === 'effort', 'the second request ends with an effort-only message at medium: ' + JSON.stringify(last2));
+  ok(prev2.role === 'user' && prev2.content[0].type === 'tool_result' && prev2.content.some(b => b.type === 'text' && /\[From ShotRef, not the person\]/.test(b.text)), 'right after the tool results, with ShotRef\'s line making it new input: ' + JSON.stringify(prev2).slice(0, 300));
+  ok(JSON.stringify(eff(q3)) === '["medium"]' && JSON.stringify(q3.msgs.slice(0, m2.length)) === JSON.stringify(m2), 'the third round adds no effort message and the history only grows (the cache holds): ' + JSON.stringify(eff(q3)));
+  const m4 = q4.msgs, i = m4.length - 1;
+  ok(JSON.stringify(eff(q4)) === '["medium","high"]' && lv(m4[i - 1]) === 'high' && m4[i].role === 'user' && /and again/.test(JSON.stringify(m4[i].content)), 'the person\'s next message has the chat\'s effort again, just before it: ' + JSON.stringify(m4.slice(-2)).slice(0, 300));
+  ok(off.ok && off.reqs.every(q => !eff(q).length && !q.msgs.some(m => m.role === 'user' && Array.isArray(m.content) && m.content.some(b => b.type === 'text' && /End of the results/.test(b.text)))), 'without routine rounds nothing changes: ' + JSON.stringify(off.reqs.map(eff)));
+  noErrors(p);
+});
+
+check('assistant: routine rounds from a chat at medium drop to low, and a message whose first request fails leaves the history as it was', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const A = window.__shotref.ai, reqs = []; let n = 0, failNext = false;
+    const ag = A.agentWith(async req => {
+      reqs.push({ effort: req.effort, msgs: JSON.parse(JSON.stringify(req.messages)) });
+      if (failNext) { failNext = false; return { ok: false, code: 'busy', error: 'Anthropic is very busy right now.' }; }
+      n++;
+      if (n === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'add_items', input: { items: [{ type: 'person', name: 'Tess', x: 0, z: 0 }] } }] } };
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } };
+    }, { check: false, effort: 'medium', routine: true });
+    const a = await ag.ask('add Tess');
+    const before = JSON.stringify(ag.messages);
+    failNext = true; const b = await ag.ask('second');
+    const after = JSON.stringify(ag.messages);
+    const c = await ag.ask('third');
+    return { a: a.ok, b: { ok: b.ok, code: b.code }, c: c.ok, same: before === after, diff: before === after ? null : [before.length, after.length, after.slice(before.length - 200)], reqs };
+  });
+  const lv = m => m.role === 'system' && m.output_config ? m.output_config.effort : null;
+  ok(r.a && !r.b.ok && r.c, 'answers: ' + JSON.stringify([r.a, r.b, r.c]));
+  const q2 = r.reqs[1].msgs;
+  ok(lv(q2[q2.length - 1]) === 'low' && r.reqs.every(q => q.effort === 'medium'), 'a chat at medium drops to low: ' + JSON.stringify(q2.slice(-1)));
+  ok(r.same, 'the failed message took its restore of the level back with it: ' + JSON.stringify(r.diff));
+  const q4 = r.reqs[3].msgs, i = q4.length - 1;
+  ok(lv(q4[i - 1]) === 'medium' && /third/.test(JSON.stringify(q4[i])) && q4.filter(m => lv(m) === 'medium').length === 1, 'the next message is back at medium, restored once: ' + JSON.stringify(q4.slice(-3)).slice(0, 300));
+  noErrors(p);
+});
