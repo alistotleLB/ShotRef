@@ -70,12 +70,9 @@ const levelIn = (msgs, base) => { for (let i = msgs.length - 1; i >= 0; i--) { c
 const effortMsg = e => ({ role: 'system', content: [], output_config: { effort: e } });
 const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
 
-export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null, seal = null, memory = null }) {
+export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null, memory = null }) {
   /* memory(): the notes kept between chats as text (null when off or empty); a message carries them when they differ from what this chat last saw */
   let memSeen = null;
-  /* seal(id): asks the main process to keep the chat cached for an hour after the reply that really ends an answer (electron/ai.cjs, seal);
-     the reply that ends the answer is only known here (a final check's "OK" is taken back out). The replies the main process can seal: */
-  const sealIds = new WeakMap();
   let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null, convEffort = null, convRoutine = null; /* a conversation keeps its model, effort and routine level (a change mid-chat would re-read it all) */
   let chatCost = 0, chatPriced = false; /* what this chat has cost (from each reply's usage) */
   let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
@@ -239,7 +236,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         const cut = m.stop_reason === 'max_tokens' && !uses.length;
         if (cut) while (content.length && /thinking$/.test(String(content[content.length - 1] && content[content.length - 1].type))) content = content.slice(0, -1); /* an unfinished thinking block goes */
         const empty = !uses.length && !textOf(content);
-        if (!empty) { msgs.push({ role: 'assistant', content }); if (res.seal && content === m.content) sealIds.set(msgs[msgs.length - 1], res.seal); } /* sealable only as it came */
+        if (!empty) msgs.push({ role: 'assistant', content });
         if (stopping) { /* Stop was pressed while this reply was on its way: its tools don't run */
           if (uses.length) msgs.push(notRun(uses, 'the user pressed Stop.'));
           else if (empty) unsend();
@@ -413,9 +410,6 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         /* "Undo this" only when the answer's steps are one step again and it is the newest (a change back to how things were makes none) */
         lastStep = steps.length && engine.squash(steps) ? engine.step() : null;
         if (lastStep === before) lastStep = null;
-        /* the chat ends on a whole reply: keep it cached for an hour (what that costs joins the answer's cost) */
-        const end = live() && seal ? sealIds.get(msgs[msgs.length - 1]) : null;
-        if (end) Promise.resolve(seal(end)).then(r => { if (r && r.usage) pay({ usage: r.usage, model: r.model }); }).catch(e => console.error(e));
       } catch (e) { console.error('ShotRef AI: could not finish the answer', e); lastStep = null; }
       finally { busy = false; }
     }

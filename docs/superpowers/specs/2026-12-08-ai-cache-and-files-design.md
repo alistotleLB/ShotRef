@@ -56,3 +56,21 @@ still go up each round.
 `npm run test:desktop`: the request's cache settings (system an hour, tail 5 minutes); the seal after each answer (same messages plus the
 reply, `max_tokens` 0, an hour on the reply's last text); pictures uploaded once and referenced after, a failed upload staying inline, a
 missing file sent again inline, the person's photos not uploaded, uploads noted and deleted.
+
+## Outcome (2026-12-08): measured, then undone
+
+Built in ea20eb1, measured with paid runs (Ali's yes, $1.65 in all), undone at Ali's choice ("undo the problematic changes").
+
+- **5-minute tail inside an answer:** worked. Test-set requests 1 and 4 wrote 25.6k and 22.2k tokens at $5 instead of $8 a million:
+  about $0.08 (9%) and $0.07 (13%) cheaper an answer. But without the seal, every message sent after a pause of over 5 minutes pays to
+  store the whole chat again (about $0.15 to $0.25 in a typical chat), and Ali often stops to look at the scene.
+- **The seal:** accepted (`max_tokens: 0` with fallbacks and context management: stop reason `max_tokens`, 0.6 s) and it worked (after a
+  6.5-minute pause the next message read all 30.3k tokens from the cache). But it read only the system and tools (23.9k, an hour) and
+  wrote the rest of the chat again at the hour price: Anthropic does not read 5-minute entries for a later hour-long breakpoint. So each
+  answer's seal costs about the whole chat at $8 a million, more than the tail saves.
+- **Pictures sent once:** uploads and file references worked and were read from the cache. A picture costs the same tokens either way:
+  only upload time is saved. A missing file (a 404) was caught, but sending the pictures inline then changes earlier messages, and
+  Anthropic refused the request: "Invalid `signature` in `thinking` block. The block is bound to a different conversation." The chat
+  then fails on every message. A key change in a chat, or a renewed upload near its expiry, would do the same.
+- So the tail is an hour again and pictures go inline, as before. Lesson: within a chat, never change what an earlier message sent, and
+  measure caching changes with a paid run before building on them.

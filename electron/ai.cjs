@@ -20,7 +20,6 @@
 const { app, ipcMain, safeStorage, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 
 const MODEL = 'claude-opus-5-5'; /* the default, and the one a key is checked against */
 /* the models the page may ask for (src/ai/models.js lists the same ids): request settings per model */
@@ -35,20 +34,10 @@ const MODELS = {
 };
 const MAX_TOKENS = 64000;
 const EFFORTS = ['medium', 'high', 'xhigh', 'low']; /* the person picks medium, high or xhigh in Settings (high unless asked); low only from scripts */
-/* The cache (step 6 of the assistant round, 2026-12-08): the tools and the system prompt (shared by every chat) are kept an hour.
-   Inside one answer the rounds start seconds apart (at most about 3 minutes in the test set and the usage log), so the moving tail is
-   kept five minutes: storing costs 1.25x the input price instead of 2x. A person who reads the answer, watches the shot and edits by
-   hand usually writes again after more than five minutes (audit X2), so when an answer ends one more request, max_tokens 0 (no reply,
-   nothing billed but a cache read of the chat so far and storing the last round), seals the whole chat for an hour: the next message
-   reads it all back at the cache price instead of storing it again. Only the page knows which end_turn reply ends the answer (a final
-   check's "OK" is taken back out), so each one is kept here (SEALS) and the page asks for the seal of the one that does (shotref:ai-seal).
-   Not when the chat's five-minute entries may have run out (SEAL_FRESH since the window's last request began): the seal would store the
-   whole chat again at the hour's price. */
-const CACHE = { type: 'ephemeral', ttl: '1h' }, TAIL = { type: 'ephemeral' };
-const SEAL = true, SEAL_FRESH = 4.5 * 60 * 1000, SEAL_KEEP = 10 * 60 * 1000;
-const seals = new Map(); /* request id -> { sender, key, params, m, at } (an end_turn reply that may be sealed) */
-const sealing = new Set(); /* seals under way: { sender, ctl } (stopped with the window's requests) */
-const lastStart = new WeakMap(); /* window -> when its latest request began (the chat's five-minute entries were read or written then) */
+/* the conversation's cache lives an hour, not five minutes: a person who watches the shot, edits by hand and then writes again
+   usually takes longer than five minutes, and without it the whole chat is read in again at the full price (audit X2, 2026-12-07).
+   Each new part of the chat costs 2x the input price to store instead of 1.25x. */
+const CACHE = { type: 'ephemeral', ttl: '1h' };
 /* old tool results (pictures, measurements) are cleared on Anthropic's side once a chat is long: what the person and the model said, the
    scene texts and the thinking stay. Server-side clearing is not an edit of the history, so earlier thinking stays valid (audit X7) */
 const CLEAR = { type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 120000 }, keep: { type: 'tool_uses', value: 12 }, clear_at_least: { type: 'input_tokens', value: 30000 }, exclude_tools: ['look_at_scene', 'get_prompt'] };
@@ -83,9 +72,8 @@ let keyGen = 0;
 function clearKey() {
   keyGen++;
   abortWhere(() => true, 'nokey');
-  retireKey(readKey());
   try { fs.unlinkSync(keyFile()); } catch (e) { if (!e || e.code !== 'ENOENT') { console.error('ShotRef AI: could not remove the key', e && e.code); return false; } }
-  cachedKey = null; forgetPictures(); return true;
+  cachedKey = null; return true;
 }
 
 let SDK = null;
@@ -182,17 +170,15 @@ function timingOf(t, names) {
   return tools.length || gap != null || more ? { tools, gap, more } : null;
 }
 
-const running = new Map(); /* id -> { stream, sender, why, ctl } (for cancel; ctl stops the picture uploads before the stream) */
-const stopEntry = r => { try { r.ctl.abort(); } catch (e) { /* none */ } try { r.stream.abort(); } catch (e) { /* already over */ } };
+const running = new Map(); /* id -> { stream, sender, why } (for cancel) */
 /* stop the running requests that match; why (a code) is what they answer instead of 'cancelled'. They leave the map at once, so the
    window's next message isn't refused as one still in flight. */
 function abortWhere(match, why) {
   for (const [id, r] of [...running]) {
     if (!match(r)) continue;
     r.why = r.why || why; running.delete(id);
-    stopEntry(r);
+    try { r.stream.abort(); } catch (e) { /* already over */ }
   }
-  for (const x of [...sealing]) if (match(x)) try { x.ctl.abort(); } catch (e) { /* over */ }
 }
 /* a page that crashes, reloads or navigates, or a window that closes, stops its own requests (nothing keeps billing for a page that is gone) */
 const watched = new WeakSet();
@@ -226,9 +212,8 @@ async function send(sender, id, req) {
     ...MODELS[body.model], output_config: { effort: body.effort },
     betas: BETAS, fallbacks: 'default',
     context_management: { edits: [CLEAR] },
-    cache_control: TAIL,
-    /* one fixed breakpoint after the system prompt (tools come before it, so both are cached an hour and shared by every chat), plus the
-       automatic one for the conversation's tail (five minutes, after the hour-long one as the API requires) */
+    cache_control: CACHE,
+    /* one fixed breakpoint after the system prompt (tools come before it, so both are cached and shared by every chat), plus the automatic one for the conversation's tail */
     ...(body.system ? { system: [{ type: 'text', text: body.system, cache_control: CACHE }] } : {}), messages: body.messages, tools: body.tools,
   };
   let dog = null, stalled = false, entry = null, waited = 0;
@@ -247,16 +232,11 @@ async function send(sender, id, req) {
     watchSender(sender);
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
     const Q = global.__shotrefAiQuiet || QUIET;
-    entry = { stream: null, sender, why: null, ctl: new AbortController() };
+    entry = { stream: null, sender, why: null };
     running.set(id, entry);
-    let inlined = false; /* sent again with every picture inline after a missing file */
-    params.messages = await withFiles(key, body.messages, entry.ctl.signal);
-    if (entry.why) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; } /* stopped while the pictures went up */
-    let pics = picCount(params.messages);
     for (tries = 1; ; tries++) {
       stalled = false;
       const stream = client(key).beta.messages.stream(params, STREAM);
-      lastStart.set(sender, Date.now());
       entry.stream = stream;
       const began = Date.now(); let last = began, warned = false, beat = last, got = false; /* got: any event but a ping yet */
       let thinking = '', said = null, saidAt = 0; /* the thinking block so far, and the thought line last sent (at most one a second) */
@@ -291,18 +271,12 @@ async function send(sender, id, req) {
       });
       try {
         const m = await stream.finalMessage();
-        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, level: body.level, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, pics, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
-        const sealable = SEAL && m.stop_reason === 'end_turn' && !(typeof m.model === 'string' && m.model !== params.model);
-        if (sealable) keepSeal(id, { sender, key, params, m });
-        return { ok: true, ...(sealable ? { seal: id } : {}), message: { id: m.id, model: typeof m.model === 'string' ? m.model : null, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } }; /* model: the one that answered (a fallback after a refusal may differ from the one asked for) */
+        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, level: body.level, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
+        return { ok: true, message: { id: m.id, model: typeof m.model === 'string' ? m.model : null, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } }; /* model: the one that answered (a fallback after a refusal may differ from the one asked for) */
       } catch (e) {
         clearInterval(dog);
         /* never started (no answer at all, or the connection failed before anything came), not stopped by the person or a closing
            window meanwhile: send it once more */
-        if (!inlined && !got && !stalled && fileGone(e) && running.get(id) === entry && !entry.why && picCount(params.messages).file) {
-          console.error('ShotRef AI: a picture file was not found on Anthropic\'s side - sending the pictures inline');
-          inlined = true; allInline(); params.messages = await withFiles(key, body.messages, entry.ctl.signal); pics = picCount(params.messages); tries--; continue;
-        }
         const netFail = !stalled && plain(e).code === 'offline';
         if ((stalled === 'quiet' || netFail) && !got && tries < STALL_TRIES && running.get(id) === entry && !entry.why) {
           console.error('ShotRef AI:', netFail ? 'the connection failed before the reply began' : 'no answer at all for ' + Math.round(waited / 1000) + ' s', '- sending it again');
@@ -319,139 +293,6 @@ async function send(sender, id, req) {
     return fail({ ok: false, ...plain(e) }, e);
   } finally { clearInterval(dog); if (entry && running.get(id) === entry) running.delete(id); }
 }
-
-/* the hour-long seal at the end of an answer (see CACHE): the same request with the answer appended, an hour-long breakpoint on the
-   answer's last block that can hold one (text or a tool call; never a thinking block), and a placeholder question that is read but never
-   answered (max_tokens 0). Only the served model's own cache counts, so a reply a fallback model wrote is not sealed. A failure costs
-   nothing but the hour: it is logged and ignored. */
-const SEALABLE = ['text', 'tool_use'];
-function keepSeal(id, s) {
-  const now = Date.now();
-  for (const [k, v] of seals) if (now - v.at > SEAL_KEEP || v.sender.isDestroyed()) seals.delete(k);
-  seals.set(id, { ...s, at: now });
-}
-/* the page's ask: the reply of request id ends the answer. The window's other kept replies go (they ended nothing). -> { usage, model } | null */
-async function sealFor(sender, id) {
-  const s = seals.get(id);
-  for (const [k, v] of seals) if (v.sender === sender) seals.delete(k);
-  if (!s || s.sender !== sender || readKey() !== s.key) return null;
-  if (Date.now() - (lastStart.get(sender) || 0) > (global.__shotrefAiSealFresh || SEAL_FRESH)) { /* the test sets a shorter one */ logUse({ id: 'seal-' + id, model: s.params.model, ms: 0, code: 'seal-late', usage: null }); return null; }
-  return seal(s.key, s.params, s.m, id, sender);
-}
-async function seal(key, params, m, id, sender) {
-  const x = { sender, ctl: new AbortController() };
-  try {
-    if (typeof m.model === 'string' && m.model !== params.model) return null;
-    const content = Array.isArray(m.content) ? m.content.map(b => ({ ...b })) : [];
-    let at = -1; for (let i = content.length - 1; i >= 0 && at < 0; i--) if (content[i] && SEALABLE.includes(content[i].type)) at = i;
-    if (at < 0) return null;
-    content[at].cache_control = CACHE;
-    const { cache_control, ...rest } = params; /* no automatic breakpoint: it would land on the placeholder */
-    const c = client(key);
-    if (!c.beta || !c.beta.messages || typeof c.beta.messages.create !== 'function') return null;
-    const t0 = Date.now(); sealing.add(x);
-    const r = await c.beta.messages.create({ ...rest, max_tokens: 0, messages: [...params.messages, { role: 'assistant', content }, { role: 'user', content: [{ type: 'text', text: '.' }] }] }, { maxRetries: 1, timeout: 60 * 1000, signal: x.ctl.signal });
-    logUse({ id: 'seal-' + id, model: params.model, served: r && typeof r.model === 'string' ? r.model : null, effort: params.output_config && params.output_config.effort, ms: Date.now() - t0, stop: r && r.stop_reason, usage: r && r.usage || null, req: r && r.id });
-    return r && r.usage ? { usage: r.usage, model: typeof r.model === 'string' ? r.model : params.model } : null;
-  } catch (e) {
-    console.error('ShotRef AI: sealing the cache failed (the next message may store the chat again)', e && e.status, shortMsg(e));
-    logUse({ id: 'seal-' + id, model: params.model, ms: 0, code: x.ctl.signal.aborted ? 'seal-stopped' : 'seal', usage: null, req: reqId(e) });
-    return null;
-  } finally { sealing.delete(x); }
-}
-
-/* Pictures sent once (step 7 of the assistant round, 2026-12-08). The assistant's look and scan pictures (images inside tool results;
-   never the person's own photos) are uploaded once with the Files API and sent as a file reference from then on, so a long chat's
-   requests stop carrying every picture again (smaller requests, sooner answers; the tokens and the cache cost the same).
-   - One decision per picture for the whole session (its content's hash -> a file id, or inline): a picture never switches between the
-     two, which would change the cached chat and make it be stored again.
-   - An upload that fails or takes over UPLOAD_WAIT keeps that picture inline. A request refused because a file is gone (deleted,
-     expired, another key) is sent once more with every picture inline, and the pictures stay inline after that.
-   - Files expire on Anthropic's side after FILE_TTL whatever happens. Each upload's id is noted in userData/shotref-ai-files.json and
-     deleted when ShotRef quits; any the last session couldn't delete are deleted at the next start (with the same key).
-   - The key's files only: a new or removed key starts over (files belong to the key's workspace). */
-const QUIT_WAIT = 2500;
-const FILES = true, FILE_TTL = 3 * 24 * 3600, UPLOAD_WAIT = 8000, FILES_MAX = 400, PIC_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const picFiles = new Map(); /* hash of the picture -> { id, at } | { inline: true } | { wait } (an upload under way) */
-let picKey = null; /* the key the map belongs to (its hash) */
-const tag = key => crypto.createHash('sha256').update(String(key || '')).digest('hex').slice(0, 16);
-const filesNote = () => path.join(app.getPath('userData'), 'shotref-ai-files.json');
-function noteFiles(fn) { /* { key: tag, ids: [] } */
-  let j = { key: null, ids: [] }; try { j = JSON.parse(fs.readFileSync(filesNote(), 'utf8')) || j; } catch (e) { /* none yet */ }
-  if (!Array.isArray(j.ids)) j.ids = [];
-  j = fn(j) || j;
-  try { if (j.ids.length) fs.writeFileSync(filesNote(), JSON.stringify(j)); else fs.unlinkSync(filesNote()); } catch (e) { /* not kept: they expire anyway */ }
-}
-function forgetPictures() { picFiles.clear(); picKey = null; }
-/* a key going (removed or replaced): its uploads are deleted with it while it is still known (another key can't reach them) */
-function retireKey(old) {
-  if (!old) return;
-  let ids = []; noteFiles(j => (j.key === tag(old) ? (ids = j.ids.slice(), { key: null, ids: [] }) : j));
-  if (ids.length) deleteFiles(old, ids).catch(e => console.error('ShotRef AI: could not delete the picture uploads', e && e.status));
-}
-const noteId = (k, id) => noteFiles(j => { if (j.key !== k) j = { key: k, ids: [] }; j.ids.push(id); return j; });
-async function deleteFiles(key, ids) {
-  const c = client(key), left = [];
-  if (!c.files || typeof c.files.delete !== 'function') return ids;
-  await Promise.all(ids.map(async id => { try { await c.files.delete(id, null, { maxRetries: 0, timeout: 10000 }); } catch (e) { if (!e || e.status !== 404) left.push(id); } }));
-  return left;
-}
-/* the messages with each tool result's pictures as file references where they are uploaded (uploading the new ones first) */
-async function withFiles(key, messages, signal) {
-  if (!FILES) return messages;
-  const c = client(key), k = tag(key);
-  if (!c.files || typeof c.files.upload !== 'function') return messages;
-  if (picKey !== k) { picFiles.clear(); picKey = k; }
-  /* an upload near its expiry is made again (by then the chat's cache is long gone, so nothing cached changes) */
-  for (const [h, e] of picFiles) if (e.id && Date.now() - e.at > (FILE_TTL - 3600) * 1000) picFiles.delete(h);
-  const pics = [];
-  for (const m of messages) if (m && m.role === 'user' && Array.isArray(m.content)) for (const b of m.content) if (b && b.type === 'tool_result' && Array.isArray(b.content))
-    for (const x of b.content) if (x && x.type === 'image' && x.source && x.source.type === 'base64' && PIC_TYPES.includes(x.source.media_type) && typeof x.source.data === 'string') pics.push(x);
-  if (!pics.length) return messages;
-  const hashOf = new Map(pics.map(x => [x, crypto.createHash('sha256').update(x.source.data).digest('hex')]));
-  const up = async (h, x) => {
-    if (picFiles.size >= FILES_MAX) return; /* inline, and not kept: the map stays at FILES_MAX */
-    const mine = () => picKey === k; /* the key changed meanwhile: this upload is not this session's to use */
-    const done = (async () => {
-      try {
-        const file = await sdk().toFile(Buffer.from(x.source.data, 'base64'), 'shotref-look-' + h.slice(0, 12) + (x.source.media_type === 'image/png' ? '.png' : x.source.media_type === 'image/webp' ? '.webp' : '.jpg'), { type: x.source.media_type });
-        const go = c.files.upload({ file, expires_in_seconds: FILE_TTL }, { maxRetries: 0, timeout: UPLOAD_WAIT, ...(signal ? { signal } : {}) });
-        const r = await Promise.race([go, new Promise(res => setTimeout(() => res(null), UPLOAD_WAIT))]);
-        if (r && typeof r.id === 'string') {
-          if (mine()) { picFiles.set(h, { id: r.id, at: Date.now() }); noteId(k, r.id); }
-          else deleteFiles(key, [r.id]).catch(() => { /* it expires */ });
-        } else {
-          if (mine()) picFiles.set(h, { inline: true }); /* too slow: inline */
-          go.then(q => { if (q && typeof q.id === 'string') noteId(k, q.id); }, () => { /* never made */ }); /* a late upload is still deleted at quit */
-        }
-      } catch (e) {
-        if (signal && signal.aborted) { if (mine() && picFiles.get(h) && picFiles.get(h).wait) picFiles.delete(h); return; } /* stopped: decided next time */
-        console.error('ShotRef AI: a picture could not be uploaded, so it goes inline', e && e.status, shortMsg(e));
-        if (mine()) picFiles.set(h, { inline: true });
-      }
-    })();
-    picFiles.set(h, { wait: done }); await done;
-  };
-  await Promise.all([...new Set(hashOf.values())].map(h => { const e = picFiles.get(h); if (!e) return up(h, pics.find(x => hashOf.get(x) === h)); return e.wait; }));
-  const swap = x => { const e = picFiles.get(hashOf.get(x)); return e && e.id ? { ...x, source: { type: 'file', file_id: e.id } } : x; };
-  return messages.map(m => m && m.role === 'user' && Array.isArray(m.content) && m.content.some(b => b && b.type === 'tool_result' && Array.isArray(b.content))
-    ? { ...m, content: m.content.map(b => b && b.type === 'tool_result' && Array.isArray(b.content) ? { ...b, content: b.content.map(x => hashOf.has(x) ? swap(x) : x) } : b) } : m);
-}
-/* a request refused because a referenced file is not there (deleted, expired, or another key's) */
-const fileGone = e => !!e && (e.status === 404 || /file/i.test(String(e.error && e.error.error && e.error.error.type || '') + ' ' + String(e.errorCode || ''))
-  || (e.status === 400 && /file/i.test(shortMsg(e) || (e && e.message) || '')));
-function allInline() { for (const [h, e] of picFiles) if (e.id) picFiles.set(h, { inline: true }); }
-/* delete the uploads noted (only: those of them; all when left out), this key's (another key's can't be: they expire) */
-async function cleanFiles(only) {
-  const key = readKey();
-  if (!key && !global.__shotrefAiClient) return;
-  let ids = [];
-  noteFiles(j => (j.key === tag(key) ? (ids = j.ids.filter(id => !only || only.includes(id)), j) : { key: tag(key), ids: [] }));
-  if (!ids.length) return;
-  const left = await deleteFiles(key, ids);
-  noteFiles(j => ({ key: j.key, ids: j.ids.filter(id => left.includes(id) || !ids.includes(id)) }));
-}
-const picCount = msgs => { let f = 0, i = 0; for (const m of msgs) if (m && Array.isArray(m.content)) for (const b of m.content) if (b && b.type === 'tool_result' && Array.isArray(b.content)) for (const x of b.content) if (x && x.type === 'image') { if (x.source && x.source.type === 'file') f++; else i++; } return { file: f, inline: i }; };
 
 /* the usage log (audit X6): one line per request in userData/shotref-ai-usage.jsonl, numbers only (never a word of the chat, a
    name or the key), so cost, cache use, speed and errors can be checked later. Kept under about 1 MB (the older half goes). */
@@ -470,7 +311,7 @@ let logChain = Promise.resolve();
 function logUse(r) {
   const line = JSON.stringify({ at: new Date().toISOString(), id: String(r.id || '').slice(0, 40), model: r.model || null, served: r.served && r.served !== r.model ? r.served : undefined,
     effort: r.effort || null, level: r.level && r.level !== r.effort ? r.level : undefined, ms: r.ms, first: r.first, delta: r.delta != null ? r.delta : undefined, tries: r.tries > 1 ? r.tries : undefined, stop: r.stop || undefined, code: r.code || undefined,
-    usage: useNumbers(r.usage), est: r.est && r.usage ? true : undefined, pics: r.pics && (r.pics.file || r.pics.inline) ? r.pics : undefined,
+    usage: useNumbers(r.usage), est: r.est && r.usage ? true : undefined,
     cleared: Array.isArray(r.cleared) && r.cleared.length ? r.cleared.map(x => ({ type: String(x && x.type || ''), tokens: +(x && x.cleared_input_tokens) || 0 })) : undefined,
     req: typeof r.req === 'string' ? r.req.slice(0, 80) : undefined,
     tools: r.timing && r.timing.tools.length ? r.timing.tools : undefined, gap: r.timing && r.timing.gap != null ? r.timing.gap : undefined, more: r.timing && r.timing.more ? r.timing.more : undefined }) + '\n';
@@ -518,7 +359,7 @@ async function setKey(key) {
     if (st !== 429) return { ok: false, error: p.code === 'key' || p.code === 'offline' || p.code === 'credit' ? p.error : 'Couldn\'t check the key with Anthropic just now. Try again in a moment.' };
   }
   if (gen !== keyGen) return { ok: false, error: 'The key was removed while it was being checked, so it was not kept.' };
-  try { const old = readKey(); if (old && old !== key) { retireKey(old); forgetPictures(); } writeKey(key); return { ok: true }; }
+  try { writeKey(key); return { ok: true }; }
   catch (e) { console.error('ShotRef AI: could not store the key', e); return { ok: false, error: 'Could not store the key on this computer.' }; }
 }
 
@@ -566,20 +407,6 @@ function trusted(e) {
 }
 
 function register() {
-  /* uploads the last session left behind, then this session's when ShotRef quits (best effort: they expire anyway) */
-  const tidy = only => cleanFiles(only).catch(e => console.error('ShotRef AI: could not delete the picture uploads', e && e.status));
-  let before = []; noteFiles(j => { before = j.ids.slice(); return j; });
-  if (before.length) setTimeout(() => tidy(before), 4000);
-  /* at quit: wait for the deletes (at most QUIT_WAIT), then quit for real */
-  let quitting = false;
-  app.on('will-quit', e => {
-    if (quitting) return;
-    let n = 0; noteFiles(j => { n = j.ids.length; return j; });
-    if (!n || !readKey()) return;
-    quitting = true; e.preventDefault();
-    Promise.race([tidy(), new Promise(res => setTimeout(res, QUIT_WAIT))]).finally(() => app.quit());
-  });
-  if (!app.isPackaged) global.__shotrefAiFilesTest = { clean: () => cleanFiles(), map: picFiles }; /* tests only */
   ipcMain.handle('shotref:ai-status', () => ({ hasKey: !!readKey(), canStore: safeStorage.isEncryptionAvailable() }));
   ipcMain.handle('shotref:ai-set-key', (e, key) => trusted(e) ? setKey(key) : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('shotref:ai-clear-key', e => trusted(e) && clearKey() ? { ok: true } : { ok: false, error: 'Couldn\'t remove the key file. Close ShotRef and delete shotref-ai.json in its settings folder.' });
@@ -587,8 +414,7 @@ function register() {
   ipcMain.handle('shotref:ai-open', async (e, name) => { const url = Object.prototype.hasOwnProperty.call(PAGES, name) ? PAGES[name] : null; if (!url) return false; if (global.__shotrefOpened) { global.__shotrefOpened.push(url); return true; } await shell.openExternal(url); return true; });
   ipcMain.handle('shotref:ai-memory', e => (trusted(e) ? readMem() : null));
   ipcMain.handle('shotref:ai-memory-set', (e, j) => { if (!trusted(e)) return null; try { return writeMem(j); } catch (err) { console.error('ShotRef AI: could not keep the memory', err && err.code); return null; } });
-  ipcMain.handle('shotref:ai-seal', (e, id) => trusted(e) ? sealFor(e.sender, String(id)) : null);
-  ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) { r.why = r.why || 'cancelled'; stopEntry(r); } }); /* why: a stall's resend never follows a Stop */
+  ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) { r.why = r.why || 'cancelled'; try { r.stream.abort(); } catch (err) { /* already over */ } } }); /* why: a stall's resend never follows a Stop */
 }
 
 module.exports = { register, MODEL, MODELS, PAGES, _cleanRequest: cleanRequest, _plain: plain, _thoughtOf: thoughtOf, _logFile: logFile, _logChain: () => logChain };

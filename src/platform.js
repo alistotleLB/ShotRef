@@ -130,11 +130,9 @@ const ai = {
   /* opens one of Anthropic's pages ('keys', 'billing') in the system browser */
   async open(name) { if (!aiLink || typeof aiLink.open !== 'function') return false; try { return await aiLink.open(String(name)); } catch (e) { return false; } },
   cancel() { if (aiLink && ai.current) try { aiLink.cancel(ai.current); } catch (e) { /* over */ } },
-  /* keep the chat cached for an hour after the reply that ends an answer (its send result's seal id); -> { usage, model } or null */
   /* "About you" notes between chats and the on/off switch (desktop: userData/shotref-ai-memory.json) -> { on, notes: [{ id, text }] } or null */
   async memory() { if (!aiLink || typeof aiLink.memory !== 'function') return null; try { return await aiLink.memory(); } catch (e) { return null; } },
   async setMemory(m) { if (!aiLink || typeof aiLink.setMemory !== 'function') return null; try { return await aiLink.setMemory({ on: m.on !== false, notes: (m.notes || []).map(n => ({ id: String(n.id), text: String(n.text) })) }); } catch (e) { return null; } },
-  async seal(id) { if (!aiLink || typeof aiLink.seal !== 'function') return null; try { return await aiLink.seal(String(id)); } catch (e) { return null; } },
   current: null,
   idleLimit: 4 * 60 * 1000, /* longer than the main process's own watchdog (3 min), which normally answers first */
 };

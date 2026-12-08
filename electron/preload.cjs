@@ -37,7 +37,6 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     clearKey: () => ipcRenderer.invoke('shotref:ai-clear-key'),
     send: (id, req) => ipcRenderer.invoke('shotref:ai-send', String(id), req),
     cancel: id => ipcRenderer.send('shotref:ai-cancel', String(id)),
-    seal: id => ipcRenderer.invoke('shotref:ai-seal', String(id)),
     memory: () => ipcRenderer.invoke('shotref:ai-memory'),
     setMemory: m => ipcRenderer.invoke('shotref:ai-memory-set', m),
     open: name => ipcRenderer.invoke('shotref:ai-open', String(name)),

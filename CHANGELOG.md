@@ -11,7 +11,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 - A Memory page in the chat popup (Chat | Memory): notes about you (kept on this computer) and for this project (saved in the file), each with edit, remove and Add a note, an on/off switch, and Forget everything. When the assistant keeps a note, the chat says "Remembered about you: … Undo". Notes about you live in the app's data folder, read and written by the main process; a damaged file is set aside and memory turns off (`remember`; Ali chose direction A with C's Undo line).
 - Reviews for both: Codex Astra (13 findings) and Fable (9), checked against the code: 20 fixed, 2 answered with honest wording instead (a chat that already saw notes keeps them until a new chat); Gemini was out of weekly quota.
 
-### A cheaper cache and pictures sent once for the assistant (2026-12-08)
+### Tried and undone: a cheaper cache and pictures sent once (2026-12-08)
+- Undone after paid runs ($1.65): the seal cost more than the 5-minute cache saved (Anthropic rewrote the whole chat at the hour price), and the missing-picture fallback broke the chat (the model's saved thinking is bound to the earlier messages). The cache is an hour again and pictures go inline, as in 1.11.0. Details: the spec's Outcome.
+- What was built (ea20eb1):
 - The chat's moving cache entry is kept 5 minutes inside an answer (stored at 1.25x instead of 2x); the reply that ends an answer is sealed for an hour by one more request with `max_tokens: 0`, asked for by the page (only it knows which reply ends the answer), skipped when the chat's 5-minute entries may have run out, stoppable, and its cost counted in the chat's (`electron/ai.cjs`, spec `docs/superpowers/specs/2026-12-08-ai-cache-and-files-design.md`).
 - The assistant's own look pictures go up once with the Files API and are sent as file references; failures, slow uploads and missing files fall back to inline pictures; uploads are deleted at quit, at the next start, and when the key is removed or replaced.
 - Not measured yet: the saving needs a paid run (Ali's yes first). Reviews: Codex Astra (9 findings) and Fable (9), checked against the code.
