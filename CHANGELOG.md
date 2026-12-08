@@ -4,6 +4,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### Tool timing in the usage log (2026-12-08)
+- Each tool call the assistant runs is timed inside ShotRef (renders and pictures included, the final check's picture as `final_look`), and the usage log records the times with the next request, with `gap` (ShotRef's time between a reply and the next request) and `delta` (time to the first word). Numbers and ShotRef's own tool names only; nothing of it goes to Anthropic.
+
 ### The assistant's test set (2026-12-08)
 - `scripts/ai-bench.cjs`: 12 fixed requests run through the real assistant, quietly, with a side-by-side report of two runs (problems left, rounds, looks, tokens, dollars, time).
 - Two made-up, AI-generated sample photos for the photo-match requests (`test/fixtures/bench/`).

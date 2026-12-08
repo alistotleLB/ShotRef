@@ -18527,3 +18527,27 @@ check('AI agent: the ground rule settling the answer\'s own edits (an item lifte
   ok(r.before.ok && !r.before.notes.length && r.before.y === 0, 'a hand edit settling just after Send was told as news mid-answer: ' + JSON.stringify(r.before));
   noErrors(p);
 });
+
+check('assistant: each request carries the timing of the tool calls since the last reply (names, milliseconds, pictures) for the usage log', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, reqs = [];
+    let n = 0;
+    const ag = A.agentWith(async req => {
+      reqs.push(JSON.parse(JSON.stringify(req.timing)));
+      n++;
+      if (n === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'add_items', input: { items: [{ type: 'person', name: 'Tess', x: 0, z: 0 }] } }, { type: 'tool_use', id: 'l', name: 'look_through_camera', input: {} }] } };
+      if (n === 2) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'c', name: 'check_shot', input: {} }] } };
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Tess is in.' }] } };
+    }, { check: false });
+    const res = await ag.ask('add Tess');
+    return { ok: res.ok, reqs };
+  });
+  ok(r.ok && r.reqs.length === 3, 'three requests: ' + JSON.stringify(r));
+  const [a, b, c] = r.reqs;
+  ok(a.gap === null && Array.isArray(a.tools) && !a.tools.length, 'the first request has no tools or gap: ' + JSON.stringify(a));
+  ok(b.tools.length === 2 && b.tools[0].n === 'add_items' && b.tools[0].pic === 0 && b.tools[1].n === 'look_through_camera' && b.tools[1].pic === 1 && b.tools.every(t => Number.isInteger(t.ms) && t.ms >= 0)
+    && Number.isInteger(b.gap) && b.gap + 2 >= b.tools[0].ms + b.tools[1].ms, 'the second request times both calls (the look with its picture), and the gap covers them: ' + JSON.stringify(b));
+  ok(c.tools.length === 1 && c.tools[0].n === 'check_shot' && Number.isInteger(c.gap), 'the third request times only the call since the second reply: ' + JSON.stringify(c));
+  noErrors(p);
+});

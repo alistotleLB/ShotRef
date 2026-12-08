@@ -9,7 +9,8 @@
  *   shotref:ai-status          -> { hasKey, canStore }
  *   shotref:ai-set-key (key)   -> { ok, error? }      checks the key with one tiny request before keeping it
  *   shotref:ai-clear-key       -> { ok }               also stops any request still running (they answer code 'nokey')
- *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   events 'shotref:ai-event' { id, type: 'text', text } and
+ *   shotref:ai-send (id, req)  -> { ok, message? , error?, code? }   req.timing { tools: [{ n, ms, pic }], gap } (the agent's tool timing) goes
+ *                              to the usage log only, checked to numbers and tool names, never to Anthropic;   events 'shotref:ai-event' { id, type: 'text', text } and
  *                              { id, type: 'status', status: 'thinking' | 'tool' | 'writing', name? } while it streams; req.model one of MODELS;
  *                              { id, type: 'status', status: 'thought', name } the thinking's latest heading or sentence (see thoughtOf)
  *   shotref:ai-cancel (id)
@@ -149,7 +150,17 @@ function cleanRequest(req) {
   if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
   const model = Object.prototype.hasOwnProperty.call(MODELS, req.model) ? req.model : MODEL;
   const effort = EFFORTS.includes(req.effort) ? req.effort : 'high'; /* high unless asked (Settings, AI assistant, Effort; scripts/ai-effort.cjs compares) */
-  return { system, messages, tools, model, effort };
+  return { system, messages, tools, model, effort, timing: timingOf(req.timing, new Set(tools.map(t => t.name).concat('final_look'))) };
+}
+/* the agent's timing for the usage log: names of this request's own tools (or final_look; never a word the model made up) and whole
+   milliseconds (numbers only: a missing gap stays missing, never 0), anything else dropped; more: calls past the 60 listed */
+const ms = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.round(v), 3600000) : null);
+function timingOf(t, names) {
+  if (!t || typeof t !== 'object') return null;
+  const tools = (Array.isArray(t.tools) ? t.tools : []).slice(0, 60).filter(x => x && typeof x.n === 'string' && names.has(x.n) && ms(x.ms) != null)
+    .map(x => ({ n: x.n, ms: ms(x.ms), ...(Number.isInteger(x.pic) && x.pic > 0 ? { pic: Math.min(x.pic, 20) } : {}) }));
+  const gap = ms(t.gap), more = Number.isInteger(t.more) && t.more > 0 ? Math.min(t.more, 100000) : 0;
+  return tools.length || gap != null || more ? { tools, gap, more } : null;
 }
 
 const running = new Map(); /* id -> { stream, sender, why } (for cancel) */
@@ -201,7 +212,7 @@ async function send(sender, id, req) {
   let dog = null, stalled = false, entry = null, waited = 0;
   /* what the reply used so far, for a reply that ends in an error or a stop: billed all the same, so the chat counts it (audit E4).
      message_start gives the input side; message_delta the output so far; before that, the streamed characters give a floor */
-  let use = null, useOut = 0, chars = 0, served = null, firstAt = 0, tries = 0;
+  let use = null, useOut = 0, chars = 0, served = null, firstAt = 0, deltaAt = 0, tries = 0; /* firstAt: the first event; deltaAt: the first word of thinking, text or a tool's input */
   const t0 = Date.now();
   const sofar = () => {
     if (!use && !chars) return null;
@@ -209,7 +220,7 @@ async function send(sender, id, req) {
     u.output_tokens = Math.max(useOut, +u.output_tokens || 0, est);
     return u;
   };
-  const fail = (r, e) => { const u = sofar(); logUse({ id, model: body.model, served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, tries, code: r.code, usage: u, est: true, req: reqId(e) }); return u ? { ...r, usage: u, ...(served ? { model: served } : {}) } : r; };
+  const fail = (r, e) => { const u = sofar(); logUse({ id, model: body.model, served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, code: r.code, usage: u, est: true, req: reqId(e) }); return u ? { ...r, usage: u, ...(served ? { model: served } : {}) } : r; };
   try {
     watchSender(sender);
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
@@ -232,7 +243,7 @@ async function send(sender, id, req) {
       stream.on('streamEvent', ev => {
         if (ev && ev.type === 'message_start' && ev.message) { if (ev.message.usage) use = { ...ev.message.usage }; if (typeof ev.message.model === 'string') served = ev.message.model; }
         else if (ev && ev.type === 'message_delta' && ev.usage) { const o = +ev.usage.output_tokens; if (Number.isFinite(o)) useOut = Math.max(useOut, o); const d = {}; for (const [k, v] of Object.entries(ev.usage)) if (v != null && k !== 'output_tokens') d[k] = v; use = { ...(use || {}), ...d }; } /* a null in the delta never hides message_start's numbers */
-        else if (ev && ev.type === 'content_block_delta' && ev.delta) chars += String(ev.delta.text || ev.delta.thinking || ev.delta.partial_json || '').length;
+        else if (ev && ev.type === 'content_block_delta' && ev.delta) { const n = String(ev.delta.text || ev.delta.thinking || ev.delta.partial_json || '').length; chars += n; if (!deltaAt && n) deltaAt = Date.now(); } /* a word, not an empty or signature delta */
         if (ev && ev.type !== 'ping') { got = true; last = Date.now(); if (!firstAt) firstAt = last; if (warned) { warned = false; tell({ type: 'status', status: 'resumed' }); } else if (last - beat > 20000) { beat = last; tell({ type: 'beat' }); } } /* the page's own guard hears it is alive through long thinking or a big tool input */
         if (ev && ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'thinking_delta' && typeof ev.delta.thinking === 'string') {
           thinking = (thinking + ev.delta.thinking).slice(-40000); /* a whole block in practice: a cut would start mid-sentence */
@@ -253,7 +264,7 @@ async function send(sender, id, req) {
       });
       try {
         const m = await stream.finalMessage();
-        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, tries, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
+        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, delta: deltaAt ? deltaAt - t0 : null, timing: body.timing, tries, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
         return { ok: true, message: { id: m.id, model: typeof m.model === 'string' ? m.model : null, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } }; /* model: the one that answered (a fallback after a refusal may differ from the one asked for) */
       } catch (e) {
         clearInterval(dog);
@@ -292,10 +303,11 @@ function useNumbers(u) {
 let logChain = Promise.resolve();
 function logUse(r) {
   const line = JSON.stringify({ at: new Date().toISOString(), id: String(r.id || '').slice(0, 40), model: r.model || null, served: r.served && r.served !== r.model ? r.served : undefined,
-    effort: r.effort || null, ms: r.ms, first: r.first, tries: r.tries > 1 ? r.tries : undefined, stop: r.stop || undefined, code: r.code || undefined,
+    effort: r.effort || null, ms: r.ms, first: r.first, delta: r.delta != null ? r.delta : undefined, tries: r.tries > 1 ? r.tries : undefined, stop: r.stop || undefined, code: r.code || undefined,
     usage: useNumbers(r.usage), est: r.est && r.usage ? true : undefined,
     cleared: Array.isArray(r.cleared) && r.cleared.length ? r.cleared.map(x => ({ type: String(x && x.type || ''), tokens: +(x && x.cleared_input_tokens) || 0 })) : undefined,
-    req: typeof r.req === 'string' ? r.req.slice(0, 80) : undefined }) + '\n';
+    req: typeof r.req === 'string' ? r.req.slice(0, 80) : undefined,
+    tools: r.timing && r.timing.tools.length ? r.timing.tools : undefined, gap: r.timing && r.timing.gap != null ? r.timing.gap : undefined, more: r.timing && r.timing.more ? r.timing.more : undefined }) + '\n';
   logChain = logChain.then(async () => {
     const f = logFile();
     try { const st = await fs.promises.stat(f); if (st.size > LOG_MAX) { const lines = (await fs.promises.readFile(f, 'utf8')).split('\n').filter(Boolean); await fs.promises.writeFile(f, lines.slice(Math.floor(lines.length / 2)).join('\n') + '\n'); } } catch (e) { /* none yet */ }

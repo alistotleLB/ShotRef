@@ -883,7 +883,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         return { on: (ev, cb) => { if (ev === 'text') cbs.push(cb); if (ev === 'streamEvent') evs.push(cb); }, abort: () => {}, finalMessage: async () => {
           for (const b of msg.content) {
             for (const cb of evs) cb({ type: 'content_block_start', content_block: b.type === 'tool_use' ? { type: 'tool_use', name: b.name } : { type: b.type } });
-            if (b.type === 'text') for (const cb of cbs) cb(b.text);
+            if (b.type === 'text') { for (const cb of evs) cb({ type: 'content_block_delta', delta: { type: 'text_delta', text: b.text } }); for (const cb of cbs) cb(b.text); }
             await new Promise(r => setTimeout(r, mode.slow || 30));
           }
           await new Promise(r => setTimeout(r, 30)); return msg; } }; /* words and block starts arrive while it streams, as with the real API */
@@ -1345,11 +1345,12 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const r = await page.evaluate(async () => { const m = [{ role: 'user', content: 'a secret scene' }];
       const a = await window.shotrefDesktop.ai.send('s1', { system: 's', messages: m, tools: [] });
       const b = await window.shotrefDesktop.ai.send('s2', { system: 's', messages: m, tools: [] });
-      const c = await window.shotrefDesktop.ai.send('s3', { system: 's', messages: m, tools: [] });
-      return { a, b, c }; });
+      const c = await window.shotrefDesktop.ai.send('s3', { system: 's', messages: m, tools: [{ name: 'look_through_camera', description: '', input_schema: { type: 'object' } }], timing: { more: 3, tools: [{ n: 'look_through_camera', ms: 812.4, pic: 1 }, { n: 'a secret scene', ms: 5 }, { n: 'move_anna_to_door', ms: 4 }, { n: 'look_through_camera', ms: null }, { n: 'look_through_camera', ms: '7' }, { n: 'add_items', ms: 'x' }, { n: 'final_look', ms: 300, pic: 1 }], gap: 950.6 } });
+      const d = await window.shotrefDesktop.ai.send('s4', { system: 's', messages: m, tools: [], timing: { tools: [], gap: null } }); /* an answer's first request */
+      return { a, b, c, d }; });
     ok(!r.a.ok && r.a.code === 'busy' && r.a.usage && r.a.usage.input_tokens === 5000, 'an error inside the stream: ' + JSON.stringify(r.a));
     ok(!r.b.ok && r.b.code === 'model' && /Settings/.test(r.b.error), 'a model the key cannot use: ' + JSON.stringify(r.b));
-    ok(r.c.ok, 'the next request: ' + JSON.stringify(r.c).slice(0, 200));
+    ok(r.c.ok && r.d.ok, 'the next requests: ' + JSON.stringify([r.c, r.d]).slice(0, 300));
     /* in the chat: the model card sends the person to Settings */
     await app.evaluate(AI_STUB, { errs: { all: { status: 404, message: 'model: claude-made-up' } } });
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
@@ -1361,8 +1362,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const file = path.join(userData, 'shotref-ai-usage.jsonl');
     const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
     const lines = raw.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-    ok(lines.length >= 3 && lines[0].code === 'busy' && lines[0].usage && lines[0].usage.input_tokens === 5000 && lines[1].code === 'model' && lines[2].stop === 'end_turn', 'the usage log: ' + raw.slice(0, 600));
-    ok(!/secret scene|sk-ant/.test(raw), 'the usage log holds words of the chat or the key');
+    ok(lines.length >= 4 && lines[0].code === 'busy' && lines[0].usage && lines[0].usage.input_tokens === 5000 && lines[1].code === 'model' && lines[2].stop === 'end_turn', 'the usage log: ' + raw.slice(0, 600));
+    ok(!/secret scene|move_anna|sk-ant/.test(raw), 'the usage log holds words of the chat, a made-up tool name or the key');
+    /* the agent's tool timing: tool names and whole milliseconds only, logged with the request that carried it, never sent to Anthropic;
+       and the time to the first word (delta) next to the time to the first event (first) */
+    const l3 = lines[2];
+    ok(JSON.stringify(l3.tools) === '[{"n":"look_through_camera","ms":812,"pic":1},{"n":"final_look","ms":300,"pic":1}]' && l3.gap === 951 && l3.more === 3 && Number.isFinite(l3.delta) && l3.delta >= l3.first, 'the tool timing in the usage log: ' + JSON.stringify(l3));
+    ok(lines[3].stop === 'end_turn' && !('gap' in lines[3]) && !('tools' in lines[3]), 'a first request (no reply before it) logs no gap: ' + JSON.stringify(lines[3]));
+    ok(await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').every(c => !/"timing"|"gap"|move_anna|812/.test(JSON.stringify(c[1])))), 'the timing went to Anthropic');
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });

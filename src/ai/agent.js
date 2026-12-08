@@ -16,6 +16,9 @@
  *   agent.reset()              a new conversation (a reply still on its way to the old one is dropped)
  *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
  *   agent.cost                 dollars this chat has cost so far (null until a reply reported its usage)
+ *   timing: each request carries { tools: [{ n, ms, pic }], gap } for the usage log (numbers and tool names only): how long each tool
+ *                              call since the last reply took inside ShotRef (renders included; pic: the pictures it returned; the
+ *                              final check's picture is "final_look"), and gap, the milliseconds from that reply to this request
  *
  * send(request, onText) is platform.ai.send: { system, messages, tools } -> { ok, message: { content, stop_reason, stop_details, usage } }.
  * Assistant content goes back exactly as it came (thinking blocks included); every tool_use gets its tool_result in one user message.
@@ -44,6 +47,9 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
 const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'get_prompt']);
 /* changes that leave the shot's picture as it was (grouping, a picture for the film strip, a name): no final look for them alone */
 const UNSEEN = { group_items: 1, take_picture: 1 };
+/* milliseconds, for the tool timing in the usage log */
+const clock = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+const picsIn = c => (Array.isArray(c) ? c.filter(b => b && b.type === 'image').length : 0);
 const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
 
 export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost }) {
@@ -129,6 +135,8 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     let unseen = false; /* the shot's picture changed after the model's last look (or it changed and was never looked at) */
     let pend = null; /* the tool calls of the reply being worked through ({ msg, uses, results }), so an error still answers each */
     const steps = []; /* the undo steps this answer made (one per round that changed something), squashed into one at the end */
+    let toolLog = [], toolMore = 0, replyAt = null; /* the tool calls timed since the last reply (past 60 only counted), and when it came (for the next request's timing) */
+    const timed = (n, t0, content) => { if (toolLog.length < 60) toolLog.push({ n, ms: Math.round(clock() - t0), pic: picsIn(content) }); else toolMore++; };
     const before = engine.step();
     /* what each reply cost (an estimate from its usage, at the prices of the model that answered: a fallback's after a refusal) */
     const pay = res => {
@@ -173,8 +181,10 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         const hand = []; /* this round's hand edits ([before, after] scene texts): the model hears about them in this round's message */
         const watch = from => { const now = sceneText(); if (now !== from) hand.push([from, now]); };
         const sent = sceneText();
-        const res = await send({ system, messages: msgs, tools, ...(convModel ? { model: convModel } : {}), ...(convEffort ? { effort: convEffort } : {}) }, d => { if (!live()) return; said += d; if (onText) try { onText(d); } catch (e) { console.error(e); } }, ev => { if (ev && ev.status) status(ev.status, ev.name); });
+        const timing = { tools: toolLog, gap: replyAt == null ? null : Math.round(clock() - replyAt), ...(toolMore ? { more: toolMore } : {}) }; toolLog = []; toolMore = 0;
+        const res = await send({ system, messages: msgs, tools, ...(convModel ? { model: convModel } : {}), ...(convEffort ? { effort: convEffort } : {}), timing }, d => { if (!live()) return; said += d; if (onText) try { onText(d); } catch (e) { console.error(e); } }, ev => { if (ev && ev.status) status(ev.status, ev.name); });
         pay(res);
+        replyAt = clock();
         if (live() && res && res.ok && !stopping) watch(sent); /* changed by the person while the model was thinking (a stopped answer has no next round to tell) */
         if (!live()) return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); /* a new chat began meanwhile */
         if (!res || !res.ok) { unsend(); return out({ ok: false, code: res && res.code || 'other', error: res && res.error || 'No answer.', text: said, built, ...(res && res.retryable ? { retryable: true } : {}), ...(res && res.wait ? { wait: res.wait } : {}) }); }
@@ -225,7 +235,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           let pic = null;
           if (can && finalLook && unseen && live() && !stopping) {
             checked = true; status('checking');
-            let cutoff = null;
+            let cutoff = null; const f0 = clock();
             try {
               const r = await Promise.race([engine.run('look_through_camera', { strip: true }), new Promise(res => { cutoff = setTimeout(() => res(null), stepLimit); })]);
               /* the picture and its frame list only: the strip's own scan report would bring back problems the shot had before this answer (a tilt
@@ -234,7 +244,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
               if (im) { const at = String(r.text).indexOf('\nThe shot over time'); const c = [{ type: 'text', text: at >= 0 ? String(r.text).slice(at + 1) : 'The shot over time:' }, im];
                 const had = pictures(msgs.concat([{ content: c }])); if (had.n <= MAX_PICTURES && had.bytes <= MAX_PICTURE_BYTES) pic = c; else bill.blind = true; }
               if (!r && engine.cancelSlow) engine.cancelSlow(); /* given up: the strip renders nothing later */
-            } catch (e) { console.error('ShotRef AI: the final look failed', e); } finally { clearTimeout(cutoff); }
+            } catch (e) { console.error('ShotRef AI: the final look failed', e); } finally { clearTimeout(cutoff); timed('final_look', f0, pic); } /* failed or given up too; pic: the picture it sends, if any */
             if (!live()) return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); /* a new chat began meanwhile */
             if (stopping) { /* stopped meanwhile: the finished answer stands as it is, with what the measuring found */
               pic = null;
@@ -278,6 +288,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           status('running', u.name);
           const look = u.name === 'look_through_camera';
           if (look && ++looks > MAX_LOOKS) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: you have looked ' + MAX_LOOKS + ' times in this answer. Finish with what you have, and say what still looks off.', is_error: true }); continue; }
+          const t0 = clock();
           const run = engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
           let r = run;
           if (run && typeof run.then === 'function') {
@@ -328,6 +339,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           const had = pictures(msgs.concat([{ content: results }, { content }]));
           if (Array.isArray(content) && content.some(b => b && b.type === 'image') && (had.n > MAX_PICTURES || had.bytes > MAX_PICTURE_BYTES)) { content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]); bill.blind = true; }
           results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
+          timed(u.name, t0, content); /* the call and its picture, if any */
           if ((look || shown) && r.ok && Array.isArray(content) && content.some(b => b && b.type === 'image')) unseen = false; /* it has seen the shot as it is now */
         }
         pushNote(results.concat(handBlock(hand)), hand.length ? HAND_SAYS : null); /* tool results first, then what the person changed, then ShotRef's word on it */
