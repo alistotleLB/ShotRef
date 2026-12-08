@@ -58,7 +58,7 @@ const ARRANGE = {
     radius: { type: 'number', description: 'around: a circle, metres from the middle to the items (needed with at). scatter: the area\'s radius (default from the count).' },
     arc: { type: 'number', description: 'around: degrees of the way round (default 360; 180 a semicircle).' },
     toward: { anyOf: [SIDE_WORD, { type: 'number' }], description: 'around: where the middle of the arc lies from the middle (default farther: open to the camera), a side word or a heading.' },
-    facing: { anyOf: [{ type: 'string' }, { type: 'number' }], description: 'in (to the middle or the edge: default for around), out, camera (default for the rest), along (down the row: parked cars), an item, or a heading.' },
+    facing: { anyOf: [{ type: 'string' }, { type: 'number' }], description: 'in (to the middle or the edge: default for around), out, along (down the row: the default for vehicles in a row), camera (the default for the rest), or a heading. Not an item this call places.' },
     loose: { type: 'number', description: '0 (exact) to 1: people off the line and turned a little, natural.' },
   },
   required: ['shape'],

@@ -453,7 +453,6 @@ export function createEngine(host) {
   const SIDE_WORDS = { front: 'in front of', back: 'behind', left: 'on the left of', right: 'on the right of', 'front-left': 'in front and to the left of', 'front-right': 'in front and to the right of',
     'back-left': 'behind and to the left of', 'back-right': 'behind and to the right of', 'screen-left': 'screen left of', 'screen-right': 'screen right of', nearer: 'nearer the camera than', farther: 'farther from the camera than', on: 'on' };
   const cam0 = () => host.camAt ? host.camAt() : null;
-  const xz = p => [p[0], p[1]];
   /* how an item turns: facing is an item (it faces that item's middle), "camera", a heading, or with a reference "same" / "away", and in an
      arrangement "in", "out" or "along". -> fn(mid, ctx) -> yaw | null, or null when it keeps its turn. ctx: { ref, n, u } */
   function facer(facing, self, ctx = {}) {
@@ -473,6 +472,7 @@ export function createEngine(host) {
     }
     const t = find(facing, 'item to face');
     if (t === self) bad(self.name + ' cannot face itself.');
+    if (ctx.objs && ctx.objs.includes(t)) bad(t.name + ' is placed by this same arrangement, so it has no place to face yet: use around (facing in) for people who face each other, or turn them in a later call.');
     const at = fpOf(t).c;
     return mid => ARR.faceYaw(mid, at);
   }
@@ -494,16 +494,17 @@ export function createEngine(host) {
     const me = fpOf(o), yaw0 = fin(it.turn) ? yawOf(it.turn) : me.yaw, cam = cam0();
     if (!rel && !btw) { /* facing alone: it turns where it stands (or at the x and z given) */
       const w = host.worldPose(o, 0), p = [it.x != null ? it.x : w.p[0], it.z != null ? it.z : w.p[2]];
-      const y = facer(it.facing, o)(p); if (y == null) return { turn: me.yaw, words: '' };
+      const y = facer(it.facing, o)(p); if (y == null) return { words: '' };
       return { turn: r4(y), words: ', turned to face ' + facingWords(it.facing) };
     }
     let r, words;
     if (rel) {
       const ref = find(it.next_to, 'item to place it by'); if (ref === o) bad(o.name + ' cannot be placed by itself.');
-      const side = it.side == null ? 'front' : typeof it.side === 'string' ? it.side.trim().toLowerCase() : bad('side is a word such as front, behind or screen-left.');
+      const side = it.side == null ? 'front' : typeof it.side === 'string' ? it.side.trim().toLowerCase() : bad('side is a word such as front, back or screen-left.');
       const gap = dist(it.gap, 'gap', -5, 50), off = dist(it.offset, 'offset', -50, 50), F = fpOf(ref);
       if (side === 'on' && gap != null) bad('gap is not used with side "on".');
       if (side === 'on' && it.y != null) bad('side "on" puts it on the top: leave y out.');
+      if (side === 'on' && o.type === 'person' && !(host.groundOn && !host.groundOn()) && !['plane', 'road', 'stairs'].includes(ref.type)) bad('People stand only on the floor, floor tiles, roads and stairs, so ' + o.name + ' would drop through ' + ref.name + ': put them beside it, or make the raised floor from a floor tile (plane) with y.');
       r = ARR.placeBy({ item: me, yaw0, face: facer(it.facing, o, { ref: F }), cam, ref: F, side, gap: gap == null ? 0.3 : gap, offset: off || 0 });
       if (r.err) bad(r.err + '.');
       if (side === 'on') r.y = F.y1;
@@ -516,22 +517,28 @@ export function createEngine(host) {
       words = ': between ' + a.name + ' and ' + b.name;
     }
     if (it.facing != null) words += ', facing ' + facingWords(it.facing);
-    return { x: r4(r.p[0]), z: r4(r.p[1]), y: r.y != null ? r4(r.y) : undefined, turn: r4(r.yaw), words };
+    return { x: r4(r.p[0]), z: r4(r.p[1]), y: r.y != null ? r4(r.y) : undefined, turn: it.facing != null || fin(it.turn) ? r4(r.yaw) : undefined, words };
   }
   /* arrange: the call's items (objs, with the fields each gave: its own turn or facing wins) in a row, a grid, round something or scattered.
      -> [{ x, z, turn }] in list order (world, at 0 s) and the words for the answer */
   const SHAPES = ['row', 'grid', 'around', 'scatter'];
+  const LOOK_KEYS = ['name', 'color', 'scale', 'body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at', 'convertible', 'police', 'light'];
   function arrangeAll(objs, its, a) {
     if (!isObj(a)) bad('arrange is { shape, ... }.');
     const shape = a.shape;
     if (!SHAPES.includes(shape)) bad('arrange shape is row, grid, around or scatter.');
     if (objs.length < 2) bad('arrange needs two items or more; place one item with next_to.');
-    its.forEach((it, i) => { for (const k of ['x', 'z', 'next_to', 'between']) if (it[k] != null) bad('With arrange, leave ' + k + ' out of each item (' + objs[i].name + '): the arrangement places them.'); if (it.facing != null && it.turn != null) bad('Give turn or facing, not both (' + objs[i].name + ').'); });
+    its.forEach((it, i) => { for (const k of ['x', 'z', 'next_to', 'between', 'side', 'gap', 'offset']) if (it[k] != null) bad('With arrange, leave ' + k + ' out of each item (' + objs[i].name + '): the arrangement places them.'); if (it.facing != null && it.turn != null) bad('Give turn or facing, not both (' + objs[i].name + ').'); });
     const known = ['shape', 'next_to', 'side', 'gap', 'offset', 'at', 'direction', 'spacing', 'rows', 'radius', 'arc', 'toward', 'facing', 'loose'];
     for (const k of Object.keys(a)) if (!known.includes(k)) bad('arrange has no field "' + k + '". Fields: ' + known.join(', ') + '.');
     const only = (k, shapes) => { if (a[k] != null && !shapes.includes(shape)) bad(k + ' is for ' + shapes.join(' and ') + ' arrangements.'); };
     only('rows', ['grid']); only('direction', ['row', 'grid']); only('arc', ['around']); only('toward', ['around']); only('offset', ['row', 'grid']); only('side', ['row', 'grid', 'scatter']);
+    only('radius', ['around', 'scatter']); only('spacing', ['row', 'grid', 'scatter']);
     if ((a.next_to != null) === (a.at != null)) bad('Give arrange next_to (an item) or at ([x, z]), one of them.');
+    if (a.at != null) for (const k of ['side', 'gap', 'offset']) if (a[k] != null) bad(k + ' goes with next_to (the item they are arranged by), not at.');
+    /* an item and what it rides on, both moved here, would move the rider twice */
+    const up = o => { const out = []; let q = o, n = 0; while (q && q.parent && n++ < 20) { q = S().objects.find(x => x.id === q.parent); if (q) out.push(q); } return out; };
+    for (const o of objs) { const c = up(o).find(q => objs.includes(q)); if (c) bad(o.name + ' rides with ' + c.name + ': arrange one of them, and the other comes along.'); }
     host.commitViews();
     const cam = cam0(), me = objs.map(fpOf);
     let ref = null, refO = null, C;
@@ -545,10 +552,12 @@ export function createEngine(host) {
     let spacing = a.spacing == null ? [sp0, sp0] : fin(a.spacing) && a.spacing >= -1 && a.spacing <= 50 ? [a.spacing, a.spacing]
       : Array.isArray(a.spacing) && a.spacing.length === 2 && a.spacing.every(v => fin(v) && v >= -1 && v <= 50) && shape === 'grid' ? a.spacing.slice() : bad('spacing is clear metres between neighbours (-1 to 50)' + (shape === 'grid' ? ', or [across, between rows]' : '') + '.');
     const loose = a.loose == null ? 0 : fin(a.loose) && a.loose >= 0 && a.loose <= 1 ? a.loose : bad('loose is 0 (exact) to 1 (very loose).');
-    const rnd = ARR.rng(ARR.seedOf(JSON.stringify(a) + '|' + objs.map(o => o.type + (o.opts && o.opts.kit || '')).join(',')));
+    const seed = ARR.seedOf(JSON.stringify(a) + '|' + objs.map(o => o.type + (o.opts && o.opts.kit || '')).join(',')), rnd = ARR.rng(seed + 1);
     const yaw0s = its.map((it, i) => fin(it.turn) ? yawOf(it.turn) : me[i].yaw);
-    const shared = facer(a.facing != null ? a.facing : shape === 'around' ? 'in' : 'camera', null, { ref, arrange: true });
-    const fns = its.map((it, i) => it.facing != null ? facer(it.facing, objs[i], { ref, arrange: true }) : fin(it.turn) ? (() => yawOf(it.turn)) : shared);
+    /* parked vehicles in a row face along it; otherwise people and things face the camera, and round something they face in */
+    const dflt = shape === 'around' ? 'in' : (shape === 'row' || shape === 'grid') && objs.every(o => host.isVehicle(o)) ? 'along' : 'camera';
+    const shared = facer(a.facing != null ? a.facing : dflt, null, { ref, arrange: true, objs });
+    const fns = its.map((it, i) => it.facing != null ? facer(it.facing, objs[i], { ref, arrange: true, objs }) : fin(it.turn) ? (() => yawOf(it.turn)) : shared);
     const face = (i, mid, ctx) => fns[i](mid, ctx);
     const items = me.map(F => ({ hw: F.hw, hd: F.hd, ox: F.ox, oz: F.oz }));
     let list, words;
@@ -565,10 +574,11 @@ export function createEngine(host) {
       const tw = a.toward == null ? 'farther' : a.toward;
       let toward;
       if (fin(tw)) toward = yawOf(tw);
-      else { const d = typeof tw === 'string' ? ARR.sideDir(tw.trim().toLowerCase(), ref || { c: C, yaw: 0 }, cam) : 'toward is a side word or a heading';
+      else { let d = typeof tw === 'string' ? ARR.sideDir(tw.trim().toLowerCase(), ref || { c: C, yaw: 0 }, cam) : 'toward is a side word or a heading';
+        if (typeof d === 'string' && a.toward == null) d = ARR.dirOf(ref ? ref.yaw + 180 : 180); /* the default under a camera straight overhead: the back */
         if (typeof d === 'string') bad(d + '.'); if (!ref && ARR.OWN_SIDES[tw.trim().toLowerCase()] != null) bad('Round a point, toward is screen-left, screen-right, nearer, farther or a heading (a point has no sides of its own).'); toward = ARR.headingOf(d); }
       if (gap != null && radius != null) bad('Give gap (clear of its edge, following its outline) or radius (a circle), not both.');
-      list = ARR.around({ items, ref, at: C, radius, gap: gap == null ? 0.3 : gap, arc, toward, yaw0s, face });
+      list = ARR.around({ items, ref, at: C, radius, gap: gap == null ? 0.3 : gap, arc, toward, cam, yaw0s, face });
       if (list.err) bad(list.err + '.');
       words = (arc >= 359.99 ? 'all round ' : 'round ' + fmt(Math.round(arc)) + ' degrees of ') + nm + (radius != null ? ' on a circle of ' + fmt(radius) + ' m' : ', ' + fmt(gap == null ? 0.3 : gap) + ' m clear of its edges');
     } else {
@@ -576,13 +586,15 @@ export function createEngine(host) {
       const R = radius != null ? radius : Math.max(0.8, Math.sqrt(objs.length * d * d / Math.PI) * 1.15);
       let mid = C;
       if (ref) { const n = ARR.sideDir(side, ref, cam); if (typeof n === 'string') bad(n + '.'); const dd = ARR.support(ref, n) + (gap == null ? 0.3 : gap) + R; mid = [C[0] + n[0] * dd, C[1] + n[1] * dd]; }
-      list = ARR.scatter({ items, at: mid, radius: R, spacing: Math.max(0, spacing[0]), rnd, yaw0s, face });
-      words = 'scattered over a round area ' + fmt(Math.round(R * 20) / 10) + ' m across' + (ref ? ' ' + SIDE_WORDS[side] + ' ' + nm : ' round ' + nm);
+      const sc = ARR.scatter({ items, at: mid, radius: R, grow: radius == null, spacing: Math.max(0, spacing[0]), seed, rngOf: ARR.rng, yaw0s, face });
+      list = sc.list;
+      words = 'scattered over a round area ' + fmt(Math.round(sc.radius * 20) / 10) + ' m across' + (ref ? ' ' + SIDE_WORDS[side] + ' ' + nm : ' round ' + nm)
+        + (sc.clear < Math.max(0, spacing[0]) - 0.01 ? ' (the closest two are ' + fmt(Math.round(Math.max(0, sc.clear) * 100) / 100) + ' m apart: a larger radius gives them more room)' : '');
     }
     if (list.err) bad(list.err + '.');
     if (loose) {
       const step = Math.max(0.3, spacing[0]) + 2 * items.reduce((s, it) => s + Math.min(it.hw, it.hd), 0) / items.length;
-      list = ARR.loosen(list, items, loose, step, rnd);
+      list = ARR.loosen(list, items, loose, step, rnd, its.map(it => it.facing != null || fin(it.turn)));
       words += ', loosely';
     }
     for (const x of list) place(x.p[0], x.p[1]);
@@ -596,7 +608,8 @@ export function createEngine(host) {
     host.commitViews();
     const all = S().objects.filter(o => o.type !== 'mark' && o.visible !== false).map(o => ({ o, F: fpOf(o) })).filter(x => x.F.y1 - x.F.y0 >= 0.25);
     const mine = new Set(placed.map(o => o.id)), seen = new Set(), out = [];
-    const tied = (a, b) => a.parent === b.id || b.parent === a.id || (a.opts && a.opts.seated === b.id) || (b.opts && b.opts.seated === a.id);
+    const chain = o => { const ids = new Set(); let q = o, n = 0; while (q && q.parent && n++ < 20) { ids.add(q.parent); q = S().objects.find(x => x.id === q.parent); } return ids; };
+    const tied = (a, b) => chain(a).has(b.id) || chain(b).has(a.id) || (a.opts && a.opts.seated === b.id) || (b.opts && b.opts.seated === a.id);
     for (const A of all) {
       if (!mine.has(A.o.id)) continue;
       for (const B of all) {
@@ -646,7 +659,7 @@ export function createEngine(host) {
         const rp = arrange != null ? null : relPlace(o, it); /* after the look: a person's height and a scale change the footprint */
         if (rp) {
           if (rp.x != null) { const p = place(rp.x, rp.z, rp.y != null ? rp.y : it.y); if (rp.y == null && it.y == null) p[1] = 0; o.base.p = p; }
-          o.base.r = [0, yawOf(rp.turn), 0];
+          if (rp.turn != null) o.base.r = [0, yawOf(rp.turn), 0];
         }
         made.push({ o, words: rp ? rp.words : null });
       }
@@ -669,8 +682,12 @@ export function createEngine(host) {
         const objs = items.map(it => { if (!isObj(it)) bad('Each item must be an object.'); const o = find(it.id); if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.'); return o; });
         if (new Set(objs).size !== objs.length) bad('An item is listed twice in the arrangement.');
         objs.forEach(standUp);
+        objs.forEach((o, i) => applyLook(o, items[i])); /* a new size, body or height first: the arrangement measures them as they will be */
         const A = arrangeAll(objs, items, arrange);
-        items = items.map((it, i) => { const { facing, ...rest } = it; void facing; return { ...rest, x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true }; });
+        items = items.map((it, i) => {
+          const rest = {}; for (const k of Object.keys(it)) if (k !== 'facing' && !LOOK_KEYS.includes(k)) rest[k] = it[k];
+          return { ...rest, x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true, faced: it.facing != null || arrange.facing != null };
+        });
         head = ' Arranged in ' + A.words + '.';
       }
       for (const it of items) {
@@ -679,6 +696,7 @@ export function createEngine(host) {
         if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
         const moves = it.x != null || it.z != null || it.next_to != null || it.between != null;
         if (moves) standUp(o); /* moved somewhere else: they get up first (a seated person can only sit where the seat is) */
+        applyLook(o, it); /* before placing: a new size, body or height changes the footprint */
         const rp = relPlace(o, it); /* next_to, between, facing: worked out into a place and a turn in the world */
         const X = rp && rp.x != null ? rp.x : it.x, Z = rp && rp.x != null ? rp.z : it.z, TURN = rp ? rp.turn : it.turn, onY = rp && rp.y != null ? rp.y : null;
         if (X != null || Z != null || it.y != null || onY != null || fin(TURN)) {
@@ -692,9 +710,12 @@ export function createEngine(host) {
           if (it.y != null) o.opts.free = true;
         }
         if (it.visible != null) o.visible = !!it.visible;
-        applyLook(o, it);
+        /* facing asked of something steered by its path: it keeps that turn along the path (face_travel in this call still decides) */
+        const steer = (it.facing != null || it.faced === true) && o.keys.length > 1 && o.opts.faceTravel && it.face_travel == null;
+        if (steer) o.opts.faceTravel = false;
         const notes = moveFields(o, it); /* after the place and the pose: riding, the floor, turning and speeds */
-        if (X != null || Z != null || fin(TURN)) placed.push(o);
+        if (steer) notes.push('it keeps that turn along its path now (face_travel false; true turns it along the path again)');
+        if (X != null || Z != null || it.y != null || onY != null || fin(TURN)) placed.push(o);
         if (rp || it.arranged === true) { const w = host.worldPose(o, 0); notes.unshift('now at ' + where(w.p) + ', turn ' + fmt(r4(w.r[1])) + (rp ? rp.words : '')); }
         dirty = true; out.push(o.name); if (notes.length) said.push(o.name + ': ' + notes.join('; ') + '.');
       }

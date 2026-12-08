@@ -15,8 +15,8 @@
  *   originOf(it, yaw, mid) -> [x, z]                    the origin that puts the item's middle at mid
  *   placeBy(o)                                          one item by another (side, gap, offset), between two, or on top
  *   row(o), around(o), scatter(o)                       arrangements: [{ p: [x, z] (origin), yaw }] in list order
- *   loosen(list, loose, step, rnd)                      a natural irregularity (in place)
- *   overlap(A, B) -> metres                             how deep two footprints overlap (0 when apart)
+ *   loosen(list, items, loose, step, rnd, keep)        a natural irregularity (a given turn kept)
+ *   overlap(A, B) -> metres                             how far apart two footprints must move to stop overlapping (0 when apart)
  *   seedOf(text), rng(seed)                             a fixed random for the same input
  */
 
@@ -102,12 +102,27 @@ export function placeBy(o) {
   return { p: originOf(item, r.yaw, r.mid), yaw: r.yaw, mid: r.mid, n };
 }
 
+/* the facing is worked out from the places and the places from the facing (a turned box reaches further one way): up to four passes,
+   then the places are laid out once more for the turns they end with, so every place matches its turn */
+function relax(n, yaw0s, layout, face) {
+  let yaws = yaw0s.slice(), mids = layout(yaws);
+  for (let pass = 0; pass < 4; pass++) {
+    const next = mids.map((m, i) => { const y = face(i, m.mid, m.ctx); return y == null ? yaws[i] : y; });
+    const moved = next.some((y, i) => Math.abs(wrap(y - yaws[i])) > 0.05); yaws = next;
+    mids = layout(yaws);
+    if (!moved) break;
+  }
+  return mids.map((m, i) => ({ yaw: yaws[i], mid: m.mid }));
+}
+
 /* a row, or a grid of rows. o: { items, ref?, side, gap, offset, at?, dir? (heading the row runs along), spacing: [across, between rows],
    rows, cam, yaw0s, face(i, mid, ctx) -> yaw | null } with ctx { u: along the row, n: out from what it lines (or towards the camera) }.
-   Each row runs left to right as the camera sees it, centred; the first row is the nearest to the item it lines (or to the camera).
-   -> [{ p, yaw, mid }] | { err } */
+   Each row runs left to right as the camera sees it, centred; the front rows take one more when the count doesn't divide. Lining an item,
+   every item's near edge is gap from it and the rows stack out from it; round a point the first row runs through it and the rest stack
+   away from the camera. -> [{ p, yaw, mid }] | { err } */
 export function row(o) {
-  const N = o.items.length, R = Math.max(1, Math.min(N, o.rows || 1)), C = Math.ceil(N / R), [sx, sz] = o.spacing;
+  const N = o.items.length, R = Math.max(1, Math.min(N, o.rows || 1)), [sx, sz] = o.spacing;
+  const sizes = []; for (let r = 0; r < R; r++) sizes.push(Math.floor(N / R) + (r < N % R ? 1 : 0));
   let n, u, base, C0;
   if (o.ref) {
     n = sideDir(o.side, o.ref, o.cam); if (typeof n === 'string') return { err: n };
@@ -120,121 +135,135 @@ export function row(o) {
     base = 0;
   }
   const off = o.offset || 0, ctx = { u, n };
-  let yaws = o.items.map((_, i) => o.yaw0s[i]), out = null;
-  for (let pass = 0; pass < 3; pass++) {
-    out = [];
-    let depth = o.ref ? base : 0; /* the near edge of this row along n */
+  const layout = yaws => {
+    const out = [];
+    let depth = base, k0 = 0;
     for (let r = 0; r < R; r++) {
-      const ids = []; for (let k = r * C; k < Math.min(N, (r + 1) * C); k++) ids.push(k);
+      const ids = []; for (let k = k0; k < k0 + sizes[r]; k++) ids.push(k); k0 += sizes[r];
       const F = ids.map(i => fp(o.items[i], yaws[i], [0, 0]));
       const wide = F.map(f => support(f, u)), deep = F.map(f => support(f, n)), half = Math.max(...deep);
       const L = wide.reduce((a, w) => a + 2 * w, 0) + sx * (ids.length - 1);
-      /* lining an item, the rows stack out from it; round a point, the first row runs through it and the rest stack away from the camera */
       if (!o.ref && r === 0) depth = -half;
-      const lat = o.ref ? depth + half : -(depth + half);
       let cur = -L / 2;
       ids.forEach((i, k) => {
         const a = cur + wide[k]; cur += 2 * wide[k] + sx;
-        const mid = [C0[0] + u[0] * (a + off) + n[0] * lat, C0[1] + u[1] * (a + off) + n[1] * lat];
-        out[i] = { mid };
+        const lat = o.ref ? depth + deep[k] : -(depth + half);
+        out[i] = { mid: [C0[0] + u[0] * (a + off) + n[0] * lat, C0[1] + u[1] * (a + off) + n[1] * lat], ctx };
       });
       depth += 2 * half + sz;
     }
-    const next = out.map((x, i) => { const y = o.face(i, x.mid, ctx); return y == null ? yaws[i] : y; });
-    const moved = next.some((y, i) => Math.abs(wrap(y - yaws[i])) > 0.05); yaws = next;
-    if (!moved) break;
-  }
-  return out.map((x, i) => ({ p: originOf(o.items[i], yaws[i], x.mid), yaw: yaws[i], mid: x.mid }));
+    return out;
+  };
+  return relax(N, o.yaw0s, layout, o.face).map((x, i) => ({ p: originOf(o.items[i], x.yaw, x.mid), yaw: x.yaw, mid: x.mid }));
 }
 
-/* round an item's outline (ref, gap: each side gets people in proportion to its length, spread evenly along it), or a circle of radius
-   round ref's middle or at. arc: degrees of the way round; toward: the heading from the middle to the arc's middle.
-   o: { items, ref?, at?, radius?, gap, arc, toward, yaw0s, face(i, mid, ctx) } with ctx { n: out from the middle (or the edge), C }
-   -> [{ p, yaw, mid }] | { err } */
+/* the part of a straight edge (points c + t * a, a from -half to half) whose direction from the middle C lies within arc of tw */
+function clipEdge(C, c, t, half, tw, arc) {
+  if (arc >= 359.99) return [-half, half];
+  let a0 = null, a1 = null;
+  for (let k = 0; k <= 200; k++) {
+    const a = -half + 2 * half * k / 200, q = [c[0] + t[0] * a - C[0], c[1] + t[1] * a - C[1]];
+    if (Math.abs(wrap(headingOf(q) - tw)) <= arc / 2 + 1e-6) { if (a0 == null) a0 = a; a1 = a; }
+  }
+  return a0 == null ? null : [a0, a1];
+}
+
+/* round an item's outline (ref, gap) or a circle of radius round ref's middle or at. arc: degrees of the way round; toward: the heading
+   from the middle to the arc's middle. On the outline, the sides whose middle lies within the arc are used (a narrow arc that holds no
+   side's middle uses the parts of the sides it does hold), each clipped to the arc and given items in proportion to its length, spread
+   evenly along it, facing straight in. On a circle, an open arc runs end to end (never closer than a full ring would put them).
+   An open arc fills left to right as the camera sees it. o: { items, ref?, at?, radius?, gap, arc, toward, cam, yaw0s, face(i, mid, ctx) }
+   with ctx { n: out from the middle (or the edge), C } -> [{ p, yaw, mid }] | { err } */
 export function around(o) {
   const N = o.items.length, arc = o.arc, C = o.ref ? o.ref.c : o.at, tw = o.toward;
-  let yaws = o.items.map((_, i) => o.yaw0s[i]), spots;
+  let spots;
   if (o.radius != null || !o.ref) {
-    /* a circle: full, from toward round; part, from one end to the other */
-    spots = o.items.map((_, i) => {
-      const a = arc >= 359.99 ? tw + i * 360 / N : N === 1 ? tw : tw - arc / 2 + i * arc / (N - 1);
-      const n = dirOf(a); return { n, base: o.radius, edge: false };
-    });
+    const step = N === 1 ? 0 : arc >= 359.99 ? 360 / N : Math.min(arc / (N - 1), 360 / N);
+    spots = o.items.map((_, i) => ({ n: dirOf(arc >= 359.99 ? tw + i * step : tw + (i - (N - 1) / 2) * step), base: o.radius, edge: false }));
   } else {
-    /* the outline: the sides whose way out lies within the arc, each with a share of the items by its length */
-    const F = o.ref, sides = [[0, F.hw], [180, F.hw], [90, F.hd], [-90, F.hd]].map(([s, half]) => ({ n: dirOf(F.yaw + s), half, dep: s === 0 || s === 180 ? F.hd : F.hw, yaw: F.yaw + s }));
-    const use = sides.filter(s => Math.abs(wrap(headingOf(s.n) - tw)) <= arc / 2 + 1e-6);
-    if (!use.length) return { err: 'no side of ' + 'that item lies within the arc: make arc wider or turn toward' };
-    const total = use.reduce((a, s) => a + s.half, 0);
-    use.forEach(s => { s.k = Math.floor(N * s.half / total); s.rem = N * s.half / total - s.k; });
+    const F = o.ref, sides = [[0, F.hw, F.hd], [180, F.hw, F.hd], [90, F.hd, F.hw], [-90, F.hd, F.hw]].map(([s, half, dep]) => {
+      const n = dirOf(F.yaw + s), t = [n[1], -n[0]], c = [C[0] + n[0] * dep, C[1] + n[1] * dep];
+      return { n, t, dep, half, range: clipEdge(C, c, t, half, tw, arc), mid: Math.abs(wrap(headingOf(n) - tw)) <= arc / 2 + 1e-6 };
+    });
+    let use = sides.filter(s => s.mid && s.range);
+    if (!use.length) use = sides.filter(s => s.range);
+    if (!use.length) return { err: 'no part of that item lies within the arc: make arc wider or change toward' };
+    use.forEach(s => { s.len = Math.max(1e-6, s.range[1] - s.range[0]); });
+    const total = use.reduce((a, s) => a + s.len, 0);
+    use.forEach(s => { s.k = Math.floor(N * s.len / total); s.rem = N * s.len / total - s.k; });
     let left = N - use.reduce((a, s) => a + s.k, 0);
     [...use].sort((a, b) => b.rem - a.rem || Math.abs(wrap(headingOf(a.n) - tw)) - Math.abs(wrap(headingOf(b.n) - tw))).forEach(s => { if (left > 0) { s.k++; left--; } });
-    /* the side nearest toward first, then round in turn, so the list fills the arc in order */
-    use.sort((a, b) => wrap(headingOf(a.n) - tw) - wrap(headingOf(b.n) - tw));
     spots = [];
-    for (const s of use) {
-      const t = [s.n[1], -s.n[0]];
-      for (let j = 0; j < s.k; j++) {
-        const a = -s.half + (j + 0.5) * 2 * s.half / s.k;
-        spots.push({ n: s.n, base: s.dep + (o.gap || 0), along: [t[0] * a, t[1] * a], edge: true });
-      }
+    for (const s of use) for (let j = 0; j < s.k; j++) {
+      const a = s.range[0] + (j + 0.5) * s.len / s.k;
+      spots.push({ n: s.n, base: s.dep + (o.gap || 0), along: [s.t[0] * a, s.t[1] * a], edge: true });
     }
   }
-  let out = null;
-  for (let pass = 0; pass < 3; pass++) {
-    out = spots.map((s, i) => {
-      const reach = s.edge || o.radius == null ? support(fp(o.items[i], yaws[i], [0, 0]), s.n) : 0; /* a circle's radius goes to the items' middles */
-      const d = s.base + reach, al = s.along || [0, 0];
-      return { mid: [C[0] + al[0] + s.n[0] * d, C[1] + al[1] + s.n[1] * d] };
-    });
-    const next = out.map((x, i) => { const y = o.face(i, x.mid, { n: spots[i].n, C }); return y == null ? yaws[i] : y; });
-    const moved = next.some((y, i) => Math.abs(wrap(y - yaws[i])) > 0.05); yaws = next;
-    if (!moved) break;
-  }
-  return out.map((x, i) => ({ p: originOf(o.items[i], yaws[i], x.mid), yaw: yaws[i], mid: x.mid }));
+  /* list order: an open arc left to right as the camera sees it; a full ring from toward round */
+  const v = viewAt(C, o.cam), at0 = s => { const al = s.along || [0, 0]; return [al[0] + s.n[0] * (s.base || 0), al[1] + s.n[1] * (s.base || 0)]; };
+  if (arc < 359.99 && v) spots.sort((a, b) => { const p = at0(a), q = at0(b); return (p[0] * v.right[0] + p[1] * v.right[1]) - (q[0] * v.right[0] + q[1] * v.right[1]); });
+  const layout = yaws => spots.map((s, i) => {
+    const reach = s.edge ? support(fp(o.items[i], yaws[i], [0, 0]), s.n) : 0; /* a circle's radius goes to the items' middles */
+    const d = s.base + reach, al = s.along || [0, 0];
+    return { mid: [C[0] + al[0] + s.n[0] * d, C[1] + al[1] + s.n[1] * d], ctx: { n: s.n, C } };
+  });
+  return relax(N, o.yaw0s, layout, o.face).map((x, i) => ({ p: originOf(o.items[i], x.yaw, x.mid), yaw: x.yaw, mid: x.mid }));
 }
 
-/* a loose crowd in a round area: each item takes the best of 24 random spots (the one farthest from those already placed, edge to edge),
-   so they spread evenly without a pattern. o: { items, at, radius, spacing, rnd, yaw0s, face(i, mid, ctx) } with ctx { n: out from the middle, C } */
+/* a loose crowd in a round area: each item takes the best of 40 random spots (the one farthest from those already placed, edge to edge,
+   with a slight pull to the middle), bodies kept inside the area. When the closest two end nearer than spacing and the area is not fixed
+   (grow), the area grows and it tries again. o: { items, at, radius, grow, spacing, seed, rngOf(seed), yaw0s, face(i, mid, ctx) }
+   -> { list: [{ p, yaw, mid }], radius, clear (the least gap between two, edge to edge) } */
 export function scatter(o) {
-  const N = o.items.length, C = o.at, R = o.radius, rad = o.items.map(it => Math.max(it.hw, it.hd)), mids = [];
-  for (let i = 0; i < N; i++) {
-    let best = null, bestGap = -Infinity;
-    for (let k = 0; k < (i ? 24 : 1); k++) {
-      const a = o.rnd() * 2 * Math.PI, r = i ? R * Math.sqrt(o.rnd()) : R * 0.3 * Math.sqrt(o.rnd());
-      const q = [C[0] + Math.sin(a) * r, C[1] + Math.cos(a) * r];
-      const g = mids.length ? Math.min(...mids.map((m, j) => hyp(q[0] - m[0], q[1] - m[1]) - rad[i] - rad[j])) : Infinity;
-      const score = Math.min(g, o.spacing * 3) - 0.15 * r / R; /* past a good gap, nearer the middle is better: a crowd, not a ring */
-      if (score > bestGap) { bestGap = score; best = q; }
+  const N = o.items.length, C = o.at, rad = o.items.map(it => Math.max(it.hw, it.hd));
+  let R = o.radius, best = null;
+  for (let tries = 0; tries < (o.grow ? 10 : 1); tries++) {
+    const rnd = o.rngOf(o.seed), mids = [];
+    let clear = Infinity;
+    for (let i = 0; i < N; i++) {
+      const room = Math.max(0, R - rad[i]);
+      let pick = null, score = -Infinity, gapOf = Infinity;
+      for (let k = 0; k < (i ? 40 : 1); k++) {
+        const a = rnd() * 2 * Math.PI, r = room * Math.sqrt(rnd()) * (i ? 1 : 0.3);
+        const q = [C[0] + Math.sin(a) * r, C[1] + Math.cos(a) * r];
+        const g = mids.length ? Math.min(...mids.map((m, j) => hyp(q[0] - m[0], q[1] - m[1]) - rad[i] - rad[j])) : Infinity;
+        const sc = Math.min(g, o.spacing * 2) - 0.15 * r / Math.max(R, 1e-6); /* past a good gap, nearer the middle is better: a crowd, not a ring */
+        if (sc > score) { score = sc; pick = q; gapOf = g; }
+      }
+      mids.push(pick); clear = Math.min(clear, gapOf);
     }
-    mids.push(best);
+    best = { mids, R, clear };
+    if (clear >= o.spacing - 1e-6) break;
+    R *= 1.12;
   }
-  return mids.map((mid, i) => {
+  const list = best.mids.map((mid, i) => {
     const n = unit([mid[0] - C[0], mid[1] - C[1]]) || [0, 1], y = o.face(i, mid, { n, C }), yaw = y == null ? o.yaw0s[i] : y;
     return { p: originOf(o.items[i], yaw, mid), yaw, mid };
   });
+  return { list, radius: best.R, clear: best.clear };
 }
 
-/* a natural irregularity: each place moves up to a third of step and each turn up to 25 degrees, both times loose (0 to 1) */
-export function loosen(list, items, loose, step, rnd) {
+/* a natural irregularity: each place moves up to a third of step and each turn up to 25 degrees, both times loose (0 to 1); an item
+   whose turn was given (keep[i]) keeps it */
+export function loosen(list, items, loose, step, rnd, keep = []) {
   if (!(loose > 0)) return list;
   return list.map((x, i) => {
     const a = rnd() * 2 * Math.PI, r = Math.sqrt(rnd()) * loose * step / 3, dy = (rnd() * 2 - 1) * 25 * loose;
-    const mid = [x.mid[0] + Math.sin(a) * r, x.mid[1] + Math.cos(a) * r], yaw = wrap(x.yaw + dy);
+    const mid = [x.mid[0] + Math.sin(a) * r, x.mid[1] + Math.cos(a) * r], yaw = keep[i] ? x.yaw : wrap(x.yaw + dy);
     return { p: originOf(items[i], yaw, mid), yaw, mid };
   });
 }
 
-/* two turned rectangles on the floor: the least they would have to move apart (separating axes), 0 when apart */
+/* two turned rectangles on the floor: the least either would have to move to come apart (separating axes), 0 when apart */
 export function overlap(A, B) {
   const corners = F => { const f = dirOf(F.yaw), x = [f[1], -f[0]]; return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([a, b]) => [F.c[0] + x[0] * F.hw * a + f[0] * F.hd * b, F.c[1] + x[1] * F.hw * a + f[1] * F.hd * b]); };
   const ca = corners(A), cb = corners(B);
   let least = Infinity;
   for (const F of [A, B]) for (const n of [dirOf(F.yaw), dirOf(F.yaw + 90)]) {
     const pa = ca.map(p => p[0] * n[0] + p[1] * n[1]), pb = cb.map(p => p[0] * n[0] + p[1] * n[1]);
-    const d = Math.min(Math.max(...pa), Math.max(...pb)) - Math.max(Math.min(...pa), Math.min(...pb));
-    if (d <= 0) return 0;
-    least = Math.min(least, d);
+    const d1 = Math.max(...pa) - Math.min(...pb), d2 = Math.max(...pb) - Math.min(...pa);
+    if (d1 <= 0 || d2 <= 0) return 0;
+    least = Math.min(least, d1, d2);
   }
   return least;
 }

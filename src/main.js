@@ -9941,29 +9941,39 @@ function aiMeasure(list, t) {
   try { return list.map(v => { const cam = aiCamOf(v, ar); return { people: aiPeopleIn(cam, []), notes: aiLookNotes(ar, tt, cam, v.roll || 0) }; }); }
   finally { applyAll(T); requestRender(); }
 }
-/* the assistant's placing (src/ai/arrange.js): an item's footprint where it is at 0 s, in the world. Its drawn bounds in its own terms (turn
-   and scale taken out, as the selection outline measures them, then scaled), so a turned sofa or a scaled table measures right. People go by
-   their height: their arms and steps would make the box change with the pose. Call syncScene() first (host.commitViews) so new items have views.
+/* the assistant's placing (src/ai/arrange.js): an item's footprint where it is at 0 s, in the world, as drawn (someone steered by their path
+   faces along it). Its drawn bounds in a frame that turns with it about the vertical only (so a tilted item measures as it lies), placed
+   where it is drawn at 0 s. Things that stand on a trunk or a pole (trees, street lamps, traffic lights) measure by the part at their foot,
+   not the crown or the arm over the pavement (their height stays whole; the foot is what lies within 0.3 m of their base). People go by their height: their arms and steps would make the
+   box change with the pose. Call syncScene() first (host.commitViews) so new items have views.
    { c: [x, z] the box's middle, yaw (degrees), hw, hd (half width and depth), ox, oz (the middle from the origin, in its own terms), y0, y1 } */
-const _fpLocal = new THREE.Box3(), _fpPart = new THREE.Box3(), _fpInv = new THREE.Matrix4(), _fpM = new THREE.Matrix4();
+const AI_ON_A_POLE = new Set(['tree', 'lamp', 'trafficlight']);
+const _fpLocal = new THREE.Box3(), _fpFoot = new THREE.Box3(), _fpPart = new THREE.Box3(), _fpInv = new THREE.Matrix4(), _fpM = new THREE.Matrix4(), _fpTilt = new THREE.Matrix4(), _fpE = new THREE.Euler(), _fpS = new THREE.Vector3();
 function aiFootprint(o) {
-  const tr = evalObj(o, 0), s = tr.s, yaw = tr.r[1];
+  const tr = shownObj(o, 0), s = tr.s, yaw = tr.r[1];
   let hw = 0.25, hd = 0.25, ox = 0, oz = 0, y0 = tr.p[1], y1 = tr.p[1] + 0.5;
   if (o.type === 'person') { const H = (o.opts.height || 1.75) * s[1]; hw = 0.12 * H * s[0] / s[1]; hd = 0.08 * H * s[2] / s[1]; y1 = y0 + H; }
   else {
     const v = views.get(o.id);
     if (v && !v.pending) {
-      const g = v.group; g.updateMatrixWorld(true); _fpInv.copy(g.matrixWorld).invert(); _fpLocal.makeEmpty();
+      const g = v.group; g.updateMatrixWorld(true);
+      /* the frame: where the view is drawn now (the playhead), turned only about the vertical; its shape is the same at 0 s */
+      /* its shape in its own terms (the view's own place, turn and scale taken out: a view made in this call is not posed yet), then the
+         tilt and scale the item has at 0 s put back, so a tilted item measures as it lies */
+      _fpE.set(tr.r[0] * D2R, 0, tr.r[2] * D2R, 'YXZ'); _fpTilt.makeRotationFromEuler(_fpE).scale(_fpS.fromArray(s));
+      _fpInv.copy(g.matrixWorld).invert().premultiply(_fpTilt); _fpLocal.makeEmpty(); _fpFoot.makeEmpty();
+      const pole = AI_ON_A_POLE.has(o.type);
       g.traverse(m => {
         if (!m.isMesh || !m.geometry) return;
         if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
         _fpPart.copy(m.geometry.boundingBox).applyMatrix4(_fpM.multiplyMatrices(_fpInv, m.matrixWorld)); _fpLocal.union(_fpPart);
+        if (!pole || _fpPart.min.y < 0.3) _fpFoot.union(_fpPart);
       });
       if (!_fpLocal.isEmpty()) {
-        const b = _fpLocal;
-        hw = Math.max(0.01, (b.max.x - b.min.x) / 2 * s[0]); hd = Math.max(0.01, (b.max.z - b.min.z) / 2 * s[2]);
-        ox = (b.min.x + b.max.x) / 2 * s[0]; oz = (b.min.z + b.max.z) / 2 * s[2];
-        y0 = tr.p[1] + b.min.y * s[1]; y1 = tr.p[1] + b.max.y * s[1];
+        const b = _fpFoot.isEmpty() ? _fpLocal : _fpFoot;
+        hw = Math.max(0.01, (b.max.x - b.min.x) / 2); hd = Math.max(0.01, (b.max.z - b.min.z) / 2);
+        ox = (b.min.x + b.max.x) / 2; oz = (b.min.z + b.max.z) / 2;
+        y0 = tr.p[1] + _fpLocal.min.y; y1 = tr.p[1] + _fpLocal.max.y;
       }
     }
   }
@@ -10962,6 +10972,7 @@ async function boot() {
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },
     /* an item's drawn box in the world at 0 s (placing checks): { min, max } */
+    footprint: id => { syncScene(); return aiFootprint(getObj(id)); }, /* the assistant's measure of an item (placing checks) */
     boxOf: id => { syncScene(); applyAll(0); const v = views.get(id); scene.updateMatrixWorld(true); const b = v ? new THREE.Box3().setFromObject(v.group) : null; applyAll(T); return b ? { min: b.min.toArray(), max: b.max.toArray() } : null; },
     viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
     clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */

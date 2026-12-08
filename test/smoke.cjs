@@ -18743,6 +18743,7 @@ check('AI placing by relationship: each side measured from the drawn shapes (own
     out.screen = A.run('add_items', { items: [{ type: 'wall', name: 'Wall', x: 0, z: -4 }, { type: 'cylinder', name: 'Plant', next_to: 'Wall', side: 'screen-left', gap: 0.2, scale: 0.4 }] });
     out.plantGap = c2(B('Wall').min[0] - B('Plant').max[0]);
     out.on = A.run('add_items', { items: [{ type: 'box', name: 'Book', next_to: 'Desk', side: 'on', scale: 0.2 }] });
+    out.bookY0 = c2(S.evalObj(g('Book'), 0).p[1]); out.deskTop0 = c2(B('Desk').max[1]);
     out.cars = A.run('add_items', { items: [{ type: 'car', name: 'Red', x: -6, z: 6, turn: 90 }, { type: 'car', name: 'Blue', x: 2, z: 6, turn: 90 }, { type: 'person', name: 'Ann', between: ['Red', 'Blue'], facing: 'camera' }] });
     out.ann = S.evalObj(g('Ann'), 0).p.map(c2); out.annTurn = turn('Ann');
     A.run('add_items', { items: [{ type: 'person', name: 'Bob', x: 8, z: 4 }] });
@@ -18750,7 +18751,15 @@ check('AI placing by relationship: each side measured from the drawn shapes (own
     const k0 = g('Bob').keys.map(k => k.p.slice());
     out.bob = A.run('change_items', { items: [{ id: 'Bob', next_to: 'Sofa', side: 'screen-right', gap: 1, facing: 'Sofa' }] });
     out.bobShift = g('Bob').keys.map((k, i) => [c2(k.p[0] - k0[i][0]), c2(k.p[2] - k0[i][2])]);
-    out.bobTurn = turn('Bob'); out.bobGap = c2(S.evalObj(g('Bob'), 0).p[0] - B('Sofa').max[0]);
+    out.bobTurn = turn('Bob'); S.setT(1); S.applyAll(1); out.bobDrawn = c2(S.viewOf(g('Bob').id).yaw); S.setT(0); out.bobGap = c2(S.evalObj(g('Bob'), 0).p[0] - 0.08 * 1.75 - B('Sofa').max[0]);
+    /* own left and right, a diagonal, nearer and farther, and the offset's sign, round a box turned 90 (its front faces +X, its own left -Z)
+       straight down the camera's line (nearer is +Z; its front runs away from the camera, so + along it is farther, -Z) */
+    A.run('add_items', { items: [{ type: 'box', name: 'Post', x: 0, z: -30, turn: 90 }] });
+    const side = (sd, extra = {}) => { const nm = extra.name || 'P ' + sd, res = A.run('add_items', { items: [{ type: 'box', name: nm, next_to: 'Post', side: sd, gap: 0.5, scale: 0.2, ...extra }] }); if (!res.ok) return res.text; const b = B(nm); return [c2((b.min[0] + b.max[0]) / 2), c2((b.min[2] + b.max[2]) / 2 + 30)]; };
+    out.sides = { left: side('left'), right: side('right'), 'front-left': side('front-left'), nearer: side('nearer'), farther: side('farther'), off: side('front', { offset: 0.4, name: 'P off' }) };
+    A.run('add_items', { items: [{ type: 'tree', name: 'Oak', x: 40, z: 0 }] });
+    out.tree = A.run('add_items', { items: [{ type: 'person', name: 'Under', next_to: 'Oak', side: 'front', gap: 0.2 }] });
+    out.underZ = c2(S.evalObj(g('Under'), 0).p[2]);
     out.turnOnly = A.run('change_items', { items: [{ id: 'Red', facing: 'Blue' }] }); out.redTurn = turn('Red');
     A.run('add_items', { items: [{ type: 'road', name: 'Street', x: 5, z: 0 }] });
     out.bump = A.run('add_items', { items: [{ type: 'chair', name: 'Stool', x: 5, z: 0 }] });
@@ -18764,20 +18773,25 @@ check('AI placing by relationship: each side measured from the drawn shapes (own
     out.lonely = A.run('change_items', { items: [{ id: 'Ann', side: 'back' }] });
     out.inOne = A.run('change_items', { items: [{ id: 'Ann', facing: 'in' }] });
     out.self = A.run('change_items', { items: [{ id: 'Ann', next_to: 'Ann' }] });
+    out.personOn = A.run('change_items', { items: [{ id: 'Ann', next_to: 'Desk', side: 'on' }] });
     out.same = JSON.stringify(S.state.objects) === snap;
     return out;
   });
   ok(r.add.ok && Math.abs(r.lampGap - 0.5) <= 0.02 && Math.abs(r.lampX) <= 0.02 && /turn 0: behind Sofa, 0.5 m clear of it/.test(r.add.text), 'the lamp stands 0.5 m behind the turned sofa, centred: ' + JSON.stringify([r.lampGap, r.lampX, r.add.text]));
   ok(r.desk.ok && Math.abs(r.seatGap + 0.1) <= 0.02 && Math.abs(r.seatTurn + 90) <= 0.5, 'the chair is tucked 0.1 m in at the desk\'s front, facing it: ' + JSON.stringify([r.seatGap, r.seatTurn, r.desk.text]));
   ok(r.screen.ok && Math.abs(r.plantGap - 0.2) <= 0.02, 'screen left of the wall, as the camera sees it: ' + JSON.stringify([r.plantGap, r.screen.text]));
-  ok(r.on.ok && Math.abs(r.bookY - r.deskTop) <= 0.03 && /on Desk/.test(r.on.text), 'the book rests on the desk top: ' + JSON.stringify([r.bookY, r.deskTop, r.on.text]));
+  ok(r.on.ok && Math.abs(r.bookY0 - r.deskTop0) <= 0.01 && Math.abs(r.bookY - r.deskTop) <= 0.03 && /on Desk/.test(r.on.text), 'the book is put on the desk top and stays there: ' + JSON.stringify([r.bookY0, r.deskTop0, r.bookY, r.deskTop, r.on.text]));
+  const S2 = r.sides, near = (a, b) => Array.isArray(a) && Math.abs(a[0] - b[0]) <= 0.05 && Math.abs(a[1] - b[1]) <= 0.05;
+  ok(near(S2.left, [0, -1.1]) && near(S2.right, [0, 1.1]) && S2['front-left'][0] > 0.5 && S2['front-left'][1] < -0.5 && near(S2.nearer, [0, 1.1]) && near(S2.farther, [0, -1.1]) && near(S2.off, [1.1, -0.4]),
+    'own left and right, a diagonal, nearer and farther, and offset towards screen right: ' + JSON.stringify(S2));
+  ok(r.tree.ok && Math.abs(r.underZ - (0.2 + 0.2 + 0.14)) <= 0.05 && !/Overlaps/.test(r.tree.text), 'a tree is measured by its trunk, not its crown: ' + JSON.stringify([r.underZ, r.tree.text]));
   ok(r.cars.ok && Math.abs(r.ann[0] + 2) <= 0.2 && Math.abs(r.ann[2] - 6) <= 0.2 && Math.abs(r.annTurn - Math.atan2(0 - r.ann[0], 12 - r.ann[2]) * 180 / Math.PI) <= 0.5 && /between Red and Blue, facing the camera/.test(r.cars.text), 'Ann stands midway between the cars, facing the camera: ' + JSON.stringify([r.ann, r.annTurn, r.cars.text]));
-  ok(r.bob.ok && r.bobShift.length === 2 && JSON.stringify(r.bobShift[0]) === JSON.stringify(r.bobShift[1]) && Math.abs(r.bobTurn + 90) <= 1 && /now at .*screen right of Sofa, 1 m clear of it, facing Sofa/.test(r.bob.text), 'Bob moves next to the sofa with his whole path and faces it: ' + JSON.stringify([r.bobShift, r.bobTurn, r.bobGap, r.bob.text]));
+  ok(r.bob.ok && r.bobShift.length === 2 && JSON.stringify(r.bobShift[0]) === JSON.stringify(r.bobShift[1]) && Math.abs(r.bobTurn + 90) <= 1 && Math.abs(r.bobDrawn + 90) <= 1 && Math.abs(r.bobGap - 1) <= 0.03 && /keeps that turn along its path/.test(r.bob.text) && /now at .*screen right of Sofa, 1 m clear of it, facing Sofa/.test(r.bob.text), 'Bob moves next to the sofa with his whole path and faces it: ' + JSON.stringify([r.bobShift, r.bobTurn, r.bobDrawn, r.bobGap, r.bob.text]));
   ok(r.turnOnly.ok && Math.abs(r.redTurn - 90) <= 0.5 && /turned to face Blue/.test(r.turnOnly.text), 'facing alone turns it where it stands: ' + JSON.stringify([r.redTurn, r.turnOnly.text]));
   ok(r.bump.ok && /Overlaps \(footprints at 0 s\): Stool overlaps Desk by [\d.]+ m/.test(r.bump.text) && !/Street/.test(r.bump.text) && !/Overlaps/.test(r.add.text), 'the overlap report names the desk, not the flat road: ' + r.bump.text);
   ok(r.steps === 1, 'one undo step: ' + r.steps);
-  ok(!r.both.ok && /not both/.test(r.both.text) && !r.turnFacing.ok && /turn or facing/.test(r.turnFacing.text) && !r.badSide.ok && /side is one of/.test(r.badSide.text) && !r.lonely.ok && /goes with next_to/.test(r.lonely.text) && !r.inOne.ok && /arrangements/.test(r.inOne.text) && !r.self.ok && /by itself/.test(r.self.text) && r.same,
-    'refusals change nothing: ' + JSON.stringify([r.both.text, r.turnFacing.text, r.badSide.text, r.lonely.text, r.inOne.text, r.self.text, r.same]));
+  ok(!r.both.ok && /not both/.test(r.both.text) && !r.turnFacing.ok && /turn or facing/.test(r.turnFacing.text) && !r.badSide.ok && /side is one of/.test(r.badSide.text) && !r.lonely.ok && /goes with next_to/.test(r.lonely.text) && !r.inOne.ok && /arrangements/.test(r.inOne.text) && !r.self.ok && /by itself/.test(r.self.text) && !r.personOn.ok && /drop through Desk/.test(r.personOn.text) && r.same,
+    'refusals change nothing: ' + JSON.stringify([r.both.text, r.turnFacing.text, r.badSide.text, r.lonely.text, r.inOne.text, r.self.text, r.personOn.text, r.same]));
   noErrors(p);
 });
 
@@ -18792,7 +18806,13 @@ check('AI arrange: a row of cars along a wall, a grid with its first row nearest
     A.run('set_camera', { position: [0, 1.6, 30], aim: [0, 1, 0], lens: 35 });
     A.finish(); const h0 = S.history.at;
     A.run('add_items', { items: [{ type: 'wall', name: 'Kerb', x: 0, z: 0 }] });
-    out.row = A.run('add_items', { items: [1, 2, 3, 4, 5].map(i => ({ type: 'car', name: 'Car ' + i })), arrange: { shape: 'row', next_to: 'Kerb', side: 'front', gap: 0.5, spacing: 1.5, facing: 'along' } });
+    out.row = A.run('add_items', { items: [1, 2, 3, 4, 5].map(i => ({ type: 'car', name: 'Car ' + i })), arrange: { shape: 'row', next_to: 'Kerb', side: 'front', gap: 0.5, spacing: 1.5 } });
+    /* a turned wall: a chair, a sofa and a chair along it, each near edge 0.3 m from it */
+    A.run('add_items', { items: [{ type: 'wall', name: 'Back wall', x: -30, z: 0, turn: 30 }] });
+    out.mixed = A.run('add_items', { items: [{ type: 'chair', name: 'Mx 1' }, { type: 'sofa', name: 'Mx 2' }, { type: 'chair', name: 'Mx 3' }], arrange: { shape: 'row', next_to: 'Back wall', gap: 0.3, facing: 'out' } });
+    out.flush = ['Mx 1', 'Mx 2', 'Mx 3'].map(n => { const F = S.footprint(g(n).id), W = S.footprint(g('Back wall').id), nn = [Math.sin(30 * Math.PI / 180), Math.cos(30 * Math.PI / 180)]; return c2((F.c[0] - W.c[0]) * nn[0] + (F.c[1] - W.c[1]) * nn[1] - F.hd - W.hd); });
+    out.rows4 = A.run('add_items', { items: [1, 2, 3, 4, 5].map(i => ({ type: 'box', name: 'Gr ' + i, scale: 0.4 })), arrange: { shape: 'grid', at: [-40, 10], rows: 4, facing: 0 } });
+    out.rowCount = new Set([1, 2, 3, 4, 5].map(i => c2(pose('Gr ' + i).z))).size;
     const cars = [1, 2, 3, 4, 5].map(i => B('Car ' + i));
     out.carGaps = cars.map(b => c2(b.min[2] - B('Kerb').max[2])); out.between = cars.slice(1).map((b, i) => c2(b.min[0] - cars[i].max[0]));
     out.carTurns = [1, 2, 3, 4, 5].map(i => c2(pose('Car ' + i).yaw)); out.rowMid = c2((cars[0].min[0] + cars[4].max[0]) / 2 - (B('Kerb').min[0] + B('Kerb').max[0]) / 2);
@@ -18810,7 +18830,7 @@ check('AI arrange: a row of cars along a wall, a grid with its first row nearest
     out.chairs = ['Host chair', 'Guest chair'].map(n => { const q = pose(n); return { x: c2(q.x), z: c2(q.z - 20), r: c2(Math.hypot(q.x, q.z - 20)), face: c2(faces(n, [0, 20])) }; });
     out.crowd = A.run('add_items', { items: Array.from({ length: 12 }, (_, i) => ({ type: 'person', name: 'Extra ' + (i + 1) })), arrange: { shape: 'scatter', at: [0, -12], spacing: 0.6 } });
     const ex = Array.from({ length: 12 }, (_, i) => pose('Extra ' + (i + 1)));
-    let near = Infinity; ex.forEach((a, i) => ex.forEach((b, j) => { if (i < j) near = Math.min(near, Math.hypot(a.x - b.x, a.z - b.z)); }));
+    let near = Infinity; ex.forEach((a, i) => ex.forEach((b, j) => { if (i < j) near = Math.min(near, Math.hypot(a.x - b.x, a.z - b.z) - 2 * 0.12 * 1.75); }));
     out.near = c2(near); out.far = c2(Math.max(...ex.map(q => Math.hypot(q.x, q.z + 12))));
     const ids = Array.from({ length: 12 }, (_, i) => g('Extra ' + (i + 1)).id), spot = () => JSON.stringify(ids.map(id => S.evalObj(S.state.objects.find(o => o.id === id), 0).p.map(c2)));
     out.loose1 = A.run('change_items', { items: ids.map(id => ({ id })), arrange: { shape: 'row', at: [0, -20], loose: 0.6 } }); const l1 = spot();
@@ -18825,20 +18845,30 @@ check('AI arrange: a row of cars along a wall, a grid with its first row nearest
     out.noRadius = A.run('add_items', { items: [{ type: 'box' }, { type: 'box' }], arrange: { shape: 'around', at: [0, 0] } });
     out.selfRef = A.run('change_items', { items: [{ id: 'Fan 1' }, { id: 'Fan 2' }], arrange: { shape: 'row', next_to: 'Fan 1' } });
     out.field = A.run('add_items', { items: [{ type: 'box' }, { type: 'box' }], arrange: { shape: 'row', at: [0, 0], spread: 2 } });
+    out.sideAt = A.run('add_items', { items: [{ type: 'box' }, { type: 'box' }], arrange: { shape: 'row', at: [0, 0], side: 'back' } });
+    out.radiusRow = A.run('add_items', { items: [{ type: 'box' }, { type: 'box' }], arrange: { shape: 'row', at: [0, 0], radius: 3 } });
+    out.faceMember = A.run('add_items', { items: [{ type: 'person', name: 'Pa', facing: 'Pb' }, { type: 'person', name: 'Pb' }], arrange: { shape: 'row', at: [0, 0] } });
+    out.faceNew = A.run('change_items', { items: [{ id: 'Fan 1', facing: 'Fan 2' }, { id: 'Fan 2' }], arrange: { shape: 'row', at: [0, 0] } });
     out.same = JSON.stringify(S.state.objects) === snap;
+    A.run('change_items', { items: [{ id: 'Fan 3', rides_with: 'Fan 4' }] }); const snap2 = JSON.stringify(S.state.objects);
+    out.riders = A.run('change_items', { items: [{ id: 'Fan 3' }, { id: 'Fan 4' }], arrange: { shape: 'row', at: [0, 0] } });
+    out.same2 = JSON.stringify(S.state.objects) === snap2;
     return out;
   });
   ok(r.row.ok && r.carGaps.every(v => Math.abs(v - 0.5) <= 0.03) && r.between.every(v => Math.abs(v - 1.5) <= 0.03) && r.carTurns.every(v => Math.abs(v - 90) <= 0.5) && Math.abs(r.rowMid) <= 0.05 && /Arranged in a row in front of Kerb/.test(r.row.text),
     'five cars nose to tail along the wall, 0.5 m off it and 1.5 m apart, centred: ' + JSON.stringify([r.carGaps, r.between, r.carTurns, r.rowMid, r.row.text]));
+  ok(r.mixed.ok && r.flush.every(v => Math.abs(v - 0.3) <= 0.03), 'a chair, a sofa and a chair along a turned wall, each near edge 0.3 m from it: ' + JSON.stringify([r.flush, r.mixed.text]));
+  ok(r.rows4.ok && r.rowCount === 4 && /a grid of 4 rows/.test(r.rows4.text), 'five in 4 rows makes 4 rows: ' + JSON.stringify([r.rowCount, r.rows4.text]));
   ok(r.grid.ok && Math.abs(r.rowGap - 0.8) <= 0.03 && Math.abs(r.seatGap - 0.4) <= 0.03, 'a grid: the first row nearest the camera, 0.8 m between rows, 0.4 m across: ' + JSON.stringify([r.rowGap, r.seatGap]));
   ok(r.table.ok && r.guests.every(q => Math.abs(q.clear - 0.34) <= 0.06 && !q.nearSide && q.face > 0.95), 'five guests round the table, 0.2 m clear of its edges, facing it, the camera side open: ' + JSON.stringify(r.guests));
   ok(r.semi.ok && r.fans.every(q => Math.abs(q.r - 6) <= 0.02 && q.z > 1.5 && q.face > 0.999), 'a semicircle of fans 6 m round the stage, in front of it, facing it: ' + JSON.stringify(r.fans));
   ok(r.pair.ok && r.chairs.every(q => Math.abs(q.r - 1.2) <= 0.02 && q.z < 0 && q.face > 0.999) && Math.abs(r.chairs[0].x + r.chairs[1].x) <= 0.02 && r.chairs[0].x * r.chairs[1].x < 0, 'two chairs angled to each other, open to the camera: ' + JSON.stringify(r.chairs));
-  ok(r.crowd.ok && r.near >= 0.5 && r.far <= 4.5 && /scattered/.test(r.crowd.text), 'a scattered crowd keeps its spacing in a small area: ' + JSON.stringify([r.near, r.far, r.crowd.text]));
+  ok(r.crowd.ok && r.near >= 0.59 && r.far <= 4.5 && /scattered/.test(r.crowd.text), 'a scattered crowd keeps its spacing in a small area: ' + JSON.stringify([r.near, r.far, r.crowd.text]));
   ok(r.loose1.ok && r.repeat && r.loosened && /now at/.test(r.loose1.text), 'loose moves people off the line, the same every time: ' + JSON.stringify([r.repeat, r.loosened]));
   ok(r.steps === 1, 'one undo step: ' + r.steps);
   ok(!r.one.ok && /two items or more/.test(r.one.text) && !r.withX.ok && /leave x out/.test(r.withX.text) && !r.shape.ok && /row, grid, around or scatter/.test(r.shape.text) && !r.rows.ok && /rows is for grid/.test(r.rows.text)
-    && !r.noRadius.ok && /give radius/.test(r.noRadius.text) && !r.selfRef.ok && /one of the items being arranged/.test(r.selfRef.text) && !r.field.ok && /no field "spread"/.test(r.field.text) && r.same,
-    'refusals change nothing: ' + JSON.stringify([r.one.text, r.withX.text, r.shape.text, r.rows.text, r.noRadius.text, r.selfRef.text, r.field.text, r.same]));
+    && !r.noRadius.ok && /give radius/.test(r.noRadius.text) && !r.selfRef.ok && /one of the items being arranged/.test(r.selfRef.text) && !r.field.ok && /no field "spread"/.test(r.field.text) && !r.sideAt.ok && /side goes with next_to/.test(r.sideAt.text) && !r.radiusRow.ok && /radius is for around and scatter/.test(r.radiusRow.text)
+    && !r.faceMember.ok && /placed by this same arrangement/.test(r.faceMember.text) && !r.faceNew.ok && /placed by this same arrangement/.test(r.faceNew.text) && !r.riders.ok && /rides with Fan 4/.test(r.riders.text) && r.same2 && r.same,
+    'refusals change nothing: ' + JSON.stringify([r.one.text, r.withX.text, r.shape.text, r.rows.text, r.noRadius.text, r.selfRef.text, r.field.text, r.sideAt.text, r.radiusRow.text, r.faceMember.text, r.faceNew.text, r.riders.text, r.same]));
   noErrors(p);
 });
