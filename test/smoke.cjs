@@ -18611,3 +18611,94 @@ check('assistant: routine rounds from a chat at medium drop to low, and a messag
   ok(lv(q4[i - 1]) === 'medium' && /third/.test(JSON.stringify(q4[i])) && q4.filter(m => lv(m) === 'medium').length === 1, 'the next message is back at medium, restored once: ' + JSON.stringify(q4.slice(-3)).slice(0, 300));
   noErrors(p);
 });
+
+check('assistant solvers: set_camera frames a person by goal: from the side and height asked, the eyes exactly where asked, and the answer says where everyone lands', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai; S.newProject();
+    await A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: 0, z: 0, turn: 0 }, { type: 'person', name: 'Ben', x: 2.4, z: -0.6, turn: 0 }] });
+    const ana = S.state.objects.find(o => o.name === 'Ana').id, ben = S.state.objects.find(o => o.name === 'Ben').id;
+    const a = await A.run('set_camera', { shot_size: 'medium', person: 'Ana', side: 'left', height: 1.2, place: 33, eyes_at: 30, lens: 50 });
+    const ma = A.marksOf([ana]);
+    const b = await A.run('set_camera', { shot_size: 'mcu', person: 'Ana', with: ['Ben'], lens: 50 });
+    const mb = A.marksOf([ana, ben]);
+    const bad = [await A.run('set_camera', { shot_size: 'two', person: 'Ana', side: 'left' }), await A.run('set_camera', { person: 'Ana', side: 'up' }), await A.run('set_camera', { person: 'Ana', place: 140 }),
+      await A.run('set_camera', { person: 'Ana', side: 'left', look_at: 'Ben' }), await A.run('set_camera', { person: 'Ana', side: 'left', roll: 5 }), await A.run('set_camera', { person: 'Ana' })];
+    /* a portrait frame: the sensor's long side is its height */
+    await A.run('set_scene', { aspect: '9:16' });
+    const pt = await A.run('set_camera', { shot_size: 'mcu', person: 'Ana', side: 'front', height: 'eye', place: 50, eyes_at: 40, lens: 35 });
+    const mp = A.marksOf([ana]);
+    return { a: { ok: a.ok, text: a.text }, ma, b: { ok: b.ok, text: b.text }, mb, bad: bad.map(x => ({ ok: x.ok, text: x.text })), pt: pt.ok, mp };
+  });
+  ok(r.a.ok && /Where people land at 0 s, measured without a picture/.test(r.a.text) && /Ana: top/.test(r.a.text), 'the answer measures the framing: ' + r.a.text.slice(0, 400));
+  const e = r.ma.people[0].eye, c = r.ma.cam;
+  ok(Math.abs(e[0] - 33) < 1 && Math.abs(e[1] - 30) < 1, 'the eyes land at 33% across, 30% down: ' + JSON.stringify(e));
+  ok(Math.abs(c.p[1] - 1.2) < 0.01 && c.p[0] > 1 && Math.abs(c.p[2]) < 0.3 && c.f === 50, 'the camera stands at 1.2 m on her left (+X), 50 mm: ' + JSON.stringify(c));
+  const [pa, pb] = r.mb.people;
+  ok(r.b.ok && [pa, pb].every(q => q.head[0] > 0 && q.head[0] < 100 && q.feet[0] > 0 && q.feet[0] < 100 && q.head[1] > 0) && !/out of frame/.test(r.b.text), 'with keeps Ben in the frame too: ' + JSON.stringify(r.mb.people) + ' ' + r.b.text.slice(0, 300));
+  const pe = r.mp.people[0].eye;
+  ok(r.pt && Math.abs(pe[0] - 50) < 1 && Math.abs(pe[1] - 40) < 1 && Math.abs(r.mp.cam.p[1] - r.ma.people[0].eye[1]) >= 0, 'in a 9:16 frame the eyes land at 50% across, 40% down: ' + JSON.stringify(pe));
+  ok(r.bad.every(x => !x.ok) && /wide, full, medium/.test(r.bad[0].text) && /side is front/.test(r.bad[1].text) && /place is %/.test(r.bad[2].text) && /leave look_at out/.test(r.bad[3].text) && /leave roll out/.test(r.bad[4].text) && /person goes with/.test(r.bad[5].text), 'bad goals are refused with the reason: ' + JSON.stringify(r.bad.map(x => x.text.slice(0, 80))));
+  noErrors(p);
+});
+
+check('assistant solvers: set_camera match recovers a known camera and lens from the heads, feet and horizon it projects', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai; S.newProject();
+    await A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: -0.6, z: 0.3, turn: 10 }, { type: 'person', name: 'Ben', x: 0.9, z: -0.8, turn: -15, height: 1.88 }] });
+    const ids = ['Ana', 'Ben'].map(n => S.state.objects.find(o => o.name === n).id);
+    await A.run('set_camera', { position: [0.8, 1.35, 5.2], aim: [0.1, 1.1, 0], lens: 42 });
+    const truth = A.marksOf(ids);
+    await A.run('set_camera', { position: [-3, 2.2, 7], aim: [0, 1, 0], lens: 28 });
+    const m = await A.run('set_camera', { match: { horizon: truth.horizon, people: [{ person: 'Ana', head: truth.people[0].head, feet: truth.people[0].feet }, { person: 'Ben', head: truth.people[1].head, feet: truth.people[1].feet }] } });
+    const got = A.marksOf(ids);
+    const one = await A.run('set_camera', { match: { people: [{ person: 'Ana', head: [50, 20] }] } });
+    /* marks read on a 3:2 photo: the 16:9 frame shows it cropped top and bottom, so a mark at y% of the photo sits further from the middle in the frame */
+    const c = document.createElement('canvas'); c.width = 600; c.height = 400; c.getContext('2d').fillRect(0, 0, 600, 400);
+    A.setReference(c.toDataURL('image/jpeg'));
+    const fa = 16 / 9, pa = 1.5, onPhoto = ([x, y]) => [x, 50 + (y - 50) * pa / fa];
+    await A.run('set_camera', { position: [-3, 2.2, 7], aim: [0, 1, 0], lens: 28 });
+    const mp = await A.run('set_camera', { match: { horizon: onPhoto([50, truth.horizon])[1], people: [0, 1].map(i => ({ person: ['Ana', 'Ben'][i], head: onPhoto(truth.people[i].head), feet: onPhoto(truth.people[i].feet) })) } });
+    const viaPhoto = A.marksOf(ids);
+    const hopeless = await A.run('set_camera', { match: { people: [{ person: 'Ana', head: [10, 10], feet: [12, 12] }, { person: 'Ben', head: [90, 90], feet: [92, 5] }] } });
+    const afterHopeless = A.marksOf(ids);
+    return { truth: truth.cam, got: got.cam, m: { ok: m.ok, text: m.text }, one: { ok: one.ok, text: one.text }, mp: { ok: mp.ok, text: mp.text }, viaPhoto: viaPhoto.cam, hopeless: { ok: hopeless.ok, text: hopeless.text }, kept: afterHopeless.cam };
+  });
+  const d = Math.hypot(...r.got.p.map((v, i) => v - r.truth.p[i]));
+  ok(r.m.ok && /Matched to the marks/.test(r.m.text) && /Where people land/.test(r.m.text), 'the match answers with how far each mark misses: ' + r.m.text.slice(0, 400));
+  ok(d < 0.05 && Math.abs(r.got.f - r.truth.f) < 1, 'the camera comes back within 5 cm and 1 mm: ' + JSON.stringify({ truth: r.truth, got: r.got, d }));
+  ok(!r.one.ok && /two marked points/.test(r.one.text), 'one mark is not enough: ' + r.one.text);
+  const dp = Math.hypot(...r.viaPhoto.p.map((v, i) => v - r.truth.p[i]));
+  ok(r.mp.ok && /Photo 1, moved into the frame/.test(r.mp.text) && dp < 0.05 && Math.abs(r.viaPhoto.f - r.truth.f) < 1, 'marks read on a 3:2 photo are moved into the 16:9 frame: ' + JSON.stringify({ via: r.viaPhoto, dp }) + ' ' + r.mp.text.slice(0, 200));
+  ok(!r.hopeless.ok && /don't fit one camera/.test(r.hopeless.text) && JSON.stringify(r.kept) === JSON.stringify(r.viaPhoto), 'marks no camera can fit change nothing: ' + r.hopeless.text.slice(0, 200));
+  noErrors(p);
+});
+
+check('assistant solvers: try_cameras measures several cameras without pictures, changes nothing, and gives the numbers a look gives', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai; S.newProject();
+    await A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: 0, z: 0, turn: 0 }, { type: 'person', name: 'Ben', x: 1.2, z: -0.5, turn: -30 }] });
+    await A.run('set_camera', { position: [0.5, 1.5, 4], aim: [0.4, 1.2, 0], lens: 35 });
+    A.finish(true);
+    S.setT(1.5);
+    const before = JSON.stringify(S.state), steps = S.history.length, t0 = S.T;
+    const t = await A.run('try_cameras', { cameras: [{ name: 'Same', position: [0.5, 1.5, 4], aim: [0.4, 1.2, 0], lens: 35 }, { name: 'Close', shot_size: 'cu', person: 'Ana' }, { position: [0, 1.6, -5], aim: [0, 1, 0] }] });
+    const same = JSON.stringify(S.state) === before && S.history.length === steps && S.T === t0;
+    const look = await A.run('look_through_camera', {});
+    const bad = await A.run('try_cameras', { cameras: [{ position: [0, 1, 0], look_at: 'Ana' }] });
+    return { t: { ok: t.ok, text: t.text, changed: t.changed }, same, look: look.text, bad: { ok: bad.ok, text: bad.text } };
+  });
+  ok(r.t.ok && !r.t.changed && r.same, 'nothing in the scene or the history changed: ' + JSON.stringify(r.t).slice(0, 200));
+  ok(/1\. Same: 35 mm/.test(r.t.text) && /2\. Close: /.test(r.t.text) && /3\. Camera 3: /.test(r.t.text), 'each camera is named and measured: ' + r.t.text.slice(0, 600));
+  const lineOf = (text, who) => (text.split('\n').find(l => l.startsWith(who + ': ')) || '');
+  const nums = l => (l.match(/-?\d+(?=%)/g) || []).map(Number);
+  const sameBlock = r.t.text.split('\n\n')[0];
+  for (const who of ['Ana', 'Ben']) {
+    const a = nums(lineOf(sameBlock, who)), b = nums(lineOf(r.look, who));
+    ok(a.length === 4 && b.length === 4 && a.every((v, i) => Math.abs(v - b[i]) <= 1), who + ' lands where a real look measures them: ' + JSON.stringify([lineOf(sameBlock, who), lineOf(r.look, who)]));
+  }
+  ok(!r.bad.ok && /still cameras/.test(r.bad.text), 'a camera that follows something is not tried: ' + r.bad.text);
+  noErrors(p);
+});

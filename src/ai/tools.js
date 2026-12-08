@@ -4,6 +4,7 @@
  * Every input is checked again in engine.js (the model's JSON is never trusted).
  */
 const V3 = d => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: d });
+const V2 = d => ({ type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: d });
 const COLOR = { type: 'string', description: 'Colour as #rrggbb' };
 const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', properties: { t: { type: 'number', description: 'Seconds from the start of the shot. With speed, on the first point only.' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['x', 'z'] } };
 const PATH_SPEED = { type: 'number', description: 'Metres a second: one steady speed, and ShotRef works out every time from the distances (a walk 1.4, a stroll 0.8, a run 3 to 6, a car 8 to 14, a chase up to 30). Give t on the first point only.' };
@@ -146,13 +147,20 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_camera',
-    description: 'A still camera: where it stands, what it aims at (a point, or an item: its middle) and the lens in mm (full frame: 14 very wide, 24 wide, 35 natural, 50 normal, 85 portrait, 135 to 300 long). Removes any camera move and takes the camera off a mount. Eye level is about 1.6 m. Or give shot_size (and person) instead of position and aim: the app frames that person where they are at 0 s, from a three-quarter front angle, on the lens given or the current one. look_at keeps the camera aimed at an item all shot (lock-on; then leave aim out); follow true also carries it along with that item at the same distance (the position is then where it is at 0 s); lag 0 to 2 makes it react a moment late when the subject speeds up, stops or turns (only with look_at). Give only look_at, follow or lag (no position) to change just those: the camera, its move included, stays where it is.',
+    description: 'A still camera: where it stands, what it aims at (a point, or an item: its middle) and the lens in mm (full frame: 14 very wide, 24 wide, 35 natural, 50 normal, 85 portrait, 135 to 300 long). Removes any camera move and takes the camera off a mount. Eye level is about 1.6 m. Or give shot_size (and person) instead of position and aim: the app frames that person where they are at 0 s, from a three-quarter front angle, on the lens given or the current one. To frame by goal, add any of side (where the camera stands round them), height, distance, place and eyes_at (where their eyes land in the frame) and with (others to keep in it): ShotRef places and aims the camera exactly and answers with where everyone lands, so a look is often not needed until the end. To match a photo, give match instead: the marked heads, feet and horizon; ShotRef solves the camera and lens. look_at keeps the camera aimed at an item all shot (lock-on; then leave aim out); follow true also carries it along with that item at the same distance (the position is then where it is at 0 s); lag 0 to 2 makes it react a moment late when the subject speeds up, stops or turns (only with look_at). Give only look_at, follow or lag (no position) to change just those: the camera, its move included, stays where it is.',
     input_schema: {
       type: 'object',
       properties: {
         position: V3('x, y, z in metres'), aim: V3('the point it looks at'), aim_item: { type: 'string', description: 'id or name: aim at this item instead of a point' }, lens: { type: 'number' }, roll: { type: 'number', description: 'Dutch angle in degrees' },
         shot_size: { type: 'string', enum: ['wide', 'full', 'medium', 'mcu', 'cu', 'ecu', 'low', 'high', 'top', 'ots', 'two'], description: 'wide, full (whole body), medium (waist up), mcu (chest up), cu (close-up), ecu (extreme close-up), low or high angle, top (straight down), ots (over the shoulder of the nearest other person), two (two-shot with the nearest other person)' },
         person: { type: 'string', description: 'id or name of the person a shot_size frames (may be left out when there is only one)' },
+        side: { type: ['string', 'number'], description: 'framing by goal: where the camera stands round the person, by the way they face: front, front-left, left, back-left, back, back-right, right, front-right (their own left and right), or degrees from their front (90: their left)' },
+        height: { type: ['string', 'number'], description: 'framing by goal: the camera height in metres (y), or "eye" (their eye line), "low" (about knee height, looking up) or "high" (well above the head, looking down)' },
+        distance: { type: 'number', description: 'framing by goal: metres from the person, instead of the shot size distance' },
+        place: { type: 'number', description: 'framing by goal: where their face sits across the frame, % from the left (33 left third, 50 centre, 67 right third; left out: room in front of the face)' },
+        eyes_at: { type: 'number', description: 'framing by goal: where their eyes sit, % from the top (left out: where the shot size puts them)' },
+        with: { type: 'array', items: { type: 'string' }, description: 'framing by goal: other people (ids or names) to keep in the frame; the camera steps back until all fit' },
+        match: { type: 'object', description: 'photo match (alone; lens to keep one): the points read off the photo the person shared, in % of the photo (x from the left, y from the top; ShotRef moves them into the frame, which shows the photo cropped to its shape). ShotRef solves position, aim and lens so the people placed in the scene land on them, and says how far each misses', properties: { photo_number: { type: 'integer', description: 'the photo the marks are read on (the latest if left out)' }, horizon: { type: 'number', description: '% from the top where the horizon (eye level far away) sits' }, people: { type: 'array', items: { type: 'object', properties: { person: { type: 'string' }, head: V2('[x, y] of the top of their head'), feet: V2('[x, y] of their feet (where they touch the ground)') }, required: ['person'] }, maxItems: 8 } }, required: ['people'] },
         look_at: { type: 'string', description: 'id or name of the item to keep aimed at, or "" for none' }, follow: { type: 'boolean' }, lag: { type: 'number' },
       },
     },
@@ -249,6 +257,11 @@ export const AI_TOOLS = [
     name: 'check_shot',
     description: 'Measure the whole shot without a picture: the same scan as a strip look (framing, eyelines, how people and vehicles move, the camera move), as a list with times. It is cheap and does not count as a look: use it to confirm a fix, and take a picture only when you need to see the frame.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'try_cameras',
+    description: 'Try up to 6 still cameras without pictures: each takes the fields of set_camera for a still camera (position and aim, a shot size, a framing goal or a match), with an optional name. Nothing in the scene changes; for each, ShotRef answers with where every person lands in the frame and the measured framing problems. Cheap, not a look: compare a few options, then set the best with set_camera and look once.',
+    input_schema: { type: 'object', properties: { cameras: { type: 'array', minItems: 1, maxItems: 6, items: { type: 'object', description: 'the fields of set_camera for a still camera (position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, with, match), plus name; not look_at, follow or lag' } }, t: { type: 'number', description: 'the moment to measure, in seconds (the playhead if left out)' } }, required: ['cameras'] },
   },
   {
     name: 'get_prompt',

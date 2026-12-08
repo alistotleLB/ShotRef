@@ -40,7 +40,7 @@ const REQUESTS = [
   { n: 12, key: 'fix-flawed', flawed: true, text: 'This is my shot of two people talking across a table. Look at it and fix what is wrong with the shot, without changing what happens in it.' },
 ].map(r => ({ ...r, text: r.text + NO_Q }));
 
-const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'get_prompt']);
+const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt']);
 /* --dry: Anthropic stood in for, in the main process (electron/ai.cjs reads global.__shotrefAiClient): the first reply builds a person and
    places the camera, the next answers in words, a final-check note gets "OK". Real usage numbers, streamed events and the usage log, all free */
 const STAND_IN = () => {

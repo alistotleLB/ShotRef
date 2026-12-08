@@ -616,14 +616,14 @@ export function createEngine(host) {
       return 'Made "' + k.name + '" (model_id ' + k.id + '): ' + k.parts.length + ' parts' + (dropped > 0 ? ' (' + dropped + ' left out: bad shape or size)' : '') + ', ' + fmt(z.w) + ' m wide, ' + fmt(z.d) + ' m deep, ' + fmt(z.h) + ' m tall. Add it with add_items type "custom".';
     },
 
-    set_camera({ position, aim, aim_item, lens, roll, shot_size, person, look_at, follow, lag }) {
+    set_camera({ position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, with: withP, match, look_at, follow, lag }) {
       const c = S().camera, R = host.rig;
       const subj = lookTarget(look_at), lagV = lagOf(lag);
       if (follow != null && typeof follow !== 'boolean') bad('follow is true or false.');
-      if (position == null && shot_size == null) {
+      if (position == null && shot_size == null && match == null && person == null && [side, height, distance, place, eyes_at, withP].every(v => v == null)) {
         /* the rig alone: subject, follow or lag change and the camera (its move too) stays where it is */
         if (look_at == null && follow == null && lag == null) bad('Give position (or shot_size and person), or look_at, follow or lag to change only those.');
-        if (aim != null || aim_item != null || lens != null || roll != null || person != null) bad('aim, aim_item, lens, roll and person go with position or shot_size.');
+        if (aim != null || aim_item != null || lens != null || roll != null || [side, height, distance, place, eyes_at, withP].some(v => v != null)) bad('aim, aim_item, lens, roll and the framing fields go with position, shot_size, person or match.');
         const m = R.mounted(), will = subj !== undefined ? subj : R.subject();
         if (follow === true && !will) bad('follow needs a subject: give look_at too.');
         if (follow === true && m) bad('The camera is mounted on ' + m.name + ' and rides along with it already: follow is for a free camera (mount_camera on "none" frees it).');
@@ -633,26 +633,15 @@ export function createEngine(host) {
         const words = rigWords(); say = 'Camera ' + words;
         return 'The camera stays where it is: ' + words + '.' + lagNote();
       }
-      let pos = position, aimV = aim, aimIt = aim_item, size = null, who = null;
-      if (shot_size != null) {
-        if (position != null) bad('Give position or shot_size, not both.');
-        size = R.SHOTS.find(x => x[0] === shot_size) || bad('shot_size is one of ' + R.SHOTS.map(x => x[0]).join(', ') + '.');
-        who = person != null ? find(person, 'person') : soloPerson();
-        if (who.type !== 'person') bad(who.name + ' is not a person: shot sizes frame people.');
-        const r = R.planShot(shot_size, who.id, lens != null ? lensOf(lens) : prevCam().f);
-        if (r.err) bad(r.err + '.');
-        pos = r.p; aimV = r.tg; aimIt = null;
-      } else if (person != null) bad('person goes with shot_size.');
-      if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
-      const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens, roll }, prevCam());
+      const { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, with: withP, match }, subj);
       if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
       const notes = offNotes(subj);
       c.keys = []; c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
       c.base = { ...b, p: R.toLocal(b.p, 0), tg: R.toLocal(b.tg, 0) }; /* where it is at 0 s (a following camera travels on from there) */
       if (lagV != null) c.lag = lagV;
       dirty = true;
-      say = (size ? size[1] + ' on ' + who.name : 'Camera ' + camWords(b)) + ', ' + fmt(Math.round(b.f)) + ' mm' + (subj ? ', on ' + subj.name + (c.follow ? ', following' : '') : '');
-      return (size ? size[1] + ' shot of ' + who.name + ': camera' : 'Camera') + ' at ' + where(b.p) + ', ' + (subj ? 'keeps aiming at ' + subj.name + (c.follow ? ' and follows them (that place is at 0 s)' : '') : 'aiming at ' + where(b.tg)) + ', ' + fmt(b.f) + ' mm.' + notes + lagNote();
+      say = (solved === 'match' ? 'Camera matched to the photo' : size ? size[1] + ' on ' + who.name : 'Camera ' + camWords(b)) + ', ' + fmt(Math.round(b.f)) + ' mm' + (subj ? ', on ' + subj.name + (c.follow ? ', following' : '') : '');
+      return (size ? size[1] + ' shot of ' + who.name + ': camera' : 'Camera') + ' at ' + where(b.p) + ', ' + (subj ? 'keeps aiming at ' + subj.name + (c.follow ? ' and follows them (that place is at 0 s)' : '') : 'aiming at ' + where(b.tg)) + ', ' + fmt(b.f) + ' mm.' + words + notes + lagNote() + (solved ? measured(b) : '');
     },
 
     set_camera_move({ keys, feel, preset, strength, look_at, follow, lag }) {
@@ -1056,6 +1045,114 @@ export function createEngine(host) {
     return { ok: true, text: content.map(b => b.text || '').join('\n'), content, angles: list, changed: false };
   }
 
+  /* set_camera's framing by goal: where the camera stands round the person (their own left and right), in degrees from their front */
+  const SIDES = { front: 0, 'front-left': 45, left: 90, 'back-left': 135, back: 180, 'back-right': -135, right: -90, 'front-right': -45 };
+  const GOAL_SIZES = ['wide', 'full', 'medium', 'mcu', 'cu', 'ecu'];
+  const pctIn = (v, name) => fin(v) && v >= 0 && v <= 100 ? v : bad(name + ' is % of the frame (0 to 100).');
+  const mark = (v, name) => Array.isArray(v) && v.length === 2 && v.every(x => fin(x) && x >= -50 && x <= 150) ? [v[0] / 100, v[1] / 100] : bad(name + ' is [x, y]: % of the frame across from the left and down from the top.');
+  /* a still camera from set_camera's fields (also each of try_cameras'): a position and aim, a shot size, a framing goal (side, height, distance,
+     place, eyes_at, with: ShotRef places and aims it), or a photo match (marked heads, feet and horizon: ShotRef solves the camera and lens).
+     { b: the pose, size, who, words (what a match found, for the answer), solved: 'goal' | 'match' | null } */
+  function stillPose(k, subj, t = 0) { /* t: the moment a goal or match frames the people at (set_camera: 0 s, where a still camera stands) */
+    const { position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, match } = k, withP = k.with, R = host.rig;
+    const goal = [side, height, distance, place, eyes_at, withP].some(v => v != null);
+    if (goal || match != null) { /* both solve the aim with the horizon level */
+      if (subj) bad('A framing goal or a match sets the aim itself: leave look_at out.');
+      if (roll != null) bad('A framing goal or a match keeps the horizon level: leave roll out.');
+    }
+    let pos = position, aimV = aim, aimIt = aim_item, f = lens, size = null, who = null, words = '', solved = null;
+    if (match != null) {
+      if (position != null || shot_size != null || person != null || goal || aim != null || aim_item != null) bad('match goes on its own (lens may keep a lens): leave position, aim, shot_size, person and the framing fields out.');
+      if (subj) bad('A match sets the aim itself: leave look_at out.');
+      if (!R.match) bad('Matching is not available here.');
+      if (!isObj(match) || !Array.isArray(match.people) || !match.people.length || match.people.length > 8) bad('match is { horizon, people: [{ person, head: [x, y], feet: [x, y] }] } with 1 to 8 people.');
+      if (match.photo_number != null && !(Number.isInteger(match.photo_number) && match.photo_number >= 1)) bad('photo_number is the number of a photo in this chat.');
+      /* marks are read on the photo; the frame shows it as the overlay does (scaled to cover the frame, centred), so they move into the frame's terms */
+      const ph = host.plate && host.plate.chat ? host.plate.chat(match.photo_number != null ? match.photo_number : null) : null;
+      if (match.photo_number != null && !ph) bad('There is no Photo ' + match.photo_number + ' in this chat.');
+      const pa = ph && ph.aspect, fa = host.frameAspect ? host.frameAspect() : null, wide = pa && fa && pa > fa;
+      const toFrame = ([x, y]) => !pa || !fa ? [x, y] : wide ? [0.5 + (x - 0.5) * pa / fa, y] : [x, 0.5 + (y - 0.5) * fa / pa];
+      const hz = match.horizon != null ? toFrame([0.5, pctIn(match.horizon, 'horizon') / 100])[1] : null, ids = new Set();
+      const people = match.people.map(q => {
+        if (!isObj(q)) bad('Each person in match is { person, head, feet }.');
+        const o = find(q.person, 'person'); if (o.type !== 'person') bad(o.name + ' is not a person.');
+        if (ids.has(o.id)) bad(o.name + ' is in match twice.'); ids.add(o.id);
+        const head = q.head != null ? toFrame(mark(q.head, 'head')) : null, feet = q.feet != null ? toFrame(mark(q.feet, 'feet')) : null;
+        if (!head && !feet) bad('Give head or feet (or both) for ' + o.name + '.');
+        return { id: o.id, head, feet };
+      });
+      const n = people.reduce((s, q) => s + (q.head ? 1 : 0) + (q.feet ? 1 : 0), 0);
+      if (n < 2) bad('A match needs at least two marked points: a head and feet, or two people.');
+      const r = R.match({ horizon: hz, people, lens: lens != null ? lensOf(lens) : null, t });
+      if (r.err) bad(r.err + '.');
+      if (r.worst > 15) bad('The marks don' + "'" + 't fit one camera (the worst is off by ' + Math.round(r.worst) + '% of the frame): check each mark is on the right person, in % of the photo, and that the people stand as the photo shows.');
+      pos = r.p; aimV = r.tg; aimIt = null; f = r.f; solved = 'match';
+      const pc = v => (Math.round(v * 10) / 10) + '%';
+      words = ' Matched to the marks: ' + r.miss.map(x => x.what + ' off by ' + pc(x.pct)).join(', ') + (r.hz != null ? ', horizon off by ' + pc(r.hz) : '') + '.'
+        + (ph ? ' (Marks read on Photo ' + ph.n + ', moved into the frame' + (pa && fa && Math.abs(pa - fa) > 0.01 ? ', which shows it cropped to its own shape' : '') + '.)' : '')
+        + (r.worst > 4 ? ' That is a loose fit: usually the people\'s spacing, depth or heights differ from the photo. Move them to match it, then match again.' : '');
+    } else if (shot_size != null || goal) {
+      if (position != null) bad('Give position or a shot (shot_size, person, framing fields), not both.');
+      const kind = shot_size != null ? shot_size : 'medium';
+      const sz = R.SHOTS.find(x => x[0] === kind) || bad('shot_size is one of ' + R.SHOTS.map(x => x[0]).join(', ') + '.');
+      size = shot_size != null ? sz : null; /* a goal by distance alone is no named size */
+      who = person != null ? find(person, 'person') : soloPerson();
+      if (who.type !== 'person') bad(who.name + ' is not a person: shot sizes frame people.');
+      if (aim != null || aim_item != null) bad('A shot of a person sets the aim itself: leave aim and aim_item out (place and eyes_at move them in the frame).');
+      const fl = lens != null ? lensOf(lens) : prevCam().f;
+      if (goal) {
+        if (!GOAL_SIZES.includes(kind)) bad('side, height, distance, place, eyes_at and with go with the shot sizes ' + GOAL_SIZES.join(', ') + '.');
+        if (!R.frameGoal) bad('Framing by goal is not available here.');
+        const sd = side == null ? null : typeof side === 'string' && SIDES[side] != null ? SIDES[side] : fin(side) ? ((side % 360) + 540) % 360 - 180
+          : bad('side is front, front-left, left, back-left, back, back-right, right or front-right (their own left and right), or degrees from their front (90: their left).');
+        const ht = height == null ? null : ['eye', 'low', 'high'].includes(height) ? height : fin(height) && height >= 0.05 && height <= REACH ? height : bad('height is the camera' + "'" + 's height in metres (y), or "eye" (their eye line), "low" (about knee height) or "high" (well above their head).');
+        const ds = distance == null ? null : fin(distance) && distance >= 0.3 && distance <= REACH ? distance : bad('distance is metres from the person (0.3 or more).');
+        const others = withP == null ? [] : Array.isArray(withP) && withP.length <= 8 ? withP.map(x => { const o = find(x, 'person'); if (o.type !== 'person') bad(o.name + ' is not a person.'); return o.id; }).filter(id => id !== who.id) : bad('with is a list of up to 8 people (ids or names).');
+        const r = R.frameGoal({ t, kind, pid: who.id, f: fl, side: sd, height: ht, dist: ds, place: place == null ? null : pctIn(place, 'place'), eyesAt: eyes_at == null ? null : pctIn(eyes_at, 'eyes_at'), with: others });
+        if (r.err) bad(r.err + '.');
+        pos = r.p; aimV = r.tg; solved = 'goal'; if (r.stepped) words = ' Stepped back to fit everyone in.';
+      } else { const r = R.planShot(kind, who.id, fl); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; }
+      aimIt = null;
+    } else if (person != null) bad('person goes with shot_size or a framing goal (side, height, distance, place, eyes_at, with).');
+    if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
+    const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens: f, roll }, prevCam());
+    return { b, size, who, words, solved };
+  }
+  /* where each person lands and the framing problems for a still camera, measured without a picture (the numbers a look gives) */
+  const pcw = v => Math.round(v) + '%';
+  const landing = m => (m.people.length ? m.people.map(q => q.name + ': ' + (q.inFrame ? 'top ' + pcw(q.top) + ', feet ' + pcw(q.bottom) + ', left ' + pcw(q.left) + ', right ' + pcw(q.right) + (q.facing ? ', ' + q.facing : '') + (q.hidden ? ' (mostly hidden behind something nearer)' : '') : 'out of frame')).join('\n') : 'No people in the scene.')
+    + (m.notes && m.notes.length ? '\nMeasured problems:\n' + m.notes.map(x => '- ' + x).join('\n') : '\nNo framing problems measured.');
+  function measured(b, t = 0) {
+    if (!host.measure) return '';
+    try { return '\nWhere people land at ' + fmt(t) + ' s, measured without a picture (% from the top-left; top is the head):\n' + landing(host.measure([b], t)[0]); }
+    catch (e) { console.error('ShotRef AI: measuring the camera failed', e); return ''; }
+  }
+  /* try_cameras: up to 6 still cameras measured without pictures; nothing in the scene changes */
+  function tryCameras({ cameras, t }) {
+    if (!Array.isArray(cameras) || !cameras.length || cameras.length > 6) return { ok: false, text: 'Give 1 to 6 cameras. Nothing was changed.', changed: false };
+    if (t != null && (!fin(t) || t < 0 || t > host.duration() + 1e-6)) return { ok: false, text: 't must be between 0 and the shot length (' + fmt(host.duration()) + ' s).', changed: false };
+    const list = [];
+    try {
+      cameras.forEach((k, i) => {
+        if (!isObj(k)) bad('Each camera takes set_camera\'s fields for a still camera.');
+        if (k.look_at != null || k.follow != null || k.lag != null) bad('look_at, follow and lag are not tried: give still cameras.');
+        const name = typeof k.name === 'string' && k.name.trim() ? k.name.trim().replace(/\s+/g, ' ').slice(0, 40) : 'Camera ' + (i + 1);
+        const { b, words } = stillPose(k, null, t == null ? (host.time ? host.time() : 0) : t);
+        list.push({ name, b, words });
+      });
+    } catch (e) {
+      if (e instanceof InputError) return { ok: false, text: e.message + ' Nothing was changed.', changed: false };
+      console.error('ShotRef AI: try_cameras failed', e); return { ok: false, text: 'Could not work out the cameras (' + (e && e.message || 'unknown') + '). Nothing was changed.', changed: false };
+    }
+    let ms;
+    try { ms = host.measure(list.map(x => x.b), t == null ? null : t); }
+    catch (e) { console.error('ShotRef AI: try_cameras failed', e); return { ok: false, text: 'Could not measure the cameras (' + (e && e.message || 'unknown') + ').', changed: false }; }
+    const at = t == null ? (host.time ? host.time() : 0) : t;
+    const text = 'Tried ' + list.length + (list.length === 1 ? ' camera' : ' cameras') + ' at ' + fmt(at) + ' s, measured without pictures (% from the top-left; top is the head). Nothing in the scene changed: set the one you want with set_camera (the same fields), then look once.\n'
+      + list.map((x, i) => (i + 1) + '. ' + x.name + ': ' + fmt(Math.round(x.b.f)) + ' mm at ' + where(x.b.p) + ', aiming at ' + where(x.b.tg) + '.' + x.words + '\n' + landing(ms[i])).join('\n\n');
+    return { ok: true, text, say: null, changed: false };
+  }
+
   /* a camera pose from a tool's position / aim / aim_item / lens / roll; prev fills what is left out */
   function camPose(k, prev, t = 0) {
     if (!vec3(k.position)) bad('position must be [x, y, z].');
@@ -1063,6 +1160,7 @@ export function createEngine(host) {
     let tg;
     if (k.aim_item != null) tg = host.aimPoint(find(k.aim_item, 'item to aim at'), t); /* where it is at that key's time */
     else if (vec3(k.aim)) tg = k.aim.slice();
+    else if (k.aim != null) bad('aim must be [x, y, z].');
     else tg = prev.tg.slice();
     tg = tg.map(v => r4(clamp(v, -REACH, REACH)));
     if (Math.hypot(tg[0] - p[0], tg[1] - p[1], tg[2] - p[2]) < 0.05) bad('The camera cannot aim at its own position.');
@@ -1078,6 +1176,7 @@ export function createEngine(host) {
       if (name === 'look_through_camera') return look(isObj(input) ? input : {});
       if (name === 'suggest_angles') return suggest(isObj(input) ? input : {});
       if (name === 'check_shot') return checkShot();
+      if (name === 'try_cameras') return tryCameras(isObj(input) ? input : {});
       if (name === 'get_prompt') return getPrompt();
       const fn = own(tools, name);
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };

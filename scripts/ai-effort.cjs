@@ -92,7 +92,7 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
         looks, checkNote, before };
     }, { text: p.text, effort, model: MODEL, flawed: SET === 'reach' && p.n === 6, dry: DRY });
     /* the self-review: after each look, did the scene change before the next look (a fix), and what the final check sent back */
-    const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'get_prompt']);
+    const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt']);
     r.looks.forEach((l, k) => {
       const next = k + 1 < r.looks.length ? r.looks[k + 1].at : r.tools.length;
       l.changedAfter = r.tools.slice(l.at, next).filter(n => !READ_ONLY.has(n));

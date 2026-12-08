@@ -4,6 +4,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### Camera solvers for the assistant (2026-12-08)
+- `set_camera` frames a person by goal (side, height, distance, where the eyes land, others to keep in frame) and matches a photo from marked heads, feet and horizon: ShotRef places, aims and picks the lens, and answers with where everyone lands. New read-only tool `try_cameras` compares up to 6 framings by their numbers, without pictures. Pure maths in `src/ai/solve.js`.
+
 ### Lower effort on routine rounds (2026-12-08)
 - The agent's `routine` option: after an answer's first round, fix-ups and the final check's round run one effort level lower through per-message effort, keeping the cache. Off in the app until the test set shows quality holds.
 

@@ -15,6 +15,7 @@ import { TOUR_COPY } from './tour-copy.js';
 import { normalizeKit, kitSig, kitSize } from './kits.js';
 import { createEngine } from './ai/engine.js';
 import { createAgent } from './ai/agent.js';
+import * as SOLVE from './ai/solve.js';
 import { AI_TOOLS } from './ai/tools.js';
 import { AI_SYSTEM } from './ai/prompt.js';
 import { AI_MODELS, AI_DEFAULT_MODEL } from './ai/models.js';
@@ -6060,7 +6061,8 @@ function defaultShotPerson() {
 }
 let shotPerson = null;
 /* Pure: where the camera would go for this shot size on that person (world p and tg at the playhead), or {err} with the reason */
-function planShot(kind, pid, f = camState.f, camP = camState.p) { /* f: the lens it frames for (the assistant may set one in the same call); camP: the camera a two-shot keeps its side from */
+function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* f: the lens it frames for (the assistant may set one in the same call); camP: the camera a two-shot keeps its side from;
+  opts (the assistant's framing by goal, sizes wide to ecu): side (degrees round the person from their front, 90 their left), dist (metres), height (world y) */
   const o = pid && getObj(pid); if (!o) return { err: 'Add a person first' };
   const g = personGeom(o), He = g.top - g.P.y;
   const ar = arOf(state.settings.aspect), sv = ar >= 1 ? 36 / ar : 36;
@@ -6072,7 +6074,8 @@ function planShot(kind, pid, f = camState.f, camP = camState.p) { /* f: the lens
   const shotD = S0 => S0 ? dist(S0[0] * He) : 3;
   const S0 = { wide: [2.4], full: [1.22], medium: [0.56], mcu: [0.37], cu: [0.23], ecu: [0.1], low: [0.85], high: [0.85] }[kind];
   let ang = g.yaw + 18 * D2R;
-  if (others.length && S0) {
+  if (opts.side != null) ang = g.yaw + opts.side * D2R;
+  else if (others.length && S0) {
     const d0 = shotD(S0);
     for (const deg of [18, -18, 35, -35, 55, -55, 75, -75, 100, -100]) {
       const a = g.yaw + deg * D2R, cx = g.P.x + Math.sin(a) * d0, cz = g.P.z + Math.cos(a) * d0;
@@ -6083,7 +6086,7 @@ function planShot(kind, pid, f = camState.f, camP = camState.p) { /* f: the lens
   const at = yf => new THREE.Vector3(g.P.x, g.P.y + yf * He, g.P.z);
   const S = { wide: [2.4, 0.55, 0.62], full: [1.22, 0.5, 0.58], medium: [0.56, 0.74, 0.8], mcu: [0.37, 0.82, 0.86], cu: [0.23, 0.885, 0.9], ecu: [0.1, 0.92, 0.92], low: [0.85, 0.66, 0.25], high: [0.85, 0.6, 1.55] };
   let p, tg;
-  if (S[kind]) { const [vh, aim, cy] = S[kind]; tg = at(aim); p = g.P.clone().addScaledVector(dir, dist(vh * He)); p.y = g.P.y + cy * He; }
+  if (S[kind]) { const [vh, aim, cy] = S[kind]; tg = at(aim); p = g.P.clone().addScaledVector(dir, opts.dist != null ? opts.dist : dist(vh * He)); p.y = opts.height != null ? opts.height : g.P.y + cy * He; }
   else if (kind === 'top') { tg = at(0.3); p = tg.clone(); p.y += dist(1.5 * He); p.addScaledVector(new THREE.Vector3(Math.sin(g.yaw), 0, Math.cos(g.yaw)), 0.03); }
   else {
     const other = nearestOther(o); if (!other) return { err: 'Add a second person for this shot' };
@@ -9198,31 +9201,36 @@ function imageSize(b64) {
 function aiShotFrame(r, tt, w, hh) {
   renderExportFrame(r, tt, w, hh);
   if (exLost(r)) throw new Error('graphics reset');
-  let people;
   const cam = renderCam.clone(); cam.aspect = w / hh; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+  return aiPeopleIn(cam);
+}
+/* where each person lands in a camera's frame, as the scene is posed now (% of the frame): cam with its matrices up to date (a look's, or a
+   still camera tried without a picture); hide: what the mount leaves out of the shot (none for a still camera that rides nothing) */
+function aiPeopleIn(cam, hide = mountHidden(renderCam), opt = {}) { /* opt.only: these ids only; opt.rays false: no hidden test (a quick fit check) */
+  let people;
   /* what the shot shows: no marks, and not what the mount leaves out (the POV head, a van's dark windscreen); glass is never hit */
-  const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), skip = new Set(mountHidden(renderCam)), ray = new THREE.Raycaster();
+  const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), skip = new Set(hide), ray = new THREE.Raycaster();
   const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
   const firstHit = p => { ray.set(cam.position, p.clone().sub(cam.position).normalize()); const h = ray.intersectObjects(groups, true).find(x => !skip.has(x.object) && shown(x.object)); let g = h && h.object; while (g && !g.userData.objId) g = g.parent; return h ? { id: g && g.userData.objId, d: h.distance } : null; };
   const inv = cam.matrixWorldInverse, near = -cam.near - 1e-4;
-  people = persons().filter(o => o.visible !== false && views.get(o.id) && views.get(o.id).group.visible).map(o => {
+  people = persons().filter(o => o.visible !== false && views.get(o.id) && views.get(o.id).group.visible && (!opt.only || opt.only.includes(o.id))).map(o => {
     const g = views.get(o.id).group; g.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(g), c = [];
     for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) c.push(new THREE.Vector3(x, y, z).applyMatrix4(inv));
     /* the box clipped to the near plane, in camera space: corners in front, and where an edge crosses the plane */
     const pts = c.filter(v => v.z <= near);
     for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const j = i ^ b; if (j < i) continue; const A = c[i], B = c[j]; if ((A.z <= near) !== (B.z <= near)) pts.push(A.clone().lerp(B, (near - A.z) / (B.z - A.z))); }
-    if (!pts.length || pts.every(v => v.z < -cam.far)) return { name: o.name, inFrame: false }; /* behind the lens, or past the far plane */
+    if (!pts.length || pts.every(v => v.z < -cam.far)) return { id: o.id, name: o.name, inFrame: false }; /* behind the lens, or past the far plane */
     const ps = pts.map(v => v.applyMatrix4(cam.projectionMatrix));
     const X = ps.map(v => (v.x + 1) * 50), Y = ps.map(v => (1 - v.y) * 50);
     const left = Math.min(...X), right = Math.max(...X), top = Math.min(...Y), bottom = Math.max(...Y);
     const inFrame = right > 0 && left < 100 && bottom > 0 && top < 100;
     let hidden = false;
-    if (inFrame) { /* the head and the chest: is something else nearer along the line of sight? */
+    if (inFrame && opt.rays !== false) { /* the head and the chest: is something else nearer along the line of sight? */
       const ctr = box.getCenter(new THREE.Vector3()), head = new THREE.Vector3(ctr.x, box.max.y - (box.max.y - box.min.y) * 0.07, ctr.z), chest = new THREE.Vector3(ctr.x, box.min.y + (box.max.y - box.min.y) * 0.68, ctr.z);
       hidden = [head, chest].every(p => { const h = firstHit(p); return h && h.id && h.id !== o.id && h.d < cam.position.distanceTo(p) - 0.05; });
     }
-    return { name: o.name, top, bottom, left, right, inFrame, hidden, facing: aiFacing(cam, g).words };
+    return { id: o.id, name: o.name, top, bottom, left, right, inFrame, hidden, facing: aiFacing(cam, g).words };
   });
   return people;
 }
@@ -9269,8 +9277,8 @@ function aiBodyLine(cam, o, g, b, t, rig) {
    v and e are their chest and their eyes in the camera's space, and they count when either is within 0.8 m of the line the lens looks
    down, or a quarter of its distance in a wider shot (a close-up aims at the face, with the chest below the picture). Where the aim point lies along that line makes no difference. A walk-on at the side of the frame is not a subject, and is
    framed however the shot needs */
-function aiIsSubject(o, v, e) {
-  const id = state.camera.lookAtId;
+function aiIsSubject(o, v, e, free = false) { /* free: a still camera tried without a subject of its own (try_cameras) */
+  const id = free ? null : state.camera.lookAtId;
   if (id && getObj(id)) return id === o.id;
   const on = q => !!q && q.z < 0 && Math.hypot(q.x, q.y) <= Math.max(0.8, -0.25 * q.z);
   return on(v) || on(e);
@@ -9300,16 +9308,16 @@ function aiFramingNotes(list) {
   return out;
 }
 /* the framing notes for the picture at the moment the scene is posed at (one look): the people measured as the scan measures them */
-function aiLookNotes(ar, t) {
-  const cam = renderCam.clone(); cam.aspect = ar; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+function aiLookNotes(ar, t, from = renderCam, roll = null) { /* from, roll: a still camera tried without a picture (its own roll, no keys) */
+  const cam = from.clone(); cam.aspect = ar; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
   const list = persons().filter(o => o.visible !== false && !o.parent && views.get(o.id) && views.get(o.id).group.visible).map(o => {
     const g = views.get(o.id).group; g.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(g), C = b.getCenter(new THREE.Vector3()); C.y = b.min.y + (b.max.y - b.min.y) * 0.6;
     const rig = aiRig(o.id);
-    return { o, line: aiBodyLine(cam, o, g, b, t, rig), subj: aiIsSubject(o, C.applyMatrix4(cam.matrixWorldInverse), rig && rig.eye.clone().applyMatrix4(cam.matrixWorldInverse)), still: personMotion(o, t).speed < 0.3 };
+    return { o, line: aiBodyLine(cam, o, g, b, t, rig), subj: aiIsSubject(o, C.applyMatrix4(cam.matrixWorldInverse), rig && rig.eye.clone().applyMatrix4(cam.matrixWorldInverse), roll != null), still: personMotion(o, t).speed < 0.3 };
   });
-  const out = aiFramingNotes(list).map(f => f.text), r = Math.abs(camState.roll || 0), ks = state.camera.keys;
+  const out = aiFramingNotes(list).map(f => f.text), r = Math.abs(roll != null ? roll : camState.roll || 0), ks = roll != null ? [] : state.camera.keys;
   if (r >= 0.5 && r < 4 && ks.every(k => Math.abs((k.roll || 0) - (ks[0].roll || 0)) < 0.3)) out.push('The horizon is tilted ' + r.toFixed(1) + '°: level it (roll 0), or tilt it 10° or more if a Dutch angle is meant');
-  if (cam.position.y < 0) out.push('The camera is under the floor: ' + (state.camera.mount ? 'raise what it rides on, or pick a higher place on it' : 'lift it above y 0'));
+  if (cam.position.y < 0) out.push('The camera is under the floor: ' + (state.camera.mount && roll == null ? 'raise what it rides on, or pick a higher place on it' : 'lift it above y 0'));
   return out;
 }
 /* which way a person faces as the picture shows it: towards the camera, away, or across the screen (for eyelines and screen direction) */
@@ -9919,6 +9927,81 @@ function rigKeep(fn) {
   for (const r of keys) { r.k.p = camToLocal(r.p, r.k.t).map(r4); r.k.tg = camToLocal(r.tg, r.k.t).map(r4); }
 }
 /* a shot size on a person for the assistant: framed where they are at 0 s (its still camera's time), with the lens it is about to use */
+/* a still camera { p, tg, f, roll } as a three.js camera for the shot's frame (the render camera's near and far) */
+function aiCamOf(v, ar) {
+  const cam = renderCam.clone(); cam.position.fromArray(v.p); cam.up.set(0, 1, 0); cam.lookAt(v.tg[0], v.tg[1], v.tg[2]); cam.rotateZ((v.roll || 0) * D2R);
+  cam.aspect = ar; cam.filmGauge = 36; cam.setFocalLength(v.f); cam.updateMatrixWorld(true);
+  return cam;
+}
+/* still cameras measured without a picture at t (the playhead when null): where each person lands and the framing problems, the numbers a
+   look gives for that camera (try_cameras, and set_camera's answer after a framing goal or a match). Changes nothing */
+function aiMeasure(list, t) {
+  const tt = t == null ? T : clamp(snapT(t), 0, lastT()), ar = arOf(state.settings.aspect);
+  syncScene(); applyAll(tt); scene.updateMatrixWorld(true); /* every item where it is at tt, for the rays */
+  try { return list.map(v => { const cam = aiCamOf(v, ar); return { people: aiPeopleIn(cam, []), notes: aiLookNotes(ar, tt, cam, v.roll || 0) }; }); }
+  finally { applyAll(T); requestRender(); }
+}
+/* set_camera's framing by goal (engine.js checks the input; at 0 s, like aiPlanShot): planShot's camera for the size from the side, height and
+   distance asked, then aimed exactly (SOLVE.aimFor, no roll) so the person's eyes land at (place, eyesAt) % of the frame; one left out stays
+   where planShot's own aim puts them. With others to keep in the frame it steps back until everyone fits. { p, tg } in the world, or { err } */
+function aiFrameGoal(gl) {
+  const keep = T;
+  try {
+    T = clamp(gl.t || 0, 0, lastT()); syncScene(); applyAll(T); scene.updateMatrixWorld(true);
+    const o = getObj(gl.pid); if (!o) return { err: 'Add a person first' };
+    const shown = q => q.visible !== false && views.get(q.id) && views.get(q.id).group.visible;
+    for (const q of [o, ...(gl.with || []).map(id => getObj(id)).filter(Boolean)]) if (!shown(q)) return { err: q.name + ' is hidden in this shot' };
+    const geo = personGeom(o), rig = aiRig(o.id), eye = rig ? rig.eye.toArray() : [geo.P.x, geo.headY, geo.P.z];
+    const ht = gl.height === 'eye' ? eye[1] : gl.height === 'low' ? geo.P.y + 0.5 : gl.height === 'high' ? geo.top + 0.8 : gl.height;
+    const base = planShot(gl.kind, o.id, gl.f, evalCam(T).p, { side: gl.side, dist: gl.dist, height: ht });
+    if (base.err) return base;
+    const ar = arOf(state.settings.aspect), pose0 = SOLVE.poseOf(base.p, base.tg), at0 = SOLVE.project({ p: base.p, ...pose0, f: gl.f }, eye, ar);
+    /* left out: the eyes where the size puts them, and across, room in front of the face when they face across the frame */
+    const across = Math.sin(geo.yaw) * SOLVE.basis(pose0.yaw, pose0.pitch).r[0] + Math.cos(geo.yaw) * SOLVE.basis(pose0.yaw, pose0.pitch).r[2];
+    const u = gl.place != null ? gl.place / 100 : Math.abs(across) > 0.3 ? (across > 0 ? 0.35 : 0.65) : at0.u, v = gl.eyesAt != null ? gl.eyesAt / 100 : at0.v;
+    if (!(u >= -0.2 && u <= 1.2 && v >= -0.2 && v <= 1.2)) return { err: 'From there their eyes are outside the frame: give place and eyes_at' };
+    const others = (gl.with || []).map(id => getObj(id)).filter(Boolean);
+    let p = base.p.slice();
+    for (let i = 0; ; i++) {
+      const a = SOLVE.aimFor(p, eye, gl.f, ar, u, v);
+      if (!a) return { err: 'No level camera there puts their eyes at that place in the frame: ask for a place nearer the middle, or another height' };
+      if (!others.length) return { p, tg: a.tg };
+      const ids = [o, ...others].map(q => q.id), seen = aiPeopleIn(aiCamOf({ p, tg: a.tg, f: gl.f, roll: 0 }, ar), [], { only: ids, rays: false });
+      if (ids.every(id => { const s = seen.find(x => x.id === id); return s && s.inFrame && s.left >= 1 && s.right <= 99 && s.top >= 1; })) return { p, tg: a.tg, stepped: i > 0 }; /* across and above: below may crop, a close shot does */
+      if (i >= 30) return { err: 'Everyone does not fit in that framing even from far back: give a wider lens, or a wider shot' };
+      p = [eye[0] + (p[0] - eye[0]) * 1.12, p[1], eye[2] + (p[2] - eye[2]) * 1.12]; /* step back along the same line */
+    }
+  } finally { T = keep; applyAll(T); }
+}
+/* set_camera's photo match (engine.js checks the input; at 0 s): the camera and lens that put each marked head (the top of the head) and
+   feet on its mark and the horizon on its mark, fitted by SOLVE.fit from the current camera and from all round the people (one person:
+   only along the current camera's bearing, which the marks can't decide). { p, tg, f, miss: [{ what, pct }], hz, worst } */
+function aiMatch(m) {
+  const keep = T;
+  try {
+    T = clamp(m.t || 0, 0, lastT()); syncScene(); applyAll(T); scene.updateMatrixWorld(true); /* the rigs' world points as posed now */
+    const ar = arOf(state.settings.aspect), now = evalCam(T), pts = [], labels = [];
+    let C = [0, 0, 0], span = null;
+    for (const q of m.people) {
+      const o = getObj(q.id), rig = aiRig(o.id), g = personGeom(o);
+      const top = rig ? rig.top.toArray() : [g.P.x, g.top, g.P.z], feet = rig ? rig.feet.toArray() : g.P.toArray();
+      if (q.head) { pts.push({ P: top, u: q.head[0], v: q.head[1] }); labels.push(o.name + '\'s head'); }
+      if (q.feet) { pts.push({ P: feet, u: q.feet[0], v: q.feet[1] }); labels.push(o.name + '\'s feet'); }
+      C = C.map((c, i) => c + feet[i] / m.people.length);
+      if (q.head && q.feet && !span && q.feet[1] - q.head[1] > 0.02) span = { s: q.feet[1] - q.head[1], H: top[1] - feet[1], fy: feet[1], hv: q.head[1], fv: q.feet[1] };
+    }
+    const f0 = m.lens != null ? m.lens : now.f, tv = SOLVE.tans(f0, ar).v;
+    const d0 = span ? clamp(span.H / (span.s * 2 * tv), 0.5, 300) : Math.max(2, Math.hypot(now.p[0] - C[0], now.p[2] - C[2]));
+    const h0 = span && m.horizon != null ? clamp(span.fy + span.H * (span.fv - m.horizon) / (span.fv - span.hv), 0.05, 100) : Math.max(0.05, now.p[1]);
+    const aimAt = [C[0], C[1] + (span ? span.H / 2 : 0.9), C[2]], bear = Math.atan2(now.p[0] - C[0], now.p[2] - C[2]);
+    const starts = [{ p: now.p.slice(), ...SOLVE.poseOf(now.p, now.tg), f: f0 }];
+    const dirs = m.people.length > 1 ? Array.from({ length: 12 }, (_, k) => bear + k * Math.PI / 6) : [bear];
+    for (const a of dirs) { const p = [C[0] + Math.sin(a) * d0, h0, C[2] + Math.cos(a) * d0]; starts.push({ p, ...SOLVE.poseOf(p, aimAt), f: f0 }); }
+    const r = SOLVE.fit({ points: pts, horizon: m.horizon }, starts, { ar, lens: [LENS_MIN, LENS_MAX], fixLens: m.lens != null, f0, floor: 0.05 });
+    const B = SOLVE.basis(r.cam.yaw, r.cam.pitch), dd = Math.max(1, Math.hypot(C[0] - r.cam.p[0], C[1] - r.cam.p[1], C[2] - r.cam.p[2]));
+    return { p: r.cam.p.map(r4), tg: r.cam.p.map((v, i) => r4(v + B.f[i] * dd)), f: r4(r.cam.f), miss: r.miss.map((x, i) => ({ what: labels[i], pct: x })), hz: r.hzMiss, worst: r.worst };
+  } finally { T = keep; applyAll(T); }
+}
 function aiPlanShot(kind, pid, f) {
   const keep = T; T = 0; syncScene(); applyAll(0);
   try { return planShot(kind, pid, f, evalCam(0).p); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
@@ -9955,8 +10038,9 @@ const aiEngineCore = createEngine({
     /* a key (or the still base at t) in the world, as the scene text gives it: the aim is the subject's while it has one */
     keyAt: (k, t) => { const s = subject(); return { p: camToWorld(k.p, t), tg: s ? aimPoint(s, t) : camToWorld(k.tg, t) }; },
     MOVES: MOVES.filter(x => x[0] !== 'static').map(x => [x[0], x[2]]), planMove: (kind, amt) => planMove(kind, amt),
-    SHOTS: SHOTS.map(x => [x[0], x[1]]), planShot: aiPlanShot,
+    SHOTS: SHOTS.map(x => [x[0], x[1]]), planShot: aiPlanShot, frameGoal: aiFrameGoal, match: aiMatch,
   },
+  measure: aiMeasure, frameAspect: () => arOf(state.settings.aspect), /* try_cameras: still cameras measured without a picture; a match's marks move into the frame's shape */
   worldPose: (o, t) => clone(evalObj(o, t)), localPose: (o, tr, t) => toLocalPose(o, tr, t),
   removeObjects(gone) {
     keepCamerasPut(gone); releaseRiders(gone);
@@ -10829,7 +10913,11 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, routine: o.routine, model: o.model ? () => o.model : undefined, effort: o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
+  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, routine: o.routine, model: o.model ? () => o.model : undefined, effort: o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+    marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
+      const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
+      return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },
+    stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings,
     /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },

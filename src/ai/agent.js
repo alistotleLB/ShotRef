@@ -54,7 +54,7 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
   return { n, bytes }; };
 
 /* the tools that never change the scene (no baseline check is taken before them) */
-const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'get_prompt']);
+const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt']);
 /* changes that leave the shot's picture as it was (grouping, a picture for the film strip, a name): no final look for them alone */
 const UNSEEN = { group_items: 1, take_picture: 1 };
 /* milliseconds, for the tool timing in the usage log */
