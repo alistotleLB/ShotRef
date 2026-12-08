@@ -31,6 +31,39 @@ const ITEM_FIELDS = {
   light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },
 };
 
+/* placing by another item instead of x and z (add_items and change_items); ShotRef measures both footprints */
+const PLACE_FIELDS = {
+  next_to: { type: 'string', description: 'id or name of the item it is placed by, instead of x and z.' },
+  side: { type: 'string', enum: ['front', 'back', 'left', 'right', 'front-left', 'front-right', 'back-left', 'back-right', 'screen-left', 'screen-right', 'nearer', 'farther', 'on'], description: 'With next_to (default front): that item\'s own sides (a sofa\'s front is where you sit; a person\'s left is their own), or as the camera sees it (nearer: towards the camera), or on (on top of it).' },
+  gap: { type: 'number', description: 'With next_to: clear metres between the two, edge to edge (default 0.3; negative tucks it in, a chair under a desk).' },
+  offset: { type: 'number', description: 'With next_to: metres along that side from its middle, + towards screen right (or farther when the side runs away from the camera).' },
+  between: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2, description: 'Two items (ids or names): it goes midway between them, instead of x and z.' },
+  facing: { anyOf: [{ type: 'string' }, { type: 'number' }], description: 'Instead of turn: an item it turns to face (id or name), "camera", or with next_to "same" (its heading) or "away" (its back to it).' },
+};
+
+/* arranging all the items of one call (add_items and change_items) */
+const SIDE_WORD = { type: 'string', description: 'front, back, left, right, front-left, front-right, back-left, back-right (that item\'s own sides), or screen-left, screen-right, nearer, farther (as the camera sees it)' };
+const ARRANGE = {
+  type: 'object', description: 'Places all the items of this call (leave their x and z out; an item\'s own turn or facing wins). ShotRef measures every footprint and answers with where each landed. row: in a line, left to right as the camera sees it. grid: rows of them. around: round an item, following its outline (people round a table), or on a circle with radius. scatter: a loose crowd in a round area.',
+  properties: {
+    shape: { type: 'string', enum: ['row', 'grid', 'around', 'scatter'] },
+    next_to: { type: 'string', description: 'id or name: row and grid run along its side; around goes round it; scatter is by its side. Or give at.' },
+    at: V2('[x, z]: the middle of the row, the circle (with radius) or the scatter, instead of next_to'),
+    side: { ...SIDE_WORD, description: 'row, grid, scatter with next_to: which side of it (default front): ' + SIDE_WORD.description },
+    gap: { type: 'number', description: 'Clear metres from next_to\'s edge (default 0.3).' },
+    offset: { type: 'number', description: 'row, grid: metres along the side from its middle, + towards screen right.' },
+    direction: { type: 'number', description: 'row, grid at a point: the heading the row runs along (default across the camera\'s view).' },
+    spacing: { anyOf: [{ type: 'number' }, V2('grid: [across, between rows]')], description: 'Clear metres between neighbours (default people 0.5, vehicles 1.5, else 0.4).' },
+    rows: { type: 'integer', description: 'grid: how many rows; the first is nearest next_to (or the camera).' },
+    radius: { type: 'number', description: 'around: a circle, metres from the middle to the items (needed with at). scatter: the area\'s radius (default from the count).' },
+    arc: { type: 'number', description: 'around: degrees of the way round (default 360; 180 a semicircle).' },
+    toward: { anyOf: [SIDE_WORD, { type: 'number' }], description: 'around: where the middle of the arc lies from the middle (default farther: open to the camera), a side word or a heading.' },
+    facing: { anyOf: [{ type: 'string' }, { type: 'number' }], description: 'in (to the middle or the edge: default for around), out, camera (default for the rest), along (down the row: parked cars), an item, or a heading.' },
+    loose: { type: 'number', description: '0 (exact) to 1: people off the line and turned a little, natural.' },
+  },
+  required: ['shape'],
+};
+
 /* the fields only change_items takes: riding, the floor, how it turns and how fast it goes */
 const MOVE_FIELDS = {
   rides_with: { type: 'string', description: 'id or name of the item it rides with: it moves and turns with it from now on (a cup on a tray, someone standing in a truck, a sign on a car), keeping its place at 0 s and its own path on top. "" stops riding (it stays where it is). Seated people go with seat_person.' },
@@ -53,25 +86,27 @@ export const AI_TOOLS = [
   },
   {
     name: 'add_items',
-    description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model, or one of the person\'s My models (model_id my:..., listed in the scene text). People face +Z at turn 0. Returns the new ids.',
+    description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model, or one of the person\'s My models (model_id my:..., listed in the scene text). People face +Z at turn 0. Place each by x and z, or by another item (next_to with side, gap and facing, or between): ShotRef measures both and answers with where it landed. Or give arrange to place them all as a row, grid, ring or crowd. Returns the new ids, and any footprints that overlap.',
     input_schema: {
       type: 'object',
       properties: {
         items: {
           type: 'array', minItems: 1, maxItems: 60,
-          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned, a custom model\'s in this project, or my:... from My models.' }, ...ITEM_FIELDS }, required: ['type', 'x', 'z'] },
+          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned, a custom model\'s in this project, or my:... from My models.' }, ...ITEM_FIELDS, ...PLACE_FIELDS }, required: ['type'] },
         },
+        arrange: ARRANGE,
       },
       required: ['items'],
     },
   },
   {
     name: 'change_items',
-    description: 'Change items that are already in the scene (by id or exact name). Only the fields given change. Moving an item that has a path moves its whole path. Places are where it is at 0 s, in the world, also for an item that rides with another.',
+    description: 'Change items that are already in the scene (by id or exact name). Only the fields given change. Moving an item that has a path moves its whole path. Places are where it is at 0 s, in the world, also for an item that rides with another. next_to, between and facing place and turn it by other items, as in add_items.',
     input_schema: {
       type: 'object',
       properties: {
-        items: { type: 'array', minItems: 1, maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, visible: { type: 'boolean' }, ...ITEM_FIELDS, ...MOVE_FIELDS }, required: ['id'] } },
+        items: { type: 'array', minItems: 1, maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, visible: { type: 'boolean' }, ...ITEM_FIELDS, ...PLACE_FIELDS, ...MOVE_FIELDS }, required: ['id'] } },
+        arrange: ARRANGE,
       },
       required: ['items'],
     },

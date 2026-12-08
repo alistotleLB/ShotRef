@@ -1,4 +1,4 @@
-/* Runs the AI assistant's building actions (tools.js) against the scene. Import-free apart from kits.js: main.js hands in `host`.
+/* Runs the AI assistant's building actions (tools.js) against the scene. Imports only kits.js and arrange.js (pure): main.js hands in `host`.
  * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
  *
  *   const eng = createEngine(host)
@@ -32,7 +32,8 @@
  *         pictures: { count(), still() (Still mode on), take(t|null, index|null) -> { n, t } (a new picture, or picture index replaced) },
  *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
  *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time(),
- *         LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
+ *         footprint(o) -> { c: [x, z], yaw, hw, hd, ox, oz, y0, y1 } (where it is at 0 s, after commitViews(); see arrange.js), camAt() -> { p, tg }
+ *         (the camera at 0 s in the world), LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
  *         a car's seats takes the camera on it and the riders along, as the panel does),
  *         rig: { isMountable(o), spotOf(o) -> 'eyes'|'dash'|'top'|null, mountOn(o) -> { sp, had } (the camera on o's spot), ride(id|null) (rides
  *         along from where it is, or is freed), mounted(), subject(), keep(fn) (fn changes the subject, follow or mount; the camera stays put in
@@ -40,6 +41,7 @@
  *         or the base in the world at t), MOVES / planMove(kind, amount) (the Move tab's presets), SHOTS / planShot(kind, personId, lens) -> { p, tg } | { err } } }
  */
 import { normalizeKit, kitSize } from '../kits.js';
+import * as ARR from './arrange.js';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const fin = v => typeof v === 'number' && Number.isFinite(v);
@@ -447,10 +449,172 @@ export function createEngine(host) {
       + (runs ? '; that is a run\'s speed, so give pose run' : walks ? '; that is a walk\'s speed, so give pose walk' : '') + ((o.acts || []).length ? '; their actions keep their times' : '');
   }
 
+  /* ---- placing by relationship (src/ai/arrange.js; design docs/superpowers/specs/2026-12-08-ai-placing-design.md) ---- */
+  const SIDE_WORDS = { front: 'in front of', back: 'behind', left: 'on the left of', right: 'on the right of', 'front-left': 'in front and to the left of', 'front-right': 'in front and to the right of',
+    'back-left': 'behind and to the left of', 'back-right': 'behind and to the right of', 'screen-left': 'screen left of', 'screen-right': 'screen right of', nearer: 'nearer the camera than', farther: 'farther from the camera than', on: 'on' };
+  const cam0 = () => host.camAt ? host.camAt() : null;
+  const xz = p => [p[0], p[1]];
+  /* how an item turns: facing is an item (it faces that item's middle), "camera", a heading, or with a reference "same" / "away", and in an
+     arrangement "in", "out" or "along". -> fn(mid, ctx) -> yaw | null, or null when it keeps its turn. ctx: { ref, n, u } */
+  function facer(facing, self, ctx = {}) {
+    if (facing == null) return null;
+    if (fin(facing)) { const y = yawOf(facing); return () => y; }
+    if (typeof facing !== 'string' || !facing.trim()) bad('facing is an item (id or name), "camera" or a heading in degrees.');
+    const f = facing.trim().toLowerCase();
+    if (f === 'camera') { const c = cam0(); if (!c) bad('There is no camera to face.'); return mid => ARR.faceYaw(mid, [c.p[0], c.p[2]]); }
+    if (f === 'same' || f === 'away') {
+      if (!ctx.ref) bad('facing "' + f + '" goes with next_to (the item it is placed by).');
+      return f === 'same' ? () => ctx.ref.yaw : mid => ARR.faceYaw(ctx.ref.c, mid);
+    }
+    if (f === 'in' || f === 'out' || f === 'along') {
+      if (!ctx.arrange) bad('facing "' + f + '" is for arrangements; for one item, give the item it faces.');
+      if (f === 'along') return (mid, c) => c.u ? ARR.headingOf(c.u) : bad('facing "along" is for a row or a grid.');
+      return (mid, c) => ARR.headingOf(f === 'in' ? [-c.n[0], -c.n[1]] : c.n);
+    }
+    const t = find(facing, 'item to face');
+    if (t === self) bad(self.name + ' cannot face itself.');
+    const at = fpOf(t).c;
+    return mid => ARR.faceYaw(mid, at);
+  }
+  const fpOf = o => host.footprint(o);
+  const dist = (v, name, lo, hi) => v == null ? null : fin(v) && v >= lo && v <= hi ? v : bad(name + ' is metres, from ' + lo + ' to ' + hi + '.');
+  /* next_to / side / gap / offset, between, and facing on one item: where it goes and how it turns, in the world at 0 s.
+     null when the item gives none of them; else { x?, z?, y? (on top of the other), turn?, words } */
+  function relPlace(o, it) {
+    const rel = it.next_to != null, btw = it.between != null;
+    if (!rel && !btw) {
+      for (const k of ['side', 'gap', 'offset']) if (it[k] != null) bad(k + ' goes with next_to (the item it is placed by).');
+      if (it.facing == null) return null;
+    }
+    if (rel && btw) bad('Give next_to or between, not both.');
+    if ((rel || btw) && (it.x != null || it.z != null)) bad('Give x and z, or next_to (or between), not both.');
+    if (it.facing != null && it.turn != null) bad('Give turn or facing, not both.');
+    if (btw && ['side', 'gap', 'offset'].some(k => it[k] != null)) bad('side, gap and offset go with next_to, not between.');
+    host.commitViews(); /* items added earlier in this call have views to measure */
+    const me = fpOf(o), yaw0 = fin(it.turn) ? yawOf(it.turn) : me.yaw, cam = cam0();
+    if (!rel && !btw) { /* facing alone: it turns where it stands (or at the x and z given) */
+      const w = host.worldPose(o, 0), p = [it.x != null ? it.x : w.p[0], it.z != null ? it.z : w.p[2]];
+      const y = facer(it.facing, o)(p); if (y == null) return { turn: me.yaw, words: '' };
+      return { turn: r4(y), words: ', turned to face ' + facingWords(it.facing) };
+    }
+    let r, words;
+    if (rel) {
+      const ref = find(it.next_to, 'item to place it by'); if (ref === o) bad(o.name + ' cannot be placed by itself.');
+      const side = it.side == null ? 'front' : typeof it.side === 'string' ? it.side.trim().toLowerCase() : bad('side is a word such as front, behind or screen-left.');
+      const gap = dist(it.gap, 'gap', -5, 50), off = dist(it.offset, 'offset', -50, 50), F = fpOf(ref);
+      if (side === 'on' && gap != null) bad('gap is not used with side "on".');
+      if (side === 'on' && it.y != null) bad('side "on" puts it on the top: leave y out.');
+      r = ARR.placeBy({ item: me, yaw0, face: facer(it.facing, o, { ref: F }), cam, ref: F, side, gap: gap == null ? 0.3 : gap, offset: off || 0 });
+      if (r.err) bad(r.err + '.');
+      if (side === 'on') r.y = F.y1;
+      words = ': ' + SIDE_WORDS[side] + ' ' + ref.name + (side === 'on' ? '' : ', ' + fmt(Math.round((gap == null ? 0.3 : gap) * 100) / 100) + ' m clear of it') + (off ? ', ' + fmt(off) + ' m along' : '');
+    } else {
+      if (!Array.isArray(it.between) || it.between.length !== 2) bad('between is two items (ids or names).');
+      const [a, b] = it.between.map(x => find(x, 'item'));
+      if (a === b) bad('between needs two different items.'); if (a === o || b === o) bad(o.name + ' cannot be placed between itself and another.');
+      r = ARR.placeBy({ item: me, yaw0, face: facer(it.facing, o), cam, between: [fpOf(a), fpOf(b)] });
+      words = ': between ' + a.name + ' and ' + b.name;
+    }
+    if (it.facing != null) words += ', facing ' + facingWords(it.facing);
+    return { x: r4(r.p[0]), z: r4(r.p[1]), y: r.y != null ? r4(r.y) : undefined, turn: r4(r.yaw), words };
+  }
+  /* arrange: the call's items (objs, with the fields each gave: its own turn or facing wins) in a row, a grid, round something or scattered.
+     -> [{ x, z, turn }] in list order (world, at 0 s) and the words for the answer */
+  const SHAPES = ['row', 'grid', 'around', 'scatter'];
+  function arrangeAll(objs, its, a) {
+    if (!isObj(a)) bad('arrange is { shape, ... }.');
+    const shape = a.shape;
+    if (!SHAPES.includes(shape)) bad('arrange shape is row, grid, around or scatter.');
+    if (objs.length < 2) bad('arrange needs two items or more; place one item with next_to.');
+    its.forEach((it, i) => { for (const k of ['x', 'z', 'next_to', 'between']) if (it[k] != null) bad('With arrange, leave ' + k + ' out of each item (' + objs[i].name + '): the arrangement places them.'); if (it.facing != null && it.turn != null) bad('Give turn or facing, not both (' + objs[i].name + ').'); });
+    const known = ['shape', 'next_to', 'side', 'gap', 'offset', 'at', 'direction', 'spacing', 'rows', 'radius', 'arc', 'toward', 'facing', 'loose'];
+    for (const k of Object.keys(a)) if (!known.includes(k)) bad('arrange has no field "' + k + '". Fields: ' + known.join(', ') + '.');
+    const only = (k, shapes) => { if (a[k] != null && !shapes.includes(shape)) bad(k + ' is for ' + shapes.join(' and ') + ' arrangements.'); };
+    only('rows', ['grid']); only('direction', ['row', 'grid']); only('arc', ['around']); only('toward', ['around']); only('offset', ['row', 'grid']); only('side', ['row', 'grid', 'scatter']);
+    if ((a.next_to != null) === (a.at != null)) bad('Give arrange next_to (an item) or at ([x, z]), one of them.');
+    host.commitViews();
+    const cam = cam0(), me = objs.map(fpOf);
+    let ref = null, refO = null, C;
+    if (a.next_to != null) { refO = find(a.next_to, 'item to arrange by'); if (objs.includes(refO)) bad(refO.name + ' is one of the items being arranged: arrange them by something else.'); ref = fpOf(refO); C = ref.c; }
+    else { if (!Array.isArray(a.at) || a.at.length !== 2 || !a.at.every(fin)) bad('at is [x, z] in metres.'); place(a.at[0], a.at[1]); C = a.at.slice(); }
+    const side = a.side == null ? 'front' : typeof a.side === 'string' ? a.side.trim().toLowerCase() : bad('side is a word such as front, back or screen-left.');
+    if (side === 'on') bad('side "on" is for one item; arrangements stand on the floor.');
+    const gap = dist(a.gap, 'gap', -5, 50), offset = dist(a.offset, 'offset', -50, 50) || 0, radius = dist(a.radius, 'radius', 0.3, 200);
+    const people = objs.every(o => o.type === 'person'), cars = objs.some(o => host.isVehicle(o));
+    const sp0 = people ? 0.5 : cars ? 1.5 : 0.4;
+    let spacing = a.spacing == null ? [sp0, sp0] : fin(a.spacing) && a.spacing >= -1 && a.spacing <= 50 ? [a.spacing, a.spacing]
+      : Array.isArray(a.spacing) && a.spacing.length === 2 && a.spacing.every(v => fin(v) && v >= -1 && v <= 50) && shape === 'grid' ? a.spacing.slice() : bad('spacing is clear metres between neighbours (-1 to 50)' + (shape === 'grid' ? ', or [across, between rows]' : '') + '.');
+    const loose = a.loose == null ? 0 : fin(a.loose) && a.loose >= 0 && a.loose <= 1 ? a.loose : bad('loose is 0 (exact) to 1 (very loose).');
+    const rnd = ARR.rng(ARR.seedOf(JSON.stringify(a) + '|' + objs.map(o => o.type + (o.opts && o.opts.kit || '')).join(',')));
+    const yaw0s = its.map((it, i) => fin(it.turn) ? yawOf(it.turn) : me[i].yaw);
+    const shared = facer(a.facing != null ? a.facing : shape === 'around' ? 'in' : 'camera', null, { ref, arrange: true });
+    const fns = its.map((it, i) => it.facing != null ? facer(it.facing, objs[i], { ref, arrange: true }) : fin(it.turn) ? (() => yawOf(it.turn)) : shared);
+    const face = (i, mid, ctx) => fns[i](mid, ctx);
+    const items = me.map(F => ({ hw: F.hw, hd: F.hd, ox: F.ox, oz: F.oz }));
+    let list, words;
+    const nm = refO ? refO.name : 'the point ' + fmt(C[0]) + ', ' + fmt(C[1]);
+    if (shape === 'row' || shape === 'grid') {
+      const rows = shape === 'grid' ? (a.rows == null ? Math.max(1, Math.round(Math.sqrt(objs.length))) : Number.isInteger(a.rows) && a.rows >= 1 && a.rows <= objs.length ? a.rows : bad('rows is a whole number from 1 to ' + objs.length + '.')) : 1;
+      if (a.direction != null && ref) bad('direction is for a row round a point (at); by an item the row runs along its side.');
+      if (a.direction != null && !fin(a.direction)) bad('direction is a heading in degrees.');
+      list = ARR.row({ items, ref, side, gap: gap == null ? 0.3 : gap, offset, at: ref ? null : C, dir: a.direction, spacing, rows, cam, yaw0s, face });
+      words = (shape === 'grid' ? 'a grid of ' + rows + ' rows' : 'a row') + (ref ? ' ' + SIDE_WORDS[side] + ' ' + nm + ' (along that side)' : ' through ' + nm) + ', ' + fmt(spacing[0]) + ' m apart';
+    } else if (shape === 'around') {
+      if (!ref && radius == null) bad('Round a point (at), give radius: metres from the middle to the items.');
+      const arc = a.arc == null ? 360 : fin(a.arc) && a.arc >= 10 && a.arc <= 360 ? a.arc : bad('arc is degrees of the way round, 10 to 360.');
+      const tw = a.toward == null ? 'farther' : a.toward;
+      let toward;
+      if (fin(tw)) toward = yawOf(tw);
+      else { const d = typeof tw === 'string' ? ARR.sideDir(tw.trim().toLowerCase(), ref || { c: C, yaw: 0 }, cam) : 'toward is a side word or a heading';
+        if (typeof d === 'string') bad(d + '.'); if (!ref && ARR.OWN_SIDES[tw.trim().toLowerCase()] != null) bad('Round a point, toward is screen-left, screen-right, nearer, farther or a heading (a point has no sides of its own).'); toward = ARR.headingOf(d); }
+      if (gap != null && radius != null) bad('Give gap (clear of its edge, following its outline) or radius (a circle), not both.');
+      list = ARR.around({ items, ref, at: C, radius, gap: gap == null ? 0.3 : gap, arc, toward, yaw0s, face });
+      if (list.err) bad(list.err + '.');
+      words = (arc >= 359.99 ? 'all round ' : 'round ' + fmt(Math.round(arc)) + ' degrees of ') + nm + (radius != null ? ' on a circle of ' + fmt(radius) + ' m' : ', ' + fmt(gap == null ? 0.3 : gap) + ' m clear of its edges');
+    } else {
+      const rad = Math.max(...items.map(it => Math.max(it.hw, it.hd))), d = 2 * rad + Math.max(0, spacing[0]);
+      const R = radius != null ? radius : Math.max(0.8, Math.sqrt(objs.length * d * d / Math.PI) * 1.15);
+      let mid = C;
+      if (ref) { const n = ARR.sideDir(side, ref, cam); if (typeof n === 'string') bad(n + '.'); const dd = ARR.support(ref, n) + (gap == null ? 0.3 : gap) + R; mid = [C[0] + n[0] * dd, C[1] + n[1] * dd]; }
+      list = ARR.scatter({ items, at: mid, radius: R, spacing: Math.max(0, spacing[0]), rnd, yaw0s, face });
+      words = 'scattered over a round area ' + fmt(Math.round(R * 20) / 10) + ' m across' + (ref ? ' ' + SIDE_WORDS[side] + ' ' + nm : ' round ' + nm);
+    }
+    if (list.err) bad(list.err + '.');
+    if (loose) {
+      const step = Math.max(0.3, spacing[0]) + 2 * items.reduce((s, it) => s + Math.min(it.hw, it.hd), 0) / items.length;
+      list = ARR.loosen(list, items, loose, step, rnd);
+      words += ', loosely';
+    }
+    for (const x of list) place(x.p[0], x.p[1]);
+    return { at: list.map(x => ({ x: r4(x.p[0]), z: r4(x.p[1]), turn: r4(x.yaw) })), words };
+  }
+  const facingWords = f => fin(f) ? 'heading ' + fmt(yawOf(f)) : String(f).trim().toLowerCase() === 'camera' ? 'the camera' : ['same', 'away'].includes(String(f).trim().toLowerCase()) ? (String(f).trim().toLowerCase() === 'same' ? 'the same way' : 'away from it') : find(f).name;
+  /* the footprints of the items this call placed against everything else at 0 s: how deep each pair overlaps. Left out: flat things (under
+     0.25 m: rugs, roads, kerbs, marks), hidden ones, an item and what it rides on or sits in, things one above the other, overlaps under 5 cm */
+  function overlaps(placed) {
+    if (!placed.length || !host.footprint) return '';
+    host.commitViews();
+    const all = S().objects.filter(o => o.type !== 'mark' && o.visible !== false).map(o => ({ o, F: fpOf(o) })).filter(x => x.F.y1 - x.F.y0 >= 0.25);
+    const mine = new Set(placed.map(o => o.id)), seen = new Set(), out = [];
+    const tied = (a, b) => a.parent === b.id || b.parent === a.id || (a.opts && a.opts.seated === b.id) || (b.opts && b.opts.seated === a.id);
+    for (const A of all) {
+      if (!mine.has(A.o.id)) continue;
+      for (const B of all) {
+        if (A === B || tied(A.o, B.o)) continue;
+        const key = A.o.id < B.o.id ? A.o.id + ' ' + B.o.id : B.o.id + ' ' + A.o.id; if (seen.has(key)) continue; seen.add(key);
+        if (Math.min(A.F.y1, B.F.y1) - Math.max(A.F.y0, B.F.y0) < 0.05) continue;
+        const d = ARR.overlap(A.F, B.F); if (d >= 0.05) out.push([A.o.name + ' overlaps ' + B.o.name + ' by ' + fmt(Math.round(d * 100) / 100) + ' m', d]);
+      }
+    }
+    if (!out.length) return '';
+    out.sort((a, b) => b[1] - a[1]);
+    return ' Overlaps (footprints at 0 s): ' + out.slice(0, 10).map(x => x[0]).join('; ') + (out.length > 10 ? '; and ' + (out.length - 10) + ' more' : '') + ' (fine when one is meant to be under, inside or against the other; otherwise move one).';
+  }
+
   const tools = {
     look_at_scene: () => host.sceneText(),
 
-    add_items({ items }) {
+    add_items({ items, arrange }) {
       if (!Array.isArray(items) || !items.length) bad('items must be a list.');
       if (items.length > 60) bad('At most 60 items in one call: send the rest in another add_items call.');
       const made = [];
@@ -463,7 +627,8 @@ export function createEngine(host) {
           if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id; My models are listed in the scene text as my:....');
           type = 'kit';
         } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
-        const o = host.makeObject(type, place(it.x, it.z, it.y));
+        const byRel = it.next_to != null || it.between != null || arrange != null; /* placed by another item or the arrangement: x and z come below */
+        const o = host.makeObject(type, place(byRel ? 0 : it.x, byRel ? 0 : it.z, it.y));
         if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
         if (type === 'person') {
           if (it.body != null && !own(host.BODIES, it.body)) bad('body must be man, woman or child.');
@@ -478,26 +643,49 @@ export function createEngine(host) {
         const { body, ...rest } = it; void body;
         S().objects.push(o); dirty = true;
         try { applyLook(o, rest, true); } catch (e) { S().objects.splice(S().objects.indexOf(o), 1); throw e; }
-        made.push(o);
+        const rp = arrange != null ? null : relPlace(o, it); /* after the look: a person's height and a scale change the footprint */
+        if (rp) {
+          if (rp.x != null) { const p = place(rp.x, rp.z, rp.y != null ? rp.y : it.y); if (rp.y == null && it.y == null) p[1] = 0; o.base.p = p; }
+          o.base.r = [0, yawOf(rp.turn), 0];
+        }
+        made.push({ o, words: rp ? rp.words : null });
       }
-      say = 'Added ' + listNames(made.map(o => o.name));
-      return 'Added ' + made.map(o => o.name + ' (id ' + o.id + ') at ' + where(o.base.p)).join('; ') + '.';
+      let head = '';
+      if (arrange != null) { /* every item is made (and measured), then the arrangement places them all */
+        const A = arrangeAll(made.map(m => m.o), items, arrange);
+        made.forEach((m, i) => { const q = A.at[i], y = items[i].y; const pp = place(q.x, q.z, y); if (y == null) pp[1] = 0; m.o.base.p = pp; m.o.base.r = [0, yawOf(q.turn), 0]; m.words = ''; });
+        head = 'Arranged in ' + A.words + '. ';
+      }
+      say = 'Added ' + listNames(made.map(m => m.o.name));
+      return head + 'Added ' + made.map(({ o, words }) => o.name + ' (id ' + o.id + ') at ' + where(o.base.p) + (words != null ? ', turn ' + fmt(o.base.r[1]) + words : '')).join('; ') + '.' + overlaps(made.map(m => m.o));
     },
 
-    change_items({ items }) {
+    change_items({ items, arrange }) {
       if (!Array.isArray(items) || !items.length) bad('items must be a list.');
       if (items.length > 60) bad('At most 60 items in one call: send the rest in another change_items call.');
-      const out = [], said = [];
+      const out = [], said = [], placed = [];
+      let head = '';
+      if (arrange != null) { /* they stand up first (as any move), then the arrangement gives each its place and turn */
+        const objs = items.map(it => { if (!isObj(it)) bad('Each item must be an object.'); const o = find(it.id); if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.'); return o; });
+        if (new Set(objs).size !== objs.length) bad('An item is listed twice in the arrangement.');
+        objs.forEach(standUp);
+        const A = arrangeAll(objs, items, arrange);
+        items = items.map((it, i) => { const { facing, ...rest } = it; void facing; return { ...rest, x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true }; });
+        head = ' Arranged in ' + A.words + '.';
+      }
       for (const it of items) {
         if (!isObj(it)) bad('Each item must be an object.');
         const o = find(it.id);
         if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
-        if (it.x != null || it.z != null) standUp(o); /* moved somewhere else: they get up first (a seated person can only sit where the seat is) */
-        if (it.x != null || it.z != null || it.y != null || fin(it.turn)) {
+        const moves = it.x != null || it.z != null || it.next_to != null || it.between != null;
+        if (moves) standUp(o); /* moved somewhere else: they get up first (a seated person can only sit where the seat is) */
+        const rp = relPlace(o, it); /* next_to, between, facing: worked out into a place and a turn in the world */
+        const X = rp && rp.x != null ? rp.x : it.x, Z = rp && rp.x != null ? rp.z : it.z, TURN = rp ? rp.turn : it.turn, onY = rp && rp.y != null ? rp.y : null;
+        if (X != null || Z != null || it.y != null || onY != null || fin(TURN)) {
           /* the scene text gives places in the world: an item riding on another stores them in its parent's frame */
-          const w = host.worldPose(o, 0), p = place(it.x != null ? it.x : w.p[0], it.z != null ? it.z : w.p[2], it.y != null ? it.y : w.p[1]);
-          if (it.y == null) p[1] = w.p[1];
-          const l = host.localPose(o, { p, r: [w.r[0], fin(it.turn) ? yawOf(it.turn) : w.r[1], w.r[2]], s: w.s }, 0), cur = host.localPose(o, w, 0);
+          const w = host.worldPose(o, 0), p = place(X != null ? X : w.p[0], Z != null ? Z : w.p[2], it.y != null ? it.y : onY != null ? onY : w.p[1]);
+          if (it.y == null && onY == null) p[1] = w.p[1];
+          const l = host.localPose(o, { p, r: [w.r[0], fin(TURN) ? yawOf(TURN) : w.r[1], w.r[2]], s: w.s }, 0), cur = host.localPose(o, w, 0);
           const d = [0, 1, 2].map(i => l.p[i] - cur.p[i]), dy = l.r[1] - cur.r[1];
           o.base = { p: o.base.p.map((v, i) => r4(v + d[i])), r: [o.base.r[0], r4(o.base.r[1] + dy), o.base.r[2]], s: o.base.s.slice() };
           for (const k of o.keys) { k.p = k.p.map((v, i) => r4(v + d[i])); k.r = [k.r[0], r4(k.r[1] + dy), k.r[2]]; } /* the whole path moves with it */
@@ -506,10 +694,12 @@ export function createEngine(host) {
         if (it.visible != null) o.visible = !!it.visible;
         applyLook(o, it);
         const notes = moveFields(o, it); /* after the place and the pose: riding, the floor, turning and speeds */
+        if (X != null || Z != null || fin(TURN)) placed.push(o);
+        if (rp || it.arranged === true) { const w = host.worldPose(o, 0); notes.unshift('now at ' + where(w.p) + ', turn ' + fmt(r4(w.r[1])) + (rp ? rp.words : '')); }
         dirty = true; out.push(o.name); if (notes.length) said.push(o.name + ': ' + notes.join('; ') + '.');
       }
       say = 'Changed ' + listNames(out);
-      return 'Changed ' + out.join(', ') + '.' + (said.length ? ' ' + said.join(' ') : '');
+      return 'Changed ' + out.join(', ') + '.' + head + (said.length ? ' ' + said.join(' ') : '') + overlaps(placed);
     },
 
     remove_items({ ids }) {

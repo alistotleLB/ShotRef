@@ -9941,6 +9941,37 @@ function aiMeasure(list, t) {
   try { return list.map(v => { const cam = aiCamOf(v, ar); return { people: aiPeopleIn(cam, []), notes: aiLookNotes(ar, tt, cam, v.roll || 0) }; }); }
   finally { applyAll(T); requestRender(); }
 }
+/* the assistant's placing (src/ai/arrange.js): an item's footprint where it is at 0 s, in the world. Its drawn bounds in its own terms (turn
+   and scale taken out, as the selection outline measures them, then scaled), so a turned sofa or a scaled table measures right. People go by
+   their height: their arms and steps would make the box change with the pose. Call syncScene() first (host.commitViews) so new items have views.
+   { c: [x, z] the box's middle, yaw (degrees), hw, hd (half width and depth), ox, oz (the middle from the origin, in its own terms), y0, y1 } */
+const _fpLocal = new THREE.Box3(), _fpPart = new THREE.Box3(), _fpInv = new THREE.Matrix4(), _fpM = new THREE.Matrix4();
+function aiFootprint(o) {
+  const tr = evalObj(o, 0), s = tr.s, yaw = tr.r[1];
+  let hw = 0.25, hd = 0.25, ox = 0, oz = 0, y0 = tr.p[1], y1 = tr.p[1] + 0.5;
+  if (o.type === 'person') { const H = (o.opts.height || 1.75) * s[1]; hw = 0.12 * H * s[0] / s[1]; hd = 0.08 * H * s[2] / s[1]; y1 = y0 + H; }
+  else {
+    const v = views.get(o.id);
+    if (v && !v.pending) {
+      const g = v.group; g.updateMatrixWorld(true); _fpInv.copy(g.matrixWorld).invert(); _fpLocal.makeEmpty();
+      g.traverse(m => {
+        if (!m.isMesh || !m.geometry) return;
+        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+        _fpPart.copy(m.geometry.boundingBox).applyMatrix4(_fpM.multiplyMatrices(_fpInv, m.matrixWorld)); _fpLocal.union(_fpPart);
+      });
+      if (!_fpLocal.isEmpty()) {
+        const b = _fpLocal;
+        hw = Math.max(0.01, (b.max.x - b.min.x) / 2 * s[0]); hd = Math.max(0.01, (b.max.z - b.min.z) / 2 * s[2]);
+        ox = (b.min.x + b.max.x) / 2 * s[0]; oz = (b.min.z + b.max.z) / 2 * s[2];
+        y0 = tr.p[1] + b.min.y * s[1]; y1 = tr.p[1] + b.max.y * s[1];
+      }
+    }
+  }
+  const sn = Math.sin(yaw * D2R), cs = Math.cos(yaw * D2R);
+  return { c: [tr.p[0] + ox * cs + oz * sn, tr.p[2] - ox * sn + oz * cs], yaw, hw, hd, ox, oz, y0, y1 };
+}
+/* the camera at 0 s in the world, unmoved by Handheld or Natural motion (screen sides and facing the camera) */
+function aiCamAt0() { const k = evalCamRaw(0), s = subject(); return { p: camToWorld(k.p, 0), tg: s ? aimPoint(s, 0) : camToWorld(k.tg, 0) }; }
 /* set_camera's framing by goal (engine.js checks the input; at 0 s, like aiPlanShot): planShot's camera for the size from the side, height and
    distance asked, then aimed exactly (SOLVE.aimFor, no roll) so the person's eyes land at (place, eyesAt) % of the frame; one left out stays
    where planShot's own aim puts them. With others to keep in the frame it steps back until everyone fits. { p, tg } in the world, or { err } */
@@ -10028,6 +10059,7 @@ const aiEngineCore = createEngine({
   /* My models: the library's recipes, and the project's copy of one (the project's own when it has the same parts, as the Add panel lists it) */
   library: () => kitLibrary(), useKit: k => (state.kits || []).find(x => kitSig(x) === kitSig(k)) || projectKit(k),
   commitViews: () => syncScene(),
+  footprint: aiFootprint, camAt: () => { syncScene(); return aiCamAt0(); }, /* placing by relationship and arrangement (src/ai/arrange.js) */
   LENS: [LENS_MIN, LENS_MAX], LAG_MAX, NATURAL_MAX,
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
   reseatSpot, seatsOf, reseatRiders,
@@ -10929,6 +10961,8 @@ async function boot() {
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },
+    /* an item's drawn box in the world at 0 s (placing checks): { min, max } */
+    boxOf: id => { syncScene(); applyAll(0); const v = views.get(id); scene.updateMatrixWorld(true); const b = v ? new THREE.Box3().setFromObject(v.group) : null; applyAll(T); return b ? { min: b.min.toArray(), max: b.max.toArray() } : null; },
     viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
     clearLine: (from, to, ids) => { /* tests: the first thing a straight line from -> to meets among these items' meshes (see-through glass is ignored), or null */
       const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), rc = new THREE.Raycaster(a, d.clone().normalize(), 0, d.length()); let best = null;
