@@ -14,8 +14,9 @@ Built:   Assistant milestones (2026-12-08; reviews by Codex and Fable each, Gemi
          2 tool timing in the usage log (a46542a); 3 routine rounds one effort level lower via per-message effort, option `routine`, off (9a12540);
          4 camera solvers: set_camera framing by goal and photo match, try_cameras (src/ai/solve.js; 8b88e59).
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. Fallback models (Opus 4.8, Sonnet 5) may refuse per-message effort: unverified.
-Not checked: paid test-set runs (baseline, routine, solvers) wait for Ali's yes; a real update from an installed copy.
-Next:    Paid runs, then decide routine on/off. Then, in Ali's order: placing by relationship and arrangements; movement verbs with paths round furniture; a top-down plan picture;
+Measured: paid runs 2026-12-08 ($2.28): before (9a12540) vs after (solvers + routine on), requests 1 and 4: cost -16%, time -25%, output tokens -24%, problems 0 -> 0.
+Not checked: one run per request only (noisy); whether the photo request used set_camera's match is unknown (the report keeps no tool inputs); a real update from an installed copy.
+Next:    Ali decides: routine on in the app (aiAgent routine: () => true)? Then, in Ali's order: placing by relationship and arrangements; movement verbs with paths round furniture; a top-down plan picture;
          checkpoints within an answer; set pieces placed into the scene; memory between chats; a "show me options" mode; a cheaper cache inside one answer;
          sending pictures once (Files API); a Sonnet 5.5 builder with an Opus 5.5 advisor. Release 1.12.0 when Ali says.
 Go back: tag v1.11.0 is the previous release; 200ec17 is main before the assistant milestones.
@@ -250,7 +251,7 @@ Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then 
 
 ## Handoff                   (replaced each session)
 STATE     main = 1.11.0 released + the AI engine audit round + assistant milestones 1-4 (committed 2026-12-08, not pushed). See Current state.
-OPEN      paid test-set runs: a 'before' build of 9a12540 is in ../shotref-before-m4 (git worktree; remove with git worktree remove when done).
+OPEN      routine rounds on or off in the app: Ali's call after the paid runs (dist/bench/compare-before-vs-after.md).
 NEXT      1 placing by relationship and arrangements, 2 movement verbs with paths round furniture, 3 a top-down plan picture, 4 checkpoints within an answer,
           5 set pieces placed into the scene, 6 memory between chats, 7 a "show me options" mode, 8 a cheaper cache inside one answer,
           9 sending pictures once (Files API), 10 a Sonnet 5.5 builder with an Opus 5.5 advisor. (Fast mode switch: on hold, Ali.)
@@ -313,3 +314,4 @@ NEXT      1 placing by relationship and arrangements, 2 movement verbs with path
   (scripts/ai-effort.cjs --set reach) $3.74: 6/6 against 5/6 this morning; 5 comparable prompts $2.35 against $1.80 (1-hour cache writes about $0.34).
   Then: Thinking renamed Effort with Anthropic's names; live cost on the working line and beside the title (AI smoke 79/79, desktop AI 22/22). Committed.
 - 2026-12-08 assistant milestones 1-4 on main: 0e17c33 test set (scripts/ai-bench.cjs, 12 requests, two AI-generated sample photos), a46542a tool timing in the usage log, 9a12540 routine rounds (per-message effort beta, off), 8b88e59 camera solvers (frame by goal, photo match, try_cameras). Each reviewed by Codex Astra and a Fable helper; Gemini out of weekly quota. Full suites 843/843, 844/844, 845/846 (compare-takes Cancel passed alone), 847/849 (prompt size, fixed); desktop 71/71 each. Paid runs not yet done.
+- 2026-12-08 paid test-set runs (Ali: "trim them down to a limit of $5", then "Yes, start"), Opus 5.5 high, quiet desktop app, $1 per answer cap. Before (worktree at 9a12540, $2 cap): #1 interview $0.525 14 rounds 111 s, #4 photo-street $0.608 9 rounds 161 s, #12 skipped by the cap; $1.13. After (main, camera solvers + routine on, $2.2 cap): #1 $0.585 17 rounds 109 s, #4 $0.368 7 rounds 95 s, #12 fix-flawed $0.200 13 rounds 38 s; $1.15. On #1+#4: $1.133 -> $0.953 (-16%), 272 -> 204 s (-25%), output 25.8k -> 19.6k tokens (-24%), first event 8.1 -> 1.6 s, problems left 0 -> 0; pictures alike in quality. try_cameras used in #1 and #12 (3-5 calls); whether #4 used set_camera's match is unknown (the report keeps no tool inputs). Routine rounds ran at medium after the first round, as designed. Total $2.28 of $5. Worktree removed.
