@@ -6,20 +6,19 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (tag v1.11.0). On main since, committed, not pushed or released: the AI engine audit round (2026-12-08, see Built).
-Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Tests:   2026-12-08: npm test 841/842 (motion blur stills passed alone), test:desktop 71/71; after the Effort rename and live cost: AI smoke 79/79, desktop AI 22/22. 0 Electron left.
-Code:    GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16); the assistant is desktop only, so this round leaves it alone. docs/mockups/ stays local.
-Built:   AI engine audit (Claude + Gemini + a Fable helper; no Codex, limit reached). Ali approved E1-E9, X1, X2, X4-X7 and skipped X3. ShotRef's notes go as system messages;
-         a fallback's half-done steps are dropped; lists over 60 items, 40 points or 12 keys are refused; set_path takes speed; 1-hour cache and context clearing;
-         usage log (userData/shotref-ai-usage.jsonl, numbers only); busy and model error cards; a note when the chat can no longer look; angle sets replace.
-         Settings > AI assistant > Effort: Medium / High (recommended) / Extra high (xhigh), Anthropic's names (Ali's ask). Live cost: "$0.10 so far" on the
-         working line, the chat total beside the title. Paid check $3.74: 6/6 prompts; the 5 comparable ones $2.35 against $1.80, mostly the 1-hour cache price.
-Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. The checker flags a background-only person never in frame (too strict).
-Not checked: a real update from an installed copy; the working line with cost and seconds together; whether the model uses set_path speed.
-Next:    Proposed, waiting for Ali: a mixed cache (1 hour for instructions, tools and the conversation up to the latest message; 5 minutes for the steps), then a $0.50 paid test.
-         Then the phantom hand-note fix. Release 1.12.0 when Ali says.
-Go back: tag v1.11.0 is the previous release.
+Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (tag v1.11.0). On main since, committed, not pushed or released: the AI engine audit round, then the assistant milestones 1-4 (2026-12-08).
+Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Routine rounds (lower effort) are built but off in the app until measured.
+Tests:   2026-12-08 at 8b88e59: npm test 847/849 (the 2 prompt-size checks then passed after a trim), test:desktop 71/71, 0 Electron left.
+Code:    GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16); the assistant is desktop only, so this round leaves it alone.
+Built:   Assistant milestones (2026-12-08; reviews by Codex and Fable each, Gemini out of quota): 1 test set scripts/ai-bench.cjs (12 requests, --compare; 0e17c33);
+         2 tool timing in the usage log (a46542a); 3 routine rounds one effort level lower via per-message effort, option `routine`, off (9a12540);
+         4 camera solvers: set_camera framing by goal and photo match, try_cameras (src/ai/solve.js; 8b88e59).
+Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. Fallback models (Opus 4.8, Sonnet 5) may refuse per-message effort: unverified.
+Not checked: paid test-set runs (baseline, routine, solvers) wait for Ali's yes; a real update from an installed copy.
+Next:    Paid runs, then decide routine on/off. Then, in Ali's order: placing by relationship and arrangements; movement verbs with paths round furniture; a top-down plan picture;
+         checkpoints within an answer; set pieces placed into the scene; memory between chats; a "show me options" mode; a cheaper cache inside one answer;
+         sending pictures once (Files API); a Sonnet 5.5 builder with an Opus 5.5 advisor. Release 1.12.0 when Ali says.
+Go back: tag v1.11.0 is the previous release; 200ec17 is main before the assistant milestones.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -250,9 +249,11 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     main = 1.11.0 released + the AI engine audit round (committed 2026-12-08, not pushed). See Current state.
-OPEN      none.
-NEXT      The mixed cache (Ali's yes and a $0.50 paid test), then the phantom hand-note fix. Release 1.12.0 when Ali says.
+STATE     main = 1.11.0 released + the AI engine audit round + assistant milestones 1-4 (committed 2026-12-08, not pushed). See Current state.
+OPEN      paid test-set runs: a 'before' build of 9a12540 is in ../shotref-before-m4 (git worktree; remove with git worktree remove when done).
+NEXT      1 placing by relationship and arrangements, 2 movement verbs with paths round furniture, 3 a top-down plan picture, 4 checkpoints within an answer,
+          5 set pieces placed into the scene, 6 memory between chats, 7 a "show me options" mode, 8 a cheaper cache inside one answer,
+          9 sending pictures once (Files API), 10 a Sonnet 5.5 builder with an Opus 5.5 advisor. (Fast mode switch: on hold, Ali.)
 
 ## Log                       (append only, dated, real numbers; always last)
 - (2026-11-22 to 2026-11-30 entries moved to PROJECT-archive.md)
@@ -311,3 +312,4 @@ NEXT      The mixed cache (Ali's yes and a $0.50 paid test), then the phantom ha
   (a ShotRef note out of order after a hand edit) + 5 small, all fixed. npm test 841/842 (motion blur stills passed alone), test:desktop 71/71. Paid check
   (scripts/ai-effort.cjs --set reach) $3.74: 6/6 against 5/6 this morning; 5 comparable prompts $2.35 against $1.80 (1-hour cache writes about $0.34).
   Then: Thinking renamed Effort with Anthropic's names; live cost on the working line and beside the title (AI smoke 79/79, desktop AI 22/22). Committed.
+- 2026-12-08 assistant milestones 1-4 on main: 0e17c33 test set (scripts/ai-bench.cjs, 12 requests, two AI-generated sample photos), a46542a tool timing in the usage log, 9a12540 routine rounds (per-message effort beta, off), 8b88e59 camera solvers (frame by goal, photo match, try_cameras). Each reviewed by Codex Astra and a Fable helper; Gemini out of weekly quota. Full suites 843/843, 844/844, 845/846 (compare-takes Cancel passed alone), 847/849 (prompt size, fixed); desktop 71/71 each. Paid runs not yet done.
