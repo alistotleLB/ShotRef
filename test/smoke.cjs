@@ -16283,7 +16283,7 @@ check('AI prompt and tools: the standing instructions cover looking good and mat
   for (const f of ['clouds', 'cloud_look', 'time_of_day', 'sun_from']) ok(sc[f] && sys.includes(f), 'set_scene has no ' + f);
   ok(JSON.stringify(sc.clouds.enum) === '["clear","few","scattered","mostly","overcast"]' && JSON.stringify(sc.cloud_look.enum) === '["fluffy","wispy","flat","storm"]', 'cloud words: ' + JSON.stringify([sc.clouds, sc.cloud_look]));
   ok(/which way they face/.test(tool('look_through_camera').description) && /eyelines/.test(tool('look_through_camera').description) && /nose first/.test(tool('set_path').description), 'tool descriptions do not say what the looks now measure');
-  ok(sys.length < 16000, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 16500, 'the prompt grew to ' + sys.length + ' characters');
   noErrors(p);
 });
 
@@ -16332,7 +16332,7 @@ check('AI scan, sampling: a long shot is still checked on every frame (a camera 
     out.long = L.scan(); out.info = L.S.ai.scanInfo(); out.fps = L.S.state.settings.fps;
     out.text = (await L.A.run('look_through_camera', { strip: true })).text.split('\n')[0];
     /* the same shot in a scene of 80 more things costs too much to pose on every frame */
-    L.must(L.A.run('add_items', { items: Array.from({ length: 80 }, (_, i) => ({ type: 'box', name: 'Crate ' + i, x: -40 + i, z: -30 })) })); L.A.finish();
+    for (const part of [0, 40]) L.must(L.A.run('add_items', { items: Array.from({ length: 40 }, (_, i) => ({ type: 'box', name: 'Crate ' + (part + i), x: -40 + part + i, z: -30 })) })); L.A.finish(); /* at most 60 a call */
     out.info2 = L.S.ai.scanInfo(); out.text2 = (await L.A.run('look_through_camera', { strip: true })).text.split('\n')[0];
     return out;
   }, AI_SCAN_LIB);
@@ -16617,8 +16617,8 @@ check('AI agent: an answer that built is measured before it ends: problems send 
       };
       const ag = S.ai.agentWith(send, { check: () => (++checks === 1 ? [] : problems) }); /* the first call is the shot before the answer changed it */
       const res = await ag.ask('build it');
-      const last = seen[seen.length - 1], note = last[last.length - 1];
-      return { text: res.text, requests: seen.length, checks, note: note.role === 'user' ? JSON.stringify(note.content) : '' };
+      const last = seen[seen.length - 1], note = last.slice(-2); /* the findings as data, then ShotRef's system message */
+      return { text: res.text, requests: seen.length, checks, note: note.length === 2 && note[0].role === 'user' && note[1].role === 'system' ? JSON.stringify(note.map(m => m.content)) : '' };
     };
     const bad = await run(['The bottom of the frame cuts Ana at the knees: cut mid-thigh or mid-shin, or show the feet'], true);
     const clean = await run([], true), talk = await run(['never asked'], false);
@@ -16648,8 +16648,8 @@ check('AI agent: an answer that built is measured before it ends: problems send 
   });
   ok(r.same.n === 3 && /^Clean\.\n\n\*\*Still to fix\*\*.*- Bea is inside Wall$/s.test(r.same.text), 'a repeated finding should still go back, and an empty reply that fixed nothing should say what is left: ' + JSON.stringify(r.same));
   ok(r.kept.ok && r.kept.n === 2, 'a problem the shot already had should not send the model back: ' + JSON.stringify(r.kept));
-  ok(!r.fix.ok && r.fix.code === 'offline' && r.fix.built && r.fix.q === 4 && r.fix.len === 7, 'a follow-up that ran a fix and then failed should say so and keep its history: ' + JSON.stringify(r.fix));
-  ok(r.bad.requests === 3 && r.bad.checks === 2 && /knees/.test(r.bad.note) && /replaces the one above/.test(r.bad.note) && r.bad.text === 'Answer 3: it plays cleanly.', 'problems should send the model back once, and its next answer replaces the first: ' + JSON.stringify(r.bad));
+  ok(!r.fix.ok && r.fix.code === 'offline' && r.fix.built && r.fix.q === 4 && r.fix.len === 8, 'a follow-up that ran a fix and then failed should say so and keep its history: ' + JSON.stringify(r.fix));
+  ok(r.bad.requests === 3 && r.bad.checks === 2 && /knees/.test(r.bad.note) && /replaces your last one/.test(r.bad.note) && r.bad.text === 'Answer 3: it plays cleanly.', 'problems should send the model back once, and its next answer replaces the first: ' + JSON.stringify(r.bad));
   ok(r.clean.requests === 2 && r.clean.checks === 2, 'a clean shot should cost no extra request: ' + JSON.stringify(r.clean));
   ok(r.talk.requests === 1 && r.talk.checks === 0, 'an answer that built nothing is not checked: ' + JSON.stringify(r.talk));
   ok(r.failed.res.ok && /^First answer\.\n\n\*\*Still to fix\*\* .*\n- a problem$/s.test(r.failed.res.text) && r.failed.n === 3 && r.failed.len === 4 && r.failed.lastRole === 'assistant', 'a failed follow-up should keep the finished answer and its history: ' + JSON.stringify(r.failed));
@@ -16902,7 +16902,7 @@ check('AI agent: an Undo while the model is thinking is told to it in that round
     const note = round2.filter(b => b.type === 'text').map(b => b.text).join('');
     return { types: round2.map(b => b.type).join(), note, clean: clean.map(b => b.type).join() };
   });
-  ok(r.types === 'tool_result,text' && /the person changed the scene/.test(r.note) && /Lines now gone:\n[^]*Undone chair/.test(r.note) && !/Crate 0/.test(r.note), 'the Undo should reach the model as changed lines: ' + JSON.stringify(r));
+  ok(r.types === 'tool_result,text' && /the person changed the scene/i.test(r.note) && /Lines now gone:\n[^]*Undone chair/.test(r.note) && !/Crate 0/.test(r.note), 'the Undo should reach the model as changed lines: ' + JSON.stringify(r));
   ok(r.clean === 'tool_result', 'a round with no hand edit should carry no note: ' + r.clean);
 });
 
@@ -17747,7 +17747,7 @@ check('AI change_items rides_with: an item rides with another from where it is a
     return out;
   });
   ok(r.ride.ok && r.parent && JSON.stringify(r.a0) === JSON.stringify(r.w0) && Math.abs(r.a4[2] - (r.w0[2] + 20)) < 0.05 && /rides with Truck now, from where it is at 0 s/.test(r.ride.text), 'the crate rides with the truck from its place at 0 s (the playhead was at 2 s): ' + JSON.stringify(r));
-  ok(/"Crate" id \S+: box, .*rides with Truck/.test(r.text) && /already rides with Truck/.test(r.again.text), 'the scene text and a repeat: ' + JSON.stringify([r.text, r.again.text]));
+  ok(/"Crate" id \S+: box, .*rides with "Truck"/.test(r.text) && /already rides with Truck/.test(r.again.text), 'the scene text and a repeat: ' + JSON.stringify([r.text, r.again.text]));
   ok(!r.cycle.ok && /Crate rides with Truck, so Truck cannot ride with it/.test(r.cycle.text) && !r.self.ok && /itself/.test(r.self.text) && !r.mark.ok && /Floor marks/.test(r.mark.text) && !r.seated.ok && /seated/.test(r.seated.text), 'refusals: ' + JSON.stringify([r.cycle.text, r.self.text, r.mark.text, r.seated.text]));
   ok(!r.partial.ok && r.same && r.steps === 1, 'a call that fails part way changes nothing, and the good calls are one undo step: ' + JSON.stringify([r.partial.text, r.same, r.steps]));
   ok(r.off.ok && r.free && JSON.stringify(r.b0) === JSON.stringify(r.w0) && JSON.stringify(r.b4) === JSON.stringify(r.w0) && /no longer rides with Truck/.test(r.off.text) && /was not riding/.test(r.none.text), 'off the truck it stays where it was at 0 s: ' + JSON.stringify([r.off.text, r.b0, r.b4, r.none.text]));
@@ -18146,7 +18146,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     await ag.ask('hello');
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
-  ok(sys.length < 16000, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 16500, 'the prompt grew to ' + sys.length + ' characters');
   ok(/carry, walkcarry \(moving\)/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
@@ -18199,7 +18199,8 @@ check('AI agent, final look: a shot changed after the last look is shown once as
       const ag = S.ai.agentWith(async req => { seen.push(JSON.parse(JSON.stringify(req.messages))); const f = replies[Math.min(k++, replies.length - 1)]; return typeof f === 'function' ? f() : f; }, { finalLook: true, check: check || false });
       const res = await ag.ask('build it');
       const last = seen[seen.length - 1], lastUser = last[last.length - 1];
-      return { text: res.text, ok: res.ok, requests: seen.length, len: ag.messages.length, note: seen.length > 1 ? JSON.stringify(seen[seen.length - 1].slice(-1)[0].content).slice(0, 2000) : '', pics: seen.map(m => img(m[m.length - 1].content)), lastUser: lastUser.role };
+      /* ShotRef's note: the data (picture, findings) in a user turn, the instruction after it as a system message */
+      return { text: res.text, ok: res.ok, requests: seen.length, len: ag.messages.length, note: seen.length > 1 ? JSON.stringify(seen[seen.length - 1].slice(-2).map(m => m.content)).replace(/"data":"[^"]*"/g, '"data":""').slice(0, 4000) : '', pics: seen.map(m => img(m[m.length - 1].content) || (m[m.length - 1].role === 'system' && img(m[m.length - 2].content))), lastUser: lastUser.role };
     };
     const box = n => tool('b' + n, 'add_items', { items: [{ type: 'box', name: 'Box ' + n, x: n, z: 2 }] });
     const ok1 = await run([box(1), say('Built.'), say('OK')]);
@@ -18213,12 +18214,12 @@ check('AI agent, final look: a shot changed after the last look is shown once as
     return { ok1, fix, looked, pic, both, lookOk, okSaid };
   });
   ok(r.ok1.ok && r.ok1.text === 'Built.' && r.ok1.requests === 3 && r.ok1.pics[2] && /reply with only: OK/.test(r.ok1.note) && /you changed it after your last look/.test(r.ok1.note) && r.ok1.len === 4, '"OK" after the look should keep the answer and drop the note: ' + JSON.stringify(r.ok1));
-  ok(r.okSaid.ok && r.okSaid.text === 'Built eight.' && r.okSaid.len === 4, '"OK, ..." with nothing changed should keep the answer: ' + JSON.stringify(r.okSaid));
+  ok(r.okSaid.ok && r.okSaid.text === 'Built eight.\n\nThe frame reads cleanly.' && r.okSaid.len === 7, '"OK, ..." with nothing changed should keep the answer and add the rest: ' + JSON.stringify(r.okSaid));
   ok(r.lookOk.ok && r.lookOk.text === 'Built seven.' && r.lookOk.requests === 4 && r.lookOk.len === 4, 'a look and then "OK" should keep the answer: ' + JSON.stringify(r.lookOk));
   ok(r.fix.ok && r.fix.text === 'Fixed answer.' && r.fix.requests === 4, 'a fix after the look should replace the answer: ' + JSON.stringify(r.fix));
   ok(r.looked.ok && r.looked.text === 'Looked.' && r.looked.requests === 3, 'no final look straight after a look: ' + JSON.stringify(r.looked));
   ok(r.pic.ok && r.pic.text === 'Storyboard.' && r.pic.requests === 4 && r.pic.pics[3] && /This is that picture, as the person will see it in the strip/.test(r.pic.note), 'a storyboard picture comes back as its picture, and needs no final look after a look: ' + JSON.stringify(r.pic));
-  ok(r.both.ok && r.both.text === 'Two.' && r.both.requests === 3 && r.both.pics[2] && /Box 6 is in the way/.test(r.both.note) && /Also, here is the finished shot/.test(r.both.note), 'problems and the picture go back together: ' + JSON.stringify(r.both));
+  ok(r.both.ok && r.both.text === 'Two.' && r.both.requests === 3 && r.both.pics[2] && /Box 6 is in the way/.test(r.both.note) && /Also look at the finished shot above/.test(r.both.note), 'problems and the picture go back together: ' + JSON.stringify(r.both));
   noErrors(p);
 });
 
@@ -18418,5 +18419,73 @@ check('experimental features: off by default, the location photo stays flat behi
   await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 300);
   const q = await p.evaluate(() => { const t = document.querySelector('#props .qtip.inl'); t.focus(); const a = getComputedStyle(t, '::after'); return { c: a.content, d: a.display }; });
   ok(q.c && q.c !== 'none' && q.c.length > 10, 'a "?" shows nothing on focus: ' + JSON.stringify(q));
+  noErrors(p);
+});
+
+check('AI audit fixes: a fallback reply drops the first model\'s unfinished calls; a full chat says it stopped looking; long lists are refused, not cut; set_path speed times the path; names in the scene text are quoted', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {}; S.newProject();
+    const end = text => ({ ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+    /* a refusal part-way, carried on by another model: only what follows the last fallback block runs and goes back */
+    const seen = []; let k = 0;
+    const ag = A.agentWith(async req => { seen.push(JSON.parse(JSON.stringify(req.messages))); k++;
+      if (k > 1) return end('Done.');
+      return { ok: true, message: { stop_reason: 'tool_use', model: 'claude-fable-5-2', content: [
+        { type: 'thinking', thinking: 'first', signature: 's1' }, { type: 'text', text: 'Starting. ' },
+        { type: 'tool_use', id: 'x1', name: 'add_items', input: { items: [{ type: 'box', name: 'Half', x: 1, z: 1 }] } },
+        { type: 'fallback' }, { type: 'thinking', thinking: 'second', signature: 's2' },
+        { type: 'tool_use', id: 'x2', name: 'add_items', input: { items: [{ type: 'box', name: 'Whole', x: 2, z: 2 }] } }] } };
+    }, { check: false });
+    const fr = await ag.ask('two boxes');
+    const echoed = seen[1].find(m => m.role === 'assistant').content.map(b => b.type + (b.id ? ':' + b.id : '')).join(',');
+    out.fallback = { ok: fr.ok, names: S.state.objects.map(o => o.name), echoed, results: seen[1][seen[1].length - 1].content.map(b => b.tool_use_id).join(',') };
+    /* a chat that holds 40 pictures stops looking, and the answer says so */
+    S.newProject(); A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: 0, z: 0 }] }); A.finish();
+    const png = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+    let n = 0;
+    const ag2 = A.agentWith(async () => (++n % 2 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'l' + n, name: 'look_through_camera', input: {} }] } } : end('Seen.')), { check: false });
+    const blind = [];
+    for (let i = 0; i < 9; i++) { const res = await ag2.ask('photos ' + i, { images: [png, png, png, png, png] }); blind.push(!!res.blind); }
+    out.blind = blind;
+    /* a hand edit, then a reply with nothing in it, then the final check: the system message never stands before a user turn */
+    S.newProject();
+    const reqs = []; let h = 0, c = 0;
+    const ag3 = A.agentWith(async req => { reqs.push(req.messages.map(m => m.role)); h++;
+      if (h === 1) return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'h1', name: 'add_items', input: { items: [{ type: 'box', name: 'Hand box', x: 2, z: 2 }, { type: 'box', name: 'Other box', x: 4, z: 2 }] } }] } };
+      if (h === 2) { S.undo(); return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'done', signature: 'x' }] } }; }
+      return end('Fixed.'); }, { check: () => (++c === 1 ? [] : ['Hand box is in the way']) });
+    const hr = await ag3.ask('a box');
+    out.order = { ok: hr.ok, reqs: reqs.map(r => r.join(',')), bad: reqs.some(r => r.some((x, i) => x === 'system' && i < r.length - 1 && r[i + 1] !== 'assistant')) };
+    /* lists over the limit are refused whole; an unknown body is refused */
+    S.newProject();
+    const err = f => { const res = f(); return res && res.ok === false ? String(res.text || res.error) : 'no error'; };
+    const before = S.state.objects.length;
+    out.many = err(() => A.run('add_items', { items: Array.from({ length: 61 }, (_, i) => ({ type: 'box', x: i, z: 0 })) }));
+    out.body = err(() => A.run('add_items', { items: [{ type: 'person', body: 'giant', x: 0, z: 0 }] }));
+    out.count = S.state.objects.length - before;
+    A.run('add_items', { items: [{ type: 'person', name: 'Walker', x: 0, z: 0 }, { type: 'chair', name: 'Seat "A"', x: 3, z: 3 }] });
+    out.points = err(() => A.run('set_path', { id: 'Walker', points: Array.from({ length: 41 }, (_, i) => ({ t: i * 0.1, x: i * 0.1, z: 0 })) }));
+    out.keys = err(() => A.run('set_camera_move', { keys: Array.from({ length: 13 }, (_, i) => ({ t: i * 0.3, position: [i, 1.6, 6], aim: [0, 1, 0] })) }));
+    /* speed: t on the first point only, the rest worked out along the path */
+    out.speedText = A.run('set_path', { id: 'Walker', pose: 'walk', speed: 1.4, points: [{ t: 0.5, x: 0, z: 0 }, { x: 0, z: 2 }, { x: 1.5, z: 2 }] }).text;
+    const w = S.state.objects.find(o => o.name === 'Walker');
+    out.times = w.keys.map(q => q.t);
+    out.speedT = err(() => A.run('set_path', { id: 'Walker', speed: 1.4, points: [{ t: 0, x: 0, z: 0 }, { t: 2, x: 0, z: 4 }] }));
+    out.noT = err(() => A.run('set_path', { id: 'Walker', points: [{ x: 0, z: 0 }, { x: 0, z: 4 }] }));
+    A.run('change_items', { items: [{ id: 'Walker', looks_at: 'Seat "A"' }] });
+    A.finish();
+    out.scene = A.sceneText().split('\n').find(l => /"Walker"/.test(l)) || '';
+    return out;
+  });
+  ok(r.fallback.ok && r.fallback.names.includes('Whole') && !r.fallback.names.includes('Half') && r.fallback.echoed === 'text,fallback,thinking,tool_use:x2' && r.fallback.results === 'x2', 'a fallback reply: ' + JSON.stringify(r.fallback));
+  ok(!r.order.bad && r.order.reqs.length === 3 && /system$/.test(r.order.reqs[2]) && /user,user,system$/.test(r.order.reqs[2]), 'a system message stood before a user turn: ' + JSON.stringify(r.order));
+  ok(r.blind.slice(0, 6).every(b => !b) && r.blind[6] && r.blind[8], /* 5 photos an ask plus a look each: the 41st picture (ask 7) is one too many */ 'a full chat should say it stopped looking: ' + JSON.stringify(r.blind));
+  ok(/At most 60 items/.test(r.many) && /body must be man, woman or child/.test(r.body) && r.count === 0, 'long lists and unknown bodies: ' + JSON.stringify(r));
+  ok(/At most 40 points/.test(r.points) && /At most 12 keys/.test(r.keys), 'long paths and camera moves: ' + JSON.stringify([r.points, r.keys]));
+  const [t0, t1, t2] = r.times, d1 = t1 - t0, d2 = t2 - t1;
+  ok(r.times.length === 3 && t0 === 0.5 && d1 > 1.3 && d1 < 2.4 && d2 > 1 && d2 < 2 && d1 > d2 && /1\.4 m\/s/.test(r.speedText), 'speed should time the path from its distances: ' + JSON.stringify([r.times, r.speedText]));
+  ok(/t on the first point only/.test(r.speedT) && /Each point needs t/.test(r.noT), 'speed and t: ' + JSON.stringify([r.speedT, r.noT]));
+  ok(/looks at "Seat \\"A\\""/.test(r.scene), 'names after "looks at" should be quoted: ' + r.scene);
   noErrors(p);
 });

@@ -228,18 +228,32 @@ export function createEngine(host) {
   }
 
   /* one path (set_path): an item moves through timed points in world terms; an empty list removes its path */
-  function onePath({ id, points, pose, even_pace }) {
+  function onePath({ id, points, pose, even_pace, speed }) {
     const o = find(id);
     if (o.locked) bad(o.name + ' is locked by the user.');
     if (!Array.isArray(points)) bad('points must be a list.');
     if (points.length) standUp(o); /* a path gets a seated person up first */
     const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
     if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return { name: o.name, say: o.name + ' stays in place', text: o.name + ' stays still now.' }; }
-    const pts = points.slice(0, 40).map(q => {
-      if (!isObj(q) || !fin(q.t)) bad('Each point needs t (seconds), x and z.');
-      if (q.t < 0 || q.t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
-      return { t: Math.round(q.t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
-    }).sort((a, b) => a.t - b.t);
+    if (points.length > 40) bad('At most 40 points in one path: leave out points on straight stretches.');
+    const paced = speed != null;
+    if (paced && (!fin(speed) || speed <= 0)) bad('speed is metres a second, more than 0.');
+    if (paced && points.length < 2) bad('speed needs at least two points.');
+    if (paced && o.parent) bad(o.name + ' rides with another item: give each point its t instead of speed.');
+    let pts = points.map((q, i) => {
+      if (!isObj(q)) bad('Each point needs t (seconds), x and z.');
+      if (paced && i && q.t != null) bad('With speed, give t on the first point only (when it sets off); the others are worked out from the speed.');
+      const t = paced ? (i ? 0 : fin(q.t) ? q.t : 0) : q.t;
+      if (!fin(t)) bad('Each point needs t (seconds), x and z (or give speed, and t on the first point only).');
+      if (t < 0 || t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
+      return { t: Math.round(t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
+    });
+    if (paced) { /* first times from straight-line distances; retime() below measures the curve and sets the real ones */
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1].p, b = pts[i].p, d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        pts[i].t = Math.max(Math.round((pts[i - 1].t + d / speed) * fps) / fps, pts[i - 1].t + 1 / fps);
+      }
+    } else pts = pts.sort((a, b) => a.t - b.t);
     for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
     const r0 = w0.r;
     o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
@@ -254,6 +268,7 @@ export function createEngine(host) {
       /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
       if (host.isVehicle(o) && points.length > 1) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn)); /* one point only parks it: a hand-set heading stays */
     }
+    if (paced) { const said = retime(o, speed); o.keys.forEach((k, i) => { pts[i].t = k.t; }); dirty = true; const r = { name: o.name, say: o.name + ' moves at ' + fmt(r4(clamp(speed, 0.3, host.isVehicle(o) ? 30 : 8))) + ' m/s, ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ': ' + said + '.' }; return r; }
     dirty = true;
     return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks', walkcarry: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' };
   }
@@ -437,8 +452,9 @@ export function createEngine(host) {
 
     add_items({ items }) {
       if (!Array.isArray(items) || !items.length) bad('items must be a list.');
+      if (items.length > 60) bad('At most 60 items in one call: send the rest in another add_items call.');
       const made = [];
-      for (const it of items.slice(0, 60)) {
+      for (const it of items) {
         if (!isObj(it)) bad('Each item must be an object.');
         let type = it.type, kit = null, kitName = null;
         if (type === 'custom' || type === 'kit') {
@@ -450,6 +466,7 @@ export function createEngine(host) {
         const o = host.makeObject(type, place(it.x, it.z, it.y));
         if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
         if (type === 'person') {
+          if (it.body != null && !own(host.BODIES, it.body)) bad('body must be man, woman or child.');
           const b = own(host.BODIES, it.body) || host.BODIES.man, n = S().objects.filter(q => q.type === 'person' && (q.opts.body || 'man') === (it.body || 'man')).length;
           Object.assign(o.opts, { body: own(host.BODIES, it.body) ? it.body : 'man', height: b.height, pants: b.pants, hair: b.hair, skin: b.skin });
           o.color = n ? host.SHIRTS[(n + 2) % host.SHIRTS.length] : b.color; o.name = host.nextName(b.label);
@@ -469,8 +486,9 @@ export function createEngine(host) {
 
     change_items({ items }) {
       if (!Array.isArray(items) || !items.length) bad('items must be a list.');
+      if (items.length > 60) bad('At most 60 items in one call: send the rest in another change_items call.');
       const out = [], said = [];
-      for (const it of items.slice(0, 60)) {
+      for (const it of items) {
         if (!isObj(it)) bad('Each item must be an object.');
         const o = find(it.id);
         if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
@@ -580,7 +598,7 @@ export function createEngine(host) {
       return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
     },
 
-    set_path({ id, points, pose, even_pace, paths }) { return many(paths, { id, points, pose, even_pace }, 'paths', onePath, 60, 'path'); },
+    set_path({ id, points, pose, even_pace, speed, paths }) { return many(paths, { id, points, pose, even_pace, speed }, 'paths', onePath, 60, 'path'); },
 
     add_action({ id, t, pose, remove, actions }) { return many(actions, { id, t, pose, remove }, 'actions', oneAction, 120, 'action'); },
 
@@ -645,6 +663,7 @@ export function createEngine(host) {
       if (preset != null) return presetMove({ keys, feel, preset, strength, subj, follow, lagV });
       if (strength != null) bad('strength goes with preset.');
       if (!Array.isArray(keys) || keys.length < 2) bad('A move needs at least 2 keys, or a preset.');
+      if (keys.length > 12) bad('At most 12 keys in one move: leave out keys on straight stretches.');
       const end = host.duration(), fps = host.fps();
       let prev = prevCam();
       for (const k of keys) if (!isObj(k) || !fin(k.t) || k.t < 0 || k.t > end + 1e-6) bad('Each key needs t between 0 and ' + fmt(end) + ' s.');
@@ -652,7 +671,7 @@ export function createEngine(host) {
       if (subj && keys.some(k => k.aim != null || k.aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out of the keys.');
       /* in time order first, so a key leaves out lens, aim, roll or focus and takes them from the key before it in time */
       let fsrc = null;
-      const list = keys.slice(0, 12).slice().sort((a, b) => a.t - b.t).map(k => {
+      const list = keys.slice().sort((a, b) => a.t - b.t).map(k => {
         const pose = camPose(k.aim == null && k.aim_item == null && subj ? { ...k, aim_item: subj.id } : k, prev, k.t); prev = pose;
         if (k.focus_on != null && k.focus != null) bad('Give a key focus_on or focus, not both.');
         if (k.focus_on != null) fsrc = { item: find(k.focus_on, 'item to focus on') };

@@ -65,14 +65,15 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
       const usage = [], tools = [], looks = [], uses = new Map(); let seq = 0, checkNote = null;
       const send = async req => {
         /* what the model is about to read: the pictures and warnings its looks returned, and the final check's note */
-        const last = req.messages && req.messages[req.messages.length - 1];
+        const ms = req.messages || [], sys = ms.length && ms[ms.length - 1].role === 'system' ? ms[ms.length - 1] : null; /* ShotRef's note: data in a user turn, then a system message */
+        const last = sys ? ms[ms.length - 2] : ms[ms.length - 1];
+        if (sys) checkNote = String(typeof sys.content === 'string' ? sys.content : JSON.stringify(sys.content)).slice(0, 2000);
         if (last && last.role === 'user' && Array.isArray(last.content)) for (const b of last.content) {
           if (b.type === 'tool_result' && uses.get(b.tool_use_id) && uses.get(b.tool_use_id).name === 'look_through_camera') {
             const c = Array.isArray(b.content) ? b.content : [{ type: 'text', text: String(b.content) }];
             const im = c.find(x => x.type === 'image');
             looks.push({ at: tools.length, input: uses.get(b.tool_use_id).input, text: c.filter(x => x.type === 'text').map(x => x.text).join(' / ').slice(0, 2500), img: im ? im.source.data : null });
           }
-          if (b.type === 'text' && b.text.startsWith('(ShotRef, not the person: before your answer')) checkNote = b.text.slice(0, 2000);
         }
         const res = dry ? { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'dry run' }] } } : await window.shotrefDesktop.ai.send('effort-' + Date.now() + '-' + (++seq), { ...req, model, effort });
         if (res && res.message && res.message.usage) usage.push(res.message.usage);
@@ -100,9 +101,10 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
     });
     if (r.before) { if (r.before.img) fs.writeFileSync(path.join(OUT, SET + '-' + p.n + '-before.jpg'), Buffer.from(r.before.img, 'base64')); delete r.before.img; }
     const sum = k => r.usage.reduce((a, u) => a + (u[k] || 0), 0);
-    const u = { input: sum('input_tokens'), write: sum('cache_creation_input_tokens'), read: sum('cache_read_input_tokens'), output: sum('output_tokens') };
+    const hour = r.usage.reduce((a, x) => a + Math.min(x.cache_creation_input_tokens || 0, (x.cache_creation && x.cache_creation.ephemeral_1h_input_tokens) || 0), 0);
+    const u = { input: sum('input_tokens'), write: sum('cache_creation_input_tokens'), write_1h: hour, read: sum('cache_read_input_tokens'), output: sum('output_tokens') };
     const pr = PRICE[MODEL] || PRICE['claude-opus-5-5'];
-    const cost = (u.input * pr[0] + u.write * pr[1] + u.read * pr[2] + u.output * pr[3]) / 1e6;
+    const cost = (u.input * pr[0] + (u.write - hour) * pr[1] + hour * pr[0] * 2 + u.read * pr[2] + u.output * pr[3]) / 1e6; /* a 1-hour cache write costs twice the input price */
     if (r.img) fs.writeFileSync(path.join(OUT, SET + '-' + p.n + '-' + effort + '.jpg'), Buffer.from(r.img, 'base64'));
     delete r.img;
     runs.push({ prompt: p.n, effort, ...r, tokens: u, cost: +cost.toFixed(3) });

@@ -32,6 +32,15 @@ const MODELS = {
   'claude-fable-5-2': { thinking: THINK }, /* thinking is always on; adaptive is the only setting it takes */
 };
 const MAX_TOKENS = 64000;
+const EFFORTS = ['medium', 'high', 'xhigh', 'low']; /* the person picks medium, high or xhigh in Settings (high unless asked); low only from scripts */
+/* the conversation's cache lives an hour, not five minutes: a person who watches the shot, edits by hand and then writes again
+   usually takes longer than five minutes, and without it the whole chat is read in again at the full price (audit X2, 2026-12-07).
+   Each new part of the chat costs 2x the input price to store instead of 1.25x. */
+const CACHE = { type: 'ephemeral', ttl: '1h' };
+/* old tool results (pictures, measurements) are cleared on Anthropic's side once a chat is long: what the person and the model said, the
+   scene texts and the thinking stay. Server-side clearing is not an edit of the history, so earlier thinking stays valid (audit X7) */
+const CLEAR = { type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 120000 }, keep: { type: 'tool_uses', value: 12 }, clear_at_least: { type: 'input_tokens', value: 30000 }, exclude_tools: ['look_at_scene', 'get_prompt'] };
+const BETAS = ['server-side-fallback-2026-07-01', 'context-management-2025-06-27'];
 const LIMITS = { system: 200000, messages: 400, json: 24 * 1024 * 1024, tools: 40 };
 
 /* the only pages the assistant's links open */
@@ -75,16 +84,35 @@ function client(key, opts) {
   const Anthropic = sdk();
   return new Anthropic({ apiKey: key, authToken: null, baseURL: BASE_URL, maxRetries: 2, timeout: 10 * 60 * 1000, ...(opts || {}) });
 }
+/* a reply is never retried inside the SDK: its waits (a rate limit's retry-after) send nothing, which the watchdog below took for a stall.
+   Busy answers come back at once as 'busy' (with Anthropic's wait), and the chat counts down and sends again where the person sees it */
+const STREAM = { maxRetries: 0 };
 const CHECK = { timeout: 15 * 1000, maxRetries: 0 }; /* a key check never hangs: one try, 15 s */
 
+/* the kind of error Anthropic named, also for one sent inside a reply that had already begun (the SDK then gives no status) */
+function errType(e) {
+  if (!e) return null;
+  if (typeof e.type === 'string' && e.type) return e.type;
+  const b = e.error && typeof e.error === 'object' ? e.error : null;
+  return (b && b.error && typeof b.error.type === 'string' && b.error.type) || (b && typeof b.type === 'string' && b.type !== 'error' && b.type) || null;
+}
+/* seconds Anthropic asked us to wait before trying again (the retry-after header), or null */
+function waitOf(e) {
+  try { const h = e && e.headers, v = h && (typeof h.get === 'function' ? h.get('retry-after') : h['retry-after']); const s = parseFloat(v); return Number.isFinite(s) && s > 0 ? Math.min(600, Math.ceil(s)) : null; } catch (err) { return null; }
+}
 /* plain words for what went wrong (never the key) */
 function plain(e) {
-  const A = SDK || {}, st = e && e.status;
-  if ((A.AuthenticationError && e instanceof A.AuthenticationError) || st === 401) return { code: 'key', error: 'Anthropic did not accept the API key. Check it in Settings, AI assistant.' };
-  if ((A.PermissionDeniedError && e instanceof A.PermissionDeniedError) || st === 403) return { code: 'key', error: 'This API key is not allowed to use the assistant\'s model.' };
-  if ((A.RateLimitError && e instanceof A.RateLimitError) || st === 429) return { code: 'busy', error: 'Too many requests for this API key just now. Wait a minute and try again.' };
-  if (st === 402 || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at platform.claude.com.' };
-  if (st === 529 || st === 503) return { code: 'busy', error: 'Anthropic is very busy right now. Try again in a moment.' };
+  const A = SDK || {}, st = e && e.status, ty = errType(e), wait = waitOf(e);
+  const busy = msg => ({ code: 'busy', error: msg, ...(wait ? { wait } : {}) });
+  if ((A.AuthenticationError && e instanceof A.AuthenticationError) || st === 401 || ty === 'authentication_error') return { code: 'key', error: 'Anthropic did not accept the API key. Check it in Settings, AI assistant.' };
+  if ((A.PermissionDeniedError && e instanceof A.PermissionDeniedError) || st === 403 || ty === 'permission_error') return { code: 'key', error: 'This API key is not allowed to use the assistant\'s model.' };
+  if ((A.RateLimitError && e instanceof A.RateLimitError) || st === 429 || ty === 'rate_limit_error') return busy('Too many requests for this API key just now.');
+  if (st === 402 || ty === 'billing_error' || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at platform.claude.com.' };
+  if (st === 529 || st === 503 || ty === 'overloaded_error') return busy('Anthropic is very busy right now.');
+  if (st === 500 || st === 502 || st === 504 || ty === 'api_error') return busy('Anthropic had a problem on its side.');
+  if ((A.NotFoundError && e instanceof A.NotFoundError) || st === 404 || ty === 'not_found_error') return { code: 'model', error: 'This model isn\'t available to your API key, or Anthropic has retired it. Choose another model in Settings, AI assistant.' };
+  /* a building step whose input the SDK could not read (tools stream their input as it is written) */
+  if (/Unable to parse tool parameter JSON/i.test(String(e && e.message))) return { code: 'other', error: 'The assistant wrote a building step ShotRef couldn\'t read.', retryable: true };
   if ((A.APIUserAbortError && e instanceof A.APIUserAbortError) || (e && e.name === 'AbortError')) return { code: 'cancelled', error: 'Stopped.' };
   if ((A.APIConnectionTimeoutError && e instanceof A.APIConnectionTimeoutError) || (e && !st && /timed? ?out/i.test(String(e.message)))) return { code: 'offline', error: 'Anthropic did not answer in time. Check the internet connection and try again.' };
   /* a connection that failed, or dropped in the middle of a reply */
@@ -93,8 +121,14 @@ function plain(e) {
   if ((A.APIConnectionError && e instanceof A.APIConnectionError) || (e && !st && (NET.test(String(e.message)) || NET.test(String(causeCode || '')) || NET.test(String(cause && cause.message || ''))))) return { code: 'offline', error: 'Could not reach Anthropic, or the connection dropped. Check the internet connection and try again.' };
   /* the conversation or its pictures are over the API's size limits */
   if (st === 413 || ((st === 400 || !st) && /prompt is too long|too many tokens|context (window|length)|request_too_large|too large|exceeds? the maximum|maximum (context|size|number)|too long/i.test(String(e && e.message)))) return { code: 'long', error: 'This chat is too long for the assistant now. Start a new chat.' };
-  if (st === 400) return { code: 'request', error: 'The request was refused (' + String(e && e.message || '').slice(0, 200) + ').' };
-  return { code: 'other', error: 'The assistant ran into a problem (' + String(e && e.message || e || 'unknown').slice(0, 200) + ').' };
+  if (st === 400 || ty === 'invalid_request_error') return { code: 'request', error: 'Anthropic refused the request (' + shortMsg(e) + ').' };
+  return { code: 'other', error: 'The assistant ran into a problem (' + shortMsg(e) + ').', retryable: true };
+}
+/* the error's own words, not the JSON around them */
+function shortMsg(e) {
+  const b = e && e.error && typeof e.error === 'object' ? e.error : null;
+  const m = (b && b.error && typeof b.error.message === 'string' && b.error.message) || (b && typeof b.message === 'string' && b.message) || String(e && e.message || e || 'unknown');
+  return m.replace(/^\d{3}\s+/, '').replace(/\s+/g, ' ').slice(0, 160);
 }
 
 /* the page's request, checked: only these fields go out, the model and limits are ours */
@@ -114,7 +148,7 @@ function cleanRequest(req) {
     .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
   if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
   const model = Object.prototype.hasOwnProperty.call(MODELS, req.model) ? req.model : MODEL;
-  const effort = ['low', 'medium', 'high'].includes(req.effort) ? req.effort : 'high'; /* high unless asked (scripts/ai-effort.cjs compares) */
+  const effort = EFFORTS.includes(req.effort) ? req.effort : 'high'; /* high unless asked (Settings, AI assistant, Effort; scripts/ai-effort.cjs compares) */
   return { system, messages, tools, model, effort };
 }
 
@@ -158,21 +192,33 @@ async function send(sender, id, req) {
   const params = {
     model: body.model, max_tokens: MAX_TOKENS,
     ...MODELS[body.model], output_config: { effort: body.effort },
-    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-    cache_control: { type: 'ephemeral' },
+    betas: BETAS, fallbacks: 'default',
+    context_management: { edits: [CLEAR] },
+    cache_control: CACHE,
     /* one fixed breakpoint after the system prompt (tools come before it, so both are cached and shared by every chat), plus the automatic one for the conversation's tail */
-    ...(body.system ? { system: [{ type: 'text', text: body.system, cache_control: { type: 'ephemeral' } }] } : {}), messages: body.messages, tools: body.tools,
+    ...(body.system ? { system: [{ type: 'text', text: body.system, cache_control: CACHE }] } : {}), messages: body.messages, tools: body.tools,
   };
   let dog = null, stalled = false, entry = null, waited = 0;
+  /* what the reply used so far, for a reply that ends in an error or a stop: billed all the same, so the chat counts it (audit E4).
+     message_start gives the input side; message_delta the output so far; before that, the streamed characters give a floor */
+  let use = null, useOut = 0, chars = 0, served = null, firstAt = 0, tries = 0;
+  const t0 = Date.now();
+  const sofar = () => {
+    if (!use && !chars) return null;
+    const u = { ...(use || {}) }, est = Math.round(chars / 3.5);
+    u.output_tokens = Math.max(useOut, +u.output_tokens || 0, est);
+    return u;
+  };
+  const fail = (r, e) => { const u = sofar(); logUse({ id, model: body.model, served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, tries, code: r.code, usage: u, est: true, req: reqId(e) }); return u ? { ...r, usage: u, ...(served ? { model: served } : {}) } : r; };
   try {
     watchSender(sender);
     const tell = ev => { if (!sender.isDestroyed()) sender.send('shotref:ai-event', { id, ...ev }); };
     const Q = global.__shotrefAiQuiet || QUIET;
     entry = { stream: null, sender, why: null };
     running.set(id, entry);
-    for (let tries = 1; ; tries++) {
+    for (tries = 1; ; tries++) {
       stalled = false;
-      const stream = client(key).beta.messages.stream(params);
+      const stream = client(key).beta.messages.stream(params, STREAM);
       entry.stream = stream;
       const began = Date.now(); let last = began, warned = false, beat = last, got = false; /* got: any event but a ping yet */
       let thinking = '', said = null, saidAt = 0; /* the thinking block so far, and the thought line last sent (at most one a second) */
@@ -184,7 +230,10 @@ async function send(sender, id, req) {
       stream.on('text', delta => { got = true; tell({ type: 'text', text: String(delta) }); });
       /* what it is doing, for the chat's working line: thinking, or which tool it is writing a call for */
       stream.on('streamEvent', ev => {
-        if (ev && ev.type !== 'ping') { got = true; last = Date.now(); if (warned) { warned = false; tell({ type: 'status', status: 'resumed' }); } else if (last - beat > 20000) { beat = last; tell({ type: 'beat' }); } } /* the page's own guard hears it is alive through long thinking or a big tool input */
+        if (ev && ev.type === 'message_start' && ev.message) { if (ev.message.usage) use = { ...ev.message.usage }; if (typeof ev.message.model === 'string') served = ev.message.model; }
+        else if (ev && ev.type === 'message_delta' && ev.usage) { const o = +ev.usage.output_tokens; if (Number.isFinite(o)) useOut = Math.max(useOut, o); const d = {}; for (const [k, v] of Object.entries(ev.usage)) if (v != null && k !== 'output_tokens') d[k] = v; use = { ...(use || {}), ...d }; } /* a null in the delta never hides message_start's numbers */
+        else if (ev && ev.type === 'content_block_delta' && ev.delta) chars += String(ev.delta.text || ev.delta.thinking || ev.delta.partial_json || '').length;
+        if (ev && ev.type !== 'ping') { got = true; last = Date.now(); if (!firstAt) firstAt = last; if (warned) { warned = false; tell({ type: 'status', status: 'resumed' }); } else if (last - beat > 20000) { beat = last; tell({ type: 'beat' }); } } /* the page's own guard hears it is alive through long thinking or a big tool input */
         if (ev && ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'thinking_delta' && typeof ev.delta.thinking === 'string') {
           thinking = (thinking + ev.delta.thinking).slice(-40000); /* a whole block in practice: a cut would start mid-sentence */
           const line = Date.now() - saidAt >= 1000 ? thoughtOf(thinking) : null;
@@ -204,12 +253,15 @@ async function send(sender, id, req) {
       });
       try {
         const m = await stream.finalMessage();
+        logUse({ id, model: body.model, served: typeof m.model === 'string' ? m.model : served, effort: body.effort, ms: Date.now() - t0, first: firstAt ? firstAt - t0 : null, tries, stop: m.stop_reason, usage: m.usage || null, cleared: m.context_management && m.context_management.applied_edits || null, req: m.id });
         return { ok: true, message: { id: m.id, model: typeof m.model === 'string' ? m.model : null, content: m.content, stop_reason: m.stop_reason, stop_details: m.stop_details || null, usage: m.usage || null } }; /* model: the one that answered (a fallback after a refusal may differ from the one asked for) */
       } catch (e) {
         clearInterval(dog);
-        /* never started, not stopped by the person or a closing window meanwhile: send it once more */
-        if (stalled === 'quiet' && !got && tries < STALL_TRIES && running.get(id) === entry && !entry.why) {
-          console.error('ShotRef AI: no answer at all for', Math.round(waited / 1000), 's, sending it again');
+        /* never started (no answer at all, or the connection failed before anything came), not stopped by the person or a closing
+           window meanwhile: send it once more */
+        const netFail = !stalled && plain(e).code === 'offline';
+        if ((stalled === 'quiet' || netFail) && !got && tries < STALL_TRIES && running.get(id) === entry && !entry.why) {
+          console.error('ShotRef AI:', netFail ? 'the connection failed before the reply began' : 'no answer at all for ' + Math.round(waited / 1000) + ' s', '- sending it again');
           tell({ type: 'status', status: 'retrying' });
           continue;
         }
@@ -217,11 +269,39 @@ async function send(sender, id, req) {
       }
     }
   } catch (e) {
-    if (stalled) { console.error('ShotRef AI: no answer for', Math.round(waited / 1000), 's, stopped'); return stalled === 'long' ? { ok: false, code: 'toolong', error: 'One reply ran for over 12 minutes, so the assistant stopped it.' } : { ok: false, code: 'stalled', error: 'Anthropic stopped answering, so the assistant stopped waiting.' }; }
-    if (entry && entry.why === 'nokey') return { ok: false, code: 'nokey', error: 'The API key was removed, so the assistant stopped.' };
-    console.error('ShotRef AI: request failed', e && e.status, e && e.message);
-    return { ok: false, ...plain(e) };
+    if (stalled) { console.error('ShotRef AI: no answer for', Math.round(waited / 1000), 's, stopped'); return fail(stalled === 'long' ? { ok: false, code: 'toolong', error: 'One reply ran for over 12 minutes, so the assistant stopped it.' } : { ok: false, code: 'stalled', error: 'Anthropic stopped answering, so the assistant stopped waiting.' }, e); }
+    if (entry && entry.why === 'nokey') return fail({ ok: false, code: 'nokey', error: 'The API key was removed, so the assistant stopped.' }, e);
+    console.error('ShotRef AI: request failed', e && e.status, errType(e), shortMsg(e));
+    return fail({ ok: false, ...plain(e) }, e);
   } finally { clearInterval(dog); if (entry && running.get(id) === entry) running.delete(id); }
+}
+
+/* the usage log (audit X6): one line per request in userData/shotref-ai-usage.jsonl, numbers only (never a word of the chat, a
+   name or the key), so cost, cache use, speed and errors can be checked later. Kept under about 1 MB (the older half goes). */
+const LOG_MAX = 1024 * 1024;
+const logFile = () => path.join(app.getPath('userData'), 'shotref-ai-usage.jsonl');
+const reqId = e => { try { return (e && (e.requestID || e.request_id || (e.headers && typeof e.headers.get === 'function' && e.headers.get('request-id')))) || null; } catch (err) { return null; } };
+const NUMS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+function useNumbers(u) {
+  if (!u || typeof u !== 'object') return null;
+  const o = {}; for (const k of NUMS) if (Number.isFinite(+u[k])) o[k] = +u[k];
+  const cc = u.cache_creation; if (cc && typeof cc === 'object') { if (Number.isFinite(+cc.ephemeral_1h_input_tokens)) o.write_1h = +cc.ephemeral_1h_input_tokens; if (Number.isFinite(+cc.ephemeral_5m_input_tokens)) o.write_5m = +cc.ephemeral_5m_input_tokens; }
+  if (Array.isArray(u.iterations) && u.iterations.some(x => x && x.type === 'fallback_message')) o.fallback = true;
+  return o;
+}
+let logChain = Promise.resolve();
+function logUse(r) {
+  const line = JSON.stringify({ at: new Date().toISOString(), id: String(r.id || '').slice(0, 40), model: r.model || null, served: r.served && r.served !== r.model ? r.served : undefined,
+    effort: r.effort || null, ms: r.ms, first: r.first, tries: r.tries > 1 ? r.tries : undefined, stop: r.stop || undefined, code: r.code || undefined,
+    usage: useNumbers(r.usage), est: r.est && r.usage ? true : undefined,
+    cleared: Array.isArray(r.cleared) && r.cleared.length ? r.cleared.map(x => ({ type: String(x && x.type || ''), tokens: +(x && x.cleared_input_tokens) || 0 })) : undefined,
+    req: typeof r.req === 'string' ? r.req.slice(0, 80) : undefined }) + '\n';
+  logChain = logChain.then(async () => {
+    const f = logFile();
+    try { const st = await fs.promises.stat(f); if (st.size > LOG_MAX) { const lines = (await fs.promises.readFile(f, 'utf8')).split('\n').filter(Boolean); await fs.promises.writeFile(f, lines.slice(Math.floor(lines.length / 2)).join('\n') + '\n'); } } catch (e) { /* none yet */ }
+    await fs.promises.appendFile(f, line);
+  }).catch(e => console.error('ShotRef AI: could not write the usage log', e && e.code));
+  return logChain;
 }
 
 /* the thinking summary's latest step, in a line for the chat's working line: its last bold heading, else the first whole sentence of its
@@ -248,7 +328,7 @@ async function setKey(key) {
     let ok = false, lastErr = null;
     const c = client(key, CHECK);
     for (const id of [MODEL, ...Object.keys(MODELS).filter(m => m !== MODEL)]) {
-      try { await c.models.retrieve(id, {}, CHECK); ok = true; break; } catch (e) { lastErr = e; if (!(e && e.status === 404)) break; }
+      try { await c.models.retrieve(id, {}, CHECK); ok = true; break; } catch (e) { if (!lastErr || lastErr.status !== 403) lastErr = e; if (!(e && (e.status === 404 || e.status === 403))) break; } /* a model this key may not use (403) or can't see (404): try the next */
     }
     if (!ok) throw lastErr;
   } catch (e) {
@@ -275,7 +355,7 @@ function register() {
   ipcMain.handle('shotref:ai-clear-key', e => trusted(e) && clearKey() ? { ok: true } : { ok: false, error: 'Couldn\'t remove the key file. Close ShotRef and delete shotref-ai.json in its settings folder.' });
   ipcMain.handle('shotref:ai-send', (e, id, req) => trusted(e) ? send(e.sender, String(id), req) : { ok: false, code: 'request', error: 'Not allowed.' });
   ipcMain.handle('shotref:ai-open', async (e, name) => { const url = Object.prototype.hasOwnProperty.call(PAGES, name) ? PAGES[name] : null; if (!url) return false; if (global.__shotrefOpened) { global.__shotrefOpened.push(url); return true; } await shell.openExternal(url); return true; });
-  ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) try { r.stream.abort(); } catch (err) { /* already over */ } });
+  ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) { r.why = r.why || 'cancelled'; try { r.stream.abort(); } catch (err) { /* already over */ } } }); /* why: a stall's resend never follows a Stop */
 }
 
-module.exports = { register, MODEL, MODELS, PAGES, _cleanRequest: cleanRequest, _plain: plain, _thoughtOf: thoughtOf };
+module.exports = { register, MODEL, MODELS, PAGES, _cleanRequest: cleanRequest, _plain: plain, _thoughtOf: thoughtOf, _logFile: logFile, _logChain: () => logChain };

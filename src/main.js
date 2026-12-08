@@ -151,11 +151,11 @@ const PREF_DEFAULTS = {
   videoQuality: 'high', filePrefix: 'shotref', dateStamp: true, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
   showLabels: true, showArrows: true, get showHints() { return (+getPref('launchCount', 1) || 1) <= HINT_LAUNCHES; }, showSun: true, selBar: true, camPoints: true,
   orbitSpeed: 1, zoomSpeed: 1, flySpeed: 2, snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
-  followCam: true, aiModel: AI_DEFAULT_MODEL, experimental: false,
+  followCam: true, aiModel: AI_DEFAULT_MODEL, aiEffort: 'high', experimental: false,
 };
 const PREF_LISTS = {
   newDuration: [5, 8, 10, 15], newFps: [24, 25, 30, 50, 60], newSize: [1280, 1920, 2560, 3840], videoQuality: ['standard', 'high', 'max'],
-  quality: ['low', 'balanced', 'high'], layout: ['single', 'split'], aiModel: AI_MODELS.map(m => m.id), snapStep: [0.1, 0.25, 0.5, 1], rotSnap: [5, 15, 45, 90], keepRecent: [5, 12, 25, 50],
+  quality: ['low', 'balanced', 'high'], layout: ['single', 'split'], aiModel: AI_MODELS.map(m => m.id), aiEffort: ['medium', 'high', 'xhigh'], snapStep: [0.1, 0.25, 0.5, 1], rotSnap: [5, 15, 45, 90], keepRecent: [5, 12, 25, 50],
 };
 const PREF_RANGES = { walkSpeed: [0.6, 2.5], orbitSpeed: [0.3, 2.5], zoomSpeed: [0.3, 2.5], flySpeed: [0.5, 10] };
 function pref(k) {
@@ -8915,7 +8915,8 @@ function aiKeySection() {
   };
   fill();
   const model = selectRow('Model', AI_MODELS.map(m => [m.id, m.name + ': ' + m.note]), () => pref('aiModel'), v => { setPref('aiModel', v); if (assistant) assistant.tick(); });
-  return sec('AI assistant', h('div', null, box, model, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')));
+  const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['high', 'High (recommended)'], ['xhigh', 'Extra high (xhigh): slower, costs more']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
+  return sec('AI assistant', h('div', null, box, model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')));
 }
 function openSettings() { buildSettings(); openModal('mSettings'); $('#mSettings .dlg').scrollTop = 0; }
 
@@ -9074,9 +9075,9 @@ function aiSceneText() {
       bits.push('colour ' + o.color);
       if (o.keys.length) bits.push('path ' + o.keys.map(k => fx(k.t) + ' s ' + fx3(k.p)).join(' / '));
       if (o.acts && o.acts.length) bits.push('actions ' + o.acts.map(a => fx(a.t) + ' s ' + a.pose).join(', '));
-      if (o.opts.seated && getObj(o.opts.seated)) bits.push('seated on ' + getObj(o.opts.seated).name);
-      if (o.parent && getObj(o.parent)) bits.push('rides with ' + getObj(o.parent).name);
-      if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : (getObj(o.opts.lookAt) || {}).name || '?'));
+      if (o.opts.seated && getObj(o.opts.seated)) bits.push('seated on ' + JSON.stringify(getObj(o.opts.seated).name));
+      if (o.parent && getObj(o.parent)) bits.push('rides with ' + JSON.stringify(getObj(o.parent).name));
+      if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : getObj(o.opts.lookAt) ? JSON.stringify(getObj(o.opts.lookAt).name) : '?'));
       if (o.type === 'car') { if (o.opts.convertible) bits.push('convertible'); if (o.opts.police) bits.push('police'); }
       if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
       if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
@@ -10063,7 +10064,7 @@ function aiCommitNow() {
 const aiFinalCheck = () => { return aiScanShot().filter(f => AI_RANK[f.kind] !== 5).map(f => f.text); };
 /* the scene text and the final check read the answer's shot too */
 const aiSceneTextPinned = () => aiOnShot(aiSceneText), aiCheckPinned = () => aiOnShot(aiFinalCheck);
-const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), check: aiCheckPinned, finalLook: true }));
+const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), effort: () => pref('aiEffort'), check: aiCheckPinned, finalLook: true }));
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,

@@ -5,7 +5,8 @@
  */
 const V3 = d => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: d });
 const COLOR = { type: 'string', description: 'Colour as #rrggbb' };
-const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', properties: { t: { type: 'number' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['t', 'x', 'z'] } };
+const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', properties: { t: { type: 'number', description: 'Seconds from the start of the shot. With speed, on the first point only.' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['x', 'z'] } };
+const PATH_SPEED = { type: 'number', description: 'Metres a second: one steady speed, and ShotRef works out every time from the distances (a walk 1.4, a stroll 0.8, a run 3 to 6, a car 8 to 14, a chase up to 30). Give t on the first point only.' };
 
 /* the fields an item can be given when it is added or changed */
 const ITEM_FIELDS = {
@@ -95,7 +96,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace }, one per person or item, all in one call.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed }, one per person or item, all in one call.',
     input_schema: {
       type: 'object',
       properties: {
@@ -103,7 +104,8 @@ export const AI_TOOLS = [
         points: PATH_POINTS,
         pose: { type: 'string', description: 'People only: the pose while moving, usually walk or run.' },
         even_pace: { type: 'boolean', description: 'People only: one steady speed between points (default true).' },
-        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' } }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
+        speed: PATH_SPEED,
+        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' }, speed: PATH_SPEED }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
       },
     },
   },

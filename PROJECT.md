@@ -6,56 +6,20 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.11.0): the assistant does much more (camera, shots,
-         people, takes, storyboard pictures), up to 5 chat photos, a location photo per shot, and Settings > Experimental (off by default): the photo as a 3D set.
-         1.10.0 (the AI assistant, recording a move), 1.9.x and everything before.
+Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (tag v1.11.0). On main since, committed, not pushed or released: the AI engine audit round (2026-12-08, see Built).
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs.
-Tests:   1.11.0 release run (after npm ci): npm test 839/841 then the 2 failures (groups, motion blur stills) passed alone; test:desktop 69/70 then window position passed alone; 0 Electron left.
-Code:    PUBLIC GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16). docs/mockups/ stays local (not in git).
-Built:   Chat photos and per-shot location photos (2026-12-07, committed 82cb688): the chat takes up to 5 photos a message (button, drop, Ctrl+V),
-         numbered Photo 1, 2… for the whole chat; set_plate and look_through_camera take photo_number; each shot keeps its own location photo
-         (older files share one; panel says "For this shot only" + Use on all shots). Checks: smoke "per-shot location photo", desktop "photos paste". Fresh-eyes review (Opus): 6 of 7 findings fixed (7th harmless). npm test 838/838 (593 s), test:desktop 70/70.
-         Photo as a set for the camera (N-040 step 1, 2026-12-07, NOT committed): Ali asked for the background to move like a real set when the camera moves.
-         plate.parallax: the shot camera films the projected floor + backdrop (shaded style; clay keeps the flat photo); edges stretch; new photos get it on; panel "Camera moves".
-         Check "location photo as a set". Reviews: Codex Astra 6 and Opus 5 findings, fixed (exports from 0 s glued the photo to the lens; Still pictures; DoF seam; pull-back patch). npm test 840/840 (618 s), test:desktop 70/70; after the Fable fixes 840/840 (624 s), 70/70.
-         Ali: "Looks good", asked for a Fable (high) review: 3 high findings (items past the wall vanished, a frozen flat copy beside the set,
-         a camera travelling to the wall), all fixed: the set is filmed as a closed background (sphere), and a shot whose move goes too far keeps the flat
-         photo (panel says why). Also: depth measured over the whole shot, panel switch + line, See-through only at the start, assistant told.
-         Ali: moving the camera by hand left the photo stuck to it (the projector was the shot's start). Fix (his yes): the photo is pinned where it was
-         taken (plate.from): new photos pin to the view they load in, the switch pins, "Pin to this view" re-pins, the assistant's photo pins at the end of its answer.
-         Codex Astra on the pin: 9 findings, fixed (the assistant pins at set_plate, not at the end of its answer; Still pictures; rolls; See-through).
-         npm test 839/840 then the 1 failure ("motion blur: stills stay sharp", no photo involved) passed alone; test:desktop 70/70.
-         Step 2 (depth: stand-up cards or an AI depth model) waits for his verdict on step 1.
-         Experimental switch (2026-12-07, NOT committed; Ali: "let's not change anything right now ... add a 'Experimental' tag ... hide the wordiness
-         behind tool tips ... 'Enable experimental features' - it should be off be default"; his choice: hide only the new parts): Settings > Experimental,
-         off by default. Off: the photo works as before (flat behind the camera). On: set in the Build view, moving set, pin, Experimental tag on the panel.
-         Panel explanations moved into "?" tips. Check "experimental features".
-         Build-view photo (N-040, committed 3fd2b54): Ali tried three versions (A laid on the set, B screen in the cone, C line up; mockups in docs/mockups/build-photo)
-         and chose A ("A is really good"). Finished: projected from the shot's start (stays still while the camera moves), curved backdrop with soft edges,
-         white handle drags the backdrop (plate.wall, Reset in the panel), "Show on the set in the Build view" (plate.build). Try-out switch, B and C removed.
-         Check "location photo on the set". Reviews: Codex Astra 6 findings and an Opus helper 11, all fixed except 2 minor (items behind the backdrop stay clickable; test hook ignores split view). npm test 839/839 (611 s), test:desktop 70/70.
-         Not built (his "don't do number 5 yet"): tracing lines on the photo to match lens and camera height; he wants to discuss automating it first.
-         Self-review round (2026-12-07, committed): a last look at the finished shot when it changed after the assistant's last look ("OK"
-         keeps the answer); each Still picture is shown to it as it is taken; the scan flags a still thing right by the lens (2.5 m, 20% of
-         the frame or across its middle); the chat shows the thinking's latest heading and keeps each plan heading above the changes it led to.
-         Paid-test follow-ups (committed): Carry and Walk carrying poses (a tray or box riding with a person; the prompt names it), and a request
-         that sends nothing for 90 s is sent once more by itself (electron/ai.cjs QUIET.first, STALL_TRIES).
-         AI tools Batch 4 (committed f6fb5ab, not pushed or released): set_plate (the chat photo as location photo), manage_take (new/switch/rename; a switch moves the
-         answer's pin), take_picture (Still mode storyboard, replace n); the engine's all-or-nothing snapshot now covers the whole scene.
-         Batch 3 (committed 958bb5f, not pushed or released): change_items rides_with (attach), free, face_travel, path_speed (retimes the path), action_speed;
-         group_items (group, join, ungroup); My models listed in the scene text as my:<id> and added with add_items (saving stays Ali's).
-         Batch 2 (committed 755392e, not pushed or released): manage_shot (switch/rename/delete/move, the answer stays pinned), set_scene look and output
-         fields (style, fps, export size, blur, loop, shadows, exact sun, colours, fog, cloud drift), crowds in one set_path/add_action call + remove,
-         check_shot, get_prompt. strict: true tried on paper and NOT adopted (API limits + eager_input_streaming; see docs/ARCHITECTURE.md).
-Known:   Walking feet slide slightly at heel strike. Every finding of the 2026-12-06 audit is fixed (committed 2940764, not released). AI prices in src/ai/models.js come from the
-         claude-api skill (checked again 2026-12-06; check them on the Anthropic billing page before relying on the $2 stop).
-Loose:   none. 2026-12-06 cleanup: only main is left (local and GitHub); every other branch and spare copy (worktrees, Shotref-ai, the release copy) was
-         fully in main and is deleted. The old worktrees' review ledgers are kept in .superpowers/archive-<name> (git-ignored). Second cleanup the same evening: see Log.
-Not checked: a real update from an installed copy to 1.10.0; the assistant with Ali's key in the released app; the live claude.ai page.
-Next:    Committed (with the paid-test follow-ups), not pushed or released. Optional: a paid
-         effort run (scripts/ai-effort.cjs, now with the final look) to see it work with the real model.
-         All four batches of the AI tools reach plan are built and paid-tested. Release when Ali says; code signing (Ali's call).
-Go back: tag v1.9.2 is the previous release.
+Tests:   2026-12-08: npm test 841/842 (motion blur stills passed alone), test:desktop 71/71; after the Effort rename and live cost: AI smoke 79/79, desktop AI 22/22. 0 Electron left.
+Code:    GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16); the assistant is desktop only, so this round leaves it alone. docs/mockups/ stays local.
+Built:   AI engine audit (Claude + Gemini + a Fable helper; no Codex, limit reached). Ali approved E1-E9, X1, X2, X4-X7 and skipped X3. ShotRef's notes go as system messages;
+         a fallback's half-done steps are dropped; lists over 60 items, 40 points or 12 keys are refused; set_path takes speed; 1-hour cache and context clearing;
+         usage log (userData/shotref-ai-usage.jsonl, numbers only); busy and model error cards; a note when the chat can no longer look; angle sets replace.
+         Settings > AI assistant > Effort: Medium / High (recommended) / Extra high (xhigh), Anthropic's names (Ali's ask). Live cost: "$0.10 so far" on the
+         working line, the chat total beside the title. Paid check $3.74: 6/6 prompts; the 5 comparable ones $2.35 against $1.80, mostly the 1-hour cache price.
+Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. The checker flags a background-only person never in frame (too strict).
+Not checked: a real update from an installed copy; the working line with cost and seconds together; whether the model uses set_path speed.
+Next:    Proposed, waiting for Ali: a mixed cache (1 hour for instructions, tools and the conversation up to the latest message; 5 minutes for the steps), then a $0.50 paid test.
+         Then the phantom hand-note fix. Release 1.12.0 when Ali says.
+Go back: tag v1.11.0 is the previous release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -239,6 +203,11 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 - 2026-11-28 "Keep 1.0" (to "Which Natural motion strength should the demo ship with?", after the clips at 0.5, 1.0 and 1.5): the car chase demo ships with Natural motion at 1.0 (and Handheld 0.25, as before).
 - 2026-11-28 "I like chase weight better": the second version of Natural motion (slow float plus camera weight) replaces the first (fast tremor plus drift). Not yet right: the jitter is too noticeable when little else moves (same quote, N-031).
 - 2026-11-30 "Yes, it's right" (to "After watching both clips, does the calm version feel right?", chase-weight.mp4 beside chase-calm.mp4): the calm float. Natural motion's fine tremor shows only when the camera works (accelerating, turning, or fast close to things) and is next to nothing at rest; the slow float, the camera weight and the demo's Handheld 0.25 stay as they are. In 1.9.0.
+- 2026-12-08 "Do the following: E1 till E9 / X1 - we had already done an effort test, and high did a better job. How about we give the user an effort setting? / X2 - Green light. / X3 - I dont think ncreasing from 1586 to 2000 will have any meaningful impact. Skip this. / X4 - green light / x5 - green light / x6 - green light. / x7 - Green Light" (the AI engine audit findings).
+- 2026-12-08 "isnt it better to use the original term not to cofuse users?": the Thinking setting became Effort with Anthropic's level names.
+- 2026-12-08 "im building this for other users too, so I prefer a caching system that is most efficient for most users.": the mixed cache was proposed (not built yet).
+- 2026-12-08 "Yes let's add both": the live cost on the working line and the chat total beside the title.
+- 2026-12-08 "Yes, commit".
 
 ## Lessons
 - The calm float 2026-11-28: the second Natural motion passed its band targets and still jittered in the calm seconds; the bands were read over the whole take, where the busy chase hides the calm parts, and the tremor followed the camera's speed, not the picture / rule: anything that should follow the picture is measured second by second against the picture's own movement (`--calm`), not only as one number for the whole take.
@@ -281,9 +250,9 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     main = 1.10.0 released, plus local commits not pushed (audit fixes 2940764, AI tools plan, Batches 0-3, the cleanup). See Current state.
-OPEN      none: the AI tools Batch 3 work found uncommitted on 2026-12-06 evening is committed (958bb5f).
-NEXT      See Current state, Next. Older handoffs (still mode, street chase, real mount, AI assistant) are in PROJECT-archive.md.
+STATE     main = 1.11.0 released + the AI engine audit round (committed 2026-12-08, not pushed). See Current state.
+OPEN      none.
+NEXT      The mixed cache (Ali's yes and a $0.50 paid test), then the phantom hand-note fix. Release 1.12.0 when Ali says.
 
 ## Log                       (append only, dated, real numbers; always last)
 - (2026-11-22 to 2026-11-30 entries moved to PROJECT-archive.md)
@@ -338,3 +307,7 @@ NEXT      See Current state, Next. Older handoffs (still mode, street chase, rea
   277d785 (release). npm ci, npm test 839/841 (602 s; groups and motion-blur stills passed alone), test:desktop 69/70 (window position passed alone).
   Setup 123.9 MB, portable 112.4 MB; release has 5 files, latest.yml version 1.11.0. publish:win refused the untracked docs/mockups/, so it was set aside
   during the publish and put back. claude.ai page republished (version 16). Not checked: an installed 1.10.0 offering the update.
+- 2026-12-08 AI engine audit (Claude, Gemini, a Fable helper; Codex out of quota), then the approved fixes: E1-E9, X1 (Effort setting), X2, X4-X7. Opus review: 1 bug
+  (a ShotRef note out of order after a hand edit) + 5 small, all fixed. npm test 841/842 (motion blur stills passed alone), test:desktop 71/71. Paid check
+  (scripts/ai-effort.cjs --set reach) $3.74: 6/6 against 5/6 this morning; 5 comparable prompts $2.35 against $1.80 (1-hour cache writes about $0.34).
+  Then: Thinking renamed Effort with Anthropic's names; live cost on the working line and beside the title (AI smoke 79/79, desktop AI 22/22). Committed.
