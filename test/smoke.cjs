@@ -18489,3 +18489,41 @@ check('AI audit fixes: a fallback reply drops the first model\'s unfinished call
   ok(/looks at "Seat \\"A\\""/.test(r.scene), 'names after "looks at" should be quoted: ' + r.scene);
   noErrors(p);
 });
+
+check('AI agent: the ground rule settling the answer\'s own edits (an item lifted onto a path laid under it) is never told to the model as the person\'s edit, through a look and a storyboard picture; it is part of the answer\'s undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai;
+    const frames = () => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(res, 60)))); /* the model "thinking": the screen draws meanwhile */
+    const box = () => S.state.objects.find(o => o.name === 'Box 1');
+    const tool = (id, name, input) => ({ ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+    const hand = ag => ag.messages.filter(m => m.role === 'user' && Array.isArray(m.content)).flatMap(m => m.content).filter(b => b.type === 'text' && /changed the scene while you were working/.test(b.text)).map(b => b.text.slice(0, 600));
+    const y0 = box().base.p[1], at = box().base.p;
+    let n = 0;
+    const ag = A.agentWith(async () => {
+      await frames(); n++;
+      if (n === 1) return tool('m', 'make_model', { name: 'Gravel path', parts: [{ shape: 'box', size: [3, 0.04, 3], position: [0, 0.02, 0], color: '#aaaaaa' }] });
+      if (n === 2) return tool('a', 'add_items', { items: [{ type: 'custom', model_id: S.state.kits[S.state.kits.length - 1].id, name: 'Path', x: at[0], z: at[2] }] }); /* laid under Box 1, which then rests on it */
+      if (n === 3) return tool('l', 'look_through_camera', {});
+      if (n === 4) return tool('t', 'take_picture', { t: 1 });
+      return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Laid a path.' }] } };
+    }, { check: false });
+    const res = await ag.ask('lay a gravel path');
+    await frames();
+    const out = { ok: res.ok, notes: hand(ag), y0, y1: box().base.p[1] };
+    S.undo(); await frames();
+    out.undone = { path: S.state.objects.some(o => o.name === 'Path'), y: box().base.p[1] };
+    /* a hand edit just before Send that the ground rule has not settled yet: settled before the answer reads the scene, so it is no news mid-answer */
+    box().base.p = [at[0], 0.3, at[2]]; S.changed(true, true);
+    let m = 0;
+    const ag2 = A.agentWith(async () => { await frames(); return ++m === 1 ? tool('l2', 'look_through_camera', {}) : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; }, { check: false });
+    const res2 = await ag2.ask('how does it look');
+    out.before = { ok: res2.ok, notes: hand(ag2), y: box().base.p[1] };
+    return out;
+  });
+  ok(r.ok && r.y0 === 0 && Math.abs(r.y1 - 0.04) < 0.005, 'Box 1 should rest on the path laid under it: ' + JSON.stringify(r));
+  ok(!r.notes.length, 'the ground rule settling the answer\'s own edit was told as the person\'s: ' + JSON.stringify(r.notes));
+  ok(!r.undone.path && r.undone.y === 0, 'one Undo should take back the path and the lift it caused: ' + JSON.stringify(r.undone));
+  ok(r.before.ok && !r.before.notes.length && r.before.y === 0, 'a hand edit settling just after Send was told as news mid-answer: ' + JSON.stringify(r.before));
+  noErrors(p);
+});

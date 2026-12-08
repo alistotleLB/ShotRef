@@ -3720,7 +3720,7 @@ function frame(now) {
   if (go) {
     needsRender = false; lastSig = sig;
     applyAll(T);
-    if ((groundDirty || groundMigrate.size) && !dragActive && !placing && !pathMode && !playing && !gizmo.dragging && !rec) { migrateGround(); if (groundDirty) settleGround(); } /* things come to rest on what is under them once the edit is over */
+    settleNow(true); /* things come to rest on what is under them once the edit is over */
     if (rec && rec.phase === 'rec') recSample();
     updateHelpers(); updateSelBar();
     if (edFramePending && vpEl.clientWidth > 0 && vpEl.clientHeight > 0 && viewRects(vpEl.clientWidth, vpEl.clientHeight).work) { edFramePending = false; frameEditorView(); updateHelpers(); } /* a scene just swapped in or restored; waits for a frame that shows the editor, so the panel's fold has settled */
@@ -6027,6 +6027,15 @@ function settleGround() {
   const before = editRev;
   solveGround();
   if (editRev !== before) { hist[hi] = snapshot(); autosave(); uiDirty = true; propsDirty = true; pathRev = -1; } /* part of the edit's own undo step */
+}
+/* things come to rest on what is under them once the edit is over: the frame loop does it (posed: it has just posed the scene at the
+   playhead), and so does the assistant where its edit must be whole before anyone reads it (aiCommitNow, an answer's start), so the
+   settling is never mistaken for the person's edit while the model thinks. Never mid-drag, while placing, drawing a path, playing,
+   recording or exporting (the export owns the scene; the frame loop waits for it too) */
+function settleNow(posed = false) {
+  if (!(groundDirty || groundMigrate.size) || dragActive || placing || pathMode || playing || gizmo.dragging || rec || exporting) return;
+  if (!posed) applyAll(T);
+  migrateGround(); if (groundDirty) settleGround();
 }
 
 /* ---- shot sizes ---- */
@@ -9887,6 +9896,7 @@ function aiPinned(agent) {
       const L = aiLastPin, doc = platform.getDoc(), take = state.takeId || null;
       const ls = L && aiPinOf(L), back = opts && opts.continue && L && L.agent === agent && L.doc === doc && L.take === take && (ls === '_' ? !hasShots() : (state.shots || []).some(s => s.id === ls));
       const me = back ? { agent, shot: ls, t: L.t } : { agent, shot: aiCurShot() };
+      settleNow(); /* the person's last edit finishes settling before the answer reads the scene, not while the model thinks */
       aiAns = me;
       return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { agent, shot: me.shot, one: me.one, t: me.t, doc, take: state.takeId || null }; } });
     },
@@ -10057,7 +10067,9 @@ function aiCommitNow() {
   const was = hi >= 0 ? JSON.parse(hist[hi]) : null;
   if (!was || was.shotId !== state.shotId || was.settings.duration !== state.settings.duration || was.settings.fps !== state.settings.fps || JSON.stringify(was.camera) !== JSON.stringify(state.camera) || JSON.stringify(was.objects) !== JSON.stringify(state.objects)) { clearKeySel(); setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); }
   syncScene(); sanitizeSel(); applyEnv(); updateGizmo(); pathRev = -1;
-  changed(true, true); buildAddPanel(); syncTopUI(); requestRender();
+  changed(true, true);
+  settleNow(); /* now, in the answer's own step: left to the next frame it lands while the model thinks, and reads as the person's edit */
+  buildAddPanel(); syncTopUI(); requestRender();
 }
 /* the conversation (step 2's chat window drives it; tests drive it through __shotref.ai.agent()) */
 /* the measured problems of the shot as an answer leaves it (notes left out), for the agent's one check before it says it is done */
