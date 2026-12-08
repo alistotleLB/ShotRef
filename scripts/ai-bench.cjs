@@ -5,7 +5,8 @@
      npm run build && node scripts/ai-bench.cjs --name baseline
    Options:
      --name <run>      the run's folder, dist/bench/<run>/ (report.json, the finished shots, the looks)
-     --only 1,4        some requests only (numbers below)            --max 12   stop once the spend passes this many dollars (default 12)
+     --only 1,4        some requests only (numbers below)            --max 12   never start an answer that could take the spend past this (default 12)
+     --budget 6        dollars one answer may spend before ShotRef stops it (default 6; an answer can pass it by one reply)
      --model <id>      default claude-opus-5-5                        --effort high   the effort the person chose (default high)
      --agent '{...}'   options handed to the agent (createAgent), e.g. a setting a milestone adds, to compare a run with and without it
      --dry             sends nothing (free): checks the setup, the photos and the pictures
@@ -64,10 +65,11 @@ const killTree = app => { try { if (process.platform === 'win32') require('child
 async function run() {
   const NAME = arg('name', null);
   if (!NAME || !/^[\w.-]{1,60}$/.test(NAME)) { console.log('Give the run a name: --name baseline (letters, digits, . - _).'); process.exit(2); }
-  const OUT = path.join(BENCH, NAME), MODEL = arg('model', 'claude-opus-5-5'), EFFORT = arg('effort', 'high'), MAX = Number(arg('max', '12'));
+  const OUT = path.join(BENCH, NAME), MODEL = arg('model', 'claude-opus-5-5'), EFFORT = arg('effort', 'high'), MAX = Number(arg('max', '12')), BUDGET = Number(arg('budget', '6'));
   const DRY = process.argv.includes('--dry'), ONLY = arg('only', '') ? arg('only').split(',').map(Number) : null;
   /* every input checked: a mistyped limit must never switch the spending stop off, and a report must never claim a setting that never ran */
   if (!Number.isFinite(MAX) || MAX < 0) { console.log('--max must be a number of dollars, such as 12.'); process.exit(2); }
+  if (!Number.isFinite(BUDGET) || BUDGET <= 0) { console.log('--budget must be a number of dollars an answer, such as 1.'); process.exit(2); }
   if (!['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'].includes(MODEL)) { console.log('--model must be one the app offers: claude-opus-5-5, claude-fable-5-2 or claude-sonnet-5-5.'); process.exit(2); }
   if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.log('--effort must be low, medium, high or xhigh.'); process.exit(2); }
   if (ONLY && (!ONLY.length || ONLY.some(n => !REQUESTS.some(q => q.n === n)))) { console.log('--only takes request numbers from 1 to ' + REQUESTS.length + '.'); process.exit(2); }
@@ -101,9 +103,10 @@ async function run() {
     const spent = () => runs.reduce((a, r) => a + r.cost, 0);
     for (const q of REQUESTS.filter(q => !ONLY || ONLY.includes(q.n))) {
       if (spent() >= MAX) { console.log('Stopped: $' + spent().toFixed(2) + ' spent, the limit is $' + MAX + '.'); break; }
+      if (spent() + BUDGET > MAX) { console.log('Stopped before #' + q.n + ': another answer (up to $' + BUDGET + ') could pass the $' + MAX + ' limit; $' + spent().toFixed(2) + ' spent.'); break; }
       console.log('#' + q.n + ' ' + q.key + '…');
       const photo = q.photo ? 'data:image/jpeg;base64,' + fs.readFileSync(path.join(PHOTOS, q.photo)).toString('base64') : null;
-      let timer; const r = await Promise.race([new Promise((_, no) => { timer = setTimeout(() => no(new Error('request #' + q.n + ' ran for over 25 minutes: stopped')), 25 * 60 * 1000); }), page.evaluate(async ({ text, effort, model, flawed, dry, photo, idp, agentOpts }) => {
+      let timer; const r = await Promise.race([new Promise((_, no) => { timer = setTimeout(() => no(new Error('request #' + q.n + ' ran for over 25 minutes: stopped')), 25 * 60 * 1000); }), page.evaluate(async ({ text, effort, model, flawed, dry, photo, idp, agentOpts, budget }) => {
         const S = window.__shotref, A = S.ai; S.newProject(); A.setReference([]); await new Promise(res => setTimeout(res, 300));
         const issuesNow = () => { const sc = A.scan(); return (Array.isArray(sc) ? sc : sc.issues || []).filter(f => f.kind !== 'frame' && f.kind !== 'note').map(f => f.text); };
         const stripOf = async () => { const l = await A.run('look_through_camera', { strip: true }); const im = l.content && l.content.find(b => b.type === 'image'); return im ? im.source.data : null; };
@@ -161,7 +164,7 @@ async function run() {
         const timed = (n, i) => { const t0 = performance.now(), out = A.run(n, i), done = x => { times.push({ name: n, ms: Math.round(performance.now() - t0), pic: !!(x && Array.isArray(x.content) && x.content.some(b => b && b.type === 'image')) }); return x; };
           return out && typeof out.then === 'function' ? out.then(done) : done(out); };
         /* a $6 limit for one answer (the chat's is $2, then the person presses Keep going): a long answer is measured whole, not cut */
-        const ag = A.agentWith(send, { ...agentOpts, finalLook: true, run: timed, budget: 6, model, effort }), t0 = performance.now();
+        const ag = A.agentWith(send, { ...agentOpts, finalLook: true, run: timed, budget, model, effort }), t0 = performance.now();
         const res = await ag.ask(text, images ? { images } : {});
         const secs = (performance.now() - t0) / 1000;
         const img = await stripOf();
@@ -174,7 +177,7 @@ async function run() {
         return { ok: res.ok, built: !!res.built, code: res.code || null, text: String(res.text || '').slice(0, 4000), secs, reqs, tools, times, shown, finalPic, finalFound, notes,
           shots: (S.state.shots || []).length || 1, pictures: (S.state.frames || []).length, items: S.state.objects.length, cameraKeys: S.state.camera.keys.length,
           issues: shotIssues.flatMap(x => x.list.map(t => (shotIssues.length > 1 ? 'Shot ' + x.shot + ': ' : '') + t)), problems: shotIssues.reduce((a, x) => a + x.n, 0), img, before };
-      }, { text: q.text, effort: EFFORT, model: MODEL, flawed: !!q.flawed, dry: DRY, photo, idp: tag + '-' + q.n + '-', agentOpts: AGENT })]).finally(() => clearTimeout(timer));
+      }, { text: q.text, effort: EFFORT, model: MODEL, flawed: !!q.flawed, dry: DRY, photo, idp: tag + '-' + q.n + '-', agentOpts: AGENT, budget: BUDGET })]).finally(() => clearTimeout(timer));
       /* the finished shot next to the photo, for the photo matches */
       if (q.photo) { const side = await page.evaluate(async () => { const l = await window.__shotref.ai.run('look_through_camera', { with_photo: 'side' }); const im = l.content && l.content.find(b => b.type === 'image'); return im ? im.source.data : null; }); if (side) fs.writeFileSync(path.join(OUT, q.n + '-' + q.key + '-side.jpg'), Buffer.from(side, 'base64')); }
       if (r.img) fs.writeFileSync(path.join(OUT, q.n + '-' + q.key + '.jpg'), Buffer.from(r.img, 'base64'));
@@ -216,7 +219,7 @@ async function run() {
     if (runs.length) fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(summary(), null, 2));
     function summary() {
       const sum = k => +runs.reduce((a, r) => a + (typeof k === 'function' ? k(r) : r[k]), 0).toFixed(4);
-      return { set: SET_NAME, name: NAME, when: new Date().toISOString(), model: MODEL, effort: EFFORT, agent: AGENT, dry: DRY,
+      return { set: SET_NAME, name: NAME, when: new Date().toISOString(), model: MODEL, effort: EFFORT, agent: AGENT, budget: BUDGET, max: MAX, dry: DRY,
         totals: { requests: runs.length, ok: runs.filter(r => r.ok).length, built: runs.filter(r => r.built).length, problems: sum('problems'), rounds: sum('rounds'), looks: sum('looks'), shown: sum('shown'), cost: sum('cost'), secs: sum('secs'), apiSecs: sum('apiSecs'), toolSecs: sum('toolSecs'), pictureSecs: sum('pictureSecs'), output: sum(r => r.tokens.output) },
         runs };
     }
