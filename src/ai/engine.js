@@ -64,14 +64,14 @@ const listNames = l => l.length > 4 ? l.length + ' items' : l.length > 1 ? l.sli
 /* how a camera sits, in an operator's words */
 const camWords = b => { const y = b.p[1], dy = b.tg[1] - y, d = Math.hypot(b.tg[0] - b.p[0], b.tg[2] - b.p[2]) || 1, tilt = Math.atan2(dy, d) * 180 / Math.PI; return y < 0.9 ? 'low' : y > 3 || tilt < -30 ? 'high' : 'eye level'; };
 /* what a failed call was trying to do, for the build list */
-const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots", group_items: "Couldn't group the items", set_plate: "Couldn't set the location photo", manage_take: "Couldn't change the takes", take_picture: "Couldn't take the picture" };
+const FAIL_SAY = { add_items: "Couldn't add items", change_items: "Couldn't change items", remove_items: "Couldn't remove items", seat_person: "Couldn't seat them", set_path: "Couldn't set the path", add_action: "Couldn't add the action", make_model: "Couldn't make the model", set_camera: "Couldn't place the camera", set_camera_move: "Couldn't set the camera move", set_scene: "Couldn't change the scene", add_shot: "Couldn't add the shot", suggest_angles: "Couldn't suggest angles", mount_camera: "Couldn't mount the camera", camera_feel: "Couldn't change the camera feel", set_focus: "Couldn't set the focus", manage_shot: "Couldn't change the shots", group_items: "Couldn't group the items", set_plate: "Couldn't set the location photo", manage_take: "Couldn't change the takes", make_options: "Couldn't make the options", take_picture: "Couldn't take the picture" };
 const PICS_MAX = 60; /* the film strip's pictures the assistant may add to (each is a whole copy of the scene) */
 /* the mount spots in the words the tools use */
 const SPOT_WORD = { eyes: 'eyes', dash: 'dashboard', top: 'top' };
 const bad = msg => { throw new InputError(msg); };
 
 export function createEngine(host) {
-  let dirty = false, say = null, switched = false; /* switched: a checkpoint restore made another shot current (run() reports it) */
+  let dirty = false, say = null, switched = false, kept = null; /* kept: the note remember just kept, { about, id, text } (run() reports it as mem) */ /* switched: a checkpoint restore made another shot current (run() reports it) */
   const madeKits = new Set(); /* recipes make_model added during this answer (ids), for dropping the unused ones when it ends */ /* say: this call's line for the chat's build list (plain words, no ids) */
   const S = () => host.state;
   /* an item by id, or by exact name (case-insensitive) when no id matches */
@@ -1017,6 +1017,49 @@ export function createEngine(host) {
       return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
     },
 
+    /* show me options (docs/superpowers/specs/2026-12-08-ai-options-design.md): one take per idea, copies of the current take, marked as
+       options (opt); the person keeps one, all or none from the bar under the stage. Starts on Option A. */
+    make_options({ ideas }) {
+      const K = host.takes;
+      if (!Array.isArray(ideas) || ideas.length < 2 || ideas.length > 3) bad('ideas is a list of 2 or 3 short ideas, one for each option.');
+      const words = ideas.map(x => (typeof x === 'string' ? x.trim().replace(/\s+/g, ' ').slice(0, 60) : ''));
+      if (words.some(x => !x)) bad('Each idea is a few words of text.');
+      if (K.list().some(t => t.opt)) bad('Options from before are still open: the person keeps one, keeps all or discards them first, with the bar under the stage. Ask them.');
+      if (host.viewShot && host.viewShot() !== S().shotId) bad('The person is looking at another shot than the one you work on: ask them first, or make the options when they are back on your shot.');
+      const busy = K.unsaved();
+      if (busy) bad('Making options would drop ' + busy + ': ask them first.');
+      K.ensure(); /* the one take becomes a list first (a failed call puts it back) */
+      const from = K.current(), fromName = from.name, set = Math.random().toString(36).slice(2, 8), names = new Set(K.list().map(t => t.name.toLowerCase()));
+      const made = words.map((idea, i) => {
+        let nm = 'Option ' + 'ABC'[i] + ': ' + idea, k = 2; while (names.has(nm.toLowerCase())) nm = 'Option ' + 'ABC'[i] + ': ' + idea + ' (' + k++ + ')';
+        names.add(nm.toLowerCase());
+        const t = K.make(nm); t.opt = { set, from: from.id, letter: 'ABC'[i], idea };
+        return t;
+      });
+      const err = K.open(made[0]);
+      if (err) bad(err);
+      dirty = true; say = 'Made ' + made.length + ' options to try';
+      return 'Made ' + made.map(t => '"' + t.name + '"').join(', ') + ', each a copy of "' + fromName + '" (which stays as it was). You are on Option A now: build it, then manage_take switch "' + made[1].name + '" and build that' + (made[2] ? ', then "' + made[2].name + '"' : '') + '. Make them clearly different, as the ideas say, and look at each. End on the option you would pick, and say in one short line each what they are and which you recommend. The person plays each on the stage and keeps one, keeps all as takes, or discards them, with the bar under the stage.';
+    },
+    /* memory between chats (docs/superpowers/specs/2026-12-08-ai-memory-design.md): add a note about the person or this project, or forget one */
+    remember({ action, about, note, id }) {
+      const M = host.memory;
+      if (!M) bad('Memory is not available here.');
+      if (!['add', 'forget'].includes(action)) bad('action is add or forget.');
+      if (!M.on()) bad('Memory is off: the person turned it off in the Memory page of the assistant. Do not keep notes; just answer.');
+      if (action === 'forget') {
+        const f = typeof id === 'string' ? M.find(id.trim().replace(/^\[|\]$/g, ''), about) : null;
+        if (!f) bad('There is no note "' + id + '": give the id in brackets from the notes you were shown.');
+        M.remove(f.about, f.note.id); say = 'Forgot a note';
+        return 'Forgot: "' + f.note.text + '".';
+      }
+      if (!['person', 'project'].includes(about)) bad('about is person (their habits and preferences, every project) or project (this project only).');
+      const r = M.add(about, note);
+      if (r.error) bad(r.error);
+      if (r.same) return 'Already remembered ' + M.where(about) + ': "' + r.note.text + '".';
+      kept = { about, id: r.note.id, text: r.note.text };
+      return 'Remembered ' + M.where(about) + ' [' + r.note.id + ']: "' + r.note.text + '". The person sees it in the chat and can undo it.';
+    },
     /* checkpoints within one answer (docs/superpowers/specs/2026-12-08-ai-checkpoints-design.md): save the scene as it is now, go back
        to it, or list them. Never across answers, and never back past the person's own edit (handEdited marks the older ones stale). */
     checkpoint({ action, name }) {
@@ -1660,12 +1703,12 @@ export function createEngine(host) {
       handsCheck();
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
       const before = host.snapshot(), wasDirty = dirty, routesBefore = [...routedRound].map(([k, v]) => [k, new Set(v)]);
-      say = null; dirty = false; picT = null; switched = false; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
+      say = null; dirty = false; picT = null; switched = false; kept = null; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
       try {
         const text = fn.call(tools, isObj(input) ? input : {});
         const mine = dirty; dirty = wasDirty || mine;
         if (mine) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
-        return { ok: true, text, say, changed: mine, ...(picT != null ? { pic: picT } : {}), ...(switched ? { switched: true } : {}) };
+        return { ok: true, text, say, changed: mine, ...(picT != null ? { pic: picT } : {}), ...(switched ? { switched: true } : {}), ...(kept ? { mem: kept } : {}) };
       }
       catch (e) {
         host.restore(before); dirty = wasDirty; routedRound.clear(); for (const [k, v] of routesBefore) routedRound.set(k, v);

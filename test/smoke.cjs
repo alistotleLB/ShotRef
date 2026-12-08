@@ -19077,3 +19077,163 @@ check('AI checkpoint: save, change, restore gives the whole scene back exactly a
   ok(r.a2.ok && r.pin.shots && r.pin.x === 1.5 && r.pin.tools.length === 4 && r.pin.tools.every(x => x[0]) && /Went back/.test(r.pin.tools[2][1]), 'a restore that takes away the shot the answer added goes on working: ' + JSON.stringify([r.a2, r.pin]));
   noErrors(p);
 });
+
+check('AI memory: remember keeps notes about the person and this project, forgets by id, refuses when off, empty, too long or past 30; the notes reach the first message and again only after a change; undo, a take switch and the file keep the project notes; the loader repairs them', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, M = A.memory, out = {};
+    M.clear(); M.setOn(true);
+    out.p = A.run('remember', { action: 'add', about: 'person', note: 'Prefers  2.39:1 frames' });
+    out.j = A.run('remember', { action: 'add', about: 'project', note: 'Maya is the lead' });
+    out.same = A.run('remember', { action: 'add', about: 'project', note: 'maya is the lead' }).text;
+    out.bad = [A.run('remember', { action: 'add', about: 'project', note: ' ' }), A.run('remember', { action: 'add', about: 'project', note: 'x'.repeat(301) }), A.run('remember', { action: 'add', about: 'them', note: 'x' }), A.run('remember', { action: 'keep' }), A.run('remember', { action: 'forget', id: 'nope' })].map(x => x.ok);
+    out.notes = [M.list('person').map(n => n.text), (S.state.aiNotes || []).map(n => n.text)];
+    out.text = M.text();
+    /* through the agent: the notes in front of the first message, not the second, again after a change */
+    const reqs = []; const ag = A.agentWith(async q => { reqs.push(JSON.stringify(q.messages[q.messages.length - 1])); return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; }, { check: false });
+    await ag.ask('one'); await ag.ask('two'); A.run('remember', { action: 'add', about: 'person', note: 'Likes slow push-ins' }); await ag.ask('three');
+    out.inMsgs = reqs.map(t => /What you remember/.test(t) && /Prefers 2\.39:1 frames/.test(t));
+    out.third = /Likes slow push-ins/.test(reqs[2] || '');
+    /* forget by id, from the brackets */
+    const id = M.list('person')[1].id;
+    out.forget = A.run('remember', { action: 'forget', id: '[' + id + ']' });
+    out.afterForget = M.list('person').length;
+    /* off: refused, and nothing in front of a message */
+    M.setOn(false); out.off = A.run('remember', { action: 'add', about: 'person', note: 'x' }); out.offText = M.text(); M.setOn(true);
+    /* never an undo step: undo keeps the notes; a take switch and the saved file keep them */
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] }); A.finish(true);
+    A.run('remember', { action: 'add', about: 'project', note: 'Night look' });
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    out.undo = (S.state.aiNotes || []).map(n => n.text);
+    A.run('manage_take', { action: 'new' }); A.run('manage_take', { action: 'switch', take: '1' }); A.finish(true);
+    out.take = (S.state.aiNotes || []).length;
+    const file = JSON.parse(S.projectText());
+    out.file = (file.state.aiNotes || []).length;
+    out.takeCopies = (file.state.takes || []).filter(t => t.snap).every(t => !/aiNotes/.test(t.snap));
+    const raw = JSON.parse(JSON.stringify(file)); raw.state.aiNotes = [{ id: 'a', text: '  ok  note ' }, { id: 'a', text: 'dup id' }, { text: 7 }, 'x', { id: 'b', text: 'y'.repeat(400) }].concat(Array.from({ length: 40 }, (_, i) => ({ id: 'n' + i, text: 'n' + i })));
+    const fixed = S.normalize(raw).state.aiNotes;
+    out.norm = [fixed.length, fixed[0].text, fixed[1].id !== 'a', fixed[2].text.length];
+    /* 30 at most */
+    M.clear(); for (let i = 0; i < 30; i++) A.run('remember', { action: 'add', about: 'project', note: 'note ' + i });
+    out.thirtyOne = A.run('remember', { action: 'add', about: 'project', note: 'one more' });
+    M.clear(); out.cleared = [M.list('person').length, 'aiNotes' in S.state];
+    return out;
+  });
+  ok(r.p.ok && r.p.mem && r.p.mem.about === 'person' && r.j.ok && r.j.mem.about === 'project' && !r.p.changed, 'remember keeps a note and reports it (not a scene change): ' + JSON.stringify([r.p, r.j]));
+  ok(/Already remembered/.test(r.same), 'the same note twice is kept once: ' + r.same);
+  ok(r.bad.every(x => x === false), 'empty, too long, a bad about, a bad action and an unknown id are refused: ' + JSON.stringify(r.bad));
+  ok(JSON.stringify(r.notes) === JSON.stringify([['Prefers 2.39:1 frames'], ['Maya is the lead']]), 'the notes, spaces tidied: ' + JSON.stringify(r.notes));
+  ok(/About the person:\n- \[p\w+\] Prefers 2\.39:1 frames/.test(r.text) && /About this project \(from the project file[^)]*\):\n- \[j\w+\] Maya is the lead/.test(r.text), 'the text for the model: ' + r.text);
+  ok(JSON.stringify(r.inMsgs) === '[true,false,true]' && r.third, 'the notes go in front of the first message and again after a change only: ' + JSON.stringify(r.inMsgs));
+  ok(r.forget.ok && r.afterForget === 1, 'forget by id: ' + JSON.stringify(r.forget));
+  ok(!r.off.ok && /Memory is off/.test(r.off.text) && r.offText === null, 'off: refused and nothing shown: ' + JSON.stringify(r.off));
+  ok(JSON.stringify(r.undo) === '["Maya is the lead","Night look"]', 'undo keeps the project notes: ' + JSON.stringify(r.undo));
+  ok(r.take === 2 && r.file === 2 && r.takeCopies, 'a take switch and the file keep them; take copies never hold them: ' + JSON.stringify([r.take, r.file, r.takeCopies]));
+  ok(JSON.stringify(r.norm) === '[30,"ok note",true,300]', 'the loader repairs the notes: ' + JSON.stringify(r.norm));
+  ok(!r.thirtyOne.ok && /30 notes/.test(r.thirtyOne.text), 'at most 30: ' + r.thirtyOne.text);
+  ok(JSON.stringify(r.cleared) === '[0,false]', 'Forget everything clears both: ' + JSON.stringify(r.cleared));
+  /* undo across a new project brings back each project's own notes; a project note's id never looks like a note about the person */
+  const x = await p.evaluate(() => {
+    const S = window.__shotref, M = S.ai.memory, notes = () => (S.state.aiNotes || []).map(n => n.text).join('|');
+    M.setOn(true); M.add('project', 'Notes of A'); const a = notes();
+    S.newProject(); M.add('project', 'Notes of B'); const b = notes();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })); const back = notes();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true })); const fwd = notes();
+    const ids = S.normalize({ app: 'ShotRef', version: 2, state: { camera: {}, aiNotes: [{ id: 'p1234', text: 'x' }, { id: 'j55', text: 'y' }] } }).state.aiNotes.map(n => n.id[0] + (n.id === 'j55' ? '=' : ''));
+    return [a, b, back, fwd, ids.join('')];
+  });
+  ok(JSON.stringify(x) === '["Notes of A","Notes of B","Notes of A","Notes of B","jj="]', 'notes follow their project across undo and redo; ids: ' + JSON.stringify(x));
+  /* a note is never part of a step: after an undo, a commit with no change makes no step (redo still works); an undo before a New, then
+     an undo back, keeps the newest notes */
+  const y = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, M = S.ai.memory, notes = () => (S.state.aiNotes || []).map(n => n.text).join('|'), key = k => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true }));
+    A.run('add_items', { items: [{ type: 'ball', name: 'Ball', x: 3, z: 3 }] }); A.finish(true);
+    M.add('project', 'Late note'); const at = S.history.at, len = S.history.length;
+    key('z'); S.pushHistory(); const noStep = S.history.length === len && S.history.at === at - 1;
+    key('y'); const redone = S.history.at === at;
+    key('z'); S.newProject(); key('z'); const back = notes();
+    return [noStep, redone, back];
+  });
+  ok(y[0] && y[1] && /Late note/.test(y[2]), 'no false step, redo works, the newest notes come back: ' + JSON.stringify(y));
+  noErrors(p);
+});
+
+check('AI options: make_options makes one take per idea and starts on A, refuses bad ideas and a second set; the bar under the stage switches options; Keep option B takes the first take\'s place and name, Keep all clears the marks, Discard all goes back; each is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const S0 = () => p.evaluate(() => { const S = window.__shotref, st = S.state; return { takes: (st.takes || []).map(t => [t.name, !!t.opt, t.opt ? t.opt.letter : null]), on: st.takeId, ids: (st.takes || []).map(t => t.id), n: st.objects.length, hist: S.history.at, bar: !document.querySelector('#optBar').hidden, btns: [...document.querySelectorAll('#optBar .seg button')].map(b => b.textContent + (b.classList.contains('on') ? '*' : '')), keep: (document.querySelector('#optBar .optKeep') || {}).textContent }; });
+  const r = await p.evaluate(() => {
+    const A = window.__shotref.ai, out = {};
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] }); A.finish(true);
+    out.bad = [A.run('make_options', { ideas: ['One'] }), A.run('make_options', { ideas: ['a', 'b', 'c', 'd'] }), A.run('make_options', { ideas: ['a', ' '] })].map(x => x.ok);
+    out.make = A.run('make_options', { ideas: ['Through the door', 'Over her shoulder', 'Low push-in'] });
+    out.from = window.__shotref.state.takes.filter(t => t.opt).every(t => t.opt.from === window.__shotref.state.takes[0].id);
+    A.run('add_items', { items: [{ type: 'chair', name: 'Chair', x: 1, z: 0 }] }); /* Option A gets a chair */
+    A.finish(true);
+    out.again = A.run('make_options', { ideas: ['x', 'y'] });
+    return out;
+  });
+  ok(JSON.stringify(r.bad) === '[false,false,false]', 'bad ideas are refused: ' + JSON.stringify(r.bad));
+  ok(r.make.ok && /Option A: Through the door/.test(r.make.text) && r.from, 'made: ' + JSON.stringify(r.make));
+  ok(!r.again.ok && /still open/.test(r.again.text), 'a second set waits: ' + r.again.text);
+  await settle(p, 200);
+  const a = await S0();
+  ok(JSON.stringify(a.takes) === '[["Take 1",false,null],["Option A: Through the door",true,"A"],["Option B: Over her shoulder",true,"B"],["Option C: Low push-in",true,"C"]]' && a.on === a.ids[1], 'one take per idea, on A: ' + JSON.stringify(a));
+  ok(a.bar && JSON.stringify(a.btns) === '["A*","B","C"]' && a.keep === 'Keep option A', 'the bar shows A | B | C: ' + JSON.stringify(a));
+  await p.click('#optBar .seg button:nth-child(2)'); await settle(p, 200);
+  const b = await S0();
+  ok(b.on === a.ids[2] && JSON.stringify(b.btns) === '["A","B*","C"]' && b.keep === 'Keep option B' && b.n === a.n - 1, 'the bar switches to B (without A\'s chair): ' + JSON.stringify(b));
+  /* Keep option B: B in Take 1's place and name, the others go, one undo step */
+  await p.click('#optBar .optKeep'); await settle(p, 200);
+  const k = await S0();
+  ok(JSON.stringify(k.takes) === '[["Take 1",false,null]]' && k.ids[0] === a.ids[2] && k.on === a.ids[2] && !k.bar && k.hist === b.hist + 1, 'Keep option B: ' + JSON.stringify(k));
+  const undo = () => p.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })));
+  await undo(); await settle(p, 200);
+  const u = await S0();
+  ok(u.takes.length === 4 && u.bar && u.on === a.ids[2], 'undo brings the options back: ' + JSON.stringify(u));
+  /* Keep all as takes */
+  await p.click('#optBar button:has-text("Keep all as takes")'); await settle(p, 200);
+  const all = await S0();
+  ok(all.takes.length === 4 && all.takes.every(t => !t[1]) && !all.bar && all.hist === u.hist + 1, 'Keep all: ' + JSON.stringify(all));
+  await undo(); await settle(p, 200);
+  /* Discard all: back to Take 1's scene */
+  await p.click('#optBar button:has-text("Discard all")'); await settle(p, 200);
+  const d = await S0();
+  ok(JSON.stringify(d.takes) === '[["Take 1",false,null]]' && d.on === a.ids[0] && d.n === a.n - 1 && !d.bar, 'Discard all: ' + JSON.stringify(d));
+  await undo(); await settle(p, 200);
+  const d2 = await S0();
+  ok(d2.takes.length === 4 && d2.on === a.ids[2] && d2.bar, 'undo after Discard all: ' + JSON.stringify(d2));
+  /* a fresh set is allowed once the options are ended; the saved file keeps the marks */
+  const f = await p.evaluate(() => { const st = JSON.parse(window.__shotref.projectText()).state; return st.takes.filter(t => t.opt).map(t => t.opt.letter).join(''); });
+  ok(f === 'ABC', 'the file keeps the options: ' + f);
+  /* undo names, and the loader drops a mark it can't read */
+  const names = await p.evaluate(() => { const D = (x, y) => window.__shotref.describeChange(JSON.stringify(x), JSON.stringify(y)), T = (o, id) => ({ id, name: id, snap: null, ...(o ? { opt: o } : {}) }), A = { letter: 'A', idea: 'x' }, B = { letter: 'B', idea: 'y' };
+    const before = { takeId: 'a', takes: [T(null, 't'), T(A, 'a'), T(B, 'b')], objects: [] };
+    return [D({ takeId: 't', takes: [T(null, 't')], objects: [] }, before), D(before, { takeId: 'b', takes: [T(null, 'b')], objects: [] }), D(before, { takeId: 'a', takes: [T(null, 't'), T(null, 'a'), T(null, 'b')], objects: [] }), D(before, { takeId: 't', takes: [T(null, 't')], objects: [] })]; });
+  ok(JSON.stringify(names) === '["make options","keep option B","keep the options as takes","discard the options"]', 'undo names: ' + JSON.stringify(names));
+  const rep = await p.evaluate(() => { const st = window.__shotref.normalize({ app: 'ShotRef', version: 2, state: { camera: {}, takeId: 'a', takes: [{ id: 'a', name: 'A', snap: null, opt: { letter: 'D', idea: 'x' } }, { id: 'b', name: 'B', snap: '{}', opt: true }, { id: 'c', name: 'C', snap: '{}', opt: { letter: 'C', idea: ' Low ', from: 'a', set: 's' } }] } }).state; return st.takes.map(t => t.opt ? t.opt.letter + t.opt.idea : '-').join(','); });
+  ok(rep === '-,-,CLow', 'the loader repairs the marks: ' + rep);
+  /* Discard all from an ordinary take the person switched to: back to the take the options started from; that take keeps its scene */
+  const dd = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, st = () => S.state;
+    for (const t of st().takes) delete t.opt; /* a clean start: Take 1 and three ordinary takes */
+    A.run('make_options', { ideas: ['One way', 'Another way'] }); A.finish(true);
+    const take1 = st().takes.find(t => t.opt).opt.from, other = st().takes.find(t => !t.opt && t.id !== take1).id; /* the take the options started from, and another ordinary take */
+    A.run('manage_take', { action: 'switch', take: st().takes.find(t => t.id === other).name }); A.run('add_items', { items: [{ type: 'ball', name: 'Ball', x: 2, z: 0 }] }); A.finish(true);
+    const n2 = st().objects.length;
+    document.querySelector('#optBar [data-opt="discard"]').click();
+    const t2 = st().takes.find(t => t.id === other);
+    return { on: st().takeId === take1, kept: !!t2 && typeof t2.snap === 'string' && JSON.parse(t2.snap).objects.length === n2, opts: st().takes.filter(t => t.opt).length };
+  });
+  ok(dd.on && dd.kept && dd.opts === 0, 'Discard all from another take goes back and keeps that take: ' + JSON.stringify(dd));
+  /* only options left (the take they came from was deleted): Discard all waits, with a reason */
+  const only = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai;
+    A.run('make_options', { ideas: ['First', 'Second'] }); A.finish(true);
+    S.state.takes = S.state.takes.filter(t => t.opt);
+    document.querySelector('#optBar .seg button:nth-child(2)').click();
+    const d = document.querySelector('#optBar [data-opt="discard"]');
+    return { disabled: d.disabled, title: d.title, on: S.state.takes.find(t => t.id === S.state.takeId).opt.letter };
+  });
+  ok(only.disabled && /no other take/.test(only.title) && only.on === 'B', 'Discard all waits when only options are left: ' + JSON.stringify(only));
+  noErrors(p);
+});

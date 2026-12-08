@@ -522,6 +522,44 @@ async function setKey(key) {
   catch (e) { console.error('ShotRef AI: could not store the key', e); return { ok: false, error: 'Could not store the key on this computer.' }; }
 }
 
+/* Memory between chats (step 4, 2026-12-08; spec docs/superpowers/specs/2026-12-08-ai-memory-design.md): "About you" notes and the
+   on/off switch, kept on this computer in userData/shotref-ai-memory.json (the project's own notes live in the project file). At most
+   MEM_MAX notes of MEM_LEN characters; whatever the page sends is checked and repaired here before it is written. */
+const MEM_MAX = 30, MEM_LEN = 300;
+const memFile = () => path.join(app.getPath('userData'), 'shotref-ai-memory.json');
+function cleanMem(j) {
+  const ids = new Set(), notes = [];
+  for (const n of Array.isArray(j && j.notes) ? j.notes : []) {
+    if (notes.length >= MEM_MAX || !n || typeof n.text !== 'string' || !n.text.trim()) continue;
+    let id = typeof n.id === 'string' && /^[\w-]{1,24}$/.test(n.id) ? n.id : 'p' + crypto.randomBytes(4).toString('hex');
+    while (ids.has(id)) id = 'p' + crypto.randomBytes(4).toString('hex');
+    ids.add(id); notes.push({ id, text: n.text.trim().replace(/\s+/g, ' ').slice(0, MEM_LEN) });
+  }
+  return { version: 1, on: !(j && j.on === false), notes };
+}
+/* no file yet: memory on, no notes. A file that can't be read is set aside (kept as .damaged.json, never written over) and memory is
+   off until the person turns it on again, so nothing they turned off is sent by accident */
+let memLocked = false; /* the file is there but couldn't be read (locked by another program): never written over until a read works */
+function readMem() {
+  let text;
+  try { text = fs.readFileSync(memFile(), 'utf8'); memLocked = false; } catch (e) {
+    if (e && e.code === 'ENOENT') { memLocked = false; return cleanMem(null); }
+    memLocked = true; console.error('ShotRef AI: could not read the memory', e && e.code);
+    return { ...cleanMem({ on: false }), damaged: 'locked' };
+  }
+  try { return cleanMem(JSON.parse(text)); } catch (e) {
+    const bad = memFile().replace(/\.json$/, '.damaged.json');
+    try { if (!fs.existsSync(bad)) fs.copyFileSync(memFile(), bad); writeMem({ on: false, notes: [] }); } catch (err) { console.error('ShotRef AI: could not set the damaged memory aside', err && err.code); }
+    return { ...cleanMem({ on: false }), damaged: 'kept' };
+  }
+}
+function writeMem(j) {
+  if (memLocked) throw Object.assign(new Error('the memory file could not be read'), { code: 'LOCKED' });
+  const c = cleanMem(j), f = memFile(), tmp = f + '.tmp-' + process.pid;
+  fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(tmp, JSON.stringify(c)); fs.renameSync(tmp, f);
+  return c;
+}
+
 /* only ShotRef's own page, in its main frame, may use the key (never a frame inside it) */
 function trusted(e) {
   try { return !!e.senderFrame && e.senderFrame === e.sender.mainFrame && /^file:/i.test(e.senderFrame.url); } catch (err) { return false; }
@@ -547,6 +585,8 @@ function register() {
   ipcMain.handle('shotref:ai-clear-key', e => trusted(e) && clearKey() ? { ok: true } : { ok: false, error: 'Couldn\'t remove the key file. Close ShotRef and delete shotref-ai.json in its settings folder.' });
   ipcMain.handle('shotref:ai-send', (e, id, req) => trusted(e) ? send(e.sender, String(id), req) : { ok: false, code: 'request', error: 'Not allowed.' });
   ipcMain.handle('shotref:ai-open', async (e, name) => { const url = Object.prototype.hasOwnProperty.call(PAGES, name) ? PAGES[name] : null; if (!url) return false; if (global.__shotrefOpened) { global.__shotrefOpened.push(url); return true; } await shell.openExternal(url); return true; });
+  ipcMain.handle('shotref:ai-memory', e => (trusted(e) ? readMem() : null));
+  ipcMain.handle('shotref:ai-memory-set', (e, j) => { if (!trusted(e)) return null; try { return writeMem(j); } catch (err) { console.error('ShotRef AI: could not keep the memory', err && err.code); return null; } });
   ipcMain.handle('shotref:ai-seal', (e, id) => trusted(e) ? sealFor(e.sender, String(id)) : null);
   ipcMain.on('shotref:ai-cancel', (e, id) => { const r = running.get(String(id)); if (r && r.sender === e.sender) { r.why = r.why || 'cancelled'; stopEntry(r); } }); /* why: a stall's resend never follows a Stop */
 }

@@ -4,6 +4,13 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### "Show me options" for the assistant, as trial takes (2026-12-08)
+- An **Options** toggle in the chat box (or asking in words) makes the assistant build 2 or 3 clearly different versions, each a take ("Option A: Through the door"), ending on the one it recommends. A bar on top of the timeline switches between them (A | B | C) and ends them: Keep option B (B takes the first take's place and name), Keep all as takes, or Discard all; each is one undo step, and the bar waits while an answer runs (`make_options`, `#optBar`; Ali chose direction C, trial takes).
+
+### Memory between chats for the assistant (2026-12-08)
+- A Memory page in the chat popup (Chat | Memory): notes about you (kept on this computer) and for this project (saved in the file), each with edit, remove and Add a note, an on/off switch, and Forget everything. When the assistant keeps a note, the chat says "Remembered about you: … Undo". Notes about you live in the app's data folder, read and written by the main process; a damaged file is set aside and memory turns off (`remember`; Ali chose direction A with C's Undo line).
+- Reviews for both: Codex Astra (13 findings) and Fable (9), checked against the code: 20 fixed, 2 answered with honest wording instead (a chat that already saw notes keeps them until a new chat); Gemini was out of weekly quota.
+
 ### A cheaper cache and pictures sent once for the assistant (2026-12-08)
 - The chat's moving cache entry is kept 5 minutes inside an answer (stored at 1.25x instead of 2x); the reply that ends an answer is sealed for an hour by one more request with `max_tokens: 0`, asked for by the page (only it knows which reply ends the answer), skipped when the chat's 5-minute entries may have run out, stoppable, and its cost counted in the chat's (`electron/ai.cjs`, spec `docs/superpowers/specs/2026-12-08-ai-cache-and-files-design.md`).
 - The assistant's own look pictures go up once with the Files API and are sent as file references; failures, slow uploads and missing files fall back to inline pictures; uploads are deleted at quit, at the next start, and when the key is removed or replaced.

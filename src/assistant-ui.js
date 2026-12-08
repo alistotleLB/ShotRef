@@ -21,6 +21,7 @@ const SVG = {
   undo: 'M5 4L2 7l3 3M2 7h7a4 4 0 0 1 0 8H7',
   play: 'M5 3.5v9l7.5-4.5z',
   warn: 'M8 2l6.5 11.5h-13zM8 6.5v3M8 11.6v.1',
+  edit: 'M10.5 3l2.5 2.5L6 12.5H3.5V10z',
 };
 const NS = 'http://www.w3.org/2000/svg';
 function icon(name, cls) {
@@ -75,7 +76,7 @@ const TOOL_WORDS = {
   set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot', suggest_angles: 'Picturing angles',
   mount_camera: 'Mounting the camera', camera_feel: 'Setting the camera feel', set_focus: 'Setting the focus',
   manage_shot: 'Working on the shots', check_shot: 'Checking the shot', try_cameras: 'Trying camera angles', get_prompt: 'Reading the prompt', group_items: 'Grouping items',
-  set_plate: 'Setting the location photo', manage_take: 'Working on the takes', take_picture: 'Taking a picture', checkpoint: 'Keeping a checkpoint',
+  set_plate: 'Setting the location photo', manage_take: 'Working on the takes', take_picture: 'Taking a picture', checkpoint: 'Keeping a checkpoint', remember: 'Keeping a note', make_options: 'Making options',
 };
 const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'retrying' ? 'No answer from Anthropic, asking again…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'thought' && name ? name.replace(/[.!?…\s]+$/, '') + '…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
@@ -84,6 +85,7 @@ const IMG_MAX = 1568; /* long side sent to the model */
 const IMG_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const PER_MSG = 5; /* photos in one message */
 const MAX_CHARS = 20000; /* the longest message (the agent sends no more) */
+const OPTIONS_ASK = '(Show me options: make 2 or 3 clearly different versions of this with make_options, one take each.)\n\n'; /* the Options toggle's request, read before the message */
 const BUSY_TRIES = 3; /* "Anthropic is busy" retries by itself this many times, then waits for Try again */
 /* what an answer or a chat cost: about, to the cent */
 const money = (d, lower) => { const s = d < 0.01 ? 'Under 1¢' : 'About $' + d.toFixed(2); return lower ? s[0].toLowerCase() + s.slice(1) : s; };
@@ -116,14 +118,26 @@ export function createAssistantUI(host) {
   const longNote = el('p.aiNote.aiLong', { hidden: true, role: 'status', text: 'A message can be up to 20,000 characters. Anything past that was left out.' });
   const file = el('input', { type: 'file', accept: IMG_TYPES.join(','), multiple: true, hidden: true });
   const btnPhoto = el('button.aiIb', { type: 'button', title: 'Add photos (up to 5; you can also paste them)', 'aria-label': 'Add photos', on: { click: () => file.click() } }, icon('photo'));
+  /* Show me options: on, the next message asks for 2 or 3 versions to try (make_options); it turns off once that message is sent */
+  const btnOpts = el('button.aiOpt', { type: 'button', 'aria-pressed': 'false', title: 'Show me options: the next message asks for 2 or 3 versions to try, each as a take', on: { click: () => setOpts(btnOpts.getAttribute('aria-pressed') !== 'true') } }, 'Options');
+  function setOpts(on) { btnOpts.setAttribute('aria-pressed', on ? 'true' : 'false'); btnOpts.classList.toggle('on', on); }
+  const optionsAsk = () => { const on = btnOpts.getAttribute('aria-pressed') === 'true'; setOpts(false); return on ? OPTIONS_ASK : ''; }; /* once: the toggle turns off as the message goes */
   const btnSend = el('button.aiSend', { type: 'button', title: 'Send (Enter)', 'aria-label': 'Send', on: { click: () => submit() } }, icon('send'));
   const btnStop = el('button.aiStop', { type: 'button', hidden: true, on: { click: () => stop() } }, icon('stop'), 'Stop');
   const att = el('div.aiAtt', { hidden: true });
-  const comp = el('div.aiComp', null, att, longNote, el('div.aiBox', null, btnPhoto, box, btnSend, btnStop), file); /* one row: the box grows only as the text does */
+  const comp = el('div.aiComp', null, att, longNote, el('div.aiBox', null, btnPhoto, btnOpts, box, btnSend, btnStop), file); /* one row: the box grows only as the text does */
   const drop = el('div.aiDrop', { hidden: true }, icon('photo', 'big'), 'Drop photos here', el('small', { text: 'JPG, PNG or WebP, up to 5' }));
   const title = el('b', { text: 'Assistant' }), chatSum = el('span.aiSum', { hidden: true }); /* what this chat has cost so far */
+  /* Chat | Memory (memory between chats; not on the setup screen) */
+  const tabChat = el('button', { type: 'button', role: 'tab', id: 'aiTabChat', 'aria-controls': 'aiPanel', 'aria-selected': 'true', on: { click: () => showPage('chat') } }, 'Chat');
+  const tabMem = el('button', { type: 'button', role: 'tab', id: 'aiTabMem', 'aria-controls': 'aiPanel', 'aria-selected': 'false', tabindex: '-1', title: 'What the assistant remembers between chats', on: { click: () => showPage('memory') } }, 'Memory');
+  const tabs = el('div.aiTabs', { role: 'tablist', 'aria-label': 'Assistant pages', hidden: true, on: { keydown: e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault(); e.stopPropagation();
+    const to = page === 'chat' && !tabMem.disabled ? 'memory' : 'chat'; showPage(to); (to === 'chat' ? tabChat : tabMem).focus();
+  } } }, tabChat, tabMem);
   const pop = el('section', { id: 'assistant', role: 'dialog', 'aria-label': 'Assistant', hidden: true },
-    el('header', null, title, chatSum, models.length > 1 ? modelSel : null, btnNew, btnHide), ctx, body, statusLine, comp, drop); /* the working line sits just above the message box, where the eye is after sending (Ali, 2026-12-05) */
+    el('header', null, title, chatSum, models.length > 1 ? modelSel : null, btnNew, btnHide), tabs, ctx, body, statusLine, comp, drop); /* the working line sits just above the message box, where the eye is after sending (Ali, 2026-12-05) */
   document.body.append(pop);
 
   /* ---- placement: over the right panel, between the top bar and the timeline ---- */
@@ -151,13 +165,13 @@ export function createAssistantUI(host) {
     const st = await ai.status();
     if (!st.hasKey) { if (view !== 'setup') showSetup(st); return; }
     if (view === 'chat') return;
-    view = 'chat'; body.replaceChildren(thread); comp.hidden = false;
+    view = 'chat'; tabs.hidden = !host.memory; page = 'chat'; paintTabs(); body.replaceChildren(thread); comp.hidden = false;
     if (!thread.childElementCount) emptyState();
     else if (thread.querySelector('.aiMe')) { paintCtx(); ctx.hidden = false; }
   }
 
   function showSetup(st) {
-    view = 'setup'; comp.hidden = true; ctx.hidden = true;
+    view = 'setup'; comp.hidden = true; ctx.hidden = true; tabs.hidden = true; body.removeAttribute('role'); body.removeAttribute('aria-labelledby');
     const inp = el('input.aiKey', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', id: 'aiKeyIn' });
     const msg = el('p.aiNote', { role: 'status' });
     const save = el('button.aiPrimary', { type: 'button', on: { click: async () => {
@@ -177,6 +191,81 @@ export function createAssistantUI(host) {
   }
   const link = name => el('button.aiLink', { type: 'button', on: { click: () => ai.open(name) } }, LINKS[name]);
 
+  /* ---- the Memory page (docs/superpowers/specs/2026-12-08-ai-memory-design.md) ---- */
+  let page = 'chat';
+  function paintTabs() {
+    for (const [t, p] of [[tabChat, 'chat'], [tabMem, 'memory']]) { t.setAttribute('aria-selected', String(page === p)); t.setAttribute('tabindex', page === p ? '0' : '-1'); }
+    if (view === 'chat') { body.id = 'aiPanel'; body.setAttribute('role', 'tabpanel'); body.setAttribute('aria-labelledby', page === 'chat' ? 'aiTabChat' : 'aiTabMem'); }
+  }
+  function showPage(p) {
+    if (view !== 'chat' || p === page) return;
+    page = p; paintTabs();
+    if (p === 'memory') { comp.hidden = true; ctx.hidden = true; paintMemory(); }
+    else { body.replaceChildren(thread); comp.hidden = false; if (thread.querySelector('.aiMe')) { paintCtx(); ctx.hidden = false; } scroll(); if (mayFocus()) box.focus(); }
+  }
+  if (host.memory) host.memory.watch(() => { if (page === 'memory' && view === 'chat' && !memEditing) paintMemory(); });
+  let memEditing = false;
+  function memSection(about, head, where, empty) {
+    const M = host.memory, list = M.list(about);
+    const rows = list.map(n => {
+      const txt = el('span.aiMemT', { text: n.text });
+      const row = el('li.aiMemRow', null, txt);
+      const edit = el('button.aiIb', { type: 'button', title: 'Edit this note', 'aria-label': 'Edit: ' + n.text, 'data-sec': about, on: { click: () => {
+        memEditing = true;
+        const inp = el('input.aiMemIn', { type: 'text', maxlength: '300', 'aria-label': 'Edit the note', value: n.text, 'data-sec': about });
+        let done = false;
+        const end = keep => { if (done) return; done = true; memEditing = false; if (keep && inp.value.trim() !== n.text) M.edit(about, n.id, inp.value); paintMemory(); };
+        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') end(true); if (e.key === 'Escape') end(false); });
+        inp.addEventListener('blur', () => end(true));
+        row.replaceChildren(inp); inp.focus(); inp.select();
+      } } }, icon('edit'));
+      const del = el('button.aiIb', { type: 'button', title: 'Remove this note', 'aria-label': 'Remove: ' + n.text, 'data-sec': about, on: { click: () => M.remove(about, n.id) } }, icon('x'));
+      row.append(el('span.aiMemBtns', null, edit, del));
+      return row;
+    });
+    const add = el('input.aiMemIn', { type: 'text', maxlength: '300', placeholder: 'Add a note', 'aria-label': 'Add a note ' + (about === 'person' ? 'about you' : 'for this project') });
+    const msg = el('p.aiNote', { role: 'status', hidden: true });
+    add.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.key !== 'Enter' || !add.value.trim()) return;
+      const r = M.add(about, add.value);
+      if (r.error) { msg.textContent = r.error; msg.hidden = false; return; }
+      add.value = ''; paintMemory(); const again = body.querySelector('.aiMemIn[data-about="' + about + '"]'); if (again) again.focus();
+    });
+    add.setAttribute('data-about', about);
+    return el('section.aiMemSec', null, el('h4', null, head, el('small', { text: ' \u00b7 ' + where })),
+      rows.length ? el('ul.aiMemList', null, rows) : el('p.aiNote', { text: empty }), add, msg);
+  }
+  function paintMemory() {
+    const M = host.memory; if (!M) return;
+    const typed = {}; for (const i of body.querySelectorAll('.aiMemIn[data-about]')) typed[i.getAttribute('data-about')] = i.value;
+    const fe = document.activeElement && body.contains(document.activeElement) ? document.activeElement : null;
+    const focused = fe ? fe.getAttribute('data-about') || fe.getAttribute('data-sec') : null, swFocus = !!fe && fe.id === 'aiMemOn';
+    const on = M.on();
+    const sw = el('input', { type: 'checkbox', id: 'aiMemOn', checked: on, on: { change: () => M.setOn(sw.checked), keydown: e => e.stopPropagation() } }); /* Space is the switch's, never Play */
+    const forget = el('button.aiLink.aiForget', { type: 'button', on: { click: async () => {
+      if (await host.confirm('Forget everything?', 'This removes every note about you on this computer and every note for this project. It can\'t be undone. A chat that already saw them keeps them until you start a new chat.', 'Forget everything')) M.clear();
+    } } }, 'Forget everything');
+    const any = M.list('person').length || M.list('project').length;
+    body.replaceChildren(el('div.aiMem' + (on ? '' : '.off'), null,
+      el('label.aiMemSw', { for: 'aiMemOn' }, el('span', { text: 'Remember between chats' }), sw),
+      M.damaged && M.damaged() ? el('p.aiNote.aiBad', { role: 'status', text: M.damaged() === 'locked' ? 'Your notes about you couldn\'t be read, so memory is off until ShotRef starts again.' : 'Your notes about you couldn\'t be read, so memory was turned off. The old file was kept beside the new one.' }) : null,
+      on ? null : el('p.aiNote', { text: 'Off: the assistant doesn\'t read these notes or keep new ones. A chat that already saw them keeps them until you start a new chat.' }),
+      memSection('person', 'About you', 'on this computer', 'Nothing yet. Tell the assistant how you like to work, or add a note here.'),
+      memSection('project', 'This project', 'saved in the file', 'Nothing yet. Notes about this project travel with its file.'),
+      any ? forget : null));
+    for (const i of body.querySelectorAll('.aiMemIn[data-about]')) { const v = typed[i.getAttribute('data-about')]; if (v) i.value = v; }
+    if (swFocus) { const s = body.querySelector('#aiMemOn'); if (s) s.focus(); }
+    else if (focused) { const i = body.querySelector('.aiMemIn[data-about="' + focused + '"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
+  }
+  /* the chat's line when the assistant keeps a note: what, where, and Undo */
+  function memLine(turn, m) {
+    const where = m.about === 'person' ? 'Remembered about you: ' : 'Remembered for this project: ';
+    const t = el('span', { text: where + '\u201c' + m.text + '\u201d' });
+    const undoB = el('button.aiLink', { type: 'button', on: { click: () => { host.memory.remove(m.about, m.id); t.textContent = 'Forgot it.'; undoB.remove(); } } }, 'Undo');
+    turn.append(el('p.aiMemLine', null, t, ' ', undoB));
+  }
+
   function emptyState() {
     ctx.hidden = true;
     const fill = t => () => { box.value = t; box.focus(); autoGrow(); };
@@ -190,6 +279,7 @@ export function createAssistantUI(host) {
 
   function newChat(note) {
     if (agent.busy) return;
+    if (page !== 'chat') showPage('chat');
     agent.reset(); run = null; ready = false; blindSaid = false; if (host.preview) host.preview(null); clearPending(); stopCountdown(); photos = []; if (host.reference) host.reference([]);
     thread.replaceChildren(); emptyState();
     if (note) thread.prepend(el('p.aiNote.aiSys', { text: note }));
@@ -237,7 +327,7 @@ export function createAssistantUI(host) {
     node.replaceChildren();
     for (const b of parseReply(text)) {
       if (b.kind === 'p') { const p = el('p'); b.lines.forEach((ln, i) => { if (i) p.append(el('br')); p.append(...bolded(ln)); }); node.append(p); }
-      else if (!live) node.append(el('div.aiChips', null, ...b.choices.map(c => el('button', { type: 'button', on: { click: () => { if (!agent.busy) send(c); } } }, c))));
+      else if (!live) node.append(el('div.aiChips', null, ...b.choices.map(c => el('button', { type: 'button', on: { click: () => { if (!agent.busy) send(c, null, false, false, optionsAsk()); } } }, c))));
     }
     node.hidden = !node.childElementCount;
   }
@@ -371,7 +461,8 @@ export function createAssistantUI(host) {
 
   /* ---- sending ---- */
   /* again: a retry or Keep going of the last answer: it stays on that answer's shot and its cost limit carries on, unless renew (Keep going) */
-  async function send(text, imgs, again = false, renew = false) {
+  /* extra: words the assistant reads before the message but the chat doesn't show (the Options toggle's request) */
+  async function send(text, imgs, again = false, renew = false, extra = '') {
     text = String(text || '').trim();
     imgs = imgs && imgs.length ? imgs : null;
     if ((!text && !imgs) || agent.busy) return;
@@ -392,7 +483,7 @@ export function createAssistantUI(host) {
     /* each photo goes with its number, so "photo 2 is the car" reads the same to the assistant as to the person */
     const images = imgs ? imgs.flatMap(im => [{ type: 'text', text: 'Photo ' + im.n + ':' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: im.b64 } }]) : undefined;
     let res;
-    try { res = await agent.ask(text || (imgs && imgs.length > 1 ? 'Build a scene from these photos.' : 'Build a scene from this photo.'), {
+    try { res = await agent.ask(extra + (text || (imgs && imgs.length > 1 ? 'Build a scene from these photos.' : 'Build a scene from this photo.')), {
       images, continue: again, renew,
       onCost: c => { if (!live0()) return; stCost.textContent = c >= 0.01 ? '$' + c.toFixed(2) + ' so far' : ''; paintCost(); },
       onStatus: (st, name) => {
@@ -406,6 +497,7 @@ export function createAssistantUI(host) {
         stText.textContent = statusWords(st, name); if (L) L.now.lastChild.textContent = stText.textContent; },
       onText: d => follow(() => { buf += d; if (reviewing && /^[\s\p{P}\p{S}]*(o|ok([^\p{L}\p{N}][\s\S]*)?)?$/iu.test(buf)) return; paintText(cur, buf, true); }), /* the check's "OK" (or "OK, it reads well") never shows: the answer stands, and the final paint shows whatever does */
       onTool: (name, r) => {
+        if (r && r.ok && r.mem && host.memory) follow(() => memLine(turn, r.mem));
         const angles = name === 'suggest_angles' && r && r.ok && Array.isArray(r.angles);
         if (!r || (!r.say && !angles)) return; /* look_at_scene says nothing */
         follow(() => {
@@ -436,8 +528,8 @@ export function createAssistantUI(host) {
       paintText(cur, buf, false);
       if (res.code === 'cancelled' && !res.built && agent.messages.length === n0 && bubble && !again) {
         /* stopped before any answer: the message was never sent, so it goes back into the box */
-        if (!box.value.trim() && !pending.length && !decoding) { bubble.remove(); turn.remove(); box.value = text; autoGrow(); if (imgs) restorePending(unnumber(imgs)); }
-        else { turn.append(el('p.aiNote', { text: 'Stopped before it was sent.' }), el('div.aiBtns', null, el('button.aiLine', { type: 'button', on: { click: e => { if (agent.busy) return; e.currentTarget.parentNode.remove(); send(text, imgs, true); } } }, 'Send it again'))); }
+        if (!box.value.trim() && !pending.length && !decoding) { bubble.remove(); turn.remove(); box.value = text; autoGrow(); if (imgs) restorePending(unnumber(imgs)); if (extra) setOpts(true); }
+        else { turn.append(el('p.aiNote', { text: 'Stopped before it was sent.' }), el('div.aiBtns', null, el('button.aiLine', { type: 'button', on: { click: e => { if (agent.busy) return; e.currentTarget.parentNode.remove(); send(text, imgs, true, false, extra); } } }, 'Send it again'))); }
       } else if (res.code === 'cancelled' || res.code === 'rounds') {
         turn.append(el('p.aiNote', { text: res.code === 'rounds' ? 'I hit my step limit, so I stopped there. What\'s built stays, or undo it in one go.' : 'Stopped. ' + (res.built ? 'What\'s built stays.' : 'Nothing on the stage changed.') }));
       } else {
@@ -446,7 +538,7 @@ export function createAssistantUI(host) {
         /* the key went before anything was said or built: the message waits in the box for a key. Once the answer had begun, the turn
            (its build list and Undo this) stays, with the key card under it */
         if (res.code === 'nokey' && !partial && !res.built && !(res.text && res.text.trim()) && !L) { setBusy(false); if (bubble) bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (imgs && !pending.length) restorePending(unnumber(imgs)); view = null; return setView(); }
-        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, imgs, true), () => send('Carry on.', null, true, true)));
+        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, imgs, true, false, extra), () => send('Carry on.', null, true, true)));
       }
     }
     if (res.blind && !blindSaid && turn.isConnected) { /* the chat holds as many pictures as one request can carry: it goes on without looking */
@@ -466,8 +558,9 @@ export function createAssistantUI(host) {
     if (agent.busy || decoding) return;
     const t = box.value, imgs = pending.slice();
     if (!t.trim() && !imgs.length) return;
+    const extra = optionsAsk();
     box.value = ''; autoGrow(); clearPending();
-    send(t, imgs);
+    send(extra ? t.slice(0, MAX_CHARS - extra.length) : t, imgs, false, false, extra); /* the request and the message together stay within the limit */
   }
   function stop() { agent.stop(); ai.cancel(); }
   /* the working line above the message box: what it is doing and for how long (the seconds count, nothing else moves but the spinner) */
@@ -481,7 +574,10 @@ export function createAssistantUI(host) {
   function setBusy(on) {
     working(on);
     if (on && host.preview) host.preview(null);
-    btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on;
+    btnSend.hidden = on; btnStop.hidden = !on; btnNew.disabled = on; btnPhoto.disabled = on; btnOpts.disabled = on;
+    if (on && page === 'memory') showPage('chat'); /* an automatic retry while the Memory page is open: back to the answer */
+    tabMem.disabled = on; tabMem.title = on ? 'Wait for this answer to finish' : 'What the assistant remembers between chats';
+    if (host.busy) host.busy(on); /* the options bar under the stage waits while an answer runs */
     if (on) drop.hidden = true; /* no photo goes in while an answer runs */
     paintCost(on);
     box.placeholder = on ? 'Type your next note' : thread.querySelector('.aiChips') ? 'Answer, or tap a choice' : thread.querySelector('.aiList') ? 'Ask for a change to this shot' : 'Describe a scene, or paste or drop photos';
@@ -598,6 +694,7 @@ export function createAssistantUI(host) {
       if (agent.busy) { stop(); resetAfter = true; }
       else if (thread.querySelector('.aiMe')) newChat('New project, new chat.');
       else if (!ctx.hidden) paintCtx();
+      if (page === 'memory' && view === 'chat' && !memEditing) paintMemory(); /* this project's notes now */
     } else if (!ctx.hidden) paintCtx();
     if (host.getModel && document.activeElement !== modelSel && modelSel.value !== host.getModel()) modelSel.value = host.getModel(); /* a pick made in Settings */
     if (thread.querySelector('.aiFt button[data-undo]')) refreshUndo();

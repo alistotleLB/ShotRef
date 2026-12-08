@@ -914,7 +914,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const KEY = 'sk-ant-api03-' + 'k'.repeat(40);
     const r2 = await page.evaluate(async k => ({ set: await window.shotrefDesktop.ai.setKey(k), st: await window.shotrefDesktop.ai.status(), api: Object.keys(window.shotrefDesktop.ai).sort() }), KEY);
     ok(r2.set.ok && r2.st.hasKey, 'a good key was not kept: ' + JSON.stringify(r2));
-    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'onEvent', 'open', 'seal', 'send', 'setKey', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
+    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'memory', 'onEvent', 'open', 'seal', 'send', 'setKey', 'setMemory', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
     const file = path.join(userData, 'shotref-ai.json'), raw = fs.readFileSync(file, 'utf8');
     ok(!raw.includes(KEY) && !raw.includes('kkkkkkkk'), 'the key is stored in plain text');
     /* Settings shows the section */
@@ -1350,6 +1350,100 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await sleep(1500);
     ok(await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').length) === 4, 'it kept retrying by itself');
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: the Options toggle asks for options once (hidden from the chat); the bar under the stage shows them, waits while the answer runs, and Keep option keeps one', async () => {
+    const { app, page, errors } = await launch([], { userData: path.join(tmp, 'ai-options-profile') });
+    await app.evaluate(AI_STUB, { first: { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Two ways. ' }, { type: 'tool_use', id: 'tu1', name: 'make_options', input: { ideas: ['Through the door', 'Over her shoulder'] } }] }, reply: 'Option A is my pick.', slow: 600 });
+    await openChat(page);
+    await page.locator('#assistant .aiOpt').click();
+    ok(await page.locator('#assistant .aiOpt').getAttribute('aria-pressed') === 'true', 'the toggle turns on');
+    await page.locator('#assistant textarea').fill('A woman walks into the kitchen');
+    if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-options-toggle.png') }); /* for a look by eye */
+    await page.locator('#assistant textarea').fill('A woman walks into the kitchen'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('#optBar').hidden, null, { timeout: 15000 });
+    const mid = await page.evaluate(() => ({ busy: window.__shotref.ai.agent().busy, keep: document.querySelector('#optBar .optKeep').disabled, seg: [...document.querySelectorAll('#optBar .seg button')].every(b => b.disabled) }));
+    ok(mid.busy && mid.keep && mid.seg, 'the bar waits while the answer runs: ' + JSON.stringify(mid));
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 15000 });
+    await sleep(300);
+    const r = await page.evaluate(() => {
+      const calls = globalThis.__aiCalls || [];
+      return { me: document.querySelector('#assistant .aiMe') ? document.querySelector('#assistant .aiMe').textContent : null, pressed: document.querySelector('#assistant .aiOpt').getAttribute('aria-pressed'), takes: window.__shotref.state.takes.map(t => t.name), keep: document.querySelector('#optBar .optKeep').disabled };
+    });
+    /* once: a second message goes without the request */
+    await page.locator('#assistant textarea').fill('Make it night'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 15000 });
+    const said = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1].messages.filter(m => m.role === 'user' && Array.isArray(m.content) && m.content.some(b => b.type === 'text' && !/^</.test(b.text))).map(m => { const t = m.content.filter(b => b.type === 'text'); return t[t.length - 1].text; })).pop());
+    ok(said.length >= 2 && /^\(Show me options: make 2 or 3[^)]*\)\n\nA woman walks into the kitchen$/.test(said[0]) && said[said.length - 1] === 'Make it night', 'the request goes just before the first message, and only once: ' + JSON.stringify(said));
+    ok(r.me && !/Show me options/.test(r.me) && r.pressed === 'false', 'the chat shows only the message, and the toggle turns off: ' + JSON.stringify(r));
+    ok(JSON.stringify(r.takes) === '["Take 1","Option A: Through the door","Option B: Over her shoulder"]' && !r.keep, 'the options are takes and the bar is ready: ' + JSON.stringify(r));
+    await page.locator('#optBar .optKeep').click(); await sleep(300);
+    if (process.env.SHOTREF_SHOT) await page.locator('#tl').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-options-bar.png') }); /* for a look by eye */
+    const after = await page.evaluate(() => ({ takes: window.__shotref.state.takes.map(t => t.name), bar: document.querySelector('#optBar').hidden }));
+    ok(JSON.stringify(after) === '{"takes":["Take 1"],"bar":true}', 'Keep option A: ' + JSON.stringify(after));
+    ok(!errors.length, errors.join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: memory between chats: a note the assistant keeps shows in the chat with Undo; the Memory page adds, edits and removes notes about you (kept in a file of the app, read again at the next start) and for this project; off and Forget everything', async () => {
+    const userData = path.join(tmp, 'ai-memory-profile'), memFile = path.join(userData, 'shotref-ai-memory.json');
+    const readMem = () => { try { return JSON.parse(fs.readFileSync(memFile, 'utf8')); } catch (e) { return null; } };
+    let { app, page, errors } = await launch([], { userData });
+    await app.evaluate(AI_STUB, { first: { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Noted. ' }, { type: 'tool_use', id: 'tu1', name: 'remember', input: { action: 'add', about: 'person', note: 'Prefers 2.39:1 frames' } }] }, reply: 'I will keep that in mind.' });
+    await openChat(page);
+    await page.locator('#assistant textarea').fill('I always shoot 2.39:1'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 15000 });
+    await sleep(300);
+    const line = await page.evaluate(() => { const l = document.querySelector('#assistant .aiMemLine'); return l ? l.textContent : null; });
+    const m1 = readMem();
+    if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-memory-line.png') }); /* for a look by eye */
+    ok(/Remembered about you: .Prefers 2\.39:1 frames.\s*Undo/.test(line || '') && m1 && m1.notes.length === 1 && m1.notes[0].text === 'Prefers 2.39:1 frames', 'the kept note shows in the chat and is in the file: ' + JSON.stringify([line, m1]));
+    await page.locator('#assistant .aiMemLine button').click(); await sleep(300);
+    const m2 = readMem(), line2 = await page.evaluate(() => document.querySelector('#assistant .aiMemLine').textContent);
+    ok(m2 && m2.notes.length === 0 && /Forgot it/.test(line2), 'Undo removes it: ' + JSON.stringify([m2, line2]));
+    /* the Memory page */
+    await page.locator('#assistant .aiTabs [role=tab]:has-text("Memory")').click();
+    const empty = await page.evaluate(() => document.querySelector('#assistant .aiMem').textContent);
+    ok(/Nothing yet\. Tell the assistant/.test(empty) && !/Forget everything/.test(empty), 'the empty page says what fills it: ' + empty);
+    await page.locator('#assistant .aiMemIn[data-about=person]').fill('Likes slow push-ins'); await page.locator('#assistant .aiMemIn[data-about=person]').press('Enter');
+    await page.locator('#assistant .aiMemIn[data-about=project]').fill('Maya is the lead'); await page.locator('#assistant .aiMemIn[data-about=project]').press('Enter');
+    await sleep(300);
+    await page.locator('#assistant .aiMemRow button[aria-label^="Edit: Likes"]').click();
+    await page.locator('#assistant .aiMemRow input').fill('Likes slow push-ins, never handheld'); await page.locator('#assistant .aiMemRow input').press('Enter');
+    await sleep(300);
+    if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-memory-page.png') }); /* for a look by eye */
+    const m3 = readMem(), proj = await page.evaluate(() => (window.__shotref.state.aiNotes || []).map(n => n.text)), rows = await page.locator('#assistant .aiMemRow').count();
+    ok(m3 && JSON.stringify(m3.notes.map(n => n.text)) === '["Likes slow push-ins, never handheld"]' && JSON.stringify(proj) === '["Maya is the lead"]' && rows === 2, 'added and edited: ' + JSON.stringify([m3, proj, rows]));
+    await page.locator('#assistant .aiMemRow button[aria-label^="Remove: Maya"]').click(); await sleep(200);
+    ok(await page.evaluate(() => !('aiNotes' in window.__shotref.state)), 'removed from the project');
+    /* read again at the next start */
+    await kill(app);
+    ({ app, page, errors } = await launch([], { userData }));
+    await sleep(500);
+    const again = await page.evaluate(() => window.__shotref.ai.memory.list('person').map(n => n.text));
+    ok(JSON.stringify(again) === '["Likes slow push-ins, never handheld"]', 'the notes about you come back at the next start: ' + JSON.stringify(again));
+    /* off, then Forget everything (ShotRef's own dialog) */
+    await app.evaluate(AI_STUB, {});
+    await openChat(page);
+    await page.locator('#assistant .aiTabs [role=tab]:has-text("Memory")').click();
+    await page.locator('#aiMemOn').click(); await sleep(300);
+    ok(readMem().on === false && await page.evaluate(() => document.querySelector('#assistant .aiMem').classList.contains('off')), 'the switch turns memory off');
+    if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-memory-off.png') }); /* for a look by eye */
+    await page.locator('#assistant .aiForget').click();
+    await page.locator('#cfOk').click(); await sleep(300);
+    ok(readMem().notes.length === 0, 'Forget everything empties the file: ' + JSON.stringify(readMem()));
+    ok(!errors.length, errors.join(' | '));
+    await kill(app);
+    /* a damaged file is set aside, memory is off, and the person is told */
+    fs.writeFileSync(memFile, '{"on":true,"notes":[{"id":"p1","text":"Likes');
+    ({ app, page, errors } = await launch([], { userData }));
+    await app.evaluate(AI_STUB, {});
+    await openChat(page);
+    await page.locator('#assistant .aiTabs [role=tab]:has-text("Memory")').click();
+    await page.waitForFunction(() => /couldn.t be read/.test(document.querySelector('#assistant .aiMem').textContent), null, { timeout: 10000 });
+    const kept = fs.existsSync(memFile.replace(/\.json$/, '.damaged.json')) && /Likes/.test(fs.readFileSync(memFile.replace(/\.json$/, '.damaged.json'), 'utf8'));
+    ok(kept && readMem().on === false && await page.evaluate(() => !window.__shotref.ai.memory.on()), 'a damaged file is kept aside and memory is off: ' + JSON.stringify(readMem()));
     await kill(app);
   });
 

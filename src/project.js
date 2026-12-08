@@ -214,12 +214,30 @@ export function normalizeProject(raw, defaults = {}) {
       let id = str(x.id, uid()); while (tid.has(id)) id = uid(); tid.add(id);
       /* the copy of a take's scene is kept exactly as written, even when it can't be read: the app shows that take as unavailable and saves it back untouched */
       const snap = typeof x.snap === 'string' ? x.snap : null;
-      return { ...x, id, name: str(x.name, 'Take'), snap };
+      /* an option to try (the assistant's make_options): a mark that can't be read is dropped, so the take stays an ordinary one */
+      const o = x.opt, opt = isObj(o) && typeof o.letter === 'string' && /^[ABC]$/.test(o.letter) && typeof o.idea === 'string' && o.idea.trim()
+        ? { set: str(o.set, ''), from: str(o.from, ''), letter: o.letter, idea: o.idea.trim().slice(0, 60) } : null;
+      const t = { ...x, id, name: str(x.name, 'Take'), snap };
+      if (opt) t.opt = opt; else delete t.opt;
+      return t;
     });
   }
+  /* one set of options at a time (the assistant makes a new set only when none is open): marks of any other set are dropped */
+  if (st.takes) { const first = st.takes.find(t => t.opt); if (first) for (const t of st.takes) if (t.opt && t.opt.set !== first.opt.set) delete t.opt; }
   if ('takeId' in src || st.takes) st.takeId = st.takes && st.takes.length ? (st.takes.some(x => x.id === src.takeId) ? src.takeId : st.takes[0].id) : null;
   /* the active take is the live scene: a copy kept in its snap (the artifact leaves a stale one) is dropped */
   if (st.takes) for (const x of st.takes) if (x.id === st.takeId) x.snap = null;
+
+  /* the assistant's notes for this project (memory between chats): at most 30, each at most 300 characters; never an undo step */
+  if ('aiNotes' in src) {
+    const nid = new Set(), notes = [];
+    for (const n of Array.isArray(src.aiNotes) ? src.aiNotes : []) {
+      if (notes.length >= 30 || !isObj(n) || typeof n.text !== 'string' || !n.text.trim()) continue;
+      let id = typeof n.id === 'string' && /^j[\w-]{1,23}$/.test(n.id) ? n.id : 'j' + uid(); while (nid.has(id)) id = 'j' + uid(); nid.add(id); /* j: a project note's id never matches a note about the person (p) */
+      notes.push({ id, text: n.text.trim().replace(/\s+/g, ' ').slice(0, 300) });
+    }
+    if (notes.length) st.aiNotes = notes; else delete st.aiNotes;
+  }
 
   /* Still mode and the film strip: only repaired when present. still is true or absent; frames[] = { id, snap, t } with snap a JSON
      string of the scene (kept exactly as written, even when it can't be read, like a take's copy); fromFrame names a frame or is absent */
@@ -281,6 +299,14 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   /* takes: made, deleted, switched to or renamed (a take's scene is not in the step, so this comes before the scene is compared) */
   const TK = s => (Array.isArray(s.takes) ? s.takes : []).filter(x => x && typeof x === 'object');
   const ta = TK(a), tb = TK(b);
+  /* options to try (the bar under the stage): made, one kept, all kept, or discarded */
+  const OP = l => l.filter(x => x.opt && typeof x.opt === 'object');
+  if (OP(ta).length && !OP(tb).length) {
+    if (tb.length === ta.length) return 'keep the options as takes';
+    const kept = OP(ta).find(y => tb.some(x => x.id === y.id));
+    return kept ? 'keep option ' + kept.opt.letter : 'discard the options';
+  }
+  if (!OP(ta).length && OP(tb).length) return 'make options';
   if (ta.length !== tb.length) return tb.length > ta.length ? 'new take' : 'delete take';
   if (a.takeId !== b.takeId) return 'switch to ' + ((tb.find(x => x.id === b.takeId) || {}).name || 'another take');
   if (ta.some((x, i) => x.name !== tb[i].name)) return 'rename take';

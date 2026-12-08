@@ -70,7 +70,9 @@ const levelIn = (msgs, base) => { for (let i = msgs.length - 1; i >= 0; i--) { c
 const effortMsg = e => ({ role: 'system', content: [], output_config: { effort: e } });
 const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
 
-export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null, seal = null }) {
+export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null, seal = null, memory = null }) {
+  /* memory(): the notes kept between chats as text (null when off or empty); a message carries them when they differ from what this chat last saw */
+  let memSeen = null;
   /* seal(id): asks the main process to keep the chat cached for an hour after the reply that really ends an answer (electron/ai.cjs, seal);
      the reply that ends the answer is only known here (a final check's "OK" is taken back out). The replies the main process can seal: */
   const sealIds = new WeakMap();
@@ -190,14 +192,16 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     /* last: the answer's final commit, which also drops custom models it made that no item uses */
     const commit = last => { const b = engine.step(); if (engine.finish(last)) { built = true; const s = engine.step(); if (s !== b) steps.push(s); } };
     /* nothing answered yet: take the message back, so trying again doesn't send it twice */
-    let seenBefore0, wholeBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
-    const unsend = () => { if (live() && msgs.length === start + 1) { msgs.length = start0; seen = seenBefore0; whole = wholeBefore0; } };
+    let seenBefore0, wholeBefore0, memBefore0; /* set below: what the model had seen before this message, put back if the message is taken back */
+    const unsend = () => { if (live() && msgs.length === start + 1) { msgs.length = start0; seen = seenBefore0; whole = wholeBefore0; memSeen = memBefore0; } };
     const changedBy = r => { if (r && r.changed) { built = true; if (kept) fixed = true; } };
     try {
       if (system == null) system = typeof sys === 'function' ? sys() : sys;
-      const cur = sceneText(); seenBefore0 = seen; wholeBefore0 = whole;
+      const cur = sceneText(); seenBefore0 = seen; wholeBefore0 = whole; memBefore0 = memSeen;
       const first = [{ type: 'text', text: sceneFor(cur) }];
       seen = cur;
+      let mem = null; try { mem = memory ? memory() || null : null; } catch (e) { console.error(e); }
+      if (mem !== memSeen) { first.push({ type: 'text', text: mem || 'Memory is off now, or empty: the notes you were shown before no longer apply.' }); memSeen = mem; }
       for (const im of images || []) first.push(im);
       first.push({ type: 'text', text: String(userText || '').slice(0, MAX_TEXT) });
       msgs.push({ role: 'user', content: first });
@@ -420,7 +424,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
   return {
     ask,
     stop() { stopping = true; },
-    reset() { gen++; messages = []; lastStep = null; convModel = null; convEffort = null; convRoutine = null; seen = null; whole = null; chatCost = 0; chatPriced = false; },
+    reset() { gen++; messages = []; lastStep = null; memSeen = null; convModel = null; convEffort = null; convRoutine = null; seen = null; whole = null; chatCost = 0; chatPriced = false; },
     /* the model this conversation uses (null until its first message) */
     get model() { return convModel; },
     /* the effort this conversation uses (null until its first message, or when none was chosen) */

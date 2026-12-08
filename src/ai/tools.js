@@ -94,6 +94,16 @@ export const AI_TOOLS = [
     input_schema: { type: 'object', properties: { t: { type: 'number' }, area: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 }, paths: { type: 'boolean' } }, additionalProperties: false },
   },
   {
+    name: 'make_options',
+    description: 'When the person asks for options, alternatives or a few ways to do something (or their message says Show me options): make 2 or 3 versions to try, one take each, named by its idea in a few words ("Through the door", "Over her shoulder", "Low push-in"). Each starts as a copy of the current take; you start on Option A, build it, then switch to the next with manage_take and build that. Make them really different (blocking, camera, lens or move), not small variations. The person plays each on the stage and keeps one, all, or none. Not while options from before are still open.',
+    input_schema: { type: 'object', properties: { ideas: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 3 } }, required: ['ideas'], additionalProperties: false },
+  },
+  {
+    name: 'remember',
+    description: 'Keep a note between chats, or forget one. add: a lasting preference or fact the person states or confirms, in one short sentence: about person for their habits in every project (frame shape, lens choices, how they like moves, how they want you to work), about project for this project only (who the characters are, the look of the location, a rule for every shot). Never details of the scene as it stands (the scene text has those), never guesses. forget: id is the id in brackets of a note from the notes you were shown, when the person says it no longer holds. The person sees each note in the chat and in the Memory page, and can undo or edit it.',
+    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['add', 'forget'] }, about: { type: 'string', enum: ['person', 'project'] }, note: { type: 'string' }, id: { type: 'string' } }, required: ['action'], additionalProperties: false },
+  },
+  {
     name: 'checkpoint',
     description: 'Keep the scene as it is now and go back to it later in this answer. save with a name (a short word; the same name replaces it; 8 at most) once something works, before a risky change; restore with that name puts the whole scene back exactly (items, camera, shots, takes) and lists the lines of the scene that changed back; list names them. Checkpoints last for this answer only, and one saved before the person edited the scene by hand can\'t be restored.',
     input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['save', 'restore', 'list'] }, name: { type: 'string' } }, required: ['action'], additionalProperties: false },
