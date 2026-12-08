@@ -2,7 +2,7 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased (next: 1.12.0)
+## 1.12.0 (2026-12-08)
 
 ### "Show me options" for the assistant, as trial takes (2026-12-08)
 - An **Options** toggle in the chat box (or asking in words) makes the assistant build 2 or 3 clearly different versions, each a take ("Option A: Through the door"), ending on the one it recommends. A bar on top of the timeline switches between them (A | B | C) and ends them: Keep option B (B takes the first take's place and name), Keep all as takes, or Discard all; each is one undo step, and the bar waits while an answer runs (`make_options`, `#optBar`; Ali chose direction C, trial takes).
