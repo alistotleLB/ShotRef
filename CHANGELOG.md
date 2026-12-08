@@ -4,6 +4,11 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### A cheaper cache and pictures sent once for the assistant (2026-12-08)
+- The chat's moving cache entry is kept 5 minutes inside an answer (stored at 1.25x instead of 2x); the reply that ends an answer is sealed for an hour by one more request with `max_tokens: 0`, asked for by the page (only it knows which reply ends the answer), skipped when the chat's 5-minute entries may have run out, stoppable, and its cost counted in the chat's (`electron/ai.cjs`, spec `docs/superpowers/specs/2026-12-08-ai-cache-and-files-design.md`).
+- The assistant's own look pictures go up once with the Files API and are sent as file references; failures, slow uploads and missing files fall back to inline pictures; uploads are deleted at quit, at the next start, and when the key is removed or replaced.
+- Not measured yet: the saving needs a paid run (Ali's yes first). Reviews: Codex Astra (9 findings) and Fable (9), checked against the code.
+
 ### Checkpoints within an answer for the assistant (2026-12-08)
 - `checkpoint {action: save | restore | list, name}`: the assistant keeps a good state and goes back to it exactly in one call; never past the person's own edit or Undo (seen through the undo step's lasting id), gone when the answer ends, and the answer stays one undo step (none when it ends where it began). Reviews: Codex Astra (8 findings) and Fable (5), checked against the code.
 

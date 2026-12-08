@@ -864,7 +864,11 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     globalThis.__aiCalls = []; globalThis.__shotrefOpened = [];
     globalThis.__shotrefAiClient = {
       models: { retrieve: async id => { globalThis.__aiCalls.push(['retrieve', id]); if (mode.bad) { const e = new Error('invalid x-api-key'); e.status = 401; throw e; } if ((mode.no || []).includes(id)) { const e = new Error('model not found'); e.status = 404; throw e; } return { id }; } },
-      beta: { messages: { stream: params => {
+      beta: { messages: { create: async params => { /* the hour-long seal at the end of an answer (max_tokens 0) */
+        globalThis.__aiCalls.push(['seal', JSON.parse(JSON.stringify(params))]);
+        if (mode.sealFails) { const e = new Error('overloaded'); e.status = 529; throw e; }
+        return { id: 's1', model: params.model, stop_reason: 'max_tokens', content: [], usage: { input_tokens: 3, output_tokens: 0, cache_read_input_tokens: 900, cache_creation_input_tokens: 40, cache_creation: { ephemeral_1h_input_tokens: 40, ephemeral_5m_input_tokens: 0 } } };
+      }, stream: params => {
         globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(params))]);
         if (mode.offline) { const e = new Error('Connection error: getaddrinfo ENOTFOUND api.anthropic.com'); return { on: () => {}, abort: () => {}, finalMessage: async () => { throw e; } }; }
         const n = globalThis.__aiCalls.filter(c => c[0] === 'stream').length, cbs = [];
@@ -910,7 +914,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const KEY = 'sk-ant-api03-' + 'k'.repeat(40);
     const r2 = await page.evaluate(async k => ({ set: await window.shotrefDesktop.ai.setKey(k), st: await window.shotrefDesktop.ai.status(), api: Object.keys(window.shotrefDesktop.ai).sort() }), KEY);
     ok(r2.set.ok && r2.st.hasKey, 'a good key was not kept: ' + JSON.stringify(r2));
-    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'onEvent', 'open', 'send', 'setKey', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
+    ok(JSON.stringify(r2.api) === JSON.stringify(['cancel', 'clearKey', 'onEvent', 'open', 'seal', 'send', 'setKey', 'status']), 'the page can reach more than it should: ' + JSON.stringify(r2.api));
     const file = path.join(userData, 'shotref-ai.json'), raw = fs.readFileSync(file, 'utf8');
     ok(!raw.includes(KEY) && !raw.includes('kkkkkkkk'), 'the key is stored in plain text');
     /* Settings shows the section */
@@ -941,7 +945,17 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && Array.isArray(q.system) && /ShotRef/.test(q.system[0].text) && q.system[0].cache_control && q.system[0].cache_control.type === 'ephemeral' && q.system[0].cache_control.ttl === '1h' && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
     /* the hour-long cache, old tool results cleared on Anthropic's side (never the looks), and no SDK retries hidden under the app's own */
     const cm = q.context_management && q.context_management.edits && q.context_management.edits[0];
-    ok(q.cache_control && q.cache_control.ttl === '1h' && cm && cm.type === 'clear_tool_uses_20250919' && cm.exclude_tools.includes('look_at_scene') && q.betas.includes('context-management-2025-06-27') && q.betas.includes('server-side-fallback-2026-07-01') && q.betas.includes('mid-conversation-output-config-2026-07-01'), 'cache and clearing: ' + JSON.stringify({ cc: q.cache_control, cm, betas: q.betas }));
+    ok(q.cache_control && q.cache_control.type === 'ephemeral' && !q.cache_control.ttl && cm && cm.type === 'clear_tool_uses_20250919' && cm.exclude_tools.includes('look_at_scene') && q.betas.includes('context-management-2025-06-27') && q.betas.includes('server-side-fallback-2026-07-01') && q.betas.includes('mid-conversation-output-config-2026-07-01'), 'cache and clearing: ' + JSON.stringify({ cc: q.cache_control, cm, betas: q.betas }));
+    /* the tail is kept five minutes inside an answer; the reply that ends the answer (the page asks for it) is sealed for an hour by one
+       more request with max_tokens 0: the same request with the answer appended, the hour-long breakpoint on its last text, and a
+       placeholder question. One seal an answer, even when a final check's round came after it. */
+    await new Promise(res => setTimeout(res, 200));
+    const seals = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'seal').map(c => c[1]));
+    const sl = seals[0] || {}, sm = sl.messages || [], sa = sm[sm.length - 2] || {}, last = Array.isArray(sa.content) ? sa.content[sa.content.length - 1] : null;
+    const sk = calls.findIndex(c => JSON.stringify(sm.slice(0, -2)) === JSON.stringify(c.messages));
+    ok(seals.length === 1 && sk >= 1 && sl.max_tokens === 0 && !('cache_control' in sl) && sl.system[0].cache_control.ttl === '1h' && r.res.text.includes(last && last.text)
+      && sa.role === 'assistant' && last && last.type === 'text' && last.cache_control && last.cache_control.ttl === '1h' && sm[sm.length - 1].role === 'user' && sl.model === q.model && sl.output_config.effort === calls[sk].output_config.effort,
+      'the answer is sealed for an hour: ' + JSON.stringify({ n: seals.length, sk, calls: calls.length, max: sl.max_tokens, cc: sl.cache_control, tail: sm.slice(-2) }));
     const m1 = calls[1].messages, turns1 = m1.filter(m => !m.output_config); /* Effort is Adaptive by default: the round after the tool results ends with an effort-only message at medium */
     ok(turns1.length === 3 && turns1[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(m1.map(m => m.role)));
     ok(q.output_config.effort === 'high' && calls[1].output_config.effort === 'high' && m1[m1.length - 1].output_config && m1[m1.length - 1].output_config.effort === 'medium', 'Adaptive: high, the routine round at medium: ' + JSON.stringify(m1.slice(-1)));
@@ -1270,7 +1284,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const want = '$' + (calls * 0.098).toFixed(2);
     const r = await page.evaluate(() => ({ cost: (document.querySelector('#assistant .aiFt .aiCost') || {}).textContent || '', head: document.querySelector('#assistant header .aiSum').title, sum: document.querySelector('#assistant header .aiSum').textContent, line: document.querySelector('#assistant .aiStatus').hidden, nw: [...document.querySelectorAll('#assistant header button')].find(b => b.textContent === 'New chat').title, chat: window.__shotref.ai.agent().cost }));
     ok(r.cost === 'About ' + want, 'answer cost: ' + JSON.stringify([r.cost, want, calls]));
-    ok(r.sum === want && r.head.includes('about ' + want) && r.nw.includes('about ' + want) && Math.abs(r.chat - calls * 0.098) < 1e-6 && r.line, 'chat total: ' + JSON.stringify(r));
+    ok(r.sum === want && r.head.includes('about ' + want) && r.nw.includes('about ' + want) && r.chat - calls * 0.098 > -1e-6 && r.chat - calls * 0.098 < 0.002 && r.line, 'chat total (the answers plus the seal after the last, a cache read): ' + JSON.stringify(r));
     if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-cost.png') });
     /* a tiny answer says under a cent; New chat starts the total again */
     await app.evaluate(AI_STUB, { usage: { input_tokens: 10, output_tokens: 10 }, script: [addCall('t1', 'Bea', 2), endCall('Bea is on the right.')] });
@@ -1339,6 +1353,89 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('AI assistant: the seal\'s cost joins the chat\'s; it is skipped once the chat\'s five-minute cache may have run out; a failed seal is logged and the answer stands', async () => {
+    const userData = path.join(tmp, 'ai-seal-profile');
+    const { app, page, errors } = await launch([], { userData });
+    await page.evaluate(async () => { await window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)); });
+    const ask = async mode => {
+      await app.evaluate(AI_STUB, mode);
+      return page.evaluate(async () => { const a = window.__shotref.ai.agent(); a.reset(); const r = await a.ask('one man in the middle'); await new Promise(res => setTimeout(res, 400)); return { ok: r.ok, cost: r.cost, after: a.cost }; });
+    };
+    const seals = () => app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'seal').length);
+    const r1 = await ask({}); const n1 = await seals();
+    ok(r1.ok && n1 === 1 && r1.after > r1.cost, 'one seal, and its cost added to the chat\'s: ' + JSON.stringify([r1, n1]));
+    await app.evaluate(() => { global.__shotrefAiSealFresh = 1; });
+    const r2 = await ask({}); const n2 = await seals();
+    await app.evaluate(() => { delete global.__shotrefAiSealFresh; });
+    const r3 = await ask({ sealFails: true }); const n3 = await seals();
+    await new Promise(res => setTimeout(res, 300));
+    let lines = []; try { lines = fs.readFileSync(path.join(userData, 'shotref-ai-usage.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch (e) { /* none */ }
+    const codes = lines.filter(l => /^seal-/.test(l.id)).map(l => l.code || 'ok');
+    ok(r2.ok && n2 === 0 && codes.includes('seal-late'), 'a late seal is skipped and logged: ' + JSON.stringify([r2, n2, codes]));
+    ok(r3.ok && n3 === 1 && r3.after === r3.cost && codes.includes('seal'), 'a failed seal is logged and the answer stands: ' + JSON.stringify([r3, n3, codes]));
+    ok(!errors.length, errors.join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: look pictures go up once (Files API) and are sent as file references after; a failed upload or a missing file falls back to inline pictures; uploads are noted and deleted', async () => {
+    const userData = path.join(tmp, 'ai-files-profile');
+    const { app, page, errors } = await launch([], { userData });
+    await app.evaluate(AI_STUB, {});
+    await app.evaluate(() => {
+      globalThis.__ups = []; globalThis.__dels = []; globalThis.__upFail = false;
+      globalThis.__shotrefAiClient.files = {
+        upload: async p => { if (globalThis.__upFail) { const e = new Error('upload broke'); e.status = 500; throw e; } const id = 'file_' + (globalThis.__ups.length + 1); globalThis.__ups.push([id, p.expires_in_seconds, p.file && p.file.name]); return { id }; },
+        delete: async id => { globalThis.__dels.push(id); return { id, type: 'file_deleted' }; },
+      };
+    });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    const pic = d => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d } });
+    const conv = pics => [{ role: 'user', content: 'a scene' }, { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'look_through_camera', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'the frame' }, ...pics] }, { type: 'text', text: 'next' }] }];
+    const send = async (id, pics) => page.evaluate(async ([i, m]) => window.shotrefDesktop.ai.send(i, { system: 's', messages: m, tools: [{ name: 'look_through_camera', description: '', input_schema: { type: 'object' } }] }), [id, conv(pics)]);
+    const srcs = async () => app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1].messages[2].content[0].content.filter(x => x.type === 'image').map(x => (x.source.type === 'file' ? x.source.file_id : 'inline'))));
+    const A = 'QUFB', B = 'QkJC', C = 'Q0ND';
+    const r1 = await send('f1', [pic(A)]), r2 = await send('f2', [pic(A), pic(B)]);
+    await app.evaluate(() => { globalThis.__upFail = true; });
+    const r3 = await send('f3', [pic(A), pic(B), pic(C)]);
+    await app.evaluate(() => { globalThis.__upFail = false; });
+    const r4 = await send('f4', [pic(A), pic(B), pic(C)]);
+    const s1 = await srcs(), ups = await app.evaluate(() => globalThis.__ups);
+    const note = JSON.parse(fs.readFileSync(path.join(userData, 'shotref-ai-files.json'), 'utf8'));
+    ok(r1.ok && r2.ok && r3.ok && r4.ok && JSON.stringify(s1) === JSON.stringify([['file_1'], ['file_1', 'file_2'], ['file_1', 'file_2', 'inline'], ['file_1', 'file_2', 'inline']])
+      && ups.length === 2 && ups.every(u => u[1] === 3 * 24 * 3600 && /^shotref-look-\w+\.jpg$/.test(u[2])) && JSON.stringify(note.ids) === '["file_1","file_2"]' && !/sk-ant/.test(JSON.stringify(note)),
+      'each picture goes up once, a failed one stays inline for good, the ids are noted: ' + JSON.stringify({ s1, ups, note }));
+    /* a request refused because a file is gone is sent again at once with every picture inline, and they stay inline */
+    await app.evaluate(() => { const st = globalThis.__shotrefAiClient.beta.messages.stream; let once = true; globalThis.__shotrefAiClient.beta.messages.stream = p => {
+      if (once && JSON.stringify(p.messages).includes('"file_id"')) { once = false; globalThis.__aiCalls.push(['stream', JSON.parse(JSON.stringify(p))]); const e = new Error('400 File not found: file_1'); e.status = 400; return { on: () => {}, abort: () => {}, finalMessage: async () => { throw e; } }; }
+      return st(p); }; });
+    const r5 = await send('f5', [pic(A), pic(B)]), r6 = await send('f6', [pic(A), pic(B)]);
+    const s2 = (await srcs()).slice(4);
+    ok(r5.ok && r6.ok && JSON.stringify(s2) === JSON.stringify([['file_1', 'file_2'], ['inline', 'inline'], ['inline', 'inline']]), 'a missing file: sent again inline, inline after: ' + JSON.stringify({ r5, s2 }));
+    /* the person's own photos (outside tool results) are never uploaded */
+    const before = (await app.evaluate(() => globalThis.__ups)).length;
+    const r7 = await page.evaluate(async d => window.shotrefDesktop.ai.send('f7', { system: 's', messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d } }, { type: 'text', text: 'match this' }] }], tools: [] }), 'RERE');
+    ok(r7.ok && (await app.evaluate(() => globalThis.__ups)).length === before, 'a photo of the person is not uploaded');
+    /* deleting: what is noted goes when asked (as at quit), and the note is removed */
+    await app.evaluate(async () => globalThis.__shotrefAiFilesTest.clean());
+    const dels = await app.evaluate(() => globalThis.__dels);
+    ok(JSON.stringify(dels.slice().sort()) === '["file_1","file_2"]' && !fs.existsSync(path.join(userData, 'shotref-ai-files.json')), 'uploads deleted and the note removed: ' + JSON.stringify(dels));
+    /* an upload that ends after the key changed is deleted, not used or noted; a replaced key's noted uploads are deleted with it */
+    const D = 'RERE', E = 'RUVF';
+    await send('f8', [pic(D)]); /* file_3, noted under the first key */
+    await app.evaluate(() => { globalThis.__upHold = new Promise(res => { globalThis.__upGo = res; }); const up = globalThis.__shotrefAiClient.files.upload; globalThis.__shotrefAiClient.files.upload = async p => { await globalThis.__upHold; return up(p); }; });
+    const late = page.evaluate(async ([m]) => window.shotrefDesktop.ai.send('f9', { system: 's', messages: m, tools: [{ name: 'look_through_camera', description: '', input_schema: { type: 'object' } }] }), [conv([pic(E)])]);
+    await new Promise(res => setTimeout(res, 200));
+    const k2 = await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'm'.repeat(40)));
+    await app.evaluate(() => globalThis.__upGo());
+    const r9 = await late; await new Promise(res => setTimeout(res, 300));
+    const dels2 = await app.evaluate(() => globalThis.__dels), map = await app.evaluate(() => [...globalThis.__shotrefAiFilesTest.map.values()].map(e => e.id || (e.inline ? 'inline' : 'wait')));
+    let note2 = null; try { note2 = JSON.parse(fs.readFileSync(path.join(userData, 'shotref-ai-files.json'), 'utf8')); } catch (e) { /* none */ }
+    ok(k2.ok && r9.ok && dels2.includes('file_3') && dels2.includes('file_4') && !map.includes('file_4') && !(note2 && note2.ids.includes('file_4')), 'a key change deletes the old key uploads, and a late upload is deleted, not used: ' + JSON.stringify({ k2, r9, dels2, map, note2 }));
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
   await check('AI assistant: an error sent inside the stream is "busy", a model the key cannot use is named, a failed request keeps its usage, and every request is logged as numbers only', async () => {
     const userData = path.join(tmp, 'ai-log-profile');
     const { app, page, errors } = await launch([], { userData });
@@ -1371,7 +1468,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await sleep(800); /* the log is written after the answer, in the background */
     const file = path.join(userData, 'shotref-ai-usage.jsonl');
     const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const lines = raw.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const lines = raw.trim().split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(l => !/^seal-/.test(l.id)); /* the hour-long seals after each answer are checked elsewhere */
     ok(lines.length >= 4 && lines[0].code === 'busy' && lines[0].usage && lines[0].usage.input_tokens === 5000 && lines[1].code === 'model' && lines[2].stop === 'end_turn', 'the usage log: ' + raw.slice(0, 600));
     ok(!/secret scene|move_anna|sk-ant/.test(raw), 'the usage log holds words of the chat, a made-up tool name or the key');
     /* the agent's tool timing: tool names and whole milliseconds only, logged with the request that carried it, never sent to Anthropic;

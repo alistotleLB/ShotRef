@@ -130,6 +130,8 @@ const ai = {
   /* opens one of Anthropic's pages ('keys', 'billing') in the system browser */
   async open(name) { if (!aiLink || typeof aiLink.open !== 'function') return false; try { return await aiLink.open(String(name)); } catch (e) { return false; } },
   cancel() { if (aiLink && ai.current) try { aiLink.cancel(ai.current); } catch (e) { /* over */ } },
+  /* keep the chat cached for an hour after the reply that ends an answer (its send result's seal id); -> { usage, model } or null */
+  async seal(id) { if (!aiLink || typeof aiLink.seal !== 'function') return null; try { return await aiLink.seal(String(id)); } catch (e) { return null; } },
   current: null,
   idleLimit: 4 * 60 * 1000, /* longer than the main process's own watchdog (3 min), which normally answers first */
 };
