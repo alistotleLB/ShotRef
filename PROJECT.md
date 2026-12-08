@@ -6,19 +6,19 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (tag v1.11.0). On main since, committed, not pushed or released: the AI engine audit round, the assistant milestones 1-4, Adaptive effort, and placing by relationship and arrangement (2026-12-08).
+Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (tag v1.11.0). On main since, committed, not pushed or released: the AI engine audit round, the assistant milestones 1-4, Adaptive effort, placing by relationship and arrangement, and walks round furniture with a plan from above (2026-12-08).
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Effort defaults to Adaptive (high to plan, medium for routine steps; Ali 2026-12-08: "Keep and finish it").
-Tests:   2026-12-08 at 97beb0c: npm test 850/852 (2 motion-blur checks failed under load, both passed alone, as before), test:desktop 71/71, 0 Electron left.
+Tests:   2026-12-08, walks + plan from above: npm test 854/854 (622 s, 4 side by side); test:desktop last 71/71 at 97beb0c, 0 Electron left.
 Code:    GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16); the assistant is desktop only, so this round leaves it alone.
 Built:   Assistant milestones (2026-12-08; reviews by Codex and Fable each, Gemini out of quota): 1 test set scripts/ai-bench.cjs (12 requests, --compare; 0e17c33);
          2 tool timing in the usage log (a46542a); 3 routine rounds one effort level lower via per-message effort, option `routine`, off (9a12540);
          4 camera solvers: set_camera framing by goal and photo match, try_cameras (src/ai/solve.js; 8b88e59).
-         Next-steps 1: placing by relationship (next_to/side/gap/between/facing) and arrange (row, grid, around, scatter) (src/ai/arrange.js; e8b72d6, review fixes 97beb0c).
+         Next-steps: placing by relationship and arrange (src/ai/arrange.js; e8b72d6, 97beb0c); walks round furniture (src/ai/route.js) and look_from_above, a plan.
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. Fallback models (Opus 4.8, Sonnet 5) may refuse per-message effort: unverified.
 Measured: paid runs 2026-12-08: solvers + routine ($2.28, requests 1, 4; 9a12540 vs after): cost -16%, time -25%, output -24%, problems 0 -> 0; placing ($2.99, requests 6, 8; 5c2523a vs 97beb0c): cost -21%, time -30%, output -35%, problems 1 -> 1.
 Not checked: one run per request only (noisy); whether the photo request used set_camera's match, or the crowd request arrange, is unknown (the report keeps no tool inputs); a real update from an installed copy.
-Next:    In Ali's order (placing done): movement verbs with paths round furniture; a top-down plan picture; checkpoints within an answer; set pieces placed into
-         the scene; memory between chats; a "show me options" mode; a cheaper cache inside one answer; sending pictures once (Files API); a Sonnet 5.5 builder with an Opus 5.5 advisor. Release 1.12.0 when Ali says.
+Next:    Ali's 2026-12-08 list (set pieces, the Sonnet builder and Fast mode dropped): checkpoints within an answer; memory between chats and a "show me options"
+         mode (mockups shown, waiting for his choice); a cheaper cache inside one answer; pictures sent once (Files API). Release 1.12.0 when Ali says.
 Go back: tag v1.11.0 is the previous release; 200ec17 is main before the assistant milestones.
 
 ## Ali's goals              (his exact words, dated; never reworded)
@@ -250,11 +250,11 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     main = 1.11.0 released + the AI engine audit round + assistant milestones 1-4 + Adaptive effort + placing (next step 1; committed 2026-12-08, not pushed). See Current state.
+STATE     main = 1.11.0 released + the AI engine audit round + assistant milestones 1-4 + Adaptive effort + placing + walks round furniture and the plan from above (committed 2026-12-08, not pushed). See Current state.
 OPEN      nothing from this round. Optional: the full 12-request paid test set (about $6-7) to firm up Adaptive's quality.
-NEXT      (1 placing: done 2026-12-08) 2 movement verbs with paths round furniture, 3 a top-down plan picture, 4 checkpoints within an answer,
-          5 set pieces placed into the scene, 6 memory between chats, 7 a "show me options" mode, 8 a cheaper cache inside one answer,
-          9 sending pictures once (Files API), 10 a Sonnet 5.5 builder with an Opus 5.5 advisor. (Fast mode switch: on hold, Ali.)
+NEXT      (placing, walks round furniture, plan from above: done 2026-12-08) checkpoints within an answer, memory between chats and "show me options" (waiting
+          for Ali's pick of the mockups), a cheaper cache inside one answer, pictures sent once (Files API). Not wanted: set pieces, the Sonnet builder with an
+          Opus advisor, the Fast mode switch.
 
 ## Log                       (append only, dated, real numbers; always last)
 - (2026-11-22 to 2026-11-30 entries moved to PROJECT-archive.md)
@@ -317,3 +317,4 @@ NEXT      (1 placing: done 2026-12-08) 2 movement verbs with paths round furnitu
 - 2026-12-08 paid test-set runs (Ali: "trim them down to a limit of $5", then "Yes, start"), Opus 5.5 high, quiet desktop app, $1 per answer cap. Before (worktree at 9a12540, $2 cap): #1 interview $0.525 14 rounds 111 s, #4 photo-street $0.608 9 rounds 161 s, #12 skipped by the cap; $1.13. After (main, camera solvers + routine on, $2.2 cap): #1 $0.585 17 rounds 109 s, #4 $0.368 7 rounds 95 s, #12 fix-flawed $0.200 13 rounds 38 s; $1.15. On #1+#4: $1.133 -> $0.953 (-16%), 272 -> 204 s (-25%), output 25.8k -> 19.6k tokens (-24%), first event 8.1 -> 1.6 s, problems left 0 -> 0; pictures alike in quality. try_cameras used in #1 and #12 (3-5 calls); whether #4 used set_camera's match is unknown (the report keeps no tool inputs). Routine rounds ran at medium after the first round, as designed. Total $2.28 of $5. Worktree removed.
 - 2026-12-08 Adaptive effort (Ali: "yeah let's switch it on if it does not compromise quality. How about we add that as an 'adaptive' effort mode?", then "Keep and finish it"): Settings > Effort gains Adaptive (recommended), the new default (high, routine rounds at medium); stored choices kept; routine read at chat start. Lesson: his question was a question, answer it before building (memory saved).
 - 2026-12-08 next step 1, placing by relationship and arrangement (task from the main session; Ali: "Yes, build it", then "Yes, up to $4" for paid runs). Design docs/superpowers/specs/2026-12-08-ai-placing-design.md. e8b72d6: next_to/side/gap/offset/between/facing on add_items and change_items, arrange (row, grid, around, scatter, loose), the overlap report; pure maths src/ai/arrange.js, footprints aiFootprint. Reviews: Codex Astra (12 findings) and a Fable helper (high), Gemini out of weekly quota; about 20 confirmed and fixed in 97beb0c (path-steered and tilted footprints, trunks and poles, look before measuring, row/grid/outline/scatter geometry, containment overlaps, more refusals), 2 rejected (camera roll in screen sides; a tall item over a table is a real overlap). AI smoke 82/82; npm test 850/852 (motion blur stills and cancel failed under load, passed alone), test:desktop 71/71, 0 Electron left; no test window came to the front (foreground polled). Paid runs $2.99 of $4, Opus 5.5 high, one run each: #6 crowd $0.864 -> $0.806, 165 -> 136 s, problems 1 -> 1 (a headroom note); #8 coverage $0.808 -> $0.514, 198 -> 118 s, 0 -> 0; total -21% cost, -30% time, -35% output tokens. Not known: whether the model used arrange (the report keeps no tool inputs).
+- 2026-12-08 next steps 2 and 3 in one commit (task from the ai-power-up session; the two share engine.js and the plan's legend, so split commits were impractical): set_path points can be an item (`to`, `side`, `gap`, `offset`) and people's paths go round still furniture and people (`avoid`; A* over a visibility graph, src/ai/route.js), step out of a sofa they stand in, walk over stairs, and the answer names what each path goes round, still touches, or passes close to while moving; look_from_above draws a plan (grid, footprints, names, camera and the floor it sees, paths with times), at most 6 an answer. Reviews: Codex Astra 9 + 10 findings, Fable 10 + 15, each checked against the code: all fixed except two Fable plan points rejected (a pan-only move leaves no trace because the camera doesn't move; the 6-plan cap kept). Gemini out of weekly quota until 2026-12-14. npm test 854/854 in 622 s. No paid run.

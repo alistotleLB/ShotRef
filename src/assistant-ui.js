@@ -70,7 +70,7 @@ export function parseReply(text) {
 
 /* the working line: what the assistant is doing right now */
 const TOOL_WORDS = {
-  look_at_scene: 'Reading the scene', look_through_camera: 'Checking the frame', add_items: 'Placing items', change_items: 'Adjusting items',
+  look_at_scene: 'Reading the scene', look_through_camera: 'Checking the frame', look_from_above: 'Checking the layout', add_items: 'Placing items', change_items: 'Adjusting items',
   remove_items: 'Removing items', seat_person: 'Seating someone', set_path: 'Setting a path', add_action: 'Setting an action', make_model: 'Making a model',
   set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot', suggest_angles: 'Picturing angles',
   mount_camera: 'Mounting the camera', camera_feel: 'Setting the camera feel', set_focus: 'Setting the focus',

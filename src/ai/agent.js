@@ -55,7 +55,8 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
   return { n, bytes }; };
 
 /* the tools that never change the scene (no baseline check is taken before them) */
-const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt']);
+const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt', 'look_from_above']);
+const MAX_PLANS = 6; /* plans from above in one answer (cheap pictures, but each stays in the chat) */
 /* changes that leave the shot's picture as it was (grouping, a picture for the film strip, a name): no final look for them alone */
 const UNSEEN = { group_items: 1, take_picture: 1 };
 /* milliseconds, for the tool timing in the usage log */
@@ -156,7 +157,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
       const l = v === true ? LOWER[convEffort] : v; return l && EFFORT_LEVELS.includes(l) && EFFORT_LEVELS.indexOf(l) < EFFORT_LEVELS.indexOf(convEffort) ? l : null; })();
     const start0 = msgs.length; /* the history before this message: a message never sent goes back to it, the level's restore too */
     if (convEffort && levelIn(msgs, convEffort) !== convEffort) msgs.push(effortMsg(convEffort)); /* before the person's message: their turn starts at the chat's level */
-    let built = false, said = '', start = msgs.length, looks = 0, afterTools = null, checked = false, kept = null, base = null; /* base: the problems the shot had before this answer changed anything */ /* kept: the finished answer the final check sent back, in case the follow-up fails */
+    let built = false, said = '', start = msgs.length, looks = 0, plans = 0, afterTools = null, checked = false, kept = null, base = null; /* base: the problems the shot had before this answer changed anything */ /* kept: the finished answer the final check sent back, in case the follow-up fails */
     let fixed = false; /* the follow-up after the final check changed the scene */
     let unseen = false; /* the shot's picture changed after the model's last look (or it changed and was never looked at) */
     let pend = null; /* the tool calls of the reply being worked through ({ msg, uses, results }), so an error still answers each */
@@ -313,6 +314,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         for (const u of uses) {
           status('running', u.name);
           const look = u.name === 'look_through_camera';
+          if (u.name === 'look_from_above' && plans >= MAX_PLANS) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: you have drawn the plan ' + MAX_PLANS + ' times in this answer. Use check_shot or the scene text.', is_error: true }); continue; }
           if (look && ++looks > MAX_LOOKS) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not run: you have looked ' + MAX_LOOKS + ' times in this answer. Finish with what you have, and say what still looks off.', is_error: true }); continue; }
           const t0 = clock();
           const run = engine.run(u.name, u.input); /* most calls answer at once; a look through the camera renders a picture first */
@@ -335,6 +337,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
             return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
           }
           changedBy(r);
+          if (u.name === 'look_from_above' && r.ok) plans++; /* a refused plan draws nothing and spends nothing */
           if (r.ok && r.changed && !pictureSame(u.name, u.input)) unseen = true;
           /* a switch to another shot: the final check measures that shot, so what it had before this answer is measured again */
           if (check && !checked && (u.name === 'manage_shot' || u.name === 'manage_take') && r.ok && r.changed && u.input && u.input.action === 'switch') { try { base = check() || []; } catch (e) { base = []; } } /* a take switch too: another whole scene */
@@ -363,8 +366,14 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
             return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built });
           }
           const had = pictures(msgs.concat([{ content: results }, { content }]));
-          if (Array.isArray(content) && content.some(b => b && b.type === 'image') && (had.n > MAX_PICTURES || had.bytes > MAX_PICTURE_BYTES)) { content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]); bill.blind = true; }
-          results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(r.ok ? {} : { is_error: true }) });
+          let failed = !r.ok;
+          if (Array.isArray(content) && content.some(b => b && b.type === 'image') && (had.n > MAX_PICTURES || had.bytes > MAX_PICTURE_BYTES)) {
+            /* a plan is only its picture: refused (and not counted) rather than its legend with nothing to read it against */
+            if (u.name === 'look_from_above') { content = 'Not drawn: this chat holds too many pictures (a new chat shows them again). Use check_shot or the scene text.'; failed = true; if (r.ok) plans--; }
+            else content = content.filter(b => b.type !== 'image').concat([{ type: 'text', text: '(No picture: this chat holds too many pictures. The numbers above still hold; a new chat shows pictures again.)' }]);
+            bill.blind = true;
+          }
+          results.push({ type: 'tool_result', tool_use_id: u.id, content, ...(failed ? { is_error: true } : {}) });
           timed(u.name, t0, content); /* the call and its picture, if any */
           if ((look || shown) && r.ok && Array.isArray(content) && content.some(b => b && b.type === 'image')) unseen = false; /* it has seen the shot as it is now */
         }

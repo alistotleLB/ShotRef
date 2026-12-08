@@ -9948,9 +9948,9 @@ function aiMeasure(list, t) {
    box change with the pose. Call syncScene() first (host.commitViews) so new items have views.
    { c: [x, z] the box's middle, yaw (degrees), hw, hd (half width and depth), ox, oz (the middle from the origin, in its own terms), y0, y1 } */
 const AI_ON_A_POLE = new Set(['tree', 'lamp', 'trafficlight']);
-const _fpLocal = new THREE.Box3(), _fpFoot = new THREE.Box3(), _fpPart = new THREE.Box3(), _fpInv = new THREE.Matrix4(), _fpM = new THREE.Matrix4(), _fpTilt = new THREE.Matrix4(), _fpE = new THREE.Euler(), _fpS = new THREE.Vector3();
-function aiFootprint(o) {
-  const tr = shownObj(o, 0), s = tr.s, yaw = tr.r[1];
+const _fpR = new THREE.Matrix4(), _fpLocal = new THREE.Box3(), _fpFoot = new THREE.Box3(), _fpPart = new THREE.Box3(), _fpInv = new THREE.Matrix4(), _fpM = new THREE.Matrix4(), _fpTilt = new THREE.Matrix4(), _fpE = new THREE.Euler(), _fpS = new THREE.Vector3();
+function aiFootprint(o, t = 0) { /* t: another moment (the plan from above, a walk to a moving item, a walk's obstacles); placing measures at 0 s */
+  const tr = shownObj(o, t), s = tr.s, yaw = tr.r[1];
   let hw = 0.25, hd = 0.25, ox = 0, oz = 0, y0 = tr.p[1], y1 = tr.p[1] + 0.5;
   if (o.type === 'person') { const H = (o.opts.height || 1.75) * s[1]; hw = 0.12 * H * s[0] / s[1]; hd = 0.08 * H * s[2] / s[1]; y1 = y0 + H; }
   else {
@@ -9979,6 +9979,153 @@ function aiFootprint(o) {
   }
   const sn = Math.sin(yaw * D2R), cs = Math.cos(yaw * D2R);
   return { c: [tr.p[0] + ox * cs + oz * sn, tr.p[2] - ox * sn + oz * cs], yaw, hw, hd, ox, oz, y0, y1 };
+}
+/* what an item blocks for a walker whose head is at `below` (src/ai/route.js): its footprint at 0 s, or for a custom model (made of parts)
+   one footprint per part that reaches below the head and stands at least 0.25 m off the floor, so a doorway's opening and an arch stay
+   walkable and a lintel overhead doesn't block. [] when nothing of it blocks. Call syncScene() first */
+function aiObstacles(o, below, t = 0) { /* t: the moment the walk sets off (an item that moves later is measured where it waits) */
+  const F = aiFootprint(o, t);
+  if (F.y0 >= below || F.y1 - F.y0 < 0.25) return [];
+  const v = o.type === 'kit' ? views.get(o.id) : null;
+  if (!v || v.pending) return [F];
+  const tr = shownObj(o, t), s = tr.s, yaw = tr.r[1], sn = Math.sin(yaw * D2R), cs = Math.cos(yaw * D2R), g = v.group, out = [];
+  g.updateMatrixWorld(true);
+  _fpE.set(tr.r[0] * D2R, 0, tr.r[2] * D2R, 'YXZ'); _fpTilt.makeRotationFromEuler(_fpE).scale(_fpS.fromArray(s));
+  _fpInv.copy(g.matrixWorld).invert().premultiply(_fpTilt);
+  let n = 0;
+  g.traverse(m => {
+    if (!m.isMesh || !m.geometry || n > 120) return;
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    /* a part turned within the model is measured in its own turn (two rails at 45 degrees keep the passage between them) */
+    _fpM.multiplyMatrices(_fpInv, m.matrixWorld); n++;
+    const e = _fpM.elements, py = Math.hypot(e[8], e[10]) > 1e-6 ? Math.atan2(e[8], e[10]) : 0;
+    _fpPart.copy(m.geometry.boundingBox).applyMatrix4(_fpR.makeRotationY(-py).multiply(_fpM));
+    const y0 = tr.p[1] + _fpPart.min.y, y1 = tr.p[1] + _fpPart.max.y;
+    if (y0 >= below || y1 - F.y0 < 0.25) return; /* a floor slab of the model (on a raised level too) is walked on */
+    const rx = (_fpPart.min.x + _fpPart.max.x) / 2, rz = (_fpPart.min.z + _fpPart.max.z) / 2, ox = rx * Math.cos(py) + rz * Math.sin(py), oz = -rx * Math.sin(py) + rz * Math.cos(py);
+    out.push({ c: [tr.p[0] + ox * cs + oz * sn, tr.p[2] - ox * sn + oz * cs], yaw: yaw + py / D2R, hw: Math.max(0.01, (_fpPart.max.x - _fpPart.min.x) / 2), hd: Math.max(0.01, (_fpPart.max.z - _fpPart.min.z) / 2), ox, oz, y0, y1 });
+  });
+  return n > 120 ? [F] : out;
+}
+/* look_from_above: the set drawn from straight above at moment t, as a plain map for the assistant (no 3D render, so it is quick): a metre
+   grid with numbers every 5 m, every visible item's footprint (people as circles with a tick where they face, vehicles with an arrow, flat
+   things faint), names, the camera and what it sees (its view on the floor), and the paths of things that move (dots at their points, with
+   times). +X is right and +Z is down. area [x0, z0, x1, z1] or null (everything, the camera and the paths, with a margin).
+   -> { jpeg, w, h, area: [x0, z0, x1, z1], t, n (items drawn), cut (true when the area left some out) } */
+function aiPlan(t, area, paths = true) {
+  syncScene();
+  const tt = t == null ? 0 : clamp(snapT(t), 0, lastT()), end = lastT(), FAR = 500;
+  const ok = v => Number.isFinite(v) && Math.abs(v) <= FAR;
+  const objs = state.objects.filter(o => o.visible !== false && views.get(o.id));
+  /* footprints that can be drawn (a broken size or a place far off is left out, and counted as outside) */
+  const all = objs.map(o => ({ o, F: aiFootprint(o, tt) })), fps = all.filter(({ F }) => ok(F.c[0]) && ok(F.c[1]) && Number.isFinite(F.hw) && Number.isFinite(F.hd) && Number.isFinite(F.yaw) && F.hw >= 0 && F.hd >= 0 && F.hw + F.hd < 400);
+  const cam = evalCam(tt), camOk = [...cam.p, ...cam.tg].every(ok) && Number.isFinite(cam.f) && cam.f > 0;
+  /* where something goes over the shot: even moments plus its own keys and its carriers' (a rider with no keys of its own moves too), in time order */
+  const keyTimes = o => { const ts = []; for (let q = o, n = 0; q && n < 20; q = q.parent ? getObj(q.parent) : null, n++) for (const k of q.keys || []) ts.push(k.t); return ts; };
+  const track = (posAt, extra) => { const ts = [...new Set(Array.from({ length: 121 }, (_, i) => end * i / 120).concat(extra.filter(x => x >= 0 && x <= end)))].sort((x, y) => x - y);
+    const pts = ts.map(q => { const p = posAt(q); return [p[0], p[2]]; }); return pts.every(p => ok(p[0]) && ok(p[1])) && pts.some(p => Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]) > 0.05) ? pts : null; };
+  const camPath = paths && camOk ? track(q => evalCam(q).p, (state.camera.keys || []).map(k => k.t)) : null;
+  const walks = paths ? fps.filter(({ o }) => o.parent || (o.keys || []).length > 1).map(({ o }) => ({ o, pts: track(q => shownObj(o, q).p, keyTimes(o)) })).filter(x => x.pts).map(x => ({ ...x, keys: (x.o.keys || []).map(k => { const w = shownObj(x.o, k.t).p; return { t: k.t, p: [w[0], w[2]] }; }) })) : [];
+  let box;
+  if (area) box = area.slice();
+  else {
+    const xs = camOk ? [cam.p[0]] : [], zs = camOk ? [cam.p[2]] : [];
+    for (const { F } of fps) { const s = Math.abs(Math.sin(F.yaw * D2R)), cs = Math.abs(Math.cos(F.yaw * D2R)), ex = F.hw * cs + F.hd * s, ez = F.hw * s + F.hd * cs; xs.push(F.c[0] - ex, F.c[0] + ex); zs.push(F.c[1] - ez, F.c[1] + ez); }
+    for (const w of walks) for (const p of w.pts) { xs.push(p[0]); zs.push(p[1]); }
+    if (camPath) for (const p of camPath) { xs.push(p[0]); zs.push(p[1]); }
+    if (!xs.length) { xs.push(0); zs.push(0); }
+    box = [Math.min(...xs) - 1.5, Math.min(...zs) - 1.5, Math.max(...xs) + 1.5, Math.max(...zs) + 1.5];
+    /* 6 m across at least; 120 m at most, then round what the camera looks at (else the middle) */
+    const fd = camOk ? Math.hypot(cam.tg[0] - cam.p[0], cam.tg[2] - cam.p[2]) : 0, fk = fd > 1e-6 ? Math.min(0.5 * fd, 40) / fd : 0; /* half way to the aim, 40 m off at most: the camera stays in */
+    const focus = camOk ? [cam.p[0] + (cam.tg[0] - cam.p[0]) * fk, cam.p[2] + (cam.tg[2] - cam.p[2]) * fk] : null;
+    for (const [a, b, i] of [[0, 2, 0], [1, 3, 1]]) { const span = (box[b] - box[a]) / 2, h = Math.max(3, Math.min(60, span)), m = span > 60 && focus ? focus[i] : (box[a] + box[b]) / 2; box[a] = m - h; box[b] = m + h; }
+  }
+  const W0 = box[2] - box[0], D0 = box[3] - box[1], L = 760, k = L / Math.max(W0, D0), PAD = 28;
+  const w = Math.round(W0 * k) + PAD, h = Math.round(D0 * k) + PAD;
+  if (!(w > PAD && h > PAD && w < 4000 && h < 4000)) throw new Error('the plan has no size');
+  const X = x => PAD + (x - box[0]) * k, Z = z => PAD + (z - box[1]) * k;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = '#1d1f24'; g.fillRect(0, 0, w, h);
+  /* the grid: a line every metre (every 5 m when that is too dense), numbers every 1, 5, 10 or 20 m; counted, so it always ends */
+  const step = k >= 12 ? 1 : 5, lab = k >= 40 ? 1 : k >= 12 ? 5 : k >= 6 ? 10 : 20;
+  g.font = '12px sans-serif'; g.textBaseline = 'middle';
+  const lines = (lo, hi, draw) => { const i0 = Math.ceil(lo / step), i1 = Math.floor(hi / step); for (let i = i0; i <= i1 && i - i0 < 400; i++) draw(i * step, i * step % lab === 0); };
+  lines(box[0], box[2], (x, major) => { g.strokeStyle = major ? '#3c4049' : '#2a2d33'; g.lineWidth = 1; g.beginPath(); g.moveTo(X(x), PAD); g.lineTo(X(x), h); g.stroke(); if (major) { g.fillStyle = '#8d929c'; g.textAlign = 'center'; g.fillText(String(x), X(x), PAD / 2); } });
+  lines(box[1], box[3], (z, major) => { g.strokeStyle = major ? '#3c4049' : '#2a2d33'; g.lineWidth = 1; g.beginPath(); g.moveTo(PAD, Z(z)); g.lineTo(w, Z(z)); g.stroke(); if (major) { g.fillStyle = '#8d929c'; g.textAlign = 'center'; g.fillText(String(z), PAD / 2, Z(z)); } });
+  g.fillStyle = '#8d929c'; g.textAlign = 'left'; g.fillText('x →', PAD + 4, PAD + 10); g.fillText('z ↓', PAD + 4, PAD + 26);
+  /* what the camera sees, on the floor (height 0): the frame's four corner rays (36 mm across its long side, its roll too) met with the
+     floor; a ray at or above the horizon reaches out to reach instead. Looking up, no floor: nothing drawn. */
+  const ar = arOf(state.settings.aspect), tx = Math.tan(Math.atan((ar >= 1 ? 18 : 18 * ar) / (camOk ? cam.f : 35))), ty = tx / ar;
+  let seen = null;
+  if (camOk) {
+    const f = new THREE.Vector3(cam.tg[0] - cam.p[0], cam.tg[1] - cam.p[1], cam.tg[2] - cam.p[2]);
+    if (f.lengthSq() > 1e-9) {
+      f.normalize();
+      const rt = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0)); if (rt.lengthSq() < 1e-9) rt.set(1, 0, 0); rt.normalize();
+      const up = new THREE.Vector3().crossVectors(rt, f).normalize(), rl = (cam.roll || 0) * D2R;
+      const r2 = rt.clone().multiplyScalar(Math.cos(rl)).addScaledVector(up, Math.sin(rl)), u2 = up.clone().multiplyScalar(Math.cos(rl)).addScaledVector(rt, -Math.sin(rl));
+      const reach = Math.max(Math.hypot(cam.tg[0] - cam.p[0], cam.tg[1] - cam.p[1], cam.tg[2] - cam.p[2]) * 1.6, 12), h0 = Math.max(0.05, cam.p[1]);
+      const hit = (sx, sy) => { const d = f.clone().addScaledVector(r2, sx * tx).addScaledVector(u2, sy * ty), fl = Math.hypot(d.x, d.z);
+        if (d.y < -1e-4) { const tt2 = h0 / -d.y, ex = d.x * tt2, ez = d.z * tt2, l = Math.hypot(ex, ez), sc = l > reach ? reach / l : 1; return { below: true, p: [cam.p[0] + ex * sc, cam.p[2] + ez * sc] }; }
+        return { below: false, p: fl > 1e-6 ? [cam.p[0] + d.x / fl * reach, cam.p[2] + d.z / fl * reach] : [cam.p[0], cam.p[2]] }; };
+      const cs4 = [hit(-1, -1), hit(1, -1), hit(1, 1), hit(-1, 1)];
+      if (cs4.some(q => q.below)) seen = cs4.map(q => q.p);
+    }
+  }
+  g.fillStyle = 'rgba(239,68,68,0.13)'; g.strokeStyle = 'rgba(239,68,68,0.7)'; g.lineWidth = 1.5;
+  if (seen) { g.beginPath(); seen.forEach((q, i) => (i ? g.lineTo(X(q[0]), Z(q[1])) : g.moveTo(X(q[0]), Z(q[1])))); g.closePath(); g.fill(); g.stroke(); }
+  /* footprints: flat things first and faint, then the rest */
+  /* a label at the first of its places that is free of the labels already drawn (none when all are taken) */
+  const labels = [], label = (text, at, col) => {
+    g.font = '13px sans-serif'; const tw = g.measureText(text).width;
+    for (const [x, y] of Array.isArray(at[0]) ? at : [at]) {
+      const bx = [x - tw / 2 - 3, y - 9, tw + 6, 18];
+      if (bx[0] < PAD || bx[1] < PAD || bx[0] + bx[2] > w || bx[1] + bx[3] > h) continue; /* inside the plot, clear of the axis numbers */
+      if (labels.some(b => bx[0] < b[0] + b[2] && b[0] < bx[0] + bx[2] && bx[1] < b[1] + b[3] && b[1] < bx[1] + bx[3])) continue;
+      labels.push(bx); g.fillStyle = 'rgba(20,21,25,0.75)'; g.fillRect(...bx); g.fillStyle = col; g.textAlign = 'center'; g.fillText(text, x, y); return true;
+    }
+    return false;
+  };
+  /* where an item's name may go: above its drawn shape, below it, on it, to its right */
+  const spots = ps => { const xs = ps.map(q => q[0]), ys = ps.map(q => q[1]), cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2, tw = 60;
+    return [[cx, Math.min(...ys) - 11], [cx, Math.max(...ys) + 11], [cx, cy], [Math.max(...xs) + tw, cy], [Math.min(...xs) - tw, cy]]; };
+  const rect = F => { const s = Math.sin(F.yaw * D2R), cs = Math.cos(F.yaw * D2R), pt = (u, v) => [X(F.c[0] + u * cs + v * s), Z(F.c[1] - u * s + v * cs)]; return [pt(-F.hw, -F.hd), pt(F.hw, -F.hd), pt(F.hw, F.hd), pt(-F.hw, F.hd)]; };
+  const poly = (ps, fill, stroke) => { g.beginPath(); ps.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.closePath(); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.5; g.stroke(); } };
+  const flatOnes = fps.filter(x => x.o.type !== 'person' && x.F.y1 - x.F.y0 < 0.25), tall = fps.filter(x => !flatOnes.includes(x));
+  for (const { F } of flatOnes) poly(rect(F), 'rgba(160,170,185,0.10)', 'rgba(160,170,185,0.30)');
+  /* paths under the items: a line through the sampled places, dots at the points with their times */
+  const PATH = '#7dd3fc';
+  for (const wk of walks) {
+    g.strokeStyle = PATH; g.lineWidth = 2; g.setLineDash([6, 4]); g.beginPath(); wk.pts.forEach((p, i) => (i ? g.lineTo(X(p[0]), Z(p[1])) : g.moveTo(X(p[0]), Z(p[1])))); g.stroke(); g.setLineDash([]);
+    let n = wk.pts.length - 1; while (n > 1 && Math.hypot(wk.pts[n][0] - wk.pts[n - 1][0], wk.pts[n][1] - wk.pts[n - 1][1]) < 1e-3) n--;
+    const a = wk.pts[n - 1], b = wk.pts[n], ang = Math.atan2(Z(b[1]) - Z(a[1]), X(b[0]) - X(a[0]));
+    g.fillStyle = PATH; g.beginPath(); g.moveTo(X(b[0]), Z(b[1])); g.lineTo(X(b[0]) - 11 * Math.cos(ang - 0.45), Z(b[1]) - 11 * Math.sin(ang - 0.45)); g.lineTo(X(b[0]) - 11 * Math.cos(ang + 0.45), Z(b[1]) - 11 * Math.sin(ang + 0.45)); g.closePath(); g.fill();
+    for (const q of wk.keys) { g.beginPath(); g.arc(X(q.p[0]), Z(q.p[1]), 3.5, 0, Math.PI * 2); g.fill(); }
+  }
+  if (camPath) { g.strokeStyle = 'rgba(239,68,68,0.85)'; g.lineWidth = 2; g.setLineDash([3, 4]); g.beginPath(); camPath.forEach((p, i) => (i ? g.lineTo(X(p[0]), Z(p[1])) : g.moveTo(X(p[0]), Z(p[1])))); g.stroke(); g.setLineDash([]); }
+  for (const { o, F } of tall) {
+    const front = (len, col) => { const s = Math.sin(F.yaw * D2R), cs = Math.cos(F.yaw * D2R), a = [F.c[0] + s * F.hd, F.c[1] + cs * F.hd]; g.strokeStyle = col; g.lineWidth = 2.5; g.beginPath(); g.moveTo(X(a[0]), Z(a[1])); g.lineTo(X(a[0] + s * len), Z(a[1] + cs * len)); g.stroke(); };
+    if (o.type === 'person') {
+      const r = Math.max(4, Math.max(F.hw, F.hd) * k);
+      g.fillStyle = '#f5a524'; g.beginPath(); g.arc(X(F.c[0]), Z(F.c[1]), r, 0, Math.PI * 2); g.fill();
+      front(Math.max(0.45, 9 / k), '#fde68a');
+    } else if (isVehicle(o)) { poly(rect(F), 'rgba(96,165,250,0.30)', '#60a5fa'); front(0.8, '#60a5fa'); }
+    else { poly(rect(F), o.type === 'kit' || o.type === 'model' ? 'rgba(196,181,253,0.18)' : 'rgba(203,213,225,0.16)', o.type === 'kit' || o.type === 'model' ? '#c4b5fd' : '#cbd5e1'); if (['sofa', 'chair', 'bed', 'house', 'building', 'kit', 'model', 'trafficlight'].includes(o.type)) front(0.3, '#94a3b8'); }
+  }
+  /* the camera on top */
+  const cx0 = X(cam.p[0]), cz0 = Z(cam.p[2]);
+  if (camOk) { g.fillStyle = '#ef4444'; g.beginPath(); g.arc(cx0, cz0, 7, 0, Math.PI * 2); g.fill();
+    label('Camera ' + Math.round(cam.f) + ' mm, ' + (Math.round(cam.p[1] * 10) / 10) + ' m up', [[cx0, cz0 + 18], [cx0, cz0 - 18]], '#fca5a5'); }
+  const nm = o => (o.name.length > 20 ? o.name.slice(0, 10) + '…' + o.name.slice(-9) : o.name), unnamed = [];
+  const named = (ok2, o, F) => { if (!ok2) unnamed.push(o.name + ' (' + Math.round(F.c[0] * 10) / 10 + ', ' + Math.round(F.c[1] * 10) / 10 + ')'); };
+  for (const { o, F } of tall) named(label(nm(o), o.type === 'person' ? (r => [[X(F.c[0]), Z(F.c[1]) - r - 11], [X(F.c[0]), Z(F.c[1]) + r + 11], [X(F.c[0]) + r + 40, Z(F.c[1])]])(Math.max(4, Math.max(F.hw, F.hd) * k)) : spots(rect(F)), o.type === 'person' ? '#fcd38d' : '#e5e7eb'), o, F);
+  for (const { o, F } of flatOnes) named(label(nm(o), spots(rect(F)).slice(2).concat(spots(rect(F)).slice(0, 2)), '#9ca3af'), o, F);
+  /* the times at path points last, where there is room (the dots are always drawn) */
+  for (const wk of walks) for (const q of wk.keys.length > 8 ? [wk.keys[0], wk.keys[wk.keys.length - 1]] : wk.keys) label((Math.round(q.t * 10) / 10) + ' s', [[X(q.p[0]) + 18, Z(q.p[1]) + 12], [X(q.p[0]) - 18, Z(q.p[1]) - 12], [X(q.p[0]) + 18, Z(q.p[1]) - 12], [X(q.p[0]) - 18, Z(q.p[1]) + 12]], PATH);
+  const inBox = F => { const r = Math.hypot(F.hw, F.hd); return F.c[0] - r >= box[0] && F.c[0] + r <= box[2] && F.c[1] - r >= box[1] && F.c[1] + r <= box[3]; };
+  const url = c.toDataURL('image/jpeg', 0.85);
+  return { jpeg: url.slice(url.indexOf(',') + 1), w, h, area: box.map(v => Math.round(v * 100) / 100), t: tt, unnamed: unnamed.filter((_, i) => i < 40), seen: !!seen, camMoves: !!camPath, cut: fps.length < all.length || fps.some(x => !inBox(x.F)) || (camOk && !(cam.p[0] >= box[0] && cam.p[0] <= box[2] && cam.p[2] >= box[1] && cam.p[2] <= box[3])), pad: PAD, k };
 }
 /* the camera at 0 s in the world, unmoved by Handheld or Natural motion (screen sides and facing the camera) */
 function aiCamAt0() { const k = evalCamRaw(0), s = subject(); return { p: camToWorld(k.p, 0), tg: s ? aimPoint(s, 0) : camToWorld(k.tg, 0) }; }
@@ -10070,6 +10217,8 @@ const aiEngineCore = createEngine({
   library: () => kitLibrary(), useKit: k => (state.kits || []).find(x => kitSig(x) === kitSig(k)) || projectKit(k),
   commitViews: () => syncScene(),
   footprint: aiFootprint, camAt: () => { syncScene(); return aiCamAt0(); }, /* placing by relationship and arrangement (src/ai/arrange.js) */
+  obstacles: aiObstacles, /* what an item blocks for a walker (src/ai/route.js; after commitViews) */
+  plan: aiPlan, /* look_from_above: the set drawn from above */
   LENS: [LENS_MIN, LENS_MAX], LAG_MAX, NATURAL_MAX,
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
   reseatSpot, seatsOf, reseatRiders,

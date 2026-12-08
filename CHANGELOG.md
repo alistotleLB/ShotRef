@@ -4,6 +4,11 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### Walks round furniture and a plan from above for the assistant (2026-12-08)
+- `set_path` points can name an item (`to`, with `side`, `gap`, `offset`): "walk to the door", "round the back of the table". People's paths go round still furniture and people by themselves (`avoid`, on by default for people), step out of a sofa they stand in, walk over stairs, and the answer says what each path goes round, what it still touches, and what moving thing it passes close to (`src/ai/route.js`).
+- `look_from_above`: the set drawn from straight above as a plan (grid, footprints, names, the camera and the floor its frame takes in, paths with times). Quick, not one of the four looks, at most 6 per answer.
+- Reviews: Codex Astra (19 findings) and Fable (25 findings), every one checked against the code; Gemini was out of weekly quota.
+
 ### Placing by relationship and arrangement for the assistant (2026-12-08)
 - `add_items` and `change_items` place an item by another instead of x and z: `next_to` with `side` (its own sides, screen-left/right, nearer, farther, or `on` top), `gap` (clear metres, edge to edge) and `offset`, or `between` two items; `facing` turns it to an item, the camera, the same way or away. `arrange` places all of a call's items as a `row`, `grid`, `around` (following an item's outline, or a circle with `arc` and `toward`) or `scatter`, with `spacing` and `loose` (a fixed seed: the same call lands the same). ShotRef measures the drawn footprints (`aiFootprint`, pure maths in `src/ai/arrange.js`) and answers with where each landed, plus any footprints that overlap at 0 s. On the test set (paid runs, requests 6 crowd and 8 coverage, one run each): $1.67 to $1.32, 363 s to 254 s, output tokens -35%, the same problems left (1, a framing note).
 

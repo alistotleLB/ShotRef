@@ -16058,9 +16058,9 @@ check('AI strip check: every frame is scanned for people leaving the frame, walk
     A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
     A.run('set_scene', { duration: 6 });
     A.run('add_items', { items: [{ type: 'person', name: 'Ana', x: -3, z: 0 }, { type: 'person', name: 'Ben', x: 3, z: 0 }, { type: 'box', name: 'Crate', x: 0, z: -3 }, { type: 'person', name: 'Cal', x: 0, z: -6 }] });
-    A.run('set_path', { id: 'Ana', pose: 'walk', points: [{ t: 0, x: -3, z: 0 }, { t: 6, x: 3, z: 0 }] });
-    A.run('set_path', { id: 'Ben', pose: 'walk', points: [{ t: 0, x: 3, z: 0 }, { t: 6, x: -3, z: 0 }] });
-    A.run('set_path', { id: 'Cal', pose: 'walk', points: [{ t: 0, x: 0, z: -6 }, { t: 6, x: 0, z: 0.5 }] });
+    A.run('set_path', { id: 'Ana', pose: 'walk', avoid: false, points: [{ t: 0, x: -3, z: 0 }, { t: 6, x: 3, z: 0 }] });
+    A.run('set_path', { id: 'Ben', pose: 'walk', avoid: false, points: [{ t: 0, x: 3, z: 0 }, { t: 6, x: -3, z: 0 }] });
+    A.run('set_path', { id: 'Cal', pose: 'walk', avoid: false, points: [{ t: 0, x: 0, z: -6 }, { t: 6, x: 0, z: 0.5 }] });
     A.run('set_camera', { position: [0, 1.6, 7], aim: [0, 1.1, 0], lens: 28 });
     A.finish();
     const t0 = performance.now(); const a = await A.run('look_through_camera', { strip: true }); const ms = performance.now() - t0;
@@ -16085,7 +16085,7 @@ const AI_SCAN_LIB = `(() => {
     scan() { A.finish(); return S.ai.scan().filter(f => f.kind !== 'frame').map(f => f.kind + ': ' + f.text); },
     cam(position, aim, lens, roll) { must(A.run('set_camera', { position, aim, lens: lens || 35, roll: roll || 0 })); },
     move(keys, feel) { must(A.run('set_camera_move', { feel: feel || 'constant', keys: keys.map(([t, position, aim]) => ({ t, position, aim, lens: 35 })) })); },
-    path(id, pose, pts) { must(A.run('set_path', { id, pose, points: pts.map(([t, x, z]) => ({ t, x, z })) })); },
+    path(id, pose, pts) { must(A.run('set_path', { id, pose, avoid: false, points: pts.map(([t, x, z]) => ({ t, x, z })) })); },
   };
 })()`;
 const aiQuiet = (list, what) => ok(Array.isArray(list) && !list.length, what + ' should give no findings: ' + JSON.stringify(list));
@@ -16283,7 +16283,7 @@ check('AI prompt and tools: the standing instructions cover looking good and mat
   for (const f of ['clouds', 'cloud_look', 'time_of_day', 'sun_from']) ok(sc[f] && sys.includes(f), 'set_scene has no ' + f);
   ok(JSON.stringify(sc.clouds.enum) === '["clear","few","scattered","mostly","overcast"]' && JSON.stringify(sc.cloud_look.enum) === '["fluffy","wispy","flat","storm"]', 'cloud words: ' + JSON.stringify([sc.clouds, sc.cloud_look]));
   ok(/which way they face/.test(tool('look_through_camera').description) && /eyelines/.test(tool('look_through_camera').description) && /nose first/.test(tool('set_path').description), 'tool descriptions do not say what the looks now measure');
-  ok(sys.length < 16500, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 16700, 'the prompt grew to ' + sys.length + ' characters');
   noErrors(p);
 });
 
@@ -16525,7 +16525,7 @@ check('AI scan, ranking: the camera through a wall late in the shot comes before
   const r = await p.evaluate(async lib => {
     const L = eval(lib), out = {}, S = L.S, names = Array.from({ length: 24 }, (_, i) => 'P' + (i + 1));
     L.reset(12); L.must(L.A.run('add_items', { items: [...names.map((name, i) => ({ type: 'person', name, x: -12 + i, z: -6 })), { type: 'wall', name: 'Wall', x: 0, z: 2 }] }));
-    for (const n of names) L.must(L.A.run('set_path', { id: n, pose: 'walk', points: [{ t: 0, x: S.state.objects.find(o => o.name === n).base.p[0], z: -6 }, { t: 4, x: S.state.objects.find(o => o.name === n).base.p[0], z: -4.8 }] })); /* everyone crawls at 0.3 m/s for the first 4 s */
+    for (const n of names) L.must(L.A.run('set_path', { id: n, pose: 'walk', avoid: false, points: [{ t: 0, x: S.state.objects.find(o => o.name === n).base.p[0], z: -6 }, { t: 4, x: S.state.objects.find(o => o.name === n).base.p[0], z: -4.8 }] })); /* everyone crawls at 0.3 m/s for the first 4 s */
     L.move([[0, [0, 1.6, 8], [0, 1.2, -6]], [10, [0, 1.6, 4], [0, 1.2, -6]], [11, [0, 1.6, 0.5], [0, 1.2, -6]], [12, [0, 1.6, 0.4], [0, 1.2, -6]]]);
     L.A.finish();
     const all = S.ai.scan(); out.kinds = all.map(f => f.kind); out.first = all[0]; out.info = S.ai.scanInfo();
@@ -17620,7 +17620,7 @@ check('AI crowds: set_path takes many paths and add_action many actions in one c
   const r = await p.evaluate(() => {
     const S = window.__shotref, A = S.ai, o = n => S.state.objects.find(x => x.name === n), out = {};
     A.run('add_items', { items: [1, 2, 3, 4].map(i => ({ type: 'person', name: 'P' + i, x: i * 2, z: 0 })) });
-    out.paths = A.run('set_path', { paths: [1, 2, 3, 4].map(i => ({ id: 'P' + i, points: [{ t: 0, x: i * 2, z: 0 }, { t: 3, x: i * 2, z: -4 }], pose: 'walk' })) });
+    out.paths = A.run('set_path', { paths: [1, 2, 3, 4].map(i => ({ id: 'P' + i, avoid: false, points: [{ t: 0, x: i * 2, z: 0 }, { t: 3, x: i * 2, z: -4 }], pose: 'walk' })) });
     out.keys = [1, 2, 3, 4].map(i => o('P' + i).keys.length + o('P' + i).opts.pose);
     out.acts = A.run('add_action', { actions: [1, 2, 3, 4].flatMap(i => [{ id: 'P' + i, t: 3, pose: 'talk' }, { id: 'P' + i, t: 4, pose: 'point' }]) });
     out.n = [1, 2, 3, 4].map(i => (o('P' + i).acts || []).length);
@@ -18146,7 +18146,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     await ag.ask('hello');
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
-  ok(sys.length < 16500, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 16700, 'the prompt grew to ' + sys.length + ' characters');
   ok(/carry, walkcarry \(moving\)/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
@@ -18870,5 +18870,138 @@ check('AI arrange: a row of cars along a wall, a grid with its first row nearest
     && !r.noRadius.ok && /give radius/.test(r.noRadius.text) && !r.selfRef.ok && /one of the items being arranged/.test(r.selfRef.text) && !r.field.ok && /no field "spread"/.test(r.field.text) && !r.sideAt.ok && /side goes with next_to/.test(r.sideAt.text) && !r.radiusRow.ok && /radius is for around and scatter/.test(r.radiusRow.text)
     && !r.faceMember.ok && /placed by this same arrangement/.test(r.faceMember.text) && !r.faceNew.ok && /placed by this same arrangement/.test(r.faceNew.text) && !r.riders.ok && /rides with Fan 4/.test(r.riders.text) && r.same2 && r.same,
     'refusals change nothing: ' + JSON.stringify([r.one.text, r.withX.text, r.shape.text, r.rows.text, r.noRadius.text, r.selfRef.text, r.field.text, r.sideAt.text, r.radiusRow.text, r.faceMember.text, r.faceNew.text, r.riders.text, r.same]));
+  noErrors(p);
+});
+
+check('AI paths round furniture: a walk across a room goes round the table and stays clear all the way, a doorway made of parts stays walkable, to an item (nearest side, a side as a waypoint), a timed leg keeps its times, avoid false goes through and says so, closed in stays straight, a close pass with someone moving is reported, refusals change nothing; one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, A = S.ai, out = {}, g = n => S.state.objects.find(o => o.name === n), c2 = v => Math.round(v * 100) / 100;
+    /* the least distance from a walker's middle to an item's footprint over the walk (0 inside it) */
+    const gapTo = (who, what) => { const F = S.footprint(g(what).id), o = g(who), ks = o.keys, s = Math.sin(F.yaw * Math.PI / 180), c = Math.cos(F.yaw * Math.PI / 180); let m = Infinity;
+      for (let t = ks[0].t; t <= ks[ks.length - 1].t + 1e-9; t += 1 / 30) { const q = S.evalObj(o, t).p, dx = q[0] - F.c[0], dz = q[2] - F.c[1], lx = Math.abs(dx * c - dz * s) - F.hw, lz = Math.abs(dx * s + dz * c) - F.hd; m = Math.min(m, Math.hypot(Math.max(0, lx), Math.max(0, lz))); }
+      return c2(m); };
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('set_scene', { duration: 10 });
+    A.run('set_camera', { position: [0, 1.6, 14], aim: [0, 1, 0], lens: 35 });
+    A.finish(); const h0 = S.history.at;
+    const m = A.run('make_model', { name: 'Doorway', category: 'Buildings', parts: [{ shape: 'box', size: [0.2, 2.2, 0.2], position: [-0.7, 1.1, 0] }, { shape: 'box', size: [0.2, 2.2, 0.2], position: [0.7, 1.1, 0] }, { shape: 'box', size: [1.6, 0.2, 0.2], position: [0, 2.3, 0] }] });
+    const kid = m.text.match(/model_id (\S+)\)/)[1];
+    A.run('add_items', { items: [
+      { type: 'table', name: 'Table', x: 0, z: 0 }, { type: 'person', name: 'Ann', x: 0, z: 3 },
+      { type: 'custom', model_id: kid, name: 'Door', x: 10, z: 0 }, { type: 'person', name: 'Ben', x: 10, z: 3 },
+      { type: 'table', name: 'Desk', x: 20, z: 0 }, { type: 'person', name: 'Cy', x: 20.3, z: 4 },
+      { type: 'table', name: 'T3', x: 30, z: 0 }, { type: 'person', name: 'Dee', x: 30, z: 4 },
+      { type: 'table', name: 'T4', x: 40, z: 0 }, { type: 'person', name: 'Eve', x: 40, z: 3 },
+      { type: 'table', name: 'T5', x: 50, z: 0 }, { type: 'person', name: 'Fay', x: 50, z: 3 },
+      { type: 'box', name: 'N', x: 60, z: -2, scale: [4.6, 1, 0.3] }, { type: 'box', name: 'Sth', x: 60, z: 2, scale: [4.6, 1, 0.3] }, { type: 'box', name: 'W', x: 58, z: 0, scale: [0.3, 1, 4.6] }, { type: 'box', name: 'E', x: 62, z: 0, scale: [0.3, 1, 4.6] }, { type: 'person', name: 'Gil', x: 60, z: 0 },
+      { type: 'person', name: 'Hal', x: 67, z: 0 }, { type: 'person', name: 'Ivy', x: 70, z: -3 } ] });
+    out.ann = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { x: 0, z: -3 }], speed: 1.4, pose: 'walk' });
+    out.annKeys = g('Ann').keys.length; out.annGap = gapTo('Ann', 'Table');
+    out.ben = A.run('set_path', { id: 'Ben', points: [{ t: 0, x: 10, z: 3 }, { x: 10, z: -3 }], speed: 1.4, pose: 'walk' });
+    out.benKeys = g('Ben').keys.length; out.benX = Math.max(...g('Ben').keys.map(k => Math.abs(k.p[0] - 10)));
+    out.cy = A.run('set_path', { id: 'Cy', points: [{ t: 0, x: 20.3, z: 4 }, { to: 'Desk' }], speed: 1.4, pose: 'walk' });
+    { const F = S.footprint(g('Desk').id), e = g('Cy').keys[g('Cy').keys.length - 1].p; out.cyEnd = [c2(e[0]), c2(e[2] - (F.c[1] + F.hd))]; }
+    out.dee = A.run('set_path', { id: 'Dee', points: [{ t: 0, x: 30, z: 4 }, { to: 'T3', side: 'back', gap: 0.4 }], speed: 1.2, pose: 'walk' });
+    { const F = S.footprint(g('T3').id), e = g('Dee').keys[g('Dee').keys.length - 1].p; out.deeEnd = [c2(e[0] - 30), c2((F.c[1] - F.hd) - e[2])]; out.deeGap = gapTo('Dee', 'T3'); out.deeKeys = g('Dee').keys.length; }
+    out.eve = A.run('set_path', { id: 'Eve', points: [{ t: 1, x: 40, z: 3 }, { t: 5, x: 40, z: -3 }], pose: 'walk' });
+    { const ks = g('Eve').keys; out.eveT = [ks[0].t, ks[ks.length - 1].t, ks.length]; out.eveRising = ks.every((k, i) => !i || k.t > ks[i - 1].t); out.eveGap = gapTo('Eve', 'T4'); }
+    out.fay = A.run('set_path', { id: 'Fay', points: [{ t: 0, x: 50, z: 3 }, { x: 50, z: -3 }], speed: 1.4, pose: 'walk', avoid: false });
+    out.fayKeys = g('Fay').keys.length;
+    out.gil = A.run('set_path', { id: 'Gil', points: [{ t: 0, x: 60, z: 0 }, { x: 60, z: 6 }], speed: 1.4, pose: 'walk' });
+    out.gilKeys = g('Gil').keys.length;
+    A.run('set_path', { id: 'Hal', points: [{ t: 0, x: 67, z: 0 }, { x: 73, z: 0 }], speed: 1.4, pose: 'walk' });
+    out.ivy = A.run('set_path', { id: 'Ivy', points: [{ t: 0, x: 70, z: -3 }, { x: 70, z: 3 }], speed: 1.4, pose: 'walk' });
+    A.run('add_items', { items: [
+      { type: 'person', name: 'Kim', x: 90, z: 0 }, { type: 'person', name: 'Jo', x: 100, z: -3 },
+      { type: 'box', name: 'Sofa', x: 120, z: 0, scale: [2, 0.9, 0.9] }, { type: 'person', name: 'Lou', x: 120, z: 0 },
+      { type: 'stairs', name: 'Steps', x: 140, z: 0 }, { type: 'person', name: 'Mo', x: 140, z: 3 },
+      { type: 'car', name: 'Van', x: 160, z: 0, turn: 90 }, { type: 'person', name: 'Nia', x: 160, z: 3 },
+      { type: 'box', name: 'Crate', x: 180, z: 0 }, { type: 'box', name: 'Ball', x: 180, z: 3, scale: [0.3, 0.3, 0.3] } ] });
+    /* a runner passing between two far keys still counts as someone moving close by */
+    A.run('set_path', { id: 'Kim', points: [{ t: 0, x: 90, z: 0 }, { t: 4, x: 110, z: 0 }], pose: 'run' });
+    out.jo = A.run('set_path', { id: 'Jo', points: [{ t: 0, x: 100, z: -3 }, { t: 4, x: 100, z: 3 }], pose: 'walk' });
+    out.lou = A.run('set_path', { id: 'Lou', points: [{ t: 0, x: 120, z: 0 }, { x: 120, z: -3 }], speed: 1.2, pose: 'walk' });
+    out.louKeys = g('Lou').keys.length; out.louGap = (() => { const F = S.footprint(g('Sofa').id), ks = g('Lou').keys; return Math.min(...ks.slice(2).map(k => Math.max(Math.abs(k.p[0] - F.c[0]) - F.hw, Math.abs(k.p[2] - F.c[1]) - F.hd))); })();
+    out.mo = A.run('set_path', { id: 'Mo', points: [{ t: 0, x: 140, z: 3 }, { x: 140, z: -3 }], speed: 1.2, pose: 'walk' });
+    out.moKeys = g('Mo').keys.length;
+    A.run('set_path', { id: 'Van', points: [{ t: 8, x: 160, z: 0 }, { t: 10, x: 170, z: 0 }] });
+    out.nia = A.run('set_path', { id: 'Nia', points: [{ t: 0, x: 160, z: 3 }, { t: 5, x: 160, z: -3 }], pose: 'walk' });
+    out.ball = A.run('set_path', { id: 'Ball', points: [{ t: 0, x: 180, z: 3 }, { t: 3, x: 180, z: -3 }] });
+    out.table = A.run('set_path', { id: 'Table', points: [{ t: 0, x: 0, z: 0 }, { t: 3, x: 1, z: 0 }] });
+    A.finish(); out.steps = S.history.at - h0;
+    const snap = JSON.stringify(S.state.objects);
+    out.both = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { t: 2, to: 'Table', x: 1 }] });
+    out.self = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { t: 2, to: 'Ann' }] });
+    out.on = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { t: 2, to: 'Table', side: 'on' }] });
+    out.offset = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { t: 2, to: 'Table', offset: 1 }] });
+    out.lone = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { t: 2, x: 0, z: 1, side: 'back' }] });
+    out.avoidBad = A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 0, z: 3 }, { t: 2, x: 0, z: 1 }], avoid: 'yes' });
+    out.same = JSON.stringify(S.state.objects) === snap;
+    return out;
+  });
+  ok(r.ann.ok && /goes round Table/.test(r.ann.text) && r.annKeys > 2 && r.annGap >= 0.2 && !/Still touches/.test(r.ann.text), 'Ann walks round the table, clear of it all the way: ' + JSON.stringify([r.annKeys, r.annGap, r.ann.text]));
+  ok(r.ben.ok && r.benKeys === 2 && r.benX < 0.01 && !/goes round|touches/.test(r.ben.text), 'Ben walks straight through the doorway (its posts block, the opening does not): ' + JSON.stringify([r.benKeys, r.benX, r.ben.text]));
+  ok(r.cy.ok && Math.abs(r.cyEnd[0] - 20.3) <= 0.05 && r.cyEnd[1] >= 0.45 && r.cyEnd[1] <= 0.6 && /point 2 by Desk/.test(r.cy.text), 'to the desk stops at its near side, 0.3 m clear: ' + JSON.stringify([r.cyEnd, r.cy.text]));
+  ok(r.dee.ok && Math.abs(r.deeEnd[0]) <= 0.05 && r.deeEnd[1] >= 0.5 && r.deeEnd[1] <= 0.6 && r.deeKeys > 2 && r.deeGap >= 0.2 && /behind T3/.test(r.dee.text), 'to the back of the table goes round it to the far side: ' + JSON.stringify([r.deeEnd, r.deeKeys, r.deeGap, r.dee.text]));
+  ok(r.eve.ok && r.eveT[0] === 1 && r.eveT[1] === 5 && r.eveT[2] > 2 && r.eveRising && r.eveGap >= 0.2, 'a timed walk keeps its first and last times, corners timed in between: ' + JSON.stringify([r.eveT, r.eveRising, r.eveGap, r.eve.text]));
+  ok(r.fay.ok && r.fayKeys === 2 && /It goes through: T5/.test(r.fay.text), 'avoid false goes straight through and says so: ' + JSON.stringify([r.fayKeys, r.fay.text]));
+  ok(r.gil.ok && r.gilKeys === 2 && /No way round from point 1 to 2/.test(r.gil.text), 'closed in: the leg stays straight and says so: ' + JSON.stringify([r.gilKeys, r.gil.text]));
+  ok(r.ivy.ok && /Passes close to something moving: Hal/.test(r.ivy.text), 'two walks crossing at the same moment are reported: ' + r.ivy.text);
+  ok(r.jo.ok && /Passes close to something moving: Kim/.test(r.jo.text), 'a runner crossing between two far keys is reported: ' + r.jo.text);
+  ok(r.lou.ok && /Point 1 is inside Sofa, so the walk steps straight out/.test(r.lou.text) && r.louKeys > 3 && r.louGap >= 0.2 && !/Still touches/.test(r.lou.text), 'getting up inside a sofa steps out to the front and goes round it: ' + JSON.stringify([r.louKeys, r.louGap, r.lou.text]));
+  ok(r.mo.ok && r.moKeys === 2 && !/goes round/.test(r.mo.text), 'people walk over stairs, not round them: ' + JSON.stringify([r.moKeys, r.mo.text]));
+  ok(r.nia.ok && /goes round Van/.test(r.nia.text), 'a van that waits until after the walk is walked round: ' + r.nia.text);
+  ok(r.ball.ok && /It goes through: Crate/.test(r.ball.text) && /give avoid true/.test(r.ball.text), 'a thing (not a person) goes straight by default and is told how to go round: ' + r.ball.text);
+  ok(r.table.ok && /Ann's path went round Table where it stood/.test(r.table.text), 'moving an item an earlier path went round says so: ' + r.table.text);
+  ok(r.steps === 1, 'one undo step: ' + r.steps);
+  ok(!r.both.ok && /not both/.test(r.both.text) && !r.self.ok && /itself/.test(r.self.text) && !r.on.ok && /not on it/.test(r.on.text) && !r.offset.ok && /offset goes with side/.test(r.offset.text) && !r.lone.ok && /goes with to/.test(r.lone.text) && !r.avoidBad.ok && /avoid is true or false/.test(r.avoidBad.text) && r.same,
+    'refusals change nothing: ' + JSON.stringify([r.both.text, r.self.text, r.on.text, r.offset.text, r.lone.text, r.avoidBad.text, r.same]));
+  noErrors(p);
+});
+
+check('AI look_from_above: a plan of the set from above (a person orange where they stand at the moment asked, the camera red, a table pale, the paths drawn), an area zooms in, bad input draws nothing; it changes nothing and makes no undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('set_scene', { duration: 6 });
+    A.run('set_camera', { position: [0, 1.6, 8], aim: [0, 1, 0], lens: 35 });
+    A.run('add_items', { items: [{ type: 'table', name: 'Table', x: 0, z: 0 }, { type: 'person', name: 'Ann', x: 3, z: 1 }, { type: 'car', name: 'Cab', x: -6, z: -3, turn: 90 }] });
+    A.run('set_path', { id: 'Ann', points: [{ t: 0, x: 3, z: 1 }, { t: 4, x: 3, z: -3 }], pose: 'walk' });
+    A.finish(); const h0 = S.history.at, snap = JSON.stringify(S.state);
+    const px = async (res, x, z) => {
+      const m = res.text.match(/x from (-?[\d.]+) to (-?[\d.]+) and z from (-?[\d.]+) to (-?[\d.]+) m/), sz = res.text.match(/\((\d+) x (\d+)\)/);
+      const [x0, x1, z0] = [+m[1], +m[2], +m[3]], w = +sz[1], k = (w - 28) / (x1 - x0);
+      const img = res.content.find(b => b.type === 'image'), im = new Image(); im.src = 'data:image/jpeg;base64,' + img.source.data; await im.decode();
+      const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+      return Array.from(g.getImageData(Math.round(28 + (x - x0) * k), Math.round(28 + (z - z0) * k), 1, 1).data.slice(0, 3));
+    };
+    out.all = A.run('look_from_above', {});
+    out.annAt0 = await px(out.all, 3, 1); out.cam = await px(out.all, 0, 8); out.table = await px(out.all, 0.3, 0.2); out.dot = await px(out.all, 3, -3); out.wedge = await px(out.all, 0.4, 2.5); out.off = await px(out.all, -3.6, 6.4);
+    const at2 = A.run('look_from_above', { t: 2 }); out.annAt2 = await px(at2, 3, -1); out.at2 = at2.text.slice(0, 40);
+    out.zoom = A.run('look_from_above', { area: [-2, -2, 4, 2] }); out.zoomArea = (out.zoom.text.match(/x from .*? m\./) || [''])[0]; out.cut = /outside this area/.test(out.zoom.text);
+    out.bad = [A.run('look_from_above', { t: 99 }), A.run('look_from_above', { area: [0, 0, 1, 1] }), A.run('look_from_above', { paths: 'no' })].map(x => [x.ok, x.text]);
+    out.same = JSON.stringify(S.state) === snap; out.steps = S.history.at - h0;
+    out.kinds = [out.all.ok, out.all.changed, out.all.content.length, out.all.content[1].source.media_type];
+    out.noPaths = A.run('look_from_above', { paths: false }).text;
+    /* straight down from 8 m: the frame's rectangle on the floor (16:9, 35 mm: about 4.1 m by 2.3 m each side of the middle); straight up: no floor */
+    A.run('set_camera', { position: [0, 8, 0], aim: [0, 0, 0.01], lens: 35 });
+    out.down = A.run('look_from_above', {}); out.inRect = await px(out.down, -3, 1.5); out.outRect = await px(out.down, -3, 3.6);
+    A.run('set_camera', { position: [0, 0.4, 0], aim: [0, 6, 0.01], lens: 35 });
+    out.upText = A.run('look_from_above', {}).text;
+    delete out.all.content; delete out.zoom.content; delete out.down.content;
+    return out;
+  });
+  const orange = c => c[0] > 190 && c[1] > 110 && c[1] < 200 && c[2] < 110, red = c => c[0] > 180 && c[1] < 110 && c[2] < 110;
+  ok(r.kinds[0] && !r.kinds[1] && r.kinds[2] === 2 && r.kinds[3] === 'image/jpeg' && /\+X is right, \+Z is down/.test(r.all.text) && /Dashed blue lines are paths/.test(r.all.text), 'a picture with its key: ' + JSON.stringify([r.kinds, r.all.text]));
+  ok(orange(r.annAt0) && red(r.cam) && r.table[0] > 70 && r.table[0] < 140, 'Ann is orange where she stands, the camera red, the table pale: ' + JSON.stringify([r.annAt0, r.cam, r.table]));
+  ok(r.dot[2] > 180 && r.dot[1] > 160 && r.dot[0] < 170 && r.wedge[0] > r.wedge[1] + 12 && !(r.off[0] > r.off[1] + 12), 'the last point of her path is a blue dot, the view of the camera is tinted red and the floor outside it is not: ' + JSON.stringify([r.dot, r.wedge, r.off]));
+  ok(orange(r.annAt2) && /at 2 s/.test(r.at2), 'at 2 s Ann is drawn where she has walked to: ' + JSON.stringify([r.annAt2, r.at2]));
+  ok(r.zoom.ok && /x from -2 to 4 and z from -2 to 2 m/.test(r.zoomArea) && r.cut, 'an area zooms in and says some items are outside it: ' + JSON.stringify([r.zoomArea, r.cut]));
+  ok(r.bad.every(x => !x[0] && /Nothing was drawn/.test(x[1])), 'bad input draws nothing: ' + JSON.stringify(r.bad));
+  ok(!/Dashed blue|dotted red/.test(r.noPaths), 'paths false: no path words: ' + r.noPaths);
+  ok(r.inRect[0] > r.inRect[1] + 12 && !(r.outRect[0] > r.outRect[1] + 12) && /floor its frame takes in/.test(r.down.text) && /sees no floor/.test(r.upText), 'looking straight down shows the frame on the floor, looking up shows none: ' + JSON.stringify([r.inRect, r.outRect, r.upText]));
+  ok(r.same && r.steps === 0, 'it changes nothing: ' + JSON.stringify([r.same, r.steps]));
   noErrors(p);
 });

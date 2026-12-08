@@ -6,7 +6,11 @@
 const V3 = d => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: d });
 const V2 = d => ({ type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: d });
 const COLOR = { type: 'string', description: 'Colour as #rrggbb' };
-const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', properties: { t: { type: 'number', description: 'Seconds from the start of the shot. With speed, on the first point only.' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' } }, required: ['x', 'z'] } };
+const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', properties: { t: { type: 'number', description: 'Seconds from the start of the shot. With speed, on the first point only.' }, x: { type: 'number' }, z: { type: 'number' }, y: { type: 'number' }, turn: { type: 'number' },
+  to: { type: 'string', description: 'Instead of x and z: an item (id or name) it walks to; it stops gap clear of it, on the side given or the nearest side. A to point with side mid-path is a waypoint (round the back of the table).' },
+  side: { type: 'string', description: 'With to: which side of that item, as next_to takes it (front, back, left, right, the diagonals, screen-left, screen-right, nearer, farther).' },
+  gap: { type: 'number', description: 'With to: clear metres from its edge (default 0.3).' }, offset: { type: 'number', description: 'With to and side: metres along that side.' } } } };
+const PATH_AVOID = { type: 'boolean', description: 'Route each leg round the items that stay still (furniture, parked cars, people standing), adding corner points. Default true for people, false for vehicles and other items.' };
 const PATH_SPEED = { type: 'number', description: 'Metres a second: one steady speed, and ShotRef works out every time from the distances (a walk 1.4, a stroll 0.8, a run 3 to 6, a car 8 to 14, a chase up to 30). Give t on the first point only.' };
 
 /* the fields an item can be given when it is added or changed */
@@ -85,6 +89,11 @@ export const AI_TOOLS = [
     input_schema: { type: 'object', properties: { t: { type: 'number' }, with_photo: { type: 'string', enum: ['none', 'overlay', 'side'] }, photo_number: { type: 'integer', minimum: 1 }, strip: { type: 'boolean' }, thorough: { type: 'boolean' } }, additionalProperties: false },
   },
   {
+    name: 'look_from_above',
+    description: 'See the set from straight above as a plan: a metre grid with numbers, every item\'s footprint with its name (people as circles with a tick where they face), the camera and the floor it sees, and the paths of everything that moves, with times. Quick and cheap, and not one of your looks: use it to check a layout, spacing, who stands where, and paths round furniture before you look through the camera. t: the moment (default 0 s). area: [x0, z0, x1, z1] in metres to zoom in (default: everything). paths false leaves the paths out. At most 6 per answer.',
+    input_schema: { type: 'object', properties: { t: { type: 'number' }, area: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 }, paths: { type: 'boolean' } }, additionalProperties: false },
+  },
+  {
     name: 'add_items',
     description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model, or one of the person\'s My models (model_id my:..., listed in the scene text). People face +Z at turn 0. Place each by x and z, or by another item (next_to with side, gap and facing, or between): ShotRef measures both and answers with where it landed. Or give arrange to place them all as a row, grid, ring or crowd. Returns the new ids, and any footprints that overlap.',
     input_schema: {
@@ -132,7 +141,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed }, one per person or item, all in one call.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid }, one per person or item, all in one call.',
     input_schema: {
       type: 'object',
       properties: {
@@ -140,8 +149,8 @@ export const AI_TOOLS = [
         points: PATH_POINTS,
         pose: { type: 'string', description: 'People only: the pose while moving, usually walk or run.' },
         even_pace: { type: 'boolean', description: 'People only: one steady speed between points (default true).' },
-        speed: PATH_SPEED,
-        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' }, speed: PATH_SPEED }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
+        speed: PATH_SPEED, avoid: PATH_AVOID,
+        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' }, speed: PATH_SPEED, avoid: PATH_AVOID }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
       },
     },
   },

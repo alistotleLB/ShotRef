@@ -1,4 +1,4 @@
-/* Runs the AI assistant's building actions (tools.js) against the scene. Imports only kits.js and arrange.js (pure): main.js hands in `host`.
+/* Runs the AI assistant's building actions (tools.js) against the scene. Imports only kits.js, arrange.js and route.js (pure): main.js hands in `host`.
  * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
  *
  *   const eng = createEngine(host)
@@ -30,10 +30,11 @@
  *         open(t) -> error text | null (that take's scene on screen; the answer's shot pin follows), rename(t, name), unsaved() -> what of the
  *         person's typing a switch would drop | null },
  *         pictures: { count(), still() (Still mode on), take(t|null, index|null) -> { n, t } (a new picture, or picture index replaced) },
- *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below),
+ *         lookThrough(t, mode) / lookStrip(thorough) (the camera's picture, see look below), plan(t, area, paths) (the set from above, see plan below),
  *         angleShots([pose + name]) -> [{ jpeg, people }] (each proposed angle's picture at the playhead, see suggest below), time(),
- *         footprint(o) -> { c: [x, z], yaw, hw, hd, ox, oz, y0, y1 } (where it is at 0 s, after commitViews(); see arrange.js), camAt() -> { p, tg }
- *         (the camera at 0 s in the world), LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
+ *         footprint(o, t = 0) -> { c: [x, z], yaw, hw, hd, ox, oz, y0, y1 } (where it is at 0 s or t, after commitViews(); see arrange.js; give t only as a number), camAt() -> { p, tg }
+ *         (the camera at 0 s in the world), obstacles(o, below, t) -> [footprint] (what it blocks at t for a walker whose head is at below: part by part
+ *         for custom models; route.js), LENS: [min, max] mm, LAG_MAX, NATURAL_MAX, reseatSpot(o, fn) / seatsOf(o) / reseatRiders(car, was) (an edit that moves a mount spot or
  *         a car's seats takes the camera on it and the riders along, as the panel does),
  *         rig: { isMountable(o), spotOf(o) -> 'eyes'|'dash'|'top'|null, mountOn(o) -> { sp, had } (the camera on o's spot), ride(id|null) (rides
  *         along from where it is, or is freed), mounted(), subject(), keep(fn) (fn changes the subject, follow or mount; the camera stays put in
@@ -42,6 +43,7 @@
  */
 import { normalizeKit, kitSize } from '../kits.js';
 import * as ARR from './arrange.js';
+import * as ROUTE from './route.js';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const fin = v => typeof v === 'number' && Number.isFinite(v);
@@ -229,11 +231,14 @@ export function createEngine(host) {
     return mv[1] + ' from the camera as it is now, ' + fmt(plan.keys[0].t) + ' to ' + fmt(plan.keys[plan.keys.length - 1].t) + ' s (' + plan.keys.length + ' keys, strength ' + fmt(amt) + ')' + (s0 ? ', keeping ' + s0.name + ' in frame' + (c.follow && !m ? ' and following them' : '') : '') + (m ? (leaves ? '. It travels off its spot on ' + m.name + ', so it may then ride along with them from where it is (only pans, tilts and zooms stay on the spot)' : ', still mounted on ' + m.name) : '') + '.' + lagNote();
   }
 
-  /* one path (set_path): an item moves through timed points in world terms; an empty list removes its path */
-  function onePath({ id, points, pose, even_pace, speed }) {
+  /* one path (set_path): an item moves through timed points in world terms; an empty list removes its path. A point may give to (an item:
+     it walks there and stops clear of it, by the side given or the nearest), and people's legs go round still items (avoid; src/ai/route.js;
+     design docs/superpowers/specs/2026-12-08-ai-paths-round-furniture-design.md) */
+  function onePath({ id, points, pose, even_pace, speed, avoid }) {
     const o = find(id);
     if (o.locked) bad(o.name + ' is locked by the user.');
     if (!Array.isArray(points)) bad('points must be a list.');
+    if (avoid != null && typeof avoid !== 'boolean') bad('avoid is true or false.');
     if (points.length) standUp(o); /* a path gets a seated person up first */
     const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
     if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return { name: o.name, say: o.name + ' stays in place', text: o.name + ' stays still now.' }; }
@@ -242,20 +247,83 @@ export function createEngine(host) {
     if (paced && (!fin(speed) || speed <= 0)) bad('speed is metres a second, more than 0.');
     if (paced && points.length < 2) bad('speed needs at least two points.');
     if (paced && o.parent) bad(o.name + ' rides with another item: give each point its t instead of speed.');
+    const routeOn = avoid != null ? avoid : o.type === 'person' && !o.parent; /* a rider's path is in its carrier's terms: not routed */
+    if (routeOn && o.parent && avoid === true) bad(o.name + ' rides with another item, so its path is not routed: give avoid false or leave it out.');
     let pts = points.map((q, i) => {
-      if (!isObj(q)) bad('Each point needs t (seconds), x and z.');
+      if (!isObj(q)) bad('Each point needs t (seconds), and x and z or to (an item).');
       if (paced && i && q.t != null) bad('With speed, give t on the first point only (when it sets off); the others are worked out from the speed.');
       const t = paced ? (i ? 0 : fin(q.t) ? q.t : 0) : q.t;
-      if (!fin(t)) bad('Each point needs t (seconds), x and z (or give speed, and t on the first point only).');
+      if (!fin(t)) bad('Each point needs t (seconds), and x and z or to (an item) (or give speed, and t on the first point only).');
       if (t < 0 || t > end + 1e-6) bad('t must be between 0 and the shot length (' + fmt(end) + ' s). Use set_scene to make the shot longer.');
-      return { t: Math.round(t * fps) / fps, p: place(q.x, q.z, fin(q.y) ? q.y : w0.p[1]), turn: q.turn };
+      if (q.to != null && (q.x != null || q.z != null)) bad('Point ' + (i + 1) + ': give x and z, or to (an item), not both.');
+      if (q.to == null) for (const k of ['side', 'gap', 'offset']) if (q[k] != null) bad('Point ' + (i + 1) + ': ' + k + ' goes with to (the item it walks to).');
+      return { t: Math.round(t * fps) / fps, q, n: i + 1 };
     });
+    if (!paced) pts = pts.sort((a, b) => a.t - b.t);
+    /* the points in walking order: a to point is measured from the one before it (the first from where it stands at 0 s) */
+    let prev = [w0.p[0], w0.p[2]];
+    const tos = [];
+    pts = pts.map(({ t, q, n }) => {
+      let x = q.x, z = q.z;
+      if (q.to != null) { const at = walkTo(o, q, prev, n, paced ? 0 : t); x = at.x; z = at.z; tos.push('point ' + n + ' ' + at.words); }
+      const p = place(x, z, fin(q.y) ? q.y : w0.p[1]); prev = [p[0], p[2]];
+      return { t, p, turn: q.turn };
+    });
+    for (let i = 1; i < pts.length; i++) if (!paced && pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
+    /* round the still items: corner points between the given ones */
+    /* a path set earlier in this answer that went round this item, where it stood: it is out of date now */
+    const stale = points.length > 1 ? [...routedRound].filter(([w, ids]) => w !== o.id && ids.has(o.id)).map(([w]) => S().objects.find(x => x.id === w)).filter(Boolean).map(x => x.name) : [];
+    routedRound.delete(o.id);
+    const win = [pts[0].t, paced ? host.duration() : pts[pts.length - 1].t];
+    const walk = pts.length > 1 ? walkSpace(o, w0, win) : null, notes = [];
+    if (walk && routeOn) {
+      const around = new Set(), out = [pts[0]], roundIds = new Set(), name = k => walk.obs[k].o.name;
+      const said = (k, p) => walk.skip.some(x => x.k === k && x.p[0] === p[0] && x.p[1] === p[1]);
+      for (let i = 1; i < pts.length; i++) {
+        const A = pts[i - 1], B = pts[i], a = [A.p[0], A.p[2]], b = [B.p[0], B.p[2]], leg = legRoute(walk, a, b);
+        /* a point closer to an item than the walk's clearance: walked round as close as the point allows, and touching it near that point is
+           not reported (elsewhere on the walk it still is); a point inside the item itself: the walk steps straight out of (or into) it */
+        for (const [k, p, r] of leg.near) if (!said(k, p)) walk.skip.push({ k, p, r });
+        const atB = (list) => [...new Set(list.filter(([k, p]) => p === b).map(([k]) => name(k)))].filter(nm => !walk.against.has(nm + ' ' + (i + 1)));
+        const atA = (list) => i === 1 ? [...new Set(list.filter(([k, p]) => p === a).map(([k]) => name(k)))] : [];
+        const tightB = atB(leg.tight), inB = atB(leg.inn), tightA = atA(leg.tight), inA = atA(leg.inn);
+        [...tightB, ...inB].forEach(nm => walk.against.add(nm + ' ' + (i + 1)));
+        if (tightA.length) notes.push('Point 1 is right against ' + listNames(tightA) + ', so the walk sets off close by ' + (tightA.length > 1 ? 'them' : 'it') + '.');
+        if (inA.length) notes.push('Point 1 is inside ' + listNames(inA) + ', so the walk steps straight out of ' + (inA.length > 1 ? 'them' : 'it') + ' first.');
+        if (tightB.length) notes.push('Point ' + (i + 1) + ' is right against ' + listNames(tightB) + ', so the walk passes close by ' + (tightB.length > 1 ? 'them' : 'it') + ' there.');
+        if (inB.length) notes.push('Point ' + (i + 1) + ' is inside ' + listNames(inB) + ', so the walk steps straight into ' + (inB.length > 1 ? 'them' : 'it') + ' at the end (move the point off if it should not end there).');
+        if (leg.blocked) notes.push('No way round from point ' + i + ' to ' + (i + 1) + ' (closed in), so that leg goes straight.');
+        const res = leg;
+        let mids = res.pts.slice(1, -1);
+        if (mids.length) {
+          const L = [0]; for (let k = 1; k < res.pts.length; k++) L.push(L[k - 1] + Math.hypot(res.pts[k][0] - res.pts[k - 1][0], res.pts[k][1] - res.pts[k - 1][1]));
+          const tot = L[L.length - 1], straight = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          let ts = mids.map(() => 0);
+          if (!paced) {
+            if (Math.round((B.t - A.t) * fps) < mids.length + 1) { notes.push('Point ' + i + ' to ' + (i + 1) + ' is too quick to go round ' + listNames([...new Set(res.around.map(k => walk.obs[k].o.name))]) + ', so it goes straight: give it more time.'); mids = []; }
+            else {
+              let last = A.t;
+              ts = mids.map((m, k) => { const raw = A.t + (B.t - A.t) * L[k + 1] / tot, hi = B.t - (mids.length - k) / fps; last = Math.min(hi, Math.max(Math.round(raw * fps) / fps, last + 1 / fps)); return last; });
+              if (tot - straight > 0.25 * straight && tot - straight > 0.3) notes.push('Point ' + i + ' to ' + (i + 1) + ' is ' + Math.round((tot / straight - 1) * 100) + '% longer round the furniture in the same time, so it goes faster there (give speed, or more time).');
+            }
+          }
+          if (mids.length) res.around.forEach(k => { around.add(name(k)); roundIds.add(walk.obs[k].o.id); });
+          mids.forEach((m, k) => { const f = L[k + 1] / tot; out.push({ t: ts[k], p: [m[0], A.p[1] + (B.p[1] - A.p[1]) * f, m[1]], turn: undefined }); });
+        }
+        out.push(B);
+      }
+      if (out.length > 80) bad('Going round everything takes ' + out.length + ' points, more than 80: split the walk into fewer legs, or give avoid false and points of your own.');
+      pts = out;
+      if (around.size) notes.unshift('It goes round ' + listNames([...around]) + '.');
+      if (roundIds.size) routedRound.set(o.id, roundIds);
+    }
+    if (stale.length) notes.push(listNames(stale) + "'s path went round " + o.name + ' where ' + (o.type === 'person' ? 'they stood' : 'it stood') + ': set ' + (stale.length > 1 ? 'those paths' : 'that path') + ' again (or give every path in one paths list).');
     if (paced) { /* first times from straight-line distances; retime() below measures the curve and sets the real ones */
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1].p, b = pts[i].p, d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
         pts[i].t = Math.max(Math.round((pts[i - 1].t + d / speed) * fps) / fps, pts[i - 1].t + 1 / fps);
       }
-    } else pts = pts.sort((a, b) => a.t - b.t);
+    }
     for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
     const r0 = w0.r;
     o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
@@ -270,9 +338,134 @@ export function createEngine(host) {
       /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
       if (host.isVehicle(o) && points.length > 1) o.opts.faceTravel = !points.some(q => isObj(q) && fin(q.turn)); /* one point only parks it: a hand-set heading stays */
     }
-    if (paced) { const said = retime(o, speed); o.keys.forEach((k, i) => { pts[i].t = k.t; }); dirty = true; const r = { name: o.name, say: o.name + ' moves at ' + fmt(r4(clamp(speed, 0.3, host.isVehicle(o) ? 30 : 8))) + ' m/s, ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ': ' + said + '.' }; return r; }
+    let said = null;
+    if (paced) { said = retime(o, speed); o.keys.forEach((k, i) => { pts[i].t = k.t; }); }
     dirty = true;
-    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks', walkcarry: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s', text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' };
+    /* in a call with many paths, the measuring waits until every path is in place (pathBatch), so the order of the list doesn't matter */
+    if (walk && pathBatch) pathBatch.later.push(() => [o.name, walkReport(o, walk, routeOn)]);
+    const extra = (tos.length ? ' Measured: ' + tos.join('; ') + '.' : '') + (notes.length ? ' ' + notes.join(' ') : '') + (walk && !pathBatch ? walkReport(o, walk, routeOn) : '');
+    const round = walk && routeOn && /^It goes round/.test(notes[0] || '') ? ', round ' + notes[0].slice(14, -1) : '';
+    if (paced) return { name: o.name, say: o.name + ' moves at ' + fmt(r4(clamp(speed, 0.3, host.isVehicle(o) ? 30 : 8))) + ' m/s, ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ': ' + said + '.' + extra };
+    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks', walkcarry: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' + extra };
+  }
+  /* two items tied together: one rides with the other (at any depth), or one sits in or on the other */
+  const carriers = o => { const ids = new Set(); let q = o, n = 0; while (q && q.parent && n++ < 20) { ids.add(q.parent); q = S().objects.find(x => x.id === q.parent); } return ids; };
+  /* a rides with b (at any depth) or sits in or on it */
+  const ridesOn = (a, b) => carriers(a).has(b.id) || !!(a.opts && a.opts.seated === b.id);
+  function tiedTo(a, b) { return ridesOn(a, b) || ridesOn(b, a); }
+  /* an item that stays put (all shot, or over win [from, to]): its place at each key of its own and of what it rides with, and at five
+     even moments */
+  function stays(x, win) {
+    if ((!x.keys || x.keys.length < 2) && !x.parent) return true;
+    const d = host.duration(), w = win || [0, d], t0 = clamp(w[0], 0, d), t1 = clamp(w[1], t0, d), p0 = host.worldPose(x, t0).p, ts = [1, 2, 3, 4, 5].map(k => t0 + (t1 - t0) * k / 5);
+    for (let q = x, n = 0; q && n < 20; q = q.parent ? S().objects.find(y => y.id === q.parent) : null, n++) for (const k of q.keys || []) if (k.t > t0 && k.t < t1) ts.push(k.t);
+    for (const t of ts) { const p = host.worldPose(x, t).p; if (Math.hypot(p[0] - p0[0], p[2] - p0[2]) > 0.05) return false; }
+    return true;
+  }
+  /* a point a walk goes to: by an item's side (next_to's words and sums), or the nearest spot round it from the point before, gap clear */
+  function walkTo(o, q, from, n, t) { /* t: when it gets there (a timed point), so a moving item is met where it is then */
+    const ref = find(q.to, 'item to walk to');
+    if (ref === o) bad('Point ' + n + ': ' + o.name + ' cannot walk to itself.');
+    if (tiedTo(o, ref)) bad('Point ' + n + ': ' + o.name + ' rides with or sits in ' + ref.name + ', so it cannot walk to it.');
+    const gap = dist(q.gap, 'gap', 0, 20), off = dist(q.offset, 'offset', -50, 50);
+    host.commitViews();
+    const F = host.footprint(ref, t), me = fpOf(o), g = gap == null ? 0.3 : gap, then = stays(ref) ? '' : ' (where ' + ref.name + ' is at ' + fmt(t) + ' s: it moves)';
+    if (q.side != null) {
+      const side = typeof q.side === 'string' ? q.side.trim().toLowerCase() : bad('Point ' + n + ': side is a word such as front, back or screen-left.');
+      if (side === 'on') bad('Point ' + n + ': a walk stops beside an item, not on it.');
+      const r = ARR.placeBy({ item: me, yaw0: me.yaw, face: null, cam: cam0(), ref: F, side, gap: g, offset: off || 0 });
+      if (r.err) bad('Point ' + n + ': ' + r.err + '.');
+      return { x: r.p[0], z: r.p[1], words: SIDE_WORDS[side] + ' ' + ref.name + then + ' at ' + fmt(r4(r.p[0])) + ', ' + fmt(r4(r.p[1])) };
+    }
+    if (off) bad('Point ' + n + ': offset goes with side.');
+    const pt = ROUTE.nearestAround(ROUTE.grow(F, g + Math.max(me.hw, me.hd)), from), p = ARR.originOf(me, me.yaw, pt);
+    return { x: p[0], z: p[1], words: 'by ' + ref.name + then + ' at ' + fmt(r4(p[0])) + ', ' + fmt(r4(p[1])) };
+  }
+  /* the still items a walk must keep clear of (grown by its half width and a clearance), and who else moves in the shot */
+  const CLEAR = 0.15, WALK_ON = new Set(['plane', 'road', 'stairs']);
+  const routedRound = new Map(); /* this answer: a walker's id -> the ids of the items its path went round (told when one of those moves later) */
+  let pathBatch = null; /* set_path with paths: { ids (the items given paths in this call), later (their measuring), cache } */
+  function walkSpace(o, w0, win) { /* win: [from, to] seconds the walk takes (an item standing still then is in the way, even if it moves later) */
+    host.commitViews();
+    const me = fpOf(o), rad = o.type === 'person' || host.isVehicle(o) ? me.hw : Math.max(me.hw, me.hd);
+    const head = o.type === 'person' ? w0.p[1] + (o.opts.height || 1.75) * (o.base.s[1] || 1) : w0.p[1] + Math.max(0.3, me.y1 - me.y0);
+    const obs = [], movers = [];
+    for (const x of S().objects) {
+      if (x === o || x.type === 'mark' || x.visible === false || tiedTo(o, x)) continue;
+      if (o.type === 'person' && WALK_ON.has(x.type)) continue; /* people walk on floors, roads and stairs (the ground rule), not round them */
+      const others = pathBatch && pathBatch.ids.has(x.id); /* another path of the same call: it moves (its keys may not be set yet) */
+      if (others || !stays(x, win)) { const F = fpOf(x); movers.push({ o: x, r: x.type === 'person' ? F.hw : Math.hypot(F.hw, F.hd), box: x.type !== 'person' }); continue; }
+      for (const F of (host.obstacles ? host.obstacles(x, head - 0.05, win[0]) : [fpOf(x)])) obs.push({ o: x, F, R: ROUTE.grow(F, rad + CLEAR) });
+    }
+    /* a rider of something else that moves is measured as part of it (a car and its driver are one thing to pass) */
+    const all = movers.slice();
+    return { rad, obs, movers: all.filter(m => !all.some(n => n !== m && ridesOn(m.o, n.o))), skip: [], against: new Set(), cache: pathBatch ? pathBatch.cache : new Map() };
+  }
+  /* one leg a -> b round the still items. An end point inside an item's grown footprint has that item walked round as close as the point
+     allows (its own size at least: tight); an end point inside the item itself (someone getting up from a sofa) steps straight out of it, the
+     shortest way, before going round anything (inn). -> { pts, around, blocked, tight: [[k, p]], inn: [[k, p]], near: [[k, p, r]] } */
+  function legRoute(walk, a, b) {
+    const R = walk.obs.map(x => x.R), tight = [], inn = [], near = [], none = { c: [0, 0], yaw: 0, hw: 0, hd: 0 };
+    walk.obs.forEach((x, k) => {
+      const ia = ROUTE.inside(a, x.R), ib = ROUTE.inside(b, x.R);
+      if (!ia && !ib) return;
+      const r = [walk.rad, walk.rad / 2, 0.02].find(r => !ROUTE.inside(a, ROUTE.grow(x.F, r)) && !ROUTE.inside(b, ROUTE.grow(x.F, r)));
+      if (r != null) { R[k] = ROUTE.grow(x.F, r); if (ia) tight.push([k, a]); if (ib) tight.push([k, b]); return; }
+      const fa = ROUTE.inside(a, x.F), fb = ROUTE.inside(b, x.F);
+      /* both ends inside it (along a bench), or standing on someone (people are not stepped out of): left out of this leg */
+      if (fa && fb || x.o.type === 'person' && (fa || fb)) { R[k] = none; for (const [p, f] of [[a, fa], [b, fb]]) if (f) near.push([k, p, walk.rad + 1]); return; }
+      if (fa) inn.push([k, a]); else if (ia) tight.push([k, a]);
+      if (fb) inn.push([k, b]); else if (ib) tight.push([k, b]);
+      /* an end point inside the clearance but not the item (the other end is inside it): that end keeps its clearance shrunk to fit */
+      if (!fa && ia || !fb && ib) R[k] = none;
+    });
+    /* step out the shortest way, through as many as it stands in (a chair at a table) */
+    const out = p => { for (let n = 0; n < 3; n++) { const k = inn.find(([k]) => ROUTE.inside(p, R[k])); if (!k) break; p = ROUTE.nearestAround(ROUTE.grow(R[k[0]], 0.01), p); } return p; };
+    const a2 = out(a), b2 = out(b), res = ROUTE.route(a2, b2, R);
+    const pts = [a, ...res.pts, b].filter((p, i, l) => !i || Math.hypot(p[0] - l[i - 1][0], p[1] - l[i - 1][1]) > 1e-4);
+    for (const [k, p] of tight) near.push([k, p, walk.rad + 0.2]);
+    for (const [k, p] of inn) near.push([k, p, Math.hypot((p === a ? a2 : b2)[0] - p[0], (p === a ? a2 : b2)[1] - p[1]) + walk.rad]);
+    for (const k of res.skipped) near.push([k, ROUTE.inside(a2, R[k]) ? a2 : b2, walk.rad + 1]);
+    return { pts, around: res.around, blocked: res.blocked, tight, inn, near };
+  }
+  /* the finished path measured through its real curve, every frame (at most 4000 samples): a still item it still touches (but not one a
+     point is right against, near that point), and anyone moving who comes close at the same moment (only those whose keys come near the
+     walk; their places are kept per frame for the call, cache) */
+  function walkReport(o, walk, routed) {
+    const ks = o.keys; if (!ks || ks.length < 2) return '';
+    const fps = host.fps(), t0 = ks[0].t, t1 = ks[ks.length - 1].t, step = Math.max(1 / fps, (t1 - t0) / 4000), touch = new Map(), close = new Map();
+    const body = walk.obs.map((x, k) => ({ o: x.o, k, R: ROUTE.grow(x.F, Math.max(0.01, walk.rad - 0.03)) }));
+    const samples = [];
+    for (let t = t0; t <= t1 + 1e-9; t += step) { const w = host.worldPose(o, t).p; samples.push([t, [w[0], w[2]]]); }
+    const lo = [Math.min(...samples.map(s => s[1][0])), Math.min(...samples.map(s => s[1][1]))], hi = [Math.max(...samples.map(s => s[1][0])), Math.max(...samples.map(s => s[1][1]))];
+    /* only those whose way comes near the walk's box: the boxes of the straight runs between their keys (a run may cross the walk
+       between two far keys); riders always */
+    const movers = walk.movers.filter(m => {
+      if (m.o.parent) return true;
+      const reach = walk.rad + m.r + 3, ps = (m.o.keys || []).map(k => host.worldPose(m.o, k.t).p);
+      return ps.some((q, i) => { const r = ps[i + 1] || q; return Math.max(q[0], r[0]) > lo[0] - reach && Math.min(q[0], r[0]) < hi[0] + reach && Math.max(q[2], r[2]) > lo[1] - reach && Math.min(q[2], r[2]) < hi[1] + reach; });
+    });
+    /* how far apart, edge to edge: a person as a circle, anything else as its footprint then (a car's length counts) */
+    const at = (m, t) => { const f = Math.round(t * fps * 4); let c = walk.cache.get(m.o.id); if (!c) walk.cache.set(m.o.id, c = new Map()); let q = c.get(f); if (!q) { q = m.box ? host.footprint(m.o, t) : host.worldPose(m.o, t).p; c.set(f, q); } return q; };
+    const apart = (m, p, t) => {
+      const q = at(m, t);
+      if (!m.box) return Math.hypot(q[0] - p[0], q[2] - p[1]) - m.r - walk.rad;
+      const s = Math.sin(q.yaw * Math.PI / 180), c = Math.cos(q.yaw * Math.PI / 180), dx = p[0] - q.c[0], dz = p[1] - q.c[1];
+      const lx = Math.abs(dx * c - dz * s) - q.hw, lz = Math.abs(dx * s + dz * c) - q.hd;
+      return (lx > 0 || lz > 0 ? Math.hypot(Math.max(lx, 0), Math.max(lz, 0)) : Math.max(lx, lz)) - walk.rad;
+    };
+    for (const [t, p] of samples) {
+      for (const b of body) if (!touch.has(b.o.name) && ROUTE.inside(p, b.R) && !walk.skip.some(x => x.k === b.k && Math.hypot(p[0] - x.p[0], p[1] - x.p[1]) < x.r)) touch.set(b.o.name, t);
+      for (const m of movers) {
+        const d = apart(m, p, t);
+        if (d < 0.1 && (!close.has(m.o.name) || d < close.get(m.o.name)[0])) close.set(m.o.name, [d, t]);
+      }
+    }
+    let s = '';
+    const how = o.parent ? ' (it rides with another item, so its path is not routed: move the points).' : o.type === 'person' ? ' (leave avoid out, or true, and ShotRef goes round still items).' : ' (give avoid true and ShotRef goes round still items).';
+    if (touch.size) s += ' ' + (routed ? 'Still touches' : 'It goes through') + ': ' + [...touch].slice(0, 6).map(([n, t]) => n + ' at ' + fmt(Math.round(t * 100) / 100) + ' s').join(', ') + (routed ? ' (move a point further off it).' : how);
+    if (close.size) s += ' Passes close to something moving: ' + [...close].slice(0, 4).map(([n, [d, t]]) => n + (d <= 0 ? ' (they meet at ' : ' (' + fmt(Math.round(d * 100) / 100) + ' m apart at ') + fmt(Math.round(t * 100) / 100) + ' s)').join(', ') + ': change a time, or send one round the other.';
+    return s;
   }
   /* one action (add_action): a pose at t, or remove: the action at t taken away (no t: all of them; the starting pose stays) */
   function oneAction({ id, t, pose, remove }) {
@@ -809,7 +1002,17 @@ export function createEngine(host) {
       return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
     },
 
-    set_path({ id, points, pose, even_pace, speed, paths }) { return many(paths, { id, points, pose, even_pace, speed }, 'paths', onePath, 60, 'path'); },
+    set_path({ id, points, pose, even_pace, speed, avoid, paths }) {
+      if (paths == null) return many(paths, { id, points, pose, even_pace, speed, avoid }, 'paths', onePath, 60, 'path');
+      /* many at once: each is routed with the others of the call counted as moving, and measured once all are in place */
+      const ids = new Set(); if (Array.isArray(paths)) for (const e of paths) { try { if (isObj(e) && Array.isArray(e.points) && e.points.length > 1) ids.add(find(e.id).id); } catch (err) { /* named in its own entry's error */ } }
+      pathBatch = { ids, later: [], cache: new Map() };
+      try {
+        const text = many(paths, { id, points, pose, even_pace, speed, avoid }, 'paths', onePath, 60, 'path');
+        const rep = pathBatch.later.map(f => f()).filter(x => x[1]).map(x => x[0] + ':' + x[1]);
+        return text + (rep.length ? ' Measured with every path in place: ' + rep.join(' ') : '');
+      } finally { pathBatch = null; }
+    },
 
     add_action({ id, t, pose, remove, actions }) { return many(actions, { id, t, pose, remove }, 'actions', oneAction, 120, 'action'); },
 
@@ -1230,6 +1433,23 @@ export function createEngine(host) {
     return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.jpeg } }] };
   }
 
+  /* the set from above (host.plan, a plain 2D map, no 3D render): read-only, cheap, not a look. A bad input changes nothing */
+  function plan({ t, area, paths }) {
+    const no = msg => ({ ok: false, text: msg + ' Nothing was drawn.', why: msg, changed: false });
+    if (!host.plan) return no('The plan from above is not available here.');
+    if (t != null && (!fin(t) || t < 0 || t > host.duration() + 1e-6)) return no('t must be between 0 and the shot length (' + fmt(host.duration()) + ' s).');
+    if (area != null && !(Array.isArray(area) && area.length === 4 && area.every(v => fin(v) && Math.abs(v) <= REACH) && area[2] - area[0] >= 2 && area[3] - area[1] >= 2 && area[2] - area[0] <= 200 && area[3] - area[1] <= 200)) return no('area is [x0, z0, x1, z1] in metres: x1 at least 2 more than x0, z1 at least 2 more than z0, 200 m across at most.');
+    if (paths != null && typeof paths !== 'boolean') return no('paths is true or false.');
+    let m;
+    try { if (dirty) host.show(); m = host.plan(t == null ? null : t, area || null, paths !== false); }
+    catch (e) { console.error('ShotRef AI: look_from_above failed', e); return { ok: false, text: 'Could not draw the plan (' + (e && e.message || 'unknown') + ').', say: null, changed: false }; }
+    const [x0, z0, x1, z1] = m.area, every = m.k >= 40 ? 1 : m.k >= 12 ? 5 : m.k >= 6 ? 10 : 20;
+    const text = 'The set from straight above at ' + fmt(m.t) + ' s (' + m.w + ' x ' + m.h + '): x from ' + fmt(x0) + ' to ' + fmt(x1) + ' and z from ' + fmt(z0) + ' to ' + fmt(z1) + ' m. +X is right, +Z is down; grid lines every ' + (m.k >= 12 ? '1 m' : '5 m') + ', numbered every ' + every + ' m along the top and left edges.'
+      + ' People: orange circles, the light tick shows where they face. Vehicles: blue, the tick is the front. Furniture and props: grey (custom models purple), a tick on the front of seats, buildings and models; flat things (roads, rugs, floor tiles, marks): faint. Red: the camera (lens, height)' + (m.seen ? ' and the floor its frame takes in' : ' (it sees no floor from there)') + (m.camMoves ? '; the dotted red line is its move' : '') + '.'
+      + (paths !== false ? ' Dashed blue lines are paths, with dots at their points and times where there is room.' : '') + (m.unnamed && m.unnamed.length ? ' No room to name (x, z): ' + m.unnamed.join(', ') + '.' : '') + (m.cut ? ' Some items (or the camera) lie partly or wholly outside this area.' : '') + ' Not a look: the camera picture is still look_through_camera.';
+    return { ok: true, text, say: null, changed: false, content: [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: m.jpeg } }] };
+  }
+
   /* other ways to cover the shot: 2 to 4 still camera angles at the playhead, each pictured, shown to the person as choices (nothing in the
      scene changes; the popup previews one in the camera picture while pointed at, and its own button adds it as a new shot) */
   function suggest({ angles }) {
@@ -1389,6 +1609,7 @@ export function createEngine(host) {
       if (name === 'check_shot') return checkShot();
       if (name === 'try_cameras') return tryCameras(isObj(input) ? input : {});
       if (name === 'get_prompt') return getPrompt();
+      if (name === 'look_from_above') return plan(isObj(input) ? input : {});
       const fn = own(tools, name);
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
@@ -1417,6 +1638,7 @@ export function createEngine(host) {
        assistant tried and dropped don't pile up; recipes from before this answer, or that any item uses, always stay. Not between
        rounds: a model made in one round is usually placed in the next. */
     finish(last = false) {
+      if (last) { routedRound.clear(); }
       if (last && madeKits.size) {
         const st = S(), used = new Set(st.objects.filter(o => o.opts && o.opts.kit).map(o => o.opts.kit));
         /* a take's or a picture's copy that has an item of it keeps it too (the copies hold no recipes of their own: they use the project's) */
