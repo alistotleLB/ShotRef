@@ -18702,3 +18702,27 @@ check('assistant solvers: try_cameras measures several cameras without pictures,
   ok(!r.bad.ok && /still cameras/.test(r.bad.text), 'a camera that follows something is not tried: ' + r.bad.text);
   noErrors(p);
 });
+
+check('assistant: Effort Adaptive (the default) is high with routine rounds at medium, High has none, and a change waits for the next new chat', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, reqs = [];
+    const ag = A.agentWith(async req => {
+      reqs.push({ effort: req.effort, levels: req.messages.filter(m => m.output_config).map(m => m.output_config.effort) });
+      return reqs.length % 2 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a' + reqs.length, name: 'check_shot', input: {} }] } }
+        : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } };
+    }, { check: false, prefs: true });
+    const stored = S.getPref('aiEffort', null), dflt = S.pref('aiEffort');
+    const a = await ag.ask('one'); const ra = reqs.splice(0);
+    S.setPref('aiEffort', 'high'); const b = await ag.ask('two'); const rb = reqs.splice(0); /* mid-chat: still adaptive */
+    ag.reset(); const c = await ag.ask('three'); const rc = reqs.splice(0);
+    S.setPref('aiEffort', 'adaptive');
+    return { ok: a.ok && b.ok && c.ok, stored, dflt, ra, rb, rc };
+  });
+  ok(r.ok, 'answers');
+  ok(r.stored === null && r.dflt === 'adaptive', 'Adaptive is the default: ' + JSON.stringify([r.stored, r.dflt]));
+  ok(r.ra.length === 2 && r.ra.every(q => q.effort === 'high') && JSON.stringify(r.ra[1].levels) === '["medium"]', 'Adaptive: high, the routine round at medium: ' + JSON.stringify(r.ra));
+  ok(r.rb.length === 2 && JSON.stringify(r.rb[1].levels) === '["medium","high","medium"]', 'a change mid-chat waits for the next new chat: ' + JSON.stringify(r.rb));
+  ok(r.rc.length === 2 && r.rc.every(q => q.effort === 'high' && !q.levels.length), 'High: no routine rounds: ' + JSON.stringify(r.rc));
+  noErrors(p);
+});

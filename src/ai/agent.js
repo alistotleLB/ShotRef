@@ -16,7 +16,8 @@
  *   agent.reset()              a new conversation (a reply still on its way to the old one is dropped)
  *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
  *   agent.cost                 dollars this chat has cost so far (null until a reply reported its usage)
- *   routine: () => true | level | null   optional: the effort for routine rounds (true: one level below the chat's). The first round of an
+ *   routine: () => true | level | null   optional: the effort for routine rounds (true: one level below the chat's), read when a chat
+ *                              starts, like model and effort. The first round of an
  *                              answer runs at the chat's effort; from the first round after tool results the model works at the lower
  *                              level (the fix-ups, the final check's round), and the person's next message is back at the chat's. Done
  *                              with per-message effort (beta mid-conversation-output-config-2026-07-01): an effort-only system message
@@ -69,7 +70,7 @@ const effortMsg = e => ({ role: 'system', content: [], output_config: { effort: 
 const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
 
 export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null }) {
-  let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null, convEffort = null; /* a conversation keeps its model and effort (a change mid-chat would re-read it all) */
+  let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null, convEffort = null, convRoutine = null; /* a conversation keeps its model, effort and routine level (a change mid-chat would re-read it all) */
   let chatCost = 0, chatPriced = false; /* what this chat has cost (from each reply's usage) */
   let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
   let seen = null; /* the scene as the model knows it in this conversation (whole or pieced from changes): later messages carry only what changed */
@@ -132,7 +133,10 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
 
   async function answer(userText, { onText, onTool, onStatus, onCost, images } = {}, bill) {
     busy = true; stopping = false;
-    if (!messages.length) { convModel = model() || null; convEffort = effort() || null; } /* an empty chat takes the model and effort chosen now */
+    if (!messages.length) { /* an empty chat takes the model, effort and routine level chosen now */
+      convModel = model() || null; convEffort = effort() || null; convRoutine = null;
+      try { convRoutine = typeof routine === 'function' ? routine() : routine; } catch (e) { console.error(e); }
+    }
     const status = (st, name) => { if (onStatus && live()) try { onStatus(st, name || null); } catch (e) { console.error(e); } };
     const g = gen, msgs = messages; /* this conversation; reset() starts another and this answer then leaves it alone */
     const live = () => g === gen;
@@ -148,7 +152,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
        after either, so no thinking is lost) */
     while (msgs.length && msgs[msgs.length - 1].role === 'system') msgs.pop();
     /* routine rounds: the lower level this answer drops to after its first round (null: none), and the chat's own level back for this message */
-    const low = (() => { if (!convEffort || !routine) return null; let v = null; try { v = typeof routine === 'function' ? routine() : routine; } catch (e) { console.error(e); }
+    const low = (() => { if (!convEffort || !convRoutine) return null; const v = convRoutine;
       const l = v === true ? LOWER[convEffort] : v; return l && EFFORT_LEVELS.includes(l) && EFFORT_LEVELS.indexOf(l) < EFFORT_LEVELS.indexOf(convEffort) ? l : null; })();
     const start0 = msgs.length; /* the history before this message: a message never sent goes back to it, the level's restore too */
     if (convEffort && levelIn(msgs, convEffort) !== convEffort) msgs.push(effortMsg(convEffort)); /* before the person's message: their turn starts at the chat's level */
@@ -401,7 +405,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
   return {
     ask,
     stop() { stopping = true; },
-    reset() { gen++; messages = []; lastStep = null; convModel = null; convEffort = null; seen = null; whole = null; chatCost = 0; chatPriced = false; },
+    reset() { gen++; messages = []; lastStep = null; convModel = null; convEffort = null; convRoutine = null; seen = null; whole = null; chatCost = 0; chatPriced = false; },
     /* the model this conversation uses (null until its first message) */
     get model() { return convModel; },
     /* the effort this conversation uses (null until its first message, or when none was chosen) */

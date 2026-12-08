@@ -7,7 +7,7 @@ A "very dumbed-down Blender" in one offline HTML file: block people and props, m
 
 ## Current state            (rewritten every session, 15 lines max)
 Works:   ShotRef 1.11.0, RELEASED 2026-12-07 (tag v1.11.0). On main since, committed, not pushed or released: the AI engine audit round, then the assistant milestones 1-4 (2026-12-08).
-Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Routine rounds (lower effort) are built but off in the app until measured.
+Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Effort defaults to Adaptive (high to plan, medium for routine steps; Ali 2026-12-08: "Keep and finish it").
 Tests:   2026-12-08 at 8b88e59: npm test 847/849 (the 2 prompt-size checks then passed after a trim), test:desktop 71/71, 0 Electron left.
 Code:    GitHub main = 1.11.0 (277d785). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.11.0 (version 16); the assistant is desktop only, so this round leaves it alone.
 Built:   Assistant milestones (2026-12-08; reviews by Codex and Fable each, Gemini out of quota): 1 test set scripts/ai-bench.cjs (12 requests, --compare; 0e17c33);
@@ -16,7 +16,7 @@ Built:   Assistant milestones (2026-12-08; reviews by Codex and Fable each, Gemi
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. Fallback models (Opus 4.8, Sonnet 5) may refuse per-message effort: unverified.
 Measured: paid runs 2026-12-08 ($2.28): before (9a12540) vs after (solvers + routine on), requests 1 and 4: cost -16%, time -25%, output tokens -24%, problems 0 -> 0.
 Not checked: one run per request only (noisy); whether the photo request used set_camera's match is unknown (the report keeps no tool inputs); a real update from an installed copy.
-Next:    Ali decides: routine on in the app (aiAgent routine: () => true)? Then, in Ali's order: placing by relationship and arrangements; movement verbs with paths round furniture; a top-down plan picture;
+Next:    In Ali's order: placing by relationship and arrangements; movement verbs with paths round furniture; a top-down plan picture;
          checkpoints within an answer; set pieces placed into the scene; memory between chats; a "show me options" mode; a cheaper cache inside one answer;
          sending pictures once (Files API); a Sonnet 5.5 builder with an Opus 5.5 advisor. Release 1.12.0 when Ali says.
 Go back: tag v1.11.0 is the previous release; 200ec17 is main before the assistant milestones.
@@ -251,7 +251,7 @@ Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then 
 
 ## Handoff                   (replaced each session)
 STATE     main = 1.11.0 released + the AI engine audit round + assistant milestones 1-4 (committed 2026-12-08, not pushed). See Current state.
-OPEN      routine rounds on or off in the app: Ali's call after the paid runs (dist/bench/compare-before-vs-after.md).
+OPEN      nothing from this round. Optional: the full 12-request paid test set (about $6-7) to firm up Adaptive's quality.
 NEXT      1 placing by relationship and arrangements, 2 movement verbs with paths round furniture, 3 a top-down plan picture, 4 checkpoints within an answer,
           5 set pieces placed into the scene, 6 memory between chats, 7 a "show me options" mode, 8 a cheaper cache inside one answer,
           9 sending pictures once (Files API), 10 a Sonnet 5.5 builder with an Opus 5.5 advisor. (Fast mode switch: on hold, Ali.)
@@ -315,3 +315,4 @@ NEXT      1 placing by relationship and arrangements, 2 movement verbs with path
   Then: Thinking renamed Effort with Anthropic's names; live cost on the working line and beside the title (AI smoke 79/79, desktop AI 22/22). Committed.
 - 2026-12-08 assistant milestones 1-4 on main: 0e17c33 test set (scripts/ai-bench.cjs, 12 requests, two AI-generated sample photos), a46542a tool timing in the usage log, 9a12540 routine rounds (per-message effort beta, off), 8b88e59 camera solvers (frame by goal, photo match, try_cameras). Each reviewed by Codex Astra and a Fable helper; Gemini out of weekly quota. Full suites 843/843, 844/844, 845/846 (compare-takes Cancel passed alone), 847/849 (prompt size, fixed); desktop 71/71 each. Paid runs not yet done.
 - 2026-12-08 paid test-set runs (Ali: "trim them down to a limit of $5", then "Yes, start"), Opus 5.5 high, quiet desktop app, $1 per answer cap. Before (worktree at 9a12540, $2 cap): #1 interview $0.525 14 rounds 111 s, #4 photo-street $0.608 9 rounds 161 s, #12 skipped by the cap; $1.13. After (main, camera solvers + routine on, $2.2 cap): #1 $0.585 17 rounds 109 s, #4 $0.368 7 rounds 95 s, #12 fix-flawed $0.200 13 rounds 38 s; $1.15. On #1+#4: $1.133 -> $0.953 (-16%), 272 -> 204 s (-25%), output 25.8k -> 19.6k tokens (-24%), first event 8.1 -> 1.6 s, problems left 0 -> 0; pictures alike in quality. try_cameras used in #1 and #12 (3-5 calls); whether #4 used set_camera's match is unknown (the report keeps no tool inputs). Routine rounds ran at medium after the first round, as designed. Total $2.28 of $5. Worktree removed.
+- 2026-12-08 Adaptive effort (Ali: "yeah let's switch it on if it does not compromise quality. How about we add that as an 'adaptive' effort mode?", then "Keep and finish it"): Settings > Effort gains Adaptive (recommended), the new default (high, routine rounds at medium); stored choices kept; routine read at chat start. Lesson: his question was a question, answer it before building (memory saved).

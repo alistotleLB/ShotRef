@@ -917,7 +917,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.evaluate(() => window.__shotref.ai.openSettings()); await sleep(300);
     const sec = await page.evaluate(() => { const h = [...document.querySelectorAll('#setBody h3')].find(e => e.textContent === 'AI assistant'); return h ? h.parentElement.textContent : null; });
     ok(sec && /saved on this computer/.test(sec) && !sec.includes(KEY), 'Settings: ' + sec);
-    ok(/Effort/.test(sec) && /High \(recommended\)/.test(sec) && /Extra high \(xhigh\)/.test(sec), 'Settings should offer the Effort choice: ' + sec);
+    ok(/Effort/.test(sec) && /Adaptive \(recommended\)/.test(sec) && /High: every step/.test(sec) && /Extra high \(xhigh\)/.test(sec), 'Settings should offer the Effort choice: ' + sec);
     if (process.env.SHOTREF_SHOT) await page.locator('#setBody h3', { hasText: 'AI assistant' }).locator('..').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-settings.png') }); /* for a look by eye */
     const r3 = await page.evaluate(async () => { await window.shotrefDesktop.ai.clearKey(); return window.shotrefDesktop.ai.status(); });
     ok(!r3.hasKey && !fs.existsSync(file), 'Remove key left it behind');
@@ -942,7 +942,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     /* the hour-long cache, old tool results cleared on Anthropic's side (never the looks), and no SDK retries hidden under the app's own */
     const cm = q.context_management && q.context_management.edits && q.context_management.edits[0];
     ok(q.cache_control && q.cache_control.ttl === '1h' && cm && cm.type === 'clear_tool_uses_20250919' && cm.exclude_tools.includes('look_at_scene') && q.betas.includes('context-management-2025-06-27') && q.betas.includes('server-side-fallback-2026-07-01') && q.betas.includes('mid-conversation-output-config-2026-07-01'), 'cache and clearing: ' + JSON.stringify({ cc: q.cache_control, cm, betas: q.betas }));
-    ok(calls[1].messages.length === 3 && calls[1].messages[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(calls[1].messages.map(m => m.role)));
+    const m1 = calls[1].messages, turns1 = m1.filter(m => !m.output_config); /* Effort is Adaptive by default: the round after the tool results ends with an effort-only message at medium */
+    ok(turns1.length === 3 && turns1[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(m1.map(m => m.role)));
+    ok(q.output_config.effort === 'high' && calls[1].output_config.effort === 'high' && m1[m1.length - 1].output_config && m1[m1.length - 1].output_config.effort === 'medium', 'Adaptive: high, the routine round at medium: ' + JSON.stringify(m1.slice(-1)));
     /* the model: one of the allowed ones (each with its thinking summary streamed, so a long think is not taken for a stall), anything else falls back to the default */
     await page.evaluate(async () => { const m = [{ role: 'user', content: 'x' }]; await window.shotrefDesktop.ai.send('m1', { model: 'claude-fable-5-2', system: '', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('m2', { model: 'claude-made-up', system: '', messages: m, tools: [] }); });
     const ms = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').slice(-2).map(c => [c[1].model, c[1].thinking && c[1].thinking.display]));
@@ -951,7 +953,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const ef = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').slice(-5).map(c => c[1].output_config.effort));
     ok(JSON.stringify(ef) === JSON.stringify(['high', 'high', 'medium', 'high', 'xhigh']), 'effort: high unless low, medium or xhigh is asked: ' + JSON.stringify(ef));
     /* the Effort setting goes with the next new chat */
-    const eff = await page.evaluate(async () => { const S = window.__shotref; S.setPref('aiEffort', 'xhigh'); const ag = S.ai.agent(); ag.reset(); const r = await ag.ask('hello'); S.setPref('aiEffort', 'high'); return r.ok; });
+    const eff = await page.evaluate(async () => { const S = window.__shotref; S.setPref('aiEffort', 'xhigh'); const ag = S.ai.agent(); ag.reset(); const r = await ag.ask('hello'); S.setPref('aiEffort', 'adaptive'); return r.ok; });
     const sent = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').slice(-1)[0][1].output_config.effort);
     ok(eff && sent === 'xhigh', 'the Effort setting was not sent: ' + JSON.stringify([eff, sent]));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
@@ -1294,7 +1296,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(r.names.includes('Rami') && r.names.includes('Bea') && !r.names.includes('Cal') && /Stopped/.test(r.list) && r.undo && r.at === h0 + 1, 'what was built should stay as one undoable step: ' + JSON.stringify(r));
     await page.locator('#assistant .aiErr button', { hasText: 'Keep going' }).click();
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy && window.__shotref.state.objects.some(o => o.name === 'Cal'), null, { timeout: 15000 });
-    const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1].messages));
+    const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1].messages.filter(m => !m.output_config))); /* effort-only messages (Adaptive) are not turns */
     const carry = JSON.stringify(calls[2][calls[2].length - 1].content);
     ok(/Carry on\./.test(carry) && /"type":"tool_result"/.test(JSON.stringify(calls[2][calls[2].length - 2].content)), 'Keep going should send "Carry on." after the last tool results: ' + carry.slice(0, 300));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
