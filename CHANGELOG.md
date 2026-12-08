@@ -4,6 +4,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased (next: 1.12.0)
 
+### Checkpoints within an answer for the assistant (2026-12-08)
+- `checkpoint {action: save | restore | list, name}`: the assistant keeps a good state and goes back to it exactly in one call; never past the person's own edit or Undo (seen through the undo step's lasting id), gone when the answer ends, and the answer stays one undo step (none when it ends where it began). Reviews: Codex Astra (8 findings) and Fable (5), checked against the code.
+
 ### Walks round furniture and a plan from above for the assistant (2026-12-08)
 - `set_path` points can name an item (`to`, with `side`, `gap`, `offset`): "walk to the door", "round the back of the table". People's paths go round still furniture and people by themselves (`avoid`, on by default for people), step out of a sofa they stand in, walk over stairs, and the answer says what each path goes round, what it still touches, and what moving thing it passes close to (`src/ai/route.js`).
 - `look_from_above`: the set drawn from straight above as a plan (grid, footprints, names, the camera and the floor its frame takes in, paths with times). Quick, not one of the four looks, at most 6 per answer.

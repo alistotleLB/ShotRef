@@ -71,7 +71,7 @@ const SPOT_WORD = { eyes: 'eyes', dash: 'dashboard', top: 'top' };
 const bad = msg => { throw new InputError(msg); };
 
 export function createEngine(host) {
-  let dirty = false, say = null;
+  let dirty = false, say = null, switched = false; /* switched: a checkpoint restore made another shot current (run() reports it) */
   const madeKits = new Set(); /* recipes make_model added during this answer (ids), for dropping the unused ones when it ends */ /* say: this call's line for the chat's build list (plain words, no ids) */
   const S = () => host.state;
   /* an item by id, or by exact name (case-insensitive) when no id matches */
@@ -381,6 +381,21 @@ export function createEngine(host) {
     const pt = ROUTE.nearestAround(ROUTE.grow(F, g + Math.max(me.hw, me.hd)), from), p = ARR.originOf(me, me.yaw, pt);
     return { x: p[0], z: p[1], words: 'by ' + ref.name + then + ' at ' + fmt(r4(p[0])) + ', ' + fmt(r4(p[1])) };
   }
+  /* checkpoints of this answer: name -> { snap (host.snapshot()), stale (the person edited the scene after it) }, oldest first */
+  const marks = new Map(), MAX_MARKS = 8;
+  /* the undo step the answer's own work last stood on (host.historyAt(), a lasting id): any other step means the person edited, undid or
+     redid while the answer worked, whatever the scene text shows, so the checkpoints saved before can't be gone back to */
+  let ownAt = null;
+  const handsCheck = () => { if (!marks.size || !host.historyAt) return; const at = host.historyAt(); if (ownAt !== null && at !== ownAt) for (const m of marks.values()) m.stale = true; ownAt = at; };
+  /* the scene text's lines that differ between two texts (counted, as the agent tells the person's edits) */
+  const lineChanges = (from, to) => {
+    const count = t => { const m = new Map(); for (const l of String(t).split('\n')) m.set(l, (m.get(l) || 0) + 1); return m; };
+    const was = count(from), now = count(to), gone = [], added = [];
+    for (const [l, k] of was) for (let i = now.get(l) || 0; i < k; i++) gone.push(l);
+    for (const [l, k] of now) for (let i = was.get(l) || 0; i < k; i++) added.push(l);
+    if (!gone.length && !added.length) return null;
+    return 'Lines now gone:\n' + (gone.join('\n') || '(none)') + '\nLines now:\n' + (added.join('\n') || '(none)');
+  };
   /* the still items a walk must keep clear of (grown by its half width and a clearance), and who else moves in the shot */
   const CLEAR = 0.15, WALK_ON = new Set(['plane', 'road', 'stairs']);
   const routedRound = new Map(); /* this answer: a walker's id -> the ids of the items its path went round (told when one of those moves later) */
@@ -1002,6 +1017,36 @@ export function createEngine(host) {
       return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
     },
 
+    /* checkpoints within one answer (docs/superpowers/specs/2026-12-08-ai-checkpoints-design.md): save the scene as it is now, go back
+       to it, or list them. Never across answers, and never back past the person's own edit (handEdited marks the older ones stale). */
+    checkpoint({ action, name }) {
+      if (!['save', 'restore', 'list'].includes(action)) bad('action is save, restore or list.');
+      if (action === 'list') {
+        if (!marks.size) return 'No checkpoints in this answer yet (checkpoints last for one answer).';
+        return 'Checkpoints, oldest first: ' + [...marks].map(([n, m]) => n + (m.stale ? ' (from before the person\'s own change: can\'t go back to it)' : '')).join(', ') + '.';
+      }
+      const nm = typeof name === 'string' ? name.trim() : '';
+      if (!nm || nm.length > 40) bad('name is a short word (40 characters at most).');
+      if (action === 'save') {
+        if (!marks.has(nm) && marks.size >= MAX_MARKS) bad('At most ' + MAX_MARKS + ' checkpoints in one answer: save over one you no longer need (the same name replaces it).');
+        marks.delete(nm); /* a new save goes to the end of the list */
+        marks.set(nm, { snap: host.snapshot(), routes: [...routedRound].map(([k, v]) => [k, new Set(v)]), stale: false });
+        if (ownAt === null && host.historyAt) ownAt = host.historyAt();
+        return 'Saved the scene as checkpoint "' + nm + '" (' + marks.size + ' of ' + MAX_MARKS + ' this answer). checkpoint restore with this name puts it back exactly.';
+      }
+      const m = marks.get(nm);
+      if (!m) bad('There is no checkpoint "' + nm + '" in this answer' + (marks.size ? ' (there are: ' + [...marks.keys()].join(', ') + ')' : '') + '. Checkpoints last for one answer.');
+      if (m.stale) bad('The person changed the scene by hand after checkpoint "' + nm + '", so going back to it would undo their change: fix it forward instead.');
+      const was = host.sceneText(), now = JSON.stringify(host.snapshot()), shot = S().shotId, take = S().takeId;
+      if (now === JSON.stringify(m.snap)) return 'The scene is already as it was at checkpoint "' + nm + '": nothing changed.';
+      /* a copy: restore keeps the lists it is given, and a later change to them must not reach the saved checkpoint */
+      host.restore({ ...m.snap, takes: m.snap.takes && m.snap.takes.map(t => ({ ...t })), frames: m.snap.frames && m.snap.frames.map(f => ({ ...f })) }); dirty = true;
+      routedRound.clear(); for (const [k, v] of m.routes) routedRound.set(k, new Set(v)); /* the paths came back, and what they went round with them */
+      if (S().shotId !== shot || S().takeId !== take) switched = true; /* another shot or take is current again: the final check measures it afresh, as after a switch */
+      say = 'Went back to checkpoint ' + nm;
+      const diff = lineChanges(was, host.sceneText());
+      return 'Went back to checkpoint "' + nm + '": the scene is exactly as it was then (it stays saved, to go back again).' + (diff ? ' ' + diff : '');
+    },
     set_path({ id, points, pose, even_pace, speed, avoid, paths }) {
       if (paths == null) return many(paths, { id, points, pose, even_pace, speed, avoid }, 'paths', onePath, 60, 'path');
       /* many at once: each is routed with the others of the call counted as moving, and measured once all are in place */
@@ -1612,17 +1657,18 @@ export function createEngine(host) {
       if (name === 'look_from_above') return plan(isObj(input) ? input : {});
       const fn = own(tools, name);
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
+      handsCheck();
       /* all or nothing: a call that fails part way leaves the scene as it was, so the model can simply fix and repeat it */
-      const before = host.snapshot(), wasDirty = dirty;
-      say = null; dirty = false; picT = null; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
+      const before = host.snapshot(), wasDirty = dirty, routesBefore = [...routedRound].map(([k, v]) => [k, new Set(v)]);
+      say = null; dirty = false; picT = null; switched = false; /* dirty now tells whether this call changed anything; the answer's own flag is put back below */
       try {
         const text = fn.call(tools, isObj(input) ? input : {});
         const mine = dirty; dirty = wasDirty || mine;
         if (mine) host.show(); /* on the stage now, before the chat ticks it (the undo step still waits for finish) */
-        return { ok: true, text, say, changed: mine, ...(picT != null ? { pic: picT } : {}) };
+        return { ok: true, text, say, changed: mine, ...(picT != null ? { pic: picT } : {}), ...(switched ? { switched: true } : {}) };
       }
       catch (e) {
-        host.restore(before); dirty = wasDirty;
+        host.restore(before); dirty = wasDirty; routedRound.clear(); for (const [k, v] of routesBefore) routedRound.set(k, v);
         const failSay = FAIL_SAY[name] || null;
         /* why: the reason in a few words for the chat's build list (the first sentence of what the model reads) */
         const why = String(e && e.message || 'unknown error').split(/(?<=\.)\s/)[0].slice(0, 120);
@@ -1637,8 +1683,11 @@ export function createEngine(host) {
     /* last: the end of the answer (the agent's final commit). Recipes made during this answer that no item uses go then, so models the
        assistant tried and dropped don't pile up; recipes from before this answer, or that any item uses, always stay. Not between
        rounds: a model made in one round is usually placed in the next. */
+    /* the person edited the scene (or pressed Undo) while the answer works: the checkpoints saved before it can't be gone back to */
+    handEdited() { for (const m of marks.values()) m.stale = true; },
     finish(last = false) {
-      if (last) { routedRound.clear(); }
+      handsCheck();
+      if (last) { routedRound.clear(); marks.clear(); ownAt = null; }
       if (last && madeKits.size) {
         const st = S(), used = new Set(st.objects.filter(o => o.opts && o.opts.kit).map(o => o.opts.kit));
         /* a take's or a picture's copy that has an item of it keeps it too (the copies hold no recipes of their own: they use the project's) */
@@ -1648,7 +1697,9 @@ export function createEngine(host) {
         if (st.kits && keep.length !== st.kits.length) { st.kits = keep; dirty = true; }
         madeKits.clear();
       }
-      const d = dirty; dirty = false; if (d) host.commit(); return d;
+      const d = dirty; dirty = false; if (d) host.commit();
+      if (marks.size && host.historyAt) ownAt = host.historyAt(); /* the answer's own step: not the person's */
+      return d;
     },
     /* steps: the history ids this answer made, oldest first; true when they are now one step (the newest) */
     squash: steps => host.squash(steps),

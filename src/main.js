@@ -10245,7 +10245,7 @@ const aiEngineCore = createEngine({
   restore(snap) {
     const v = JSON.parse(snap.json);
     if (snap.takes) v.takes = snap.takes; if (snap.frames) v.frames = snap.frames;
-    for (const k of Object.keys(state)) if (k !== 'still' && !(k in v)) delete state[k];
+    for (const k of Object.keys(state)) if (k !== 'still') delete state[k]; /* every key again, in the snapshot's order: the state's text then matches it exactly */
     Object.assign(state, v);
     syncScene(); sanitizeSel(); applyEnv();
   },
@@ -10318,6 +10318,8 @@ const aiEngineCore = createEngine({
       hist.splice(i, hi - i, ...view); histDoc.splice(i, hi - i, ...view.map(() => doc)); histId.splice(i, hi - i, ...view.map(() => ++histSeq));
       hi = i + view.length; /* the answer's step; a redo tail after it (an Undo meanwhile) stays as it was */
     } else { hist.splice(i, n - 1); histDoc.splice(i, n - 1); histId.splice(i, n - 1); hi -= n - 1; }
+    /* an answer that ended where it began (a checkpoint restored to the start) leaves no step: Undo would change nothing */
+    if (hi > 0 && hi === hist.length - 1 && hist[hi] === hist[hi - 1]) { hist.pop(); histDoc.pop(); histId.pop(); hi--; }
     if (snapLive > 0) pruneSnapPool();
     return true;
   },
@@ -10333,7 +10335,10 @@ const aiEngineCore = createEngine({
 const aiEngine = Object.assign(Object.create(aiEngineCore), {
   run(name, input) {
     if (aiAns && aiAns.agent.busy && aiShotGone()) { aiInterrupt(); return { ok: false, text: 'The shot this answer was working on was deleted, so nothing more was changed.', changed: false }; }
-    return aiOnShot(() => aiEngineCore.run(name, input));
+    const r = aiOnShot(() => aiEngineCore.run(name, input));
+    /* a checkpoint restore can take away the shot the answer had moved to (add_shot after the save): the answer goes on on the shot it made current */
+    if (name === 'checkpoint' && r && r.changed && aiAns && aiShotGone()) aiAns.shot = aiCurShot();
+    return r;
   },
 });
 function aiCommitNow() {

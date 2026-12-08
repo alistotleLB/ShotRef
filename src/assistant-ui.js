@@ -75,7 +75,7 @@ const TOOL_WORDS = {
   set_camera: 'Placing the camera', set_camera_move: 'Setting the camera move', set_scene: 'Setting the scene', add_shot: 'Adding a shot', suggest_angles: 'Picturing angles',
   mount_camera: 'Mounting the camera', camera_feel: 'Setting the camera feel', set_focus: 'Setting the focus',
   manage_shot: 'Working on the shots', check_shot: 'Checking the shot', try_cameras: 'Trying camera angles', get_prompt: 'Reading the prompt', group_items: 'Grouping items',
-  set_plate: 'Setting the location photo', manage_take: 'Working on the takes', take_picture: 'Taking a picture',
+  set_plate: 'Setting the location photo', manage_take: 'Working on the takes', take_picture: 'Taking a picture', checkpoint: 'Keeping a checkpoint',
 };
 const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'retrying' ? 'No answer from Anthropic, asking again…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'thought' && name ? name.replace(/[.!?…\s]+$/, '') + '…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
 const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };

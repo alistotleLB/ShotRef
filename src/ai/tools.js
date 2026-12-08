@@ -94,6 +94,11 @@ export const AI_TOOLS = [
     input_schema: { type: 'object', properties: { t: { type: 'number' }, area: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 }, paths: { type: 'boolean' } }, additionalProperties: false },
   },
   {
+    name: 'checkpoint',
+    description: 'Keep the scene as it is now and go back to it later in this answer. save with a name (a short word; the same name replaces it; 8 at most) once something works, before a risky change; restore with that name puts the whole scene back exactly (items, camera, shots, takes) and lists the lines of the scene that changed back; list names them. Checkpoints last for this answer only, and one saved before the person edited the scene by hand can\'t be restored.',
+    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['save', 'restore', 'list'] }, name: { type: 'string' } }, required: ['action'], additionalProperties: false },
+  },
+  {
     name: 'add_items',
     description: 'Add people and objects to the scene. type is a catalogue type (listed at the end of your instructions) (person, car, table, wall, tree, ...) or "custom" with model_id from make_model, or one of the person\'s My models (model_id my:..., listed in the scene text). People face +Z at turn 0. Place each by x and z, or by another item (next_to with side, gap and facing, or between): ShotRef measures both and answers with where it landed. Or give arrange to place them all as a row, grid, ring or crowd. Returns the new ids, and any footprints that overlap.',
     input_schema: {

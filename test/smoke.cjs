@@ -19005,3 +19005,75 @@ check('AI look_from_above: a plan of the set from above (a person orange where t
   ok(r.same && r.steps === 0, 'it changes nothing: ' + JSON.stringify([r.same, r.steps]));
   noErrors(p);
 });
+
+check('AI checkpoint: save, change, restore gives the whole scene back exactly and names the lines that changed; the same name saves over; an unknown name, a ninth save and bad input are refused; a real Undo makes older ones stale; across rounds of an answer a restore works, a restore to the start leaves no undo step, a restore that takes away the answer\'s new shot goes on; gone after the answer', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, A = S.ai, out = {};
+    const undoKey = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    A.run('remove_items', { ids: S.state.objects.map(o => o.id) });
+    A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }] });
+    A.finish(true); const h0 = S.history.at;
+    A.run('add_items', { items: [{ type: 'table', name: 'Table', x: 2, z: 0 }] });
+    out.save = A.run('checkpoint', { action: 'save', name: 'table in' });
+    const at = JSON.stringify(S.state);
+    A.run('change_items', { items: [{ id: 'Table', x: 5 }] });
+    A.run('add_items', { items: [{ type: 'person', name: 'Bo', x: -2, z: 0 }] });
+    out.cam = A.run('set_camera', { position: [3, 2, 9], aim: [0, 1, 0], lens: 50 }).ok && A.run('set_scene', { duration: 9 }).ok && JSON.stringify(S.state) !== at;
+    out.back = A.run('checkpoint', { action: 'restore', name: 'table in' });
+    out.exact = JSON.stringify(S.state) === at;
+    const t = out.back.text, g = t.indexOf('Lines now gone:'), n = t.indexOf('\nLines now:');
+    out.order = g > 0 && n > g && t.slice(g, n).includes('Bo') && !t.slice(n).includes('Bo');
+    out.again = A.run('checkpoint', { action: 'restore', name: 'table in' }).text;
+    out.list = A.run('checkpoint', { action: 'list' }).text;
+    out.unknown = A.run('checkpoint', { action: 'restore', name: 'nope' });
+    out.badAct = A.run('checkpoint', { action: 'jump', name: 'x' }).ok; out.noName = A.run('checkpoint', { action: 'save' }).ok;
+    for (let i = 1; i <= 7; i++) A.run('checkpoint', { action: 'save', name: 'c' + i });
+    out.ninth = A.run('checkpoint', { action: 'save', name: 'c8' });
+    A.run('change_items', { items: [{ id: 'Table', x: 4 }] }); out.over = A.run('checkpoint', { action: 'save', name: 'c1' }).ok;
+    A.run('change_items', { items: [{ id: 'Table', x: 6 }] }); A.run('checkpoint', { action: 'restore', name: 'c1' });
+    out.overX = Math.round(S.state.objects.find(o => o.name === 'Table').base.p[0] * 100) / 100;
+    A.finish(true); out.steps = S.history.at - h0;
+    out.gone = A.run('checkpoint', { action: 'list' }).text;
+    /* the person's Undo between the answer's rounds (no agent, so no scene-text watch): the checkpoint before it can't be restored */
+    A.run('change_items', { items: [{ id: 'Ann', x: 1 }] }); A.run('checkpoint', { action: 'save', name: 'h' }); A.finish();
+    const hu = S.history.at; undoKey(); out.undid = S.history.at === hu - 1;
+    const beforeStale = JSON.stringify(S.state);
+    out.stale = A.run('checkpoint', { action: 'restore', name: 'h' });
+    out.staleSame = JSON.stringify(S.state) === beforeStale;
+    out.staleList = /can't go back/.test(A.run('checkpoint', { action: 'list' }).text);
+    /* one saved after the person's change still goes back */
+    A.run('checkpoint', { action: 'save', name: 'after' }); const atAfter = JSON.stringify(S.state);
+    A.run('change_items', { items: [{ id: 'Ann', x: 4 }] }); out.after = A.run('checkpoint', { action: 'restore', name: 'after' }).ok && JSON.stringify(S.state) === atAfter;
+    A.finish(true);
+    /* through the agent, a round at a time (each round its own commit) */
+    const script = rounds => { let k = 0; return async () => { const c = rounds[k++]; if (typeof c === 'function') c(); const calls = Array.isArray(c) ? c : null; return { ok: true, message: calls ? { stop_reason: 'tool_use', content: calls.map((x, j) => ({ type: 'tool_use', id: 'u' + k + '_' + j, name: x[0], input: x[1] })) } : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }; }; };
+    const h1 = S.history.at, s1 = JSON.stringify(S.state.objects);
+    const ag1 = A.agentWith(script([[['checkpoint', { action: 'save', name: 'start' }], ['change_items', { items: [{ id: 'Ann', x: 3 }] }], ['add_items', { items: [{ type: 'box', name: 'Crate', x: 2, z: 0, size: [0.4, 0.4, 0.4] }] }]], [['checkpoint', { action: 'restore', name: 'start' }]], null]), { check: false });
+    out.a1 = await ag1.ask('try it');
+    out.noop = { at: S.history.at === h1, len: S.history.length === h1 + 1, same: JSON.stringify(S.state.objects) === s1, last: ag1.lastStep };
+    const results = ag => ag.messages.filter(m => m.role === 'user').flatMap(m => Array.isArray(m.content) ? m.content : []).filter(b => b.type === 'tool_result').map(b => [!b.is_error, (typeof b.content === 'string' ? b.content : JSON.stringify(b.content)).slice(0, 60)]);
+    out.a1tools = results(ag1);
+    const shots0 = (S.state.shots || []).length;
+    const ag2 = A.agentWith(script([[['checkpoint', { action: 'save', name: 'one' }], ['add_shot', { name: 'Close' }]], [['checkpoint', { action: 'restore', name: 'one' }]], [['change_items', { items: [{ id: 'Ann', x: 1.5 }] }]], null]), { check: false });
+    out.a2 = await ag2.ask('another shot');
+    out.pin = { shots: (S.state.shots || []).length === shots0, x: S.state.objects.find(o => o.name === 'Ann').base.p[0], tools: results(ag2) };
+    return out;
+  });
+  ok(r.save.ok && /Saved the scene as checkpoint "table in" \(1 of 8/.test(r.save.text), 'save says so: ' + JSON.stringify(r.save));
+  ok(r.cam, 'the camera and the length changed after the save too');
+  ok(r.back.ok && r.back.changed && r.exact, 'restore puts the whole state back exactly: ' + JSON.stringify([r.back.ok, r.back.changed, r.exact]));
+  ok(/Went back to checkpoint "table in"/.test(r.back.text) && r.order, 'restore names the lines that changed, Bo under gone: ' + r.back.text);
+  ok(/already as it was/.test(r.again), 'a second restore changes nothing: ' + r.again);
+  ok(/Checkpoints, oldest first: table in\./.test(r.list), 'list: ' + r.list);
+  ok(!r.unknown.ok && /no checkpoint "nope".*table in/.test(r.unknown.text), 'an unknown name is refused and the real ones named: ' + r.unknown.text);
+  ok(!r.badAct && !r.noName, 'a bad action and a missing name are refused');
+  ok(!r.ninth.ok && /At most 8/.test(r.ninth.text) && r.over && r.overX === 4, 'a ninth checkpoint is refused; saving over one keeps the new scene: ' + JSON.stringify([r.ninth, r.over, r.overX]));
+  ok(r.steps === 1, 'the answer is one undo step: ' + r.steps);
+  ok(/No checkpoints/.test(r.gone), 'checkpoints end with the answer: ' + r.gone);
+  ok(r.undid && !r.stale.ok && /changed the scene by hand/.test(r.stale.text) && r.staleSame && r.staleList, 'after a real Undo the older checkpoint is refused and changes nothing: ' + JSON.stringify([r.undid, r.stale, r.staleSame, r.staleList]));
+  ok(r.after, 'a checkpoint saved after the person changed the scene goes back');
+  ok(r.a1.ok && r.noop.at && r.noop.len && r.noop.same && r.noop.last === null && r.a1tools.length === 4 && r.a1tools.every(x => x[0]) && /Went back/.test(r.a1tools[3][1]), 'saved in one round, restored in the next: back where it began, with no undo step and no Undo this: ' + JSON.stringify([r.a1, r.noop, r.a1tools]));
+  ok(r.a2.ok && r.pin.shots && r.pin.x === 1.5 && r.pin.tools.length === 4 && r.pin.tools.every(x => x[0]) && /Went back/.test(r.pin.tools[2][1]), 'a restore that takes away the shot the answer added goes on working: ' + JSON.stringify([r.a2, r.pin]));
+  noErrors(p);
+});

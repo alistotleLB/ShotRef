@@ -206,7 +206,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         if (round && bill.priced && bill.all.cost >= budget) return out({ ok: false, code: 'budget', error: 'This answer passed its cost limit ($' + budget.toFixed(2) + '), so it stopped.', text: said, built, limit: budget });
         status(round ? 'thinking' : 'sending');
         const hand = []; /* this round's hand edits ([before, after] scene texts): the model hears about them in this round's message */
-        const watch = from => { const now = sceneText(); if (now !== from) hand.push([from, now]); };
+        const watch = from => { const now = sceneText(); if (now !== from) { hand.push([from, now]); if (engine.handEdited) engine.handEdited(); } }; /* older checkpoints can't undo the person's change */
         const sent = sceneText();
         const timing = { tools: toolLog, gap: replyAt == null ? null : Math.round(clock() - replyAt), ...(toolMore ? { more: toolMore } : {}) }; toolLog = []; toolMore = 0;
         const res = await send({ system, messages: msgs, tools, ...(convModel ? { model: convModel } : {}), ...(convEffort ? { effort: convEffort } : {}), timing }, d => { if (!live()) return; said += d; if (onText) try { onText(d); } catch (e) { console.error(e); } }, ev => { if (ev && ev.status) status(ev.status, ev.name); });
@@ -340,7 +340,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
           if (u.name === 'look_from_above' && r.ok) plans++; /* a refused plan draws nothing and spends nothing */
           if (r.ok && r.changed && !pictureSame(u.name, u.input)) unseen = true;
           /* a switch to another shot: the final check measures that shot, so what it had before this answer is measured again */
-          if (check && !checked && (u.name === 'manage_shot' || u.name === 'manage_take') && r.ok && r.changed && u.input && u.input.action === 'switch') { try { base = check() || []; } catch (e) { base = []; } } /* a take switch too: another whole scene */
+          if (check && !checked && ((u.name === 'manage_shot' || u.name === 'manage_take') && r.ok && r.changed && u.input && u.input.action === 'switch' || r.switched)) { try { base = check() || []; } catch (e) { base = []; } } /* a take switch too: another whole scene */
           if (onTool) try { onTool(u.name, r); } catch (e) { console.error(e); }
           /* content: plain text, or text and a picture (look_through_camera) */
           let content = Array.isArray(r.content) && r.content.length ? r.content : String(r.text).slice(0, 60000);
