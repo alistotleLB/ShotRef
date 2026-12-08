@@ -18,7 +18,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.11.0.exe">⬇ Download ShotRef for Windows</a>
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.12.0.exe">⬇ Download ShotRef for Windows</a>
 </h3>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 **How to install it**
 
-1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.11.0.exe`.
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.12.0.exe`.
 2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
 3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
 4. ShotRef opens on **Start a shot**. Pick a starter set and you're working.

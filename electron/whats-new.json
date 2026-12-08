@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.12.0",
+    "items": [
+      "Show me options: the assistant builds two or three versions as takes to compare.",
+      "Memory: the assistant keeps notes about you and each project, in its Memory page.",
+      "Better placing: items go next to, between or around others; people walk round furniture.",
+      "Faster, cheaper answers: the new Adaptive effort setting is the default.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.11.0",
     "items": [
       "Assistant does more: camera moves, shots, people, takes and storyboard pictures.",
