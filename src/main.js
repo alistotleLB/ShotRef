@@ -1792,8 +1792,8 @@ function comboPose(m, p) {
   const M = POSES[m], A = POSES[p];
   return {
     label: M.label + ' + ' + A.label.toLowerCase(), combo: [m, p], anim: true, loco: true, gait: M.gait, rest: () => A.f(0),
-    f: (ph, g, gi) => {
-      const a = A.f(A.anim ? ph * (A.cadence || 1) : 0), o = { ...g }; /* (an animated pose plays in step with the walk) */
+    f: (ph, g, gi, tph = 0) => {
+      const a = A.f(A.anim ? tph * (A.cadence || 1) : 0), o = { ...g }; /* (an animated pose plays in time at the Action speed, so it keeps going before and after the walk) */
       for (const sd of ['l', 'r']) { const sh = a[sd + 'Sh'], el = a[sd + 'El']; if ((sh || el) && !relaxedArm(sh, el)) { if (sh) o[sd + 'Sh'] = sh; if (el) o[sd + 'El'] = el; } }
       if (a.neck) o.neck = [g.neck[0] + a.neck[0] * gi.act, g.neck[1] + (a.neck[1] || 0) * gi.act, (g.neck[2] || 0) + (a.neck[2] || 0) * gi.act];
       return o;
@@ -2176,7 +2176,7 @@ function poseValues(def, P, o, t, info) {
   else { const tp = treadPlay(kind, P.H, o.opts.speed); speed = tp.speed; phase = t * tp.rate * Math.PI * 2; }
   const g = gaitPose(kind, phase, speed, sh, { rest, feet });
   P.gaitLast = { phase, stride: g.info.stride, speed, planted: { l: !!g.info.planted.l, r: !!g.info.planted.r } };
-  return fullPose(def.f(phase, g.pose, g.info));
+  return fullPose(def.f(phase, g.pose, g.info, t * (o.opts.speed || 1) * Math.PI * 2));
 }
 /* ---- eyeline: where a person looks (o.opts.lookAt = 'camera' | another object's id) ---- */
 const _lookV = new THREE.Vector3();
@@ -5942,7 +5942,7 @@ function retimeWalk(o, a, b) {
   const k = (b - a) / d0, eps = 0.5 / state.settings.fps, map = t => r4(t > w.t1 ? t + (a + d0 * k) - w.t1 : a + (t - w.t0) * k); /* (after the walk: moved with its end) */
   o.keys = o.keys.filter(key => key.t >= w.t0 - 1e-6 || key.t < a - eps);
   for (const key of o.keys) if (key.t >= w.t0 - 1e-6) key.t = map(key.t);
-  if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.min(lastT(), map(x.t)) } : x));
+  if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.min(lastT(), Math.max(r4(1 / state.settings.fps), map(x.t))) } : x)); /* (never at 0 s: that is the starting pose) */
   o.opts.pathSpeed = Math.max(0.01, Math.round(pathSpeedOf(o) / k * 1e4) / 1e4); o.opts.pathAuto = true;
   clearKeySel(); changed(true, true);
 }
@@ -7025,12 +7025,14 @@ const BAD_FILE = "This isn't a ShotRef project, or the file is damaged.";
 /* Open a .shotref / .json project (Open button, Ctrl+O, drag-drop and the desktop app's file events all come here). Asks first if the scene has anything in it.
    `file` is { name, path } when the desktop app knows where it came from. */
 let launchFile = false; /* a file came from the desktop shell (launch, double-click, Recent): the starter sets must not open over it */
+let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
 function loadProjectText(txt, file, fromShell = false, unsaved = false) {
+  const back = reDirty; reDirty = false;
   if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved)); /* Open, Recent, a dropped file, a file from Windows */
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); if (back) platform.setDirty(true); return; }
   let d;
   try { d = normalizeProject(JSON.parse(txt), projectDefaults()); }
-  catch (e) { console.error('ShotRef: could not read the project file', e); toast(BAD_FILE, 4000, 'bad'); return; }
+  catch (e) { console.error('ShotRef: could not read the project file', e); toast(BAD_FILE, 4000, 'bad'); if (back) platform.setDirty(true); return; }
   /* fresh: the opened file starts a new undo history. Only the web's "Open this file?" box (unsaved work, no Save question first)
      promises Ctrl+Z back to the scene it replaces, so that one keeps the history. */
   const go = (fresh = true) => {
@@ -7041,7 +7043,7 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
       nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
     }
-    catch (e) { console.error('ShotRef: could not open the project', e); toast(BAD_FILE, 4000, 'bad'); }
+    catch (e) { console.error('ShotRef: could not open the project', e); toast(BAD_FILE, 4000, 'bad'); if (back) platform.setDirty(true); }
   };
   if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go());
   else if (!fromShell && platform.kind !== 'desktop' && platform.isDirty()) { /* the web has no "Save changes first?": unsaved work stays one Ctrl+Z away */
@@ -7442,7 +7444,13 @@ function writePrompt() {
         }
         if (x.leave) leaves = ` ${verb} out of frame${x.leave.side ? ' on the ' + x.leave.side : ''} at about ${aboutT(x.leave.t)} s.`;
       } else s += ` ${(DOES[pose] || 'stands').replace(/something$/, () => carriedWord(o))}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
-      for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()).replace(/something$/, () => carriedWord(o))}`;
+      let was = splitPose(o.opts.pose);
+      for (const act of o.acts || []) {
+        const now = splitPose(act.pose), same = now.move && now.move === was.move; was = now; /* (already walking: "then at 2.0 s waves", not "starts walking") */
+        if (same && now.pose === 'stand') continue; /* (back to a plain walk: nothing new to say) */
+        const k = same ? now.pose : act.pose;
+        s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[k] || poseLabel(k).toLowerCase()).replace(/something$/, () => carriedWord(o))}`;
+      }
       s += faceWords(o, 0, !moves && !par);
     }
     out.push(s + '.');
@@ -7470,7 +7478,10 @@ function writeStillPrompt(t) {
     else {
       const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
       if (par) s += ` sits in ${theOf(describeObj(par))}`;
-      else s += ' ' + (walking ? (gaitKind(pose) === 'run' ? 'runs' : 'walks') : DOES[pose] || 'stands') + ' in ' + placeWord(a.x);
+      else {
+        const sp = splitPose(pose), on = walking && sp.pose !== 'stand' && WHILE_DOES[sp.pose], k = !walking && sp.move && sp.pose !== 'stand' ? sp.pose : pose; /* (walk+wave: "walks …, waving"; stopped, "waves") */
+        s += ' ' + (walking ? (gaitKind(pose) === 'run' ? 'runs' : 'walks') : (DOES[k] || 'stands').replace(/something$/, () => carriedWord(o))) + ' in ' + placeWord(a.x) + (on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : '');
+      }
       s += faceWords(o, t, !walking && !par);
     }
     out.push(s + '.');
@@ -9300,7 +9311,7 @@ let cfAltCb = null;
 function guardUnsaved(go) {
   const nm = platform.currentName();
   confirmBox('Save changes first?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved. Opening something else replaces it.',
-    async () => { const r = await saveProject(false); if (r.ok) go(); }, 'Save', { label: "Don't save", cb: go });
+    async () => { const r = await saveProject(false); if (r.ok) go(); }, 'Save', { label: "Don't save", cb: async () => { await forgetRecentEdits(); go(); } });
 }
 /* alt = { label, cb } adds a middle button (used for "Don't save") */
 function confirmBox(title, text, cb, okLabel = 'OK', alt = null, noCancel = false) { /* noCancel: only the two choices (Esc still closes it, which changes nothing) */
@@ -9327,8 +9338,18 @@ function closeRequested() {
     { label: "Don't save", cb: discardAndClose });
 }
 /* "Don't save": the autosave is cleared (and the Recent projects copy not updated) before the window closes. A crash still restores it. */
+/* "Don't save": the edits thrown away are not written to the recent list, and a project linked to its file has its row marked
+   unchanged, so Open recent reads the file from disk again instead of the copy with those edits */
+async function forgetRecentEdits() {
+  clearTimeout(recentTimer); recentTimer = null; recentDirty = false;
+  const path = platform.kind === 'desktop' && platform.currentPath(); if (!path) return;
+  const id = recentId();
+  try {
+    await recentTx('readwrite', st => { const g = st.get(id); g.onsuccess = () => { const r = g.result; if (r && r.file && r.file.path === path && r.dirty !== false) st.put({ ...r, dirty: false }); }; return true; });
+  } catch (e) { console.error('ShotRef: could not update the recent list', e); }
+}
 async function discardAndClose() {
-  discarding = true; clearTimeout(recentTimer); recentTimer = null; recentDirty = false;
+  discarding = true; await forgetRecentEdits();
   try { localStorage.setItem(DISCARD_KEY, String(Date.now())); } catch (e) { } /* if the IndexedDB delete doesn't finish before the window goes, boot still skips that scene */
   clearAutosave();
   try { await Promise.race([idb.queue, new Promise(r => setTimeout(r, 3000))]); } catch (e) { console.error('ShotRef: could not clear the autosave', e); }
@@ -11698,8 +11719,9 @@ async function discardRecovered(file) {
   if (practicing) return endPracticeFirst(() => discardRecovered(file));
   if (file && file.path) {
     platform.setDirty(false); /* (so opening it doesn't ask to save the changes being discarded) */
+    reDirty = true; /* (if the page then can't read the file, the recovered changes stay marked unsaved) */
     if (await platform.openPath(file.path)) return;
-    platform.setDirty(true);
+    reDirty = false; platform.setDirty(true);
     toast("Couldn't open " + fileBase(file.name) + ". Your recovered changes are still here.", 6000, 'bad'); return; /* PROVISIONAL wording */
   }
   platform.setDirty(false);
@@ -11830,7 +11852,7 @@ async function boot() {
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
       return best;
     },
-    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, editCamPos: () => edCam.position.toArray(), getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,

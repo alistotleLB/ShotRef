@@ -19987,3 +19987,32 @@ check('UX 1.13 batch 3a follow-up fixes: every Still route names a set that neve
   ok(/ - 0\.00s\.png$/.test(r.video), 'Video mode keeps the moment: ' + r.video);
   noErrors(p);
 });
+
+/* ======================= UX 1.13 round end: whole-branch review fixes ======================= */
+check('UX 1.13 review fixes: a pose done on the move keeps playing after the walk, reads right in both prompts and after an action, stays off 0 s when the walk is moved, and the assistant can say walk+phone', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); delete o.acts; o.opts.pose = 'walk'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); return o.id; });
+  /* already walking, then waving: "then at 1.5 s waves", never "starts walking" again; back to a plain walk says nothing new */
+  const w1 = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.acts = [{ t: 1.5, pose: 'walk+wave' }]; S.changed(true, true); return S.promptText(); }, id);
+  ok(/then at 1\.5 s waves/.test(w1) && !/then at 1\.5 s starts walking/.test(w1), 'walk then wave: ' + w1);
+  const w2 = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; o.acts = [{ t: 2.5, pose: 'walk' }]; S.changed(true, true); return S.promptText(); }, id); /* (the walk is told by its middle, 1.5 s) */
+  ok(/walks [^.]*, waving/.test(w2) && !/then at 2\.5 s/.test(w2), 'wave then a plain walk: ' + w2);
+  /* the still prompt: walking, "…, waving"; stopped at the end, "waves" */
+  const st = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); delete o.acts; S.changed(true, true); S.still.set(true); S.setT(1); const a = S.still.prompt(null); S.setT(S.state.settings.duration - 0.1); const b = S.still.prompt(null); S.still.set(false); return { a, b }; }, id);
+  ok(/walks in [^.]*, waving/.test(st.a), 'still prompt, walking: ' + st.a);
+  ok(/ waves in /.test(st.b) && !/walks, waving/.test(st.b), 'still prompt, stopped: ' + st.b);
+  /* after the walk the wave goes on (the arm is not frozen) */
+  const arm = await p.evaluate(id => { const S = window.__shotref; S.applyAll(3.6); const a = S.rig(id).rEl; S.applyAll(3.75); const b = S.rig(id).rEl; return { a, b }; }, id); /* (Wave moves the forearm) */
+  ok(Math.hypot(arm.a[0] - arm.b[0], arm.a[1] - arm.b[1], arm.a[2] - arm.b[2]) > 0.05, 'the arm stopped waving after the walk: ' + JSON.stringify(arm));
+  /* Stretch to whole shot: an action at the walk's start moves with it but stays a frame in (0 s is the starting pose) */
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk'; o.keys = [{ t: 2, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [0, 0, 3], r: [0, 0, 0], s: [1, 1, 1] }]; o.acts = [{ t: 2, pose: 'walk+wave' }]; S.changed(true, true); S.setT(3); S.select(id); }, id);
+  await settle(p, 300);
+  await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Change'); if (b) b.click(); }); await settle(p, 200);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Stretch to whole shot').click()); await settle(p, 200);
+  const acts = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { acts: o.acts, k0: o.keys[0].t, fps: S.state.settings.fps }; }, id);
+  ok(acts.k0 === 0 && acts.acts && acts.acts.length === 1 && acts.acts[0].t > 0 && acts.acts[0].t <= 1.01 / acts.fps, 'the action after Stretch: ' + JSON.stringify(acts));
+  /* the assistant: walk+phone and walk+carry are Walk on phone and Walk carrying */
+  const ai = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); delete o.acts; S.changed(true, true); const r = S.ai.run('add_action', { id: o.name, t: 1, pose: 'walk+phone' }); return { r: JSON.stringify(r).slice(0, 200), acts: o.acts }; }, id);
+  ok(ai.acts && ai.acts.length === 1 && ai.acts[0].pose === 'walkphone', 'walk+phone from the assistant: ' + JSON.stringify(ai));
+  noErrors(p);
+});

@@ -1845,6 +1845,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     /* Don't save on close: the next start does not bring the change back */
     await third.page.evaluate(() => window.__edit());
     await third.page.waitForFunction(async k => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).state.objects.length === k; } catch (e) { return false; } }, n + 2, { timeout: 8000 });
+    ok(await third.page.evaluate(() => window.__shotref.saveRecentNow()), 'the recent list did not take the edited copy'); /* (as a minimise or the 3-minute tick does) */
     const gone = new Promise(r => third.app.process().once('exit', r));
     await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
     await third.page.waitForSelector('#mConfirm:not(.hidden)'); await third.page.click('#cfAlt');
@@ -1853,6 +1854,16 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await sleep(800);
     const m = await objCount(fourth.page);
     ok(m !== n + 2, "Don't save: the discarded change came back (" + m + ' items)');
+    /* nor through File > Open recent: the file opens as it is on disk, not the copy with the discarded change */
+    const recentNames = () => fourth.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.map(i => i.label));
+    for (let i = 0; i < 40 && !(await recentNames()).includes('relink-2'); i++) await sleep(200);
+    ok((await recentNames()).includes('relink-2'), 'File > Open recent: ' + (await recentNames()).join(' | '));
+    await fourth.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.find(i => i.label === 'relink-2').click());
+    const onDisk = JSON.parse(fs.readFileSync(other, 'utf8')).state.objects.length;
+    await fourth.page.waitForFunction(() => /relink-2\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }).catch(() => {});
+    await sleep(500);
+    const info = await fourth.page.evaluate(() => ({ n: window.__shotref.state.objects.length, dirty: window.__shotref.docInfo().dirty }));
+    ok(info.n === onDisk && !info.dirty, "Don't save: Open recent brought the discarded change back: " + JSON.stringify({ ...info, onDisk }));
     await kill(fourth.app);
   });
 
