@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
   openProject: () => ipcRenderer.invoke('shotref:open-project'),
   renameProject: (file, name, mtime) => ipcRenderer.invoke('shotref:rename-project', String(file), String(name), typeof mtime === 'number' ? mtime : null),
   openPath: file => ipcRenderer.invoke('shotref:open-path', String(file)),
+  showInFolder: file => ipcRenderer.invoke('shotref:show-in-folder', String(file)),
   setRecentMenu: list => ipcRenderer.send('shotref:recent-menu', Array.isArray(list) ? list.map(r => ({ id: String(r && r.id), name: String(r && r.name) })) : []),
   fileMenu: () => ipcRenderer.send('shotref:file-menu'),
   pickFile: (kind, filters) => ipcRenderer.invoke('shotref:pick-file', String(kind), filters),

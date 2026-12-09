@@ -214,8 +214,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page } = await launch();
     await app.evaluate(async ({ clipboard }) => { globalThis.__clipText = String(await clipboard.readText()); await clipboard.clear(); });
     try {
-      await page.click('#bExport'); await page.click('#xoOptions');
-      await page.click('#exCopy');
+      await page.click('#bExport'); await page.click('#xoCopy');
       await page.waitForFunction(() => /Frame copied/.test(document.querySelector('#toast').textContent), null, { timeout: 15000 });
       ok(!(await page.evaluate(() => document.querySelector('#mCopy').classList.contains('hidden') === false)), 'fell back to the right-click dialog');
     } finally { await app.evaluate(async ({ clipboard }) => { if (globalThis.__clipText) await clipboard.writeText(globalThis.__clipText); /* an image on the clipboard before the test cannot be restored */ }); }
@@ -796,7 +795,27 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.waitForSelector('#exDone:not([hidden])', { timeout: 60000 });
     const d = await page.evaluate(() => ({ head: document.querySelector('#exDoneT').textContent, file: document.querySelector('#exFile').textContent, where: document.querySelector('#exWhere').textContent, focus: document.activeElement && document.activeElement.id }));
     ok(fs.existsSync(out) && fs.statSync(out).size > 1024, 'no video written');
-    ok(d.head === 'Video saved' && d.file.startsWith('clip.mp4 · ') && d.where === 'Look in ' + dir + '.' && d.focus === 'exDoneBtn', 'finish window: ' + JSON.stringify(d));
+    ok(d.head === 'Video saved' && d.file.startsWith('clip.mp4 · ') && d.where === 'Saved in the videos folder.' && d.focus === 'exDoneBtn', 'finish window: ' + JSON.stringify(d));
+    /* UX 1.13: the full path on hover, Show in folder · Copy prompt · Done, and Show in folder opens Explorer on the file */
+    const w = await page.evaluate(() => ({ tip: document.querySelector('#exWhere').title, btns: [...document.querySelectorAll('#exDone button')].filter(e => e.getClientRects().length).map(e => e.textContent.trim()) }));
+    ok(w.tip === dir && w.btns.join() === 'Show in folder,Copy prompt,Done', 'hover path and buttons: ' + JSON.stringify(w));
+    await app.evaluate(({ shell }) => { globalThis.__shown = []; shell.showItemInFolder = f => { globalThis.__shown.push(f); }; });
+    await page.click('#exShow'); await sleep(300);
+    ok((await app.evaluate(() => globalThis.__shown)).join() === out, 'Show in folder: ' + JSON.stringify(await app.evaluate(() => globalThis.__shown)));
+    ok(!(await page.evaluate(() => window.shotrefDesktop.showInFolder('C:\\Windows\\System32\\cmd.exe') /* a file that exists, so only the "saved this session" check can refuse it */)), 'Show in folder opened a file ShotRef did not save');
+    await page.click('#exDoneBtn'); await sleep(200);
+    /* the next save suggests "<scene> - Shot 1 - 0.00s.png", "(2)" when that name is taken, and its message has Show in folder */
+    fs.writeFileSync(path.join(dir, 'Untitled scene - Shot 1 - 0.00s.png'), 'x');
+    const png = path.join(dir, 'frame.png');
+    await app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async (...a) => { globalThis.__sug = String(a[a.length - 1].defaultPath).split(/[\\/]/).pop(); return { canceled: false, filePath: f }; }; }, png);
+    await page.evaluate(() => window.__shotref.setT(0));
+    await page.click('#xoPng');
+    await page.waitForFunction(() => /^Saved frame\.png/.test(document.querySelector('#toast').textContent), null, { timeout: 30000 });
+    ok(await app.evaluate(() => globalThis.__sug) === 'Untitled scene - Shot 1 - 0.00s (2).png', 'suggested name: ' + await app.evaluate(() => globalThis.__sug));
+    const tb = await page.evaluate(() => [...document.querySelectorAll('#toast button')].map(b => b.textContent));
+    ok(tb.join() === 'Show in folder', 'saved-file message buttons: ' + tb.join());
+    await page.click('#toast button'); await sleep(300);
+    ok((await app.evaluate(() => globalThis.__shown)).pop() === png, 'Show in folder from the message: ' + JSON.stringify(await app.evaluate(() => globalThis.__shown)));
     await kill(app);
   });
 

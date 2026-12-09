@@ -6,7 +6,7 @@
  * window.shotrefDesktop contract (the Electron preload must provide exactly this; data crosses as string / ArrayBuffer):
  *   version                                  app version string
  *   saveBlob(name, arrayBuffer, filters)     native Save dialog for exports. filters: [{ name, extensions }]
- *                                            -> Promise<{ ok, name?, folder?, canceled?, error? }> (folder: where it was written)
+ *                                            -> Promise<{ ok, name?, folder?, path?, canceled?, error? }> (folder, path: where it was written; desktop)
  *   saveProject(text, { saveAs, path, name })  writes the project text. With a path and no saveAs it writes straight to that
  *                                            file, else it shows the Save dialog (name = suggested file name)
  *                                            -> Promise<{ ok, name, path, mtime, canceled?, error? }> (mtime: the file's last-modified time;
@@ -53,7 +53,7 @@ function updateTitle() {
 }
 const errText = e => (e && (e.message || e.error)) || String(e || 'unknown error');
 
-/* Save a file. Returns { ok, name, folder? (desktop only) } | { ok:false, canceled } | { ok:false, error } */
+/* Save a file. Returns { ok, name, folder?, path? (desktop only) } | { ok:false, canceled } | { ok:false, error } */
 async function saveBlob(filename, blob, opts = {}) {
   try {
     if (desk) return (await desk.saveBlob(filename, await blob.arrayBuffer(), opts.filters || [])) || { ok: false, error: 'no answer' };
@@ -164,6 +164,9 @@ export const platform = {
   saveBlob, saveProject, openProject, pickFile, renameProject,
   /* desktop: open a file from the recent list again (the crash box's Discard); resolves false when it can't */
   async openPath(p) { if (!desk || typeof desk.openPath !== 'function') return false; try { return !!(await desk.openPath(p)); } catch (e) { return false; } },
+  /* desktop: Show in folder for a file saveBlob just wrote (its result's path); false on the web and claude.ai, where the button is hidden */
+  canShowFolder: !!(desk && typeof desk.showInFolder === 'function'),
+  async showInFolder(p) { if (!desk || typeof desk.showInFolder !== 'function' || !p) return false; try { return !!(await desk.showInFolder(p)); } catch (e) { return false; } },
   /* desktop: opens the window's own File menu under its title (Help, How do I... Save and reopen my work) */
   fileMenu() { if (desk && typeof desk.fileMenu === 'function') try { desk.fileMenu(); } catch (e) { console.error('ShotRef: file menu', e); } },
   /* desktop: File > Open recent shows these ([{ id, name }], newest first) */

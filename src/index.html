@@ -232,6 +232,11 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #app.still #viewGrp{grid-column:2}
 #app.still #tl{min-height:0}
 #app.still #strip{display:flex;align-items:center;gap:10px;flex:none;height:86px;padding:0 10px}
+#stillMoment{display:none}
+#app.still #stillMoment{display:flex;align-items:center;gap:10px;flex:none;height:24px;padding:4px 10px 0}
+#stillMoment .lbl{width:auto;flex:none}
+#momentRange{flex:1;min-width:0}
+#momentTxt{flex:none;min-width:56px;text-align:right;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
 /* the film strip: Take picture at the left end while no pane shows the camera (#cbTake above the picture otherwise), then the tiles */
 #cbTake{display:none}
 #app.still #cbTake{display:inline-block}
@@ -253,7 +258,14 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .ftile .num{position:absolute;left:6px;top:6px;z-index:1;min-width:18px;padding:0 5px;border-radius:4px;background:rgba(14,15,18,.82);color:var(--ink);font-size:12px;font-weight:600;line-height:17px;text-align:center}
 .ftile .na{display:none;position:absolute;left:0;right:0;bottom:8px;font-size:12px;color:var(--mute);text-align:center}
 .ftile.bad .na{display:block}
-.ftile .more{position:absolute;right:5px;top:5px;width:24px;height:20px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:5px;background:rgba(14,15,18,.82);opacity:0;transition:opacity .12s,background .12s}
+.ftile .when{position:absolute;left:6px;bottom:6px;z-index:1;padding:0 5px;border-radius:4px;background:rgba(14,15,18,.82);color:var(--ink);font-size:12px;line-height:17px;font-variant-numeric:tabular-nums}
+.ftile.bad .when{display:none}
+.ftile .save{position:absolute;right:5px;top:5px;width:24px;height:20px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:5px;background:rgba(14,15,18,.82)}
+.ftile .save svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ftile .save:hover{background:var(--ctlh)}
+.ftile.bad .save{display:none}
+.ftile.bad .more{right:5px}
+.ftile .more{position:absolute;right:33px;top:5px;width:24px;height:20px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:5px;background:rgba(14,15,18,.82);opacity:0;transition:opacity .12s,background .12s}
 .ftile .more svg{width:16px;height:16px;fill:currentColor;stroke:none}
 .ftile:hover .more,.ftile:focus-within .more{opacity:1}
 .ftile .more:hover{background:var(--ctlh)}
@@ -358,6 +370,11 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #toast.ok::before{content:'\2713';color:var(--ok);font-weight:700;margin-right:8px}
 #toast.show.bad{pointer-events:auto;cursor:pointer}
 #toast.bad{border-left:3px solid var(--danger)}
+#toast.show.act{pointer-events:auto}
+#toast:not(.show) .tact{visibility:hidden} /* a hidden message's buttons can't be tabbed to or pressed */
+#toast .tact{margin:0 0 0 14px;padding:0 2px;border:0;background:transparent;color:var(--acc);font-weight:600}
+#toast .tact:hover{color:var(--acc2)}
+#toast .tact+.tact{margin-left:12px}
 #ctxMenu{position:fixed;display:none;z-index:70;min-width:220px;background:#1f2125;border:1px solid var(--line2);border-radius:9px;padding:5px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
 #ctxMenu:focus{outline:none}
 /* tour: dimmed screen, viewfinder corners and a bubble (src/tour.js). Layers: #movePeek 45, .modal 50, #tour 55, #toast 60, #ctxMenu 70 */
@@ -396,6 +413,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .tour-btn:focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.tour-dim,.tour-corners{transition:none}}
 #ctxMenu .head{font-size:12px;color:var(--mute);padding:5px 9px 4px;font-weight:600}
+#ctxMenu .mnote{font-size:12px;color:var(--mute);padding:0 9px 6px;max-width:230px;line-height:1.35}
 #ctxMenu button{display:flex;justify-content:space-between;align-items:center;gap:18px;width:100%;text-align:left;border:0;background:transparent;padding:6px 9px;border-radius:6px}
 #ctxMenu button:hover,#ctxMenu button:focus-visible{background:var(--ctlh);color:var(--ink)}
 #ctxMenu button:disabled{opacity:.4;cursor:default;background:transparent;color:inherit}
@@ -843,6 +861,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       </div>
       <div id="shotSide"></div>
     </div>
+    <div id="stillMoment" role="group" aria-label="Moment"><span class="lbl">Moment</span><input type="range" id="momentRange" min="0" max="119" step="1" value="0" aria-label="Moment"><span id="momentTxt"></span></div>
     <div id="strip" class="empty" role="group" aria-label="Film strip">
       <button id="stripTake" class="primary" title="Keep this setup as a picture on the film strip">Take picture</button>
       <button id="stripReplace" title="Put this setup in place of picture 1">Replace picture 1</button>
@@ -894,25 +913,8 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <input type="file" id="fImage" accept="image/*" hidden>
 <input type="file" id="fPlate" accept="image/jpeg,image/png,image/webp" hidden>
 
-<div id="mExport" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mExportT"><div class="dlg">
+<div id="mExport" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exRunT"><div class="dlg run">
   <button class="x" data-close aria-label="Close">×</button>
-  <div id="exOpts">
-  <h2 id="mExportT">Export</h2>
-  <div class="sum" id="exSum"></div>
-  <div class="row"><label>Aspect</label><select id="exAspect" class="grow"></select></div>
-  <div class="row"><label>Size</label><select id="exSize" class="grow"></select></div>
-  <div class="lbl" style="margin-top:10px;width:auto">Render style</div>
-  <div class="styles" id="exStyles"></div>
-  <div class="row" id="exDepthRow"></div>
-  <label class="row" style="gap:8px"><input type="checkbox" id="exGrid"> Grid in export</label>
-  <div class="exacts">
-    <button id="exVideo" class="primary">Export video (MP4)</button>
-    <button id="exFrame">Current frame (PNG)</button>
-    <button id="exEnds" title="Start, middle and end frames plus the prompt, in one zip">Frame pack (zip)</button>
-    <button id="exCopy" style="grid-column:span 2">Copy current frame to clipboard</button>
-  </div>
-  <p class="note">Video renders frame by frame, so it is always smooth at the chosen FPS, whatever your PC's speed. Helpers like the camera icon and paths are never included.</p>
-  </div>
   <div id="exRunning" hidden>
     <h2 id="exRunT">Exporting video…</h2>
     <div class="prog" id="exProg">
@@ -927,7 +929,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <p id="exFile" class="exline"></p>
     <p id="exWhere" class="exline note"></p>
     <textarea id="exPromptBox" class="promptbox" readonly hidden aria-label="Prompt for the AI model" spellcheck="false"></textarea>
-    <div class="btns exbtns"><button id="exDoneBtn" class="primary">Done</button><button id="exCopyPrompt" title="Copy the prompt for the AI model, to paste next to the video">Copy prompt</button></div>
+    <div class="btns exbtns"><button id="exShow" hidden>Show in folder</button><button id="exCopyPrompt" title="Copy the prompt for the AI model, to paste next to the video">Copy prompt</button><button id="exDoneBtn" class="primary">Done</button></div>
   </div>
   <div id="exFail" hidden>
     <h2 id="exFailT">Video not saved</h2>

@@ -103,7 +103,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * exRenderer                     offscreen export renderer: getExportRenderer (dropped on context loss)
  * copyBlob, copyName               last copied frame or picture, and the file name Save as PNG gives it (null: a frame's own): copyImage
  * exCancel, exporting            export cancel request and export running: exportVideo, #exCancel
- * exFrom, exSaved                where a video export started ('panel' or 'options') and the files it saved: exportVideo (shown by exEnd, showExDone)
+ * exSaved                        the files a video export saved: exportVideo (shown by exEnd, showExDone)
  * leftFold, vpDown              the left panel should be folded (null until boot decides): foldForStep (goStep, navView), openLeft, foldLeft;
  *                                a pointer is down in the 3D view (the fold waits for its release): wire
  * foldNavs                       how many deliberate navigations decided the fold (a quick tour ended from outside compares it): foldForStep
@@ -149,7 +149,7 @@ function setPref(k, v) { prefs[k] = v; savePrefs(); }
 const HINT_LAUNCHES = 5;
 const PREF_DEFAULTS = {
   newDuration: 5, newFps: 24, newAspect: '16:9', newSize: 1920, walkSpeed: 1.4, autoSit: true, ground: true,
-  videoQuality: 'high', filePrefix: 'shotref', dateStamp: true, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
+  videoQuality: 'high', filePrefix: '', dateStamp: false, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
   showLabels: true, showArrows: true, get showHints() { return (+getPref('launchCount', 1) || 1) <= HINT_LAUNCHES; }, showSun: true, selBar: true, camPoints: true,
   orbitSpeed: 1, zoomSpeed: 1, flySpeed: 2, snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
   followCam: true, aiModel: AI_DEFAULT_MODEL, aiEffort: 'adaptive', experimental: false,
@@ -174,12 +174,15 @@ let toastTimer;
 /* the toast always shows at the top centre (CSS), above dialogs, so it is never hidden by one */
 /* Three kinds of message. 'info' is the quiet default, 'ok' (green tick) says a save, export or copy finished, 'bad' (red edge) says
    something failed or the user has to act: it stays 8 s or until clicked. Info and ok stay as long as they take to read; a longer ms from the caller wins. */
-function toast(msg, ms, kind = 'info') {
-  const t = $('#toast'), text = String(msg);
-  t.textContent = text; t.className = 'show' + (kind === 'ok' || kind === 'bad' ? ' ' + kind : '');
+/* actions: buttons after the words (UX 1.13: "Woman 1 deleted [Undo]", "Picture 1 added [Save]", "Saved … [Show in folder]"), each
+   { label, fn, title? }; a click runs it and closes the message. A message with buttons stays at least 6 s and while the pointer is on it. */
+function toast(msg, ms, kind = 'info', actions = null) {
+  const t = $('#toast'), text = String(msg), acts = exporting ? [] : (Array.isArray(actions) ? actions : actions ? [actions] : []).filter(Boolean); /* no buttons over the export lock */
+  t.className = 'show' + (kind === 'ok' || kind === 'bad' ? ' ' + kind : '') + (acts.length ? ' act' : '');
+  t.replaceChildren(text, ...acts.map(a => h('button', { class: 'tact', title: a.title || null, onclick: e => { e.stopPropagation(); clearTimeout(toastTimer); t.classList.remove('show'); a.fn(); } }, a.label))); /* one change: a watcher sees the words and buttons together */
   const read = Math.max(2400, 1000 + 60 * text.length);
-  const dur = kind === 'bad' ? Math.max(8000, ms || 0) : Math.max(read, ms || 0);
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), dur);
+  const dur = kind === 'bad' ? Math.max(8000, ms || 0) : Math.max(read, ms || 0, acts.length ? 6000 : 0);
+  clearTimeout(toastTimer); toastTimer = setTimeout(function hide() { if (acts.length && t.matches(':hover, :focus-within')) { toastTimer = setTimeout(hide, 800); return; } t.classList.remove('show'); }, dur);
 }
 /* One tooltip for every button. A button's title is moved to data-tip (and kept as its accessible name), and #tip shows it at once on
    hover and on keyboard focus: below the button, above it in the bottom 160 px of the window, to the right of the folded strip's buttons,
@@ -235,11 +238,13 @@ const isField = el => !!el && (el.tagName === 'INPUT' || el.tagName === 'SELECT'
 
 /* exports and downloads go through the platform layer (native dialog in the desktop app, downloads capability on claude.ai, plain link elsewhere) */
 const SAVE_KINDS = { png: ['PNG image', ['png']], mp4: ['MP4 video', ['mp4']], webm: ['WebM video', ['webm']], shotref: ['ShotRef project', ['shotref']], zip: ['Zip file', ['zip']] };
+/* Show in folder after a desktop save (the save result's path); nothing on the web and claude.ai, where downloads have no folder to show */
+const showFolderAct = r => platform.canShowFolder && r && r.path ? { label: 'Show in folder', fn: () => platform.showInFolder(r.path) } : null;
 /* quiet: the caller shows the result itself (the Export window's "Video saved" / "Video not saved"); a cancelled Save still says so */
 async function saveFile(filename, blob, quiet = false) {
   const k = SAVE_KINDS[(filename.split('.').pop() || '').toLowerCase()];
   const r = await platform.saveBlob(filename, blob, { filters: k ? [{ name: k[0], extensions: k[1] }] : [] });
-  if (r.ok) { if (!quiet) toast('Saved ' + (r.name || filename), null, 'ok'); }
+  if (r.ok) { if (!quiet) toast('Saved ' + (r.name || filename), null, 'ok', showFolderAct(r)); }
   else if (r.canceled) toast('Save cancelled');
   else if (!quiet) toast("Couldn't save the file. Try again.", 4000, 'bad');
   return r;
@@ -734,6 +739,8 @@ function pushHistory() {
   platform.setDirty(true);
   autosave();
 }
+/* the Undo button in a message (UX 1.13: "Woman 1 deleted [Undo]"): it undoes that step only while it is still the latest one */
+function undoAct() { const id = histId[hi]; return { label: 'Undo', fn: () => { if (hi >= 0 && histId[hi] === id) undo(); } }; }
 function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
 /* the mode the screen shows is kept (undo never changes it); in Still mode the step's playhead comes back too */
 function restore(s, notes) { /* notes: another project's notes (an undo or redo across an Open, see docNotes); undefined keeps the current ones */
@@ -3863,10 +3870,19 @@ function planMove(kind, amt, from) {
 function applyMove(kind) {
   const c = state.camera, plan = planMove(kind, moveAmt); clearKeySel(); /* the keys are replaced: a pick would land on whatever new key sits at that time */
   if (!plan) { const was = evalCam(T).p, raw = clone(evalCamRaw(T)); c.keys = []; c.base = raw; if (c.follow) { c.follow = false; c.base.p = camToLocal(was, T).map(r4); } changed(true, true); toast('Camera is now static'); return; } /* the camera stops where it is at the playhead; Static also stops a Follow a person */
+  const old = c.keys.length > 1 ? oldMoveName(c) : ''; /* the move it replaces, by name ("Dolly in replaced Orbit left.") */
   c.keys = plan.keys; c.base = plan.base; moveRuns++;
+  const name = (MOVES.find(m => m[0] === kind) || [, , kind])[2];
+  lastMove = { keys: JSON.stringify(c.keys), name };
   setTime(0);
   changed(true, true);
-  toast((MOVES.find(m => m[0] === kind) || [, , kind])[2] + ' added. Press Space to play.');
+  toast(old && old !== name ? name + ' replaced ' + old + '. Press Space to play.' : name + ' added. Press Space to play.');
+}
+/* a camera move's name: the one picked from the list when its keys are still exactly that move's, else what detectMove reads ("Orbit left") */
+let lastMove = null;
+function oldMoveName(c) {
+  if (lastMove && lastMove.keys === JSON.stringify(c.keys)) return lastMove.name;
+  const d = detectMove(); return (d.moves || []).join(' + ') || (d.follow ? '' : d.title === 'Static camera' ? '' : d.title);
 }
 
 /* ---- hover previews (#movePeek): hovering a move or a motion feel (later also a lens chip or a pose) loops what it would do in a
@@ -5275,6 +5291,10 @@ function tickUI() {
   const L = lastT(), W = laneW();
   putStyle($('#tlHead'), 'left', (168 + T / L * W) + 'px');
   putText($('#tcode'), fmtTime(T));
+  if (isStill()) { /* the Moment slider shows only for a set that changes over time */
+    const on = anyKeys(), mr = $('#momentRange'); putStyle($('#stillMoment'), 'display', on ? '' : 'none');
+    if (on) { const fr = String(frames() - 1), at = String(Math.round(T * state.settings.fps)); if (mr.max !== fr) mr.max = fr; if (mr.value !== at) mr.value = at; putText($('#momentTxt'), clockText(T, true)); } /* whole frames: a fractional step can stop one frame short of the end */
+  }
   putText($('#tframe'), 'frame ' + (Math.round(T * state.settings.fps) + 1) + ' / ' + frames());
   for (const f of live) f();
   const hint = $('#hint');
@@ -5377,6 +5397,7 @@ function showMenu(x, y, items, opener = null) {
   for (const it of items) {
     if (it === '-') m.append(h('div', { class: 'sep', role: 'separator' }));
     else if (it.head) m.append(h('div', { class: 'head' }, it.head));
+    else if (it.note) m.append(h('div', { class: 'mnote' }, it.note)); /* a quiet line under a heading (the Take menu's) */
     else m.append(h('button', { role: it.check !== undefined ? 'menuitemcheckbox' : 'menuitem', 'aria-checked': it.check !== undefined ? String(!!it.check) : null, 'data-cmd': it.id, class: it.danger ? 'danger' : '', disabled: !!it.disabled, onclick: () => { hideMenu(true); it.fn(); } },
       h('span', null, it.check !== undefined ? h('span', { class: 'ck' }, it.check ? '\u2713' : '') : null, it.label), it.key ? h('kbd', null, it.key) : null));
   }
@@ -5472,7 +5493,7 @@ function addCamPoint(t) {
   changed(true, true); toast('Camera point added at ' + t.toFixed(2) + ' s. Drag it to reshape the path.', 3500);
 }
 function makeCameraStatic() {
-  const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared: it now stays where it is');
+  const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared', null, 'info', undoAct());
 }
 /* focus the lens on a world point (double-click, or the menu): depth of field on, auto off, keyed if the camera already has keys */
 function focusLensAt(pt, name) {
@@ -6517,7 +6538,7 @@ function deleteSel() {
   for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
   selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null;
   pruneGroups(); syncScene(); updateGizmo(); changed(true, true);
-  toast((list.length === 1 ? list[0].name : list.length + ' items') + ' deleted' + (kept ? ' (' + kept + ' locked ' + (kept === 1 ? 'item' : 'items') + ' kept)' : ''));
+  toast((list.length === 1 ? list[0].name : list.length + ' items') + ' deleted' + (kept ? ' (' + kept + ' locked ' + (kept === 1 ? 'item' : 'items') + ' kept)' : ''), null, 'info', undoAct());
 }
 function duplicateSel() {
   const src = targetObjs(); if (!src.length) return;
@@ -7244,15 +7265,33 @@ function bodyPoint(o, t, frac = 0.55) {
 }
 const placeWord = x => x < -0.35 ? 'the left of frame' : x > 0.35 ? 'the right of frame' : 'the centre of frame';
 /* "from the left of frame to the right of frame, toward the camera, into frame" */
-function travelWords(o, t0, t1) {
+function travelWords(o, t0, t1, frameWords = true) { /* frameWords false: the prompt says entering and leaving in its own sentence */
   const a = shownObj(o, t0).p, b = shownObj(o, t1).p, fa = frameOf(bodyPoint(o, t0), t0), fb = frameOf(bodyPoint(o, t1), t1), out = [];
   const c = evalCam(t0), fwd = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x), d = new THREE.Vector3(b[0] - a[0], 0, b[2] - a[2]);
   const side = d.dot(right), depth = d.dot(fwd);
   if (Math.abs(side) > 0.6 && Math.abs(side) > Math.abs(depth) * 0.5) out.push(Math.abs(fb.x - fa.x) > 0.4 && placeWord(fa.x) !== placeWord(fb.x) ? `from ${placeWord(fa.x)} to ${placeWord(fb.x)}` : side > 0 ? 'from left to right' : 'from right to left');
   if (Math.abs(depth) > 0.6) out.push(depth < 0 ? 'toward the camera' : 'away from the camera');
-  if (!fa.inFrame && fb.inFrame) out.push('into frame'); else if (fa.inFrame && !fb.inFrame) out.push('out of frame');
+  if (frameWords) { if (!fa.inFrame && fb.inFrame) out.push('into frame'); else if (fa.inFrame && !fb.inFrame) out.push('out of frame'); }
   return out.join(', ') || 'a short way';
 }
+/* when someone first comes into the picture and first leaves it, over the shot: { enter: {t, side}, leave: {t, side} } (each may be null).
+   side: 'left' or 'right' of frame, where they cross the edge. */
+function frameCrossings(o, end, t0 = 0, t1 = end) { /* t0..t1: while they move; a crossing outside it is the camera's doing, not their walk */
+  const step = Math.max(1 / state.settings.fps, end / 240), at = t => frameOf(bodyPoint(o, t), t), last = Math.min(end, t1 + step);
+  const side = f => Math.abs(f.x) >= Math.abs(f.y) ? (f.x < 0 ? 'left' : 'right') : null; /* over the top or bottom edge: no side */
+  let prev = at(0), lastIn = prev.inFrame ? prev : null, enter = null, leave = null;
+  for (let t = step; t <= last + 1e-6 && !leave; t += step) {
+    const tt = Math.min(t, last), f = at(tt), walking = tt >= t0 - 1e-6;
+    if (!prev.inFrame && f.inFrame && !enter && !lastIn && walking && tt >= 0.25) enter = { t: tt, side: side(f) };
+    if (prev.inFrame && !f.inFrame && walking) leave = { t: tt, side: side(lastIn || prev) };
+    if (f.inFrame) lastIn = f;
+    prev = f;
+  }
+  return { enter, leave };
+}
+const aboutT = t => String(Math.round(t * 2) / 2); /* "at about 1.5 s" */
+/* a short name for a second mention: "the man", or a person's own name; two of a kind keep their tops ("the man in a blue top") */
+const shortOf = (o, twin) => /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? (twin ? theOf(describeObj(o)) : 'the ' + kindLabel(o)) : o.name;
 const wrapNear = (n, ref) => { while (n - ref > 180) n -= 360; while (n - ref < -180) n += 360; return n; };
 /* the shot description at time t (the camera and people are posed there for a moment) */
 function atTime(t, fn) { applyAll(t); try { return fn(); } finally { applyAll(T); } }
@@ -7320,12 +7359,30 @@ function writePrompt() {
   else if ((cam.natural || 0) > 0.05 && !onSpot()) line += ', with the slight natural float and tremor of a real camera'; /* not applied on a spot */
   out.push(line + '.');
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
+  /* two people standing in the same third are one sentence that says who is on the left (UX 1.13):
+     "A man in a blue top and a woman in a red top stand near the centre of frame, the man on the left." */
+  const standers = new Map(), paired = new Map();
+  for (const o of state.objects) {
+    if (o.type !== 'person' || o.visible === false || parentOf(o) || (o.acts && o.acts.length) || (o.opts.pose || 'stand') !== 'stand') continue;
+    if (o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4) continue;
+    const f = frameOf(bodyPoint(o, 0), 0); if (!f.inFrame) continue;
+    const k = placeWord(f.x); standers.set(k, [...(standers.get(k) || []), { o, x: f.x }]);
+  }
+  for (const [place, two] of standers) if (two.length === 2 && Math.abs(two[0].x - two[1].x) > 0.04 && shortOf(two[0].o, true) !== shortOf(two[1].o, true)) { /* only when one is clearly left of the other, and the two can be told apart */ paired.set(two[0].o.id, { place, two }); paired.set(two[1].o.id, null); }
   for (const o of state.objects) {
     if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
+    if (paired.has(o.id)) {
+      const pr = paired.get(o.id); if (!pr) continue; /* the second of a pair is in the first one's sentence */
+      const [p1, p2] = pr.two, [L, R] = p1.x <= p2.x ? [p1.o, p2.o] : [p2.o, p1.o], twin = kindLabel(L) === kindLabel(R);
+      const d1 = describeObj(p1.o), fL = faceWords(L, 0, true), fR = faceWords(R, 0, true);
+      const mutual = fL && fR && fL === ', facing ' + theOf(describeObj(R)) && fR === ', facing ' + theOf(describeObj(L));
+      out.push(`${d1[0].toUpperCase() + d1.slice(1)} and ${describeObj(p2.o)} stand ${pr.place === 'the centre of frame' ? 'near' : 'in'} ${pr.place}, ${shortOf(L, twin)} on the left${fL}${fR && !mutual ? ', ' + shortOf(R, twin) + fR.slice(1) : ''}.`);
+      continue;
+    }
     const a = frameOf(bodyPoint(o, 0), 0), b = frameOf(bodyPoint(o, end), end);
     if (!a.inFrame && !b.inFrame && !(o.keys.length > 1) && !(o.acts && o.acts.length)) continue;
     const d = describeObj(o), par = parentOf(o);
-    let s = d[0].toUpperCase() + d.slice(1);
+    let s = d[0].toUpperCase() + d.slice(1), leaves = '';
     const moves = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
     if (isVehicle(o)) s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else {
@@ -7334,13 +7391,19 @@ function writePrompt() {
       else if (moves) {
         const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
         const sp = splitPose(mid), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose]; /* (a pose done on the move: "walks …, waving") */
-        s += ` ${gaitKind(mid) === 'run' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
-        if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
+        const verb = gaitKind(mid) === 'run' ? 'runs' : 'walks', x = frameCrossings(o, end, L, G); /* who enters or leaves the picture, and roughly when */
+        if (x.enter) s += ` enters${x.enter.side ? ' from the ' + x.enter.side : ''} at about ${aboutT(x.enter.t)} s${verb === 'runs' ? ', running' : ''}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
+        else {
+          s += ` ${verb} ${travelWords(o, L, G, !x.leave)}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
+          if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
+        }
+        if (x.leave) leaves = ` ${verb} out of frame${x.leave.side ? ' on the ' + x.leave.side : ''} at about ${aboutT(x.leave.t)} s.`;
       } else s += ` ${(DOES[pose] || 'stands').replace(/something$/, () => carriedWord(o))}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
       for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()).replace(/something$/, () => carriedWord(o))}`;
       s += faceWords(o, 0, !moves && !par);
     }
     out.push(s + '.');
+    if (leaves) { const sh = shortOf(o, persons().some(q => q !== o && kindLabel(q) === kindLabel(o))); out.push(sh[0].toUpperCase() + sh.slice(1) + leaves); } /* "The man walks out of frame on the left at about 1.5 s." */
   }
   const scene = sceneLine([0, end]); if (scene) out.push(scene);
   if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
@@ -7408,11 +7471,20 @@ function exportChange(aspect = null) {
     selectRow('Size', SIZES.map(([v, l]) => [String(v), l]), () => String(s.size), v => { s.size = +v; changed(true, true); }),
     h('div', { class: 'lbl', style: 'width:auto;margin:8px 0 5px' }, 'Render style'),
     h('div', { class: 'stylechips' }, STYLES.map(([k, l, d, bg]) => h('button', { class: s.style === k ? 'on' : '', title: d, onclick: () => { s.style = k; changed(true, true); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), l))),
+    s.style === 'depth' ? depthRows(s) : null,
     check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }),
     aspect ? null : check('Motion blur', () => s.motionBlur, v => { s.motionBlur = v; changed(true, true); }),
     aspect ? null : h('p', { class: 'note keep', style: 'margin:2px 0 0' }, 'Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
   return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}` + (!aspect && s.motionBlur ? ' · Motion blur' : '')), tog), fmt };
+}
+/* Depth style: Auto depth range, or Near and Far by hand (moved here from the old Video options… window, UX 1.13) */
+function depthRows(s) {
+  const r = depthRange();
+  return h('div', { class: 'xodepth' },
+    check('Auto depth range', () => s.depthAuto, v => { s.depthAuto = v; if (!v) { s.depthNear = r.near; s.depthFar = r.far; } changed(true, true); }),
+    s.depthAuto ? h('p', { class: 'note keep', style: 'margin:0 0 6px' }, `${r.near.toFixed(1)} m to ${r.far.toFixed(1)} m`)
+      : h('div', { style: 'display:flex;gap:6px' }, numField('Near', () => s.depthNear, (v, c) => { s.depthNear = v; changed(c); }, { step: 0.05, min: 0 }), numField('Far', () => s.depthFar, (v, c) => { s.depthFar = v; changed(c); }, { step: 0.1, min: 0.2 })));
 }
 function propsExport(p) {
   if (isStill()) return propsExportStill(p);
@@ -7421,8 +7493,7 @@ function propsExport(p) {
     h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
     ch.fmt));
   p.append(sec('Export video', h('div', { class: 'expgrid' },
-    h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)'), /* opens the small "Exporting video…" window by itself */
-    h('button', { id: 'xoOptions', onclick: () => openModal('mExport') }, 'Video options…'))));
+    h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)')))); /* opens the small "Exporting video…" window by itself */
   p.append(sec('Frame pack', h('div', { class: 'expgrid' },
     h('button', { id: 'xoPack', onclick: exportFramePack, title: 'Start, middle and end frames plus the prompt, in one zip' }, 'Frame pack (zip)'),
     h('button', { id: 'xoPng', onclick: () => exportPNG(T) }, 'Current frame (PNG)'),
@@ -7481,7 +7552,7 @@ async function exportFramePack() {
 }
 async function buildFramePack() {
   setPlaying(false); toast('Rendering the frame pack…', 8000);
-  const { w, h: hh } = exportSize(), last = lastT(), base = outName(state.settings.style), files = [];
+  const { w, h: hh } = exportSize(), last = lastT(), base = outName(), files = [];
   try {
     const r = getExportRenderer(w, hh);
     for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
@@ -7489,12 +7560,12 @@ async function buildFramePack() {
       if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
       const blob = await canvasBlob(r.domElement);
       if (!blob) throw new Error('no frame');
-      files.push({ name: `${base}-${label}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
+      files.push({ name: `${base} - ${label}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
     }
   } catch (e) { console.error(e); applyAll(T); requestRender(); toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
   applyAll(T); requestRender();
-  files.push({ name: base + '-prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') });
-  return { name: base + '-frames.zip', blob: zipStore(files) };
+  files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') });
+  return { name: base + ' - frames.zip', blob: zipStore(files) };
 }
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
 let sheetBlob = null;
@@ -7649,7 +7720,7 @@ function newTake(go) {
   state.takes.push(t);
   if (go) { from.snap = text; state.takeId = t.id; } /* the scene on screen is already the copy */
   takeChanged();
-  toast(go ? t.name + ' is a copy of ' + from.name + '. Change anything; ' + from.name + ' stays as it was.' : t.name + ' added, a copy of ' + from.name + '. Pick it from the Take menu.', 4500);
+  toast(go ? 'Now on ' + t.name + ', a copy of ' + from.name + '.' : t.name + ' added, a copy of ' + from.name + '. Pick it from the Take menu.', 4500);
 }
 function deleteTake(id) {
   if (exporting || rec) return;
@@ -7680,7 +7751,7 @@ function renameTake() {
 }
 function takeMenuItems() {
   const real = hasTakes(), list = real ? state.takes : [{ id: '_', name: 'Take 1' }], act = real ? activeTake().id : '_', bad = list.filter(t => real && !takeReadable(t)), good = list.length - bad.length;
-  return [{ head: 'Takes' },
+  return [{ head: 'Takes' }, { note: 'Each take is a full copy of the scene and its shots.' },
     ...list.map(t => takeReadable(t) || !real ? { id: 'take:' + t.id, label: t.name, check: t.id === act, fn: () => switchTake(t.id) } : { id: 'take:' + t.id, label: t.name + " (can't be opened)", check: false, disabled: true }),
     '-',
     { id: 'newtake', label: 'New take', fn: () => newTake(true) },
@@ -7919,7 +7990,7 @@ function takePicture() {
   takeChanged();
   picFlash = picScrollTo = f.id; clearTimeout(picFlashTimer); /* the new tile is highlighted for a moment and scrolled into view */
   picFlashTimer = setTimeout(() => { picFlash = null; renderStrip(); }, 1200);
-  toast('Picture ' + state.frames.length + ' taken', null, 'ok');
+  toast('Picture ' + state.frames.length + ' added', null, 'ok', { label: 'Save', fn: () => savePicture(f.id) });
   return f;
 }
 function replacePicture(id) {
@@ -8242,8 +8313,11 @@ function picMenu(id) {
     { id: 'picsave', label: 'Save picture', fn: () => savePicture(id) },
     '-', del];
 }
+const SAVE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10.5M7.5 10L12 14.5 16.5 10M5 19.5h14"/></svg>';
+/* a tile: number, small picture and its moment ("0:02.74"), an always-visible Save (UX 1.13), and the "…" menu on hover */
 const picTile = id => h('div', { class: 'ftile', 'data-id': id, role: 'listitem' },
-  h('button', { class: 'pick' }, h('span', { class: 'num' }), h('img', { alt: '', draggable: 'false' }), h('span', { class: 'na' }, "Can't be opened")),
+  h('button', { class: 'pick' }, h('span', { class: 'num' }), h('img', { alt: '', draggable: 'false' }), h('span', { class: 'when' }), h('span', { class: 'na' }, "Can't be opened")),
+  h('button', { class: 'save', title: 'Save picture', html: SAVE_SVG }),
   h('button', { class: 'more', html: MORE_SVG }));
 function renderStrip() {
   const list = pics();
@@ -8259,7 +8333,7 @@ function renderStrip() {
     let el = have.get(f.id); have.delete(f.id);
     if (!el) el = picTile(f.id);
     const good = picReadable(f), url = good ? picThumb(f) : null, n = String(i + 1), img = $('img', el), pick = $('.pick', el), more = $('.more', el);
-    putText($('.num', el), n);
+    putText($('.num', el), n); putText($('.when', el), clockText(f.t, true));
     el.classList.toggle('bad', !good); el.classList.toggle('new', f.id === picFlash); el.classList.toggle('on', f.id === looking);
     if (url) { if (img.getAttribute('src') !== url) img.setAttribute('src', url); } else if (img.hasAttribute('src')) img.removeAttribute('src');
     const label = good ? 'Picture ' + n : 'Picture ' + n + ", can't be opened", tip = good ? 'Go back, save or delete' : 'Delete it';
@@ -8283,10 +8357,13 @@ function wireStrip() {
   $('#lookBack').onclick = () => { if (looking !== null) goBack(looking); };
   $('#lookSave').onclick = () => { if (looking !== null) savePicture(looking); };
   $('#stripAll').onclick = saveAllPictures;
+  /* the Moment slider above the strip: the playhead for an animated set (Still mode only hides and shows: it moves the playhead, never the scene) */
+  $('#momentRange').addEventListener('input', e => { if (!isStill()) return; if (looking !== null) stopLooking(); if (playing) setPlaying(false); setTime(snapT(clamp(+e.target.value / state.settings.fps, 0, lastT())), false); requestRender(); });
+  $('#momentRange').addEventListener('change', () => { stampStepTime(); propsDirty = true; requestRender(); }); /* undo comes back to this moment, as after loading a picture */
   $('#lookLive').onclick = stopLooking;
   box.addEventListener('pointerdown', e => {
     const el = e.target.closest('.ftile');
-    if (e.button !== 0 || !el || e.target.closest('.more')) return;
+    if (e.button !== 0 || !el || e.target.closest('.more, .save')) return;
     stripPress = { id: el.dataset.id, el, x0: e.clientX, pid: e.pointerId, moved: false };
   });
   box.addEventListener('pointermove', e => {
@@ -8325,6 +8402,8 @@ function wireStrip() {
     e.preventDefault(); showMenu(e.clientX, e.clientY, picMenu(el.dataset.id), $('.pick', el));
   });
   box.addEventListener('click', e => {
+    const sv = e.target.closest('.save');
+    if (sv) { savePicture(sv.closest('.ftile').dataset.id); return; }
     const more = e.target.closest('.more');
     if (!more) { /* a click on the picture shows it large */
       const pick = e.target.closest('.pick');
@@ -8343,7 +8422,12 @@ function wireStrip() {
 const picOnScreen = () => looking;
 const PIC_FAIL = 'Could not make that picture. Try a smaller export size.';
 const picNo = i => String(i + 1).padStart(2, '0');
-const picFileName = id => nameFrom([id == null ? 'picture' : 'picture-' + picNo(picIndex(id)), state.settings.style]) + '.png';
+/* "Park meeting - Shot 1 - 2.74s.png": the picture's own shot and moment (the live set: the shot and playhead on screen) */
+function picFileName(id) {
+  const f = id == null ? null : pics()[picIndex(id)], ns = f ? picState(f) : null;
+  const shot = ns ? ((ns.shots || []).find(s => s.id === ns.shotId) || {}).name : (activeShot() || {}).name;
+  return nameFrom([sceneWord(), shot || 'Shot 1', momentWord(f ? f.t : T)]) + '.png';
+}
 /* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
 const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
 let exStillKey = null;
@@ -8435,8 +8519,8 @@ async function saveAllPictures() {
   const liveOut = liveInPicture() < 0; /* asked at the press: the newest setup is not in the zip */
   const r = await whileLocked(buildPictureZip);
   if (!r) return false;
-  const res = await saveFile(nameFrom(['pictures']) + '.zip', r.blob, true);
-  if (res.ok) toast([`Saved ${res.name || nameFrom(['pictures']) + '.zip'}`, r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok');
+  const res = await saveFile(nameFrom([sceneWord(), 'pictures']) + '.zip', r.blob, true);
+  if (res.ok) toast([`Saved ${res.name || nameFrom([sceneWord(), 'pictures']) + '.zip'}`, r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok', showFolderAct(res));
   else if (!res.canceled) toast("Couldn't save the file. Try again.", 4000, 'bad');
   return true;
 }
@@ -8622,8 +8706,14 @@ function makeBlur(r, w, hh) {
   };
 }
 function canvasBlob(c, type = 'image/png') { return new Promise(res => c.toBlob(res, type)); }
-const nameFrom = parts => [pref('filePrefix'), ...parts, pref('dateStamp') ? stamp() : null].filter(Boolean).join('-').replace(/[\\/:*?"<>|\s]+/g, '_');
-const outName = (...parts) => nameFrom([shotName(), ...parts]);
+/* file names (UX 1.13): "Park meeting - Shot 1" (+ " - Take 2" when there is more than one take), then what the file holds ("2.74s",
+   "frames"). Settings' prefix and date only when the person set them ("shotref", the old default prefix, counts as none). */
+const fileSafe = s => String(s == null ? '' : s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim();
+const filePrefix = () => { const v = fileSafe(pref('filePrefix')); return v === 'shotref' ? '' : v; };
+const nameFrom = parts => [filePrefix(), ...parts.map(x => fileSafe(x).slice(0, 60).trim()), pref('dateStamp') ? stamp() : ''].filter(Boolean).join(' - ');
+const sceneWord = () => sceneName() || 'Untitled scene';
+const outName = (...parts) => nameFrom([sceneWord(), (activeShot() || {}).name || 'Shot 1', hasTakes() && state.takes.length > 1 ? activeTakeName() : null, ...parts]);
+const momentWord = t => (Math.round(Math.max(0, t) * 100) / 100).toFixed(2) + 's'; /* "2.74s" in a picture's file name */
 const stamp = () => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
 async function exportPNG(t, label) {
   if (practicing) return endPracticeFirst(() => exportPNG(t, label));
@@ -8638,8 +8728,7 @@ async function exportPNG(t, label) {
   } catch (e) { console.error(e); }
   applyAll(T);
   if (!blob) { toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
-  const fr = Math.round(t * state.settings.fps) + 1;
-  await saveFile(outName(label || 'frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', blob);
+  await saveFile(outName(label || momentWord(t)) + '.png', blob);
   return true;
 }
 /* ---- copy the current camera frame to the clipboard ---- */
@@ -8690,6 +8779,7 @@ async function pickCodec(w, hh, fps) {
 }
 /* While a video renders nothing in the export dialog may change; only Cancel stays live. */
 function setExportLock(on) {
+  if (on) $$('#toast .tact').forEach(b => b.remove()); /* a message's Undo or Show in folder can't be reached while the page is locked */
   $$('#mExport input, #mExport select, #mExport button').forEach(el => { if (el.id !== 'exCancel') el.disabled = on; });
   $$('#mCompare input, #mCompare select, #mCompare button').forEach(el => { el.disabled = on && el.id !== 'cmpCancel'; });
   // make everything outside the export dialog unreachable by Tab, Enter or Space
@@ -8698,26 +8788,28 @@ function setExportLock(on) {
 }
 function exProgressRaw(frac, txt) { $('#exBar').style.width = (frac * 100).toFixed(1) + '%'; $('#exTxt').textContent = txt; }
 const fmtSize = n => n < 0.1 * 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
-/* The Export window shows one body at a time: 'opts' (Video options…), 'run' (Exporting video…: bar, text, Cancel and nothing else),
-   'done' (Video saved: file, where it is, Done, Copy prompt) and 'fail' (the plain error, Close). Only the window changes: rendering,
-   encoding, file names and saving are exportVideo's, as before. exFrom: 'panel' (the Export panel's button opened the small window; Cancel
-   closes it) or 'options' (started inside Video options…; Cancel brings the options back). exSaved: the files saved by this export (every shot). */
-let exFrom = 'panel', exSaved = [];
+/* The Export window (only an export opens it) shows one body at a time: 'run' (Exporting video…: bar, text, Cancel and nothing else),
+   'done' (Video saved: file, where it is, Show in folder on the desktop, Copy prompt, Done) and 'fail' (the plain error, Close). Only the
+   window changes: rendering, encoding, file names and saving are exportVideo's. Cancel closes it. exSaved: the files saved by this export (every shot). */
+let exSaved = [];
 function exBody(k) {
-  $('#exOpts').hidden = k !== 'opts'; $('#exRunning').hidden = k !== 'run'; $('#exDone').hidden = k !== 'done'; $('#exFail').hidden = k !== 'fail';
-  $('#mExport .dlg').classList.toggle('run', k !== 'opts');
+  $('#exRunning').hidden = k !== 'run'; $('#exDone').hidden = k !== 'done'; $('#exFail').hidden = k !== 'fail';
   $('#mExport .x').hidden = k === 'run'; /* while a video renders the only way out is Cancel */
-  $('#mExport').setAttribute('aria-labelledby', { opts: 'mExportT', run: 'exRunT', done: 'exDoneT', fail: 'exFailT' }[k]);
+  $('#mExport').setAttribute('aria-labelledby', { run: 'exRunT', done: 'exDoneT', fail: 'exFailT' }[k]);
   if (k !== 'done') $('#exPromptBox').hidden = true;
 }
-const exShowing = () => !$('#exOpts').hidden ? 'opts' : !$('#exRunning').hidden ? 'run' : !$('#exDone').hidden ? 'done' : 'fail';
 function showExDone() {
   const n = exSaved.length, f0 = exSaved[0], total = exSaved.reduce((a, f) => a + f.size, 0), folder = (exSaved.find(f => f.folder) || {}).folder;
   $('#exDoneT').textContent = n > 1 ? n + ' videos saved' : 'Video saved';
   const sz = b => fmtSize(b).replace(' ', ' '); /* "0.3 MB" never splits over two lines */
   putText($('#exFile'), n > 1 ? `${f0.name} and ${n - 1} more · ${sz(total)}` : `${f0.name} · ${sz(f0.size)}`);
   $('#exFile').title = exSaved.map(f => f.name).join('\n');
-  putText($('#exWhere'), platform.kind === 'desktop' ? (folder ? 'Look in ' + folder + '.' : 'Look in the folder you chose.') : 'Look in your Downloads folder.');
+  /* "Saved in the files folder." with the full path on hover; Show in folder (desktop only) opens it with the file picked */
+  const fname = folder ? folder.split(/[\\/]/).filter(Boolean).pop() || folder : '';
+  putText($('#exWhere'), platform.kind === 'desktop' ? (folder ? 'Saved in the ' + fname + ' folder.' : 'Look in the folder you chose.') : 'Look in your Downloads folder.');
+  $('#exWhere').title = platform.kind === 'desktop' && folder ? folder : '';
+  const shown = (exSaved.find(f => f.path) || {}).path || '';
+  $('#exShow').hidden = !(platform.canShowFolder && shown); $('#exShow').dataset.path = shown;
   exBody('done'); exSay($('#exDoneT').textContent + '. ' + $('#exFile').textContent); $('#exDoneBtn').focus();
 }
 /* the export window's live region (#exLive) speaks only at the start, the finish and an error; the progress text is not read out every frame */
@@ -8732,7 +8824,7 @@ function exEnd(outcome, msg, last) {
   if (!last && outcome !== 'cancel') return; /* more shots to come: the progress stays */
   if (outcome === 'cancel' && exSaved.length) { const n = exSaved.length; toast('Export cancelled. ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.'); } /* "Every shot" cancelled on a later shot */
   if (outcome === 'cancel' || !exSaved.length) {
-    if (exFrom === 'options') { exBody('opts'); renderExportDialog(); $('#exVideo').focus(); } else closeModal($('#exCancel'));
+    closeModal($('#exCancel'));
     return;
   }
   showExDone();
@@ -8740,14 +8832,13 @@ function exEnd(outcome, msg, last) {
 async function exportVideo(opts = {}) {
   if (practicing) return endPracticeFirst(() => exportVideo(opts));
   if (exporting) return false;
-  if ($('#mExport').classList.contains('hidden')) { exFrom = 'panel'; openModal('mExport'); } /* the Export panel's button: the small window only */
-  else if (exShowing() === 'opts') exFrom = 'options';
+  if ($('#mExport').classList.contains('hidden')) openModal('mExport'); /* the small window only: progress, then Video saved */
   if (!opts.batch || opts.batch.i === 0) exSaved = [];
   exBody('run'); if (!opts.batch || opts.batch.i === 0) exSay('Exporting video');
   exporting = true; exCancel = false;
   let done = false, outcome = 'fail', failMsg = ''; const pre = opts.label ? opts.label + ' · ' : '';
   /* the save's answer: saved, the Save dialog cancelled, or the file could not be written */
-  const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '' }); videoRuns++; return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
+  const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   const saveT = T;
   let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
@@ -8781,7 +8872,7 @@ async function exportVideo(opts = {}) {
       const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
       if (blob.size < 1024) { const e = new Error('MP4 came out empty (' + blob.size + ' bytes)'); e.mp4 = true; throw e; }
       exProgress(1, 'Done: ' + fmtSize(blob.size));
-      const name = outName(state.settings.style, `${w}x${hh}`, `${fps}fps`) + '.mp4';
+      const name = outName() + '.mp4';
       outcome = saved(await saveFile(name, blob, true), name, blob.size); done = outcome !== 'fail'; /* a failed save stops "Every shot" */
     } else {
       // fallback: WebM in real time
@@ -8805,7 +8896,7 @@ async function exportVideo(opts = {}) {
       if (exCancel) { toast('Export cancelled'); outcome = 'cancel'; return; }
       const blob = new Blob(parts, { type: 'video/webm' });
       if (blob.size < 1024) throw new Error('WebM came out empty (' + blob.size + ' bytes)');
-      const name = outName(state.settings.style, `${w}x${hh}`) + '.webm';
+      const name = outName() + '.webm';
       outcome = saved(await saveFile(name, blob, true), name, blob.size); done = outcome !== 'fail';
     }
   } catch (e) {
@@ -8824,23 +8915,6 @@ async function exportVideo(opts = {}) {
     if (!$('#mExport').classList.contains('hidden')) exEnd(outcome, failMsg, !opts.batch || opts.batch.i === opts.batch.n - 1); /* focus stays in the window (M8) */
   }
   return done;
-}
-function renderExportDialog() {
-  const s = state.settings, { w, h: hh } = exportSize();
-  $('#exSum').innerHTML = `<b>${w}×${hh}</b> · ${s.aspect} · <b>${s.fps} fps</b> · ${s.duration.toFixed(1)} s · ${frames()} frames`;
-  $('#exAspect').value = s.aspect; $('#exSize').value = String(s.size);
-  const st = $('#exStyles'); st.innerHTML = '';
-  for (const [k, l, d, bg] of STYLES) st.append(h('button', { class: s.style === k ? 'on' : '', onclick: () => { s.style = k; changed(true); renderExportDialog(); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), h('b', null, l), h('small', null, d)));
-  const dr = $('#exDepthRow'); dr.innerHTML = '';
-  if (s.style === 'depth') {
-    const r = depthRange();
-    dr.append(check('Auto depth range', () => s.depthAuto, v => { s.depthAuto = v; if (!v) { s.depthNear = r.near; s.depthFar = r.far; } changed(true); renderExportDialog(); }));
-    if (!s.depthAuto) dr.append(h('div', { style: 'display:flex;gap:6px;flex:1' }, numField('Near', () => s.depthNear, (v, c) => { s.depthNear = v; changed(c); }, { step: 0.05, min: 0 }), numField('Far', () => s.depthFar, (v, c) => { s.depthFar = v; changed(c); }, { step: 0.1, min: 0.2 })));
-    else dr.append(h('span', { class: 'note', style: 'margin:0' }, `${r.near.toFixed(1)} m to ${r.far.toFixed(1)} m`));
-    dr.style.display = 'flex';
-  } else dr.style.display = 'none';
-  $('#exGrid').checked = s.exportGrid;
-  if (exporting) setExportLock(true);
 }
 
 /* ============================== practice stage ============================== */
@@ -9130,7 +9204,7 @@ function openModal(id) {
   const m = $('#' + id), ae = document.activeElement;
   if (!openModals().length && ae && ae !== document.body) modalReturn = ae;
   m.classList.remove('hidden'); requestRender();
-  if (id === 'mExport') { exBody(exporting ? 'run' : 'opts'); renderExportDialog(); } /* opened by hand it always shows the options */
+  if (id === 'mExport') exBody('run'); /* only an export opens it (UX 1.13: no Video options… window; Change in the Export panel holds every setting) */
   if (exporting && id === 'mExport') return; /* the export lock owns focus */
   if (id === 'mHelp') { setHelpTab(helpTabNext); helpTabNext = 'how'; const b = m.querySelector('.dlgBody'); if (b) b.scrollTop = 0; } /* opens on How do I... (the start screen's Quick start: on Tour) */
   /* the main button, else the first real control: the × only when there is nothing else (K6) */
@@ -9255,7 +9329,7 @@ function resetPrefs() {
 }
 function buildSettings() {
   const body = $('#setBody'); body.innerHTML = '';
-  const ex = h('p', { class: 'note' }), showEx = () => { ex.textContent = 'Example file name: ' + nameFrom(['frame0001', 'shaded']) + '.png'; };
+  const ex = h('p', { class: 'note' }), showEx = () => { ex.textContent = 'Example file name: ' + outName() + '.mp4'; };
   const pre = h('input', { type: 'text', class: 'grow', maxlength: 40, 'data-pref': 'filePrefix', value: pref('filePrefix') });
   pre.addEventListener('keydown', e => { if (e.key !== 'Tab') e.stopPropagation(); if (e.key === 'Enter') pre.blur(); });
   pre.addEventListener('change', () => { const v = pre.value.trim().replace(/[\\/:*?"<>|]+/g, '') || PREF_DEFAULTS.filePrefix; changePref('filePrefix', v); pre.value = v; showEx(); });
@@ -11078,8 +11152,8 @@ function wire() {
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
   $('#stHelp').onclick = () => { closeModal($('#stHelp')); openHelp('tour'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
-  $('#cbCopy').onclick = copyOnScreen; $('#exCopy').onclick = copyFrame;
-  $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(copyName || outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
+  $('#cbCopy').onclick = copyOnScreen;
+  $('#copySave').onclick = () => { if (copyBlob) saveFile(copyName || outName(momentWord(T)) + '.png', copyBlob); closeModal($('#copySave')); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
   $('#bFocus').onclick = focusSel; $('#bHome').onclick = resetView;
@@ -11136,17 +11210,10 @@ function wire() {
   $$('.modal').forEach(m => m.addEventListener('pointerdown', e => { if (e.target === m && !exporting) { e.preventDefault(); closeModal(m); } })); /* preventDefault: the click must not move focus to the page (K3) */
   $('#cfOk').onclick = () => { closeModal($('#cfOk')); cfCb && cfCb(); };
   $('#cfAlt').onclick = () => { closeModal($('#cfAlt')); cfAltCb && cfAltCb(); };
-  $('#exAspect').append(...ASPECTS.map(a => h('option', { value: a[0] }, a[2])));
-  $('#exSize').append(...SIZES.map(s => h('option', { value: s[0] }, s[1])));
-  $('#exAspect').onchange = e => { state.settings.aspect = e.target.value; changed(true, true); renderExportDialog(); };
-  $('#exSize').onchange = e => { state.settings.size = +e.target.value; changed(true, true); renderExportDialog(); };
-  $('#exGrid').onchange = e => { state.settings.exportGrid = e.target.checked; changed(true); };
-  $('#exVideo').onclick = () => exportVideo();
   $('#exDoneBtn').onclick = () => closeModal($('#exDoneBtn')); $('#exClose').onclick = () => closeModal($('#exClose'));
   $('#exCopyPrompt').onclick = () => copyPromptText(currentPrompt(), $('#exPromptBox'));
-  $('#exFrame').onclick = () => exportPNG(T);
-  $('#exEnds').onclick = exportFramePack;
-  $('#sheetSave').onclick = () => { if (sheetBlob) saveFile(nameFrom(['contact-sheet']) + '.png', sheetBlob); };
+  $('#exShow').onclick = () => { const f = $('#exShow').dataset.path; if (f) platform.showInFolder(f); };
+  $('#sheetSave').onclick = () => { if (sheetBlob) saveFile(nameFrom([sceneWord(), 'contact sheet']) + '.png', sheetBlob); };
   $('#exCancel').onclick = () => { exCancel = true; };
 
   wireMenu();

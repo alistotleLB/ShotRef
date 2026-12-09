@@ -1,6 +1,6 @@
 /* ShotRef desktop shell. Loads the same dist/ShotRef.html as the web build; the page only talks to this file through preload.cjs.
  * See the contract at the top of src/platform.js. */
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, screen, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, screen, nativeTheme, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const quiet = require('./quiet.cjs'); /* test runs only: windows never come in front or take focus (see quiet.cjs) */
@@ -77,6 +77,14 @@ function plainError(e) {
   return 'Could not write the file (' + ((e && e.message) || 'unknown error') + ').';
 }
 const cleanName = (n, fallback) => (typeof n === 'string' && n.trim() ? n.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+/* an export's name, cleaned and cut to 120 characters without losing its extension */
+function keepExt(n, fallback) { const c = cleanName(String(n || '').slice(0, 400), fallback), raw = typeof n === 'string' ? n : '', ext = path.extname(raw).replace(/[^\w.]/g, '').slice(0, 12); if (!ext || c.endsWith(ext)) return c; return c.slice(0, 120 - ext.length).trim() + ext; }
+/* the Save dialog suggests "Park meeting - Shot 1 (2).mp4" when that name is taken in the folder, as a browser download does */
+function freeName(dir, name) {
+  const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+  for (let i = 1; i < 100; i++) { const f = path.join(dir, i === 1 ? name : `${stem} (${i})${ext}`); try { if (!fs.existsSync(f)) return f; } catch (e) { return f; } }
+  return path.join(dir, name);
+}
 const cleanFilters = f => (Array.isArray(f) ? f : [])
   .filter(x => x && typeof x.name === 'string' && Array.isArray(x.extensions)).slice(0, 6)
   .map(x => ({ name: x.name.slice(0, 60), extensions: x.extensions.filter(e => typeof e === 'string' && /^[\w.]{1,12}$/.test(e)).slice(0, 8) }))
@@ -116,13 +124,20 @@ const fileFromArgs = args => args.slice(1).find(a => typeof a === 'string' && !a
 ipcMain.handle('shotref:save-blob', async (e, name, data, filters) => {
   try {
     if (typeof name !== 'string' || !(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) return { ok: false, error: 'Bad request.' };
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(folderFor('export'), cleanName(name, 'shotref-export')), filters: cleanFilters(filters) });
+    const r = await dialog.showSaveDialog(win, { defaultPath: freeName(folderFor('export'), keepExt(name, 'shotref-export')), filters: cleanFilters(filters) });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
     const buf = data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     await writeAtomic(r.filePath, buf);
     rememberFolder('export', r.filePath);
-    return { ok: true, name: path.basename(r.filePath), folder: path.dirname(r.filePath) }; /* the folder: the Export window says where the video went */
+    savedFiles.add(r.filePath);
+    return { ok: true, name: path.basename(r.filePath), folder: path.dirname(r.filePath), path: r.filePath }; /* the folder: the Export window says where the video went; the path: Show in folder */
   } catch (err) { console.error('ShotRef: save failed', err); return { ok: false, error: plainError(err) }; }
+});
+/* Show in folder (the "Video saved" window and the saved-file message): only a file this session saved through save-blob */
+const savedFiles = new Set();
+ipcMain.handle('shotref:show-in-folder', async (e, file) => {
+  if (typeof file !== 'string' || !savedFiles.has(file)) return false;
+  try { if (!fs.existsSync(file)) return false; shell.showItemInFolder(file); return true; } catch (err) { console.error('ShotRef: show in folder', err); return false; }
 });
 
 ipcMain.handle('shotref:save-project', async (e, text, opts) => {

@@ -973,16 +973,16 @@ check('space works after changing fps dropdown', async ({ open }) => {
 
 check('dialogs trap focus', async ({ open }) => {
   const p = await open();
-  await exportDialog(p);
+  await gearCmd(p, 'settings'); /* the Video options… window is gone (UX 1.13): Settings has plenty of controls to Tab through */
   await p.waitForTimeout(100);
-  const inside = () => p.evaluate(() => { const a = document.activeElement; return a && document.querySelector('#mExport').contains(a) ? 'ok' : (a ? a.tagName + '#' + a.id : 'none'); });
-  ok(await inside() === 'ok', 'focus did not move into the Export dialog: ' + await inside());
+  const inside = () => p.evaluate(() => { const a = document.activeElement; return a && document.querySelector('#mSettings').contains(a) ? 'ok' : (a ? a.tagName + '#' + a.id : 'none'); });
+  ok(await inside() === 'ok', 'focus did not move into the Settings dialog: ' + await inside());
   for (let i = 0; i < 10; i++) { await p.keyboard.press('Tab'); const w = await inside(); ok(w === 'ok', 'Tab ' + (i + 1) + ' left the dialog: ' + w); }
   for (let i = 0; i < 6; i++) { await p.keyboard.press('Shift+Tab'); const w = await inside(); ok(w === 'ok', 'Shift+Tab ' + (i + 1) + ' left the dialog: ' + w); }
   const aria = await p.evaluate(() => [...document.querySelectorAll('.modal')].every(m => m.getAttribute('role') === 'dialog' && m.getAttribute('aria-modal') === 'true') && [...document.querySelectorAll('.dlg .x')].every(x => x.getAttribute('aria-label') === 'Close'));
   ok(aria, 'dialogs are missing role="dialog" aria-modal or the × has no aria-label');
   await p.keyboard.press('Escape');
-  ok(!(await isOpen(p, 'mExport')), 'Esc did not close the dialog');
+  ok(!(await isOpen(p, 'mSettings')), 'Esc did not close the dialog');
 });
 
 check('confirm accepts Enter', async ({ open }) => {
@@ -1062,7 +1062,7 @@ check('friendly error on bad file', async ({ open }) => {
 
 check('toast shows above an open dialog', async ({ open }) => {
   const p = await open();
-  await exportDialog(p);
+  await gearCmd(p, 'settings');
   await p.evaluate(() => window.__shotref.exportPNG(0));
   await p.waitForTimeout(300);
   const top = await p.evaluate(() => document.querySelector('#toast').getBoundingClientRect().top);
@@ -1455,28 +1455,16 @@ check('build escapes </script inside the app code', async () => {
   ok(out === 'x<\\/script>y', 'replacement gives ' + JSON.stringify(out));
 });
 
-check('Tab from the depth range fields stays in the export dialog', async ({ open }) => {
-  const p = await open();
-  await p.evaluate(() => { const s = window.__shotref.state.settings; s.style = 'depth'; s.depthAuto = false; window.__shotref.changed(true, true); });
-  await exportDialog(p);
-  const n = await p.evaluate(() => document.querySelectorAll('#exDepthRow .nf input').length);
-  ok(n === 2, 'setup: expected Near and Far fields, found ' + n);
-  for (const i of [0, 1]) {
-    await p.evaluate(i => document.querySelectorAll('#exDepthRow .nf input')[i].focus(), i);
-    await p.keyboard.press('Tab');
-    const w = await p.evaluate(() => { const a = document.activeElement; return a && document.querySelector('#mExport').contains(a) ? 'ok' : (a ? a.tagName + '#' + a.id : 'none'); });
-    ok(w === 'ok', 'Tab from field ' + (i + 1) + ' left the dialog: ' + w);
-  }
-});
-
-check('depth range labels cannot be dragged while exporting (they are not on screen while a video renders)', async ({ open }) => {
+check('the depth range fields sit under Change in the Export panel and keep their values while a video renders', async ({ open }) => {
   const p = await open();
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.style = 'depth'; s.depthAuto = false; s.depthNear = 1; s.depthFar = 20; s.size = 1280; s.duration = 4; window.__shotref.changed(true, true); });
-  await exportDialog(p); /* from Video options…: the options are swapped for the progress while the video renders (task 5) */
-  await p.click('#exVideo');
+  await exportDialog(p); await settle(p, 200);
+  const n = await p.evaluate(() => document.querySelectorAll('#xoFormat .nf input').length);
+  ok(n === 2, 'expected Near and Far fields under Change, found ' + n);
+  await p.click('#xoVideo');
   await p.waitForFunction(() => /Rendering frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
-  ok(await p.evaluate(() => !!document.querySelector('#exDepthRow .nf-l') && !document.querySelector('#exDepthRow').getClientRects().length), 'the depth range shows while the video renders');
-  ok(await p.evaluate(() => window.__shotref.state.settings.depthNear) === 1, 'depthNear changed during export'); /* the range cannot be reached at all while rendering */
+  ok(await p.evaluate(() => [...document.querySelectorAll('#xoFormat .nf input')].every(i => i.closest('[inert]'))), 'the depth fields can be reached while the video renders');
+  ok(await p.evaluate(() => window.__shotref.state.settings.depthNear) === 1, 'depthNear changed during export');
   await p.click('#exCancel');
   await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 20000 });
 }, { timeout: 60000 });
@@ -1516,12 +1504,12 @@ check('data URL cache forgets removed files', async ({ open, fixtures }) => {
   ok(!after.includes(id), 'removed photo still cached');
 });
 
-check('frame pack (from the Video options window) stops after a failed frame', async ({ open }) => {
+check('frame pack (from the Export panel) stops after a failed frame', async ({ open }) => {
   const p = await open();
   await p.evaluate(TOAST_LOG);
   await p.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (cb) { cb(null); }; });
   await exportDialog(p);
-  await p.click('#exEnds');
+  await p.click('#xoPack');
   await p.waitForTimeout(1500);
   const n = await p.evaluate(() => window.__toasts.filter(t => /Could not make that frame/.test(t)).length);
   ok(n === 1, 'error toast shown ' + n + ' times');
@@ -1673,7 +1661,7 @@ check('desktop: menu commands, opened-file events and exports go through the bri
   await p.evaluate(() => window.__dsk.menu('save'));
   await p.waitForFunction(() => window.__dsk.calls.length === 2);
   await exportDialog(p);
-  await p.click('#exFrame');
+  await p.click('#xoPng');
   await p.waitForFunction(() => window.__dsk.calls.some(x => x.k === 'blob'), null, { timeout: 30000 });
   const b = await p.evaluate(() => window.__dsk.calls.find(x => x.k === 'blob'));
   ok(/\.png$/.test(b.n) && b.size > 1000 && JSON.stringify(b.f).includes('png'), 'png via bridge ' + JSON.stringify(b));
@@ -1685,7 +1673,7 @@ check('desktop: the frame pack goes through the Save dialog as a zip', async ({ 
   await p.click('#bExport'); await p.click('#xoPack');
   await p.waitForFunction(() => window.__dsk.calls.some(x => x.k === 'blob'), null, { timeout: 30000 });
   const b = await p.evaluate(() => window.__dsk.calls.find(x => x.k === 'blob'));
-  ok(/-frames.zip$/.test(b.n) && b.size > 3000 && JSON.stringify(b.f).includes('zip'), 'zip via bridge ' + JSON.stringify(b));
+  ok(/ - frames\.zip$/.test(b.n) && b.size > 3000 && JSON.stringify(b.f).includes('zip'), 'zip via bridge ' + JSON.stringify(b));
 });
 
 check('desktop: closing asks about unsaved changes (Save / Dont save / Cancel)', async ({ freshContext }) => {
@@ -3871,8 +3859,8 @@ check('sun gizmo: an object in front of the sun is picked first; the sun still p
 });
 
 /* ======================= batch 9: shots, Export panel, prompt, frame pack, contact sheet ======================= */
-/* opens the old Export window through the panel's "Video options…" button */
-const exportDialog = async p => { await p.click('#bExport'); await p.click('#xoOptions'); };
+/* the Export panel with its settings open (UX 1.13: Change holds every setting; there is no Video options… window) */
+const exportDialog = async p => { await p.click('#bExport'); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); };
 const chipNames = p => p.evaluate(() => [...document.querySelectorAll('#shotBar .shotchip:not(.add)')].map(c => c.firstChild.textContent + '|' + c.querySelector('small').textContent));
 /* the store-only zip: parse the central directory and check every CRC. Returns [{name, data, crc}] */
 const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -4029,7 +4017,8 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   const heads = await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(x => x.textContent.replace(/\?$/, '')));
   for (const w of ['Export', 'Export video', 'Frame pack', 'Prompt for the AI model']) ok(heads.includes(w), 'no "' + w + '" section: ' + heads.join());
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
-  for (const w of ['Export video (MP4)', 'Frame pack (zip)', 'Current frame (PNG)', 'Copy frame', 'Video options…', 'Copy prompt', 'Rewrite from scene']) ok(btns.includes(w), 'no "' + w + '" button: ' + btns.join(' | '));
+  for (const w of ['Export video (MP4)', 'Frame pack (zip)', 'Current frame (PNG)', 'Copy frame', 'Copy prompt', 'Rewrite from scene']) ok(btns.includes(w), 'no "' + w + '" button: ' + btns.join(' | '));
+  ok(!btns.includes('Video options…') && !(await p.evaluate(() => !!document.querySelector('#xoOptions, #exOpts'))), 'the Video options… window is still there (UX 1.13 removed it)');
   ok(!btns.some(b => /^Every shot/.test(b)) && !heads.includes('All shots'), 'Every shot offered with one shot');
   await p.click('#xoChange'); await settle(p, 100); /* the format settings are folded behind the summary line */
   ok((await p.evaluate(() => document.querySelectorAll('#props .stylechips button').length)) === 4, 'four render style chips');
@@ -4042,9 +4031,6 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   ok(await p.evaluate(() => window.__shotref.state.settings.aspect) === '9:16', 'aspect');
   const sum = await p.evaluate(() => document.querySelector('#xoSummary').textContent);
   ok(/1080×1920/.test(sum), 'summary line: ' + sum);
-  await p.click('#xoOptions'); await settle(p, 150);
-  ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden')), 'Video options did not open the window');
-  await p.keyboard.press('Escape');
   await p.keyboard.press('Escape'); await settle(p, 150);
   ok(await p.evaluate(() => document.querySelector('#stepSeg .on').dataset.step) !== 'export', 'Esc should leave the Export step');
   await p.keyboard.press('3'); await settle(p, 150);
@@ -4113,14 +4099,14 @@ check('frame pack: a zip with the start, middle and end frames and the prompt op
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('orbitL'); S.state.settings.size = 1280; S.changed(true, true); });
   await p.click('#bExport'); await p.click('#xoPack');
   const z = await downloads(p).wait('.zip', 30000);
-  ok(/^shotref-shaded-\d{8}-\d{4}-frames\.zip$/.test(z.name), 'zip name ' + z.name);
+  ok(z.name === 'Untitled scene - Shot 1 - frames.zip', 'zip name ' + z.name); /* UX 1.13 names */
   const files = readZip(z.bytes), names = files.map(f => f.name);
   ok(files.length === 4, 'files: ' + names.join());
-  for (const w of ['-1-start.png', '-2-middle.png', '-3-end.png', '-prompt.txt']) ok(names.some(n => n.endsWith(w) && n.startsWith('shotref-shaded-')), 'missing ' + w + ' in ' + names.join());
+  for (const w of ['-1-start.png', '-2-middle.png', '-3-end.png', '-prompt.txt']) ok(names.some(n => n.endsWith(w.replace(/^-/, ' - ')) && n.startsWith('Untitled scene - Shot 1 - ')), 'missing ' + w + ' in ' + names.join());
   const png = n => files.find(f => f.name.endsWith(n)).data;
-  for (const n of ['-1-start.png', '-2-middle.png', '-3-end.png']) { const s = pngSize(png(n)); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, n + ' ' + JSON.stringify(s)); }
-  ok(!png('-1-start.png').equals(png('-3-end.png')) && !png('-1-start.png').equals(png('-2-middle.png')), 'the three frames are identical: the camera did not move between them');
-  const txt = files.find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8');
+  for (const n of [' - 1-start.png', ' - 2-middle.png', ' - 3-end.png']) { const s = pngSize(png(n)); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, n + ' ' + JSON.stringify(s)); }
+  ok(!png(' - 1-start.png').equals(png(' - 3-end.png')) && !png(' - 1-start.png').equals(png(' - 2-middle.png')), 'the three frames are identical: the camera did not move between them');
+  const txt = files.find(f => f.name.endsWith(' - prompt.txt')).data.toString('utf8');
   ok(txt === (await p.evaluate(() => window.__shotref.promptText())) + '\n', 'prompt.txt differs from the prompt: ' + txt);
   noErrors(p);
 });
@@ -4132,10 +4118,10 @@ check('frame pack: your edited prompt goes into the zip, and the shot name into 
   await p.click('#bExport'); await p.fill('#props textarea.promptbox', 'Hand written prompt for Kling.');
   await p.click('#xoPack');
   const z = await downloads(p).wait('.zip', 30000);
-  ok(/^shotref-Shot_2-shaded-/.test(z.name), 'zip name ' + z.name);
+  ok(z.name === 'Untitled scene - Shot 2 - frames.zip', 'zip name ' + z.name);
   const files = readZip(z.bytes);
-  ok(files.every(f => f.name.startsWith('shotref-Shot_2-shaded-')), files.map(f => f.name).join());
-  ok(files.find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8') === 'Hand written prompt for Kling.\n', 'prompt not the edited one');
+  ok(files.every(f => f.name.startsWith('Untitled scene - Shot 2 - ')), files.map(f => f.name).join());
+  ok(files.find(f => f.name.endsWith(' - prompt.txt')).data.toString('utf8') === 'Hand written prompt for Kling.\n', 'prompt not the edited one');
   noErrors(p);
 });
 
@@ -4151,18 +4137,18 @@ check('frame pack: stops with one message after a failed frame', async ({ open }
   noPageErrors(p);
 });
 
-check('current frame (PNG) names the shot when there are several', async ({ open, downloads }) => {
+check('current frame (PNG) names the scene, the shot and the moment', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { window.__shotref.state.settings.size = 1280; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await p.click('#xoPng');
   const a = await downloads(p).wait('.png', 30000);
-  ok(!/Shot/.test(a.name), 'one shot: no shot name: ' + a.name);
+  ok(a.name === 'Untitled scene - Shot 1 - 0.00s.png', 'one shot (UX 1.13: the shot is always named): ' + a.name);
   await p.keyboard.press('Escape');
   await p.click('#shotBar .shotchip.add'); await settle(p, 150);
   await p.evaluate(() => { window.__dl.length = 0; });
   await p.click('#bExport'); await p.click('#xoPng');
   const b = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-Shot_2-frame0001-shaded-/.test(b.name), 'name ' + b.name);
+  ok(b.name === 'Untitled scene - Shot 2 - 0.00s.png', 'name ' + b.name);
   noErrors(p);
 });
 
@@ -4186,7 +4172,7 @@ check('contact sheet: first and last frame of every shot on one PNG, and the sho
   await p.screenshot({ path: process.env.G_SHOTS ? path.join(process.env.G_SHOTS, 'g-sheet.png') : undefined });
   await p.click('#sheetSave');
   const png = await downloads(p).wait('.png', 20000);
-  ok(/contact-sheet/.test(png.name) && pngSize(png.bytes).w === 1028, 'saved ' + png.name);
+  ok(/ - contact sheet\.png$/.test(png.name) && pngSize(png.bytes).w === 1028, 'saved ' + png.name);
   noErrors(p);
 });
 
@@ -4199,7 +4185,7 @@ check('every shot renders one video per shot, named after the shot, with each sh
   await p.click('#bExport'); await p.click('#xoAll');
   await p.waitForFunction(() => (window.__dl || []).filter(d => /\.(mp4|webm)$/.test(d.name)).length === 2, null, { timeout: 90000 });
   const dl = await p.evaluate(() => window.__dl.map(d => ({ name: d.name, size: d.size })));
-  ok(/Shot_1/.test(dl[0].name) && /Shot_2/.test(dl[1].name) && dl.every(d => d.size > 1000), JSON.stringify(dl));
+  ok(dl[0].name === 'Untitled scene - Shot 1.mp4' && dl[1].name === 'Untitled scene - Shot 2.mp4' && dl.every(d => d.size > 1000), JSON.stringify(dl));
   await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 10000 });
   const s = await stateOf(p);
   ok(s.shotId === s.shots[0].id && s.settings.duration === 1, 'the first shot is not active again: ' + JSON.stringify([s.shotId, s.settings.duration]));
@@ -4616,10 +4602,11 @@ check('settings: file name prefix, date stamp and video quality reach the export
   await setPrefUI(p, 'videoQuality', 'high');
   const bHigh = await p.evaluate(() => window.__shotref.videoBitrate(1920, 1080, 24));
   ok(bStd < bHigh && bHigh < bMax, 'bitrates ' + [bStd, bHigh, bMax]);
+  await blurAll(p); /* out of the name field, where Escape does not close Settings */
   await p.keyboard.press('Escape');
   await p.keyboard.press('p');
   const d = await downloads(p).wait('.png');
-  ok(/^myfilm-frame0001-shaded\.png$/.test(d.name), 'file name: ' + d.name);
+  ok(d.name === 'myfilm - Untitled scene - Shot 1 - 0.00s.png', 'file name: ' + d.name);
   noErrors(p);
 });
 check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are used', async ({ open }) => {
@@ -4642,7 +4629,7 @@ check('settings: Reset all settings brings back every default, and a blocked loc
   await settle(p, 200);
   const pr = await prefsOf(p);
   ok(!['newDuration', 'orbitSpeed', 'showHints', 'filePrefix'].some(k => k in pr), 'prefs not cleared: ' + JSON.stringify(pr));
-  ok(await p.inputValue('#setBody [data-pref="newDuration"]') === '5' && await p.isChecked('#setBody [data-pref="showHints"]') && await p.inputValue('#setBody [data-pref="filePrefix"]') === 'shotref', 'controls not reset');
+  ok(await p.inputValue('#setBody [data-pref="newDuration"]') === '5' && await p.isChecked('#setBody [data-pref="showHints"]') && await p.inputValue('#setBody [data-pref="filePrefix"]') === '', 'controls not reset');
   /* a browser that refuses to store: the change still works for this visit */
   await p.evaluate(() => { Storage.prototype.setItem = function () { throw new DOMException('no', 'QuotaExceededError'); }; });
   await setPrefUI(p, 'showHints', false); await settle(p, 300);
@@ -7479,40 +7466,41 @@ check('export finish: the panel button shows only the progress (no Aspect), then
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 2; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoVideo');
   await p.waitForFunction(() => /Rendering frame|Starting|Finishing/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
-  const run = await p.evaluate(() => ({ title: document.querySelector('#exRunT').textContent, aspect: !!document.querySelector('#exAspect').getClientRects().length, shown: [...document.querySelectorAll('#mExport button, #mExport select, #mExport input')].filter(e => e.getClientRects().length).map(e => e.id || e.textContent.trim()) }));
+  const run = await p.evaluate(() => ({ title: document.querySelector('#exRunT').textContent, aspect: !!document.querySelector('#exAspect'), shown: [...document.querySelectorAll('#mExport button, #mExport select, #mExport input')].filter(e => e.getClientRects().length).map(e => e.id || e.textContent.trim()) }));
   ok(run.title === 'Exporting video…' && !run.aspect && run.shown.join() === 'exCancel', 'while rendering: ' + JSON.stringify(run));
   const f = await downloads(p).wait('.mp4', 50000);
   await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
   const d = await p.evaluate(() => ({ head: document.querySelector('#exDoneT').textContent, file: document.querySelector('#exFile').textContent, where: document.querySelector('#exWhere').textContent, focus: document.activeElement && document.activeElement.id, main: document.querySelector('#exDoneBtn').classList.contains('primary'), tick: getComputedStyle(document.querySelector('.extick svg')).stroke, btns: [...document.querySelectorAll('#mExport button')].filter(e => e.getClientRects().length).map(e => e.textContent.trim()) }));
   ok(d.head === 'Video saved' && d.file.startsWith(f.name + ' · ') && d.where === 'Look in your Downloads folder.', 'finish: ' + JSON.stringify(d));
   ok(d.focus === 'exDoneBtn' && d.main && d.tick === 'rgb(89, 209, 138)', 'Done focused and main, tick green: ' + JSON.stringify(d));
-  ok(d.btns.join() === '×,Done,Copy prompt', 'buttons: ' + d.btns.join());
+  ok(d.btns.join() === '×,Copy prompt,Done', 'buttons (no Show in folder in a browser): ' + d.btns.join());
+  ok(f.name === 'Untitled scene - Shot 1.mp4', 'video file name: ' + f.name);
   await settle(p, 2500);
   ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden')), 'the finish window did not stay');
   await p.keyboard.press('Escape'); await settle(p, 200);
   ok(await p.evaluate(() => document.querySelector('#mExport').classList.contains('hidden')), 'Esc did not close it');
-  await p.click('#xoOptions'); await settle(p, 200);
-  ok(await p.evaluate(() => !document.querySelector('#exOpts').hidden && document.querySelector('#exDone').hidden), 'Video options… did not open on the options');
   noErrors(p);
 }, { timeout: 90000 });
 
-check('export finish: from Video options… the options give way to the progress and the finish; Cancel there brings the options back', async ({ open, downloads }) => {
+check('export: one home for the settings (UX 1.13): Change holds Motion blur and the depth range; Cancel closes the small window', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1920; s.duration = 6; window.__shotref.changed(true, true); });
   await exportDialog(p); await settle(p, 200);
-  await p.click('#exVideo');
+  const labels = () => p.evaluate(() => [...document.querySelectorAll('#xoFormat label, #xoFormat .lbl')].map(x => x.textContent.trim()));
+  let l = await labels();
+  ok(l.includes('Motion blur') && l.includes('Grid in export') && !l.includes('Auto depth range'), 'Change holds: ' + l.join(' | '));
+  await p.click('#props .stylechips button >> nth=2'); await settle(p, 200); /* Depth */
+  l = await labels();
+  ok(await p.evaluate(() => window.__shotref.state.settings.style) === 'depth' && l.includes('Auto depth range'), 'Depth style shows the depth range under Change: ' + l.join(' | '));
+  await p.click('#xoFormat label:has-text("Auto depth range")'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.state.settings.depthAuto && document.querySelectorAll('#xoFormat .nf input').length === 2), 'Near and Far fields after unticking Auto');
+  ok(!(await p.evaluate(() => !!document.querySelector('#exOpts, #xoOptions, #exAspect'))), 'the Video options… window is still in the page');
+  await p.evaluate(() => { const s = window.__shotref.state.settings; s.style = 'shaded'; window.__shotref.changed(true, true); });
+  await p.click('#xoVideo');
   await p.waitForFunction(() => /Rendering frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
-  ok(await p.evaluate(() => !document.querySelector('#exAspect').getClientRects().length && !document.querySelector('#exStyles').getClientRects().length), 'the options show while rendering');
   await p.click('#exCancel');
-  await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 20000 });
-  ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden') && !document.querySelector('#exOpts').hidden && document.activeElement.id === 'exVideo'), 'Cancel from the options window should bring the options back, focus on Export video');
-  await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 1; window.__shotref.changed(true, true); });
-  await p.click('#exVideo');
-  await downloads(p).wait('.mp4', 50000);
-  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
-  ok(await p.evaluate(() => document.querySelector('#exOpts').hidden), 'the options show with the finish');
-  await p.click('#exDoneBtn'); await settle(p, 200);
-  ok(await p.evaluate(() => document.querySelector('#mExport').classList.contains('hidden')), 'Done did not close the window');
+  await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 20000 }); await settle(p, 200);
+  ok(await p.evaluate(() => document.querySelector('#mExport').classList.contains('hidden')), 'Cancel did not close the small window');
   noErrors(p);
 }, { timeout: 90000 });
 
@@ -8308,7 +8296,7 @@ check('still: Still mode hides every time control and Video mode shows them agai
   await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
   ok(/Drift/.test(await panel()), 'Drift did not come back in Video');
   await p.evaluate(i => window.__shotref.select(i), ids.person); await settle(p, 400);
-  ok(/Draw walk path/.test(await panel()), 'Draw walk path did not come back in Video');
+  ok(/Draw walk path|Redraw walk/.test(await panel()), 'Draw walk path did not come back in Video');
   noErrors(p);
 });
 check('still: no animation word is on screen in Still mode', async ({ open }) => {
@@ -8434,15 +8422,15 @@ check('still: Take picture sits above the picture when a pane shows the camera, 
     noErrors(p);
   }
 }, { timeout: 90000 });
-check('still: taking a picture adds a numbered tile with its small picture, highlighted for a moment, and says "Picture 3 taken"', async ({ open }) => {
+check('still: taking a picture adds a numbered tile with its small picture, highlighted for a moment, and says "Picture 3 added" with Save', async ({ open }) => {
   const p = await open('app.html'); await settle(p, 500);
   await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); }); await settle(p, 300);
   for (let i = 0; i < 3; i++) { await p.click('#stripTake'); await settle(p, 120); }
   const t = await tilesOf(p);
   ok(t.length === 3 && t.map(x => x.num).join(' ') === '1 2 3', 'tiles: ' + JSON.stringify(t.map(x => x.num)));
   ok(/\bnew\b/.test(t[2].cls) && !/\bnew\b/.test(t[0].cls), 'the new tile is not the highlighted one: ' + t.map(x => x.cls).join(' | '));
-  const toast = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') }));
-  ok(toast.text === 'Picture 3 taken' && toast.ok, 'toast: ' + JSON.stringify(toast));
+  const toast = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, ok: document.querySelector('#toast').classList.contains('ok'), btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent) }));
+  ok(toast.text === 'Picture 3 added' && toast.ok && toast.btns.join() === 'Save', 'toast: ' + JSON.stringify(toast));
   await p.waitForFunction(() => ![...document.querySelectorAll('#stripTiles .ftile')].some(e => e.classList.contains('new')), null, { timeout: 2000 }).catch(() => { throw new Error('the highlight stays longer than 2 s'); });
   await p.waitForFunction(() => { const im = [...document.querySelectorAll('#stripTiles .ftile img')]; return im.length === 3 && im.every(i => (i.getAttribute('src') || '').startsWith('data:image/')); }, null, { timeout: 3000 }).catch(() => { throw new Error('the small pictures are not drawn within 3 s'); });
   ok(await p.evaluate(() => [...document.querySelectorAll('[src], [href]')].every(e => !/^\s*blob:/i.test(e.getAttribute('src') || e.getAttribute('href') || ''))), 'a blob: URL is in the page');
@@ -9089,7 +9077,7 @@ check('still: Save picture, Copy picture and the prompt act on the picture on sc
   /* nothing looked at: the live set (green), at the export size */
   await p.click('#xsSave');
   let f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'live file name: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name), 'live file name: ' + f.name);
   let s = pngSize(f.bytes); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, 'live picture size ' + JSON.stringify(s));
   ok(isGreen(await pixelOf(p, pngUrl(f.bytes))), 'the live picture is not green: ' + await pixelOf(p, pngUrl(f.bytes)));
   const liveBox = (await exProps(p)).box;
@@ -9104,20 +9092,20 @@ check('still: Save picture, Copy picture and the prompt act on the picture on sc
   await dlClear(p);
   await p.click('#xsSave');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-picture-02-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
   s = pngSize(f.bytes); ok(s.w === 1280 && s.h === 720, 'picture 2 size ' + JSON.stringify(s));
   ok(isBlue(await pixelOf(p, pngUrl(f.bytes))), 'picture 2 is not blue: ' + await pixelOf(p, pngUrl(f.bytes)));
   ok((await lookInfo(p)).looking === ids.b, 'saving ended looking');
   /* the button above the large picture, and the tile's menu, save the picture they belong to */
   await dlClear(p); await p.click('#lookSave');
   f = await downloads(p).wait('.png', 30000);
-  ok(/-picture-02-shaded-/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
   await p.keyboard.press('Escape'); await settle(p, 200);
   await dlClear(p);
   const t = await tilesOf(p); await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
   await p.click('#ctxMenu [data-cmd="picsave"]');
   f = await downloads(p).wait('.png', 30000);
-  ok(/-picture-01-shaded-/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
   /* Copy picture and Ctrl+C: the live set, then the picture being looked at */
   await stubClipboard(p);
   await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 1, null, { timeout: 8000 });
@@ -9175,7 +9163,7 @@ check('still: Save all makes a zip of numbered PNGs in strip order plus one prom
   await p.evaluate(() => { window.__locks = []; const o = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function () { window.__locks.push([...document.body.children].some(e => e.inert)); return o.apply(this, arguments); }; });
   await p.click('#xsAll');
   const z = await downloads(p).wait('.zip', 40000);
-  ok(/^shotref-pictures-\d{8}-\d{4}\.zip$/.test(z.name), 'zip name ' + z.name);
+  ok(/ - pictures\.zip$/.test(z.name), 'zip name ' + z.name);
   const files = readZip(z.bytes), names = files.map(f => f.name);
   ok(names.join() === 'picture-01.png,picture-02.png,picture-03.png,prompts.txt', 'files: ' + names.join());
   for (const [i, w] of [isRed, isBlue, isGreen].entries()) {
@@ -9269,7 +9257,7 @@ check('still: the contact sheet has every picture with its number and fits frame
   ok(!/shot/i.test(note), 'the sheet window talks about shots: ' + note);
   await p.click('#sheetSave');
   const f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-contact-sheet-\d{8}-\d{4}\.png$/.test(f.name), 'sheet file name: ' + f.name);
+  ok(/ - contact sheet\.png$/.test(f.name), 'sheet file name: ' + f.name);
   const r = await sheetBlocks(p, pngUrl(f.bytes));
   ok(r.n === 3, 'the sheet does not show three pictures side by side: ' + JSON.stringify([r.n, r.blocks]));
   const [A, B, C] = r.blocks.map(b => b.x1 - b.x0), hC = r.vert[1] - r.vert[0] + 1;
@@ -9397,7 +9385,7 @@ check('still: a Video prompt edit survives a visit to Still, and the Still box n
   ok((await exProps(p)).box === 'My Video words for Kling.', 'the Video box lost its edit: ' + (await exProps(p)).box);
   await p.click('#xoPack');
   const z = await downloads(p).wait('.zip', 30000);
-  ok(readZip(z.bytes).find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8') === 'My Video words for Kling.\n', 'currentPrompt() is not the Video edit');
+  ok(readZip(z.bytes).find(f => f.name.endsWith(' - prompt.txt')).data.toString('utf8') === 'My Video words for Kling.\n', 'currentPrompt() is not the Video edit');
   await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
   ok((await exProps(p)).box === 'My Still words.', 'the Still edit was lost by the switch: ' + (await exProps(p)).box);
   noErrors(p);
@@ -9437,10 +9425,10 @@ check('still: Save all says in its one saved message when the live set is not in
   await p.evaluate(() => window.__shotref.state.settings.size = 1280);
   const press = async () => { await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; }); await p.click('#stripAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600); return p.evaluate(() => ({ all: window.__toasts.filter(t => /^Saved |not in a picture/.test(t)), now: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') })); };
   let r = await press();
-  ok(r.all.length === 1 && /^Saved shotref-pictures-.*\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
+  ok(r.all.length === 1 && /^Saved .* - pictures\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
   await paintLive(p, ids.o, '#ff8000'); await settle(p, 300);
   r = await press();
-  ok(r.all.length === 1 && /^Saved shotref-pictures-\S+\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
+  ok(r.all.length === 1 && /^Saved .* - pictures\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
   await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a);
   r = await press();
   ok(r.all.length === 1 && /not in the zip\.$/.test(r.all[0]) && (await lookInfo(p)).looking === ids.a, 'while looking: ' + JSON.stringify(r));
@@ -9454,11 +9442,11 @@ check('still: the P key saves the picture on screen in Still mode and the frame 
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); S.newShot(false); S.still.set(true); S.setView('editor'); }); await settle(p, 400);
   await blurAll(p); await p.keyboard.press('p');
   let f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'Still mode: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name), 'Still mode: ' + f.name);
   await p.evaluate(() => { window.__shotref.still.set(false); window.__dl.length = 0; }); await settle(p, 300);
   await blurAll(p); await p.keyboard.press('p');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-Shot_2-frame0001-shaded-/.test(f.name), 'Video mode: ' + f.name);
+  ok(f.name === 'Untitled scene - Shot 2 - 0.00s.png', 'Video mode: ' + f.name);
   noErrors(p);
 });
 check('still: a person in a car "sits in" it in the still prompt, and "rides in" it in the Video prompt', async ({ open }) => {
@@ -9578,7 +9566,7 @@ check('still: the page under the claude.ai policy takes, looks at and saves a pi
   await p.evaluate(i => window.__shotref.still.save(i), id);
   await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }).catch(() => { throw new Error('the picture was not handed to the downloads capability'); });
   const f = await p.evaluate(() => window.__saved);
-  ok(/^shotref-picture-.*\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
+  ok(/ - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
   ok(bad.length === 0, 'blocked requests: ' + bad.join(' | '));
   noErrors(p);
 }, { timeout: 90000 });
@@ -9688,7 +9676,7 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
   ok(s.focus && s.shot && s.pose, 'a message did not show in Still mode: ' + JSON.stringify(s));
   ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
   const v = await run(false);
-  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
+  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to (walk \+ )?wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
   noErrors(p);
 }, { timeout: 90000 });
 check('still: the editor grid is not part of a picture', async ({ open }) => {
@@ -19744,3 +19732,145 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
   await p.keyboard.press('Escape');
   noErrors(p);
 });
+
+/* ======================= UX 1.13 batch 3a: export names, one home for settings, prompt, takes, pictures, undo, moves ======================= */
+const dlNames = p => p.evaluate(() => window.__dl.map(x => x.name));
+const waitDl = (p, n, ms = 60000) => p.waitForFunction(n => window.__dl.length >= n, n, { timeout: ms });
+
+check('UX 1.13 batch 3a: file names say the scene and shot ("Park meeting - Shot 1.mp4", " - Take 2" only with two takes, a picture\'s moment)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.meta = { ...(S.state.meta || {}), name: 'Park meeting' }; const s = S.state.settings; s.size = 1280; s.duration = 0.5; S.changed(true, true); S.setT(2.74); });
+  await p.click('#bExport'); await settle(p, 200);
+  await p.click('#xoPng'); await waitDl(p, 1);
+  await p.click('#xoPack'); await waitDl(p, 2);
+  await p.click('#xoVideo'); await waitDl(p, 3);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 }); await p.click('#exDoneBtn');
+  let n = await dlNames(p);
+  ok(n[0] === 'Park meeting - Shot 1 - 2.74s.png', 'picture: ' + n[0]);
+  ok(n[1] === 'Park meeting - Shot 1 - frames.zip', 'frame pack: ' + n[1]);
+  ok(n[2] === 'Park meeting - Shot 1.mp4', 'video: ' + n[2]);
+  const zipNames = await p.evaluate(() => { const d = window.__dl[1], b = atob(d.b64), out = []; for (let i = 0; i < b.length - 46; i++) if (b.charCodeAt(i) === 0x50 && b.charCodeAt(i + 1) === 0x4b && b.charCodeAt(i + 2) === 1 && b.charCodeAt(i + 3) === 2) { const l = b.charCodeAt(i + 28) | (b.charCodeAt(i + 29) << 8); out.push(decodeURIComponent(escape(b.slice(i + 46, i + 46 + l)))); } return out; });
+  ok(zipNames.join('|') === 'Park meeting - Shot 1 - 1-start.png|Park meeting - Shot 1 - 2-middle.png|Park meeting - Shot 1 - 3-end.png|Park meeting - Shot 1 - prompt.txt', 'in the zip: ' + zipNames.join('|'));
+  /* two takes: the take joins the name; two shots: Every shot names each video by its shot */
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.newShot(); S.changed(true, true); }); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.select('export')); await settle(p, 300);
+  await p.click('#xoAll'); await waitDl(p, 5, 90000);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 30000 }); await p.click('#exDoneBtn');
+  n = await dlNames(p);
+  ok(n.slice(3).sort().join('|') === 'Park meeting - Shot 1 - Take 2.mp4|Park meeting - Shot 2 - Take 2.mp4', 'every shot with two takes: ' + n.slice(3).join('|'));
+  noErrors(p);
+}, { timeout: 150000 });
+
+check('UX 1.13 batch 3a: "Video saved" has no Show in folder in a browser and still says Downloads', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await startExport(p, 320, 0.5);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 40000 });
+  const r = await p.evaluate(() => ({ where: document.querySelector('#exWhere').textContent, show: !!document.querySelector('#exShow').getClientRects().length }));
+  ok(r.where === 'Look in your Downloads folder.' && !r.show, 'browser finish: ' + JSON.stringify(r));
+  await p.click('#exDoneBtn');
+  await p.click('#xoPng'); await waitDl(p, 2);
+  await settle(p, 200);
+  ok(!(await p.evaluate(() => document.querySelectorAll('#toast button').length)), 'the saved-file message has a button in a browser');
+  noErrors(p);
+}, { timeout: 80000 });
+
+check('UX 1.13 batch 3a: the prompt places two people in one third against each other and says who leaves or enters, and roughly when', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  const t1 = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera; S.state.objects.length = 0; c.lookAtId = null;
+    const a = S.addObject('person', null, false, [-0.3, 0, 0]), b = S.addObject('person', null, false, [0.3, 0, 0]);
+    b.name = 'Woman 1'; b.opts.body = 'woman'; b.color = '#c0392b'; a.color = '#2e6fd8'; a.r = [0, 0, 0]; S.changed(true, true);
+    return S.promptText();
+  });
+  ok(/A man in an? [a-z ]+ top and a woman in an? [a-z ]+ top stand near the centre of frame, the man on the left/.test(t1), 'pair: ' + t1);
+  ok(!/stands in the centre of frame/.test(t1), 'the pair is still two sentences: ' + t1);
+  const t2 = await p.evaluate(() => {
+    const S = window.__shotref, [a, b] = S.state.objects;
+    a.keys = [{ t: 0, p: [0, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }, { t: 4, p: [-9, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }]; a.opts.pose = 'walk';
+    b.keys = [{ t: 0, p: [9, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }, { t: 4, p: [0.5, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }]; b.opts.pose = 'walk';
+    S.state.settings.duration = 5; S.changed(true, true);
+    return S.promptText();
+  });
+  ok(/The man walks out of frame on the left at about \d+(\.5)? s\./.test(t2), 'leaves: ' + t2);
+  ok(/A woman in an? [a-z ]+ top enters from the right at about \d+(\.5)? s/.test(t2), 'enters: ' + t2);
+  ok(!/, out of frame|, into frame/.test(t2), 'the walk still says into or out of frame as well: ' + t2);
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: the Take menu explains takes in one line; New take says "Now on Take 2, a copy of Take 1."', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#bTake'); await settle(p, 150);
+  const m = await p.evaluate(() => ({ head: document.querySelector('#ctxMenu .head').textContent, note: (document.querySelector('#ctxMenu .mnote') || {}).textContent }));
+  ok(m.head === 'Takes' && m.note === 'Each take is a full copy of the scene and its shots.', 'menu header: ' + JSON.stringify(m));
+  await p.click('#ctxMenu [data-cmd=newtake]'); await settle(p, 200);
+  ok(await toastText(p) === 'Now on Take 2, a copy of Take 1.', 'toast: ' + await toastText(p));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: Delete and Clear move messages have Undo; the undo says "Undo: clear camera move"', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 200);
+  const n0 = await p.evaluate(() => window.__shotref.state.objects.length);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  const d = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent), n: window.__shotref.state.objects.length }));
+  ok(d.text === 'Man 1 deleted' && d.btns.join() === 'Undo' && d.n === n0 - 1, 'delete message: ' + JSON.stringify(d));
+  await p.click('#toast button'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) === n0, 'Undo in the message did not bring Man 1 back');
+  /* Clear move */
+  await p.evaluate(() => { window.__shotref.applyMove('dollyIn'); window.__shotref.select('camera'); }); await settle(p, 300);
+  await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent.trim() === 'Clear move'); b.click(); }); await settle(p, 250);
+  const c = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent), keys: window.__shotref.state.camera.keys.length }));
+  ok(c.text === 'Camera move cleared' && c.btns.join() === 'Undo' && c.keys === 0, 'clear message: ' + JSON.stringify(c));
+  await p.click('#toast button'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 2 && await toastText(p) === 'Undo: clear camera move', 'undo of Clear move: ' + await toastText(p));
+  /* an Undo button whose step is no longer the latest does nothing */
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 200);
+  ok(await p.evaluate(() => { window.__staleUndo = document.querySelector('#toast button'); return !!window.__staleUndo; }), 'no Undo button after the second delete');
+  await p.evaluate(() => { window.__shotref.addObject('box'); }); await settle(p, 200);
+  const before = await p.evaluate(() => window.__shotref.state.objects.length);
+  await p.evaluate(() => window.__staleUndo.click()); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) === before, 'a stale Undo button undid a later step');
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: a camera move over another says which it replaced, only when there was one', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  await p.evaluate(() => window.__shotref.applyMove('orbitL')); await settle(p, 150);
+  ok(await toastText(p) === 'Orbit left added. Press Space to play.', 'first move: ' + await toastText(p));
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 150);
+  ok(await toastText(p) === 'Dolly in replaced Orbit left. Press Space to play.', 'second move: ' + await toastText(p));
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 150);
+  ok(await toastText(p) === 'Dolly in added. Press Space to play.', 'the same move again: ' + await toastText(p));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: Still tiles show the moment and an always-visible Save; the Moment slider moves the playhead and never edits the scene', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.state.meta = { ...(S.state.meta || {}), name: 'Park meeting' }; S.changed(true, true); S.still.set(true); S.setView('editor'); }); await settle(p, 300);
+  const sl = await p.evaluate(() => ({ shown: document.querySelector('#stillMoment').getClientRects().length > 0, label: document.querySelector('#stillMoment .lbl').textContent }));
+  ok(sl.shown && sl.label === 'Moment', 'the Moment slider is not shown for an animated set: ' + JSON.stringify(sl));
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state)), h0 = await p.evaluate(() => window.__shotref.history.length);
+  await p.evaluate(() => { const r = document.querySelector('#momentRange'); r.value = String(Math.round(2.75 * window.__shotref.state.settings.fps)); r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 250);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - 2.75) < 0.05 && await p.evaluate(() => document.querySelector('#momentTxt').textContent) === '0:02.75', 'the slider did not move the playhead: ' + await p.evaluate(() => [window.__shotref.T, document.querySelector('#momentTxt').textContent]));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === before && await p.evaluate(() => window.__shotref.history.length) === h0, 'the Moment slider edited the scene or made an undo step');
+  await p.click('#stripTake'); await settle(p, 300);
+  const t = await p.evaluate(() => { const el = document.querySelector('#stripTiles .ftile'), sv = el.querySelector('.save'); return { when: el.querySelector('.when').textContent, op: getComputedStyle(sv).opacity, vis: sv.getClientRects().length > 0, tip: sv.dataset.tip || sv.title }; });
+  ok(t.when === '0:02.75' && t.vis && t.op === '1' && t.tip === 'Save picture', 'tile: ' + JSON.stringify(t));
+  await p.click('#stripTiles .ftile .save'); await waitDl(p, 1);
+  ok((await dlNames(p))[0] === 'Park meeting - Shot 1 - 2.75s.png', 'picture name: ' + (await dlNames(p))[0]);
+  /* the toast's Save saves the picture too */
+  await p.click('#stripTake'); await settle(p, 200);
+  ok(await p.evaluate(() => document.querySelector('#toast').firstChild.textContent) === 'Picture 2 added', 'toast: ' + await toastText(p));
+  await p.click('#toast button'); await waitDl(p, 2);
+  /* the slider reaches the last frame, and undo after an edit comes back to the moment the user left */
+  const slide = v => p.evaluate(v => { const r = document.querySelector('#momentRange'); r.value = v === 'max' ? r.max : v; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }, v);
+  await slide('max'); await settle(p, 200);
+  const endT = await p.evaluate(() => { const S = window.__shotref; const st = S.state.settings; return [S.T, (Math.max(2, Math.round(st.duration * st.fps)) - 1) / st.fps]; });
+  ok(Math.abs(endT[0] - endT[1]) < 1e-6, 'the slider stops short of the last frame: ' + JSON.stringify(endT));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].base.p[0] += 1; S.changed(true, true); S.undo(); }); await settle(p, 200);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - endT[1]) < 1e-6, 'undo moved the Moment away from where the user left it: ' + await p.evaluate(() => window.__shotref.T));
+  /* a set that never changes over time has no slider */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.state.camera.keys = []; S.changed(true, true); S.still.set(true); }); await settle(p, 300);
+  ok(!(await p.evaluate(() => document.querySelector('#stillMoment').getClientRects().length)), 'the Moment slider shows for a set that never changes');
+  noErrors(p);
+}, { timeout: 60000 });
