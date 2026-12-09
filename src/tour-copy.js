@@ -18,6 +18,8 @@ export const TOUR_COPY = {
     pick: 'Pick a starting point:',
     demo: 'Watch a 30-second demo first',
     open: 'Open a project',
+    // the row of the three steps under the heading (first run only), as on the step pills
+    steps: ['Build', 'Frame', 'Export'],
   },
 
   // The 3-step guide after the start screen: each step points at the real control and moves on once it is done.
@@ -34,6 +36,7 @@ export const TOUR_COPY = {
   howTo: {
     tab: 'How do I…',
     show: 'Show me',
+    note: 'Show me points at the control on screen.',
     rows: [
       ['walk', 'Make someone walk'],
       ['follow', 'Make the camera follow a person'],

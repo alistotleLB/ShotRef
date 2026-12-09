@@ -57,15 +57,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const http = require('http');
 const crypto = require('crypto');
 const INSTALLER = crypto.randomBytes(4096);
-function startFeed(version) {
+function startFeed(version, opts = {}) {
   const hits = [];
-  const sha = crypto.createHash('sha512').update(INSTALLER).digest('base64');
+  const sha = crypto.createHash('sha512').update(opts.noExe ? crypto.randomBytes(64) : INSTALLER).digest('base64'); /* noExe: a file never downloaded before, so no cached copy stands in */
   const name = 'ShotRef-Setup-' + version + '.exe';
-  const yml = 'version: ' + version + '\nfiles:\n  - url: ' + name + '\n    sha512: ' + sha + '\n    size: ' + INSTALLER.length + '\npath: ' + name + '\nsha512: ' + sha + "\nreleaseDate: '2026-11-24T00:00:00.000Z'\n";
+  const yml = 'version: ' + version + '\nfiles:\n  - url: ' + name + '\n    sha512: ' + sha + '\n    size: ' + INSTALLER.length + '\npath: ' + name + '\nsha512: ' + sha + "\nreleaseDate: '2026-11-24T00:00:00.000Z'\n" + (opts.notes ? 'releaseNotes: ' + JSON.stringify(opts.notes) + '\n' : ''); /* JSON is YAML too */
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0]; hits.push(u);
-    if (u === '/latest.yml') { res.writeHead(200, { 'Content-Type': 'text/yaml' }); res.end(yml); }
-    else if (u === '/' + name) { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': INSTALLER.length }); res.end(INSTALLER); }
+    if (u === '/latest.yml') setTimeout(() => { res.writeHead(200, { 'Content-Type': 'text/yaml' }); res.end(yml); }, opts.delay || 0);
+    else if (u === '/' + name && !opts.noExe) { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': INSTALLER.length }); res.end(INSTALLER); }
     else { res.writeHead(404); res.end('no'); }
   });
   return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ srv, hits, url: 'http://127.0.0.1:' + srv.address().port, close: () => srv.close() })));
@@ -345,104 +345,222 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   const appVersion = require('../package.json').version;
   const NOAUTO = { SHOTREF_UPDATE_DELAY_MS: '999999' };
 
-  await check('updates: a copy running from source says updates work in the installed app', async () => {
-    const { app } = await launch();
+  /* About's update status (UX 1.13 item 31): the words, the buttons and the main button, as the page shows them */
+  const aboutUpd = page => page.evaluate(() => ({ open: !document.querySelector('#mAbout').classList.contains('hidden'), shown: !document.querySelector('#aboutUpdBox').hidden,
+    st: document.querySelector('#aboutUpdSt').textContent, note: document.querySelector('#aboutUpdNote').hidden ? '' : document.querySelector('#aboutUpdNote').textContent,
+    btns: [...document.querySelectorAll('#aboutUpdBtns button')].map(b => b.textContent).join('/'), main: [...document.querySelectorAll('#mAbout button.primary')].map(b => b.textContent).join('/'),
+    check: !document.querySelector('#aboutUpd').disabled }));
+  async function waitAbout(page, re, ms = 15000) {
+    const t0 = Date.now(); let u;
+    for (;;) { u = await aboutUpd(page); if (u.open && re.test(u.st)) return u; if (Date.now() - t0 > ms) throw new Error('About update status: ' + JSON.stringify(u)); await sleep(150); }
+  }
+  const aboutBtn = (page, label) => page.locator('#aboutUpdBtns button', { hasText: label }).click();
+
+  await check('updates: a copy running from source says so inside About, with no separate box', async () => {
+    const { app, page } = await launch();
     await stubMsg(app, []); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 1);
-    ok(/installed ShotRef/.test(m[0][0]), m[0][0]);
+    const u = await waitAbout(page, /installed ShotRef/);
+    ok(u.st === 'Updates work in the installed ShotRef.' && !u.btns, JSON.stringify(u));
+    ok((await msgs(app)).length === 0, 'a box opened as well: ' + JSON.stringify(await msgs(app)));
     await kill(app);
   });
 
-  await check('updates: manual check with nothing newer says ShotRef is up to date', async () => {
-    const feed = await startFeed(appVersion);
-    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+  await check('updates: Help > Check for updates opens About, which says Checking for updates… then Up to date', async () => {
+    const feed = await startFeed(appVersion, { delay: 1200 });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
     await stubMsg(app, []); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 1);
-    ok(/up to date/.test(m[0][0]) && m[0][1].includes(appVersion), JSON.stringify(m[0]));
+    const c = await waitAbout(page, /Checking/);
+    ok(c.st === 'Checking for updates…' && !c.check, 'while checking: ' + JSON.stringify(c));
+    const u = await waitAbout(page, /Up to date/);
+    ok(u.st === 'Up to date' && !u.btns && u.check && u.main === 'Close', JSON.stringify(u));
     ok(!feed.hits.some(h => h.endsWith('.exe')), 'downloaded an installer');
+    ok((await msgs(app)).length === 0, 'a box opened as well');
     await kill(app); feed.close();
   });
 
-  await check('updates: a newer version is offered, and Later downloads nothing', async () => {
+  await check('updates: opening About checks by itself the first time (automatic checks on), and three clicks make one request', async () => {
+    const feed = await startFeed(appVersion, { delay: 1000 });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, []); await helpClick(app, 'About ShotRef');
+    await waitAbout(page, /Checking/);
+    await page.evaluate(() => { for (let i = 0; i < 3; i++) window.shotrefDesktop.checkUpdates(); });
+    await waitAbout(page, /Up to date/);
+    ok(feed.hits.filter(h => h === '/latest.yml').length === 1, 'requests: ' + feed.hits.join(','));
+    ok((await msgs(app)).length === 0, 'a box opened as well');
+    await kill(app); feed.close();
+  });
+
+  await check('updates: a newer version shows in About with Update now (main), See what\'s new and Later; Later downloads nothing', async () => {
     const feed = await startFeed('99.0.0');
-    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
-    await stubMsg(app, [1]); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 1);
-    ok(/99\.0\.0 is available/.test(m[0][0]) && m[0][2] === 'Download update/Later', JSON.stringify(m[0]));
-    await sleep(800);
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, []); await helpClick(app, 'Check for updates…');
+    const u = await waitAbout(page, /available/);
+    ok(u.st === 'Version 99.0.0 is available.' && u.btns === 'Update now/See what\'s new/Later' && u.main === 'Update now' && !u.note, JSON.stringify(u));
+    await aboutBtn(page, 'Later'); await sleep(800);
+    ok(!(await aboutUpd(page)).open, 'Later should close About');
     ok(!feed.hits.some(h => h.endsWith('.exe')), 'downloaded although the user said Later');
-    ok((await msgs(app)).length === 1, 'extra dialogs after Later');
+    ok((await app.evaluate(() => globalThis.__shotrefUpdater.pending())).putOff, 'Later was not remembered');
+    /* About keeps the offer */
+    await helpClick(app, 'About ShotRef');
+    const again = await waitAbout(page, /available/);
+    ok(again.btns === 'Update now/See what\'s new/Later', 'About after Later: ' + JSON.stringify(again));
+    ok((await msgs(app)).length === 0, 'a box opened as well');
     await kill(app); feed.close();
   });
 
-  await check('updates: Download update fetches the installer, verifies it and offers to restart (window stays open on Later)', async () => {
+  await check('updates: Update now shows Downloading, then Update ready with Restart to update (window stays open)', async () => {
     const feed = await startFeed('99.0.0');
-    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
-    await stubMsg(app, [0, 1]); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 2, 30000);
-    ok(/99\.0\.0 is ready to install/.test(m[1][0]) && m[1][2] === 'Restart now/Later', JSON.stringify(m[1]));
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, []); await helpClick(app, 'Check for updates…');
+    await waitAbout(page, /available/);
+    await page.evaluate(() => { const s = document.querySelector('#aboutUpdSt'); window.__updSaid = []; new MutationObserver(() => window.__updSaid.push(s.textContent)).observe(s, { childList: true, characterData: true, subtree: true }); });
+    await aboutBtn(page, 'Update now');
+    const u = await waitAbout(page, /Update ready/, 30000);
+    ok(u.st === 'Update ready:' && u.btns === 'Restart to update/See what\'s new' && u.main === 'Restart to update', JSON.stringify(u));
+    const said = await page.evaluate(() => window.__updSaid);
+    ok(said.some(t => /^Downloading \d+%$/.test(t)), 'no Downloading line: ' + JSON.stringify(said));
     ok(feed.hits.includes('/ShotRef-Setup-99.0.0.exe'), 'installer was not requested: ' + feed.hits.join(','));
     ok((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, 'window closed');
-    /* a second manual check goes straight to "ready" instead of downloading again */
+    /* a second check stays on "ready" instead of downloading again */
     const n = feed.hits.length;
-    await stubMsg(app, [1]); await helpClick(app, 'Check for updates…');
-    const m2 = await waitMsgs(app, 1);
-    ok(/ready to install/.test(m2[0][0]) && feed.hits.length === n, 'second check: ' + m2[0][0] + ', new requests ' + (feed.hits.length - n));
+    await page.click('#aboutUpd'); await sleep(600);
+    ok((await aboutUpd(page)).st === 'Update ready:' && feed.hits.length === n, 'second check: new requests ' + (feed.hits.length - n));
+    ok((await msgs(app)).length === 0, 'a box opened as well: ' + JSON.stringify(await msgs(app)));
     await kill(app); feed.close();
   });
 
-  await check('updates: Later on a downloaded update installs it quietly when ShotRef closes (no relaunch)', async () => {
+  await check('updates: the downloading and ready states (stubbed) show in About; Check for updates waits while downloading', async () => {
+    const feed = await startFeed(appVersion);
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await app.evaluate(() => globalThis.__shotrefUpdater.setState({ s: 'downloading', version: '99.0.0', percent: 42 }));
+    await helpClick(app, 'About ShotRef');
+    const d = await waitAbout(page, /Downloading/);
+    ok(d.st === 'Downloading 42%' && !d.btns && !d.check && d.main === 'Close', 'downloading: ' + JSON.stringify(d));
+    await app.evaluate(() => globalThis.__shotrefUpdater.setState({ s: 'ready', version: '99.0.0' }));
+    const r = await waitAbout(page, /ready/);
+    ok(r.btns === 'Restart to update/See what\'s new' && r.check, 'ready: ' + JSON.stringify(r));
+    await kill(app); feed.close();
+  });
+
+  await check('updates: a downloaded update installs quietly when ShotRef closes; Restart to update installs and opens it again', async () => {
+    for (const restart of [false, true]) {
+      const feed = await startFeed('99.0.0');
+      const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+      await stubMsg(app, []); await helpClick(app, 'Check for updates…');
+      await waitAbout(page, /available/); await aboutBtn(page, 'Update now');
+      await waitAbout(page, /Update ready/, 30000);
+      const p = await app.evaluate(() => globalThis.__shotrefUpdater.pending());
+      ok(p.ready === '99.0.0' && p.later && !p.installOnClose && !p.busy, 'after download: ' + JSON.stringify(p));
+      /* the real installer cannot run under test: record the call instead */
+      await app.evaluate(({ BrowserWindow }, rs) => {
+        globalThis.__installs = [];
+        globalThis.__shotrefUpdater.autoUpdater.quitAndInstall = (...a) => globalThis.__installs.push(a);
+        if (!rs) BrowserWindow.getAllWindows()[0].close();
+      }, restart);
+      if (restart) await aboutBtn(page, 'Restart to update');
+      const t0 = Date.now(); let calls = [];
+      while (Date.now() - t0 < 8000) { calls = await app.evaluate(() => globalThis.__installs).catch(() => calls); if (calls.length) break; await sleep(150); }
+      ok(calls.length === 1 && calls[0][0] === true && calls[0][1] === restart, (restart ? 'Restart to update' : 'close') + ': install calls ' + JSON.stringify(calls));
+      await kill(app); feed.close();
+    }
+  });
+
+  await check('updates: Restart to update cancelled at the unsaved-work question doesn\'t relaunch on a later close; odd actions are ignored; a reload keeps the status', async () => {
     const feed = await startFeed('99.0.0');
-    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
-    await stubMsg(app, [0, 1]); await helpClick(app, 'Check for updates…');
-    await waitMsgs(app, 2, 30000);
-    const p = await app.evaluate(() => globalThis.__shotrefUpdater.pending());
-    ok(p.ready === '99.0.0' && p.later && !p.installOnClose && !p.busy, 'after Later: ' + JSON.stringify(p));
-    /* the real installer cannot run under test: record the call instead */
-    await app.evaluate(({ BrowserWindow }) => {
-      globalThis.__installs = [];
-      globalThis.__shotrefUpdater.autoUpdater.quitAndInstall = (...a) => globalThis.__installs.push(a);
-      BrowserWindow.getAllWindows()[0].close();
-    });
+    const { app, page, errors } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, []); await helpClick(app, 'Check for updates…');
+    await waitAbout(page, /available/); await aboutBtn(page, 'Update now');
+    await waitAbout(page, /Update ready/, 30000);
+    /* odd action names from the page do nothing (and don't throw in the main process) */
+    await page.evaluate(() => { for (const n of ['__proto__', 'hasOwnProperty', 'constructor', 'toString', 'nope']) window.shotrefDesktop.updates.act(n); }); await sleep(300);
+    ok((await app.evaluate(() => globalThis.__shotrefUpdater.state())).s === 'ready', 'state changed by an odd action');
+    /* a reloaded page gets the status back */
+    await page.reload(); await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 });
+    await page.evaluate(() => document.querySelector('#mStart').classList.add('hidden'));
+    await helpClick(app, 'About ShotRef');
+    ok((await waitAbout(page, /Update ready/)).btns === 'Restart to update/See what\'s new', 'status after a reload');
+    /* unsaved work, Restart to update, then Cancel at the question; a later ordinary close installs without opening ShotRef again */
+    await page.evaluate(() => { document.querySelector('#mAbout').classList.add('hidden'); window.__shotref.addObject('box'); window.__shotref.changed(true); });
+    await app.evaluate(() => { globalThis.__installs = []; globalThis.__shotrefUpdater.autoUpdater.quitAndInstall = (...a) => globalThis.__installs.push(a); });
+    await helpClick(app, 'About ShotRef'); await waitAbout(page, /Update ready/);
+    await aboutBtn(page, 'Restart to update');
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+    await page.keyboard.press('Escape'); await sleep(400);
+    ok((await app.evaluate(() => globalThis.__shotrefUpdater.pending())).installOnClose === true, 'Restart to update was not armed');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+    await page.click('#cfAlt'); /* Don't save */
     const t0 = Date.now(); let calls = [];
-    while (Date.now() - t0 < 8000) { calls = await app.evaluate(() => globalThis.__installs); if (calls.length) break; await sleep(150); }
-    ok(calls.length === 1 && calls[0][0] === true && calls[0][1] === false, 'install calls on close: ' + JSON.stringify(calls));
+    while (Date.now() - t0 < 8000) { calls = await app.evaluate(() => globalThis.__installs).catch(() => calls); if (calls.length) break; await sleep(150); }
+    ok(calls.length === 1 && calls[0][1] === false, 'a later close relaunched: ' + JSON.stringify(calls));
+    ok(!errors.filter(e => !/reload|net::/.test(e)).length, 'page errors: ' + errors.join(' | '));
     await kill(app); feed.close();
   });
 
-  await check('updates: a second check while an update question is open does not stack another one', async () => {
+  await check('updates: a download that fails says so in About and offers Update now again', async () => {
+    const feed = await startFeed('99.0.0', { noExe: true });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, []); await helpClick(app, 'Check for updates…');
+    await waitAbout(page, /available/); await aboutBtn(page, 'Update now');
+    const t0 = Date.now(); let u;
+    while (Date.now() - t0 < 20000) { u = await aboutUpd(page); if (/did not download/.test(u.note)) break; await sleep(200); }
+    ok(u.st === 'Version 99.0.0 is available.' && /^The update did not download\. /.test(u.note) && u.btns === 'Update now/See what\'s new/Later' && u.check, 'after a failed download: ' + JSON.stringify(u));
+    ok(!(await app.evaluate(() => globalThis.__shotrefUpdater.pending())).busy, 'busy stayed on');
+    ok((await msgs(app)).length === 0, 'a box opened as well');
+    await kill(app); feed.close();
+  });
+
+  await check('updates: an automatic offer that comes while a window is open waits, then focuses the close button, not Update now', async () => {
     const feed = await startFeed('99.0.0');
-    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
-    await app.evaluate(() => {
-      globalThis.__msg = [];
-      /* like popup.cjs, boxes wait their turn; the first stays open 2.5 s */
-      let chain = Promise.resolve();
-      globalThis.__shotrefPopup.show = (parent, o) => {
-        globalThis.__msg.push(o); const first = globalThis.__msg.length === 1;
-        chain = chain.then(() => first ? new Promise(r => setTimeout(r, 2500)) : null).then(() => ({ response: 1 }));
-        return chain;
-      };
-    });
-    await helpClick(app, 'Check for updates…');
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '600' } });
+    await stubMsg(app, []);
+    await page.evaluate(() => window.__shotref.ai.openSettings());
+    await sleep(4000);
+    ok(!(await aboutUpd(page)).open, 'About came over Settings');
+    await page.evaluate(() => document.querySelector('#mSettings').classList.add('hidden'));
+    const u = await waitAbout(page, /available/, 8000);
+    ok(u.btns === 'Update now/See what\'s new/Later', 'offer: ' + JSON.stringify(u));
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.matches('#mAbout .x')), 'focus: ' + await page.evaluate(() => document.activeElement && document.activeElement.outerHTML.slice(0, 80)));
+    await kill(app); feed.close();
+  });
+
+  await check('updates: See what\'s new lists every newer version from the downloaded notes, newest first; none links to GitHub', async () => {
+    const notes = [{ version: '99.0.0', note: '<h2>ShotRef 99.0.0</h2><ul><li><strong>Faster export.</strong> Videos save &amp; open sooner.</li></ul><p>General performance and stability improvements.</p><table><tr><td>ShotRef-Setup-99.0.0.exe</td></tr></table>' },
+      { version: '98.0.0', note: '<ul><li>Older thing: it helps.</li></ul>' }, { version: '0.0.1', note: '<ul><li>Ancient</li></ul>' },
+      { version: '97.0.1', note: '<h2>ShotRef 97.0.1</h2><p>General performance and stability improvements.</p><p>Installed copies offer 97.0.1 by themselves.</p><h3>Download</h3><table><tr><th>You want</th><th>File</th></tr></table>' }]; /* a fix-only release folds into the newest */
+    const feed = await startFeed('99.0.0', { notes });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    await stubMsg(app, [0]); await helpClick(app, 'Check for updates…');
+    await waitAbout(page, /available/); await aboutBtn(page, 'See what\'s new');
     await waitMsgs(app, 1);
-    await helpClick(app, 'Check for updates…'); await helpClick(app, 'Check for updates…'); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 2);
-    ok(/already checking/.test(m[1][0]), 'second box: ' + JSON.stringify(m[1]));
-    await sleep(3500);
-    const all = await msgs(app);
-    ok(all.length === 2 && all.filter(x => /is available/.test(x[0])).length === 1, 'boxes (one "already checking" for three clicks): ' + JSON.stringify(all));
+    const m = await app.evaluate(() => globalThis.__msg.map(o => ({ message: o.message, buttons: o.buttons, notes: o.notes })));
+    ok(m[0].message === 'What\'s new since ' + appVersion && JSON.stringify(m[0].buttons) === '["Close"]', 'box: ' + JSON.stringify(m[0]));
+    ok(JSON.stringify(m[0].notes) === JSON.stringify([{ version: '99.0.0', items: ['Faster export. Videos save & open sooner.', 'General performance and stability improvements.'] }, { version: '98.0.0', items: ['Older thing: it helps.'] }]), 'notes: ' + JSON.stringify(m[0].notes));
     await kill(app); feed.close();
+    /* no notes: a link to the releases page instead */
+    const bare = await startFeed('99.0.0');
+    const b = await launch([], { env: { SHOTREF_UPDATE_URL: bare.url, ...NOAUTO } });
+    await b.app.evaluate(({ shell }) => { globalThis.__opened = []; shell.openExternal = async u => { globalThis.__opened.push(u); }; });
+    await stubMsg(b.app, [0]); await helpClick(b.app, 'Check for updates…');
+    await waitAbout(b.page, /available/); await aboutBtn(b.page, 'See what\'s new');
+    const m2 = await waitMsgs(b.app, 1); await sleep(300);
+    ok(m2[0][0] === 'What\'s new since ' + appVersion && m2[0][2] === 'Open download page/Close', 'no notes: ' + JSON.stringify(m2[0]));
+    ok(JSON.stringify(await b.app.evaluate(() => globalThis.__opened)) === '["https://github.com/alistotleLB/ShotRef/releases/latest"]', 'opened: ' + JSON.stringify(await b.app.evaluate(() => globalThis.__opened)));
+    await kill(b.app); bare.close();
   });
 
-  await check('updates: portable copy says so plainly when the download page cannot be opened', async () => {
+  await check('updates: portable copy says it cannot update itself, and says so plainly when the download page cannot be opened', async () => {
     const feed = await startFeed('99.0.0');
-    const { app } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, PORTABLE_EXECUTABLE_DIR: tmp, ...NOAUTO } });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, PORTABLE_EXECUTABLE_DIR: tmp, ...NOAUTO } });
     await app.evaluate(({ shell }) => { globalThis.__opened = []; shell.openExternal = async u => { globalThis.__opened.push(u); throw new Error('no browser'); }; });
     await stubMsg(app, [0]); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 2);
-    ok(/cannot update itself/.test(m[0][1]) && m[0][2] === 'Open download page/Later', JSON.stringify(m[0]));
-    ok(/Could not open the download page/.test(m[1][0]) && m[1][1].includes('github.com/alistotleLB/ShotRef/releases'), JSON.stringify(m[1]));
+    const u = await waitAbout(page, /available/);
+    ok(/cannot update itself/.test(u.note) && u.btns === 'Open download page/See what\'s new/Later' && u.main === 'Open download page', JSON.stringify(u));
+    await aboutBtn(page, 'Open download page');
+    const m = await waitMsgs(app, 1);
+    ok(/Could not open the download page/.test(m[0][0]) && m[0][1].includes('github.com/alistotleLB/ShotRef/releases'), JSON.stringify(m[0]));
     ok((await app.evaluate(() => globalThis.__opened.length)) === 1, 'openExternal not called once');
+    ok(!feed.hits.some(h => h.endsWith('.exe')), 'the portable copy downloaded an installer');
     await kill(app); feed.close();
   });
 
@@ -464,32 +582,46 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app); feed.close();
   });
 
-  await check('updates: a feed that cannot be reached gives a plain message, not a crash', async () => {
+  await check('updates: a feed that cannot be reached says Couldn\'t check inside About, not a crash', async () => {
     const feed = await startFeed('99.0.0'); const url = feed.url; feed.close(); await sleep(200);
     const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: url, ...NOAUTO } });
     await stubMsg(app, []); await helpClick(app, 'Check for updates…');
-    const m = await waitMsgs(app, 1);
-    ok(/Could not check for updates/.test(m[0][0]) && /could not reach GitHub|Something went wrong/.test(m[0][1]), JSON.stringify(m[0]));
+    const u = await waitAbout(page, /Couldn't check/);
+    ok(u.st === 'Couldn\'t check' && /could not reach GitHub|Something went wrong/.test(u.note) && u.check, JSON.stringify(u));
     ok(await page.evaluate(() => !!window.__shotref.state), 'page died');
+    ok((await msgs(app)).length === 0, 'a box opened as well');
     await kill(app);
   });
 
-  await check('updates: the automatic check runs after launch, and not when switched off in the Help menu (remembered)', async () => {
+  await check('updates: the automatic check brings About forward with the offer; Later holds it till the next start; off in the Help menu (remembered) means no check', async () => {
     const feed = await startFeed('99.0.0');
     const first = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '1500' }, userData: path.join(tmp, 'prof-upd') });
-    await stubMsg(first.app, [1]);
-    await waitMsgs(first.app, 1, 12000);
+    await stubMsg(first.app, []);
+    const u = await waitAbout(first.page, /available/, 12000);
+    ok(u.btns === 'Update now/See what\'s new/Later', 'offer: ' + JSON.stringify(u));
     ok(feed.hits.includes('/latest.yml'), 'no automatic check');
-    await helpClick(first.app, 'Check for updates automatically'); /* switch it off through the menu item and look at what was saved */
+    await aboutBtn(first.page, 'Later'); await sleep(300);
+    /* another automatic check this session finds it again but leaves About closed */
+    await first.app.evaluate(() => globalThis.__shotrefUpdater.check(false));
+    await sleep(800);
+    ok(!(await aboutUpd(first.page)).open, 'About came back after Later in the same session');
+    ok((await msgs(first.app)).length === 0, 'a box opened as well');
+    await kill(first.app);
+    /* the next start reminds */
+    const second = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '1500' }, userData: first.userData });
+    await waitAbout(second.page, /available/, 12000);
+    await helpClick(second.app, 'Check for updates automatically'); /* switch it off through the menu item and look at what was saved */
     await sleep(300);
     const saved = JSON.parse(fs.readFileSync(path.join(first.userData, 'shotref-settings.json'), 'utf8'));
     ok(saved.autoUpdate === false, 'setting not saved: ' + JSON.stringify(saved));
-    await kill(first.app);
+    await kill(second.app);
     const before = feed.hits.length;
-    const second = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '1500' }, userData: first.userData });
-    await sleep(4500);
+    const third = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '1500' }, userData: first.userData });
+    await sleep(3000);
+    await helpClick(third.app, 'About ShotRef'); await sleep(1500); /* opening About doesn't check either */
     ok(feed.hits.length === before, 'checked although automatic checks are off');
-    await kill(second.app); feed.close();
+    ok(!(await aboutUpd(third.page)).shown, 'About shows a status without a check: ' + JSON.stringify(await aboutUpd(third.page)));
+    await kill(third.app); feed.close();
   });
 
   await check('updates: the page itself still cannot reach even the update server', async () => {
@@ -610,20 +742,19 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await stubMsg(app, []);
     await helpClick(app, 'About ShotRef');
     await page.waitForSelector('#mAbout:not(.hidden)', { timeout: 5000 });
-    const o = await page.evaluate(() => ({ ver: document.querySelector('#aboutVer').textContent, priv: document.querySelector('#aboutPrivacy').textContent,
+    const o = await page.evaluate(() => ({ ver: document.querySelector('#aboutVer').textContent, priv: [...document.querySelectorAll('#mAbout .dlg > p')].some(e => /online|offline/i.test(e.textContent)) || !!document.querySelector('#aboutPrivacy'),
       heads: [...document.querySelectorAll('#aboutLic h3')].map(x => x.textContent.split(' ')[0]),
       news: document.querySelector('#aboutNews').offsetParent !== null, upd: document.querySelector('#aboutUpd').offsetParent !== null }));
     ok(o.ver.startsWith('Version ' + appVersion + ' · Desktop app · built '), 'version line: ' + o.ver);
-    ok(/stay on this computer/.test(o.priv) && /check for updates/.test(o.priv), 'privacy line: ' + o.priv);
+    ok(!o.priv, 'About still has an online/offline line (UX 1.13 item 24 removed it)');
     ok(o.heads.join() === 'three,mp4-muxer,electron,electron-updater', 'licences: ' + o.heads.join());
     ok(o.news && o.upd, 'desktop buttons hidden');
     ok((await msgs(app)).length === 0, 'a message box opened as well');
     await page.click('#aboutNews');
     const m1 = await waitMsgs(app, 1);
     ok(/^What's new in ShotRef /.test(m1[0][0]), 'What\'s new box: ' + JSON.stringify(m1[0]));
-    await page.click('#aboutUpd');
-    const m2 = await waitMsgs(app, 2);
-    ok(/Updates work in the installed ShotRef/.test(m2[1][0]), 'update check box: ' + JSON.stringify(m2[1]));
+    await page.click('#aboutUpd'); await sleep(500);
+    ok((await page.textContent('#aboutUpdSt')) === 'Updates work in the installed ShotRef.' && (await msgs(app)).length === 1, 'update check: ' + await page.textContent('#aboutUpdSt') + ' ' + JSON.stringify(await msgs(app)));
     ok(!errors.length, 'page errors: ' + errors.join(' | '));
     await kill(app);
   });
@@ -954,10 +1085,19 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const file = path.join(userData, 'shotref-ai.json'), raw = fs.readFileSync(file, 'utf8');
     ok(!raw.includes(KEY) && !raw.includes('kkkkkkkk'), 'the key is stored in plain text');
     /* Settings shows the section */
+    const aiSec = () => page.evaluate(() => { const h = [...document.querySelectorAll('#setBody h3')].find(e => e.textContent === 'AI assistant'); return h ? h.parentElement.textContent : null; });
     await page.evaluate(() => window.__shotref.ai.openSettings()); await sleep(300);
-    const sec = await page.evaluate(() => { const h = [...document.querySelectorAll('#setBody h3')].find(e => e.textContent === 'AI assistant'); return h ? h.parentElement.textContent : null; });
+    const simpleSec = await aiSec();
+    ok(simpleSec && !/Effort|Model/.test(simpleSec), 'Model and Effort should be Advanced mode only: ' + simpleSec);
+    await page.evaluate(() => { document.querySelector('#mSettings').classList.add('hidden'); window.__shotref.setSimple(false); window.__shotref.ai.openSettings(); }); await sleep(300);
+    const sec = await aiSec();
     ok(sec && /saved on this computer/.test(sec) && !sec.includes(KEY), 'Settings: ' + sec);
-    ok(/Effort/.test(sec) && /Adaptive \(recommended\)/.test(sec) && /High: every step/.test(sec) && /Extra high \(xhigh\)/.test(sec), 'Settings should offer the Effort choice: ' + sec);
+    const effOpts = await page.evaluate(() => { const s = [...document.querySelectorAll('#setBody select')].find(x => [...x.options].some(o => o.value === 'xhigh')); return s ? [...s.options].map(o => o.text) : null; });
+    ok(JSON.stringify(effOpts) === JSON.stringify(['Medium: quicker, costs less', 'Adaptive (recommended)', 'High: most careful', 'Extra high: slowest, costs most']), 'Effort choices: ' + JSON.stringify(effOpts));
+    ok(/Adaptive thinks hardest while planning, then works faster on routine steps\./.test(sec), 'Effort note: ' + sec);
+    const fits = await page.evaluate(() => [...document.querySelectorAll('#setBody select')].filter(x => [...x.options].some(o => o.value === 'xhigh')).map(x => { const c = document.createElement('canvas').getContext('2d'); c.font = getComputedStyle(x).font; return c.measureText(x.options[x.selectedIndex].text).width + 30 <= x.clientWidth; }));
+    ok(fits.length === 1 && fits.every(Boolean), 'Effort text is cut off: ' + JSON.stringify(fits));
+    await page.evaluate(() => window.__shotref.setSimple(true));
     if (process.env.SHOTREF_SHOT) await page.locator('#setBody h3', { hasText: 'AI assistant' }).locator('..').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-settings.png') }); /* for a look by eye */
     const r3 = await page.evaluate(async () => { await window.shotrefDesktop.ai.clearKey(); return window.shotrefDesktop.ai.status(); });
     ok(!r3.hasKey && !fs.existsSync(file), 'Remove key left it behind');
@@ -1007,10 +1147,10 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(await page.evaluate(() => !!document.querySelector('#bAssist') && document.querySelector('#bAssist').nextElementSibling.id === 'modeSeg'), 'no launcher left of Video | Still');
     /* Ctrl+K opens it on the setup state (no key yet) */
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
-    ok(/Connect your Anthropic account/.test(await pop() || ''), 'setup state: ' + await pop());
+    ok(/Describe a shot, get a scene/.test(await pop() || ''), 'setup state: ' + await pop());
     await page.locator('#assistant .aiLink').click(); await sleep(200);
     const opened = await app.evaluate(() => globalThis.__shotrefOpened.slice());
-    ok(opened.length === 1 && /^https:\/\/platform\.claude\.com\/settings\/keys$/.test(opened[0]), 'Get a key opened: ' + JSON.stringify(opened));
+    ok(opened.length === 1 && opened[0] === 'https://platform.claude.com/', 'Set up your Anthropic account opened: ' + JSON.stringify(opened));
     const refused = await page.evaluate(() => window.shotrefDesktop.ai.open('https://example.com'));
     ok(refused === false, 'the page could open any address');
     await page.locator('#aiKeyIn').fill('sk-ant-api03-' + 'k'.repeat(40)); await page.keyboard.press('Enter'); await sleep(500);
@@ -1531,7 +1671,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.waitForFunction(() => window.__shotref.state.objects.some(o => o.name === 'Rami') && window.__shotref.ai.agent().busy, null, { timeout: 8000 });
     await page.evaluate(() => window.shotrefDesktop.ai.clearKey());
     await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 8000 });
-    const r = await page.evaluate(() => ({ me: document.querySelectorAll('#assistant .aiMe').length, list: (document.querySelector('#assistant .aiList') || {}).innerText || '', undo: !!document.querySelector('#assistant .aiFt button[data-undo]:not(:disabled)'), card: (document.querySelector('#assistant .aiErr') || {}).innerText || '', setup: /Connect your Anthropic account/.test(document.getElementById('assistant').innerText) }));
+    const r = await page.evaluate(() => ({ me: document.querySelectorAll('#assistant .aiMe').length, list: (document.querySelector('#assistant .aiList') || {}).innerText || '', undo: !!document.querySelector('#assistant .aiFt button[data-undo]:not(:disabled)'), card: (document.querySelector('#assistant .aiErr') || {}).innerText || '', setup: /Describe a shot, get a scene/.test(document.getElementById('assistant').innerText) }));
     ok(r.me === 1 && /Rami|change/.test(r.list) && r.undo && /No API key yet/.test(r.card) && /Open Settings/.test(r.card) && !r.setup, 'key removed mid-answer: ' + JSON.stringify(r));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
@@ -1750,6 +1890,42 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(await third.page.textContent('#toast') === 'Opened Rooftop.', 'start message: ' + await third.page.textContent('#toast'));
     ok(await third.page.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a clean restart asked about recovery');
     await kill(third.app);
+  });
+
+  await check('UX 1.13 batch 3b: the assistant before a key says what it does, the steps and the cost; no model picker or New chat until a key is saved', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false });
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    const r = await page.evaluate(() => { const p = document.getElementById('assistant'), vis = e => !!e && !e.hidden && e.getClientRects().length > 0;
+      return { h3: p.querySelector('.aiSetup h3').textContent, ex: p.querySelector('.aiEx').textContent, h4: p.querySelector('.aiSetup h4').textContent,
+        steps: [...p.querySelectorAll('.aiSteps li')].map(l => l.textContent), cost: p.querySelector('.aiCostLine').textContent, note: [...p.querySelectorAll('.aiSetup .aiNote')].map(n => n.textContent),
+        link: p.querySelector('.aiLink').textContent, model: vis(p.querySelector('header .aiModel')), nw: [...p.querySelectorAll('header button')].some(b => b.textContent === 'New chat' && vis(b)) }; });
+    ok(r.h3 === 'Describe a shot, get a scene' && r.ex === 'Try: "Two people talk across a café table. Slow push-in on her."' && r.h4 === 'Before you start', 'heading and example: ' + JSON.stringify(r));
+    ok(JSON.stringify(r.steps) === JSON.stringify(['Create an Anthropic account.', 'Add some credit to it.', 'Create a key and paste it below.']), 'steps: ' + JSON.stringify(r.steps));
+    ok(r.cost === 'Anthropic bills you for each request: about $1 for a typical one on the default model, less for small changes.' && r.note.includes('Your key stays on this computer.') && r.link === 'Set up your Anthropic account', 'cost, note, link: ' + JSON.stringify(r));
+    ok(!r.model && !r.nw, 'model picker or New chat shown before a key: ' + JSON.stringify(r));
+    /* an empty key: a plain request, and nothing is sent to be checked */
+    await page.locator('#assistant .aiPrimary').click(); await sleep(200);
+    ok(await page.evaluate(() => [...document.querySelectorAll('#assistant .aiSetup .aiNote')].some(n => n.textContent === 'Paste your key first.')), 'empty key message');
+    ok((await app.evaluate(() => globalThis.__aiCalls.length)) === 0, 'an empty key was sent to be checked');
+    await page.locator('#aiKeyIn').fill('sk-ant-api03-' + 'k'.repeat(40)); await page.keyboard.press('Enter'); await sleep(600);
+    const after = await page.evaluate(() => { const p = document.getElementById('assistant'), vis = e => !!e && !e.hidden && e.getClientRects().length > 0; return { model: vis(p.querySelector('header .aiModel')), nw: [...p.querySelectorAll('header button')].some(b => b.textContent === 'New chat' && vis(b)) }; });
+    ok(after.model && after.nw, 'after the key: ' + JSON.stringify(after));
+    /* Settings' own key box says the same for an empty key */
+    await page.evaluate(async () => { await window.shotrefDesktop.ai.clearKey(); window.__shotref.ai.openSettings(); }); await sleep(400);
+    await page.locator('#setBody button', { hasText: 'Save key' }).click(); await sleep(200);
+    ok(/Paste your key first\./.test(await page.textContent('#setBody')), 'Settings empty key message');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('UX 1.13 batch 3b: File > New shows Ctrl+N (the page runs it), and Settings has no Open quick start', async () => {
+    const { app, page } = await launch();
+    const acc = await app.evaluate(({ Menu }) => { const i = Menu.getApplicationMenu().items.find(x => x.label === 'File').submenu.items.find(x => x.label === 'New'); return [i.accelerator, i.registerAccelerator]; });
+    ok(acc[0] === 'CmdOrCtrl+N' && acc[1] === false, 'File > New: ' + JSON.stringify(acc));
+    await page.evaluate(() => window.__shotref.ai.openSettings()); await sleep(300);
+    ok(!/Open quick start/.test(await page.textContent('#setBody')), 'Open quick start is still in Settings');
+    await kill(app);
   });
 
   for (const a of apps) await kill(a);

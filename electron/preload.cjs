@@ -10,6 +10,7 @@ function channel(name) {
 const menuChannel = channel('shotref:menu');
 const onMenu = fn => { menuChannel(fn); if (typeof fn === 'function') ipcRenderer.send('shotref:page-ready'); };
 const onOpenFile = channel('shotref:open-file');
+const onUpdate = channel('shotref:update');
 /* streamed text of AI requests: one listener (the page's), set once */
 let aiCb = null;
 ipcRenderer.on('shotref:ai-event', (e, v) => { if (aiCb) aiCb(v); });
@@ -36,6 +37,11 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
   closeOk: () => ipcRenderer.send('shotref:close-ok'),
   whatsNew: () => ipcRenderer.send('shotref:whats-new'),
   checkUpdates: () => ipcRenderer.send('shotref:check-updates'),
+  /* the update status in About (electron/updater.cjs): every change (queued until the page listens), and About's buttons */
+  updates: {
+    onState: onUpdate,
+    act: name => ipcRenderer.send('shotref:update-act', String(name)),
+  },
   /* the AI assistant (electron/ai.cjs): the key stays in the main process; requests go out from there */
   ai: {
     status: () => ipcRenderer.invoke('shotref:ai-status'),

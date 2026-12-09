@@ -2096,7 +2096,7 @@ const pivotCap = x => { const a = Math.abs(x); return a <= PIVOT_SAFE ? x : Math
 const footTurn = rel => { if (!rel) return 0; const h = rel - Math.PI * Math.round(rel / Math.PI), c = Math.cos(h); return FOOT_TURN * Math.tanh(h / FOOT_TURN) * c * c; };
 function gaitFeet(o, t, kind, base, sh, rest, info) {
   const g = info.gait, here = localShown(o, t), yaw = here.r[1] * D2R, sx = here.s[0] || 1, sz = here.s[2] || 1;
-  /* a person whose heading is set by hand (Face travel direction off: Face camera, the turn ring) still steps along their path. rel: the
+  /* a person whose heading is set by hand (Face travel direction off: Turn to the camera, the turn ring) still steps along their path. rel: the
      way they go against the way they face (0 with the tick box on, where the two are the same). gait.js works the legs out as a walk
      straight ahead in a frame turned by rel about each hip's line and turns each ankle back (solveLegs): a walk sideways is side-steps,
      one backwards back-steps. The feet point from the body's facing toward the path's line only as far as a leg turns (footTurn) */
@@ -2764,14 +2764,14 @@ function selBarButtons(list) {
       const eyeOn = o.opts.lookAt === 'camera';
       if (!isStill()) out.push(btn('path', walkOf(o) ? 'Redraw walk' : 'Draw walk path', () => startPath(o.id, 'new')));
       out.push(btn('frame', 'Frame with the camera (medium shot)', () => frameShot('medium', o.id)),
-        btn('eye', eyeOn ? 'Stop looking at the camera' : 'Look at the camera', () => setLookAt(o, eyeOn ? null : 'camera'), eyeOn ? 'on' : ''));
+        btn('eye', eyeOn ? 'Stop looking at the camera' : 'Look into the lens', () => setLookAt(o, eyeOn ? null : 'camera'), eyeOn ? 'on' : ''));
       if (isSeated(o)) out.push(btn('stand', 'Stand up', () => standPerson(o)));
       else if (anySeat(o)) out.push(btn('sit', 'Sit on the nearest seat', () => {
         const q = getObj(o.id), s = q && nearestSeatFor(q); /* by id: undo replaces the objects a button was built with */
         if (s) sitPerson(q, freeSeat(s.o, q)); else toast('No seat within ' + SIT_REACH + ' m of ' + o.name + '. Move them closer, or right-click a seat and choose Sit here.', 4000, 'bad');
       }));
     }
-    else if (o.type !== 'mark') { if (!isStill()) out.push(btn('path', isVehicle(o) ? 'Draw drive path' : 'Draw path', () => startPath(o.id))); out.push(btn('target', 'Aim camera at this', () => keepCameraOn(o))); }
+    else if (o.type !== 'mark') { if (!isStill()) out.push(btn('path', isVehicle(o) ? 'Draw drive path' : 'Draw path', () => startPath(o.id))); out.push(btn('target', 'Point the camera here', () => keepCameraOn(o))); }
     out.push(sep());
   }
   if (list.length === 1 && preciseOk()) out.push(preciseBtn(), sep());
@@ -4920,7 +4920,7 @@ function propsObject(p, o) {
   const others = state.objects.filter(x => x !== o);
   const fsel = h('select', { class: 'grow' }, h('option', { value: '' }, 'Face…'), others.map(x => h('option', { value: x.id }, x.name)));
   fsel.onchange = () => { const t = getObj(fsel.value); if (t) faceToward(o, evalObj(t, T).p, t.name); };
-  moveKids.push(h('div', { class: 'row' }, h('button', { onclick: () => faceToward(o, camState.p, 'the camera') }, 'Face camera'), fsel));
+  moveKids.push(h('div', { class: 'row' }, h('button', { onclick: () => faceToward(o, camState.p, 'the camera') }, 'Turn to the camera'), fsel));
   if (!still && (o.keys.length > 1 || o.type === 'person' || isVehicle(o))) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
   if (isVehicle(o) && !still) moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
   if (o.type === 'person') moveKids.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'frame-cam', title: 'Opens the shot camera, ready to frame ' + o.name, onclick: () => frameWithCamera(o) }, 'Frame with camera…')));
@@ -5230,6 +5230,12 @@ const PAUSE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5v1
 function setPlaying(v) { playing = v; $('#bPlay').innerHTML = v ? PAUSE_SVG : PLAY_SVG; $('#bPlay').classList.toggle('on', v); if (!v) propsDirty = true; }
 
 const labelEls = new Map();
+/* the labels never take the pointer, so the full name of a cut one shows as the view's own tooltip while the pointer is over it */
+function cutLabelTip(e) {
+  let tip = '';
+  for (const el of labelEls.values()) { if (!el.classList.contains('cut') || el.style.display === 'none') continue; const r = el.getBoundingClientRect(); if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) { tip = el.title; break; } }
+  if (tip) canvas.title = tip; else if (canvas.title) canvas.removeAttribute('title');
+}
 function updateLabels() {
   const box = $('#labels');
   if (view === 'camera' || !pref('showLabels')) { box.style.display = 'none'; return; }
@@ -5253,7 +5259,11 @@ function updateLabels() {
   const placed = [];
   todo.sort((a, b) => (b.sel ? 1 : 0) - (a.sel ? 1 : 0));
   for (const t of todo) {
-    if (!t.el._w) { t.el._w = t.el.offsetWidth; t.el._h = t.el.offsetHeight; }
+    if (!t.el._w) { /* measured once per name: a long name ends in "…" (CSS max-width) and shows in full on hover (cutLabelTip) */
+      t.el._w = t.el.offsetWidth; t.el._h = t.el.offsetHeight;
+      const cut = t.el.scrollWidth > t.el.clientWidth + 1; t.el.classList.toggle('cut', cut);
+      if (cut) t.el.title = t.el.textContent; else t.el.removeAttribute('title');
+    }
     const lw = t.el._w, lh = t.el._h; let y = t.y;
     for (let n = 0; n < 6 && placed.some(r => t.x - lw / 2 < r.x1 && t.x + lw / 2 > r.x0 && y - lh < r.y1 && y > r.y0); n++) y -= lh + 2;
     placed.push({ x0: t.x - lw / 2, x1: t.x + lw / 2, y0: y - lh, y1: y });
@@ -5302,7 +5312,7 @@ function tickUI() {
   const hint = $('#hint');
   putStyle(hint, 'display', pref('showHints') ? '' : 'none');
   if (camUI) {
-    putHTML($('#hud'), `<span><b>${aiPreview ? 'PREVIEW \u00b7 ' + esc(aiPreview.name) : isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${esc(describeShot(true))}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="rec">● PLAY</span>' : ''}`);
+    putHTML($('#hud'), `<span><b>${aiPreview ? 'PREVIEW \u00b7 ' + esc(aiPreview.name) : isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${esc(describeShot(true))}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="playing">▶ Playing</span>' : ''}`);
     putStyle($('#hud'), 'display', 'flex');
   } else putStyle($('#hud'), 'display', 'none');
   /* the overlays sit over the half they belong to */
@@ -5438,7 +5448,7 @@ function gearMenuItems() {
     { head: TOUR_COPY.menu.heading },
     { id: 'tour-basic', label: TOUR_COPY.menu.quick, check: !!getPref('tourBasicDone', false), fn: () => startTour('basic') },
     ...(handsTourOn() ? [{ id: 'tour-hands', label: TOUR_COPY.menu.hands, check: !!getPref('tourHandsDone', false), fn: () => startTour('hands') }] : []),
-    { id: 'help', label: 'Quick start and shortcuts', fn: () => openModal('mHelp'), key: '?' }, /* opens on How do I... */
+    { id: 'help', label: 'Help', fn: () => openModal('mHelp'), key: '?' }, /* opens on How do I... (Ali, 2026-12-09: was "Quick start and shortcuts") */
     { id: 'about', label: 'About ShotRef', fn: openAbout }];
 }
 /* About ShotRef: version, where it runs and when it was built; privacy; copyright; the bundled libraries' licences.
@@ -5453,10 +5463,9 @@ function openAbout() {
   const desk = platform.kind === 'desktop';
   const v = platform.version || APP_VERSION, d = niceDate(BUILD_DATE);
   $('#aboutVer').textContent = [v && 'Version ' + v, { desktop: 'Desktop app', claude: 'On claude.ai', web: 'Web page' }[platform.kind], d && 'built ' + d].filter(Boolean).join(' \u00b7 ');
-  $('#aboutPrivacy').textContent = desk
-    ? 'Works offline. Your scenes, photos and models stay on this computer. ShotRef only goes online to check for updates, and you can turn the automatic check off in the Help menu.'
-    : 'Works offline. ShotRef never uploads your scenes, photos or models. They stay in this browser and in the files you save.';
   $('#aboutNews').hidden = $('#aboutUpd').hidden = !desk;
+  updOffer = false; paintUpdate();
+  if (platform.updates) platform.updates.act('about'); /* checks now if nothing is known yet (and automatic checks are on) */
   const box = $('#aboutLic'); box.hidden = true; $('#aboutLicBtn').setAttribute('aria-expanded', 'false');
   box.replaceChildren(h('p', { class: 'note', style: 'margin:0' }, 'ShotRef is built with these open-source libraries. Thank you to their authors.'),
     ...LICENSES.filter(l => desk || !l.desktop).flatMap(l => [h('h3', null, l.name + ' ', h('span', null, l.version)), h('pre', null, l.text)]),
@@ -5467,6 +5476,38 @@ function wireAbout() {
   $('#aboutLicBtn').addEventListener('click', () => { const box = $('#aboutLic'); box.hidden = !box.hidden; $('#aboutLicBtn').setAttribute('aria-expanded', String(!box.hidden)); if (!box.hidden) box.scrollIntoView({ block: 'nearest' }); });
   $('#aboutNews').addEventListener('click', () => platform.whatsNew());
   $('#aboutUpd').addEventListener('click', () => platform.checkUpdates());
+  if (platform.updates) platform.updates.onState(st => {
+    updState = st && typeof st === 'object' ? st : { s: 'idle' }; paintUpdate();
+    if (updState.offer) { updOffer = true; offerUpdate(); }
+    else if (updState.s !== 'available' && updState.s !== 'ready') updOffer = false;
+  });
+}
+/* the update status in About (desktop; UX 1.13 item 31): electron/updater.cjs sends every change. Its words and buttons, all here.
+   An automatic check that finds a newer version, or a finished download, brings About forward once nothing else is on screen. */
+let updState = { s: 'idle' }, updOffer = false, updTimer = null;
+function paintUpdate() {
+  const u = platform.updates, wrap = $('#aboutUpdBox'), s = updState.s, v = updState.version || '';
+  const words = u && { source: 'Updates work in the installed ShotRef.', checking: 'Checking for updates…', none: 'Up to date', error: 'Couldn\'t check',
+    available: 'Version ' + v + ' is available.', downloading: 'Downloading ' + (updState.percent || 0) + '%', ready: 'Update ready:' }[s];
+  wrap.hidden = !words; $('#aboutUpdSt').textContent = words || '';
+  const note = !words ? '' : s === 'error' ? updState.reason || '' : s === 'available' ? [updState.portable ? 'The portable version cannot update itself. Open the download page to get the new one.' : '', updState.reason || ''].filter(Boolean).join(' ') : '';
+  $('#aboutUpdNote').hidden = !note; $('#aboutUpdNote').textContent = note;
+  const b = (label, fn, main) => h('button', { class: main ? 'primary' : 'ghost', onclick: fn }, label), act = n => () => u.act(n);
+  const news = () => b('See what\'s new', act('news'));
+  const btns = !words ? [] : s === 'available' ? [updState.portable ? b('Open download page', act('page'), true) : b('Update now', act('download'), true), news(), b('Later', () => { u.act('later'); updOffer = false; closeModal($('#mAbout')); })]
+    : s === 'ready' ? [b('Restart to update', act('restart'), true), news()] : [];
+  $('#aboutUpdBtns').replaceChildren(...btns);
+  $('#aboutUpd').disabled = s === 'checking' || s === 'downloading';
+  $('#aboutClose').className = btns.length ? 'ghost' : 'primary'; /* one main button in the window */
+}
+function offerUpdate() {
+  clearTimeout(updTimer); updTimer = null;
+  if (!updOffer) return;
+  if (!$('#mAbout').classList.contains('hidden')) { updOffer = false; return; } /* already in front */
+  const busyUI = () => { const a = document.getElementById('assistant'); return !!(a && !a.hidden) || isField(document.activeElement); }; /* the assistant's popup, or someone typing */
+  if (openModals().length || tourActive() || practicing || exporting || rec || placing || pathMode || playing || focusPick || menuOpen() || busyUI()) { updTimer = setTimeout(offerUpdate, 3000); return; } /* wait: never over another window or a task */
+  updOffer = false; openAbout();
+  const x = $('#mAbout .x'); if (x) x.focus(); /* not the main button: a key pressed as it appears must not start an update */
 }
 function wireMenu() {
   const m = $('#ctxMenu');
@@ -5588,15 +5629,15 @@ function ctxItems(hit, floor) {
         if (!isStill()) items.push({ label: walkOf(o) ? 'Redraw walk' : 'Draw walk path', fn: () => startPath(o.id, 'new') });
         if (isSeated(o)) items.push({ label: 'Stand up', fn: () => standPerson(o) });
         items.push({ label: 'Frame: Medium shot', fn: () => frameShot('medium', o.id) }, { label: 'Frame: Close-up', fn: () => frameShot('cu', o.id) },
-          { label: o.opts.lookAt === 'camera' ? 'Stop looking at the camera' : 'Look at the camera', fn: () => setLookAt(o, o.opts.lookAt === 'camera' ? null : 'camera') });
+          { label: o.opts.lookAt === 'camera' ? 'Stop looking at the camera' : 'Look into the lens', fn: () => setLookAt(o, o.opts.lookAt === 'camera' ? null : 'camera') });
         if (selP && selP !== o) items.push({ label: `${o.name} looks at ${selP.name}`, fn: () => setLookAt(o, selP.id) });
       } else if (!isStill()) items.push({ label: 'Draw path', fn: () => startPath(o.id) });
-      items.push({ label: 'Face camera', fn: () => faceToward(o, camState.p, 'the camera') });
+      items.push({ label: 'Turn to the camera', fn: () => faceToward(o, camState.p, 'the camera') });
       if (seatsOf(o).length) {
         const who = persons().length ? (selP && selP !== o ? selP : persons().find(q => q.opts.seated !== o.id) || persons()[0]) : null;
         if (who) items.push({ label: `Sit ${who.name} here`, fn: () => sitPerson(who, freeSeat(o, who)) });
       }
-      items.push({ label: 'Aim camera at this', fn: () => keepCameraOn(o) });
+      items.push({ label: 'Point the camera here', fn: () => keepCameraOn(o) });
       if (state.camera.mount === o.id) items.push({ label: 'Unmount camera', fn: () => mountCamera(null) });
       else if (isMountable(o)) items.push({ label: 'Mount camera on this', fn: () => mountCamera(o.id) });
       const par = parentOf(o), under = !par && underneath(o);
@@ -6646,7 +6687,7 @@ function openStarters(firstLaunch = false) {
   $('#startHead').style.display = firstLaunch ? '' : 'none';
   $('#mStartT').textContent = firstLaunch ? S.title : 'Starter sets';
   $('#mStartP').textContent = firstLaunch ? S.line : 'Pick a ready-made layout.';
-  $('#startPick').textContent = S.pick; $('#startPick').hidden = !firstLaunch;
+  $('#startPick').textContent = S.pick; $('#startPick').hidden = !firstLaunch; $('#startSteps').hidden = !firstLaunch;
   $('#stFirst').style.display = firstLaunch ? '' : 'none'; $('#stLater').style.display = firstLaunch ? 'none' : '';
   for (const [k, t, d] of STARTERS) {
     /* the picture's place is kept by a plain block of the same shape, so nothing jumps when it arrives; Empty stage shows a "+" */
@@ -9193,6 +9234,8 @@ function wireTourDialogs() {
   $('#helpTourHands').onclick = () => tourFromDialog('mHelp', 'hands');
   $('#htHow').textContent = W.tab;
   $('#howList').replaceChildren(...W.rows.map(([k, label]) => h('div', { class: 'howrow' }, h('span', null, label), h('button', { 'data-how': k, onclick: () => showMe(k) }, W.show))));
+  $('#howNote').textContent = W.note;
+  $('#startSteps').replaceChildren(...S.steps.map((w, i) => h('span', null, h('b', null, String(i + 1)), w))); /* the step pills' numbers and words */
   $('#stDemo').textContent = S.demo; $('#stOpen').textContent = S.open;
   $('#stDemo').onclick = () => { startFirst = false; closeModal($('#mStart')); openDemo({ firstRun: true }); }; /* the demo takes the guide's place */
   $('#stOpen').onclick = () => { startFirst = false; closeModal($('#mStart')); openDialog(); };
@@ -9285,6 +9328,7 @@ async function discardAndClose() {
 function onDesktopMenu(cmd) {
   if (cmd === 'close-request') { closeRequested(); return; }
   if (cmd === 'about') { openAbout(); return; } /* only a window: a running tour just pauses under it */
+  if (cmd === 'check-updates') { platform.checkUpdates(); openAbout(); return; } /* Help > Check for updates…: the result shows in About */
   if (practicing && !/^tour-/.test(cmd)) { endPracticeFirst(() => onDesktopMenu(cmd)); return; }
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   if (cmd === 'new') openStarters();
@@ -9385,8 +9429,7 @@ function buildSettings() {
         prefCheck('recentOn', 'Keep recent projects'),
         prefSelect('keepRecent', 'How many to keep', PREF_LISTS.keepRecent.map(v => [v, String(v)])),
         h('div', { class: 'btns', style: 'margin-top:6px' },
-          h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); syncRecentMenu([]); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects'),
-          h('button', { onclick: () => { closeModal($('#mSettings')); openHelp('tour'); } }, 'Open quick start')))),
+          h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); syncRecentMenu([]); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects')))),
     h('div', { class: 'btns', style: 'margin-top:4px' }, h('button', { onclick: resetPrefs }, 'Reset all settings')));
 }
 /* Settings, AI assistant (desktop): the Anthropic API key. It goes straight to the main process, which checks it, keeps it encrypted
@@ -9403,6 +9446,7 @@ function aiKeySection() {
     const inp = h('input', { type: 'password', class: 'grow', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', 'aria-label': 'Anthropic API key' });
     const msg = h('p', { class: 'note', role: 'status' }, '');
     const save = h('button', { onclick: async () => {
+      if (!inp.value.trim()) { msg.textContent = 'Paste your key first.'; inp.focus(); return; }
       save.disabled = true; msg.textContent = 'Checking the key…';
       const r = await platform.ai.setKey(inp.value); save.disabled = false;
       if (r && r.ok) { inp.value = ''; toast('API key saved. The assistant is ready.', 3500, 'ok'); fill(); }
@@ -9415,8 +9459,9 @@ function aiKeySection() {
   };
   fill();
   const model = selectRow('Model', AI_MODELS.map(m => [m.id, m.name + ': ' + m.note]), () => pref('aiModel'), v => { setPref('aiModel', v); if (assistant) assistant.tick(); });
-  const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['adaptive', 'Adaptive (recommended): plans at high, routine steps at medium'], ['high', 'High: every step at high'], ['xhigh', 'Extra high (xhigh): slower, costs more']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
-  return sec('AI assistant', h('div', null, box, model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')));
+  const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['adaptive', 'Adaptive (recommended)'], ['high', 'High: most careful'], ['xhigh', 'Extra high: slowest, costs most']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
+  /* Model and Effort are Advanced mode only (the default model and Adaptive suit almost everyone) */
+  return sec('AI assistant', h('div', null, box, ...(simple ? [] : [model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
 }
 function openSettings() { buildSettings(); openModal('mSettings'); $('#mSettings .dlg').scrollTop = 0; }
 
@@ -11147,6 +11192,8 @@ function wire() {
   $('#bTracks').onclick = () => { tracksMode = tracksOpen() ? 'closed' : 'open'; syncTracks(); uiDirty = true; requestRender(); };
   const pn = $('#projName');
   pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = sceneName(); pn.blur(); } });
+  /* a long name ends in "…" (CSS) and shows in full on hover; one that fits keeps the "Rename" tip */
+  pn.addEventListener('mouseenter', () => { pn.title = document.activeElement !== pn && pn.scrollWidth > pn.clientWidth + 1 ? pn.value : 'Rename'; });
   pn.addEventListener('change', () => renameProject(pn.value.trim().slice(0, 80)));
   $$('#lenSet [data-len]').forEach(b => b.onclick = () => setDuration(+b.dataset.len));
   $$('#feelBar button').forEach(b => { b.onclick = () => { state.camera.feel = b.dataset.feel; changed(true, true); syncTopUI(); }; peekHover(b, 'feel', b.dataset.feel); });
@@ -11313,6 +11360,7 @@ function wire() {
     gizmo.enabled = false;
     try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
   }, { capture: true });
+  canvas.addEventListener('pointermove', cutLabelTip);
   canvas.addEventListener('pointermove', e => {
     if (!e.buttons && !drag && !box) setPane(paneOf(e)); /* hovering: the half under the pointer takes the wheel and the keys */
     if (drag) {

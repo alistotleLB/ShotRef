@@ -109,6 +109,7 @@ button.icon svg,.ib svg,.tp svg{width:17px;height:17px;stroke:currentColor;fill:
 #hud:empty{display:none!important}
 #hud b{color:var(--acc2);font-weight:600}
 #hud .rec{color:var(--red)}
+#hud .playing{color:#e9ebee}
 #hint{left:12px;bottom:10px;font-size:13px;color:#aab0b8;background:rgba(15,16,19,.7);padding:5px 9px;border-radius:6px;max-width:60%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* an empty stage says what to do: centred over the 3D view, never in the way of a click */
 #emptyHint{top:50%;transform:translate(-50%,-50%);font-size:15px;color:var(--ink);background:rgba(15,16,19,.7);padding:8px 14px;border-radius:8px;text-align:center;width:max-content;max-width:calc(100% - 32px);display:none}
@@ -342,6 +343,12 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .modal{position:fixed;inset:0;background:rgba(5,6,8,.6);display:flex;align-items:center;justify-content:center;z-index:50}
 .modal.hidden{display:none}
 #mAbout [hidden]{display:none!important}
+#aboutUpdBox{margin:12px 0 4px;padding:9px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+#aboutUpdSt{margin:0;font-size:13px;color:var(--ink)}
+#aboutUpdNote{margin:4px 0 0}
+#aboutUpdBtns{margin-top:9px;justify-content:flex-start}
+#aboutUpdBtns button{flex:none}
+#aboutUpdBtns:empty{display:none}
 #aboutLic{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}#aboutLic h3{font-size:13px;font-weight:600;margin:10px 0 4px}#aboutLic h3 span{color:var(--mute);font-weight:400}
 #aboutLic pre{margin:0;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;font:12px/1.45 Consolas,ui-monospace,monospace;color:var(--mute);white-space:pre-wrap;max-height:160px;overflow:auto}
 .dlg{position:relative;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:20px 22px;width:min(560px,94vw);max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.6)}
@@ -449,7 +456,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #modeBar button{padding:4px 10px;flex:none}
 #countdown{left:0;right:0;top:40%;text-align:center;font:700 120px/1 system-ui,sans-serif;color:rgba(255,255,255,.9);text-shadow:0 4px 30px rgba(0,0,0,.6)}
 #labels{inset:0;overflow:hidden}
-.lbl3d{position:absolute;left:0;top:0;font-size:12px;background:rgba(15,16,19,.72);color:#dfe3e8;padding:1px 6px;border-radius:4px;white-space:nowrap;will-change:transform}
+.lbl3d{position:absolute;left:0;top:0;font-size:12px;background:rgba(15,16,19,.72);color:#dfe3e8;padding:1px 6px;border-radius:4px;white-space:nowrap;will-change:transform;max-width:180px;overflow:hidden;text-overflow:ellipsis}
 .lbl3d.sel{background:var(--acc);color:#1b1206;font-weight:600}
 .lenset{display:flex;align-items:center;gap:2px;color:var(--mute)}
 .lenset span{margin-right:3px}
@@ -463,6 +470,10 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .btns + .btns{margin-top:4px}
 .bi svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;vertical-align:-3px;margin-right:5px}
 .startpick{margin:12px 0 0;font-weight:600;color:var(--ink2)}
+.startsteps{display:flex;gap:22px;margin:8px 0 0;color:var(--ink2)}
+.startsteps span{display:inline-flex;align-items:center;gap:7px}
+.startsteps b{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#2a2d33;font-size:12px;color:var(--ink2)}
+.startsteps[hidden]{display:none}
 .startlinks{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--mute)}
 button.link{background:none;border:0;padding:2px 0;color:var(--ink2);text-decoration:underline;text-underline-offset:3px}
 button.link:hover{background:none;color:var(--ink)}
@@ -483,7 +494,7 @@ body:not(.precise) #vpRight [data-g],body:not(.precise) #vpRight [data-g2]{displ
 body.simple .adv{display:none!important}
 /* top bar: project name, File menu, step bar */
 #top{gap:8px}
-#projName{background:transparent;border:1px solid transparent;color:#e9ebee;font-weight:600;width:140px;padding:4px 6px;border-radius:5px;flex:0 1 140px}
+#projName{background:transparent;border:1px solid transparent;color:#e9ebee;font-weight:600;width:140px;padding:4px 6px;border-radius:5px;flex:0 1 140px;text-overflow:ellipsis}
 #bTake{color:var(--ink2);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cmpgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
 .cmpgrid figure{margin:0}
@@ -749,6 +760,11 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiEmpty label{display:block;font-weight:600;margin:10px 0 4px}
 .aiKey{width:100%;background:var(--field);border:1px solid var(--line2);border-radius:5px;padding:7px 8px;font-family:Consolas,monospace}
 .aiEmpty .aiBtns{margin:14px 0 6px}
+.aiSetup .aiEx{color:var(--ink);font-style:italic}
+.aiSetup h4{margin:0 0 4px;font-size:13px;font-weight:600}
+.aiSteps{margin:0 0 8px;padding-left:20px;color:var(--ink2)}
+.aiSteps li{margin:2px 0}
+.aiEmpty p.aiCostLine{margin:0 0 4px}
 .aiStarters{display:flex;flex-direction:column;gap:6px}
 .aiStarters button{text-align:left;background:var(--card);border:1px solid var(--line);padding:8px 10px;white-space:normal;display:flex;gap:8px;align-items:flex-start}
 .aiStarters button:hover{background:var(--ctlh)}
@@ -970,7 +986,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div class="dlgBody">
   <h2 id="mHelpT">Help</h2>
   <div class="tabs helptabs" id="helpTabs" role="tablist"><button data-ht="how" role="tab" id="htHow" aria-controls="helpHow" class="on" aria-selected="true"></button><button data-ht="keys" role="tab" id="htKeys" aria-controls="helpKeys" aria-selected="false">Shortcuts</button><button data-ht="tour" role="tab" id="htTour" aria-controls="helpQuick" aria-selected="false">Tour</button></div>
-  <div id="helpHow" role="tabpanel" aria-labelledby="htHow"><div class="howlist" id="howList"></div></div>
+  <div id="helpHow" role="tabpanel" aria-labelledby="htHow"><div class="howlist" id="howList"></div><p class="note" id="howNote"></p></div>
   <div id="helpQuick" role="tabpanel" aria-labelledby="htTour" hidden>
   <div class="btns" id="helpTour" style="margin:10px 0 4px;justify-content:flex-start;align-items:center;flex-wrap:wrap"><span class="note" id="helpTourLead" style="margin:0 4px 0 0"></span><button id="helpTourQuick"></button><button id="helpTourHands"></button></div>
   <ol class="steps">
@@ -1022,6 +1038,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div class="starthead" id="startHead" style="display:none"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b>Shot<span>Ref</span></b></div></div>
   <h2 id="mStartT">Starter sets</h2>
   <p class="note" style="font-size:13px" id="mStartP">Pick a ready-made layout.</p>
+  <div class="startsteps" id="startSteps" hidden></div>
   <p class="startpick" id="startPick" hidden></p>
   <div class="startgrid" id="startGrid"></div>
   <div class="btns" id="stLater" style="margin-top:12px;justify-content:space-between;align-items:center"><span class="note" style="margin:0">New here?</span><button id="stHelp" style="flex:none">Quick start</button></div>
@@ -1046,13 +1063,13 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <div id="mAbout" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mAboutT"><div class="dlg" style="width:min(460px,94vw)">
   <button class="x" data-close aria-label="Close">×</button>
   <div class="starthead"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b id="mAboutT">Shot<span>Ref</span></b><span class="note" id="aboutVer" style="margin:0"></span></div></div>
+  <div id="aboutUpdBox" hidden><p id="aboutUpdSt" role="status"></p><p id="aboutUpdNote" class="note" hidden></p><div id="aboutUpdBtns" class="btns"></div></div>
   <p class="note" style="font-size:13px">ShotRef is a simple 3D tool for blocking scenes and camera moves, then exporting reference clips for AI video models like Kling, Runway and Veo.</p>
   <p class="note" style="font-size:13px">Block the shot. Move the camera. Guide the AI.</p>
-  <p class="note" id="aboutPrivacy" style="font-size:13px"></p>
   <p class="note" id="aboutCopy" style="font-size:13px">© 2026 Ali Chehade Farhat</p>
   <div id="aboutLic" hidden></div>
   <div class="btns" style="margin-top:14px;justify-content:flex-end">
-    <button id="aboutNews" class="ghost" hidden>What's new</button><button id="aboutUpd" class="ghost" hidden>Check for updates</button><button id="aboutLicBtn" class="ghost" aria-expanded="false" aria-controls="aboutLic">Licences</button><button data-close class="primary">Close</button>
+    <button id="aboutNews" class="ghost" hidden>What's new</button><button id="aboutUpd" class="ghost" hidden>Check for updates</button><button id="aboutLicBtn" class="ghost" aria-expanded="false" aria-controls="aboutLic">Licences</button><button id="aboutClose" data-close class="primary">Close</button>
   </div>
 </div></div>
 

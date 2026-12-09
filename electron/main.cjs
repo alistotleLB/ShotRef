@@ -232,13 +232,15 @@ ipcMain.handle('shotref:pick-file', async (e, kind, filters) => {
   } catch (err) { console.error('ShotRef: pick failed', err); return null; }
 });
 
-ipcMain.on('shotref:page-ready', () => { pageReady = true; if (pendingFile) { const f = pendingFile; pendingFile = null; openPath(f); } });
+ipcMain.on('shotref:page-ready', () => { pageReady = true; send('shotref:update', updater.state()); /* a reloaded page starts from idle: give it what is known */ if (pendingFile) { const f = pendingFile; pendingFile = null; openPath(f); } });
 ipcMain.on('shotref:set-title', (e, t) => { if (typeof t === 'string' && win && !win.isDestroyed()) win.setTitle(t.slice(0, 200)); });
 ipcMain.on('shotref:close-ok', () => { closeAllowed = true; if (win && !win.isDestroyed()) win.close(); });
 ipcMain.on('shotref:version-sync', e => { e.returnValue = app.getVersion(); });
 /* buttons in the page's About window */
 ipcMain.on('shotref:whats-new', () => { showWhatsNew(null, false).catch(e => console.error("ShotRef: What's new", e)); });
-ipcMain.on('shotref:check-updates', () => { updater.checkNow(true).catch(e => console.error('ShotRef: update check', e)); });
+ipcMain.on('shotref:check-updates', () => updater.act('check'));
+/* the update status and buttons in About (electron/updater.cjs); See what's new is here, beside the other What's new box */
+ipcMain.on('shotref:update-act', (e, name) => { if (name === 'news') showUpdateNews().catch(err => console.error("ShotRef: What's new", err)); else updater.act(String(name)); });
 ai.register();
 
 /* ---------- What's new ----------
@@ -282,6 +284,32 @@ function showWhatsNew(since, fromUpdate) {
     notes, buttons: ['Start working'], defaultId: 0, cancelId: 0,
   });
 }
+/* See what's new, before updating: every version newer than this one, newest first, from the release notes the update check
+   downloaded (GitHub's release text: its list items, and the general line); none: the GitHub releases page instead */
+const decodeHtml = t => t.replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0*39;|&apos;/g, "'")
+  .replace(/&#(\d+);|&#x([0-9a-f]+);/gi, (m, d, x) => { try { return String.fromCodePoint(d ? +d : parseInt(x, 16)); } catch (e) { return ''; } }).replace(/&amp;/g, '&');
+const plainText = t => decodeHtml(String(t).replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+function noteItems(note) {
+  if (typeof note !== 'string' || !note.trim()) return [];
+  const lis = [...note.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)].map(m => plainText(m[1])).filter(Boolean);
+  const lines = note.replace(/<br\s*\/?>|<\/p>|<\/h\d>|<\/li>/gi, '\n').split('\n').map(l => plainText(l).replace(/^[-*\u2022]\s+/, ''));
+  const general = lines.some(l => l.toLowerCase() === GENERAL_LINE.toLowerCase()) ? [GENERAL_LINE] : [];
+  if (!lis.length && !/<[a-z]/i.test(note)) { const md = note.split('\n').map(l => l.trim()).filter(l => /^[-*\u2022]\s/.test(l)); if (md.length) return [...md.map(l => plainText(l.replace(/^[-*\u2022]\s+/, ''))), ...general]; } /* plain Markdown: its bullet lines */
+  return [...lis, ...general]; /* headings, the intro, the download table and footer are not changes: a fix-only release is just the general line */
+}
+function updateNotes(i) {
+  const cur = app.getVersion(), rn = i && i.releaseNotes;
+  const list = Array.isArray(rn) ? rn.map(n => ({ version: String((n && n.version) || ''), note: n && n.note })) : rn ? [{ version: String(i.version || ''), note: rn }] : [];
+  return foldGeneral(list.filter(n => verCmp(n.version, cur) > 0).map(n => ({ version: n.version, items: noteItems(n.note) })).filter(n => n.items.length)
+    .sort((a, b) => verCmp(b.version, a.version)));
+}
+async function showUpdateNews() {
+  const notes = updateNotes(updater.info()), since = app.getVersion();
+  if (notes.length) return popup.show(win, { type: 'info', title: "What's new", width: 520, message: "What's new since " + since, notes, buttons: ['Close'], defaultId: 0, cancelId: 0 });
+  const r = await popup.show(win, { type: 'info', title: "What's new", message: "What's new since " + since, buttons: ['Open download page', 'Close'], defaultId: 0, cancelId: 1 });
+  if (r.response === 0) updater.act('page');
+  return r;
+}
 /* once per launch, after the window is up: remember this version, and show the notes if it went up */
 function whatsNewOnLaunch() {
   const cur = app.getVersion(), prev = settings.lastVersion;
@@ -297,10 +325,10 @@ const HANDS_TOUR = false; /* mirrors HANDS_TOUR_DEFAULT in src/main.js: the hand
 function buildMenu() {
   /* the page's recent projects (newest first), then More… for the Recent projects window with pictures; & is doubled so it shows */
   const recent = pageRecent.map(r => ({ label: (r.name || 'Untitled scene').replace(/&/g, '&&'), click: () => send('shotref:menu', 'recent:' + r.id) }));
-  /* Ctrl+S, Ctrl+Shift+S and Ctrl+O are handled by the page itself; registerAccelerator:false only shows the label */
+  /* Ctrl+N, Ctrl+S, Ctrl+Shift+S and Ctrl+O are handled by the page itself; registerAccelerator:false only shows the label */
   const tpl = [
     { label: 'File', submenu: [
-      { label: 'New', click: () => send('shotref:menu', 'new') },
+      { label: 'New', accelerator: 'CmdOrCtrl+N', registerAccelerator: false, click: () => send('shotref:menu', 'new') },
       { label: 'Open…', accelerator: 'CmdOrCtrl+O', registerAccelerator: false, click: () => send('shotref:menu', 'open') },
       { label: 'Open recent', submenu: [...(recent.length ? recent : [{ label: 'No recent projects', enabled: false }]), { type: 'separator' }, { label: 'More…', click: () => send('shotref:menu', 'recent') }] },
       { type: 'separator' },
@@ -318,7 +346,7 @@ function buildMenu() {
       /* the hands-on tour is switched off for now (see handsTourOn in src/main.js): set HANDS_TOUR to true here as well to bring it back */
       { label: 'Try it hands-on', visible: HANDS_TOUR, click: () => send('shotref:menu', 'tour-hands') },
       { type: 'separator' },
-      { label: 'Check for updates…', click: () => updater.checkNow(true) },
+      { label: 'Check for updates…', click: () => send('shotref:menu', 'check-updates') }, /* the page opens About and checks; the result shows there (queued until the page listens) */
       { label: 'Check for updates automatically', type: 'checkbox', checked: settings.autoUpdate, click: i => { settings.autoUpdate = i.checked; saveSettings(); } },
       { type: 'separator' },
       { label: "What's new", click: () => showWhatsNew(null, false) },
@@ -404,7 +432,7 @@ function createWindow(startFile) {
   win.on('close', e => {
     clearTimeout(saveWinTimer); rememberWindow(); /* keep the last place even if a quick close follows a move */
     if (closeAllowed || !pageReady || wc.isCrashed()) return; /* a page that never started cannot ask, so do not trap the window */
-    e.preventDefault(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() */
+    e.preventDefault(); updater.closeAsked(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() */
   });
   /* the page crashed (graphics or memory failure): say so in ShotRef's own box and reload it, which restores the autosave (finding 8) */
   wc.on('render-process-gone', (e, d) => {
@@ -433,7 +461,7 @@ else {
     app.setAppUserModelId('app.shotref.desktop');
     nativeTheme.themeSource = 'dark'; /* a dark title bar and menu whatever Windows is set to: the page is dark */
     loadSettings(); hardenSession(session.defaultSession);
-    updater.init({ getWin: () => win, getSettings: () => settings });
+    updater.init({ getWin: () => win, getSettings: () => settings, send: s => send('shotref:update', s) });
     buildMenu();
     createWindow(fileFromArgs(process.argv));
     updater.scheduleAutoCheck();

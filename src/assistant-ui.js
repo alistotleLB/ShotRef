@@ -79,7 +79,7 @@ const TOOL_WORDS = {
   set_plate: 'Setting the location photo', manage_take: 'Working on the takes', take_picture: 'Taking a picture', checkpoint: 'Keeping a checkpoint', remember: 'Keeping a note', make_options: 'Making options',
 };
 const statusWords = (st, name) => st === 'tool' || st === 'running' ? (TOOL_WORDS[name] || 'Working') + '…' : st === 'writing' ? 'Writing…' : st === 'quiet' ? 'Still waiting on Anthropic…' : st === 'retrying' ? 'No answer from Anthropic, asking again…' : st === 'step-slow' ? 'Still working on that step…' : st === 'checking' ? 'Checking the finished shot…' : st === 'thought' && name ? name.replace(/[.!?…\s]+$/, '') + '…' : st === 'sending' ? 'Reading your message…' : 'Thinking…';
-const LINKS = { keys: 'Get a key from Anthropic', billing: 'Add credit' };
+const LINKS = { account: 'Set up your Anthropic account', billing: 'Add credit' };
 const STARTERS = ['Two cops chase a runner between parked cars at sunset, low angle', 'A couple argues across a kitchen table, slow push in'];
 const IMG_MAX = 1568; /* long side sent to the model */
 const IMG_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -103,11 +103,11 @@ export function createAssistantUI(host) {
   const launcher = el('button', { type: 'button', id: 'bAssist', title: 'Assistant: build a scene from a description or a photo (Ctrl+K)', 'aria-expanded': 'false', on: { click: () => toggle() } }, lIcon, lText, lDot);
 
   /* ---- popup ---- */
-  const btnNew = el('button.aiHb', { type: 'button', title: 'Start a new chat (the scene stays as it is)', on: { click: () => newChat() } }, 'New chat');
+  const btnNew = el('button.aiHb', { type: 'button', hidden: true, title: 'Start a new chat (the scene stays as it is)', on: { click: () => newChat() } }, 'New chat'); /* shown with the chat (a key saved) */
   const btnHide = el('button.aiHb', { type: 'button', title: 'Hide the assistant (the chat keeps going; Ctrl+K brings it back)', on: { click: () => hide() } }, 'Hide');
   const ctx = el('div.aiCtx', { hidden: true });
   const models = host.models || [];
-  const modelSel = el('select.aiModel', { 'aria-label': 'Model', title: 'Which Claude model answers. A new choice applies from the next new chat.', on: { change: () => { host.setModel(modelSel.value); paintCtx(); } } },
+  const modelSel = el('select.aiModel', { hidden: true, 'aria-label': 'Model', title: 'Which Claude model answers. A new choice applies from the next new chat.', on: { change: () => { host.setModel(modelSel.value); paintCtx(); } } },
     ...models.map(m => el('option', { value: m.id, text: m.name })));
   const stText = el('span', { text: 'Thinking…' }), stTime = el('span.aiTime');
   const stCost = el('span.aiRun', { title: 'About what this answer has cost so far on your Anthropic account' }); /* counts up as each reply comes in */
@@ -165,28 +165,33 @@ export function createAssistantUI(host) {
     const st = await ai.status();
     if (!st.hasKey) { if (view !== 'setup') showSetup(st); return; }
     if (view === 'chat') return;
-    view = 'chat'; tabs.hidden = !host.memory; page = 'chat'; paintTabs(); body.replaceChildren(thread); comp.hidden = false;
+    view = 'chat'; modelSel.hidden = btnNew.hidden = false; tabs.hidden = !host.memory; page = 'chat'; paintTabs(); body.replaceChildren(thread); comp.hidden = false;
     if (!thread.childElementCount) emptyState();
     else if (thread.querySelector('.aiMe')) { paintCtx(); ctx.hidden = false; }
   }
 
   function showSetup(st) {
-    view = 'setup'; comp.hidden = true; ctx.hidden = true; tabs.hidden = true; body.removeAttribute('role'); body.removeAttribute('aria-labelledby');
+    view = 'setup'; comp.hidden = true; ctx.hidden = true; tabs.hidden = true; modelSel.hidden = btnNew.hidden = true; /* nothing to pick or restart before a key is saved */ body.removeAttribute('role'); body.removeAttribute('aria-labelledby');
     const inp = el('input.aiKey', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', id: 'aiKeyIn' });
     const msg = el('p.aiNote', { role: 'status' });
     const save = el('button.aiPrimary', { type: 'button', on: { click: async () => {
+      if (!inp.value.trim()) { msg.textContent = 'Paste your key first.'; inp.focus(); return; }
       save.disabled = true; msg.textContent = 'Checking the key…';
       const r = await ai.setKey(inp.value); save.disabled = false;
       if (r && r.ok) { inp.value = ''; host.toast('API key saved. The assistant is ready.', 3500, 'ok'); view = null; await setView(); box.focus(); }
       else msg.textContent = (r && r.error) || 'Could not save the key.';
     } } }, 'Save key');
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') save.click(); });
-    body.replaceChildren(el('div.aiEmpty', null,
-      el('h3', { text: 'Connect your Anthropic account' }),
-      el('p', { text: 'The assistant builds scenes for you, using your own Anthropic API key. Anthropic bills that account for what you use.' }),
+    /* what it does, an example, the three steps, what it costs (wording approved by Ali, 2026-12-09, UX 1.13 item 25) */
+    body.replaceChildren(el('div.aiEmpty.aiSetup', null,
+      el('h3', { text: 'Describe a shot, get a scene' }),
+      el('p.aiEx', { text: 'Try: "Two people talk across a café table. Slow push-in on her."' }),
+      el('h4', { text: 'Before you start' }),
+      el('ol.aiSteps', null, el('li', { text: 'Create an Anthropic account.' }), el('li', { text: 'Add some credit to it.' }), el('li', { text: 'Create a key and paste it below.' })),
+      el('p.aiCostLine', { text: 'Anthropic bills you for each request: about $1 for a typical one on the default model, less for small changes.' }),
       el('label', { for: 'aiKeyIn', text: 'API key' }), inp,
-      el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Kept on this computer only, in Windows\' secure storage.' }),
-      el('div.aiBtns', null, save, link('keys')), msg));
+      el('div.aiBtns', null, save, link('account')), msg,
+      el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Your key stays on this computer.' })));
     if (open) setTimeout(() => inp.focus(), 0);
   }
   const link = name => el('button.aiLink', { type: 'button', on: { click: () => ai.open(name) } }, LINKS[name]);

@@ -20,6 +20,7 @@
  *   setTitle(str)                            window title
  *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
  *   whatsNew(), checkUpdates()               desktop only: the main process shows What's new / runs a manual update check
+ *   updates: { onState(fn), act(name) } | null   desktop only: the update status in About (electron/updater.cjs)
  *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })
  *                                            -> { ok, message?: { content, stop_reason, stop_details }, error?, code? }; ai.cancel(id);
  *                                            ai.onEvent(cb): cb({ id, type: 'text', text }) while a request streams (electron/ai.cjs)
@@ -148,7 +149,7 @@ const ai = {
     catch (e) { return { ok: false, code: 'other', error: errText(e) }; }
     finally { clearInterval(idle); aiListeners.delete(g); aiListeners.delete(f); if (ai.current === id) ai.current = null; }
   },
-  /* opens one of Anthropic's pages ('keys', 'billing') in the system browser */
+  /* opens one of Anthropic's pages ('account', 'keys', 'billing') in the system browser */
   async open(name) { if (!aiLink || typeof aiLink.open !== 'function') return false; try { return await aiLink.open(String(name)); } catch (e) { return false; } },
   cancel() { if (aiLink && ai.current) try { aiLink.cancel(ai.current); } catch (e) { /* over */ } },
   /* "About you" notes between chats and the on/off switch (desktop: userData/shotref-ai-memory.json) -> { on, notes: [{ id, text }] } or null */
@@ -192,4 +193,5 @@ export const platform = {
   closeOk() { if (desk && typeof desk.closeOk === 'function') desk.closeOk(); },
   whatsNew() { if (desk && typeof desk.whatsNew === 'function') desk.whatsNew(); },
   checkUpdates() { if (desk && typeof desk.checkUpdates === 'function') desk.checkUpdates(); },
+  updates: desk && desk.updates && typeof desk.updates.act === 'function' ? desk.updates : null,
 };

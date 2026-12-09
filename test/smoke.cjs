@@ -1856,7 +1856,7 @@ check('right-click on a person opens the page menu; Duplicate works; Esc closes'
   ok(await p.evaluate(() => window.__prevented) === true, 'the page must preventDefault the contextmenu event (so Electron shows no native menu)');
   const labels = await menuLabels(p);
   ok(labels, 'no menu opened');
-  for (const l of ['Draw walk path', 'Frame: Medium shot', 'Frame: Close-up', 'Face camera', 'Aim camera at this', 'Pull focus here', 'Duplicate', 'Hide', 'Delete'])
+  for (const l of ['Draw walk path', 'Frame: Medium shot', 'Frame: Close-up', 'Turn to the camera', 'Point the camera here', 'Pull focus here', 'Duplicate', 'Hide', 'Delete'])
     ok(labels.some(x => x.startsWith(l)), 'missing "' + l + '" in ' + JSON.stringify(labels));
   ok(await p.evaluate(() => window.__shotref.selected) === o.id, 'right-click should select the item');
   await p.keyboard.press('Escape');
@@ -2556,7 +2556,7 @@ check('a plain click on an item inside a multi-selection selects only it; draggi
   /* locked members and face-camera / drop-to-floor skip locked items */
   await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).locked = true; S.changed(true, true); }, person);
   await p.waitForTimeout(250);
-  ok(await p.locator('#props button:has-text("Face camera")').count() === 0, 'Face camera is not offered when every person is locked');
+  ok(await p.locator('#props button:has-text("Turn to the camera")').count() === 0, 'Turn to the camera is not offered when every person is locked');
   noErrors(p);
 });
 
@@ -2672,13 +2672,13 @@ check('people: Eyeline panel, selection toolbar and right-click menu set where t
   ok((await p.getAttribute('#selBar [data-tip="Stop looking at the camera"]', 'class') || '').includes('on'), 'the toolbar eye is lit while looking at the camera');
   await p.click('#selBar [data-tip="Stop looking at the camera"]');
   ok(!(await objOf(p, id)).opts.lookAt, 'the toolbar toggles it off');
-  await p.click('#selBar [data-tip="Look at the camera"]');
+  await p.click('#selBar [data-tip="Look into the lens"]');
   ok((await objOf(p, id)).opts.lookAt === 'camera', 'and on');
   await p.click('#selBar [data-tip="Stop looking at the camera"]');
   await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
   let labels = await menuLabels(p);
-  ok(labels && labels.includes('Look at the camera'), 'menu: ' + JSON.stringify(labels));
-  await clickItem(p, 'Look at the camera');
+  ok(labels && labels.includes('Look into the lens'), 'menu: ' + JSON.stringify(labels));
+  await clickItem(p, 'Look into the lens');
   ok((await objOf(p, id)).opts.lookAt === 'camera', 'the menu sets it');
   await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
   ok((await menuLabels(p)).includes('Stop looking at the camera'), 'the menu then offers Stop');
@@ -2818,7 +2818,7 @@ check('people: Face the camera turns them and stops the path steering them (menu
   await p.waitForTimeout(300);
   const xy = await starterXY(p);
   await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
-  await clickItem(p, 'Face camera'); await p.waitForTimeout(200);
+  await clickItem(p, 'Turn to the camera'); await p.waitForTimeout(200);
   const o = await objOf(p, id);
   ok(Math.abs(o.base.r[1] - 90) < 1 && o.opts.faceTravel === false, 'faces +x, travel-steering off: ' + JSON.stringify([o.base.r, o.opts.faceTravel]));
   const r = await rigOf(p, id);
@@ -4544,7 +4544,8 @@ check('settings: every preference has a control, and the old placeholder text is
   const heads = await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].map(e => e.textContent.trim()));
   for (const h of ['New scenes', 'Blocking', 'Export', 'Viewport', 'Mouse & keys', 'Saving']) ok(heads.includes(h), 'missing section ' + h + ': ' + heads.join('|'));
   ok(!/nothing to set yet/i.test(await p.textContent('#mSettings')), 'placeholder text still shown');
-  ok(await p.isVisible('#setBody button:has-text("Reset all settings")') && await p.isVisible('#setBody button:has-text("Clear recent projects")') && await p.isVisible('#setBody button:has-text("Open quick start")'), 'buttons missing');
+  ok(await p.isVisible('#setBody button:has-text("Reset all settings")') && await p.isVisible('#setBody button:has-text("Clear recent projects")') , 'buttons missing');
+  ok(await p.locator('#setBody button:has-text("Open quick start")').count() === 0, 'Open quick start is still in Settings (it is in Help)');
   noErrors(p);
 });
 check('settings: "Keep things on the ground" lives in Settings only, not in the gear menu', async ({ open }) => {
@@ -6037,11 +6038,11 @@ check('About: version, where it runs, build date, privacy, copyright and licence
   const p = await open();
   await gearCmd(p, 'about');
   const o = await p.evaluate(() => ({
-    ver: document.querySelector('#aboutVer').textContent, priv: document.querySelector('#aboutPrivacy').textContent,
-    copy: document.querySelector('#aboutCopy').textContent, lic: document.querySelector('#aboutLic').hidden,
+    ver: document.querySelector('#aboutVer').textContent, priv: !!document.querySelector('#aboutPrivacy') || [...document.querySelectorAll('#mAbout .dlg > p')].some(e => /online|offline/i.test(e.textContent)),
+    updBox: !document.querySelector('#aboutUpdBox').hidden, copy: document.querySelector('#aboutCopy').textContent, lic: document.querySelector('#aboutLic').hidden,
     news: document.querySelector('#aboutNews').offsetParent !== null, upd: document.querySelector('#aboutUpd').offsetParent !== null }));
   ok(/^Version \d+\.\d+\.\d+ \u00b7 (Web page|On claude\.ai) \u00b7 built \d{1,2} [A-Z][a-z]{2} \d{4}$/.test(o.ver), 'version line: ' + o.ver);
-  ok(/Works offline/.test(o.priv) && /never uploads/.test(o.priv), 'privacy line: ' + o.priv);
+  ok(!o.priv && !o.updBox, 'About has no online/offline line and no update status on the web: ' + JSON.stringify(o));
   ok(o.copy === '\u00a9 2026 Ali Chehade Farhat', 'copyright: ' + o.copy);
   ok(o.lic && !o.news && !o.upd, 'licences should start folded and the desktop buttons hidden: ' + JSON.stringify(o));
   await p.click('#aboutLicBtn');
@@ -6409,7 +6410,7 @@ check('declutter: Frame with camera selects the camera with that person picked',
   const ids = await p.evaluate(() => { const S = __shotref; while (S.state.objects.filter(o => o.type === 'person').length < 2) S.addObject('person'); return S.state.objects.filter(o => o.type === 'person').map(o => o.id); });
   ok(ids.length === 2, 'need two people');
   await p.evaluate(id => { __shotref.select(id); }, ids[0]); await settle(p, 300);
-  ok(!(await p.innerText('#props')).includes('Aim camera at this'), 'the Camera section is back');
+  ok(!(await p.innerText('#props')).includes('Point the camera here'), 'the Camera section is back');
   await p.evaluate(id => { __shotref.select(id); }, ids[1]); await settle(p, 300);
   await p.click('#props [data-role="frame-cam"]'); await settle(p, 300);
   ok(await p.evaluate(() => __shotref.selected) === 'camera', 'camera not selected');
@@ -13923,7 +13924,7 @@ check('real mount: the right-click menu offers mounting only on people and vehic
   const car = await labelsAt([2, 0.6, 1.3]);
   ok(car && car.includes('Mount camera on this'), 'menu on a car: ' + JSON.stringify(car));
   const lamp = await labelsAt([-6, 1, 0]);
-  ok(lamp && lamp.includes('Aim camera at this') && !lamp.some(l => /Mount camera|Unmount/.test(l)), 'menu on a lamp: ' + JSON.stringify(lamp));
+  ok(lamp && lamp.includes('Point the camera here') && !lamp.some(l => /Mount camera|Unmount/.test(l)), 'menu on a lamp: ' + JSON.stringify(lamp));
   await p.evaluate(i => window.__shotref.mountCamera(i), ids.car);
   const on = await labelsAt([2, 0.6, 1.3]);
   ok(on && on.includes('Unmount camera') && !on.includes('Mount camera on this'), 'menu on the mounted car: ' + JSON.stringify(on));
@@ -19880,3 +19881,74 @@ check('UX 1.13 batch 3a: Still tiles show the moment and an always-visible Save;
   ok(!(await p.evaluate(() => document.querySelector('#stillMoment').getClientRects().length)), 'the Moment slider shows for a set that never changes');
   noErrors(p);
 }, { timeout: 60000 });
+
+check('UX 1.13 batch 3b: long names end in "…" on 3D labels and in the top bar, with the full name on hover', async ({ open }) => {
+  const p = await open(); await p.waitForTimeout(400);
+  const long = 'Detective Inspector Margaret Featherstonehaugh-Wolstenholme';
+  const id = await idOfType(p, 'person');
+  await p.evaluate(([i, n]) => { const S = window.__shotref; S.state.objects.find(o => o.id === i).name = n; S.changed(true, true); S.setView('editor'); }, [id, long]);
+  await p.fill('#projName', long + ' at the docks'); await p.press('#projName', 'Enter');
+  await settle(p, 400);
+  const l = await p.evaluate(n => { const el = [...document.querySelectorAll('#labels .lbl3d')].find(e => e.textContent === n); if (!el) return null; const cs = getComputedStyle(el);
+    return { cut: el.classList.contains('cut'), title: el.title, w: el.offsetWidth, ell: cs.textOverflow, pe: cs.pointerEvents }; }, long);
+  ok(l && l.cut && l.title === long && l.w <= 182 && l.ell === 'ellipsis' && l.pe === 'none', '3D label: ' + JSON.stringify(l));
+  /* the pointer over the cut label shows the full name (the view's tooltip); the view still gets the pointer there */
+  const box = await p.locator('#labels .lbl3d.cut').boundingBox();
+  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await settle(p, 100);
+  const under = await p.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return { id: e && e.id, tip: document.querySelector('#c').title }; }, [box.x + box.width / 2, box.y + box.height / 2]);
+  ok(under.id === 'c' && under.tip === long, 'over the cut label: ' + JSON.stringify(under));
+  await p.mouse.move(box.x + box.width / 2, box.y + 200); await settle(p, 100);
+  ok(!(await p.evaluate(() => document.querySelector('#c').title)), 'the tooltip stayed after the pointer left the label');
+  /* a short name is not cut and lets the pointer through */
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).name = 'Ann'; S.changed(true, true); }, id); await settle(p, 400);
+  const s2 = await p.evaluate(() => { const el = [...document.querySelectorAll('#labels .lbl3d')].find(e => e.textContent === 'Ann'); return el && { cut: el.classList.contains('cut'), title: el.title, pe: getComputedStyle(el).pointerEvents }; });
+  ok(s2 && !s2.cut && !s2.title && s2.pe === 'none', 'short label: ' + JSON.stringify(s2));
+  /* the top bar */
+  await p.hover('#projName');
+  const tb = await p.evaluate(() => { const e = document.querySelector('#projName'); return { title: e.title, val: e.value, ell: getComputedStyle(e).textOverflow, over: e.scrollWidth > e.clientWidth }; });
+  ok(tb.over && tb.ell === 'ellipsis' && tb.title === long + ' at the docks', 'top bar: ' + JSON.stringify(tb));
+  await p.fill('#projName', 'Cafe'); await p.press('#projName', 'Enter'); await settle(p, 300);
+  await p.mouse.move(5, 5); await p.hover('#projName');
+  ok(await p.getAttribute('#projName', 'title') === 'Rename', 'a short name keeps the Rename tip: ' + await p.getAttribute('#projName', 'title'));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3b: the info line says "▶ Playing" while playing, never the red "● PLAY"', async ({ open }) => {
+  const p = await open(); await p.waitForTimeout(400);
+  await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.setView('camera'); }); await settle(p, 300);
+  await p.locator('#c').click({ position: { x: 300, y: 200 } }); await p.keyboard.press('Space'); await settle(p, 300);
+  const h = await p.evaluate(() => ({ text: document.querySelector('#hud').textContent, red: !!document.querySelector('#hud .rec'), play: (document.querySelector('#hud .playing') || {}).textContent }));
+  await p.keyboard.press('Space');
+  ok(h.play === '▶ Playing' && !/PLAY/.test(h.text) && !h.red, 'info line while playing: ' + JSON.stringify(h));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3b: a person\'s right-click menu says Look into the lens, Turn to the camera, Point the camera here', async ({ open }) => {
+  const p = await open(); await p.waitForTimeout(500);
+  const xy = await starterXY(p);
+  await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
+  const labels = await menuLabels(p) || [];
+  await p.keyboard.press('Escape');
+  for (const l of ['Look into the lens', 'Turn to the camera', 'Point the camera here']) ok(labels.includes(l), 'missing "' + l + '": ' + JSON.stringify(labels));
+  ok(!labels.some(l => /^(Look at the camera|Face camera|Aim camera at this)$/.test(l)), 'old names left: ' + JSON.stringify(labels));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3b follow-ups: the gear menu says Help; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
+  const p = await open();
+  const items = await p.evaluate(() => { document.querySelector('#bMenu').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
+  await p.keyboard.press('Escape');
+  ok(items.includes('help=Help') && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
+  await gearCmd(p, 'help'); await settle(p, 200);
+  ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
+  /* a later start screen (File > New) has no step row */
+  await p.keyboard.press('Escape');
+  await menuCmd(p, '#bFile', 'new'); await settle(p, 300);
+  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden') && document.querySelector('#startSteps').hidden), 'File > New shows the step row');
+  const fc = await freshContext({ firstLaunch: true });
+  const q = await fc.open();
+  await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 });
+  const st = await q.evaluate(() => { const r = document.querySelector('#startSteps'); return { shown: !r.hidden && r.getClientRects().length > 0, text: [...r.children].map(c => c.textContent), afterLine: r.previousElementSibling && r.previousElementSibling.id }; });
+  ok(st.shown && JSON.stringify(st.text) === JSON.stringify(['1Build', '2Frame', '3Export']) && st.afterLine === 'mStartP', 'step row: ' + JSON.stringify(st));
+  noErrors(p);
+});
