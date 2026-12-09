@@ -80,7 +80,7 @@ Rules:
 - **Practice stage:** every action that touches the real scene (Open, New, Save, a dropped file, an export, closing the window) goes through `endPracticeFirst(go)`.
 - **Experimental features** (Settings > Experimental, off by default) are gated by `expOn()` everywhere they show or act; the project data they store stays untouched when off. Today: the location photo on the set and the moving set.
 - **Still mode** only hides and shows (`isStill()`, `setStill(on)`); it never edits the scene and is never an undo step.
-- **People:** test seated poses with `sitPose(p)`, never `=== 'sit'`; every pose needs its words in the prompt writer's `DOES` and `THEN_DOES`.
+- **People:** test seated poses with `sitPose(p)`, never `=== 'sit'`; every pose needs its words in the prompt writer's `DOES` and `THEN_DOES`, and one that can be done on the move a `WHILE_DOES` word ("waving"); a move with a pose is one key, `'walk+wave'` (`comboKey`, `splitPose`; Walk + On phone and Walk + Carry keep `walkphone`, `walkcarry`).
 - **New object types** must set `CATALOG[type].mountable`; see-through glass goes through `seeThrough(mesh)`; a car's police lights follow shot time (`policeFlash(t)`), never the clock.
 - **Camera layers on the picture** (Handheld, Natural motion, operator lag) never change keys, the path or measured targets; frames are pure functions of shot time.
 - `window.__shotref` exposes test hooks (state, setT, project, evalObj, evalCam, history, renderStats(), …).
