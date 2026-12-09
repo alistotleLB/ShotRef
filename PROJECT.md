@@ -6,19 +6,19 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   ShotRef 1.12.0 RELEASED 2026-12-08 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.12.0): the AI engine audit round, assistant milestones 1-4, Adaptive effort, placing by relationship and arrangement, walks round furniture with a plan from above, checkpoints, memory between chats, "show me options" as trial takes.
-Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Effort defaults to Adaptive (high to plan, medium for routine steps; Ali 2026-12-08: "Keep and finish it").
-Tests:   2026-12-08, release 1.12.0 after npm ci: npm test 857/857 (614 s, 4 side by side); test:desktop 73/73, 0 Electron left.
-Code:    GitHub main = 1.12.0 (release: 1.12.0, 5642195, plus this notes commit). claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq = 1.12.0 (version 17, 1796752823-a4b3).
-Built:   Assistant milestones (2026-12-08; reviews by Codex and Fable each, Gemini out of quota): 1 test set scripts/ai-bench.cjs (12 requests, --compare; 0e17c33);
-         2 tool timing in the usage log (a46542a); 3 routine rounds one effort level lower via per-message effort, option `routine`, off (9a12540);
-         4 camera solvers: set_camera framing by goal and photo match, try_cameras (src/ai/solve.js; 8b88e59).
-         Next-steps: placing by relationship and arrange (src/ai/arrange.js; e8b72d6, 97beb0c); walks round furniture (src/ai/route.js), look_from_above, checkpoints.
-Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed. Fallback models (Opus 4.8, Sonnet 5) may refuse per-message effort: unverified.
-Measured: paid runs 2026-12-08: solvers + routine ($2.28, requests 1, 4; 9a12540 vs after): cost -16%, time -25%, output -24%, problems 0 -> 0; placing ($2.99, requests 6, 8; 5c2523a vs 97beb0c): cost -21%, time -30%, output -35%, problems 1 -> 1; cache and Files API ($1.65): 5-minute tail -9% and -13% an answer, but the seal cost more than that and the missing-file fallback broke the chat: undone.
-Not checked: one run per request only (noisy); whether the photo request used set_camera's match, or the crowd request arrange, is unknown (the report keeps no tool inputs); a real update from an installed copy.
-Next:    Ali checks the update from his installed copy (1.11.0 -> 1.12.0, then What's new). Then Ali picks the next piece.
-Go back: tag v1.11.0 is the previous release; 200ec17 is main before the assistant milestones.
+Works:   ShotRef 1.13.0 (UX round) on branch ux-1.13, NOT merged, pushed or released. 1.12.0 is the last release (2026-12-08, main 5642195).
+Built:   The 34 approved UX changes from three usability audits + Ali's follow-ups (plan: docs/plans/2026-12-09-ux-round.md): batches 0, 1, 2, 3a (+2 follow-ups), 3b, Moves and Poses (a0d1f4d).
+         Round end: whole-branch review by Fable, 7 of 9 fixed (0a8c934); Ali's decisions: in-place poses offered once a walk ends, the prompt names the seat (08ca45e); Open recent keeps one row per project.
+         What's new 1.13.0 words approved by Ali, already in electron/whats-new.json; version 1.13.0 in package.json.
+Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Effort defaults to Adaptive.
+Tests:   2026-12-09 round end: npm test 883/885 (613 s, 4 side by side): 2 out-of-date checks, fixed and passing; then the changed areas again (210 checks) pass;
+         test:desktop 83/84, the 84th (What's new needed the 1.13.0 entry) fixed and passing; 0 Electron left. npm run visual: 34 screens, no page errors.
+Reviews: Astra (Codex) and Gemini were out of quota at round end; an Astra whole-branch review is queued for after 21:27 on 2026-12-09 (its fixes, if any, come after the 1.13.0 commit).
+Open:    two messages still marked PROVISIONAL in src/main.js (renaming a file onto an existing name or failing; a crash Discard whose file can't be opened) need Ali's words.
+         Model names in Settings still cut off in the Model box; an automatic update offer waits while the assistant chat is open; a hung download stays on "Downloading N%" (batch 3b notes).
+Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
+Next:    Ali checks the branch in the app (first run, saving, walks, Follow a person, About's update status), then merge to main and release 1.13.0 with the release skill (it also republishes the claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq).
+Go back: main (1.12.0) is untouched; tag v1.12.0 is the last release.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22

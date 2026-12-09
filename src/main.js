@@ -4502,7 +4502,7 @@ function propsScene(p) {
     h('li', null, still ? 'Drag them on the floor, turn them with the orange ring.' : 'Drag them on the floor, turn them with the orange ring, draw walk paths.'),
     h('li', null, still ? 'Frame the shot: pick a shot size or a lens.' : 'Frame the shot: Set start, reframe, Set end. Or use a shot size or move.'),
     h('li', null, still ? 'Save your pictures.' : 'Export the video or frames.')),
-    h('button', { style: 'margin-top:8px', onclick: () => openHelp('tour') }, 'Quick start and shortcuts')));
+    h('button', { style: 'margin-top:8px', onclick: () => openHelp('tour') }, 'Help'))); /* (the gear item's name since UX 1.13; Quick start is gone) */
   if (!state.objects.length) p.append(sec('Start from a set', h('p', { class: 'note', style: 'margin:0 0 6px' }, 'Ready-made layouts for common blocking situations.'),
     h('button', { style: 'width:100%', onclick: () => openStarters() }, 'Starter sets…')));
   /* the weather and light detail, folded behind one row (pref sceneMore) */
@@ -7464,7 +7464,7 @@ function writePrompt() {
   const scene = sceneLine([0, end]); if (scene) out.push(scene);
   if (state.plate && plateAsset()) out.push('The setting matches the reference location photo.');
   out.push(lightLine(c0));
-  out.push(`${st.aspect}, ${st.duration % 1 ? st.duration.toFixed(1) : st.duration} seconds.`);
+  out.push(`${st.aspect}, ${st.duration % 1 ? st.duration.toFixed(1) : st.duration} second${st.duration === 1 ? '' : 's'}.`);
   return out.join(' ');
 }
 /* The prompt for a still: what the picture shows at time t, with no camera move, no travel and no length. People and cars are described

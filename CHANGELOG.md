@@ -2,6 +2,24 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## 1.13.0 (2026-12-09)
+
+### UX round: 34 changes from three usability audits (2026-12-09)
+- What's new (Ali approved 2026-12-09, "Yes, all three"; goes into `electron/whats-new.json` at release):
+  - "New start screen: pick a set, then three quick steps take you to your first clip."
+  - "Saving you can trust: a project keeps its file name, and "Don't save" really discards."
+  - "Better walks: walks start at the beginning, show their timing, and can be reshaped by dragging. People can wave, carry or use a phone while walking."
+  - "Follow a person: a new camera move that keeps someone in frame as they move."
+  - "General performance and stability improvements."
+- Plan, sources and Ali's decisions: `docs/plans/2026-12-09-ux-round.md`; approved words and looks: `docs/ux-audit/2026-12-09-plan/proposals.html`.
+- Saving and files (batches 0, 1): a reopened project stays linked to its file (Ctrl+S writes there while the file is unchanged on disk); Don't save discards, and only a crash offers "Recover unsaved changes?" (Keep changes / Discard); one name per project (Save as suggests it, renaming the top bar renames the file); one recent list (File > Open recent is the Recent projects list, cards say "Saved file" or "Not saved to a file"); opening a file starts a fresh undo history and asks nothing when nothing is unsaved.
+- Walks (batch 1): a new walk starts at 0:00 at walking pace and says its timing; Change shows Starts at / Ends at, Stretch to whole shot, Start at 0:00 for a late walk; path points are handles; Redraw walk replaces it (Continue from here keeps the walk before); the view can't orbit under the floor; Reset view (Home).
+- Moves and Poses (a0d1f4d): the Pose section has Moves (In place, Walk, Run) and Poses that combine (`'walk+wave'`); Stand is Relaxed; Walk on phone / Walk carrying are Walk + On phone / Walk + Carry (old keys kept).
+- First run and finding things (batch 2): one start screen with the three steps, then a 3-step guide (the 9-step tour stays in Help); Follow a person in Camera moves; nothing selected leads with a hint and Scene look; Help opens on How do I… with Show me; the timeline area keeps its height.
+- Export, takes, pictures, undo (batch 3a): file names from scene and shot, Show in folder (desktop); one home for export settings (the Video options window is gone); the prompt places people against each other and says who enters or leaves; take menu note; Still pictures with the moment, a Save icon and a Moment slider; Undo in the Delete and Clear move messages; "X replaced Y."; the file name prefix is gone.
+- Assistant and About (batch 3b): the assistant's setup page before a key; About drops the online sentence and shows the update status itself (Update now / See what's new / Later); long names end in "…"; "▶ Playing"; clearer right-click entries; Ctrl+N; Effort words that fit.
+- Round end: a whole-branch review by Fable (Astra and Gemini out of quota) found 9 issues, 7 fixed (0a8c934): Don't save no longer comes back through Open recent; a crash Discard whose file can't be read keeps the unsaved mark; a pose on the move keeps playing after the walk; prompt words for actions during a walk and for the still prompt; Stretch / Start at 0:00 keep actions off 0 s; the assistant's walk+phone / walk+carry. Ali's decisions on the other two: Sit, Crouch and the other in-place poses are allowed from the moment a walk ends (walk to a chair, then sit) and stay off only during the walk; File > Open recent keeps one row per project (a Save as chain shows its last file), no change. The in-place poses and the seat named in the prompt ("then at 3.0 s sits down on the chair") are 08ca45e, with two out-of-date checks brought up to date. Tests: npm test 883/885 then the 2 fixed; test:desktop 84/84 with the 1.13.0 What's new entry.
+
 ## 1.12.0 (2026-12-08)
 
 ### "Show me options" for the assistant, as trial takes (2026-12-08)
