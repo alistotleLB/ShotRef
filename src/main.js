@@ -783,6 +783,7 @@ const EMBED = (() => {
   } catch (err) { return null; }
 })();
 const AUTOSAVE_KEY = 'shotref.autosave' + (EMBED && EMBED.key ? '.' + EMBED.key : '');
+const DISCARD_KEY = AUTOSAVE_KEY + '.discarded'; /* when "Don't save" closed the desktop window (discardAndClose) */
 const IDB_NAME = EMBED && EMBED.key ? 'shotref-' + EMBED.key : 'shotref';
 /* where ShotRef keeps things, in the user's words: the Windows app is not a browser */
 const whereSaved = () => platform.kind === 'desktop' ? 'on this computer' : 'in this browser';
@@ -910,7 +911,7 @@ function idbWriteScene(text, ids, seq) {
       }
       /* IndexedDB refused (disk full, storage cleared…): keep the scene in localStorage instead, without its files */
       const quota = isQuota(idb.lastErr);
-      if (job.seq < sceneInLs) return; /* a closing page already left a newer copy there */
+      if (job.seq < sceneInLs || discarding) return; /* a closing page already left a newer copy there; or "Don't save" */
       try { localStorage.setItem(AUTOSAVE_KEY, job.text); sceneInLs = job.seq; keptAs(job.ids.length ? 'partial' : 'ok'); }
       catch (e) { console.error('ShotRef: could not autosave', e); keptAs('failed', quota || isQuota(e)); }
     });
@@ -930,6 +931,7 @@ function keptAs(kind, quota) {
 }
 /* web only: leaving with unsaved work that is not autosaved asks first (the desktop app has its own close guard) */
 const leaveUnsafe = () => platform.kind !== 'desktop' && platform.isDirty() && (autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial');
+let discarding = false; /* the desktop window closes after "Don't save": nothing is stored again, so the next start can't bring the changes back */
 let autosaveReady = false; /* false until boot has fetched the stored assets: saving earlier would drop them */
 const autosaveWrites = []; /* [takeId, number of items] of the newest autosaves, for the smoke test */
 /* builds the autosave now and stores it: in IndexedDB (queued) when it can be used, else in localStorage with the files inline while they fit */
@@ -937,12 +939,13 @@ let autosaveWaiting = false;
 /* final: the page is closing. An IndexedDB write started now may never finish, so the scene also goes to localStorage at once
    when IndexedDB has not confirmed the newest one (a copy there wins at the next start); one too big for it relies on IndexedDB. */
 function writeAutosave(final = false) {
-  if (practicing) return; /* the practice stage is never stored; the real scene's last autosave is what a reload reopens */
+  if (practicing || discarding) return; /* the practice stage is never stored; the real scene's last autosave is what a reload reopens */
   if (autosaveOff || swapping || !pref('autosave')) return;
   if (!autosaveReady) { autosaveWaiting = true; return; }
   if (idb.ok === null) { idbOpen().then(() => writeAutosave()); return; } /* still opening: decide when known */
   const ids = [...usedAssetIds(state)].filter(id => assets[id]);
   const rec = { state: stateForSave(), assets: {}, assetIds: ids, v: FORMAT_VERSION, dirty: platform.isDirty() }; /* dirty: unsaved changes, so a restored session keeps its "unsaved" mark */
+  if (platform.kind === 'desktop' && platform.currentPath()) rec.file = { name: platform.currentName(), path: platform.currentPath(), mtime: platform.currentMtime() }; /* the file it came from or was saved to: a restart reopens it still linked */
   autosaveWrites.push([rec.state.takeId, rec.state.objects.length]); if (autosaveWrites.length > 50) autosaveWrites.shift();
   const seq = ++sceneSeq;
   if (idb.ok) {
@@ -991,11 +994,14 @@ function clearAutosave() {
    IndexedDB can't be used, or after an IndexedDB write failed), so it wins. Resolves { raw, from: 'ls' | 'idb' | null, brokenIds }:
    brokenIds are the files a scene kept aside in IndexedDB lists. */
 async function readStoredAutosave() {
-  let raw = null; try { raw = localStorage.getItem(AUTOSAVE_KEY); } catch (e) { }
+  let raw = null, gone = 0; try { raw = localStorage.getItem(AUTOSAVE_KEY); gone = +localStorage.getItem(DISCARD_KEY) || 0; } catch (e) { }
   await idbOpen(10000);
   const got = await idbTx('readonly', st => ({ scene: st.get(SCENE_KEY), broken: st.get(BROKEN_SCENE_KEY) }));
   const text = r => r && r.result && typeof r.result.text === 'string' ? r.result.text : null;
-  const idbRaw = got && text(got.scene), brokenIds = got ? brokenAssetIds(text(got.broken)) : [];
+  let idbRaw = got && text(got.scene); const brokenIds = got ? brokenAssetIds(text(got.broken)) : [];
+  /* "Don't save" at the last close: a scene stored before it is not brought back (its delete may not have finished) */
+  if (gone) { raw = null; const at = got && got.scene && got.scene.result && got.scene.result.saved; if (!(at > gone)) idbRaw = null; }
+  if (gone) return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds, discarded: true };
   if (raw) return { raw, from: 'ls', brokenIds };
   return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds };
 }
@@ -3720,7 +3726,7 @@ function frame(now) {
   followTick(dt, played);
   fly(dt);
   let moving = false;
-  if (view === 'editor') moving = edControls.update(); /* true while damping still moves the view */
+  if (view === 'editor') { keepAboveFloor(); moving = edControls.update(); keepAboveFloor(true); } /* true while damping still moves the view */
   if (follow.wheel) { follow.wheel = false; follow.depth0 = null; follow.v0 = null; } /* a wheel turn has landed: the new distance is measured on the next step */
   if (view === 'top') moving = topControls.update();
   const sig = frameSig();
@@ -4921,10 +4927,10 @@ function renderTimeline() {
   refocusRow(rows, fid);
 }
 function timeFromX(clientX, laneEl) { const r = laneEl.getBoundingClientRect(); return clamp((clientX - r.left) / r.width, 0, 1) * lastT(); }
-function scrubOn(laneEl) {
+function scrubOn(laneEl, ruler = false) {
   laneEl.addEventListener('pointerdown', e => {
     if (e.button !== 0 || rec) return; /* the recording owns the playhead */
-    if (e.shiftKey) { keyBoxOn(laneEl, e); return; } /* Shift on empty track space draws a box round keys instead of scrubbing */
+    if (e.shiftKey && !ruler) { keyBoxOn(laneEl, e); return; } /* Shift on empty track space draws a box round keys instead of scrubbing */
     clearKeySel();
     if (playing) setPlaying(false);
     laneEl.setPointerCapture(e.pointerId); setTime(snapT(timeFromX(e.clientX, laneEl)));
@@ -5236,7 +5242,7 @@ function goStep(s) {
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
   if (s === 'build') { if (view === 'camera') setView(lastWorkView); if (selected === 'camera' || selected === 'target' || selected === 'export') select(null); setLeftTab('add'); }
-  else if (s === 'frame') { if (!splitOn()) setView('camera'); select('camera'); }
+  else if (s === 'frame') { if (!splitOn()) setView('camera'); if (!isStill()) setPref('camTab', 'move'); select('camera'); } /* Frame always opens on its Move tab */
   else if (s === 'export') { if (view !== 'camera' && !splitOn()) setView('camera'); select('export'); }
   foldForStep(); /* the left panel folds in Frame and Export, opens in Build */
   requestRender();
@@ -5781,6 +5787,7 @@ function finishPath() {
     put(tk); if (person && turnsBack[i]) { shift += PATH_TURN_DWELL; put(tk + PATH_TURN_DWELL); }
   });
   times = times.map((t, i) => t + (i === times.length - 1 ? shift : 0));
+  if (pathFit) o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); /* the Speed slider shows the speed the fitted walk really has */
   if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; o.opts.evenPace = true; }
   o.opts.faceTravel = true;
   const dur = times[times.length - 1] - t0;
@@ -6445,7 +6452,7 @@ function buildState(fill) {
 /* The one way to swap the whole scene. Keeps undo (pushes a step) and keeps old files in memory so undo can rebuild them.
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
-function replaceProject(newState, newAssets = {}, label, quiet = false) {
+function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = false) { /* fresh: an opened file starts its own undo history (nothing before it can be undone into) */
   aiInterrupt();
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
   floatQuiet = quiet; demoQueued = demoWatching = false;
@@ -6463,7 +6470,8 @@ function replaceProject(newState, newAssets = {}, label, quiet = false) {
     recentSession = uid(); ownRecent = false; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon();
-    snapHold = false; if (snapLive > snapPruneAt) pruneSnapPool();
+    if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* the step is this document's, even when an identical scene was on screen (pushHistory skipped it) */
+    snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool();
     if (label) toast(label, null, quiet ? 'info' : 'ok');
   } catch (e) {
     snapHold = false;
@@ -6478,6 +6486,7 @@ function loadStarter(kind) {
   const built = buildState(() => fillStarter(kind, id => { sel = id; }));
   replaceProject(built, {}, (STARTERS.find(x => x[0] === kind) || [, kind])[1] + ' ready', true);
   platform.newProject();
+  if (currentStep() !== 'build') goStep('build'); /* a new scene is built first, whichever step was showing */
   if (sel) { select(sel); }
 }
 /* ---- the car chase demo: samples/street-chase.shotref, put in the page by build.mjs (__DEMO__). Gear menu and the first-run window. ---- */
@@ -6591,6 +6600,14 @@ function seedScene() {
   const t = makeObject('tree', [-3.5, 0, -4]);
   const b = makeObject('box', [2.2, 0, -1.5]); b.base.s = [0.8, 0.8, 0.8];
   state.objects.push(p, t, b);
+}
+/* the editor view never goes below the floor: orbiting stops at EYE_MIN above it, and a pan or zoom that would take it lower
+   lifts the view (after: the camera has moved this frame) */
+const EYE_MIN = 0.1;
+function keepAboveFloor(after = false) {
+  if (!after) { const r = edCam.position.distanceTo(edControls.target); edControls.maxPolarAngle = r > 1e-6 ? Math.acos(clamp((EYE_MIN - edControls.target.y) / r, -1, 1)) : Math.PI; return; }
+  const lo = EYE_MIN - edCam.position.y;
+  if (lo > 1e-6) { edCam.position.y += lo; edControls.target.y += lo; }
 }
 function resetEditorCam() { edCam.position.set(7, 5, 10); edControls.target.set(0, 1, 0); follow.depth0 = null; follow.v0 = null; followDrop(); /* a new view: the keep-up measures its distance afresh, and a jump owed is dropped */ }
 /* A scene that was just swapped in (a starter set, Open, Recent projects, a dropped file) or restored at boot is framed on the next
@@ -6706,18 +6723,23 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
   let d;
   try { d = normalizeProject(JSON.parse(txt), projectDefaults()); }
   catch (e) { console.error('ShotRef: could not read the project file', e); toast(BAD_FILE, 4000, 'bad'); return; }
-  const go = () => {
+  /* fresh: the opened file starts a new undo history. Only the web's "Open this file?" box (unsaved work, no Save question first)
+     promises Ctrl+Z back to the scene it replaces, so that one keeps the history. */
+  const go = (fresh = true) => {
     /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
     const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] && !assets[id]).length;
     try {
-      replaceProject(d.state, d.assets, missing ? null : 'Project opened'); platform.setCurrent(file && file.name, file && file.path); if (unsaved) platform.setDirty(true);
+      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime); if (unsaved) platform.setDirty(true);
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
     }
     catch (e) { console.error('ShotRef: could not open the project', e); toast(BAD_FILE, 4000, 'bad'); }
   };
-  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(go);
-  else if (!fromShell && (state.objects.length || state.plate)) confirmBox('Open this file?', 'It will replace the current scene. You can undo this with Ctrl+Z.', go, 'Open file');
-  else go();
+  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go());
+  else if (!fromShell && platform.kind !== 'desktop' && platform.isDirty()) { /* the web has no "Save changes first?": unsaved work stays one Ctrl+Z away */
+    if (state.objects.length || state.plate) confirmBox('Open this file?', 'It will replace the current scene. You can undo this with Ctrl+Z.', () => go(false), 'Open file');
+    else go(false);
+  }
+  else go(); /* nothing unsaved: no question, and a fresh undo history */
 }
 function readFile(file, as) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; if (as === 'text') r.readAsText(file); else r.readAsArrayBuffer(file); }); }
 const IMG_FILTER = [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }], PLATE_FILTER = [{ name: 'Photos', extensions: ['jpg', 'jpeg', 'png', 'webp'] }], MODEL_FILTER = [{ name: '3D models', extensions: ['glb', 'gltf'] }];
@@ -7365,7 +7387,7 @@ function nextTakeName() {
   while (used.has('Take ' + n)) n++;
   return 'Take ' + n;
 }
-/* a copy of the take on screen. New take (go = true) moves to the copy; Duplicate keeps you where you are. */
+/* a copy of the take on screen. New take (go = true) moves to the copy; go = false keeps you where you are (tests and older callers; the menu has no Duplicate take since UX 1.13). */
 function newTake(go) {
   if (exporting || rec) return;
   if (go) aiInterrupt(); /* the take on screen becomes a copy: an answer under way ends first, its work in the take it was building */
@@ -7410,7 +7432,6 @@ function takeMenuItems() {
     ...list.map(t => takeReadable(t) || !real ? { id: 'take:' + t.id, label: t.name, check: t.id === act, fn: () => switchTake(t.id) } : { id: 'take:' + t.id, label: t.name + " (can't be opened)", check: false, disabled: true }),
     '-',
     { id: 'newtake', label: 'New take', fn: () => newTake(true) },
-    { id: 'duptake', label: 'Duplicate take', fn: () => newTake(false) },
     { id: 'renametake', label: 'Rename take…', fn: openTakeName },
     { id: 'compare', label: 'Compare takes…', fn: openCompare, disabled: good < 2 },
     '-',
@@ -8857,7 +8878,15 @@ function closeRequested() {
   const nm = platform.currentName();
   confirmBox('Save changes before closing?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved.',
     async () => { const r = await saveProject(false); if (r.ok) platform.closeOk(); }, 'Save',
-    { label: "Don't save", cb: () => platform.closeOk() });
+    { label: "Don't save", cb: discardAndClose });
+}
+/* "Don't save": the autosave is cleared (and the Recent projects copy not updated) before the window closes. A crash still restores it. */
+async function discardAndClose() {
+  discarding = true; clearTimeout(recentTimer); recentTimer = null; recentDirty = false;
+  try { localStorage.setItem(DISCARD_KEY, String(Date.now())); } catch (e) { } /* if the IndexedDB delete doesn't finish before the window goes, boot still skips that scene */
+  clearAutosave();
+  try { await Promise.race([idb.queue, new Promise(r => setTimeout(r, 3000))]); } catch (e) { console.error('ShotRef: could not clear the autosave', e); }
+  platform.closeOk();
 }
 /* menu clicks from the desktop app's native menu */
 function onDesktopMenu(cmd) {
@@ -10589,7 +10618,7 @@ function recentTick() { recentTimer = null; if (!recentDirty) return; if (recent
 function recentFlush() { if (recentDirty && recentOn() && !recentBusy()) saveRecentNow(); }
 /* writes this project into the list and keeps the newest `keepRecent`. The photo autosave is always written first. Resolves true when stored. */
 async function saveRecentNow() {
-  if (!recentOn() || practicing || exporting || swapping || cmpBusy) return false;
+  if (!recentOn() || practicing || exporting || swapping || cmpBusy || discarding) return false;
   clearTimeout(recentTimer); recentTimer = null; recentDirty = false;
   flushAutosave(); /* pending autosave first, and wait for its photo writes: recents must never crowd it out */
   const text = projectText();
@@ -10687,6 +10716,7 @@ function wire() {
   }
   $$('[data-where]').forEach(e => { e.textContent = whereSaved(); });
   menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes(); wireStrip();
+  scrubOn($('#rulerLane'), true); /* the time ruler moves the playhead too, like the track rows */
   $('#bTracks').onclick = () => { tracksMode = tracksOpen() ? 'closed' : 'open'; syncTracks(); uiDirty = true; requestRender(); };
   const pn = $('#projName');
   pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = (state.meta && state.meta.name) || ''; pn.blur(); } });
@@ -11112,11 +11142,12 @@ function wire() {
     }
     if (ctrl) {
       if ((rec || placing || pathMode) && 'dagl'.includes(k) && k.length === 1) { e.preventDefault(); return; } /* no edits mid-mode; undo, save and open end it first */
-      if ((k === 's' || k === 'o') && (rec || placing || pathMode)) endModes();
+      if ((k === 's' || k === 'o' || (k === 'n' && !e.shiftKey)) && (rec || placing || pathMode)) endModes();
       if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
       else if (k === 's') { e.preventDefault(); saveProject(e.shiftKey); }
       else if (k === 'o') { e.preventDefault(); openProjectUI(); }
+      else if (k === 'n' && !e.shiftKey) { e.preventDefault(); openStarters(); } /* New, like File > New (an export already blocks every key above) */
       else if (k === 'd') { e.preventDefault(); duplicateSel(); }
       else if (k === 'a') { e.preventDefault(); selectAll(); }
       else if (k === 'g') { e.preventDefault(); if (e.shiftKey) ungroupSel(); else groupSel(); }
@@ -11172,16 +11203,23 @@ function brokenAssetIds(raw) {
 }
 /* ============================== boot ============================== */
 async function boot() {
-  let restored = false, broken = false, raw = null, wasDirty = false;
+  let restored = false, broken = false, raw = null, wasDirty = false, restoredFile = null;
   probeStorage();
   /* the stored autosave (IndexedDB first, so the page waits a moment for it); with Autosave off in Settings it is not restored */
   const found = autosaveOff ? null : await readStoredAutosave();
-  if (found) for (const id of found.brokenIds) idb.keep.add(id); /* files a scene kept aside in IndexedDB lists are never pruned (C4) */
+  if (found) for (const id of found.brokenIds) idb.keep.add(id);
+  if (found && found.discarded) { /* the scene "Don't save" left behind is deleted for good before the note of it goes */
+    const stale = !found.raw;
+    try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { } /* any copy there is from before the close */
+    idb.queue = idb.queue.then(() => (stale && idb.ok !== false ? idbTx('readwrite', st => { st.delete(SCENE_KEY); return true; }) : null))
+      .then(() => { try { localStorage.removeItem(DISCARD_KEY); } catch (e) { } });
+  } /* files a scene kept aside in IndexedDB lists are never pruned (C4) */
   if (found && pref('autosave')) raw = found.raw;
   if (raw) {
     try { const d = normalizeProject(JSON.parse(raw), projectDefaults()); state = d.state; assets = { ...d.assets }; restored = true;
       const rec = JSON.parse(raw); /* an autosave without the field (older build) counts as unsaved if it holds anything */
-      wasDirty = typeof rec.dirty === 'boolean' ? rec.dirty : !!(state.objects.length || state.plate); }
+      wasDirty = typeof rec.dirty === 'boolean' ? rec.dirty : !!(state.objects.length || state.plate);
+      if (rec.file && typeof rec.file.path === 'string' && rec.file.path && typeof rec.file.name === 'string') restoredFile = rec.file; }
     catch (e) { broken = true; console.error('ShotRef: could not read the autosave', e); }
   }
   let embedded = false;
@@ -11208,6 +11246,7 @@ async function boot() {
     }
   }
   cleanTakes(); migrateAll(); pushHistory(); platform.setDirty(wasDirty); setSimple(simple);
+  const bootDoc = platform.getDoc();
   /* only now: queued menu / file events from the desktop shell must see the restored scene and its unsaved mark */
   wireAbout();
   platform.onMenu(onDesktopMenu);
@@ -11240,6 +11279,11 @@ async function boot() {
     /* a file that failed to load (maybe a passing error) must not be pruned this session (C5) */
     for (const id of want) if (!got[id]) idb.keep.add(id);
     const missing = want.length - n;
+    /* still linked to its file (title, Ctrl+S writes there), once every photo and model is back: a scene missing one must never be saved
+       over the file that still has it. Not if another project was opened meanwhile, or during the practice stage (its title is held). */
+    if (restored && restoredFile && platform.kind === 'desktop' && missing <= 0 && platform.getDoc() === bootDoc && !practicing) {
+      const d = platform.isDirty(); platform.setCurrent(restoredFile.name, restoredFile.path, typeof restoredFile.mtime === 'number' ? restoredFile.mtime : null); platform.setDirty(d);
+    }
     if (missing > 0) toast(missing === 1 ? "1 photo or model couldn't be restored. Open your saved project file to get them back." : missing + " photos or models couldn't be restored. Open your saved project file to get them back.", 6000, 'bad');
     else if (want.length) toast('Restored your last session');
   }).catch(e => console.error('ShotRef: could not restore photos and models', e)).finally(() => {
@@ -11273,7 +11317,7 @@ async function boot() {
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
       return best;
     },
-    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, editCamPos: () => edCam.position.toArray(), getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,

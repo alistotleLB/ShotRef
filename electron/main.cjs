@@ -92,10 +92,12 @@ async function writeAtomic(file, data, enc) {
   catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
 }
 
+/* a file's last-modified time (ms), or null: a project restored after a restart writes straight to its file only while the file is unchanged */
+const mtimeOf = file => fs.promises.stat(file).then(s => s.mtimeMs, () => null);
 async function readProject(file) {
   const text = await fs.promises.readFile(file, 'utf8');
   allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
-  return { text, name: path.basename(file), path: file };
+  return { text, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
 }
 async function openPath(file) { /* argv, second launch, recent menu */
   if (win && !pageReady) { pendingFile = file; return; } /* the page is not listening yet: open it once it is */
@@ -126,6 +128,9 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     opts = opts && typeof opts === 'object' ? opts : {};
     /* write straight to a path only if we handed it out ourselves; anything else gets the Save dialog */
     let file = !opts.saveAs && typeof opts.path === 'string' && allowedPaths.has(opts.path) ? opts.path : null;
+    /* a project restored after a restart is still linked to its file: written straight there only if the file is in the recent list and
+       nobody changed or moved it since ShotRef last read or wrote it (same last-modified time); otherwise the Save dialog */
+    if (!file && !opts.saveAs && typeof opts.path === 'string' && typeof opts.mtime === 'number' && settings.recent.includes(opts.path) && (await mtimeOf(opts.path)) === opts.mtime) file = opts.path;
     if (!file) {
       const r = await dialog.showSaveDialog(win, {
         defaultPath: path.join(folderFor('project'), cleanName(opts.name, 'shotref.shotref')),
@@ -136,7 +141,7 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     }
     await writeAtomic(file, text, 'utf8');
     allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
-    return { ok: true, name: path.basename(file), path: file };
+    return { ok: true, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
   } catch (err) { console.error('ShotRef: project save failed', err); return { ok: false, error: plainError(err) }; }
 });
 

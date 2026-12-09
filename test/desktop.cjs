@@ -182,10 +182,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const first = await launch([], { userData });
     await first.page.evaluate(() => window.__edit());
     await first.page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).dirty === true; } catch (e) { return false; } }, null, { timeout: 8000 });
-    const gone = new Promise(r => first.app.process().once('exit', r));
-    await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
-    await first.page.waitForSelector('#mConfirm:not(.hidden)'); await first.page.click('#cfAlt'); /* Don't save: the autosave keeps the edits */
-    await Promise.race([gone, sleep(8000).then(() => { throw new Error('first run did not exit'); })]);
+    await sleep(300); await kill(first.app); /* a crash keeps the autosave (Don't save discards it since UX 1.13) */
     const { app, page } = await launch([file1], { userData, raw: true });
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 10000 });
     ok(/Save changes first/.test(await page.textContent('#cfTitle')), 'expected the save-first prompt, got: ' + await page.textContent('#cfTitle'));
@@ -1623,6 +1620,55 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok(!errors.length, errors.join(' | '));
       await kill(app);
     });
+
+  await check("UX 1.13: after a restart the project is still linked to its file (Ctrl+S writes there, no dialog); Don't save discards", async () => {
+    const userData = path.join(tmp, 'relink-profile'), target = path.join(tmp, 'relink.shotref');
+    const first = await launch([], { userData });
+    await stubDialogs(first.app, [target]);
+    await first.page.evaluate(() => window.__edit());
+    await fileCmd(first.app, 'saveas');
+    await first.page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    ok(fs.existsSync(target), 'Save as did not write the file');
+    await first.page.evaluate(() => window.__edit()); /* an unsaved change, then a crash */
+    await first.page.waitForFunction(async () => { try { const r = JSON.parse((await window.__shotref.readAutosave()).raw); return r.dirty === true && r.file && /relink\.shotref$/.test(r.file.path); } catch (e) { return false; } }, null, { timeout: 8000 });
+    const n = await objCount(first.page);
+    await sleep(300); await kill(first.app);
+    const second = await launch([], { userData });
+    await second.page.waitForFunction(n => window.__shotref.state.objects.length === n, n, { timeout: 10000 });
+    await second.page.waitForFunction(() => /relink\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }).catch(() => {});
+    const title = await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    ok(/relink\.shotref/.test(title) && title.startsWith('•'), 'title after restart: ' + title);
+    await stubDialogs(second.app, []);
+    await fileCmd(second.app, 'save');
+    await second.page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    ok((await dlgCounts(second.app)).save === 0, 'Ctrl+S after a restart showed the Save dialog');
+    ok(JSON.parse(fs.readFileSync(target, 'utf8')).state.objects.length === n, 'the file was not overwritten with the restored scene');
+    /* the file changed on disk after the last save: after a restart, Save asks where to write instead of overwriting it */
+    await second.page.evaluate(() => window.__edit());
+    await second.page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).dirty === true; } catch (e) { return false; } }, null, { timeout: 8000 });
+    await sleep(300); await kill(second.app);
+    const later = new Date(Date.now() + 60000); fs.utimesSync(target, later, later);
+    const third = await launch([], { userData });
+    await third.page.waitForFunction(() => /relink\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }).catch(() => {});
+    const other = path.join(tmp, 'relink-2.shotref');
+    await stubDialogs(third.app, [other]);
+    await fileCmd(third.app, 'save');
+    await third.page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    ok((await dlgCounts(third.app)).save === 1 && fs.existsSync(other), 'a file changed since the last save must not be overwritten without asking');
+    ok(JSON.parse(fs.readFileSync(target, 'utf8')).state.objects.length === n, 'the changed file was overwritten');
+    /* Don't save on close: the next start does not bring the change back */
+    await third.page.evaluate(() => window.__edit());
+    await third.page.waitForFunction(async k => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).state.objects.length === k; } catch (e) { return false; } }, n + 2, { timeout: 8000 });
+    const gone = new Promise(r => third.app.process().once('exit', r));
+    await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await third.page.waitForSelector('#mConfirm:not(.hidden)'); await third.page.click('#cfAlt');
+    await Promise.race([gone, sleep(8000).then(() => { throw new Error("Don't save did not close the app"); })]);
+    const fourth = await launch([], { userData });
+    await sleep(800);
+    const m = await objCount(fourth.page);
+    ok(m !== n + 2, "Don't save: the discarded change came back (" + m + ' items)');
+    await kill(fourth.app);
+  });
 
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }

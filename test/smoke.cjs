@@ -1636,9 +1636,8 @@ check('desktop: Open uses the native dialog and later Save writes back to that f
   const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
   await p.evaluate(t => { window.__dsk.nextOpen = { text: t, name: 'scene.shotref', path: 'D:/work/scene.shotref' }; }, text);
   await p.keyboard.press('Control+O');
-  await p.waitForSelector('#mConfirm:not(.hidden)');
-  await p.click('#cfOk');
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 1); /* nothing unsaved: no question (UX 1.13) */
+  ok(!(await isOpen(p, 'mConfirm')), 'Open asked although nothing was unsaved');
   const t = await p.evaluate(() => window.__dsk.titles.slice(-1)[0]);
   ok(t.includes('scene.shotref') && !t.includes('•'), 'title ' + t);
   await dirtyEdit(p);
@@ -1740,28 +1739,25 @@ check('desktop: opening a file or starter over unsaved changes offers to save fi
   ok(/save changes/i.test(l.t) && l.b.includes("Don't save"), 'starter dialog ' + JSON.stringify(l));
 });
 
-check('desktop: undo back past an Open does not let Save overwrite the opened file', async ({ freshContext }) => {
+check('desktop: opening a file starts a fresh undo history; Save writes to the opened file', async ({ freshContext }) => {
   const p = await desktopPage(freshContext);
+  await dirtyEdit(p);
   const st = await stateOf(p);
   st.objects = st.objects.slice(0, 1);
   const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
   await p.evaluate(t => { window.__dsk.nextOpen = { text: t, name: 'b.shotref', path: 'D:/b.shotref' }; }, text);
   await p.keyboard.press('Control+O');
   await p.waitForSelector('#mConfirm:not(.hidden)');
-  await p.click('#cfOk');
+  await p.click('#cfAlt'); /* Don't save */
   await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Undo should have nothing to undo right after Open');
   await p.keyboard.press('Control+Z');
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 3);
+  await p.waitForTimeout(300);
+  ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'Ctrl+Z after Open must not bring the old scene back');
   await fileCmd(p, 'save');
   await p.waitForFunction(() => window.__dsk.calls.length === 1);
-  let c = await p.evaluate(() => window.__dsk.calls[0]);
-  ok(!c.o.path, 'Save after undoing the Open must ask for a file, got path ' + c.o.path);
-  await p.keyboard.press('Control+Y'); /* redo: B again, and Save writes to B */
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
-  await fileCmd(p, 'save');
-  await p.waitForFunction(() => window.__dsk.calls.length === 2);
-  c = await p.evaluate(() => window.__dsk.calls[1]);
-  ok(c.o.path === 'D:/b.shotref', 'redo should bring B back with its path, got ' + c.o.path);
+  const c = await p.evaluate(() => window.__dsk.calls[0]);
+  ok(c.o.path === 'D:/b.shotref' && !c.o.saveAs, 'Save should write to the opened file, got ' + JSON.stringify(c.o));
 });
 
 check('desktop: after Save as, undoing an edit still saves to that file', async ({ freshContext }) => {
@@ -3266,7 +3262,7 @@ const OLD_RAISED = () => {
 };
 const keysOf = st => st.objects.map(o => JSON.stringify([o.id, o.base.p, o.keys.map(k => [k.t, k.p])]));
 
-check('opening an old file never moves anything: a raised crate and a y-keyed ball stay where they were (Can float), and Undo still reaches the old scene', async ({ open }) => {
+check('opening an old file never moves anything: a raised crate and a y-keyed ball stay where they were (Can float), and Open starts a fresh undo history', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const file = OLD_RAISED();
   const before = keysOf(file.state);
@@ -3276,10 +3272,7 @@ check('opening an old file never moves anything: a raised crate and a y-keyed ba
   ok(JSON.stringify(keysOf(st)) === JSON.stringify(before), 'positions and keys identical: ' + JSON.stringify(keysOf(st)));
   ok(st.objects.find(o => o.id === 'crate1').opts.free === true && st.objects.find(o => o.id === 'ball1').opts.free === true, 'the raised ones are Can float');
   ok(!st.objects.find(o => o.id === 'rest1').opts.free, 'one resting on the floor is left alone');
-  await p.click('#bUndo'); await settle(p, 300);
-  ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 3 && !(await p.evaluate(() => window.__shotref.state.objects.some(o => o.id === 'crate1'))), 'Undo goes back to the scene before Open');
-  await p.click('#bRedo'); await settle(p, 300);
-  ok(JSON.stringify(keysOf(await stateOf(p))) === JSON.stringify(before), 'Redo brings the opened file back unchanged');
+  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Open starts a fresh undo history (UX 1.13)');
   noErrors(p);
 });
 
@@ -4260,7 +4253,7 @@ check('takes: a Take button sits between the project name and File, and says Tak
   ok(await takeBtnText(p) === 'Take 1', 'label: ' + await takeBtnText(p));
   await p.click('#bTake');
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => ({ c: b.dataset.cmd || '', t: b.textContent.trim(), d: b.disabled })));
-  ok(items.some(i => /^New take/.test(i.t)) && items.some(i => /^Rename take/.test(i.t)) && items.some(i => /^Compare takes/.test(i.t) && i.d) && items.some(i => /^Delete take/.test(i.t) && i.d) && items.some(i => /^Duplicate take/.test(i.t)), JSON.stringify(items));
+  ok(items.some(i => /^New take/.test(i.t)) && items.some(i => /^Rename take/.test(i.t)) && items.some(i => /^Compare takes/.test(i.t) && i.d) && items.some(i => /^Delete take/.test(i.t) && i.d) && !items.some(i => /^Duplicate take/.test(i.t)), JSON.stringify(items)); /* New take already copies and switches (UX 1.13) */
   ok(await p.evaluate(() => !window.__shotref.state.takes), 'just opening the menu changed the project');
   noErrors(p);
 });
@@ -7803,7 +7796,8 @@ check('framing: a scene loaded in the Export step is framed for the open panel w
     await p.click('#stepSeg [data-step="export"]'); await settle(p, 300);
     ok(await leftW(p) === 44, kind + ': setup: Export should fold the panel');
     if (kind === 'wide') await openFile(p, 'wide.shotref', wide); else { await p.evaluate(k => window.__shotref.loadStarter(k), kind); await settle(p, 400); }
-    ok(await p.evaluate(() => window.__shotref.view) === 'camera', kind + ': setup: the scene should load in the camera view');
+    if (kind === 'wide') ok(await p.evaluate(() => window.__shotref.view) === 'camera', kind + ': setup: the scene should load in the camera view');
+    else ok(await p.evaluate(() => window.__shotref.currentStep()) === 'build', kind + ': a starter set lands in Build (UX 1.13)');
     await p.click('#stepSeg [data-step="build"]'); await settle(p, 500);
     ok(await leftW(p) === 236, kind + ': the panel is ' + await leftW(p) + ' px in Build');
     const r = await p.evaluate(() => {
@@ -19235,5 +19229,143 @@ check('AI options: make_options makes one take per idea and starts on A, refuses
     return { disabled: d.disabled, title: d.title, on: S.state.takes.find(t => t.id === S.state.takeId).opt.letter };
   });
   ok(only.disabled && /no other take/.test(only.title) && only.on === 'B', 'Discard all waits when only options are left: ' + JSON.stringify(only));
+  noErrors(p);
+});
+
+/* =================== UX 1.13 batch 0: behaviour fixes =================== */
+const autosaveText = p => p.evaluate(async () => { const r = await window.__shotref.readAutosave(); return r && r.raw; });
+check('UX 1.13 desktop: after a restart the project is still linked to its file; Ctrl+S overwrites it', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  const st = await stateOf(p);
+  st.objects = st.objects.slice(0, 2);
+  const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
+  await p.evaluate(t => window.__dsk.openCb({ text: t, name: 'b.shotref', path: 'D:/b.shotref' }), text);
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 2);
+  await dirtyEdit(p); /* an unsaved change too: it comes back with its mark */
+  await p.evaluate(() => window.__shotref.flushAutosave());
+  await p.waitForFunction(async () => { const r = await window.__shotref.readAutosave(); return !!(r && r.raw && r.raw.includes('D:/b.shotref') && JSON.parse(r.raw).state.objects.length === 3); }, null, { timeout: 5000 });
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length === 3);
+  await p.waitForFunction(() => window.__shotref.docInfo().path, null, { timeout: 5000 }).catch(() => {});
+  const info = await p.evaluate(() => window.__shotref.docInfo());
+  ok(info.path === 'D:/b.shotref' && info.name === 'b.shotref' && info.dirty, 'restored project should be linked and unsaved: ' + JSON.stringify(info));
+  const title = await p.evaluate(() => window.__dsk.titles[window.__dsk.titles.length - 1]);
+  ok(title === '\u2022 b.shotref - ShotRef', 'title bar: ' + title);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+S');
+  await p.waitForFunction(() => window.__dsk.calls.some(c => c.k === 'proj'));
+  const c = await p.evaluate(() => window.__dsk.calls.find(x => x.k === 'proj'));
+  ok(c.o.path === 'D:/b.shotref' && !c.o.saveAs, 'Ctrl+S should overwrite the file with no dialog: ' + JSON.stringify(c.o));
+  noErrors(p);
+});
+check('UX 1.13 desktop: closing with Don\'t save discards; the next start does not bring the changes back', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.addObject('box'); S.changed(true); });
+  const n = await p.evaluate(() => window.__shotref.state.objects.length);
+  await p.evaluate(() => window.__shotref.flushAutosave());
+  await p.waitForFunction(async k => { const r = await window.__shotref.readAutosave(); return !!(r && r.raw && JSON.parse(r.raw).state.objects.length === k); }, n, { timeout: 5000 });
+  await p.evaluate(() => window.__dsk.menu('close-request'));
+  await p.waitForSelector('#mConfirm:not(.hidden)');
+  await p.click('#cfAlt'); /* Don't save */
+  await p.waitForFunction(() => window.__dsk.closed === 1, null, { timeout: 5000 });
+  ok(!(await autosaveText(p)), 'the autosave should be gone after Don\'t save');
+  await p.evaluate(() => { window.__shotref.addObject('box'); window.__shotref.changed(true); window.__shotref.flushAutosave(true); }); /* nothing is stored while closing */
+  await p.waitForTimeout(500);
+  ok(!(await autosaveText(p)), 'nothing may be autosaved after Don\'t save');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForTimeout(300);
+  const m = await p.evaluate(() => window.__shotref.state.objects.length);
+  ok(m === 3 && m !== n, 'the next start should be a fresh scene, has ' + m + ' items (discarded scene had ' + n + ')');
+});
+check('UX 1.13: opening a file over a scene with no unsaved changes does not ask, and starts a fresh undo history', async ({ open }) => {
+  const p = await open();
+  ok(!(await p.evaluate(() => window.__shotref.docInfo().dirty)), 'setup: a fresh page should have no unsaved changes');
+  const st = await stateOf(p);
+  st.objects = st.objects.slice(0, 1);
+  const asked = await openFile(p, 'one.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} }));
+  ok(!asked, 'no "Open this file?" question when nothing is unsaved');
+  ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'the file did not open');
+  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Undo should have nothing to undo right after Open');
+  noErrors(p);
+});
+check('UX 1.13: the editor view cannot orbit or pan below the floor', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setEditCam([6, -4, 6], [0, 1, 0]));
+  await settle(p, 300);
+  let y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  ok(y >= 0.099, 'a view put under the floor comes back above it, eye at ' + y);
+  await p.evaluate(() => window.__shotref.setEditCam([0, -5, 1], [0, -5.5, 0])); await settle(p, 300); /* camera and target both under it, as a pan would leave them */
+  y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  ok(y >= 0.099, 'a view panned under the floor is lifted above it, eye at ' + y);
+  /* a long upward drag orbits the view down: it stops at the floor */
+  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 40 }; });
+  await p.evaluate(() => window.__shotref.setEditCam([6, 3, 6], [0, 0.2, 0])); await settle(p, 300);
+  const y0 = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  await p.mouse.move(box.x, box.y + 200); await p.mouse.down(); await p.mouse.move(box.x, box.y - 30, { steps: 10 }); await p.mouse.up();
+  await settle(p, 800);
+  y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  ok(y < y0 - 0.5, 'setup: an upward drag should orbit the view down, eye went ' + y0 + ' -> ' + y);
+  ok(y >= 0.099, 'orbiting down stops at the floor, eye at ' + y);
+  noErrors(p);
+});
+check('UX 1.13: the Frame step always opens on its Move tab', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { window.__shotref.setPref('camTab', 'lens'); });
+  await p.click('#stepSeg button[data-step="build"]'); await settle(p, 200);
+  await p.click('#stepSeg button[data-step="frame"]'); await settle(p, 300);
+  const tab = await p.evaluate(() => { const b = document.querySelector('#props .tabs [aria-selected="true"]'); return b && b.textContent.trim(); });
+  ok(/^Move/.test(tab || ''), 'Frame opened on ' + tab);
+  noErrors(p);
+});
+check('UX 1.13: clicking or dragging on the time ruler moves the playhead', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  if (await p.evaluate(() => document.querySelector('#tl').classList.contains('closed'))) await p.click('#bTracks');
+  await settle(p, 300);
+  const r = await p.evaluate(() => { const b = document.querySelector('#rulerLane').getBoundingClientRect(); return { x: b.left, w: b.width, y: b.top + b.height / 2 }; });
+  const L = await p.evaluate(() => window.__shotref.state.settings.duration);
+  await p.mouse.click(r.x + r.w * 0.5, r.y); await settle(p, 200);
+  let t = await p.evaluate(() => window.__shotref.T);
+  ok(Math.abs(t - L * 0.5) < 0.15, 'a click at the middle of the ruler: playhead at ' + t + ' of ' + L);
+  await p.mouse.move(r.x + r.w * 0.2, r.y); await p.mouse.down(); await p.mouse.move(r.x + r.w * 0.75, r.y, { steps: 5 }); await p.mouse.up(); await settle(p, 200);
+  t = await p.evaluate(() => window.__shotref.T);
+  ok(Math.abs(t - L * 0.75) < 0.15, 'a drag on the ruler: playhead at ' + t + ' of ' + L);
+  noErrors(p);
+});
+check('UX 1.13: File > New opens in step 1 Build, and Ctrl+N runs New', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#stepSeg button[data-step="frame"]'); await settle(p, 200);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+n');
+  await p.waitForSelector('#mStart:not(.hidden)', { timeout: 3000 }).catch(() => { throw new Error('Ctrl+N did not open New'); });
+  await p.click('#startGrid .card[data-kind="empty"]');
+  if (await p.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden'))) await p.click('#cfOk');
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
+  await settle(p, 200);
+  ok((await p.evaluate(() => window.__shotref.currentStep())) === 'build', 'New should land in Build, is in ' + await p.evaluate(() => window.__shotref.currentStep()));
+  noErrors(p);
+});
+check('UX 1.13 desktop: Ctrl+N over unsaved changes asks to save first', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  await dirtyEdit(p);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+n');
+  await p.waitForSelector('#mStart:not(.hidden)');
+  await p.click('#startGrid .card[data-kind="empty"]');
+  await p.waitForSelector('#mConfirm:not(.hidden)');
+  ok(/save changes/i.test(await p.textContent('#cfTitle')), 'expected the Save changes question');
+});
+check('UX 1.13: after fitting a walk to the shot, Speed shows the walk\'s real speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person');
+    S.setT(0); S.drawPath(o.id, [[0, 2], [0, 5]], true);
+    const fit = o.opts.pathSpeed, d1 = o.keys[o.keys.length - 1].t;
+    S.drawPath(o.id, [[0, 2], [0, 5]], false); /* the same walk at the speed now shown */
+    return { fit, d1, d2: o.keys[o.keys.length - 1].t, L: S.state.settings.duration, id: o.id };
+  });
+  ok(r.fit > 0 && Math.abs(r.d1 - r.L) < 0.05, 'fitted walk ends on the last frame: ' + JSON.stringify(r));
+  ok(Math.abs(r.d2 - r.d1) < 0.1, 'walking at the shown speed takes the same time as the fitted walk: ' + JSON.stringify(r));
+  await p.evaluate(id => window.__shotref.select(id), r.id); await settle(p, 300);
+  const shown = await p.evaluate(() => [...document.querySelectorAll('#props .row')].filter(x => /^Speed/.test(x.textContent)).map(x => x.textContent).join('|'));
+  ok(shown.includes(r.fit.toFixed(1) + ' m/s'), 'Speed slider shows ' + shown + ', walk speed ' + r.fit);
   noErrors(p);
 });

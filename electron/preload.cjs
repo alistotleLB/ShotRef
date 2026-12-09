@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     saveAs: !!(opts && opts.saveAs),
     path: opts && typeof opts.path === 'string' ? opts.path : null,
     name: opts && typeof opts.name === 'string' ? opts.name : null,
+    mtime: opts && typeof opts.mtime === 'number' ? opts.mtime : null,
   }),
   openProject: () => ipcRenderer.invoke('shotref:open-project'),
   pickFile: (kind, filters) => ipcRenderer.invoke('shotref:pick-file', String(kind), filters),

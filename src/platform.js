@@ -9,8 +9,9 @@
  *                                            -> Promise<{ ok, name?, folder?, canceled?, error? }> (folder: where it was written)
  *   saveProject(text, { saveAs, path, name })  writes the project text. With a path and no saveAs it writes straight to that
  *                                            file, else it shows the Save dialog (name = suggested file name)
- *                                            -> Promise<{ ok, name, path, canceled?, error? }>
- *   openProject()                            native Open dialog -> Promise<{ text, name, path } | null>
+ *                                            -> Promise<{ ok, name, path, mtime, canceled?, error? }> (mtime: the file's last-modified time;
+ *                                            opts.mtime lets a project restored after a restart write to its recent file only while unchanged)
+ *   openProject()                            native Open dialog -> Promise<{ text, name, path, mtime } | null>
  *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | null>
  *   setTitle(str)                            window title
  *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'recent' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
@@ -19,7 +20,7 @@
  *                                            -> { ok, message?: { content, stop_reason, stop_details }, error?, code? }; ai.cancel(id);
  *                                            ai.onEvent(cb): cb({ id, type: 'text', text }) while a request streams (electron/ai.cjs)
  *   onOpenFile(cb)                           cb({ text, name, path }): a file passed on launch, double-clicked or picked from Recent
- *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O), or they fire twice
+ *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
  *   Queue onOpenFile / menu events that arrive before the page registers its callbacks. Cancel the window's page-title-updated
  *   event so document.title does not overwrite setTitle.
@@ -37,11 +38,11 @@ const dlReady = (async () => {
 
 /* where the open project lives (desktop only knows a path) and whether it has unsaved changes */
 /* history steps carry a document id; docs maps it to its file. Save / Save as update the current document's entry. */
-const docs = { 1: { name: null, path: null } };
+const docs = { 1: { name: null, path: null, mtime: null } };
 let docSeq = 1;
-const cur = { doc: 1, name: null, path: null, dirty: false, rev: 0 };
+const cur = { doc: 1, name: null, path: null, mtime: null, dirty: false, rev: 0 };
 let held = false; /* the practice stage is showing: the unsaved mark and the window title stay as the real project had them */
-const setFile = (name, path) => { cur.name = name || null; cur.path = path || null; docs[cur.doc] = { name: cur.name, path: cur.path }; }; /* rev counts edits, so a save only clears the mark if nothing changed while it ran */
+const setFile = (name, path, mtime) => { cur.name = name || null; cur.path = path || null; cur.mtime = typeof mtime === 'number' ? mtime : null; docs[cur.doc] = { name: cur.name, path: cur.path, mtime: cur.mtime }; }; /* rev counts edits, so a save only clears the mark if nothing changed while it ran */
 function updateTitle() {
   if (!desk || held) return; /* the page title stays "ShotRef" on the web */
   try { desk.setTitle((cur.dirty ? '• ' : '') + (cur.name ? cur.name + ' - ' : '') + 'ShotRef'); } catch (e) { console.error('ShotRef: could not set the window title', e); }
@@ -75,11 +76,11 @@ async function saveProject(text, opts = {}) {
     return r;
   }
   try {
-    const r = await desk.saveProject(text, { saveAs: !!opts.saveAs, path: opts.saveAs ? null : cur.path, name });
+    const r = await desk.saveProject(text, { saveAs: !!opts.saveAs, path: opts.saveAs ? null : cur.path, name, mtime: opts.saveAs ? null : cur.mtime });
     if (r && r.ok) {
-      const was = docs[doc] || {};
-      if (cur.doc === doc) { setFile(r.name || cur.name, r.path || cur.path); if (cur.rev === rev) cur.dirty = false; updateTitle(); }
-      else docs[doc] = { name: r.name || was.name || null, path: r.path || was.path || null };
+      const was = docs[doc] || {}, mt = typeof r.mtime === 'number' ? r.mtime : null;
+      if (cur.doc === doc) { setFile(r.name || cur.name, r.path || cur.path, mt); if (cur.rev === rev) cur.dirty = false; updateTitle(); }
+      else docs[doc] = { name: r.name || was.name || null, path: r.path || was.path || null, mtime: mt };
     }
     return r || { ok: false, error: 'no answer' };
   } catch (e) { console.error('ShotRef: could not save the project', e); return { ok: false, error: errText(e) }; }
@@ -143,17 +144,18 @@ export const platform = {
   saveBlob, saveProject, openProject, pickFile,
   currentName: () => cur.name,
   currentPath: () => cur.path,
+  currentMtime: () => cur.mtime,
   getDoc: () => cur.doc,
   /* Open / New / starters: a new document with no file yet */
   startDoc() { cur.doc = ++docSeq; setFile(null, null); },
   /* undo/redo moved to a step that belongs to another file (or none) */
-  restoreDoc(id) { const d = docs[id]; if (!d || held) return; cur.doc = id; cur.name = d.name; cur.path = d.path; updateTitle(); },
+  restoreDoc(id) { const d = docs[id]; if (!d || held) return; cur.doc = id; cur.name = d.name; cur.path = d.path; cur.mtime = d.mtime == null ? null : d.mtime; updateTitle(); },
   isDirty: () => cur.dirty,
   /* while the practice stage shows, edits must not change the unsaved mark or the title (main.js enterPractice / leavePractice) */
   hold(on) { held = !!on; },
   setDirty(d) { if (held) return; d = !!d; if (d) cur.rev++; if (cur.dirty !== d) { cur.dirty = d; updateTitle(); } },
   /* a project was opened from a file (name/path may be missing, e.g. drag-drop has no path) */
-  setCurrent(name, path) { setFile(name, path); cur.dirty = false; updateTitle(); },
+  setCurrent(name, path, mtime) { setFile(name, path, mtime); cur.dirty = false; updateTitle(); },
   /* a new, unsaved project: forget the file */
   newProject() { cur.dirty = true; updateTitle(); },
   onMenu(cb) { if (desk && typeof desk.onMenu === 'function') desk.onMenu(cb); },
