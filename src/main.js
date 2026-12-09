@@ -8466,14 +8466,24 @@ const picOnScreen = () => looking;
 const PIC_FAIL = 'Could not make that picture. Try a smaller export size.';
 const picNo = i => String(i + 1).padStart(2, '0');
 /* "Park meeting - Shot 1 - 2.74s.png": the picture's own shot and moment (the live set: the shot and playhead on screen) */
+const picShotName = ns => (ns ? ((ns.shots || []).find(s => s.id === ns.shotId) || {}).name : (activeShot() || {}).name) || 'Shot 1';
 function picFileName(id) {
-  const f = id == null ? null : pics()[picIndex(id)], ns = f ? picState(f) : null;
-  const shot = ns ? ((ns.shots || []).find(s => s.id === ns.shotId) || {}).name : (activeShot() || {}).name;
-  if (!f) return nameFrom([sceneWord(), shot || 'Shot 1', momentWord(T)]) + '.png';
-  const num = 'Picture ' + (picIndex(id) + 1), sid = ns ? ns.shotId : null, m = momentWord(f.t);
-  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot || 'Shot 1', num]) + '.png'; /* a set that never moves: the number on the tile */
-  const shared = pics().some(g => g !== f && momentWord(g.t) === m && (picState(g) || {}).shotId === sid);
-  return nameFrom([sceneWord(), shot || 'Shot 1', m, shared ? num : '']) + '.png';
+  const f = id == null ? null : pics()[picIndex(id)];
+  if (!f) {
+    /* the live set in Still mode follows the tiles' rule: the picture it is in, else the number the next picture would get (one that
+       moves keeps its moment); Video mode's current frame keeps the moment */
+    if (!isStill()) return nameFrom([sceneWord(), picShotName(null), momentWord(T)]) + '.png';
+    const k = liveInPicture(); if (k >= 0) return picFileName(pics()[k].id);
+    const m = momentWord(T), num = 'Picture ' + (pics().length + 1), shot = picShotName(null);
+    if (!anyKeys()) return nameFrom([sceneWord(), shot, num]) + '.png';
+    const shared = pics().some(g => momentWord(g.t) === m && picShotName(picState(g)) === shot);
+    return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
+  }
+  const ns = picState(f), shot = picShotName(ns), num = 'Picture ' + (picIndex(id) + 1), m = momentWord(f.t);
+  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot, num]) + '.png'; /* a set that never moves: the number on the tile */
+  /* the number too when another picture would get the same name (same moment, a shot of the same name) */
+  const shared = pics().some(g => g !== f && momentWord(g.t) === m && picShotName(picState(g)) === shot);
+  return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
 }
 /* does this saved state change over time (keys or actions)? the same test as anyKeys(), on a picture's own state */
 const stateMoves = s => !!((s.camera && Array.isArray(s.camera.keys) && s.camera.keys.length) || (s.objects || []).some(o => (Array.isArray(o.keys) && o.keys.length) || actList(o)));
@@ -11827,7 +11837,7 @@ async function boot() {
     /* still mode and the film strip */
     still: { on: isStill, set: setStill, pics, take: takePicture, replace: replacePicture, del: deletePicture, move: movePicture, load: loadPicture, inPicture: liveInPicture,
       thumb: id => picThumb(pics()[picIndex(id)]), thumbsLeft: picThumbsLeft, look: lookAt, looking: () => looking, stopLooking, goBack,
-      prompt: stillPrompt, save: savePicture, saveAll: saveAllPictures, copy: copyPicture, sheet: makeStillSheet, onScreen: picOnScreen },
+      prompt: stillPrompt, save: savePicture, saveAll: saveAllPictures, copy: copyPicture, sheet: makeStillSheet, onScreen: picOnScreen, fileName: picFileName },
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
     keySel: () => keySel.map(s => ({ ...s })),

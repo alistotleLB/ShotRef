@@ -77,8 +77,22 @@ function plainError(e) {
   return 'Could not write the file (' + ((e && e.message) || 'unknown error') + ').';
 }
 const cleanName = (n, fallback) => (typeof n === 'string' && n.trim() ? n.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
-/* an export's name, cleaned and cut to 120 characters without losing its extension */
-function keepExt(n, fallback) { const c = cleanName(String(n || '').slice(0, 400), fallback), raw = typeof n === 'string' ? n : '', ext = path.extname(raw).replace(/[^\w.]/g, '').slice(0, 12); if (!ext || c.endsWith(ext)) return c; return c.slice(0, 120 - ext.length).trim() + ext; }
+/* an export's name, cleaned and fitted to 120 characters: the scene and shot names ("Park meeting - Shot 1 - …") are shortened, the
+   longest first, so the ending ("2.74s", "Picture 12", a date stamp) and the extension always stay */
+function keepExt(n, fallback) {
+  const raw = typeof n === 'string' ? n.slice(0, 400) : '', ext = path.extname(raw).replace(/[^\w.]/g, '').slice(0, 12);
+  const whole = (raw.trim() ? raw.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_');
+  const stem = ext && whole.endsWith(ext) ? whole.slice(0, -ext.length) : whole;
+  const parts = stem.split(' - '), len = () => parts.join(' - ').length + ext.length;
+  while (len() > 120) {
+    let i = -1; /* the longest part that may shrink: every part but the last (when there are several), down to 8 characters */
+    for (let j = 0; j < (parts.length > 1 ? parts.length - 1 : 1); j++) if (parts[j].length > 8 && (i < 0 || parts[j].length > parts[i].length)) i = j;
+    if (i < 0) break;
+    parts[i] = parts[i].slice(0, Math.max(8, parts[i].length - (len() - 120))).trim();
+  }
+  const out = parts.join(' - ');
+  return (out.length + ext.length > 120 ? out.slice(0, 120 - ext.length).trim() : out) + ext;
+}
 /* the Save dialog suggests "Park meeting - Shot 1 (2).mp4" when that name is taken in the folder, as a browser download does */
 function freeName(dir, name) {
   const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);

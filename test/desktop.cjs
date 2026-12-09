@@ -1928,6 +1928,20 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('UX 1.13 batch 3a follow-up fixes: a long file name is shortened in the scene and shot names, keeping the ending and the extension', async () => {
+    const { app, page } = await launch();
+    await app.evaluate(({ dialog }) => { globalThis.__sugs = []; dialog.showSaveDialog = async (...a) => { globalThis.__sugs.push(String(a[a.length - 1].defaultPath).split(/[\\/]/).pop()); return { canceled: true }; }; });
+    const sc = 'A'.repeat(60), sh = 'B'.repeat(40);
+    for (const n of [sc + ' - ' + sh + ' - 2.75s - Picture 12.png', sc + ' - ' + sh + ' - 2.74s - Picture 3.png', 'Park meeting - Shot 1.mp4'])
+      await page.evaluate(n => window.shotrefDesktop.saveBlob(n, new Uint8Array([1, 2, 3]).buffer, [{ name: 'PNG image', extensions: ['png'] }]), n);
+    const s = await app.evaluate(() => globalThis.__sugs);
+    ok(s.length === 3 && s.slice(0, 2).every(x => x.length <= 120), 'lengths: ' + JSON.stringify(s.map(x => x.length)));
+    ok(s[0].endsWith(' - 2.75s - Picture 12.png') && s[1].endsWith(' - 2.74s - Picture 3.png') && s[0] !== s[1], 'endings: ' + JSON.stringify(s));
+    ok(s[0].startsWith('AAAAAAAA') && / - B{8,} - /.test(s[0]), 'scene and shot are both kept, shortened: ' + s[0]);
+    ok(s[2] === 'Park meeting - Shot 1.mp4', 'a short name changed: ' + s[2]);
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;

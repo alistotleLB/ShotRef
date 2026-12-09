@@ -4613,6 +4613,10 @@ check('settings: the date stamp (Advanced) and video quality reach the exports; 
   /* Simple mode hides the date stamp unless it is on */
   await p.evaluate(() => { const S = window.__shotref; S.setPref('dateStamp', false); S.setSimple(true); }); await openSettings(p);
   ok(!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp shows in Simple mode while off');
+  /* while it is on (an older setting), Simple mode still shows it, so it can be turned off */
+  await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('dateStamp', true)); await openSettings(p);
+  ok(!!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp is hidden in Simple mode while on');
+  await p.evaluate(() => window.__shotref.setPref('dateStamp', false));
   noErrors(p);
 });
 check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are used', async ({ open }) => {
@@ -9083,7 +9087,7 @@ check('still: Save picture, Copy picture and the prompt act on the picture on sc
   /* nothing looked at: the live set (green), at the export size */
   await p.click('#xsSave');
   let f = await downloads(p).wait('.png', 30000);
-  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name), 'live file name: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - Picture 3\.png$/.test(f.name), 'live file name (a set that never moves, in no picture: the next number): ' + f.name);
   let s = pngSize(f.bytes); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, 'live picture size ' + JSON.stringify(s));
   ok(isGreen(await pixelOf(p, pngUrl(f.bytes))), 'the live picture is not green: ' + await pixelOf(p, pngUrl(f.bytes)));
   const liveBox = (await exProps(p)).box;
@@ -9448,7 +9452,7 @@ check('still: the P key saves the picture on screen in Still mode and the frame 
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); S.newShot(false); S.still.set(true); S.setView('editor'); }); await settle(p, 400);
   await blurAll(p); await p.keyboard.press('p');
   let f = await downloads(p).wait('.png', 30000);
-  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name), 'Still mode: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - Picture 1\.png$/.test(f.name), 'Still mode, a set that never moves: the next picture number: ' + f.name);
   await p.evaluate(() => { window.__shotref.still.set(false); window.__dl.length = 0; }); await settle(p, 300);
   await blurAll(p); await p.keyboard.press('p');
   f = await downloads(p).wait('.png', 30000);
@@ -19950,5 +19954,36 @@ check('UX 1.13 batch 3b follow-ups: the gear menu says Help; How do I… has its
   await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 });
   const st = await q.evaluate(() => { const r = document.querySelector('#startSteps'); return { shown: !r.hidden && r.getClientRects().length > 0, text: [...r.children].map(c => c.textContent), afterLine: r.previousElementSibling && r.previousElementSibling.id }; });
   ok(st.shown && JSON.stringify(st.text) === JSON.stringify(['1Build', '2Frame', '3Export']) && st.afterLine === 'mStartP', 'step row: ' + JSON.stringify(st));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a follow-up fixes: every Still route names a set that never moves by picture number; same-named shots don\'t clash', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, St = S.still, out = {};
+    S.state.meta = { ...(S.state.meta || {}), name: 'Park meeting' }; S.changed(true, true);
+    St.set(true);
+    out.liveEmpty = St.fileName(null); /* nothing taken yet: the next number */
+    const a = St.take().id; out.liveInA = St.fileName(null); /* the live set is picture 1 */
+    S.state.objects[0].base.p[0] += 1; S.changed(true, true);
+    out.liveNew = St.fileName(null); /* changed since: the next number */
+    out.a = St.fileName(a);
+    St.set(false);
+    /* moving sets: two shots with the same name, a picture of each at the same moment */
+    S.applyMove('dollyIn'); S.newShot(false); S.applyMove('dollyIn');
+    for (const sh of S.state.shots) sh.name = 'Wide';
+    S.changed(true, true);
+    St.set(true); S.setT(0); const m2 = St.take().id; St.set(false);
+    S.switchShot(S.state.shots[0].id); St.set(true); S.setT(0); const m1 = St.take().id;
+    out.m1 = St.fileName(m1); out.m2 = St.fileName(m2); out.liveMoving = St.fileName(null);
+    St.set(false);
+    out.video = St.fileName(null);
+    return out;
+  });
+  ok(r.liveEmpty === 'Park meeting - Shot 1 - Picture 1.png', 'live set, nothing taken: ' + r.liveEmpty);
+  ok(r.liveInA === 'Park meeting - Shot 1 - Picture 1.png' && r.a === r.liveInA, 'live set in picture 1: ' + JSON.stringify(r));
+  ok(r.liveNew === 'Park meeting - Shot 1 - Picture 2.png', 'live set changed since: ' + r.liveNew);
+  ok(r.m1 !== r.m2 && / - 0\.00s - Picture \d+\.png$/.test(r.m1) && / - 0\.00s - Picture \d+\.png$/.test(r.m2), 'two moving pictures of same-named shots: ' + JSON.stringify([r.m1, r.m2]));
+  ok(/ - 0\.00s\.png$/.test(r.video), 'Video mode keeps the moment: ' + r.video);
   noErrors(p);
 });
