@@ -4534,10 +4534,10 @@ const setPrefUI = async (p, key, val) => {
   else if (kind === 'range') await p.evaluate(([s, v]) => { const e = document.querySelector(s); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, val]);
   else { await p.fill(sel, String(val)); await p.dispatchEvent(sel, 'change'); }
 };
-const PREF_KEYS = ['experimental', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'filePrefix', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
+const PREF_KEYS = ['experimental', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
 
 check('settings: every preference has a control, and the old placeholder text is gone', async ({ open }) => {
-  const p = await open(); await openSettings(p);
+  const p = await open(); await p.evaluate(() => window.__shotref.setSimple(false)); await openSettings(p); /* the date stamp is an Advanced setting */
   const have = await p.evaluate(() => [...document.querySelectorAll('#setBody [data-pref]')].map(e => e.dataset.pref));
   const miss = PREF_KEYS.filter(k => !have.includes(k));
   ok(!miss.length, 'no control for: ' + miss.join(', '));
@@ -4592,9 +4592,11 @@ check('settings: viewport options (labels, arrows, hints, shadows, preview quali
   ok(st2.shadows === true && st2.pixelRatio >= 1, 'not restored: ' + st2.shadows + ' ' + st2.pixelRatio);
   noErrors(p);
 });
-check('settings: file name prefix, date stamp and video quality reach the exports', async ({ open, downloads }) => {
-  const p = await open(); await openSettings(p);
-  await setPrefUI(p, 'filePrefix', 'my:film'); await setPrefUI(p, 'dateStamp', false);
+check('settings: the date stamp (Advanced) and video quality reach the exports; an old file name prefix is ignored', async ({ open, downloads }) => {
+  const p = await open();
+  await p.evaluate(() => { window.__shotref.setPref('filePrefix', 'myfilm'); window.__shotref.setSimple(false); }); await openSettings(p);
+  ok(!(await p.$('#setBody [data-pref="filePrefix"]')), 'the file name prefix is still in Settings');
+  await setPrefUI(p, 'dateStamp', true);
   await setPrefUI(p, 'videoQuality', 'standard');
   const bStd = await p.evaluate(() => window.__shotref.videoBitrate(1920, 1080, 24));
   await setPrefUI(p, 'videoQuality', 'max');
@@ -4606,7 +4608,10 @@ check('settings: file name prefix, date stamp and video quality reach the export
   await p.keyboard.press('Escape');
   await p.keyboard.press('p');
   const d = await downloads(p).wait('.png');
-  ok(d.name === 'myfilm - Untitled scene - Shot 1 - 0.00s.png', 'file name: ' + d.name);
+  ok(/^Untitled scene - Shot 1 - 0\.00s - \d{8}-\d{4}\.png$/.test(d.name), 'file name: ' + d.name);
+  /* Simple mode hides the date stamp unless it is on */
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('dateStamp', false); S.setSimple(true); }); await openSettings(p);
+  ok(!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp shows in Simple mode while off');
   noErrors(p);
 });
 check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are used', async ({ open }) => {
@@ -4623,13 +4628,13 @@ check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are us
 });
 check('settings: Reset all settings brings back every default, and a blocked localStorage still applies the change', async ({ open }) => {
   const p = await open(); await openSettings(p);
-  await setPrefUI(p, 'newDuration', 15); await setPrefUI(p, 'orbitSpeed', 2); await setPrefUI(p, 'showHints', false); await setPrefUI(p, 'filePrefix', 'zzz');
+  await setPrefUI(p, 'newDuration', 15); await setPrefUI(p, 'orbitSpeed', 2); await setPrefUI(p, 'showHints', false);
   ok((await prefsOf(p)).newDuration === 15, 'not saved');
   await p.click('#setBody button:has-text("Reset all settings")');
   await settle(p, 200);
   const pr = await prefsOf(p);
-  ok(!['newDuration', 'orbitSpeed', 'showHints', 'filePrefix'].some(k => k in pr), 'prefs not cleared: ' + JSON.stringify(pr));
-  ok(await p.inputValue('#setBody [data-pref="newDuration"]') === '5' && await p.isChecked('#setBody [data-pref="showHints"]') && await p.inputValue('#setBody [data-pref="filePrefix"]') === '', 'controls not reset');
+  ok(!['newDuration', 'orbitSpeed', 'showHints'].some(k => k in pr), 'prefs not cleared: ' + JSON.stringify(pr));
+  ok(await p.inputValue('#setBody [data-pref="newDuration"]') === '5' && await p.isChecked('#setBody [data-pref="showHints"]'), 'controls not reset');
   /* a browser that refuses to store: the change still works for this visit */
   await p.evaluate(() => { Storage.prototype.setItem = function () { throw new DOMException('no', 'QuotaExceededError'); }; });
   await setPrefUI(p, 'showHints', false); await settle(p, 300);
@@ -9092,20 +9097,20 @@ check('still: Save picture, Copy picture and the prompt act on the picture on sc
   await dlClear(p);
   await p.click('#xsSave');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - Picture 2\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
   s = pngSize(f.bytes); ok(s.w === 1280 && s.h === 720, 'picture 2 size ' + JSON.stringify(s));
   ok(isBlue(await pixelOf(p, pngUrl(f.bytes))), 'picture 2 is not blue: ' + await pixelOf(p, pngUrl(f.bytes)));
   ok((await lookInfo(p)).looking === ids.b, 'saving ended looking');
   /* the button above the large picture, and the tile's menu, save the picture they belong to */
   await dlClear(p); await p.click('#lookSave');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
+  ok(/ - Picture 2\.png$/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
   await p.keyboard.press('Escape'); await settle(p, 200);
   await dlClear(p);
   const t = await tilesOf(p); await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
   await p.click('#ctxMenu [data-cmd="picsave"]');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^Untitled scene - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
+  ok(/ - Picture 1\.png$/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
   /* Copy picture and Ctrl+C: the live set, then the picture being looked at */
   await stubClipboard(p);
   await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 1, null, { timeout: 8000 });
@@ -9566,7 +9571,7 @@ check('still: the page under the claude.ai policy takes, looks at and saves a pi
   await p.evaluate(i => window.__shotref.still.save(i), id);
   await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }).catch(() => { throw new Error('the picture was not handed to the downloads capability'); });
   const f = await p.evaluate(() => window.__saved);
-  ok(/ - Shot \d+ - \d+\.\d{2}s\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
+  ok(/ - Shot \d+ - (\d+\.\d{2}s|Picture \d+)\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
   ok(bad.length === 0, 'blocked requests: ' + bad.join(' | '));
   noErrors(p);
 }, { timeout: 90000 });
@@ -19862,6 +19867,7 @@ check('UX 1.13 batch 3a: Still tiles show the moment and an always-visible Save;
   await p.click('#stripTake'); await settle(p, 200);
   ok(await p.evaluate(() => document.querySelector('#toast').firstChild.textContent) === 'Picture 2 added', 'toast: ' + await toastText(p));
   await p.click('#toast button'); await waitDl(p, 2);
+  ok((await dlNames(p))[1] === 'Park meeting - Shot 1 - 2.75s - Picture 2.png', 'two pictures at one moment: ' + (await dlNames(p))[1]);
   /* the slider reaches the last frame, and undo after an edit comes back to the moment the user left */
   const slide = v => p.evaluate(v => { const r = document.querySelector('#momentRange'); r.value = v === 'max' ? r.max : v; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }, v);
   await slide('max'); await settle(p, 200);

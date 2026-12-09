@@ -816,6 +816,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(tb.join() === 'Show in folder', 'saved-file message buttons: ' + tb.join());
     await page.click('#toast button'); await sleep(300);
     ok((await app.evaluate(() => globalThis.__shown)).pop() === png, 'Show in folder from the message: ' + JSON.stringify(await app.evaluate(() => globalThis.__shown)));
+    /* a file moved or deleted since it was saved: Show in folder says so */
+    await page.evaluate(() => { const t = document.querySelector('#toast'); t.classList.remove('show'); t.textContent = ''; }); /* wait for the new save's message, not the last one */
+    await page.click('#xoPng');
+    await page.waitForFunction(() => /^Saved frame\.png/.test(document.querySelector('#toast').textContent), null, { timeout: 30000 });
+    fs.unlinkSync(png);
+    await page.click('#toast button');
+    await page.waitForFunction(() => /^Can't find that file\. It may have been moved or deleted\.$/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
+    ok(await page.evaluate(() => document.querySelector('#toast').textContent) === "Can't find that file. It may have been moved or deleted.", 'missing file message: ' + await page.evaluate(() => document.querySelector('#toast').textContent));
     await kill(app);
   });
 

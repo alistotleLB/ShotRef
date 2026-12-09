@@ -149,7 +149,7 @@ function setPref(k, v) { prefs[k] = v; savePrefs(); }
 const HINT_LAUNCHES = 5;
 const PREF_DEFAULTS = {
   newDuration: 5, newFps: 24, newAspect: '16:9', newSize: 1920, walkSpeed: 1.4, autoSit: true, ground: true,
-  videoQuality: 'high', filePrefix: '', dateStamp: false, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
+  videoQuality: 'high', dateStamp: false, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
   showLabels: true, showArrows: true, get showHints() { return (+getPref('launchCount', 1) || 1) <= HINT_LAUNCHES; }, showSun: true, selBar: true, camPoints: true,
   orbitSpeed: 1, zoomSpeed: 1, flySpeed: 2, snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
   followCam: true, aiModel: AI_DEFAULT_MODEL, aiEffort: 'adaptive', experimental: false,
@@ -163,7 +163,7 @@ function pref(k) {
   const d = PREF_DEFAULTS[k], v = getPref(k, d);
   if (typeof v !== typeof d) return d;
   if (typeof v === 'number') { if (!isFinite(v)) return d; if (PREF_LISTS[k] && !PREF_LISTS[k].includes(v)) return d; if (PREF_RANGES[k]) return clamp(v, PREF_RANGES[k][0], PREF_RANGES[k][1]); return v; }
-  if (typeof v === 'string') { if (k === 'newAspect') return ASPECTS.some(a => a[0] === v) ? v : d; if (k === 'filePrefix') return v.trim() ? v : d; if (PREF_LISTS[k] && !PREF_LISTS[k].includes(v)) return d; }
+  if (typeof v === 'string') { if (k === 'newAspect') return ASPECTS.some(a => a[0] === v) ? v : d; if (PREF_LISTS[k] && !PREF_LISTS[k].includes(v)) return d; }
   return v;
 }
 /* Settings > Experimental: features still being tried out (off by default). Today: the location photo on the set in the Build view,
@@ -239,7 +239,9 @@ const isField = el => !!el && (el.tagName === 'INPUT' || el.tagName === 'SELECT'
 /* exports and downloads go through the platform layer (native dialog in the desktop app, downloads capability on claude.ai, plain link elsewhere) */
 const SAVE_KINDS = { png: ['PNG image', ['png']], mp4: ['MP4 video', ['mp4']], webm: ['WebM video', ['webm']], shotref: ['ShotRef project', ['shotref']], zip: ['Zip file', ['zip']] };
 /* Show in folder after a desktop save (the save result's path); nothing on the web and claude.ai, where downloads have no folder to show */
-const showFolderAct = r => platform.canShowFolder && r && r.path ? { label: 'Show in folder', fn: () => platform.showInFolder(r.path) } : null;
+const showFolderAct = r => platform.canShowFolder && r && r.path ? { label: 'Show in folder', fn: () => showInFolder(r.path) } : null;
+/* Explorer on a saved file; one moved or deleted since says so */
+const showInFolder = async f => { if (!(await platform.showInFolder(f))) toast("Can't find that file. It may have been moved or deleted.", null, 'bad'); };
 /* quiet: the caller shows the result itself (the Export window's "Video saved" / "Video not saved"); a cancelled Save still says so */
 async function saveFile(filename, blob, quiet = false) {
   const k = SAVE_KINDS[(filename.split('.').pop() || '').toLowerCase()];
@@ -8426,8 +8428,14 @@ const picNo = i => String(i + 1).padStart(2, '0');
 function picFileName(id) {
   const f = id == null ? null : pics()[picIndex(id)], ns = f ? picState(f) : null;
   const shot = ns ? ((ns.shots || []).find(s => s.id === ns.shotId) || {}).name : (activeShot() || {}).name;
-  return nameFrom([sceneWord(), shot || 'Shot 1', momentWord(f ? f.t : T)]) + '.png';
+  if (!f) return nameFrom([sceneWord(), shot || 'Shot 1', momentWord(T)]) + '.png';
+  const num = 'Picture ' + (picIndex(id) + 1), sid = ns ? ns.shotId : null, m = momentWord(f.t);
+  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot || 'Shot 1', num]) + '.png'; /* a set that never moves: the number on the tile */
+  const shared = pics().some(g => g !== f && momentWord(g.t) === m && (picState(g) || {}).shotId === sid);
+  return nameFrom([sceneWord(), shot || 'Shot 1', m, shared ? num : '']) + '.png';
 }
+/* does this saved state change over time (keys or actions)? the same test as anyKeys(), on a picture's own state */
+const stateMoves = s => !!((s.camera && Array.isArray(s.camera.keys) && s.camera.keys.length) || (s.objects || []).some(o => (Array.isArray(o.keys) && o.keys.length) || actList(o)));
 /* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
 const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
 let exStillKey = null;
@@ -8709,8 +8717,7 @@ function canvasBlob(c, type = 'image/png') { return new Promise(res => c.toBlob(
 /* file names (UX 1.13): "Park meeting - Shot 1" (+ " - Take 2" when there is more than one take), then what the file holds ("2.74s",
    "frames"). Settings' prefix and date only when the person set them ("shotref", the old default prefix, counts as none). */
 const fileSafe = s => String(s == null ? '' : s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim();
-const filePrefix = () => { const v = fileSafe(pref('filePrefix')); return v === 'shotref' ? '' : v; };
-const nameFrom = parts => [filePrefix(), ...parts.map(x => fileSafe(x).slice(0, 60).trim()), pref('dateStamp') ? stamp() : ''].filter(Boolean).join(' - ');
+const nameFrom = parts => [...parts.map(x => fileSafe(x).slice(0, 60).trim()), pref('dateStamp') ? stamp() : ''].filter(Boolean).join(' - ');
 const sceneWord = () => sceneName() || 'Untitled scene';
 const outName = (...parts) => nameFrom([sceneWord(), (activeShot() || {}).name || 'Shot 1', hasTakes() && state.takes.length > 1 ? activeTakeName() : null, ...parts]);
 const momentWord = t => (Math.round(Math.max(0, t) * 100) / 100).toFixed(2) + 's'; /* "2.74s" in a picture's file name */
@@ -9330,9 +9337,6 @@ function resetPrefs() {
 function buildSettings() {
   const body = $('#setBody'); body.innerHTML = '';
   const ex = h('p', { class: 'note' }), showEx = () => { ex.textContent = 'Example file name: ' + outName() + '.mp4'; };
-  const pre = h('input', { type: 'text', class: 'grow', maxlength: 40, 'data-pref': 'filePrefix', value: pref('filePrefix') });
-  pre.addEventListener('keydown', e => { if (e.key !== 'Tab') e.stopPropagation(); if (e.key === 'Enter') pre.blur(); });
-  pre.addEventListener('change', () => { const v = pre.value.trim().replace(/[\\/:*?"<>|]+/g, '') || PREF_DEFAULTS.filePrefix; changePref('filePrefix', v); pre.value = v; showEx(); });
   showEx();
   body.append(
     h('div', { class: 'setcol' },
@@ -9350,8 +9354,7 @@ function buildSettings() {
       hasFeature('assistant') ? aiKeySection() : null,
       sec('Export',
         prefSelect('videoQuality', 'Video quality', [['standard', 'Standard (smaller files)'], ['high', 'High'], ['max', 'Maximum (large files)']], undefined, String),
-        h('div', { class: 'row' }, h('label', null, 'File names'), pre),
-        prefCheck('dateStamp', 'Add the date and time to file names', undefined, v => { changePref('dateStamp', v); showEx(); }),
+        !simple || pref('dateStamp') ? prefCheck('dateStamp', 'Add the date and time to file names', undefined, v => { changePref('dateStamp', v); showEx(); }) : null, /* Advanced, or shown while it is on */
         ex),
       sec('Experimental',
         prefCheck('experimental', 'Enable experimental features'),
@@ -11212,7 +11215,7 @@ function wire() {
   $('#cfAlt').onclick = () => { closeModal($('#cfAlt')); cfAltCb && cfAltCb(); };
   $('#exDoneBtn').onclick = () => closeModal($('#exDoneBtn')); $('#exClose').onclick = () => closeModal($('#exClose'));
   $('#exCopyPrompt').onclick = () => copyPromptText(currentPrompt(), $('#exPromptBox'));
-  $('#exShow').onclick = () => { const f = $('#exShow').dataset.path; if (f) platform.showInFolder(f); };
+  $('#exShow').onclick = () => { const f = $('#exShow').dataset.path; if (f) showInFolder(f); };
   $('#sheetSave').onclick = () => { if (sheetBlob) saveFile(nameFrom([sceneWord(), 'contact sheet']) + '.png', sheetBlob); };
   $('#exCancel').onclick = () => { exCancel = true; };
 
