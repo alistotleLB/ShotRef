@@ -14,6 +14,9 @@ const PROJECT_FILTERS = [{ name: 'ShotRef project', extensions: ['shotref', 'jso
 const isProjectFile = p => /\.(shotref|json)$/i.test(p);
 
 let win = null;
+/* files ShotRef opened or saved lately (newest first): Save and rename write straight to one only while it is unchanged on disk, and the
+   page's recent list opens one again (shotref:open-path). More than the page keeps (Settings: up to 50), so its saved files stay openable. */
+const RECENT_FILES = 60;
 const WHATS_NEW_DELAY_MS = 700; /* let the window paint first */
 let closeAllowed = false;
 let pageReady = false; /* the page registered its menu callback, so it can answer a close request */
@@ -29,7 +32,7 @@ function loadSettings() {
     const s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     settings = {
       folders: s && typeof s.folders === 'object' && s.folders ? s.folders : {},
-      recent: Array.isArray(s && s.recent) ? s.recent.filter(p => typeof p === 'string').slice(0, 8) : [],
+      recent: Array.isArray(s && s.recent) ? s.recent.filter(p => typeof p === 'string').slice(0, RECENT_FILES) : [],
       autoUpdate: !(s && s.autoUpdate === false), /* on unless the user turned it off in Help */
       lastVersion: s && typeof s.lastVersion === 'string' ? s.lastVersion : null, /* the version that last ran: drives What's new */
       window: cleanWindow(s && s.window), /* where the window was last: {x, y, width, height, maximized} */
@@ -58,7 +61,7 @@ function folderFor(kind) {
 }
 function rememberFolder(kind, file) { settings.folders[kind] = path.dirname(file); saveSettings(); }
 function addRecent(file) {
-  settings.recent = [file, ...settings.recent.filter(p => p !== file)].slice(0, 8);
+  settings.recent = [file, ...settings.recent.filter(p => p !== file)].slice(0, RECENT_FILES);
   saveSettings();
   try { app.addRecentDocument(file); } catch (e) { /* not fatal */ }
   buildMenu();
@@ -143,6 +146,46 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
     return { ok: true, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
   } catch (err) { console.error('ShotRef: project save failed', err); return { ok: false, error: plainError(err) }; }
+});
+
+/* rename the open project's file in its folder (the name in the top bar). Only a file ShotRef handed out, or one in the recent list that
+   nobody changed since (same last-modified time, as Save checks). Never over another file. -> { ok, name, path, mtime } | { ok:false, exists? } */
+ipcMain.handle('shotref:rename-project', async (e, file, name, mtime) => {
+  try {
+    if (typeof file !== 'string' || typeof name !== 'string' || !name.trim() || !isProjectFile(file)) return { ok: false, error: 'Bad request.' };
+    const known = (allowedPaths.has(file) || settings.recent.includes(file)) && (typeof mtime !== 'number' ? allowedPaths.has(file) : (await mtimeOf(file)) === mtime); /* (the file as ShotRef last saw it, not one another program put there since) */
+    if (!known) return { ok: false, error: 'Not a file ShotRef opened.' };
+    const to = path.join(path.dirname(file), cleanName(name.replace(/\.shotref$/i, ''), 'Untitled scene') + '.shotref');
+    if (to !== file) {
+      /* only the case changes: the same file, unless the folder tells names apart by case (then another file may have that name) */
+      const same = to.toLowerCase() === file.toLowerCase() && !(await fs.promises.readdir(path.dirname(file)).catch(() => [])).includes(path.basename(to));
+      if (!same) { /* claim the new name first ('wx' fails if any file has it), so a rename never replaces another file */
+        try { await (await fs.promises.open(to, 'wx')).close(); }
+        catch (err) { if (err && err.code === 'EEXIST') return { ok: false, exists: true, name: path.basename(to) }; throw err; }
+      }
+      try { await fs.promises.rename(file, to); }
+      catch (err) { if (!same) await fs.promises.unlink(to).catch(() => {}); throw err; }
+      allowedPaths.delete(file); allowedPaths.add(to);
+      settings.recent = settings.recent.map(p => (p === file ? to : p)); addRecent(to);
+    }
+    return { ok: true, name: path.basename(to), path: to, mtime: await mtimeOf(to) };
+  } catch (err) { console.error('ShotRef: rename failed', err); return { ok: false, error: plainError(err) }; }
+});
+/* open a saved file again (the crash box's Discard, a saved file in the recent list): only a project file ShotRef opened or saved lately */
+ipcMain.handle('shotref:open-path', async (e, file) => {
+  if (typeof file !== 'string' || !isProjectFile(file) || !(settings.recent.includes(file) || allowedPaths.has(file))) return false;
+  try {
+    const f = await readProject(file);
+    try { if (JSON.parse(f.text).app !== 'ShotRef') return false; } catch (e) { return false; } /* damaged: the caller keeps what it has */
+    send('shotref:open-file', f); return true;
+  }
+  catch (err) { console.error('ShotRef: could not open the saved file again', err); return false; }
+});
+/* File > Open recent lists the page's own recent projects (one list, with the Recent projects window): [{ id, name }], newest first */
+let pageRecent = [];
+ipcMain.on('shotref:recent-menu', (e, list) => {
+  pageRecent = Array.isArray(list) ? list.filter(r => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 50).map(r => ({ id: r.id.slice(0, 80), name: r.name.slice(0, 80) })) : [];
+  buildMenu();
 });
 
 ipcMain.handle('shotref:open-project', async () => {
@@ -232,14 +275,14 @@ function whatsNewOnLaunch() {
 /* ---------- menu ---------- */
 const HANDS_TOUR = false; /* mirrors HANDS_TOUR_DEFAULT in src/main.js: the hands-on tour is switched off for now */
 function buildMenu() {
-  const recent = settings.recent.map(p => ({ label: path.basename(p), sublabel: p, click: () => openPath(p) }));
+  /* the page's recent projects (newest first), then More… for the Recent projects window with pictures; & is doubled so it shows */
+  const recent = pageRecent.map(r => ({ label: (r.name || 'Untitled scene').replace(/&/g, '&&'), click: () => send('shotref:menu', 'recent:' + r.id) }));
   /* Ctrl+S, Ctrl+Shift+S and Ctrl+O are handled by the page itself; registerAccelerator:false only shows the label */
   const tpl = [
     { label: 'File', submenu: [
       { label: 'New', click: () => send('shotref:menu', 'new') },
       { label: 'Open…', accelerator: 'CmdOrCtrl+O', registerAccelerator: false, click: () => send('shotref:menu', 'open') },
-      { label: 'Open recent file', submenu: recent.length ? recent : [{ label: 'No recent projects', enabled: false }] },
-      { label: 'Browse recent projects…', click: () => send('shotref:menu', 'recent') }, /* the page's own Recent projects window, with pictures */
+      { label: 'Open recent', submenu: [...(recent.length ? recent : [{ label: 'No recent projects', enabled: false }]), { type: 'separator' }, { label: 'More…', click: () => send('shotref:menu', 'recent') }] },
       { type: 'separator' },
       { label: 'Save', accelerator: 'CmdOrCtrl+S', registerAccelerator: false, click: () => send('shotref:menu', 'save') },
       { label: 'Save as…', accelerator: 'CmdOrCtrl+Shift+S', registerAccelerator: false, click: () => send('shotref:menu', 'save-as') },

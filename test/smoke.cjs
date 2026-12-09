@@ -556,11 +556,17 @@ check('last tab to write keeps its photo', async ({ open, fixtures }) => {
   noPageErrors(b);
 }, { serial: true });
 
-check('save file name has a date', async ({ open, downloads }) => {
+check('UX 1.13: a saved file is named after the scene ("Untitled scene" if never named)', async ({ open, downloads }) => {
   const p = await open();
   await fileCmd(p, 'save');
   const f = await downloads(p).wait('.shotref');
-  ok(/^shotref-\d{8}-\d{4}\.shotref$/.test(f.name), 'file is called ' + f.name);
+  ok(f.name === 'Untitled scene.shotref', 'file is called ' + f.name);
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'save');
+  await p.waitForFunction(() => window.__dl.length >= 2);
+  const names = await p.evaluate(() => window.__dl.map(x => x.name));
+  ok(names[1] === 'Cafe meeting.shotref', 'named scene saved as ' + names.join(', '));
+  ok(await p.getAttribute('#projName', 'title') === 'Rename', 'the name field tooltip is ' + await p.getAttribute('#projName', 'title'));
 });
 
 
@@ -1561,9 +1567,12 @@ const FAKE_DESKTOP = `(() => {
       if (d.fail) return { ok: false, error: 'disk full' };
       if (d.cancel) return { ok: false, canceled: true };
       const path = (o && !o.saveAs && o.path) || 'C:/shots/' + ((o && o.name) || 'new.shotref');
+      (d.files = d.files || {})[path] = text; /* what the file holds now (openPath reads it again) */
       return { ok: true, name: path.split('/').pop(), path };
     },
     openProject: async () => d.nextOpen, setTitle: t => d.titles.push(t),
+    renameProject: async (path, name) => { d.calls.push({ k: 'rename', path, name }); if (d.renameExists) return { ok: false, exists: true, name: name + '.shotref' }; const np = path.replace(/[^/]*$/, name + '.shotref'); return { ok: true, name: np.split('/').pop(), path: np, mtime: 1 }; },
+    openPath: async p => { d.calls.push({ k: 'openPath', p }); const text = d.readable !== false && d.files && d.files[p]; if (!text || !d.openCb) return false; setTimeout(() => d.openCb({ name: p.split('/').pop(), path: p, text, mtime: 1 })); return true; }, setRecentMenu: l => { d.recentMenu = l; },
     onMenu: cb => { d.menu = cb; }, onOpenFile: cb => { d.openCb = cb; }, closeOk: () => { d.closed++; } };
 })();`;
 const desktopPage = async (freshContext) => {
@@ -1589,7 +1598,7 @@ check('web: Ctrl+Shift+S saves like Save', async ({ open, downloads }) => {
   const p = await open();
   await p.keyboard.press('Control+Shift+S');
   const f = await downloads(p).wait('.shotref');
-  ok(/^shotref-\d{8}-\d{4}\.shotref$/.test(f.name), 'file is called ' + f.name);
+  ok(f.name === 'Untitled scene.shotref', 'file is called ' + f.name); /* the scene's name since UX 1.13 */
   ok((await p.title()) === 'ShotRef', 'web title must stay ShotRef, got ' + (await p.title()));
 });
 
@@ -1599,7 +1608,7 @@ check('desktop: Save reuses the file, Save as asks again, title shows name and u
   await fileCmd(p, 'save');
   await p.waitForFunction(() => window.__dsk.calls.length === 1);
   let c = await p.evaluate(() => window.__dsk.calls.slice());
-  ok(c[0].k === 'proj' && !c[0].o.saveAs && !c[0].o.path && /^shotref-\d{8}-\d{4}\.shotref$/.test(c[0].o.name), 'first save ' + JSON.stringify(c[0]));
+  ok(c[0].k === 'proj' && !c[0].o.saveAs && !c[0].o.path && c[0].o.name === 'Untitled scene.shotref', 'first save ' + JSON.stringify(c[0]));
   await p.waitForFunction(() => window.__dsk.titles.length > 0);
   const t = await p.evaluate(() => window.__dsk.titles.slice(-1)[0]);
   ok(t.includes('.shotref') && t.endsWith('ShotRef') && !t.includes('•'), 'saved title ' + t);
@@ -2078,7 +2087,7 @@ check('top bar: project name lives in the project, is undoable and names the fil
   ok(await p.evaluate(() => document.title) === 'ShotRef', 'the page title changed with the project name');
   await fileCmd(p, 'save');
   const f = await downloads(p).wait('.shotref');
-  ok(/^desert-chase-\d{8}-\d{4}\.shotref$/.test(f.name), 'file is called ' + f.name);
+  ok(f.name === 'Desert chase.shotref', 'file is called ' + f.name);
   ok(JSON.parse(f.text()).state.meta.name === 'Desert chase', 'the saved file has no project name');
   await p.click('#bUndo');
   ok(await p.evaluate(() => document.querySelector('#projName').value) === '', 'undo did not clear the name field');
@@ -2193,8 +2202,8 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   const p = await open();
   ok(await p.$('#vpTools') === null, 'the old tool group is still there');
   const info = await p.evaluate(() => [...document.querySelectorAll('#vpRight .ib')].map(b => ({ id: b.id || b.dataset.g, tip: b.dataset.tip, shown: b.getClientRects().length > 0 })));
-  ok(info.length === 8 && info.every(i => i.tip), 'expected 8 icon buttons with tooltips: ' + JSON.stringify(info));
-  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bGrid,bPip,bCamHere', 'Simple should show Snap, Zoom to, Grid, Preview, Camera here: ' + info.filter(i => i.shown).map(i => i.id));
+  ok(info.length === 9 && info.every(i => i.tip), 'expected 9 icon buttons with tooltips: ' + JSON.stringify(info));
+  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bHome,bGrid,bPip,bCamHere', 'Simple should show Snap, Zoom to, Reset view, Grid, Preview, Camera here: ' + info.filter(i => i.shown).map(i => i.id));
   await p.hover('#bFocus');
   const tip = await p.evaluate(() => { const t = document.querySelector('#tip'); return t.classList.contains('show') ? t.textContent : 'none'; });
   ok(/Zoom to the selection/.test(tip), 'no tooltip on hover: ' + tip);
@@ -2758,8 +2767,9 @@ check('people: picking a pose at the playhead adds a blue action tag; drag retim
   await p.mouse.click(...xy.person); await p.waitForTimeout(250);
   ok(await p.evaluate(() => /Pose for the whole shot/.test(document.querySelector('#props').textContent)), 'at 0 s the panel says Pose for the whole shot');
   await p.evaluate(() => window.__shotref.setT(2)); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(250);
-  ok(/Pose from 2\.00 s/.test(await p.textContent('#props')), 'at 2 s the panel says Pose from 2.00 s: ' + (await p.textContent('#props')).slice(0, 200));
+  ok(/Pose for the whole shot/.test(await p.textContent('#props')), 'at 2 s with no change of action the panel still says Pose for the whole shot (UX 1.13): ' + (await p.textContent('#props')).slice(0, 200));
   await p.click('#props .posegrid button:has-text("Wave")'); await p.waitForTimeout(300);
+  ok(/Pose from 0:02\.00/.test(await p.textContent('#props')), 'after Wave at 2 s the panel says Pose from 0:02.00: ' + (await p.textContent('#props')).slice(0, 200));
   let o = await objOf(p, id);
   ok(o.acts && o.acts.length === 1 && o.acts[0].pose === 'wave' && Math.abs(o.acts[0].t - 2) < 0.05 && o.opts.pose === 'stand', 'an action, not a new start pose: ' + JSON.stringify([o.acts, o.opts.pose]));
   ok(/Actions over time/.test(await p.textContent('#props')), 'the Actions over time list shows');
@@ -8435,7 +8445,7 @@ check('still: time shortcuts do nothing in Still mode', async ({ open }) => {
   /* Video mode: the same keys still work */
   await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
   await press('End'); let c = await info(); ok(c.T > 1, 'setup: End does nothing in Video mode: ' + JSON.stringify(c));
-  await press('Home'); c = await info(); ok(c.T === 0, 'Home does not work in Video mode');
+  await press('Home'); c = await info(); ok(c.T > 1, 'Home (Reset view since UX 1.13) moved the playhead'); /* the ⏮ button goes to the start */
   await p.evaluate(() => window.__shotref.setT(0.7));
   await press('K'); c = await info(); ok(c.keys === a.keys + 1, 'K does not set a key in Video mode: ' + JSON.stringify([a, c]));
   /* the rest still work in Still mode */
@@ -19246,6 +19256,10 @@ check('UX 1.13 desktop: after a restart the project is still linked to its file;
   await p.waitForFunction(async () => { const r = await window.__shotref.readAutosave(); return !!(r && r.raw && r.raw.includes('D:/b.shotref') && JSON.parse(r.raw).state.objects.length === 3); }, null, { timeout: 5000 });
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length === 3);
   await p.waitForFunction(() => window.__shotref.docInfo().path, null, { timeout: 5000 }).catch(() => {});
+  /* unsaved changes came back without a close being asked: the crash box (UX 1.13), Keep changes */
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  ok(await p.textContent('#cfText') === 'ShotRef closed before your last changes to b were saved.', 'recovery text: ' + await p.textContent('#cfText'));
+  await p.click('#cfOk');
   const info = await p.evaluate(() => window.__shotref.docInfo());
   ok(info.path === 'D:/b.shotref' && info.name === 'b.shotref' && info.dirty, 'restored project should be linked and unsaved: ' + JSON.stringify(info));
   const title = await p.evaluate(() => window.__dsk.titles[window.__dsk.titles.length - 1]);
@@ -19364,8 +19378,205 @@ check('UX 1.13: after fitting a walk to the shot, Speed shows the walk\'s real s
   });
   ok(r.fit > 0 && Math.abs(r.d1 - r.L) < 0.05, 'fitted walk ends on the last frame: ' + JSON.stringify(r));
   ok(Math.abs(r.d2 - r.d1) < 0.1, 'walking at the shown speed takes the same time as the fitted walk: ' + JSON.stringify(r));
-  await p.evaluate(id => window.__shotref.select(id), r.id); await settle(p, 300);
+  await p.evaluate(id => { window.__shotref.setSimple(false); window.__shotref.select(id); }, r.id); await settle(p, 300); /* Speed is in Advanced mode since UX 1.13 */
   const shown = await p.evaluate(() => [...document.querySelectorAll('#props .row')].filter(x => /^Speed/.test(x.textContent)).map(x => x.textContent).join('|'));
   ok(shown.includes(r.fit.toFixed(1) + ' m/s'), 'Speed slider shows ' + shown + ', walk speed ' + r.fit);
+  noErrors(p);
+});
+/* ---------------- UX 1.13 batch 1: one name, recovery, one recent list, walks, path handles, Reset view ---------------- */
+check('UX 1.13 desktop: Save as suggests the scene name; renaming a saved project renames its file', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'saveas');
+  await p.waitForFunction(() => window.__shotref.docInfo().path);
+  const c = await p.evaluate(() => window.__dsk.calls.filter(x => x.k === 'proj').pop());
+  ok(c.o.name === 'Cafe meeting.shotref', 'Save as suggested ' + c.o.name);
+  await p.fill('#projName', 'Rooftop'); await p.press('#projName', 'Enter');
+  await p.waitForFunction(() => window.__shotref.docInfo().path === 'C:/shots/Rooftop.shotref');
+  const r = await p.evaluate(() => ({ v: document.querySelector('#projName').value, toast: document.querySelector('#toast').textContent, name: window.__shotref.state.meta.name, title: window.__dsk.titles.pop(), dirty: window.__shotref.docInfo().dirty }));
+  ok(r.v === 'Rooftop' && r.name === 'Rooftop' && r.toast === 'Renamed to Rooftop.shotref' && /Rooftop\.shotref/.test(r.title) && !r.dirty, 'after rename: ' + JSON.stringify(r));
+  /* a name another file already has: nothing is renamed, the old name stays */
+  await p.evaluate(() => { window.__dsk.renameExists = true; });
+  await p.fill('#projName', 'Taken'); await p.press('#projName', 'Enter');
+  await p.waitForFunction(() => document.querySelector('#toast').classList.contains('bad'));
+  ok(await p.inputValue('#projName') === 'Rooftop' && await p.evaluate(() => window.__shotref.docInfo().path) === 'C:/shots/Rooftop.shotref', 'a refused rename changed the name');
+  noErrors(p);
+});
+check('UX 1.13 desktop: after a crash ShotRef asks Recover unsaved changes? (Keep changes / Discard); a clean restart says "Opened <name>."', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_DESKTOP);
+  const p = await fc.open();
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'saveas');
+  await p.waitForFunction(() => window.__shotref.docInfo().path && !window.__shotref.docInfo().dirty);
+  await fc.ctx.addInitScript(t => { window.__savedCafe = t; }, await p.evaluate(() => window.__dsk.files['C:/shots/Cafe meeting.shotref']));
+  await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForFunction(() => /^Opened /.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
+  ok(await p.textContent('#toast') === 'Opened Cafe meeting.', 'clean restart message: ' + await p.textContent('#toast'));
+  ok(await p.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a clean restart asked about recovery');
+  /* unsaved changes, then the page goes without being asked (a crash) */
+  const n = await p.evaluate(() => window.__shotref.state.objects.length);
+  await dirtyEdit(p); await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  const box = await p.evaluate(() => ({ t: document.querySelector('#cfTitle').textContent, x: document.querySelector('#cfText').textContent, ok: document.querySelector('#cfOk').textContent, alt: document.querySelector('#cfAlt').textContent, cancel: getComputedStyle(document.querySelector('#mConfirm .btns [data-close]')).display }));
+  ok(box.t === 'Recover unsaved changes?' && box.x === 'ShotRef closed before your last changes to Cafe meeting were saved.' && box.ok === 'Keep changes' && box.alt === 'Discard' && box.cancel === 'none', 'recovery box: ' + JSON.stringify(box));
+  await p.click('#cfOk'); await settle(p, 200);
+  ok(await p.evaluate(n => window.__shotref.state.objects.length === n + 1 && window.__shotref.docInfo().dirty, n), 'Keep changes did not keep them');
+  await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  await p.evaluate(() => { window.__dsk.files = { 'C:/shots/Cafe meeting.shotref': window.__savedCafe }; });
+  await p.click('#cfAlt'); await settle(p, 600);
+  const d = await p.evaluate(() => ({ calls: window.__dsk.calls.filter(x => x.k === 'openPath').map(x => x.p), dirty: window.__shotref.docInfo().dirty, n: window.__shotref.state.objects.length, path: window.__shotref.docInfo().path }));
+  ok(d.calls[0] === 'C:/shots/Cafe meeting.shotref' && !d.dirty && d.n === n && d.path === 'C:/shots/Cafe meeting.shotref', 'Discard did not bring the saved file back: ' + JSON.stringify(d));
+  /* the file can't be read any more: Discard keeps the recovered changes rather than losing everything */
+  await dirtyEdit(p); await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  await p.click('#cfAlt'); await settle(p, 600);
+  ok(await p.evaluate(n => window.__shotref.state.objects.length === n + 1 && window.__shotref.docInfo().dirty, n), 'Discard with the file gone lost the recovered changes');
+  noErrors(p);
+});
+check('UX 1.13: one recent list: cards say "Saved file" or "Not saved to a file"; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
+  const p = await open(); await settle(p, 300);
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'save'); await p.waitForFunction(() => window.__dl.length >= 1);
+  await p.evaluate(() => window.__shotref.saveRecentNow());
+  await p.evaluate(() => { const S = window.__shotref; S.newProject(true); S.addObject('box'); S.changed(true); return S.saveRecentNow(); });
+  await p.evaluate(() => window.__shotref.saveRecentNow());
+  await menuCmd(p, '#bFile', 'open'); await p.waitForSelector('#mRecent:not(.hidden) .rcard');
+  const cards = await p.$$eval('#recentGrid .rcard', l => l.map(c => c.querySelector('b').textContent + ' | ' + c.querySelector('small').textContent));
+  const note = await p.textContent('#recNote');
+  ok(cards.some(c => /^Cafe meeting \| Saved file · (just now|1 min ago)$/.test(c)) && cards.some(c => /^Untitled scene \| Not saved to a file · Open now$/.test(c)), 'cards: ' + JSON.stringify(cards));
+  ok(note === 'Scenes marked "Not saved to a file" are kept only in this browser. Save them to keep a copy.', 'note: ' + note);
+  /* desktop: the page sends the list for File > Open recent, newest first; a click opens that project */
+  const q = await desktopPage(freshContext);
+  await q.fill('#projName', 'Rooftop'); await q.press('#projName', 'Enter');
+  await fileCmd(q, 'saveas'); await q.waitForFunction(() => window.__shotref.docInfo().path);
+  await q.waitForFunction(() => (window.__dsk.recentMenu || []).some(r => r.name === 'Rooftop'));
+  const id = await q.evaluate(() => window.__dsk.recentMenu[0].id);
+  await q.evaluate(() => { const S = window.__shotref; S.newProject(true); S.saveRecentNow(); });
+  await q.waitForFunction(() => window.__dsk.recentMenu.length >= 2);
+  await q.evaluate(id => window.__dsk.menu('recent:' + id), id);
+  await q.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 }).then(() => q.click('#cfAlt')).catch(() => {}); /* the new scene is unsaved: Don't save */
+  await q.waitForFunction(() => document.querySelector('#projName').value === 'Rooftop', null, { timeout: 5000 });
+  ok(await q.evaluate(() => window.__dsk.calls.some(c => c.k === 'openPath' && c.p === 'C:/shots/Rooftop.shotref')), 'the saved file\'s card did not open its file from disk');
+  ok(await q.evaluate(() => window.__shotref.docInfo().path) === 'C:/shots/Rooftop.shotref', 'the saved file\'s card did not link back to its file');
+  /* a saved file that can't be read any more (moved, deleted): its kept copy opens, unsaved, so Save asks where */
+  await q.evaluate(() => { window.__dsk.readable = false; const S = window.__shotref; S.newProject(true); S.saveRecentNow(); });
+  await q.waitForFunction(() => document.querySelector('#projName').value !== 'Rooftop', null, { timeout: 5000 });
+  await q.evaluate(id => window.__dsk.menu('recent:' + id), id);
+  await q.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 }).then(() => q.click('#cfAlt')).catch(() => {});
+  await q.waitForFunction(() => document.querySelector('#projName').value === 'Rooftop', null, { timeout: 5000 });
+  ok(await q.evaluate(() => !window.__shotref.docInfo().path && window.__shotref.docInfo().dirty), 'the copy of an unreadable file: ' + JSON.stringify(await q.evaluate(() => window.__shotref.docInfo())));
+  noErrors(p); noErrors(q);
+});
+check('UX 1.13: a new walk starts at 0:00 at walking pace, says its timing, and speeds up only when it must', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); S.select(o.id); S.setT(2); return o.id; });
+  await settle(p, 300);
+  const btn = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent));
+  ok(btn.includes('Draw walk path') && !btn.includes('Redraw walk') && !btn.includes('Continue from here'), 'buttons without a walk: ' + btn.join('|'));
+  ok(!(await p.evaluate(() => [...document.querySelectorAll('#props .row')].some(r => /^Speed/.test(r.textContent)))), 'Speed shows in Simple mode');
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Draw walk path').click());
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'drawing a new walk did not go to 0:00');
+  await p.keyboard.press('Escape');
+  const short = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; S.setT(2); S.drawPath(id, [[c[0], c[2] + 3]], false, 'new'); return { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t, name: o.name, toast: document.querySelector('#toast').textContent }; }, id);
+  ok(short.t0 === 0 && short.t1 > 3 / 1.5 && short.t1 < 3 / 1.3 + 0.8, 'a short walk at walking pace (about 1.4 m/s, plus easing in and out): ' + JSON.stringify(short));
+  ok(new RegExp('^' + short.name + ' walks 3\\.\\d m, from 0:00 to 0:0' + Math.round(short.t1) + '\\.$').test(short.toast), 'message: ' + short.toast);
+  const long = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; S.drawPath(id, [[c[0], c[2] + 14]], false, 'new'); return { n: o.keys.length, t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t, L: S.state.settings.duration, name: o.name, toast: document.querySelector('#toast').textContent, auto: o.opts.pathAuto }; }, id);
+  ok(long.n === 2 && long.t0 === 0 && Math.abs(long.t1 - long.L) < 0.05 && long.auto === true, 'a long walk is sped up to the end (and replaces the last one): ' + JSON.stringify(long));
+  ok(long.toast === long.name + ' walks 14.0 m, sped up to finish by 0:0' + long.L + '.', 'message: ' + long.toast);
+  await p.evaluate(id => window.__shotref.select(id), id); await settle(p, 300);
+  const panel = await p.evaluate(() => ({ btns: [...document.querySelectorAll('#props button')].map(b => b.textContent), walk: (document.querySelector('#props [data-role=walk-times]') || {}).textContent }));
+  ok(panel.btns.includes('Redraw walk') && panel.btns.includes('Continue from here') && panel.btns.includes('Stretch to whole shot'), 'buttons with a walk: ' + panel.btns.join('|'));
+  ok(panel.walk === 'Walk0:00 to 0:0' + long.L + 'Change', 'walk row: ' + panel.walk);
+  await p.evaluate(() => window.__shotref.setT(2)); await settle(p, 200);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Continue from here').click());
+  ok(await p.evaluate(() => window.__shotref.T) === 2, 'Continue from here moved the playhead');
+  await p.keyboard.press('Escape'); await p.evaluate(id => window.__shotref.select(id), id); await settle(p, 200);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Redraw walk').click());
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'Redraw walk did not go to 0:00');
+  await p.keyboard.press('Escape'); await p.evaluate(id => window.__shotref.select(id), id); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.setSimple(false); }); await settle(p, 200);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#props .row')].some(r => /^Speed/.test(r.textContent))), 'Speed is missing in Advanced mode');
+  noErrors(p);
+});
+check('UX 1.13: Change shows Starts at / Ends at; Stretch to whole shot; a late walk warns and Start at 0:00 fixes it; Continue from here keeps the walk before', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); const c = S.evalObj(o, 0).p; S.drawPath(o.id, [[c[0], c[2] + 2]], false, 'new'); S.select(o.id); return o.id; });
+  await settle(p, 300);
+  const keys = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).keys.map(k => k.t), id);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Change').click()); await settle(p, 200);
+  const rows = await p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent));
+  ok(rows.includes('Starts at') && rows.includes('Ends at'), 'Change did not show the fields: ' + rows.join('|'));
+  await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Ends at'), i = r.querySelector('input'); i.value = '4'; i.dispatchEvent(new Event('change')); });
+  let k = await keys(); ok(k[0] === 0 && Math.abs(k[k.length - 1] - 4) < 1e-3, 'Ends at 4: ' + k);
+  await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Starts at'), i = r.querySelector('input'); i.value = '3'; i.dispatchEvent(new Event('change')); });
+  k = await keys(); ok(Math.abs(k[0] - 3) < 1e-3 && Math.abs(k[k.length - 1] - 7) < 1e-3, 'Starts at 3 moves the walk: ' + k);
+  await settle(p, 200);
+  const late = await p.evaluate(() => ({ note: (document.querySelector('#props .note.late') || {}).textContent, btn: [...document.querySelectorAll('#props button')].some(b => b.textContent === 'Start at 0:00'), name: window.__shotref.state.objects.find(x => x.type === 'person').name }));
+  ok(late.note === late.name + " starts walking at 3.0 s and won't finish before the shot ends." && late.btn, 'late warning: ' + JSON.stringify(late));
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Start at 0:00').click()); await settle(p, 200);
+  k = await keys(); ok(k[0] === 0 && Math.abs(k[k.length - 1] - 4) < 1e-3, 'Start at 0:00: ' + k);
+  ok(!(await p.$('#props .note.late')), 'the warning stayed after Start at 0:00');
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Stretch to whole shot').click()); await settle(p, 200);
+  k = await keys(); const L = await p.evaluate(() => window.__shotref.state.settings.duration);
+  ok(k[0] === 0 && Math.abs(k[k.length - 1] - L) < 0.05, 'Stretch to whole shot (to the last frame): ' + k);
+  /* Continue from here: a stretch added from the playhead, the walk before it kept */
+  const before = k.length, route = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return [0.5, 1, 1.5].map(t => S.evalObj(o, t).p.map(v => +v.toFixed(3))); }, id);
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); S.setT(2); const c = S.evalObj(o, 2).p; S.drawPath(id, [[c[0] + 1, c[2]]], false, 'continue'); }, id);
+  k = await keys(); ok(k[0] === 0 && k.some(t => Math.abs(t - 2) < 0.05) && k.length >= 2 && k.length <= before + 1, 'Continue from here: ' + k);
+  const route2 = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return [0.5, 1, 1.5].map(t => S.evalObj(o, t).p.map(v => +v.toFixed(3))); }, id);
+  ok(route2.every((q, i) => Math.hypot(q[0] - route[i][0], q[2] - route[i][2]) < 0.15), 'Continue from here changed the walk before the playhead: ' + JSON.stringify([route, route2]));
+  /* starting too late to finish even sped up: the message names the cause */
+  const t = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); S.setT(S.state.settings.duration - 0.5); const c = S.evalObj(o, S.T).p; S.drawPath(id, [[c[0] + 20, c[2]]], false, 'continue'); return { toast: document.querySelector('#toast').textContent, name: o.name, T: S.T }; }, id);
+  ok(t.toast === t.name + ' starts walking at ' + t.T.toFixed(1) + " s and won't finish before the shot ends.", 'late message: ' + t.toast);
+  noErrors(p);
+});
+check('UX 1.13: Pose header says "Pose for the whole shot" wherever the playhead is, "Pose from 0:00.71" after a change of action', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); delete o.acts; S.changed(true, true); S.select(o.id); S.setT(0.7); });
+  await settle(p, 300);
+  const head = () => p.evaluate(() => document.querySelector('#props .keyline').textContent);
+  ok((await head()).includes('Pose for the whole shot'), 'header: ' + await head());
+  await p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].find(b => /^Wave/.test(b.textContent)).click()); await settle(p, 300);
+  ok(/Pose from 0:00\.7[01]$/.test(await head()), 'after a change at 0.7 s (on a frame): ' + await head());
+  await p.evaluate(() => window.__shotref.setT(0.2)); await blurAll(p); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await settle(p, 300); /* (the playhead moved by hand) */
+  ok((await head()).includes('Starting pose (at 0 s)'), 'before the change: ' + await head());
+  noErrors(p);
+});
+check('UX 1.13: a selected person\'s walk points are handles: "Drag to move this point" and a drag moves that point', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); const c = S.evalObj(o, 0).p; S.drawPath(o.id, [[c[0] + 3, c[2]]], false, 'new'); S.select(o.id); S.setView('editor'); return o.id; });
+  await settle(p, 500);
+  const at = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), k = o.keys[o.keys.length - 1]; return { xy: S.project(k.p[0], k.p[1] + 0.03, k.p[2]), p: k.p.slice(), n: o.keys.length }; }, id);
+  ok(await p.evaluate(([x, y]) => window.__shotref.pickAtScreen(x, y), at.xy) === 'op:' + (at.n - 1), 'the end point is not a handle');
+  await p.mouse.move(at.xy[0] - 20, at.xy[1]); await settle(p, 120); await p.mouse.move(at.xy[0], at.xy[1]); await settle(p, 200);
+  ok(await p.evaluate(() => document.querySelector('#tip').classList.contains('show') && document.querySelector('#tip').textContent), 'no tooltip') ;
+  ok(await p.textContent('#tip') === 'Drag to move this point', 'tooltip: ' + await p.textContent('#tip'));
+  await p.mouse.down(); await p.mouse.move(at.xy[0] + 30, at.xy[1] + 20, { steps: 5 }); await p.mouse.move(at.xy[0] + 60, at.xy[1] + 40, { steps: 5 }); await p.mouse.up(); await settle(p, 300);
+  const after = await p.evaluate(id => { const o = window.__shotref.state.objects.find(x => x.id === id); return { p: o.keys[o.keys.length - 1].p, n: o.keys.length }; }, id);
+  ok(after.n === at.n && Math.hypot(after.p[0] - at.p[0], after.p[2] - at.p[2]) > 0.2 && Math.abs(after.p[1] - at.p[1]) < 1e-6, 'the drag did not move the point: ' + JSON.stringify([at, after]));
+  ok(!(await p.evaluate(() => document.querySelector('#tip').classList.contains('show'))), 'the tooltip stayed during the drag');
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  const undone = await p.evaluate(id => { const o = window.__shotref.state.objects.find(x => x.id === id); return o.keys[o.keys.length - 1].p; }, id);
+  ok(Math.hypot(undone[0] - at.p[0], undone[2] - at.p[2]) < 1e-3, 'one undo did not put the point back: ' + JSON.stringify([at.p, undone]));
+  noErrors(p);
+});
+check('UX 1.13: Reset view (Home) in the view toolbar puts the editor view back', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  ok(await p.getAttribute('#bHome', 'data-tip') === 'Reset view (Home)', 'button tip: ' + await p.getAttribute('#bHome', 'data-tip'));
+  await p.click('#bHome'); await settle(p, 200);
+  const home = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await settle(p, 200);
+  await p.click('#bHome'); await settle(p, 200);
+  const a = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(a.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'the button did not reset the view: ' + JSON.stringify([home, a]));
+  await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await blurAll(p); await settle(p, 200);
+  await p.keyboard.press('Home'); await settle(p, 200);
+  const b = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(b.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'Home did not reset the view: ' + JSON.stringify([home, b]));
   noErrors(p);
 });

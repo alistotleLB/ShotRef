@@ -767,8 +767,8 @@ const changeLabel = (word, before, after, otherDoc = false) => { const d = descr
 /* placing an item, drawing a walk path or recording a camera move ends (cancelled, like Esc) before undo, redo, a dropped file or a
    project swap, so nothing lands in the wrong scene or camera (finding 7). True when one was ended: undo and redo then do only that. */
 function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else if (pathMode) cancelPath(); else return false; return true; }
-function undo() { if (exporting || endModes()) return; if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
-function redo() { if (exporting || endModes()) return; if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
+function undo() { if (exporting || endModes()) return; if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting || endModes()) return; if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
    the scene under '#autosave', each file under its asset id). Older builds kept the scene in localStorage 'shotref.autosave', which
@@ -2443,7 +2443,7 @@ const ckStartMat = new THREE.MeshBasicMaterial({ color: 0x4cd964, vertexColors: 
 const ckMatFor = (i, n) => i === 0 ? ckStartMat : i === n - 1 ? ckEndMat : ckMat;
 const ckDotGeo = (() => { const g = new THREE.SphereGeometry(0.1, 18, 12); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3)); return g; })();
 const ckPts = []; let ckHot = -1, ckDirs = [];
-const opPts = []; let opDirs = [], opKeys = []; /* the same markers on a selected item's walk or drive path (never picked) */
+const opPts = []; let opDirs = [], opKeys = [], opHot = -1; /* the same markers on a selected item's walk or drive path; a person's are handles ('op:' + key index) */
 const _ckUp = new THREE.Vector3(0, 1, 0), _ckDir = new THREE.Vector3();
 /* one marker of a path: key i of n at p, pointing along d (the last one only) */
 function pathMark(m, i, n, p, d, sc) {
@@ -2667,10 +2667,12 @@ function updateCamPoints() {
   /* a selected item's own path: the same start, end and between markers, never picked */
   const n = view !== 'camera' && objPath.line.visible ? opKeys.length : 0;
   while (opPts.length < n) { const m = new THREE.Mesh(ckDotGeo, ckMat); m.renderOrder = 9; helpers.add(m); opPts.push(m); }
+  const po = n && selected && getObj(selected), handles = !!po && opHandles(po);
   opPts.forEach((m, i) => {
     m.visible = i < n; if (!m.visible) return;
+    m.userData.pick = handles ? 'op:' + i : null;
     pathMark(m, i, n, opKeys[i], opDirs[0], 0.8 * markScale(cam, top, opKeys[i]));
-    m.material = ckMatFor(i, n);
+    m.material = handles && opHot === i ? ckHotMat : ckMatFor(i, n);
   });
   /* the camera body keeps a readable size on screen, however far out the view is */
   const bs = top ? Math.max(1, 1.6 / topCam.zoom) : clamp(cam.position.distanceTo(camRig.position) * 0.11, 1.2, 8);
@@ -2679,6 +2681,17 @@ function updateCamPoints() {
   if (selected === 'camera' && liftGrp.visible) { liftGrp.position.set(camState.p[0], camState.p[1] + 0.3 * bs, camState.p[2]); liftGrp.scale.setScalar(bs * 0.75); }
 }
 const _ckPos = new THREE.Vector3();
+/* a person's walk points can be dragged (UX 1.13 item 8): not a locked person, a rider (keys in the carrier's space) or in Still mode */
+const opHandles = o => o.type === 'person' && !o.locked && !o.parent && !isStill() && !isMulti();
+/* the key's world pose (a key may hold only a place) */
+const keyWorld = (o, k) => toWorldPose(o, { p: k.p, r: k.r || o.base.r, s: k.s || o.base.s }, k.t);
+/* a tip at the pointer for a handle in the 3D view ("Drag to move this point") */
+let canvasTip = false;
+function tipAtPointer(x, y, text) {
+  const t = $('#tip'); tipFor = null; t.textContent = text; t.classList.add('show'); canvasTip = true;
+  t.style.left = Math.max(6, Math.min(x + 14, window.innerWidth - t.offsetWidth - 6)) + 'px'; t.style.top = Math.max(6, Math.min(y + 18, window.innerHeight - t.offsetHeight - 6)) + 'px';
+}
+function canvasTipHide() { if (canvasTip) { canvasTip = false; tipHide(); } }
 function updateSunGizmo() {
   const show = view !== 'camera' && getPref('showSun', true) !== false;
   sunGrp.visible = sunLine.visible = show; if (!show) return;
@@ -2703,7 +2716,7 @@ function selBarButtons(list) {
     const o = list[0];
     if (o.type === 'person') {
       const eyeOn = o.opts.lookAt === 'camera';
-      if (!isStill()) out.push(btn('path', 'Draw walk path', () => startPath(o.id)));
+      if (!isStill()) out.push(btn('path', walkOf(o) ? 'Redraw walk' : 'Draw walk path', () => startPath(o.id, 'new')));
       out.push(btn('frame', 'Frame with the camera (medium shot)', () => frameShot('medium', o.id)),
         btn('eye', eyeOn ? 'Stop looking at the camera' : 'Look at the camera', () => setLookAt(o, eyeOn ? null : 'camera'), eyeOn ? 'on' : ''));
       if (isSeated(o)) out.push(btn('stand', 'Stand up', () => standPerson(o)));
@@ -2740,7 +2753,7 @@ function updateSelBar() {
     return putStyle(bar, 'display', 'flex');
   }
   if (!list.length || view === 'camera' || playing || dragActive || placing || pathMode || focusPick || rec || gizmo.dragging || getPref('selBar', true) === false || list.some(o => { const v = views.get(o.id); return !v || !v.group.visible; })) return hide();
-  const key = (preciseOn() ? 'P' : '') + (simple ? 'S' : '') + list.map(o => o.id + (o.locked ? 'L' : '') + (o.grp || '') + (o.opts.lookAt === 'camera' ? 'E' : '') + (isSeated(o) ? 'S' : '') + (list.length === 1 && o.type === 'person' && !isSeated(o) && anySeat(o) ? 'N' : '')).join(',');
+  const key = (preciseOn() ? 'P' : '') + (simple ? 'S' : '') + list.map(o => o.id + (o.locked ? 'L' : '') + (o.grp || '') + (o.opts.lookAt === 'camera' ? 'E' : '') + (isSeated(o) ? 'S' : '') + (list.length === 1 && o.type === 'person' && !isSeated(o) && anySeat(o) ? 'N' : '') + (list.length === 1 && walkOf(o) ? 'W' : '')).join(',');
   if (key !== selBarKey) { selBarKey = key; bar.innerHTML = ''; bar.append(...selBarButtons(list)); }
   _sbBox.makeEmpty(); for (const o of list) _sbBox.expandByObject(views.get(o.id).group);
   if (_sbBox.isEmpty()) return hide();
@@ -4768,10 +4781,10 @@ function propsObject(p, o) {
     return;
   }
   if (o.type === 'person') {
-    const cur = poseAt(o, T), atStart = snapT(T) < 0.5 / state.settings.fps;
+    const cur = poseAt(o, T);
     const pg = h('div', { class: 'posegrid' }, Object.entries(POSES).map(([k, d]) => peekHover(h('button', { class: cur === k ? 'on' : '', onclick: () => setPoseAt(o, k, T) }, d.label, d.anim && !still ? h('i', null, d.loco ? 'moves' : 'animated') : null), 'pose', k))); /* hover: the pose preview */
     const def = POSES[cur] || POSES.stand;
-    p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), atStart ? (o.acts ? 'Starting pose (at 0 s)' : 'Pose for the whole shot') : 'Pose from ' + snapT(T).toFixed(2) + ' s'), pg,
+    p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
       def.anim && !(def.loco && o.keys.length > 1) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
       still ? null : h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
       def.loco && !still ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
@@ -4790,7 +4803,7 @@ function propsObject(p, o) {
   }
   // ---- movement
   const who = o.type === 'person' ? 'walk ' : '';
-  const moveKids = still ? [] : [
+  const moveKids = still ? [] : o.type === 'person' ? walkKids(o) : [
     h('div', { class: 'btns' }, h('button', { class: o.type === 'person' ? 'primary' : '', onclick: () => startPath(o.id), title: 'Click points on the floor; ' + (o.type === 'person' ? 'they walk' : 'it moves') + ' through them' }, h('span', { html: svgI('path'), class: 'bi' }), 'Draw ' + who + 'path')),
     slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
     check('Fit path to shot length', () => pathFit, v => { pathFit = v; }, 'Ignore the speed: arrive exactly on the last frame'),
@@ -5413,6 +5426,7 @@ function mountOnSpot(o) {
 }
 function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = aimStored(); changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
 function ctxItems(hit, floor) {
+  if (hit && hit.id.startsWith('op:')) hit = { id: selected, point: hit.point }; /* a walk point: the person's own menu */
   const items = [], sel = selected && getObj(selected), selP = sel && sel.type === 'person' ? sel : null;
   if (hit && (hit.id === 'camera' || hit.id === 'target')) {
     select('camera');
@@ -5466,7 +5480,7 @@ function ctxItems(hit, floor) {
       }
     } else {
       if (o.type === 'person') {
-        if (!isStill()) items.push({ label: 'Draw walk path', fn: () => startPath(o.id) });
+        if (!isStill()) items.push({ label: walkOf(o) ? 'Redraw walk' : 'Draw walk path', fn: () => startPath(o.id, 'new') });
         if (isSeated(o)) items.push({ label: 'Stand up', fn: () => standPerson(o) });
         items.push({ label: 'Frame: Medium shot', fn: () => frameShot('medium', o.id) }, { label: 'Frame: Close-up', fn: () => frameShot('cu', o.id) },
           { label: o.opts.lookAt === 'camera' ? 'Stop looking at the camera' : 'Look at the camera', fn: () => setLookAt(o, o.opts.lookAt === 'camera' ? null : 'camera') });
@@ -5498,7 +5512,7 @@ function ctxItems(hit, floor) {
   if (floor) {
     const at = [snapV(floor.x), 0, snapV(floor.z)];
     items.push({ head: 'On the floor here' }, ...Object.entries(BODIES).map(([k, b]) => ({ label: 'Add a ' + b.label.toLowerCase() + ' here', fn: () => addPerson(k, false, at) })), { label: 'Add floor mark here', fn: () => addObject('mark', null, false, at) });
-    if (selP && !selP.locked && !isStill()) items.push({ label: `Walk ${selP.name} here`, fn: () => { const c = evalObj(selP, T).p; pathMode = { id: selP.id, pts: [[c[0], c[2]], [at[0], at[2]]], y: c[1], cursor: null }; finishPath(); } });
+    if (selP && !selP.locked && !isStill()) items.push({ label: `Walk ${selP.name} here`, fn: () => { const c = evalObj(selP, T).p; pathMode = { id: selP.id, pts: [[c[0], c[2]], [at[0], at[2]]], y: c[1], cursor: null, mode: 'continue' }; finishPath(); } });
     if (sel && !sel.locked && !isMulti()) items.push({ label: `Move ${sel.name} here`, fn: () => { const cur = clone(evalObj(sel, T)); cur.p = [at[0], cur.p[1], at[2]]; writeObj(sel, cur, true); propsDirty = true; toast(sel.name + ' moved'); } });
     items.push({ label: 'Aim the camera here', fn: () => writeCam({ tg: [at[0], 1, at[2]] }, true) });
     if (view === 'top') items.push({ label: 'Move the camera here', fn: () => writeCam({ p: [at[0], camState.p[1], at[2]] }, true) });
@@ -5576,7 +5590,7 @@ function pickAt(rc, noRing = false) {
   const targets = [...views.values()].filter(v => v.group.visible && !(camPane() && v.isMark)).map(v => v.group);
   if (!camPane()) {
     /* the camera's path points and the sun win over what is behind them */
-    const hs = ckPts.filter(m => m.visible);
+    const hs = ckPts.concat(opPts).filter(m => m.visible && m.userData.pick);
     const hh = hs.length ? rc.intersectObjects(hs, false) : [];
     if (hh.length) return { id: hh[0].object.userData.pick, point: hh[0].point };
     if (setHandle.visible && !noRing && rc.intersectObject(setHandle.children[3], false).length && !(ringGrp.visible && rc.intersectObjects([ringPick, ringKnob], false).length) && !(liftGrp.visible && rc.intersectObject(liftPick, false).length)) return { id: 'pwall', point: null }; /* the photo wall's handle, drawn on top */
@@ -5707,19 +5721,99 @@ function wireTileDrag() {
   }, true);
 }
 
+/* the Pose header says when the pose on screen starts: for the whole shot (no changes of action), the starting pose, or from its change */
+function poseHeader(o) {
+  if (!o.acts || !o.acts.length) return 'Pose for the whole shot';
+  const a = o.acts.filter(x => x.t <= snapT(T) + 1e-6).pop();
+  return a && a.t > 0.5 / state.settings.fps ? 'Pose from ' + clockText(a.t, true) : 'Starting pose (at 0 s)';
+}
+/* Move & face for a person: Draw walk path, or once they walk: Redraw walk (replaces it from 0:00) with Continue from here, the walk's
+   times in words ("Walk 0:00 to 0:03", Change shows Starts at / Ends at), Stretch to whole shot, the late-start warning; Speed in Advanced only */
+let walkEdit = null; /* the person whose Starts at / Ends at fields are open */
+function walkKids(o) {
+  const w = walkOf(o), out = [];
+  out.push(h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: () => startPath(o.id, 'new'), title: 'Click points on the floor; they walk through them' }, h('span', { html: svgI('path'), class: 'bi' }), w ? 'Redraw walk' : 'Draw walk path'),
+    w ? h('button', { class: 'quiet', 'data-role': 'walk-continue', onclick: () => startPath(o.id, 'continue') }, 'Continue from here') : null));
+  if (w) {
+    const open = walkEdit === o.id;
+    out.push(h('div', { class: 'row', 'data-role': 'walk-times' }, h('label', null, 'Walk'), h('span', { class: 'grow', style: 'color:var(--ink2)' }, clockText(w.t0) + ' to ' + clockText(w.t1)),
+      h('button', { class: 'quiet' + (open ? ' on' : ''), 'aria-expanded': String(open), onclick: () => { walkEdit = open ? null : o.id; propsDirty = true; } }, 'Change')));
+    if (open) {
+      const field = (label, v, set) => {
+        const inp = h('input', { type: 'number', min: 0, max: lastT(), step: 0.1, value: String(r4(Math.round(v * 10) / 10)), style: 'width:62px' });
+        inp.addEventListener('keydown', e => e.stopPropagation());
+        inp.addEventListener('change', () => { const x = parseFloat(inp.value); if (Number.isFinite(x)) set(clamp(x, 0, lastT())); else propsDirty = true; });
+        return h('div', { class: 'row' }, h('label', null, label), inp, h('span', { class: 'note', style: 'margin:0' }, 's'));
+      };
+      /* (read again when used: the panel may be older than the walk, and undo replaces the item) */
+      const now = () => { const q = getObj(o.id); return [q, walkOf(q)]; };
+      out.push(field('Starts at', w.t0, a => { const [q, v] = now(); if (v) retimeWalk(q, a, a + (v.t1 - v.t0)); }),
+        field('Ends at', w.t1, b => { const [q, v] = now(); if (v) retimeWalk(q, Math.min(v.t0, b - 0.1), b); }));
+    }
+    out.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'walk-stretch', onclick: () => stretchWalk(o) }, 'Stretch to whole shot')));
+    if (walkLate(o, w)) out.push(h('p', { class: 'note late keep' }, lateText(o, w)), h('div', { class: 'btns' }, h('button', { 'data-role': 'walk-zero', onclick: () => startWalkAtZero(o) }, 'Start at 0:00')));
+  }
+  if (!simple) out.push(slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; delete o.opts.pathAuto; changed(cm); }, { min: 0.3, max: 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }));
+  return out;
+}
 /* ---- draw a path ---- */
-function pathSpeedOf(o) {
-  if (o.opts.pathSpeed) return o.opts.pathSpeed;
+/* the pace a new path is drawn at: walking pace for people (pref walkSpeed; 3.5 m/s for a runner), 8 m/s for vehicles, else 1.5 */
+function defaultPace(o) {
   if (o.type === 'person') return o.opts.pose === 'run' ? 3.5 : pref('walkSpeed');
   if (isVehicle(o)) return 8;
   return 1.5;
 }
-function startPath(id) {
+function pathSpeedOf(o) { return o.opts.pathSpeed || defaultPace(o); }
+/* a person's next walk: the Speed set in Advanced mode, else walking pace (opts.pathAuto: the speed was only worked out to fit the shot) */
+const walkPace = o => o.opts.pathAuto ? defaultPace(o) : pathSpeedOf(o);
+/* a person's walk: their keys, when they move. { t0, t1 } (seconds) or null; t0 is when they set off (the last key still at the first
+   key's place: keys before it only hold them there) */
+function walkOf(o) {
+  if (!o || o.type !== 'person' || o.keys.length < 2) return null;
+  const k0 = o.keys[0], moved = o.keys.findIndex(k => Math.hypot(k.p[0] - k0.p[0], k.p[2] - k0.p[2]) > 1e-3);
+  if (moved < 0) return null;
+  let last = o.keys.length - 1; /* and t1 when they arrive: keys after it at the same place (a turn on the spot) are not walking */
+  while (last > moved && Math.hypot(o.keys[last].p[0] - o.keys[last - 1].p[0], o.keys[last].p[2] - o.keys[last - 1].p[2]) <= 1e-3) last--;
+  return { t0: o.keys[moved - 1].t, t1: o.keys[last].t };
+}
+/* times as the walk messages say them: 3.1 -> 0:03; with cents, 0.71 -> 0:00.71 */
+function clockText(t, cents = false) {
+  t = Math.max(0, t);
+  if (!cents) { const s = Math.round(t); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+  const c = Math.round(t * 100), s = Math.floor(c / 100);
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + '.' + String(c % 100).padStart(2, '0');
+}
+/* a walk that starts after 0:00 and ends after the shot: it can't finish (the panel offers Start at 0:00) */
+const walkLate = (o, w = walkOf(o)) => !!w && w.t0 > 0.5 / state.settings.fps && w.t1 > lastT() + 0.01;
+const lateText = (o, w) => o.name + ' starts walking at ' + w.t0.toFixed(1) + " s and won't finish before the shot ends.";
+/* moves and stretches a person's walk in time: its keys from t0..t1 to a..b, in proportion (the steady pace stays steady), and the pose
+   changes during or after it with them. Keys that only held them before setting off stay where they are, unless the walk now starts
+   before them (then they go: the walk's first key holds them there) */
+function retimeWalk(o, a, b) {
+  const w = walkOf(o); if (!w || o.locked) return;
+  const d0 = w.t1 - w.t0; if (d0 <= 1e-6) return;
+  a = Math.max(0, a); b = Math.max(a + 0.1, b);
+  const k = (b - a) / d0, eps = 0.5 / state.settings.fps, map = t => r4(t > w.t1 ? t + (a + d0 * k) - w.t1 : a + (t - w.t0) * k); /* (after the walk: moved with its end) */
+  o.keys = o.keys.filter(key => key.t >= w.t0 - 1e-6 || key.t < a - eps);
+  for (const key of o.keys) if (key.t >= w.t0 - 1e-6) key.t = map(key.t);
+  if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.min(lastT(), map(x.t)) } : x));
+  o.opts.pathSpeed = Math.max(0.01, Math.round(pathSpeedOf(o) / k * 1e4) / 1e4); o.opts.pathAuto = true;
+  clearKeySel(); changed(true, true);
+}
+/* Start at 0:00: the walk starts at the beginning, sped up only if it still can't finish */
+function startWalkAtZero(o) { const w = walkOf(o); if (w) retimeWalk(o, 0, Math.min(w.t1 - w.t0, lastT())); }
+/* Stretch to whole shot: this walk now runs from 0:00 to the last frame */
+function stretchWalk(o) { if (walkOf(o)) retimeWalk(o, 0, lastT()); }
+/* mode (people): 'new' draws a walk that replaces theirs and starts at 0:00 (Draw walk path, Redraw walk); 'continue' adds a stretch from
+   the playhead, keeping the walk before it (Continue from here). Without a mode (things and vehicles): from the playhead, as before. */
+function startPath(id, mode) {
   const o = getObj(id); if (!o) return;
   if (placing) commitPlacing();
   if (view === 'camera') setView('top');
+  if (o.type === 'person') mode = mode || 'new'; else mode = undefined;
+  if (mode === 'new') setTime(0);
   const p = evalObj(o, T).p;
-  pathMode = { id, pts: [[p[0], p[2]]], y: p[1], cursor: null };
+  pathMode = { id, pts: [[p[0], p[2]]], y: p[1], cursor: null, mode };
   canvas.style.cursor = 'crosshair'; pathBar();
 }
 function pathBar() {
@@ -5735,64 +5829,81 @@ function addPathPoint(g) {
 function removePathPoint() { if (pathMode && pathMode.pts.length > 1) { pathMode.pts.pop(); pathBar(); } }
 function cancelPath() { pathMode = null; hideModeBar(); canvas.style.cursor = ''; }
 const PATH_TURN_DWELL = 0.3; /* seconds a person drawn a path that turns back stands at the turn */
+const WALK_FIT_MAX = 8; /* m/s: a walk that starts late is sped up to finish in the shot only up to this (the Speed slider's top for people) */
 function finishPath() {
   const pm = pathMode; if (!pm) return; cancelPath();
   const o = getObj(pm.id); if (!o) return;
   if (pm.pts.length < 2) { toast('Click at least one point on the floor', null, 'bad'); return; }
-  const cum = [0]; for (let i = 1; i < pm.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pm.pts[i][0] - pm.pts[i - 1][0], pm.pts[i][1] - pm.pts[i - 1][1]));
-  let total = cum[cum.length - 1];
-  const t0 = snapT(T), person = o.type === 'person', avail = lastT() - t0;
-  let speed = pathSpeedOf(o);
-  if (pathFit) { if (avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; } speed = total / avail; }
+  const person = o.type === 'person', walk = person ? pm.mode : undefined; /* walk: UX 1.13 timing (people drawn from the panel or menus) */
+  const t0 = walk === 'new' ? 0 : snapT(T), avail = lastT() - t0;
+  if (pathFit && !walk && avail < 0.3) { toast('Move the playhead earlier so there is time to walk', null, 'bad'); return; }
   const cur = clone(evalObj(o, t0)), eps = 0.5 / state.settings.fps;
   clearKeySel(); o.keys = o.keys.filter(k => k.t < t0 - eps);
-  const before = o.keys.slice(), at = cm => pm.pts.map((pt, i) => t0 + cm[i] / speed);
-  let times = at(cum);
-  const turnsBack = pm.pts.map(() => false);
-  if (person) {
-    /* a person walks it at a steady pace (opts.evenPace): the keys are timed by the length of the curve itself at the speed set, plus
-       half the start's ease after the first point and half the end's at the last (keys.js PACE_EASE), so they cruise at that speed in
-       between (slower round a tight turn). The curve's shape depends a little on the times, so a few rounds settle them */
-    const e = pathFit ? Math.min(K.PACE_EASE, 0.25 * avail) : K.PACE_EASE, last = pm.pts.length - 1;
-    /* (the start's ease only where they set off from a standstill: the path's first key, or after a key at the same place; a path drawn
-       again mid-walk carries on from the keys before it) */
-    const prevK = before[before.length - 1], e0 = !prevK || Math.hypot(prevK.p[0] - cur.p[0], prevK.p[2] - cur.p[2]) < 1e-3;
-    /* and a whole ease (half in, half out) at each point where the path turns back (keys.js PACE_TURNBACK: they stop there): easeBy[i],
-       the ease time before point i */
-    const P2 = pm.pts, back = i => { const a = [P2[i][0] - P2[i - 1][0], P2[i][1] - P2[i - 1][1]], b = [P2[i + 1][0] - P2[i][0], P2[i + 1][1] - P2[i][1]]; return a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); };
-    for (let i = 1; i < last; i++) turnsBack[i] = back(i);
-    /* and where the new path turns back from the walk kept before it (drawn again mid-walk back the way they came): a stop and the same
-       short hold */
-    if (prevK && !e0) { const a = [cur.p[0] - prevK.p[0], cur.p[2] - prevK.p[2]], b = [P2[1][0] - P2[0][0], P2[1][1] - P2[0][1]]; turnsBack[0] = a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); }
-    const e0s = e0 || turnsBack[0];
-    const room = Math.max(0.05, avail - e - PATH_TURN_DWELL * turnsBack.filter(Boolean).length); /* (Fit path to shot length: the time to walk in) */
-    const easeBy = P2.map(() => 0); for (let i = 1, acc = e0s ? e / 2 : 0; i <= last; i++) { const st = i < last && back(i); easeBy[i] = acc + (st || i === last ? e / 2 : 0); if (st) acc += e; }
-    for (let round = 0; round < 4; round++) {
-      const ks = before.concat(pm.pts.map((pt, i) => { const l = toLocalPose(o, { p: [pt[0], pm.y, pt[1]], r: cur.r, s: cur.s }, times[i]); return { t: times[i], p: l.p }; }));
-      const L = K.pathLengths(ks, state.settings.interp).slice(before.length), arc = [0]; L.forEach(d => arc.push(arc[arc.length - 1] + d));
-      total = arc[last];
-      /* a segment that turns fast is walked slower: at most PACE_TURN rad/s on average over its turn (a tight hairpin at a run) */
-      const Th = K.pathTurns(ks, state.settings.interp).slice(before.length), tt = [0];
-      L.forEach((d, i) => tt.push(tt[i] + d / Math.min(speed, K.PACE_TURN * d / Math.max(Th[i], 1e-6))));
-      if (pathFit) speed = total / room;
-      const kf = pathFit ? room / Math.max(tt[last], 1e-6) : 1;
-      times = tt.map((d, i) => t0 + d * kf + easeBy[i]);
+  const before = o.keys.slice(), base = walk ? walkPace(o) : pathSpeedOf(o);
+  /* the key times for this path: fit = arrive exactly on the last frame (Fit path to shot length, or a walk sped up to finish) */
+  const plan = fit => {
+    const cum = [0]; for (let i = 1; i < pm.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pm.pts[i][0] - pm.pts[i - 1][0], pm.pts[i][1] - pm.pts[i - 1][1]));
+    let total = cum[cum.length - 1], speed = fit ? total / avail : base;
+    let times = pm.pts.map((pt, i) => t0 + cum[i] / speed);
+    const turnsBack = pm.pts.map(() => false);
+    if (person) {
+      /* a person walks it at a steady pace (opts.evenPace): the keys are timed by the length of the curve itself at the speed set, plus
+         half the start's ease after the first point and half the end's at the last (keys.js PACE_EASE), so they cruise at that speed in
+         between (slower round a tight turn). The curve's shape depends a little on the times, so a few rounds settle them */
+      const e = fit ? Math.min(K.PACE_EASE, 0.25 * avail) : K.PACE_EASE, last = pm.pts.length - 1;
+      /* (the start's ease only where they set off from a standstill: the path's first key, or after a key at the same place; a path drawn
+         again mid-walk carries on from the keys before it) */
+      const prevK = before[before.length - 1], e0 = !prevK || Math.hypot(prevK.p[0] - cur.p[0], prevK.p[2] - cur.p[2]) < 1e-3;
+      /* and a whole ease (half in, half out) at each point where the path turns back (keys.js PACE_TURNBACK: they stop there): easeBy[i],
+         the ease time before point i */
+      const P2 = pm.pts, back = i => { const a = [P2[i][0] - P2[i - 1][0], P2[i][1] - P2[i - 1][1]], b = [P2[i + 1][0] - P2[i][0], P2[i + 1][1] - P2[i][1]]; return a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); };
+      for (let i = 1; i < last; i++) turnsBack[i] = back(i);
+      /* and where the new path turns back from the walk kept before it (drawn again mid-walk back the way they came): a stop and the same
+         short hold */
+      if (prevK && !e0) { const a = [cur.p[0] - prevK.p[0], cur.p[2] - prevK.p[2]], b = [P2[1][0] - P2[0][0], P2[1][1] - P2[0][1]]; turnsBack[0] = a[0] * b[0] + a[1] * b[1] < Math.cos(K.PACE_TURNBACK) * Math.hypot(...a) * Math.hypot(...b); }
+      const e0s = e0 || turnsBack[0];
+      const easeBy = P2.map(() => 0); for (let i = 1, acc = e0s ? e / 2 : 0; i <= last; i++) { const st = i < last && back(i); easeBy[i] = acc + (st || i === last ? e / 2 : 0); if (st) acc += e; }
+      const room = Math.max(0.05, avail - easeBy[last] - PATH_TURN_DWELL * turnsBack.filter(Boolean).length); /* (fit: the time to walk in, less every ease and hold) */
+      for (let round = 0; round < 4; round++) {
+        const ks = before.concat(pm.pts.map((pt, i) => { const l = toLocalPose(o, { p: [pt[0], pm.y, pt[1]], r: cur.r, s: cur.s }, times[i]); return { t: times[i], p: l.p }; }));
+        const L = K.pathLengths(ks, state.settings.interp).slice(before.length), arc = [0]; L.forEach(d => arc.push(arc[arc.length - 1] + d));
+        total = arc[last];
+        /* a segment that turns fast is walked slower: at most PACE_TURN rad/s on average over its turn (a tight hairpin at a run) */
+        const Th = K.pathTurns(ks, state.settings.interp).slice(before.length), tt = [0];
+        L.forEach((d, i) => tt.push(tt[i] + d / Math.min(speed, K.PACE_TURN * d / Math.max(Th[i], 1e-6))));
+        if (fit) speed = total / room;
+        const kf = fit ? room / Math.max(tt[last], 1e-6) : 1;
+        times = tt.map((d, i) => t0 + d * kf + easeBy[i]);
+      }
     }
-  }
+    const dwell = person ? PATH_TURN_DWELL * turnsBack.filter(Boolean).length : 0;
+    return { total, speed, times, turnsBack, end: times[times.length - 1] + dwell };
+  };
+  /* a walk at its pace that can't finish in the shot is sped up to end on the last frame (one starting later only up to WALK_FIT_MAX) */
+  let P = plan(pathFit && !walk), sped = false;
+  if (walk && P.end > lastT() + 0.01 && avail >= 0.3) { const Q = plan(true); if ((t0 < eps || Q.speed <= WALK_FIT_MAX) && Q.end <= lastT() + 0.05) { P = Q; sped = true; } } /* (one that can't fit at all, with its turn-back holds, keeps its pace and the late message) */
+  let { total, speed, times } = P;
   /* where a person's path turns back they stand there a moment (PATH_TURN_DWELL: the same point twice, a hold) while they turn round:
      set off again at a run while still turning, a foot in the air went 5 cm into the floor */
   let shift = 0;
   pm.pts.forEach((pt, i) => {
     const tk = times[i] + shift, put = tt => { const l = toLocalPose(o, { p: [r4(pt[0]), pm.y, r4(pt[1])], r: cur.r, s: cur.s }, tt); setKey(o.keys, tt, { p: l.p.map(r4), r: l.r.map(r4), s: l.s }); };
-    put(tk); if (person && turnsBack[i]) { shift += PATH_TURN_DWELL; put(tk + PATH_TURN_DWELL); }
+    put(tk); if (person && P.turnsBack[i]) { shift += PATH_TURN_DWELL; put(tk + PATH_TURN_DWELL); }
   });
   times = times.map((t, i) => t + (i === times.length - 1 ? shift : 0));
-  if (pathFit) o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); /* the Speed slider shows the speed the fitted walk really has */
+  if (pathFit && !walk) o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); /* the Speed slider shows the speed the fitted walk really has */
+  if (sped) { o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); o.opts.pathAuto = true; }
+  else if (walk && o.opts.pathAuto) { delete o.opts.pathSpeed; delete o.opts.pathAuto; } /* walked at walking pace again */
   if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; o.opts.evenPace = true; }
   o.opts.faceTravel = true;
-  const dur = times[times.length - 1] - t0;
+  const dur = times[times.length - 1] - t0, past = t0 + dur > lastT() + 0.01;
   changed(true, true);
-  toast(`Path set: ${total.toFixed(1)} m in ${dur.toFixed(1)} s` + (t0 + dur > lastT() + 0.01 ? '. It runs past the end of the shot. Raise the speed or tick "Fit path to shot length".' : ''), MODE_TIP_MS, (t0 + dur > lastT() + 0.01 ? 'bad' : 'info'));
+  if (walk) {
+    if (past) toast(lateText(o, { t0 }), MODE_TIP_MS, 'bad');
+    else toast(sped ? `${o.name} walks ${total.toFixed(1)} m, sped up to finish by ${clockText(lastT())}.` : `${o.name} walks ${total.toFixed(1)} m, from ${clockText(t0)} to ${clockText(t0 + dur)}.`, MODE_TIP_MS);
+    return;
+  }
+  toast(`Path set: ${total.toFixed(1)} m in ${dur.toFixed(1)} s` + (past ? '. It runs past the end of the shot. Raise the speed or tick "Fit path to shot length".' : ''), MODE_TIP_MS, (past ? 'bad' : 'info'));
 }
 
 /* ---- marks & facing ---- */
@@ -6269,7 +6380,7 @@ function setView(v) {
   view = v;
   syncControls();
   $$('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  $$('#vpRight [data-g], #vpRight [data-g2], #bSnapGrid, #bFocus, #bGrid').forEach(b => { b.style.display = v === 'camera' ? 'none' : ''; }); /* the editor tools; the editor grid is never in the shot */
+  $$('#vpRight [data-g], #vpRight [data-g2], #bSnapGrid, #bFocus, #bHome, #bGrid').forEach(b => { b.style.display = v === 'camera' ? 'none' : ''; }); /* the editor tools; the editor grid is never in the shot */
   $('#vpRight').style.display = v === 'camera' ? 'none' : ''; /* every editor tool is hidden there */
   $('#camTools').style.display = v === 'camera' || splitOn() ? 'flex' : 'none'; /* framing: the aspect chip and the guides menu, over the camera picture (tickUI places it) */
   $('#camBar').style.display = v === 'camera' || splitOn() ? 'flex' : 'none';
@@ -6609,6 +6720,8 @@ function keepAboveFloor(after = false) {
   const lo = EYE_MIN - edCam.position.y;
   if (lo > 1e-6) { edCam.position.y += lo; edControls.target.y += lo; }
 }
+/* Reset view (Home, the view toolbar): the editor and top views go back to the default angle a scene opens with (frameEditorView) */
+function resetView() { if (view === 'camera' && !splitOn()) return; frameEditorView(); requestRender(); }
 function resetEditorCam() { edCam.position.set(7, 5, 10); edControls.target.set(0, 1, 0); follow.depth0 = null; follow.v0 = null; followDrop(); /* a new view: the keep-up measures its distance afresh, and a jump owed is dropped */ }
 /* A scene that was just swapped in (a starter set, Open, Recent projects, a dropped file) or restored at boot is framed on the next
    drawn frame, when the view has its size: never on undo, redo or a take or shot switch. */
@@ -6687,12 +6800,53 @@ function frameEditorView() {
 let saving = false;
 async function saveProject(saveAs = false) {
   if (practicing) return endPracticeFirst(() => saveProject(saveAs));
-  if (saving) return { ok: false, busy: true };
+  if (saving || renaming) return { ok: false, busy: true }; /* (a rename moving the file: Save would write to the old path) */
   saving = true;
   try { return await doSaveProject(saveAs); } finally { saving = false; }
 }
-/* the project name as a file name part: "Desert chase" -> desert-chase */
-const projectSlug = () => String(state.meta && state.meta.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+/* One name per project (UX 1.13): on the desktop a project linked to its file is called by the file's name (the top bar, recent list,
+   Save as), and renaming it renames the file; otherwise by its scene name (state.meta.name). '' when never named. */
+const fileBase = n => String(n || '').replace(/\.(shotref|json)$/i, '');
+const linkedFile = () => platform.kind === 'desktop' && !!platform.currentPath();
+/* (a file named the way older builds named saves, "cafe-meeting-20261201-1430", keeps showing the scene's own name) */
+const autoNamed = b => /-\d{8}-\d{4}( ?\(\d+\))?$/.test(b);
+const sceneName = () => {
+  const own = String((state.meta && state.meta.name) || '');
+  if (!linkedFile()) return own;
+  const b = fileBase(platform.currentName());
+  return autoNamed(b) && own ? own : b;
+};
+/* Save and Save as suggest the scene's name ("Untitled scene" if never named); web downloads use it too */
+const projectFileName = () => (sceneName().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 120) || 'Untitled scene') + '.shotref';
+/* the scene name follows the file it was opened from or saved to (not an edit: no undo step, no unsaved mark) */
+function nameFromFile() {
+  if (!linkedFile()) return;
+  const nm = fileBase(platform.currentName()).slice(0, 80);
+  if (!state.meta) state.meta = { id: recentSession, name: '' };
+  if (state.meta.name !== nm && !(autoNamed(nm) && state.meta.name)) {
+    state.meta.name = nm; markRecentDirty();
+    if (hist[hi] && !dragActive) hist[hi] = snapshot(); /* part of the step on screen, so undo doesn't bring the old name back (not mid-drag: that edit is not a step yet) */
+  }
+  syncTopUI();
+}
+/* the top bar's name was changed: a linked file is renamed in its folder ("Renamed to Rooftop.shotref"); else the scene name changes (undo step) */
+let renaming = false;
+async function renameProject(v) {
+  const pn = $('#projName');
+  if (!linkedFile()) {
+    const old = (state.meta && state.meta.name) || '';
+    if (v === old) { pn.value = old; return; }
+    if (!state.meta) state.meta = { id: uid(), name: '' };
+    state.meta.name = v; changed(true); pn.value = v; return;
+  }
+  if (!v || v === sceneName() || renaming || saving || practicing) { pn.value = sceneName(); return; } /* (the practice stage never touches the real file) */
+  renaming = true;
+  try {
+    const r = await platform.renameProject(v);
+    if (r.ok) { nameFromFile(); toast('Renamed to ' + r.name, null, 'ok'); autosave(); saveRecentNow(); }
+    else toast(r.exists ? 'There is already a file called ' + r.name + ' in that folder.' : "Couldn't rename the file. It keeps its name.", 5000, 'bad'); /* PROVISIONAL wording: not on the approved page yet */
+  } finally { renaming = false; pn.value = sceneName(); }
+}
 /* the project as a file's text: only the files this scene uses (memory also keeps older ones for undo) */
 function projectText() {
   const used = {};
@@ -6701,8 +6855,8 @@ function projectText() {
 }
 async function doSaveProject(saveAs) {
   const data = projectText();
-  const r = await platform.saveProject(data, { saveAs: saveAs === true, name: `${projectSlug() || 'shotref'}-${stamp()}.shotref` });
-  if (r.ok) { toast('Saved ' + (r.name || 'project'), null, 'ok'); autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
+  const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName() });
+  if (r.ok) { nameFromFile(); toast('Saved ' + (r.name || 'project'), null, 'ok'); autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
   else if (r.canceled) toast('Save cancelled');
   else toast("Couldn't save the project. Your changes are still here, so try again.", 5000, 'bad');
   return r;
@@ -6730,6 +6884,7 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
     const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] && !assets[id]).length;
     try {
       replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime); if (unsaved) platform.setDirty(true);
+      nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
     }
     catch (e) { console.error('ShotRef: could not open the project', e); toast(BAD_FILE, 4000, 'bad'); }
@@ -8858,8 +9013,9 @@ function guardUnsaved(go) {
     async () => { const r = await saveProject(false); if (r.ok) go(); }, 'Save', { label: "Don't save", cb: go });
 }
 /* alt = { label, cb } adds a middle button (used for "Don't save") */
-function confirmBox(title, text, cb, okLabel = 'OK', alt = null) {
+function confirmBox(title, text, cb, okLabel = 'OK', alt = null, noCancel = false) { /* noCancel: only the two choices (Esc still closes it, which changes nothing) */
   $('#cfTitle').textContent = title; $('#cfText').textContent = text; $('#cfOk').textContent = okLabel; cfCb = cb;
+  $('#mConfirm .btns [data-close]').style.display = noCancel ? 'none' : '';
   cfAltCb = alt && alt.cb; $('#cfAlt').textContent = alt ? alt.label : ''; $('#cfAlt').style.display = alt ? '' : 'none';
   openModal('mConfirm');
 }
@@ -8899,6 +9055,7 @@ function onDesktopMenu(cmd) {
   else if (cmd === 'save') saveProject(false);
   else if (cmd === 'save-as') saveProject(true);
   else if (cmd === 'recent') openRecent();
+  else if (cmd.startsWith('recent:')) openRecentById(cmd.slice(7));
   else if (cmd === 'export') goStep('export');
   else if (cmd === 'help') openModal('mHelp');
   else if (cmd === 'tour-basic') startTour('basic');
@@ -8995,7 +9152,7 @@ function buildSettings() {
         prefCheck('recentOn', 'Keep recent projects'),
         prefSelect('keepRecent', 'How many to keep', PREF_LISTS.keepRecent.map(v => [v, String(v)])),
         h('div', { class: 'btns', style: 'margin-top:6px' },
-          h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects'),
+          h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); syncRecentMenu([]); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects'),
           h('button', { onclick: () => { closeModal($('#mSettings')); openModal('mHelp'); } }, 'Open quick start')))),
     h('div', { class: 'btns', style: 'margin-top:4px' }, h('button', { onclick: resetPrefs }, 'Reset all settings')));
 }
@@ -10623,11 +10780,14 @@ async function saveRecentNow() {
   flushAutosave(); /* pending autosave first, and wait for its photo writes: recents must never crowd it out */
   const text = projectText();
   if (text.length > RECENT_MAX_TEXT) return false; /* too big for a list of copies */
-  const row = { id: recentId(), name: (state.meta && state.meta.name) || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), data: text };
+  /* file: the file it was last opened from or saved to ("Saved file" on its card; desktop: opening the card links to it again), dirty: unsaved changes */
+  const fname = platform.currentName(), file = fname ? { name: fname, ...(linkedFile() ? { path: platform.currentPath(), mtime: platform.currentMtime() } : {}) } : null;
+  const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), data: text, file, dirty: platform.isDirty() };
   await idb.queue;
   recentStats.writes++;
   let ok = await recentPut(row);
   if (!ok && isQuota(idb.lastErr)) { await recentTrim(); ok = await recentPut(row); } /* out of space: drop the oldest copies, once */
+  if (ok) syncRecentMenu(null, row);
   return !!ok;
 }
 /* put the row, then delete everything beyond the newest `keepRecent`, reading only keys (never the projects) */
@@ -10660,24 +10820,58 @@ async function renderRecent() {
   const g = $('#recentGrid'), note = $('#recNote'), rows = await recentRows();
   g.innerHTML = '';
   if (rows === null) { note.textContent = recentGone() + '. Use Save, then "Open a file…", instead.'; return; }
+  syncRecentMenu(rows);
   if (!rows.length) { note.textContent = 'No recent projects yet. Projects you work on appear here automatically.'; return; }
-  note.textContent = 'Recent projects are saved automatically ' + whereSaved() + '.';
+  note.textContent = 'Scenes marked "Not saved to a file" are kept only ' + whereSaved() + '. Save them to keep a copy.';
   rows.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   for (const r of rows) {
     const cur = r.id === recentId(), readable = (() => { try { normalizeProject(JSON.parse(r.data), projectDefaults()); return true; } catch (e) { return false; } })();
     const del = h('button', { class: 'del', title: 'Remove from recent projects', 'aria-label': 'Remove ' + String(r.name || 'project') + ' from recent projects', onclick: async e => { e.stopPropagation(); await recentTx('readwrite', st => { st.delete(r.id); return true; }); renderRecent(); } }, '×');
     const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (readable ? '' : ' bad'), role: 'button', tabindex: 0, 'data-id': String(r.id), onclick: () => openRecentRow(r, readable, cur) },
       typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : h('div', { class: 'noimg' }),
-      h('b', null, String(r.name || 'Untitled scene')), h('small', null, !readable ? "Can't be opened here" : cur ? 'Open now' : typeof r.updated === 'number' ? agoText(r.updated) : ''), del);
+      h('b', null, String(r.name || 'Untitled scene')), h('small', null, !readable ? "Can't be opened here" : [recentKind(r), cur ? 'Open now' : typeof r.updated === 'number' ? agoText(r.updated) : ''].filter(Boolean).join(' · ')), del);
     card.addEventListener('keydown', e => { if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); card.click(); } });
     g.append(card);
   }
 }
-function openRecentRow(r, readable, cur) {
+const recentFile = r => r && r.file && typeof r.file === 'object' && typeof r.file.name === 'string' && r.file.name ? r.file : null;
+const recentKind = r => recentFile(r) ? 'Saved file' : 'Not saved to a file';
+async function openRecentRow(r, readable, cur) {
+  const f0 = recentFile(r);
+  let unread = false;
+  if (!cur && platform.kind === 'desktop' && f0 && typeof f0.path === 'string' && r.dirty === false) {
+    /* a saved file opens as it is on disk now (it may have changed since); if it can't be read (moved, deleted), the kept copy opens
+       as unsaved, so Save asks where to put it */
+    closeModal($('#mRecent'));
+    if (await platform.openPath(f0.path)) return;
+    unread = true;
+  }
   if (!readable) { toast("This project can't be opened here (damaged, or made by a newer ShotRef). It stays in the list until you remove it.", 5000, 'bad'); return; }
   closeModal($('#mRecent'));
   if (cur) return;
-  loadProjectText(r.data, undefined, false, platform.kind === 'desktop'); /* a copy kept inside the app has no file: on the desktop it counts as unsaved, so Save asks where to put it */
+  /* a saved file's copy opens linked to that file again (Save writes there only while the file is unchanged on disk, else asks where);
+     a copy that never had a file counts as unsaved on the desktop, so Save asks where to put it */
+  const f = recentFile(r), file = f ? { name: f.name, path: platform.kind === 'desktop' && typeof f.path === 'string' && !unread ? f.path : undefined, mtime: typeof f.mtime === 'number' ? f.mtime : undefined } : undefined;
+  loadProjectText(r.data, file, false, platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false));
+}
+/* File > Open recent on the desktop: the same list as the Recent projects window, newest first (names only). rows: the whole list as
+   read; put: the one row just written. The names are kept here, so a write doesn't read every stored project back */
+let recentMenu = null;
+async function syncRecentMenu(rows, put) {
+  if (platform.kind !== 'desktop') return;
+  const slim = r => ({ id: String(r.id), name: String(r.name || 'Untitled scene'), updated: r.updated || 0 });
+  if (rows) recentMenu = rows.filter(r => r && r.id != null).map(slim);
+  else if (!recentMenu) recentMenu = ((await recentRows()) || []).filter(r => r && r.id != null).map(slim);
+  if (put) recentMenu = [slim(put), ...recentMenu.filter(r => r.id !== String(put.id))];
+  recentMenu.sort((a, b) => b.updated - a.updated); recentMenu = recentMenu.slice(0, pref('keepRecent'));
+  platform.setRecentMenu(recentMenu.map(r => ({ id: r.id, name: r.name })));
+}
+/* a project picked from File > Open recent */
+async function openRecentById(id) {
+  const rows = await recentRows(), r = (rows || []).find(x => String(x.id) === id);
+  if (!r) { syncRecentMenu(rows); openRecent(); return; } /* gone meanwhile: show the list */
+  let readable = true; try { normalizeProject(JSON.parse(r.data), projectDefaults()); } catch (e) { readable = false; }
+  openRecentRow(r, readable, r.id === recentId());
 }
 /* Open: the recent projects (web, claude.ai); the desktop app keeps its own native dialog (File > Recent projects shows the list) */
 const openProjectUI = () => platform.kind === 'desktop' ? openDialog() : openRecent();
@@ -10687,7 +10881,7 @@ function syncTopUI() {
   $('#inDur').value = state.settings.duration; $('#inFps').value = String(state.settings.fps);
   $$('#lenSet [data-len]').forEach(b => b.classList.toggle('on', +b.dataset.len === state.settings.duration));
   $$('#feelBar button').forEach(b => b.classList.toggle('on', b.dataset.feel === (state.camera.feel || 'gentle')));
-  const pn = $('#projName'); if (document.activeElement !== pn) pn.value = (state.meta && state.meta.name) || '';
+  const pn = $('#projName'); if (document.activeElement !== pn && !renaming) pn.value = sceneName();
   $('#bTake').textContent = activeTakeName();
   syncOptBar();
   $('#bLoop').classList.toggle('on', !!state.settings.loop);
@@ -10719,13 +10913,8 @@ function wire() {
   scrubOn($('#rulerLane'), true); /* the time ruler moves the playhead too, like the track rows */
   $('#bTracks').onclick = () => { tracksMode = tracksOpen() ? 'closed' : 'open'; syncTracks(); uiDirty = true; requestRender(); };
   const pn = $('#projName');
-  pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = (state.meta && state.meta.name) || ''; pn.blur(); } });
-  pn.addEventListener('change', () => {
-    const v = pn.value.trim().slice(0, 80), old = (state.meta && state.meta.name) || '';
-    if (v === old) { pn.value = old; return; }
-    if (!state.meta) state.meta = { id: uid(), name: '' };
-    state.meta.name = v; changed(true); pn.value = v;
-  });
+  pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = sceneName(); pn.blur(); } });
+  pn.addEventListener('change', () => renameProject(pn.value.trim().slice(0, 80)));
   $$('#lenSet [data-len]').forEach(b => b.onclick = () => setDuration(+b.dataset.len));
   $$('#feelBar button').forEach(b => { b.onclick = () => { state.camera.feel = b.dataset.feel; changed(true, true); syncTopUI(); }; peekHover(b, 'feel', b.dataset.feel); });
   $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = () => rec ? stopRecord() : startRecord();
@@ -10737,7 +10926,7 @@ function wire() {
   $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(copyName || outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
-  $('#bFocus').onclick = focusSel;
+  $('#bFocus').onclick = focusSel; $('#bHome').onclick = resetView;
   $('#bCamHere').onclick = camToEditorView;
   $('#bPip').onclick = () => { pipOn = !pipOn; syncTopUI(); };
   $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
@@ -10853,6 +11042,12 @@ function wire() {
       select('camera'); setTime(k.t);
       const cur = camToWorld(k.p, k.t), g = planeHit(rc, cur[1]);
       drag = { kind: 'ck', id: 'camera', i: +hit.id.slice(3), cur, ox: g ? g.x - cur[0] : 0, oz: g ? g.z - cur[2] : 0, items: [] }; ckHot = drag.i;
+    } else if (hit.id.startsWith('op:')) {
+      /* a point of the selected person's walk: drag along the floor; a turn's held point (the same place twice) moves as one */
+      const o = getObj(selected), i = +hit.id.slice(3), k = o && o.keys[i]; if (!k || !opHandles(o)) return;
+      const wp = keyWorld(o, k), g = planeHit(rc, wp.p[1]);
+      const twins = o.keys.map((q, j) => j).filter(j => Math.abs(j - i) === 1 && Math.hypot(o.keys[j].p[0] - k.p[0], o.keys[j].p[1] - k.p[1], o.keys[j].p[2] - k.p[2]) < 1e-4);
+      drag = { kind: 'op', id: o.id, i, twins, y: wp.p[1], ox: g ? g.x - wp.p[0] : 0, oz: g ? g.z - wp.p[2] : 0, items: [] }; opHot = i; canvasTipHide();
     } else if (hit.id === 'pwall') {
       if (!setAt) return;
       drag = { kind: 'pwall', id: 'pwall', items: [] };
@@ -10928,6 +11123,13 @@ function wire() {
         showModeBar('Camera point at ' + k.t.toFixed(2) + ' s · ' + d[1].toFixed(2) + ' m high' + (view !== 'top' ? ' · hold Alt to raise or lower' : ''), []);
         return;
       }
+      if (drag.kind === 'op') {
+        const o = getObj(drag.id), g = o && planeHit(rc, drag.y); if (!g) return;
+        const x = snapV(g.x - drag.ox), z = snapV(g.z - drag.oz);
+        for (const j of [drag.i, ...drag.twins]) { const q = o.keys[j]; if (!q) continue; const wp = keyWorld(o, q); q.p = toLocalPose(o, { p: [x, wp.p[1], z], r: wp.r, s: wp.s }, q.t).p.map(r4); }
+        changed(false, true);
+        return;
+      }
       if (drag.kind === 'pwall') { dragPhotoWall(rc); return; }
       if (drag.kind === 'sun') {
         const s = state.settings, c = sun.target.position, u = new THREE.Vector3();
@@ -10999,12 +11201,13 @@ function wire() {
     if (!e.buttons && !focusPick && !camPane() && performance.now() - hoverT > 50) {
       hoverT = performance.now();
       const rc = rayFromEvent(e), hit = rc && !gizmo.axis && pickAt(rc);
-      canvas.style.cursor = hit ? (hit.id === 'ring' ? 'ew-resize' : hit.id === 'lift' ? 'ns-resize' : hit.id === 'sun' || hit.id === 'pwall' || hit.id.startsWith('ck:') ? 'move' : hit.id === 'cpath' ? 'pointer' : (getObj(hit.id) || {}).locked ? '' : 'grab') : '';
+      canvas.style.cursor = hit ? (hit.id === 'ring' ? 'ew-resize' : hit.id === 'lift' ? 'ns-resize' : hit.id === 'sun' || hit.id === 'pwall' || hit.id.startsWith('ck:') || hit.id.startsWith('op:') ? 'move' : hit.id === 'cpath' ? 'pointer' : (getObj(hit.id) || {}).locked ? '' : 'grab') : '';
+      if (hit && hit.id.startsWith('op:')) tipAtPointer(e.clientX, e.clientY, 'Drag to move this point'); else canvasTipHide();
     }
   });
   /* a drag ends on mouse-up, or when the browser cuts it off (pointercancel, lost capture): either way it is saved (K2) */
   const endDrag = e => {
-    const d = drag; drag = null; dragActive = false; syncControls(); canvas.style.cursor = ''; sunDragging = false; ckHot = -1;
+    const d = drag; drag = null; dragActive = false; syncControls(); canvas.style.cursor = ''; sunDragging = false; ckHot = -1; opHot = -1;
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { }
     if (/^(Release|On top|Raised|Camera point at|Sun:|Photo wall:)|above the floor$/.test($('#modeBar').textContent)) hideModeBar();
     /* a click that did not drag narrows the selection to what was clicked (its group, or just it with Alt) */
@@ -11163,7 +11366,7 @@ function wire() {
     if (rec && k === 'r' && !e.altKey) { if (!e.repeat) stopRecord(); return; } /* R again stops */
     if (rec && k !== ' ') return;
     /* Still mode has no time: play, key, start, end and the frame steps do nothing */
-    if (isStill() && (k === ' ' || (k === 'r' && !preciseOn()) || k === 'k' || k === 'home' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
+    if (isStill() && (k === ' ' || (k === 'r' && !preciseOn()) || k === 'k' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
     if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); }
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
@@ -11177,7 +11380,7 @@ function wire() {
     else if (k === 'p') { if (isStill()) savePicture(picOnScreen()); else exportPNG(T); }
     else if (k === 'delete' || k === 'backspace') { if (keySel.length) { e.preventDefault(); removeSelectedKeys(); } else deleteSel(); } /* picked keys go; the selected item is only deleted when no key is picked */
     else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else if (keySel.length) clearKeySel(); else select(null); }
-    else if (k === 'home') setTime(0);
+    else if (k === 'home') resetView(); /* the view toolbar's Reset view (the ⏮ button goes to the start) */
     else if (k === 'end') setTime(lastT());
     else if (k === 'arrowright' || k === '.') { e.preventDefault(); setTime(clamp(snapT(T + (e.shiftKey ? 10 : 1) / state.settings.fps), 0, lastT())); }
     else if (k === 'arrowleft' || k === ',') { e.preventDefault(); setTime(clamp(snapT(T - (e.shiftKey ? 10 : 1) / state.settings.fps), 0, lastT())); }
@@ -11193,6 +11396,32 @@ function wire() {
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup']) window.addEventListener(ev, pokeRender, { capture: true, passive: true });
 }
 
+/* The start message after the last session came back. Desktop: unsaved changes restored mean ShotRef closed without being asked (a crash
+   or power cut: a normal close asks Save / Don't save first), so it asks Keep changes / Discard; a saved project still linked to its file
+   says "Opened Cafe meeting.". Otherwise (and always on the web) "Restored your last session". */
+function sayRestored(file, wasDirty) {
+  const nm = file ? (linkedFile() && platform.currentPath() === file.path ? sceneName() : fileBase(file.name)) : '';
+  if (platform.kind === 'desktop' && wasDirty && platform.isDirty() && !practicing) {
+    confirmBox('Recover unsaved changes?', nm ? 'ShotRef closed before your last changes to ' + nm + ' were saved.' : 'ShotRef closed before this scene was saved.',
+      () => { }, 'Keep changes', { label: 'Discard', cb: () => discardRecovered(file) }, true);
+    return;
+  }
+  if (file && linkedFile() && platform.currentPath() === file.path) toast('Opened ' + nm + '.');
+  else toast('Restored your last session');
+}
+/* Discard after a crash: the saved file comes back as it is on disk (never-saved scene: a fresh start, as on a first run) */
+async function discardRecovered(file) {
+  if (practicing) return endPracticeFirst(() => discardRecovered(file));
+  if (file && file.path) {
+    platform.setDirty(false); /* (so opening it doesn't ask to save the changes being discarded) */
+    if (await platform.openPath(file.path)) return;
+    platform.setDirty(true);
+    toast("Couldn't open " + fileBase(file.name) + ". Your recovered changes are still here.", 6000, 'bad'); return; /* PROVISIONAL wording */
+  }
+  platform.setDirty(false);
+  try { replaceProject(buildState(seedScene), {}, null, true, true); platform.setDirty(false); autosave(); }
+  catch (e) { console.error('ShotRef: could not start a fresh scene', e); }
+}
 /* asset ids a (maybe cut-off) autosave text lists */
 function brokenAssetIds(raw) {
   if (!raw) return [];
@@ -11264,7 +11493,6 @@ async function boot() {
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */
   try { for (const id of brokenAssetIds(localStorage.getItem(AUTOSAVE_KEY + '.broken'))) idb.keep.add(id); } catch (e) { }
   const want = restored ? [...usedAssetIds(state)].filter(id => !assets[id]) : [];
-  if (restored && !want.length) toast('Restored your last session');
   idbLoad(want).then(got => {
     const n = Object.keys(got).length;
     if (n) {
@@ -11285,12 +11513,13 @@ async function boot() {
       const d = platform.isDirty(); platform.setCurrent(restoredFile.name, restoredFile.path, typeof restoredFile.mtime === 'number' ? restoredFile.mtime : null); platform.setDirty(d);
     }
     if (missing > 0) toast(missing === 1 ? "1 photo or model couldn't be restored. Open your saved project file to get them back." : missing + " photos or models couldn't be restored. Open your saved project file to get them back.", 6000, 'bad');
-    else if (want.length) toast('Restored your last session');
+    else if (restored && platform.getDoc() === bootDoc && !launchFile) sayRestored(restoredFile, wasDirty); /* after the link to the file is back: "Opened Cafe meeting." (not when a file opened at launch is on screen instead) */
   }).catch(e => console.error('ShotRef: could not restore photos and models', e)).finally(() => {
     autosaveReady = true;
     if (autosaveWaiting) { autosaveWaiting = false; writeAutosave(); }
   });
   if (!pref('autosave')) clearAutosave(); /* off: an autosave left from before is not kept either */
+  setTimeout(() => syncRecentMenu().catch(e => console.error('ShotRef: recent menu', e)), 1500); /* File > Open recent */
   window.addEventListener('storage', onTabMessage); tabSay('hello'); /* another ShotRef tab (A5) */
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
@@ -11350,7 +11579,7 @@ async function boot() {
     joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
-    drawPath: (id, pts, fit = false) => { const o = getObj(id), c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
+    drawPath: (id, pts, fit = false, mode) => { const o = getObj(id); if (mode === 'new') setTime(0); const c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null, mode: o.type === 'person' ? mode : undefined }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
     evalLocal: (id, t) => evalLocal(getObj(id), t),
     walkToMark: (id, markId, arrive) => walkToMark(getObj(id), markId, arrive),
     /* the drawn person's gait at the time last applied: phase (radians), stride (m), speed (m/s in their own size), planted feet; null when not walking or running */

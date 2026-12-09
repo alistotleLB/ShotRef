@@ -32,8 +32,9 @@ async function launch(args = [], opts = {}) {
   return { app, page, errors, userData };
 }
 /* a File menu item as a Windows user uses it: the application menu's item (the page has no File button on the desktop) */
-const FILE_LABELS = { new: 'New', open: 'Open…', save: 'Save', saveas: 'Save as…', recent: 'Browse recent projects…', export: 'Export…' };
-const fileCmd = (app, cmd) => app.evaluate(({ Menu }, l) => { Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === l).click(); }, FILE_LABELS[cmd]);
+const FILE_LABELS = { new: 'New', open: 'Open…', save: 'Save', saveas: 'Save as…', recent: ['Open recent', 'More…'], export: 'Export…' };
+/* a label, or [submenu, item] for one inside a submenu */
+const fileCmd = (app, cmd) => app.evaluate(({ Menu }, l) => { let m = Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu; for (const x of [].concat(l).slice(0, -1)) m = m.items.find(i => i.label === x).submenu; m.items.find(i => i.label === [].concat(l).pop()).click(); }, FILE_LABELS[cmd]);
 /* stub the native dialogs: each call takes the next answer from the queue and counts calls */
 async function stubDialogs(app, saveAnswers, openAnswers = []) {
   await app.evaluate(({ dialog }, [s, o]) => {
@@ -684,11 +685,13 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('the Windows File menu offers Open recent file, Browse recent projects… and Export…, and each one works', async () => {
+  await check('the Windows File menu offers one Open recent list (ending in More…) and Export…, and each one works', async () => {
     const { app, page } = await launch();
     const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.map(i => i.label));
-    ok(labels.includes('Open recent file') && labels.includes('Browse recent projects…') && labels.includes('Export…'), 'File menu: ' + labels.join(' | '));
-    ok(!labels.includes('Open recent') && !labels.includes('Recent projects…'), 'the two old look-alike names are back: ' + labels.join(' | '));
+    ok(labels.includes('Open recent') && labels.includes('Export…'), 'File menu: ' + labels.join(' | '));
+    ok(!labels.includes('Open recent file') && !labels.includes('Browse recent projects…'), 'the two old recent lists are back: ' + labels.join(' | '));
+    const sub = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.map(i => i.label));
+    ok(sub[sub.length - 1] === 'More…', 'Open recent does not end in More…: ' + sub.join(' | '));
     await fileCmd(app, 'recent');
     await page.waitForSelector('#mRecent:not(.hidden)', { timeout: 5000 });
     ok(!/browser/.test(await page.textContent('#recNote')), 'the Recent projects note still says browser');
@@ -1404,6 +1407,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
     ({ app, page, errors } = await launch([], { userData }));
     await sleep(500);
+    /* the kill left unsaved changes: the crash box asks first (Keep changes) */
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 }).then(() => page.click('#cfOk')).catch(() => {});
     const again = await page.evaluate(() => window.__shotref.ai.memory.list('person').map(n => n.text));
     ok(JSON.stringify(again) === '["Likes slow push-ins, never handheld"]', 'the notes about you come back at the next start: ' + JSON.stringify(again));
     /* off, then Forget everything (ShotRef's own dialog) */
@@ -1421,6 +1426,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     /* a damaged file is set aside, memory is off, and the person is told */
     fs.writeFileSync(memFile, '{"on":true,"notes":[{"id":"p1","text":"Likes');
     ({ app, page, errors } = await launch([], { userData }));
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 }).then(() => page.click('#cfOk')).catch(() => {});
     await app.evaluate(AI_STUB, {});
     await openChat(page);
     await page.locator('#assistant .aiTabs [role=tab]:has-text("Memory")').click();
@@ -1668,6 +1674,42 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const m = await objCount(fourth.page);
     ok(m !== n + 2, "Don't save: the discarded change came back (" + m + ' items)');
     await kill(fourth.app);
+  });
+
+  await check('UX 1.13 batch 1: Save as suggests the scene name, renaming renames the file, File > Open recent lists it, and a crash asks Recover unsaved changes?', async () => {
+    const userData = path.join(tmp, 'names-profile'), dir = path.join(tmp, 'names'); fs.mkdirSync(dir, { recursive: true });
+    const first = await launch([], { userData });
+    await first.app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async (...a) => { globalThis.__sug = String(a[a.length - 1].defaultPath).split(/[\\/]/).pop(); return { canceled: false, filePath: f }; }; }, path.join(dir, 'Cafe meeting.shotref'));
+    await first.page.fill('#projName', 'Cafe meeting'); await first.page.press('#projName', 'Enter');
+    await first.page.evaluate(() => window.__edit());
+    await fileCmd(first.app, 'saveas');
+    await first.page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    ok(await first.app.evaluate(() => globalThis.__sug) === 'Cafe meeting.shotref', 'Save as suggested ' + await first.app.evaluate(() => globalThis.__sug));
+    await first.page.fill('#projName', 'Rooftop'); await first.page.press('#projName', 'Enter');
+    await first.page.waitForFunction(() => /Rooftop\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 });
+    ok(fs.existsSync(path.join(dir, 'Rooftop.shotref')) && !fs.existsSync(path.join(dir, 'Cafe meeting.shotref')), 'the file was not renamed: ' + fs.readdirSync(dir).join(', '));
+    ok(await first.page.textContent('#toast') === 'Renamed to Rooftop.shotref', 'message: ' + await first.page.textContent('#toast'));
+    const recentLabels = () => first.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.map(i => i.label));
+    for (let i = 0; i < 40 && !(await recentLabels()).includes('Rooftop'); i++) await sleep(200);
+    ok((await recentLabels()).includes('Rooftop'), 'File > Open recent: ' + (await recentLabels()).join(' | '));
+    const n = await objCount(first.page);
+    await first.page.evaluate(() => window.__edit());
+    await first.page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).dirty === true; } catch (e) { return false; } }, null, { timeout: 8000 });
+    await sleep(300); await kill(first.app);
+    const second = await launch([], { userData });
+    await second.page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 10000 });
+    const box = await second.page.evaluate(() => [document.querySelector('#cfTitle').textContent, document.querySelector('#cfText').textContent]);
+    ok(box[0] === 'Recover unsaved changes?' && box[1] === 'ShotRef closed before your last changes to Rooftop were saved.', 'crash box: ' + box.join(' / '));
+    await second.page.click('#cfAlt');
+    await second.page.waitForFunction(k => window.__shotref.state.objects.length === k && !window.__shotref.docInfo().dirty, n, { timeout: 8000 });
+    ok(/Rooftop\.shotref$/.test(await second.page.evaluate(() => window.__shotref.docInfo().path || '')), 'Discard did not reopen the file');
+    await second.page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).dirty === false; } catch (e) { return false; } }, null, { timeout: 8000 });
+    await sleep(300); await kill(second.app);
+    const third = await launch([], { userData });
+    await third.page.waitForFunction(() => document.querySelector('#toast').textContent === 'Opened Rooftop.', null, { timeout: 8000 }).catch(() => {});
+    ok(await third.page.textContent('#toast') === 'Opened Rooftop.', 'start message: ' + await third.page.textContent('#toast'));
+    ok(await third.page.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a clean restart asked about recovery');
+    await kill(third.app);
   });
 
   for (const a of apps) await kill(a);

@@ -12,9 +12,12 @@
  *                                            -> Promise<{ ok, name, path, mtime, canceled?, error? }> (mtime: the file's last-modified time;
  *                                            opts.mtime lets a project restored after a restart write to its recent file only while unchanged)
  *   openProject()                            native Open dialog -> Promise<{ text, name, path, mtime } | null>
+ *   renameProject(path, name, mtime)         renames that file in its folder (never over another) -> Promise<{ ok, name, path, mtime } | { ok:false, exists? }>
+ *   openPath(path)                           opens a file from the recent list again (as onOpenFile) -> Promise<boolean>
+ *   setRecentMenu([{ id, name }])            File > Open recent: the page's recent projects; a click sends the menu command 'recent:<id>'
  *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | null>
  *   setTitle(str)                            window title
- *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'recent' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
+ *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
  *   whatsNew(), checkUpdates()               desktop only: the main process shows What's new / runs a manual update check
  *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })
  *                                            -> { ok, message?: { content, stop_reason, stop_details }, error?, code? }; ai.cancel(id);
@@ -72,7 +75,7 @@ async function saveProject(text, opts = {}) {
   const name = opts.name || 'shotref.shotref', rev = cur.rev, doc = cur.doc;
   if (!desk) {
     const r = await saveBlob(name, new Blob([text], { type: 'application/json' }), { filters: [{ name: 'ShotRef project', extensions: ['shotref'] }] });
-    if (r.ok && cur.rev === rev && cur.doc === doc) cur.dirty = false;
+    if (r.ok && cur.doc === doc) { cur.name = r.name || name; docs[doc] = { ...docs[doc], name: cur.name }; if (cur.rev === rev) cur.dirty = false; } /* the recent list marks it "Saved file" */
     return r;
   }
   try {
@@ -84,6 +87,22 @@ async function saveProject(text, opts = {}) {
     }
     return r || { ok: false, error: 'no answer' };
   } catch (e) { console.error('ShotRef: could not save the project', e); return { ok: false, error: errText(e) }; }
+}
+
+/* Desktop: rename the open project's file in its folder (the top bar's name). -> { ok, name, path } | { ok:false, exists?, error? }
+   Like a save, it belongs to the document on screen when it started. */
+async function renameProject(newName) {
+  if (!desk || typeof desk.renameProject !== 'function' || !cur.path) return { ok: false, error: 'no file' };
+  const doc = cur.doc;
+  try {
+    const r = await desk.renameProject(cur.path, newName, cur.mtime);
+    if (r && r.ok) {
+      const mt = typeof r.mtime === 'number' ? r.mtime : null;
+      if (cur.doc === doc) { cur.name = r.name; cur.path = r.path; cur.mtime = mt; docs[doc] = { name: r.name, path: r.path, mtime: mt }; updateTitle(); }
+      else docs[doc] = { name: r.name, path: r.path, mtime: mt };
+    }
+    return r || { ok: false, error: 'no answer' };
+  } catch (e) { console.error('ShotRef: could not rename the file', e); return { ok: false, error: errText(e) }; }
 }
 
 /* Desktop: the native Open dialog. Web: opens the page's file picker (its change handler loads the file), so it answers null. */
@@ -141,7 +160,11 @@ const ai = {
 export const platform = {
   ai,
   kind, version: desk ? desk.version : null,
-  saveBlob, saveProject, openProject, pickFile,
+  saveBlob, saveProject, openProject, pickFile, renameProject,
+  /* desktop: open a file from the recent list again (the crash box's Discard); resolves false when it can't */
+  async openPath(p) { if (!desk || typeof desk.openPath !== 'function') return false; try { return !!(await desk.openPath(p)); } catch (e) { return false; } },
+  /* desktop: File > Open recent shows these ([{ id, name }], newest first) */
+  setRecentMenu(list) { if (desk && typeof desk.setRecentMenu === 'function') try { desk.setRecentMenu(list); } catch (e) { console.error('ShotRef: recent menu', e); } },
   currentName: () => cur.name,
   currentPath: () => cur.path,
   currentMtime: () => cur.mtime,

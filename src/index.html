@@ -191,6 +191,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .btns{display:flex;flex-wrap:wrap;gap:6px}
 .btns button{flex:1 1 auto}
 .note{font-size:12px;color:var(--mute);margin:8px 0 0}
+.note.late{color:var(--danger)}
 .keyline{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);margin-bottom:6px}
 .keyline .kdia{color:var(--acc)}
 .sval{width:62px;text-align:right;color:var(--ink2);font-variant-numeric:tabular-nums}
@@ -726,7 +727,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <header id="top">
     <div class="topL">
       <div class="brand" title="ShotRef"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><span class="name">Shot<span class="r">Ref</span></span> <small>Camera moves for AI video</small></div>
-      <input id="projName" type="text" placeholder="Untitled scene" aria-label="Project name" title="Project name (click to rename)" spellcheck="false" maxlength="80" autocomplete="off">
+      <input id="projName" type="text" placeholder="Untitled scene" aria-label="Project name" title="Rename" spellcheck="false" maxlength="80" autocomplete="off">
       <button id="bTake" class="menubtn" aria-haspopup="menu" title="Takes: alternative versions of this scene you can switch between and compare">Take 1</button>
       <button id="bFile" class="menubtn" aria-haspopup="menu" title="New, open, save and export">File</button>
       <div class="grp">
@@ -766,6 +767,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <span class="vsep" data-g2></span>
       <button id="bSnapGrid" class="ib" data-tip="Snap to 25 cm and 15°" aria-label="Snap to 25 cm and 15 degrees"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 12h16M12 4v16"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg></button>
       <button id="bFocus" class="ib" data-tip="Zoom to the selection (F)" aria-label="Zoom to the selection"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button id="bHome" class="ib" data-tip="Reset view (Home)" aria-label="Reset view"><svg viewBox="0 0 24 24"><path d="M3 11.5L12 4l9 7.5M5.5 9.5V20h13V9.5"/></svg></button>
       <button id="bGrid" class="ib" data-tip="Grid" aria-label="Grid"><svg viewBox="0 0 24 24"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg></button>
       <button id="bPip" class="ib" data-tip="Camera preview in the corner" aria-label="Camera preview in the corner"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor"/></svg></button>
       <button id="bCamHere" class="ib" data-tip="Put the shot camera where you are looking now" aria-label="Put the shot camera where you are looking now"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="12" height="9" rx="2"/><path d="M15 11l5-3v9l-5-3M7 4l2 3 2-3"/></svg></button>
@@ -833,7 +835,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div id="tlBar">
       <div class="tlc">
       <div class="tp">
-        <button id="bStart" title="Go to start (Home)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14"/><path d="M19 5l-10 7 10 7z"/></svg></button>
+        <button id="bStart" title="Go to start"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14"/><path d="M19 5l-10 7 10 7z"/></svg></button>
         <button id="bPrevKey" title="Previous key"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l3 3-3 3-3-3z"/><path d="M20 5l-8 7 8 7z"/></svg></button>
         <button id="bPlay" title="Play / pause (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fl" d="M7 4.5l12 7.5-12 7.5z"/></svg></button>
         <button id="bNextKey" title="Next key"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l8 7-8 7z"/><path d="M18 9l3 3-3 3-3-3z"/></svg></button>
@@ -971,7 +973,8 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div><span class="kbd">W</span> <span class="kbd">E</span> <span class="kbd">R</span></div><div>Move / Rotate / Scale arrows while Precise move is on (Advanced mode, selection toolbar)</div>
     <div><span class="kbd">K</span></div><div>Add key for the selection (camera in Camera view)</div>
     <div><span class="kbd">←</span> <span class="kbd">→</span></div><div>Step one frame (Shift: 10 frames)</div>
-    <div><span class="kbd">Home</span> <span class="kbd">End</span></div><div>Go to start / end</div>
+    <div><span class="kbd">Home</span></div><div>Reset view</div>
+    <div><span class="kbd">End</span></div><div>Go to end</div>
     <div><span class="kbd">F</span></div><div>Zoom the view to the selection</div>
     <div>Right-click</div><div>Menu for what is under the pointer (the floor, a person, a prop, a mark, the camera)</div>
     <div>Double-click</div><div>Focus the lens on what you clicked (turns depth of field on). Double-click something else later to pull focus.</div>
