@@ -27,16 +27,15 @@ async function launch() {
   const app = await electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT, '--user-data-dir=' + userData], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1' } });
   const page = await app.firstWindow();
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 });
-  await page.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
   await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.unmaximize(); w.setContentSize(1600, 900); });
   await sleep(800);
-  console.log('tour shown:', await page.evaluate(() => !document.querySelector('#mTour').classList.contains('hidden')), 'start cards:', await page.evaluate(() => document.querySelectorAll('#startGrid .card').length));
-  await page.evaluate(() => document.querySelector('#tourNo').click()); await sleep(600);
+  console.log('start screen shown:', await page.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden')), 'start cards:', await page.evaluate(() => document.querySelectorAll('#startGrid .card').length));
   if (!ONLY || ONLY.includes('01')) {
     await page.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 6, null, { timeout: 15000 }).catch(() => console.log('starter pictures did not arrive'));
     await page.screenshot({ path: path.join(OUT, '01-start-a-shot.png') }); console.log('saved 01');
   }
-  await page.evaluate(() => { document.querySelector('#mStart').classList.add('hidden'); });
+  await page.evaluate(() => { document.querySelector('#mStart').classList.add('hidden'); }); /* hidden by hand: no guide starts */
   return { app, page };
 }
 const snap = async (page, name) => { await sleep(900); await page.screenshot({ path: path.join(OUT, name + '.png') }); console.log('saved', name); };

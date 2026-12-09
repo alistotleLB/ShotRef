@@ -24,9 +24,9 @@ async function launch(args = [], opts = {}) {
   page.on('pageerror', e => errors.push(String(e)));
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 });
   page.setDefaultTimeout(8000);
-  if (!opts.raw) { /* first launch asks about the tour, then opens the starter sets: hide the question so clicks reach the page */
-    await page.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
-    await page.evaluate(() => { document.querySelector('#mTour').classList.add('hidden'); document.querySelector('#mStart').classList.add('hidden'); });
+  if (!opts.raw) { /* first launch opens the start screen: hide it (no guide follows) so clicks reach the page */
+    await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
+    await page.evaluate(() => { document.querySelector('#mStart').classList.add('hidden'); });
   }
   await page.evaluate(() => { window.__edit = () => { window.__shotref.addObject('box'); window.__shotref.changed(true); }; });
   return { app, page, errors, userData };
@@ -222,7 +222,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('import dialog remembers its own folder; Help > Quick start opens the page guide', async () => {
+  await check('import dialog remembers its own folder; Help > How do I… opens the Help window', async () => {
     const { app, page, userData } = await launch();
     const f = path.join(tmp, 'pic.png');
     fs.writeFileSync(f, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'));
@@ -230,15 +230,16 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const r = await page.evaluate(async () => { const x = await window.shotrefDesktop.pickFile('import', [{ name: 'Images', extensions: ['png'] }]); return x && [x.name, x.type, x.data.byteLength]; });
     ok(r && r[0] === 'pic.png' && r[1] === 'image/png' && r[2] > 10, 'pickFile: ' + JSON.stringify(r));
     ok(JSON.parse(fs.readFileSync(path.join(userData, 'shotref-settings.json'), 'utf8')).folders.import === tmp, 'import folder not remembered');
-    await app.evaluate(({ Menu }) => { const help = Menu.getApplicationMenu().items.find(i => i.label === 'Help'); help.submenu.items.find(i => i.label === 'Quick start').click(); });
+    await app.evaluate(({ Menu }) => { const help = Menu.getApplicationMenu().items.find(i => i.label === 'Help'); help.submenu.items.find(i => i.label === 'How do I…').click(); });
     await page.waitForSelector('#mHelp:not(.hidden)', { timeout: 5000 });
+    ok(await page.evaluate(() => !document.querySelector('#helpHow').hidden), 'Help did not open on How do I…');
     await kill(app);
   });
 
   await check('Help menu has the two tour items and they reach the page', async () => {
     const { app, page } = await launch();
     const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.map(i => i.label));
-    const qs = labels.indexOf('Quick start');
+    const qs = labels.indexOf('How do I…');
     ok(qs >= 0 && labels[qs + 1] === 'Take the quick tour' && labels[qs + 2] === 'Try it hands-on', 'Help menu: ' + labels.join(' | '));
     /* the hands-on tour is switched off for now: its item stays in the template but is hidden */
     const handsVisible = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === 'Try it hands-on').visible);
@@ -729,13 +730,25 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('the first-run tour question and the end-of-tour words say "Help menu" on the Windows app', async () => {
+  await check('the first run shows only the start screen, and the end-of-tour words say "Help menu" on the Windows app', async () => {
     const { app, page } = await launch([], { raw: true });
-    await page.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 8000 });
-    const t = await page.evaluate(() => ({ q: document.querySelector('#mTourP').textContent, stops: JSON.stringify(window.__shotref.basicStops()) }));
-    /* the demo stays in the gear menu, the tour in the Help menu */
-    ok(/demo stays under the gear button/.test(t.q) && /tour in the Help menu/.test(t.q), 'first-run question: ' + t.q);
+    await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 8000 });
+    const t = await page.evaluate(() => ({ h: document.querySelector('#mStartT').textContent, links: [...document.querySelectorAll('#stFirst button')].map(b => b.textContent), open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), stops: JSON.stringify(window.__shotref.basicStops()) }));
+    ok(t.h === 'Make a reference clip for your AI video' && t.links.join() === 'Watch a 30-second demo first,Open a project' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
     ok(/Help menu/.test(t.stops) && !/gear button, top right, whenever/.test(t.stops), 'end of tour: ' + t.stops);
+    await kill(app);
+  });
+
+  await check('Help, How do I…: Save and reopen my work opens the File menu', async () => {
+    const { app, page } = await launch();
+    await app.evaluate(({ Menu }) => { const f = Menu.getApplicationMenu().items.find(i => i.label === 'File'); global.__fileMenuPops = 0; const pop = f.submenu.popup.bind(f.submenu); f.submenu.popup = o => { global.__fileMenuPops++; global.__fileMenuWin = !!(o && o.window); }; });
+    await page.evaluate(() => window.__shotref.tour.openHelp());
+    await page.waitForSelector('#mHelp:not(.hidden)', { timeout: 5000 });
+    await page.click('#howList [data-how=save]');
+    await page.waitForTimeout(300);
+    const r = await app.evaluate(() => ({ n: global.__fileMenuPops, win: global.__fileMenuWin }));
+    ok(r.n === 1 && r.win, 'the File menu did not open: ' + JSON.stringify(r));
+    ok(await page.evaluate(() => document.querySelector('#mHelp').classList.contains('hidden') && !window.__shotref.tour.active()), 'Help stayed open, or a pointer shows with no button to point at');
     await kill(app);
   });
 

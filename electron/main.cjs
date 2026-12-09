@@ -183,6 +183,11 @@ ipcMain.handle('shotref:open-path', async (e, file) => {
 });
 /* File > Open recent lists the page's own recent projects (one list, with the Recent projects window): [{ id, name }], newest first */
 let pageRecent = [];
+/* Help, How do I... "Save and reopen my work": the File menu opens under its own title, the control the answer is in */
+ipcMain.on('shotref:file-menu', e => {
+  const m = Menu.getApplicationMenu(), f = m && m.items.find(i => i.label === 'File');
+  if (f && f.submenu && win && !win.isDestroyed() && e.sender === win.webContents) f.submenu.popup({ window: win, x: 0, y: 0 });
+});
 ipcMain.on('shotref:recent-menu', (e, list) => {
   pageRecent = Array.isArray(list) ? list.filter(r => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 50).map(r => ({ id: r.id.slice(0, 80), name: r.name.slice(0, 80) })) : [];
   buildMenu();
@@ -292,7 +297,7 @@ function buildMenu() {
       { label: 'Exit', click: () => { if (win && !win.isDestroyed()) win.close(); else app.quit(); } },
     ] },
     { label: 'Help', submenu: [
-      { label: 'Quick start', click: () => send('shotref:menu', 'help') },
+      { label: 'How do I…', click: () => send('shotref:menu', 'help') }, /* the Help window, on its How do I... tab (TOUR_COPY.howTo.tab) */
       /* the same two labels as TOUR_COPY.menu in src/tour-copy.js (this file cannot import the page's ES module) */
       { label: 'Take the quick tour', click: () => send('shotref:menu', 'tour-basic') },
       /* the hands-on tour is switched off for now (see handsTourOn in src/main.js): set HANDS_TOUR to true here as well to bring it back */

@@ -35,7 +35,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t }): aiPinned (set at ask, cleared when it ends),
  *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
  *                                aiSwapped: the person's shot set aside while aiOnShot has the answer's in place. aiLastPin: the last answer's (aiPinned)
- * tourHandle, tourAsk              the running tour's handle (null when none), and the first-run question is open: runStops, startTour, tourFromDialog, closeModal
+ * tourHandle, startFirst           the running tour's handle (null when none), and the first-run start screen is open (closing it starts the guide): runStops, startTour, openStarters, closeModal
  * focusPicks                     how many times the lens was focused (the hands-on tour waits for a new one): the focus pick, the menu
  * tourStill                      true while a quick tour that started in Still mode shows the Video screen: stateForSave() writes still: true then (set and cleared in startTour; replaceProject reads it)
  * demoQueued, demoWatching,      the car chase demo was just opened and starts playing after its first draw: openDemo, startDemoPlay (frame);
@@ -87,7 +87,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * peekRT, peekBuf, peekImg,      the hover preview's offscreen target, read-back pixels, example scene and pose stage (built once):
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
  * simple                         Simple/Advanced mode: setSimple (gear menu)
- * tracksMode                      timeline tracks opened or closed by hand (null = open only while something is keyed): #bTracks
+ * tracksMode, tracksAuto          timeline tracks opened or closed by hand (null = tracksAuto: open if the project had keys when it opened; an edit never changes it): #bTracks, boot, replaceProject
  * keyBoxRun                       the Shift-drag box being drawn on the timeline, or null (one at a time; renderTimeline, a release or a lost pointer ends it): keyBoxOn, endKeyBox
  * keySel                          the keys picked on the timeline, [{id, t}] (id is an object id or 'camera'; never saved, never in undo): toggleKeySel, keyBoxOn, clearKeySel (showState, loadShot, setDuration, setStill, enterPractice, syncTracks, Esc, a lane press, a retime drag), removeSelectedKeys
  * placing, pathMode, pathFit, rec  click-to-place, path drawing, path fit option, live recording: their start/commit/cancel functions
@@ -3758,7 +3758,7 @@ function frameSig() {
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - lastNow) / 1000); lastNow = now;
-  if (exporting) { wasExporting = true; peekHide(); return; } // the export owns the scene and the renderers until it finishes
+  if (exporting) { wasExporting = true; peekHide(); if (tourActive()) tourTick(); return; } // the export owns the scene and the renderers until it finishes (a tour only hides: the export window pauses it)
   if (wasExporting) { wasExporting = false; needsRender = true; followReset(); } /* the export stopped play and put the playhead back: that is not a Pause */
   syncFold(); /* before the draw: a fold or unfold re-sizes the 3D view in this same frame */
   if (tourActive()) tourTick();
@@ -3812,6 +3812,7 @@ const MOVES = [
   ['zoomIn', '⊕', 'Zoom in'], ['dollyZoom', '◎', 'Dolly zoom'], ['arcPush', '↗', 'Arc + push'], ['droneRise', '✈', 'Drone rise'], ['reveal', '◐', 'Reveal'],
 ];
 let moveAmt = 1;
+let moveRuns = 0, videoRuns = 0; /* camera moves picked (or Follow a person) and videos saved this session: the first-run guide's steps wait for them */
 /* Pure: works out the move without touching state. `from` (world-space pose) replaces the shot's own start and ignores subject, follow and mount. */
 function planMove(kind, amt, from) {
   const a = amt, start = from ? clone(from) : clone(evalCamRaw(T));
@@ -3861,8 +3862,8 @@ function planMove(kind, amt, from) {
 }
 function applyMove(kind) {
   const c = state.camera, plan = planMove(kind, moveAmt); clearKeySel(); /* the keys are replaced: a pick would land on whatever new key sits at that time */
-  if (!plan) { c.keys = []; c.base = clone(evalCamRaw(T)); changed(true, true); toast('Camera is now static'); return; }
-  c.keys = plan.keys; c.base = plan.base;
+  if (!plan) { const was = evalCam(T).p, raw = clone(evalCamRaw(T)); c.keys = []; c.base = raw; if (c.follow) { c.follow = false; c.base.p = camToLocal(was, T).map(r4); } changed(true, true); toast('Camera is now static'); return; } /* the camera stops where it is at the playhead; Static also stops a Follow a person */
+  c.keys = plan.keys; c.base = plan.base; moveRuns++;
   setTime(0);
   changed(true, true);
   toast((MOVES.find(m => m[0] === kind) || [, , kind])[2] + ' added. Press Space to play.');
@@ -3887,7 +3888,7 @@ canvas.addEventListener('webglcontextrestored', () => { peek.failed = false; });
 window.addEventListener('blur', () => peekHide());
 document.addEventListener('keydown', e => { if (e.key === 'Escape') peekHide(); }, true);
 document.addEventListener('scroll', e => { if (peek.open && e.target instanceof Element && e.target.closest('#right')) peekHide(); }, true);
-const peekOff = () => exporting || playing || !!rec || pilotActive || tourActive() || openModals().length > 0 || peek.failed || renderer.getContext().isContextLost();
+const peekOff = () => exporting || playing || !!rec || pilotActive || tourBusy() || openModals().length > 0 || peek.failed || renderer.getContext().isContextLost();
 /* runs fn with the plan as the camera's keys and base, then puts the real ones back */
 function withPlan(plan, fn) { const c = state.camera, k = c.keys, b = c.base; c.keys = plan.keys; c.base = plan.base; try { return fn(); } finally { c.keys = k; c.base = b; } }
 /* runs fn with another motion feel (none given: the shot's own), then puts the real one back, leaving no `feel` field if there was none */
@@ -4475,18 +4476,23 @@ function propsScene(p) {
   const s = state.settings;
   const set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
   const still = isStill();
-  /* an empty stage leads with what to do first */
+  /* nothing selected leads with what to do (UX 1.13); an empty stage then says what to do first */
+  p.append(sec('Nothing selected', h('p', { class: 'hint' }, 'Click a person or prop to change it. Add more from the left.')));
+  p.append(sec('Scene look', tileRow(Object.entries(ENV).map(([k, e]) => ({ key: 'env:' + k, label: e.label, title: e.label + ': sky and light', on: s.env === k, pick: () => pickEnv(k) })))));
   if (!state.objects.length) p.append(sec('Getting started', h('ol', { class: 'steps', style: 'font-size:12px;margin:0' },
     h('li', null, 'Add people and props from the left: click a tile, then click where it goes, or drag the tile onto the view.'),
     h('li', null, still ? 'Drag them on the floor, turn them with the orange ring.' : 'Drag them on the floor, turn them with the orange ring, draw walk paths.'),
     h('li', null, still ? 'Frame the shot: pick a shot size or a lens.' : 'Frame the shot: Set start, reframe, Set end. Or use a shot size or move.'),
     h('li', null, still ? 'Save your pictures.' : 'Export the video or frames.')),
-    h('button', { style: 'margin-top:8px', onclick: () => openModal('mHelp') }, 'Quick start and shortcuts')));
-  p.append(sec('Scene', h('p', { class: 'note', style: 'margin:0 0 8px' }, still ? 'Nothing selected. Click an object, or click Shot camera in the list.' : 'Nothing selected. Click an object, or click Shot camera in the list or the timeline.'),
-    tileRow(Object.entries(ENV).map(([k, e]) => ({ key: 'env:' + k, label: e.label, title: e.label + ': sky and light', on: s.env === k, pick: () => pickEnv(k) })))));
-  p.append(skySection(!simple));
+    h('button', { style: 'margin-top:8px', onclick: () => openHelp('tour') }, 'Quick start and shortcuts')));
   if (!state.objects.length) p.append(sec('Start from a set', h('p', { class: 'note', style: 'margin:0 0 6px' }, 'Ready-made layouts for common blocking situations.'),
     h('button', { style: 'width:100%', onclick: () => openStarters() }, 'Starter sets…')));
+  /* the weather and light detail, folded behind one row (pref sceneMore) */
+  const more = !!getPref('sceneMore', false);
+  p.append(h('button', { class: 'morerow', 'data-role': 'scene-more', 'aria-expanded': String(more), onclick: () => { setPref('sceneMore', !more); propsDirty = true; requestRender(); } },
+    h('span', null, 'More: sky, clouds, ground and sun'), h('span', { class: 'chev', 'aria-hidden': 'true' }, more ? '▾' : '▸')));
+  if (!more) return;
+  p.append(skySection(!simple));
   if (simple) {
     p.append(sec('Ground', check('Show ground', () => s.groundOn, v => set('groundOn', v)), check('Grid in editor', () => s.gridOn, v => { set('gridOn', v); syncTopUI(); }),
       h('p', { class: 'note' }, 'Sky colours and fog are in Advanced mode (gear menu, top right).')));
@@ -4523,8 +4529,9 @@ function describeShot(still = false) { /* still: the info pill over the picture 
   const ang = Math.asin(clamp(o.y, -1, 1)) * R2D;
   out.push(ang < -60 ? 'overhead' : ang < -14 ? 'high angle' : ang > 12 || (cs.p[1] < 0.8 && ang > 3) ? 'low angle' : 'eye level');
   if (Math.abs(cs.roll || 0) > 3) out.push('dutch angle');
-  const mv = detectMove().title.toLowerCase();
-  if (mv !== 'static camera' && !(still && isStill())) out.push(mv);
+  const mv = detectMove();
+  /* "Following Man 2 · truck right" */
+  if (mv.title !== 'Static camera' && !(still && isStill())) out.push(mv.follow ? ['Following ' + mv.follow, ...mv.moves.map(x => x.toLowerCase())].join(' · ') : mv.title.toLowerCase());
   return out.join(' · ');
 }
 /* names the camera move from its first and last key: dolly, truck, crane, orbit, pan, tilt, zoom, dolly zoom */
@@ -4556,7 +4563,8 @@ function detectMove() {
     }
   }
   const feel = (FEELS.find(f => f[0] === (c.feel || 'gentle')) || FEELS[1])[1].toLowerCase(); /* the Feel buttons' own words */
-  return { title: parts.slice(0, 3).join(' + '), sub: `${state.settings.duration.toFixed(1)} s · ${feel} · ${c.keys.length} key${c.keys.length === 1 ? '' : 's'}` };
+  const shown = parts.slice(0, 3);
+  return { follow: track ? subj.name : null, moves: shown.filter(x => !(track && x === 'Tracking ' + subj.name)), title: shown.join(' + '), sub: `${state.settings.duration.toFixed(1)} s · ${feel} · ${c.keys.length} key${c.keys.length === 1 ? '' : 's'}` };
 }
 /* the Start and End frames as small JPEG data: URLs (no blob: URLs: the claude.ai sandbox forbids them), cached until the scene or frame changes */
 let thumbCache = { key: '', s: '', e: '' };
@@ -4646,7 +4654,7 @@ function propsSun(p) {
   const s = state.settings;
   p.append(sec('Sun', h('p', { class: 'note', style: 'margin:0' }, 'Drag the sun in the 3D view, or use the controls below. It lights the whole scene.')));
   p.append(sunSection(!simple));
-  p.append(h('div', { class: 'btns', style: 'margin:2px 0 8px' }, h('button', { 'data-role': 'to-scene', title: 'Environment presets, sky colours and clouds', onclick: () => { if (view === 'camera') setView(lastWorkView); select(null); } }, 'Sky and clouds: Scene panel')));
+  p.append(h('div', { class: 'btns', style: 'margin:2px 0 8px' }, h('button', { 'data-role': 'to-scene', title: 'Environment presets, sky colours and clouds', onclick: () => { if (view === 'camera') setView(lastWorkView); setPref('sceneMore', true); select(null); } }, 'Sky and clouds: Scene panel')));
 }
 /* ---- the camera panel: Shot | Move | Lens ----
    One home per control: Aspect and the guides are above the picture in the camera view (#bAspect, #bGuides); Size and Render style are in the
@@ -4655,9 +4663,10 @@ const CAM_TABS = [['shot', 'Shot'], ['move', 'Move'], ['lens', 'Lens']];
 const GUIDES = [['thirds', 'Rule of thirds'], ['center', 'Centre cross'], ['safe', 'Safe areas'], ['none', 'None']];
 function propsCamera(p) {
   const c = state.camera, dof = ensureDof();
-  p.append(sec('Shot camera',
+  /* no "Back to editor" here: 1 Build does that (UX 1.13) */
+  p.append(sec('Shot camera', view === 'camera' ? null :
     h('div', { class: 'btns' },
-      h('button', { class: view === 'camera' ? 'quiet' : '', onclick: () => navView(view === 'camera' ? 'editor' : 'camera') }, view === 'camera' ? 'Back to editor' : 'Look through camera'),
+      h('button', { onclick: () => navView('camera') }, 'Look through camera'),
       view === 'editor' ? h('button', { onclick: camToEditorView, title: 'Place the camera where the editor view is' }, 'Camera to editor view') : null),
   ));
   /* Still mode has no Move tab: a remembered Move reads as Shot here, and the remembered choice itself is left alone */
@@ -4677,8 +4686,8 @@ function propsCamera(p) {
     } else p.append(sec('Shot size', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
-      selectRow('Look at', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
-      c.lookAtId && !mountObj() && !still ? check('Follow subject', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
+      selectRow('Keep in frame', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
+      c.lookAtId && !mountObj() && !still ? check('Move with them', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
       !c.lookAtId || still ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
         : slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
@@ -4714,6 +4723,7 @@ function propsCamera(p) {
       if (k !== 'static') peekHover(b, 'move', k); /* hover or keyboard focus loops a preview of the move (#movePeek) */
       return b;
     }));
+    const fr = followRow(); if (fr) mg.insertBefore(fr, mg.children[1]); /* under Static */
     p.append(sec('Camera moves',
       slider('Strength', () => moveAmt, v => { moveAmt = v; }, { min: 0.25, max: 2.5, step: 0.05, fmt: v => v.toFixed(2) + '×' }),
       mg, h('p', { class: 'note' }, 'Starts from the current framing and runs for the whole shot.')));
@@ -4724,9 +4734,10 @@ function propsCamera(p) {
     p.append(keySection('camera'));
   } else if (tab === 'lens') {
     const fr = slider('Focal length', () => camState.f, (v, cm) => writeCam({ f: v }, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
-    p.append(sec('Lens', fr,
+    const lensSec = sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
-      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' })));
+      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }));
+    lensSec.dataset.role = 'lens'; p.append(lensSec);
     const rider = onSpot() ? mountObj() : null; /* on a spot the rig is the movement: one line in view in place of Natural motion */
     if (!still) p.append(sec('Steadiness',
       rider ? h('p', { class: 'note keep' }, 'Mounted: the camera moves with ' + (rider.type === 'person' ? 'them' : rider.type === 'car' || rider.type === 'van' ? 'the ' + rider.type : 'it') + '.')
@@ -4752,6 +4763,32 @@ function propsCamera(p) {
           : 'Set keys on the distance to rack focus between subjects.'),
         h('p', { class: 'note' }, 'Lower f-numbers and longer lenses give more blur. Not used in the Depth and Normals styles.')) : h('p', { class: 'note' }, 'Simulates a real lens: focal length, f-stop and focus distance.')));
   }
+}
+/* "Follow a person [Man 1 ▾]" under Static in Camera moves: the Shot tab's Keep in frame + Move with them in one click. Not while the
+   camera is mounted (the mount wins) or with no person on the stage. followPick: the person the list shows while nobody is followed. */
+let followPick = null;
+const following = () => { const o = subject(); return state.camera.follow && o && o.type === 'person' && !mountObj() ? o : null; };
+function followRow() {
+  const ps = persons(); if (!ps.length || mountObj()) return null;
+  const cur = following();
+  if (!followPick || !getObj(followPick)) followPick = ps[0].id;
+  const sel = h('select', { 'aria-label': 'Person to follow', 'data-role': 'follow-who' }, ps.map(x => h('option', { value: x.id }, x.name)));
+  sel.value = cur ? cur.id : followPick;
+  sel.onchange = () => { followPick = sel.value; if (following()) followPerson(sel.value); };
+  const b = h('button', { class: cur ? 'on' : '', 'aria-pressed': String(!!cur), onclick: () => { peekHide(); followPerson(sel.value); } }, h('b', null, '⌖'), 'Follow a person');
+  return h('div', { class: 'followrow', 'data-role': 'follow-row' }, b, sel);
+}
+/* the camera keeps the person in frame and travels with them; a move already on the camera stays and plays on top */
+function followPerson(id) {
+  const c = state.camera, o = getObj(id); if (!o || mountObj()) return;
+  moveRuns++; followPick = id;
+  if (c.follow && c.lookAtId === id) return; /* already following them: nothing changes, no undo step */
+  const cur = evalCam(T).p;
+  if (!c.lookAtId) c.base.tg = aimStored();
+  c.lookAtId = id; c.follow = true;
+  /* no move: the camera stays where it is (its base); with a move, its keys are left as they are (no key is added) and ride along */
+  if (!c.keys.length) c.base.p = camToLocal(cur, T).map(r4);
+  updateGizmo(); changed(true, true);
 }
 /* the camera view's aspect chip and guides button (#camTools): each opens a menu, the current choice ticked */
 const setAspect = v => { state.settings.aspect = v; changed(true, true); syncTopUI(); };
@@ -5304,11 +5341,12 @@ function goStep(s) {
   foldForStep(); /* the left panel folds in Frame and Export, opens in Build */
   requestRender();
 }
-/* timeline tracks: open while something is keyed, unless you opened or closed them by hand */
-let tracksMode = null;
+/* timeline tracks: as the project opened (open if it had keys), unless you opened or closed them by hand. An edit never opens them by
+   itself, so nothing above the timeline moves when a camera move or a key is added (UX 1.13) */
+let tracksMode = null, tracksAuto = false;
 let keySel = [];
 const anyKeys = () => state.camera.keys.length > 0 || state.objects.some(o => o.keys.length > 0 || actList(o));
-const tracksOpen = () => tracksMode ? tracksMode === 'open' : anyKeys();
+const tracksOpen = () => tracksMode ? tracksMode === 'open' : tracksAuto;
 function syncTracks() { const open = tracksOpen(); if (!open) clearKeySel(); /* keys that can't be seen are not picked */ $('#tl').classList.toggle('closed', !open); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
 /* the undo and redo buttons say which step they would undo or redo (worked out only when the history changes) */
 let ttKey = null;
@@ -5377,7 +5415,7 @@ function gearMenuItems() {
     { head: TOUR_COPY.menu.heading },
     { id: 'tour-basic', label: TOUR_COPY.menu.quick, check: !!getPref('tourBasicDone', false), fn: () => startTour('basic') },
     ...(handsTourOn() ? [{ id: 'tour-hands', label: TOUR_COPY.menu.hands, check: !!getPref('tourHandsDone', false), fn: () => startTour('hands') }] : []),
-    { id: 'help', label: 'Quick start and shortcuts', fn: () => openModal('mHelp'), key: '?' },
+    { id: 'help', label: 'Quick start and shortcuts', fn: () => openModal('mHelp'), key: '?' }, /* opens on How do I... */
     { id: 'about', label: 'About ShotRef', fn: openAbout }];
 }
 /* About ShotRef: version, where it runs and when it was built; privacy; copyright; the bundled libraries' licences.
@@ -5776,7 +5814,7 @@ function poseHeader(o) {
 let walkEdit = null; /* the person whose Starts at / Ends at fields are open */
 function walkKids(o) {
   const w = walkOf(o), out = [];
-  out.push(h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: () => startPath(o.id, 'new'), title: 'Click points on the floor; they walk through them' }, h('span', { html: svgI('path'), class: 'bi' }), w ? 'Redraw walk' : 'Draw walk path'),
+  out.push(h('div', { class: 'btns' }, h('button', { class: 'primary', 'data-role': 'walk-draw', onclick: () => startPath(o.id, 'new'), title: 'Click points on the floor; they walk through them' }, h('span', { html: svgI('path'), class: 'bi' }), w ? 'Redraw walk' : 'Draw walk path'),
     w ? h('button', { class: 'quiet', 'data-role': 'walk-continue', onclick: () => startPath(o.id, 'continue') }, 'Continue from here') : null));
   if (w) {
     const open = walkEdit === o.id;
@@ -6304,6 +6342,7 @@ function startRecord() {
   if (rec || dragActive || vpDown || tileDrag) return; /* not in the middle of a drag (R can come while the mouse is held) */
   /* the assistant builds on the scene and a tour drives the screen: a recording would fight them for the camera */
   if (aiAnswering()) { toast('Wait for the assistant to finish, then record.', null, 'bad'); return; }
+  if (pointerOnly()) tourHandle.end('end'); /* a Show me pointer just goes */
   if (tourActive()) { toast('Finish or close the tour first, then record.', null, 'bad'); return; }
   if (placing) commitPlacing(); if (pathMode) cancelPath();
   if (focusPick) { focusPick = false; canvas.style.cursor = ''; }
@@ -6573,14 +6612,19 @@ function fillStarterPics(slots) {
   };
   requestAnimationFrame(step);
 }
+/* firstLaunch: the start screen of a fresh install (UX 1.13: the only thing on the first run): the purpose heading, the starter cards,
+   the demo and Open as links. Picking a card or closing it (×, Esc) starts the 3-step guide; the demo and Open do not. */
+let startFirst = false;
 function openStarters(firstLaunch = false) {
   if (practicing) return endPracticeFirst(() => openStarters(firstLaunch));
   const g = $('#startGrid'); g.innerHTML = '';
-  const slots = [];
-  /* first launch doubles as the welcome screen (branding/BRAND.md) */
+  const slots = [], S = TOUR_COPY.start;
+  startFirst = !!firstLaunch;
   $('#startHead').style.display = firstLaunch ? '' : 'none';
-  $('#mStartT').textContent = firstLaunch ? 'Start a shot' : 'Starter sets';
-  $('#mStartP').textContent = firstLaunch ? 'Pick a starter set or start empty.' : 'Pick a ready-made layout.';
+  $('#mStartT').textContent = firstLaunch ? S.title : 'Starter sets';
+  $('#mStartP').textContent = firstLaunch ? S.line : 'Pick a ready-made layout.';
+  $('#startPick').textContent = S.pick; $('#startPick').hidden = !firstLaunch;
+  $('#stFirst').style.display = firstLaunch ? '' : 'none'; $('#stLater').style.display = firstLaunch ? 'none' : '';
   for (const [k, t, d] of STARTERS) {
     /* the picture's place is kept by a plain block of the same shape, so nothing jumps when it arrives; Empty stage shows a "+" */
     const slot = h('div', { class: 'pic', 'data-kind': k, 'aria-hidden': 'true' });
@@ -6588,11 +6632,12 @@ function openStarters(firstLaunch = false) {
     else if (starterPics.has(k)) showStarterPic(slot, starterPics.get(k));
     else slots.push([k, slot]);
     g.append(h('button', { class: 'card', 'data-kind': k, onclick: () => {
+      const first = startFirst; startFirst = false; /* the guide starts after the set is in, not on closing */
       closeModal(g);
       /* on first launch the scene is our sample, not the user's work: no replace question */
       if (!firstLaunch && platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => loadStarter(k));
       else if (!firstLaunch && (state.objects.length || state.plate)) confirmBox('Replace the current scene?', 'Start from "' + t + '". You can undo this with Ctrl+Z.', () => loadStarter(k), 'Replace scene');
-      else loadStarter(k);
+      else { loadStarter(k); if (first) startGuide(); }
     } }, slot, h('b', null, t), h('small', null, d)));
   }
   openModal('mStart');
@@ -6611,6 +6656,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   aiInterrupt();
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
   floatQuiet = quiet; demoQueued = demoWatching = false;
+  if (startFirst || !$('#mStart').classList.contains('hidden')) { startFirst = false; closeModal($('#mStart')); } /* File > Open, a recent project... over the first-run start screen: no guide, no picker left over it */
   stopLooking(); /* the picture being looked at belongs to the project being left */
   const stillBack = tourStill; /* a quick tour had switched this project to Video: if the swap fails, Still goes back */
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
@@ -6624,7 +6670,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
     assets = { ...assets, ...newAssets }; picAssetRev++;
     recentSession = uid(); ownRecent = false; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
-    restore(snapshot()); pushHistory(); frameEditorSoon();
+    restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* the step is this document's, even when an identical scene was on screen (pushHistory skipped it) */
     snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool();
     if (label) toast(label, null, quiet ? 'info' : 'ok');
@@ -8701,7 +8747,7 @@ async function exportVideo(opts = {}) {
   exporting = true; exCancel = false;
   let done = false, outcome = 'fail', failMsg = ''; const pre = opts.label ? opts.label + ' · ' : '';
   /* the save's answer: saved, the Save dialog cancelled, or the file could not be written */
-  const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '' }); return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
+  const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '' }); videoRuns++; return 'done'; } if (r.canceled) return 'savecancel'; failMsg = "Couldn't save the file. Try again."; return 'fail'; };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   const saveT = T;
   let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
@@ -8872,13 +8918,16 @@ function endPracticeFirst(go) {
 /* ============================== tour ============================== */
 let tourHandle = null;
 /* Runs a list of stops (see src/tour.js for the stop shape). Returns null, with a toast, while an export runs or a dialog is open. */
+/* a Show me pointer (light) is not a tour that drives the screen: hover previews, recording and the assistant carry on */
+const pointerOnly = () => !!(tourHandle && tourHandle.light);
+const tourBusy = () => tourActive() && !pointerOnly();
 function runStops(stops, opts = {}) {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return null; }
   if (openModals().length) { toast('Close the open window first.', null, 'bad'); return null; }
-  const { onEnd, canKey, ui, interactive } = opts;
+  const { onEnd, canKey, ui, interactive, light } = opts;
   /* Esc goes to the app first when it has something to cancel */
   const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || !!looking || (canKey ? canKey(e) : false));
-  tourHandle = runTour({ stops, ui: ui || TOUR_COPY.ui, interactive: !!interactive, canKey: appCanEsc, paused: () => openModals().length > 0, onEnd: reason => { tourHandle = null; requestRender(); if (onEnd) onEnd(reason); } });
+  tourHandle = runTour({ stops, ui: ui || TOUR_COPY.ui, interactive: !!interactive, light: !!light, canKey: appCanEsc, paused: () => openModals().length > 0, onEnd: reason => { tourHandle = null; requestRender(); if (onEnd) onEnd(reason); } });
   requestRender();
   return tourHandle;
 }
@@ -8946,28 +8995,23 @@ function handsStops() {
 }
 /* the toast for a hands-on tour that cannot start: the same two lines as the quick tour, else (placing, recording, a path, a save) a plain one */
 const tourRefusal = () => exporting ? 'Wait for the export to finish.' : openModals().length ? 'Close the open window first.' : TOUR_COPY.ui.busy;
-/* The one way to start a tour: 'basic' or 'hands'. opts.firstRun: the Start a shot picker follows the tour. */
-function startTour(kind, opts = {}) {
-  const firstRun = !!opts.firstRun;
+/* The one way to start a tour: 'basic' or 'hands'. */
+function startTour(kind) {
   stopLooking(); /* a tour shows the live screen */
   /* a tour is already running: leave it exactly as it is */
-  if (tourActive() || practicing) { toast(TOUR_COPY.ui.busy, null, 'bad'); if (firstRun) openStarters(true); return null; }
+  if (pointerOnly()) tourHandle.end('end');
+  if (tourActive() || practicing) { toast(TOUR_COPY.ui.busy, null, 'bad'); return null; }
   /* the quick tour describes the Video screen: in Still mode it runs there and puts Still back when it ends (not after Open, New...: that project has its own mode) */
   const wasStill = kind !== 'hands' && isStill();
-  if (wasStill) { tourStill = true; if (!setStill(false)) { tourStill = false; if (firstRun) openStarters(true); return null; } }
+  if (wasStill) { tourStill = true; if (!setStill(false)) { tourStill = false; return null; } }
   if (kind === 'hands') {
-    if (!enterPractice()) { toast(tourRefusal(), null, 'bad'); if (firstRun) openStarters(true); return null; }
+    if (!enterPractice()) { toast(tourRefusal(), null, 'bad'); return null; }
     const tab = getPref('leftTab', undefined); /* the tour's Add and Scene steps save the remembered tab: put it back */
     const handle = runStops(handsStops(), {
       ui: TOUR_COPY.ui, interactive: true,
-      onEnd: reason => {
-        leavePractice(); setPref('leftTab', tab);
-        setPref('tourHandsDone', true); requestRender();
-        if (reason === 'external') return; /* an Open, New, drop... took over: its own action carries on, so no picker */
-        if (firstRun) openStarters(true);
-      },
+      onEnd: () => { leavePractice(); setPref('leftTab', tab); setPref('tourHandsDone', true); requestRender(); },
     });
-    if (!handle) { leavePractice(); if (firstRun) openStarters(true); } /* refused after all (an export began, a dialog opened) */
+    if (!handle) leavePractice(); /* refused after all (an export began, a dialog opened) */
     return handle;
   }
   const tab = $('#leftTabs .on') ? $('#leftTabs .on').dataset.lt : 'add';
@@ -8980,42 +9024,101 @@ function startTour(kind, opts = {}) {
       setLeftTab(tab, false);
       if (reason !== 'external' || foldNavs === navsWas) { leftFold = foldWas; syncFold(); } /* an outside action that navigated decides the fold itself */
       setPref('tourBasicDone', true);
-      if (reason === 'external') return; /* another tour took over, or Open / New / a file from Windows swapped the project: no picker */
-      if (firstRun) openStarters(true);
     },
   });
-  /* refused (a dialog is open, an export runs): a first run must still get its picker */
-  if (!handle) { tourStill = false; if (wasStill) setStill(true); if (firstRun) openStarters(true); }
+  if (!handle) { tourStill = false; if (wasStill) setStill(true); } /* refused (a dialog is open, an export runs) */
   return handle;
 }
-/* the first-run question and the buttons that start a tour from a dialog: close the dialog first, since a tour will not start over one */
-/* while the first-run question is open, any way of closing it other than the two tour buttons counts as Not now (Esc, a click outside) */
-let tourAsk = false;
-function tourFromDialog(modalId, kind, firstRun) {
-  if (modalId === 'mTour') tourAsk = false;
+/* ---- the first-run guide (UX 1.13 item 10): three steps you do on your own scene, after the start screen. Each points at the real
+   control and moves on once it is done; Skip ends it. It runs on the tour engine (interactive, like the hands-on tour) but on the real
+   scene, so nothing is set aside. Only on a fresh install: never after an update or over What's new (a dialog pauses it). ---- */
+function guideStops() {
+  const G = TOUR_COPY.guide, el = q => () => $(q);
+  const onStep = k => currentStep() === k;
+  let gridShown = false;
+  const moveGrid = () => { const g = $('#right .movegrid'); if (g && !gridShown) { gridShown = true; g.scrollIntoView({ block: 'nearest' }); } return g; };
+  return [
+    { id: 'g-add', text: G['g-add'], target: ['#left', '#vp'], corner: 'tr', before: () => { if (!onStep('build')) goStep('build'); setLeftTab('add', false); if ($('#app').classList.contains('lfold')) openLeft(); },
+      snap: () => ({ n: state.objects.length, doc: platform.getDoc() }), waitFor: s => !placing && platform.getDoc() === s.doc && state.objects.length > s.n }, /* an undo back into another project is not an addition */
+    { id: 'g-move', text: G['g-move'], target: [() => onStep('frame') ? null : $('#stepSeg [data-step=frame]'), () => onStep('frame') ? (moveGrid() || $('#stepSeg [data-step=frame]')) : null], /* the moves not on screen (something else selected, Still mode): 2 Frame brings them */
+      snap: () => moveRuns, waitFor: n => moveRuns > n },
+    { id: 'g-export', text: G['g-export'], target: () => onStep('export') ? $('#xoVideo') : $('#bExport'),
+      snap: () => videoRuns, waitFor: n => videoRuns > n },
+  ];
+}
+function startGuide() {
+  if (tourActive() || practicing || launchFile) return null;
+  const G = TOUR_COPY.guide;
+  clearTimeout(toastTimer); $('#toast').classList.remove('show'); /* the set's "ready" message would sit on the guide's first words */
+  return runStops(guideStops(), { ui: { end: G.skip, progress: TOUR_COPY.ui.progress }, interactive: true,
+    onEnd: reason => { if (reason === 'finish') toast(G.done, 8000, 'ok'); } });
+}
+/* the buttons that start a tour from the Help window: close it first, since a tour will not start over a dialog */
+function tourFromDialog(modalId, kind) {
   closeModal($('#' + modalId));
-  startTour(kind, { firstRun });
+  startTour(kind);
+}
+/* ---- Help, How do I... (UX 1.13 item 13): each row's Show me puts the screen where the answer is (step, tab, selection) and points at
+   the real control (the tour engine's light pointer: no buttons, the next click ends it and still reaches the control). ---- */
+const SHOW_ME = {
+  /* someone selected: their Draw walk path button; nobody on the stage: the person tiles */
+  walk: () => {
+    if (isStill()) setStill(false);
+    const o = (getObj(selected) && getObj(selected).type === 'person' && getObj(selected)) || persons()[0];
+    if (!o) return addPersonTiles();
+    if (currentStep() !== 'build') goStep('build');
+    select(o.id);
+    return revealing(() => $('#right [data-role=walk-draw]'));
+  },
+  follow: () => {
+    if (isStill()) setStill(false);
+    if (!persons().length) return addPersonTiles();
+    goStep('frame');
+    if (mountObj()) { setPref('camTab', 'shot'); propsDirty = true; return revealing(() => $('#right [data-role=mount]')); } /* the mount wins over following */
+    return revealing(() => $('#right [data-role=follow-row]'));
+  },
+  move: () => { if (isStill()) setStill(false); goStep('frame'); return revealing(() => $('#right .movegrid')); },
+  lens: () => { goStep('frame'); setPref('camTab', 'lens'); propsDirty = true; return revealing(() => $('#right [data-role=lens]')); },
+  picture: () => isStill() ? ['#cbTake', '#stripTake'] : '#modeSeg [data-mode=still]',
+  export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoVideo')); },
+  /* the web File button; the Windows app opens its own File menu instead (no pointer) */
+  save: () => platform.kind === 'desktop' ? (platform.fileMenu(), false) : '#bFile',
+};
+function addPersonTiles() {
+  if (currentStep() !== 'build') goStep('build');
+  setLeftTab('add', false); if ($('#app').classList.contains('lfold')) openLeft();
+  return ['#left [data-body=man]', '#left [data-body=woman]', '#left [data-body=child]'];
+}
+/* a target in the right-hand panel, scrolled into view once it has been built */
+function revealing(find) {
+  let shown = false;
+  return () => { const e = find(); if (e) { const s = e.closest('.sec'); if (s && s.classList.contains('closed')) s.classList.remove('closed'); /* again after every panel rebuild, which folds it back from the prefs */ if (!shown) { shown = true; e.scrollIntoView({ block: 'nearest' }); } } return e; };
+}
+function showMe(kind) {
+  const row = TOUR_COPY.howTo.rows.find(r => r[0] === kind); if (!row || !SHOW_ME[kind]) return null;
+  closeModal($('#mHelp'));
+  if (practicing) endPracticeFirst(() => {});
+  if (tourHandle) tourHandle.end('end');
+  if (exporting || rec) return null;
+  stopLooking();
+  const target = SHOW_ME[kind]();
+  if (target === false) return null;
+  return runStops([{ id: 'show-' + kind, title: row[1], target }], { ui: {}, interactive: true, light: true });
 }
 function wireTourDialogs() {
-  const W = TOUR_COPY.welcome, H = TOUR_COPY.helpPage;
-  $('#mTourT').textContent = W.title;
-  $('#tourDemo').textContent = W.demo; $('#tourQuick').textContent = W.quick; $('#tourHands').textContent = W.hands; $('#tourNo').textContent = W.notNow;
-  $('#tourDemo').onclick = () => { tourAsk = false; closeModal($('#mTour')); openDemo({ firstRun: true }); }; /* the demo takes the place of the starter picker */
-  $('#tourQuick').onclick = () => tourFromDialog('mTour', 'basic', true);
-  $('#tourHands').onclick = () => tourFromDialog('mTour', 'hands', true);
-  $('#tourNo').onclick = () => closeModal($('#mTour'));
+  const H = TOUR_COPY.helpPage, W = TOUR_COPY.howTo, S = TOUR_COPY.start;
   $('#helpTourLead').textContent = H.lead; $('#helpTourQuick').textContent = H.quick; $('#helpTourHands').textContent = H.hands;
-  $('#helpTourQuick').onclick = () => tourFromDialog('mHelp', 'basic', false);
-  $('#helpTourHands').onclick = () => tourFromDialog('mHelp', 'hands', false);
+  $('#helpTourQuick').onclick = () => tourFromDialog('mHelp', 'basic');
+  $('#helpTourHands').onclick = () => tourFromDialog('mHelp', 'hands');
+  $('#htHow').textContent = W.tab;
+  $('#howList').replaceChildren(...W.rows.map(([k, label]) => h('div', { class: 'howrow' }, h('span', null, label), h('button', { 'data-how': k, onclick: () => showMe(k) }, W.show))));
+  $('#stDemo').textContent = S.demo; $('#stOpen').textContent = S.open;
+  $('#stDemo').onclick = () => { startFirst = false; closeModal($('#mStart')); openDemo({ firstRun: true }); }; /* the demo takes the guide's place */
+  $('#stOpen').onclick = () => { startFirst = false; closeModal($('#mStart')); openDialog(); };
   applyHandsTourSwitch();
 }
-/* show or hide every way to start the hands-on tour, and pick the matching first-run wording */
-function applyHandsTourSwitch() {
-  const on = handsTourOn(), W = TOUR_COPY.welcome;
-  $('#tourHands').hidden = !on; $('#helpTourHands').hidden = !on;
-  const desk = platform.kind === 'desktop';
-  $('#mTourP').textContent = on ? (desk ? W.body : W.bodyWeb) : (desk ? W.bodySolo : W.bodySoloWeb);
-}
+/* show or hide every way to start the hands-on tour */
+function applyHandsTourSwitch() { $('#helpTourHands').hidden = !handsTourOn(); }
 function setHandsTour(on) { setPref('handsTour', !!on); applyHandsTourSwitch(); }
 
 /* ============================== modals ============================== */
@@ -9029,20 +9132,22 @@ function openModal(id) {
   m.classList.remove('hidden'); requestRender();
   if (id === 'mExport') { exBody(exporting ? 'run' : 'opts'); renderExportDialog(); } /* opened by hand it always shows the options */
   if (exporting && id === 'mExport') return; /* the export lock owns focus */
-  if (id === 'mHelp') { setHelpTab('quick'); const b = m.querySelector('.dlgBody'); if (b) b.scrollTop = 0; } /* always opens on Quick start */
+  if (id === 'mHelp') { setHelpTab(helpTabNext); helpTabNext = 'how'; const b = m.querySelector('.dlgBody'); if (b) b.scrollTop = 0; } /* opens on How do I... (the start screen's Quick start: on Tour) */
   /* the main button, else the first real control: the × only when there is nothing else (K6) */
   const f = m.querySelector('button.primary:not(:disabled)') || focusables(m).find(el => !el.hasAttribute('data-close')) || focusables(m)[0];
   if (f) f.focus();
 }
-/* the Quick start window's two tabs: Quick start (the seven steps) and Shortcuts */
+/* the Help window's three tabs: How do I... (rows with Show me), Shortcuts, and Tour (the tour buttons and the Quick start steps) */
+let helpTabNext = 'how';
+function openHelp(tab = 'how') { helpTabNext = tab; openModal('mHelp'); }
 function setHelpTab(k) {
   $$('#helpTabs button').forEach(b => { const on = b.dataset.ht === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
-  $('#helpQuick').hidden = k !== 'quick'; $('#helpKeys').hidden = k !== 'keys';
+  $('#helpHow').hidden = k !== 'how'; $('#helpKeys').hidden = k !== 'keys'; $('#helpQuick').hidden = k !== 'tour';
 }
 function closeModal(el) {
   const m = el.closest('.modal'); if (exporting && (m.id === 'mExport' || m.id === 'mCompare')) return;
   m.classList.add('hidden'); requestRender();
-  if (m.id === 'mTour' && tourAsk) { tourAsk = false; openStarters(true); }
+  if (m.id === 'mStart' && startFirst) { startFirst = false; setTimeout(startGuide, 0); } /* the first-run start screen closed with × or Esc */
   if (!openModals().length && modalReturn) { const r = modalReturn; modalReturn = null; if (r.isConnected && !r.closest('.modal')) r.focus(); }
 }
 /* Tab and Shift+Tab cycle inside the topmost open dialog (U4) */
@@ -9204,7 +9309,7 @@ function buildSettings() {
         prefSelect('keepRecent', 'How many to keep', PREF_LISTS.keepRecent.map(v => [v, String(v)])),
         h('div', { class: 'btns', style: 'margin-top:6px' },
           h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); syncRecentMenu([]); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects'),
-          h('button', { onclick: () => { closeModal($('#mSettings')); openModal('mHelp'); } }, 'Open quick start')))),
+          h('button', { onclick: () => { closeModal($('#mSettings')); openHelp('tour'); } }, 'Open quick start')))),
     h('div', { class: 'btns', style: 'margin-top:4px' }, h('button', { onclick: resetPrefs }, 'Reset all settings')));
 }
 /* Settings, AI assistant (desktop): the Anthropic API key. It goes straight to the main process, which checks it, keeps it encrypted
@@ -10743,7 +10848,7 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
   preview: v => aiPreviewSet(v), addAngle: a => aiAddAngle(a), nextShotName: aiNextShotName, hasShot: id => !!(state.shots || []).some(x => x.id === id),
   contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
   projectKey: () => platform.getDoc(),
-  blocked: () => !!(tourActive() || practicing || exporting || rec),
+  blocked: () => !!(tourBusy() || practicing || exporting || rec),
   busy: on => { aiWorking = !!on; syncOptBar(); },
 }) : null;
 if (assistant) { $('#modeSeg').before(assistant.launcher); aiMemory.load(); }
@@ -10971,7 +11076,7 @@ function wire() {
   $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = () => rec ? stopRecord() : startRecord();
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
-  $('#stHelp').onclick = () => { closeModal($('#stHelp')); openModal('mHelp'); };
+  $('#stHelp').onclick = () => { closeModal($('#stHelp')); openHelp('tour'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
   $('#cbCopy').onclick = copyOnScreen; $('#exCopy').onclick = copyFrame;
   $('#copySave').onclick = () => { if (copyBlob) { const fr = Math.round(T * state.settings.fps) + 1; saveFile(copyName || outName('frame' + String(fr).padStart(4, '0'), state.settings.style) + '.png', copyBlob); } closeModal($('#copySave')); };
@@ -11525,12 +11630,12 @@ async function boot() {
       catch (e) { console.error('ShotRef: could not keep a copy of the broken autosave', e); }
     }
   }
-  cleanTakes(); migrateAll(); pushHistory(); platform.setDirty(wasDirty); setSimple(simple);
+  cleanTakes(); migrateAll(); pushHistory(); platform.setDirty(wasDirty); setSimple(simple); tracksAuto = anyKeys();
   const bootDoc = platform.getDoc();
   /* only now: queued menu / file events from the desktop shell must see the restored scene and its unsaved mark */
   wireAbout();
   platform.onMenu(onDesktopMenu);
-  platform.onOpenFile(f => { if (f && typeof f.text === 'string') { launchFile = true; tourAsk = false; closeModal($('#mTour')); closeModal($('#mStart')); loadProjectText(f.text, f, true); } });
+  platform.onOpenFile(f => { if (f && typeof f.text === 'string') { launchFile = true; startFirst = false; closeModal($('#mStart')); loadProjectText(f.text, f, true); } });
  { let counted = false; try { counted = sessionStorage.getItem('shotref.counted'); sessionStorage.setItem('shotref.counted', '1'); } catch (e) { } if (!counted) setPref('launchCount', Math.min(1e6, (+getPref('launchCount', 0) || 0) + 1)); } /* once per browser session, not per page load */
   applyPrefs(); setView('editor'); setGizmoMode('translate');
   requestAnimationFrame(frame);
@@ -11538,7 +11643,7 @@ async function boot() {
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
-  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { tourAsk = true; firstRunRev = editRev; openModal('mTour'); } }, 400);
+  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { firstRunRev = editRev; openStarters(true); } }, 400);
   /* photos and models come from IndexedDB (async); legacy autosaves carry them inline */
   if (broken) idb.noPrune = true; /* the broken autosave's files may live only in IndexedDB */
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */
@@ -11584,7 +11689,7 @@ async function boot() {
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
     takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
-    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, end: r => tourHandle && tourHandle.end(r), current: () => tourHandle }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
+    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },

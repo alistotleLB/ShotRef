@@ -184,6 +184,14 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .movegrid button:nth-last-child(-n+3){grid-column:span 2;padding:5px 4px;gap:3px;letter-spacing:-.2px}
 .movegrid button:nth-last-child(-n+3) b{width:12px}
 .movegrid button b{color:var(--acc2);font-weight:600;width:14px;text-align:center}
+.movegrid .followrow{grid-column:span 6;display:flex;gap:4px}
+.movegrid .followrow button{flex:1;grid-column:auto;padding:5px 7px;gap:6px;letter-spacing:normal}
+.movegrid .followrow button b{width:14px}
+.movegrid .followrow select{flex:none;max-width:45%}
+.morerow{display:flex;align-items:center;width:100%;margin:0 0 8px;padding:10px 12px;background:var(--card);border-radius:10px;text-align:left}
+.morerow span:first-child{flex:1}
+.morerow .chev{color:var(--mute)}
+#props p.hint{margin:0;font-size:13px;color:var(--ink2)}
 #movePeek{position:fixed;display:none;z-index:45;pointer-events:none;background:#1f2125;border:1px solid var(--line2);border-radius:9px;padding:5px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
 #movePeek canvas{display:block;border-radius:5px;background:var(--field)}
 #movePeek .lab{padding:5px 3px 1px;color:var(--ink)}
@@ -373,7 +381,9 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .tour-dot{position:absolute;top:0;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:var(--acc);border:2px solid var(--panel);box-sizing:border-box;box-shadow:0 0 0 1px var(--acc)}
 .tour-count{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
 .tour-done{display:flex;align-items:center;gap:8px;color:var(--acc);font-weight:600;margin:0 0 8px}
-.tour-done[hidden]{display:none}
+.tour-done[hidden],#tour [hidden]{display:none!important}
+#tour.light .tour-bubble{width:auto;max-width:300px;padding:10px 14px}
+#tour.light .tour-title{margin:0}
 .tour-tick{width:10px;height:5px;border:solid var(--acc);border-width:0 0 2.5px 2.5px;transform:rotate(-45deg) translateY(-2px)}
 .tour-acts{display:flex;align-items:center;gap:4px}
 .tour-sp{flex:1}
@@ -434,6 +444,14 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .btns.big2 button{padding:9px 6px;font-weight:600;font-size:13px}
 .btns + .btns{margin-top:4px}
 .bi svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;vertical-align:-3px;margin-right:5px}
+.startpick{margin:12px 0 0;font-weight:600;color:var(--ink2)}
+.startlinks{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--mute)}
+button.link{background:none;border:0;padding:2px 0;color:var(--ink2);text-decoration:underline;text-underline-offset:3px}
+button.link:hover{background:none;color:var(--ink)}
+.howlist{margin-top:6px}
+.howrow{display:flex;align-items:center;gap:12px;padding:9px 2px;border-bottom:1px solid var(--line)}
+.howrow span{flex:1;color:var(--ink)}
+.howrow button{flex:none}
 .startgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px;margin-top:12px}
 .startgrid .card{display:flex;flex-direction:column;justify-content:flex-start;gap:4px;text-align:left;padding:7px 7px 10px;white-space:normal;min-height:84px}
 .startgrid .card b{font-size:15px;padding:0 4px}
@@ -948,10 +966,11 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <div id="mHelp" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mHelpT"><div class="dlg scroll">
   <button class="x" data-close aria-label="Close">×</button>
   <div class="dlgBody">
-  <h2 id="mHelpT">Quick start</h2>
-  <div class="btns" id="helpTour" style="margin:0 0 12px;justify-content:flex-start;align-items:center;flex-wrap:wrap"><span class="note" id="helpTourLead" style="margin:0 4px 0 0"></span><button id="helpTourQuick"></button><button id="helpTourHands"></button></div>
-  <div class="tabs helptabs" id="helpTabs" role="tablist"><button data-ht="quick" role="tab" id="htQuick" aria-controls="helpQuick" class="on" aria-selected="true">Quick start</button><button data-ht="keys" role="tab" id="htKeys" aria-controls="helpKeys" aria-selected="false">Shortcuts</button></div>
-  <div id="helpQuick" role="tabpanel" aria-labelledby="htQuick">
+  <h2 id="mHelpT">Help</h2>
+  <div class="tabs helptabs" id="helpTabs" role="tablist"><button data-ht="how" role="tab" id="htHow" aria-controls="helpHow" class="on" aria-selected="true"></button><button data-ht="keys" role="tab" id="htKeys" aria-controls="helpKeys" aria-selected="false">Shortcuts</button><button data-ht="tour" role="tab" id="htTour" aria-controls="helpQuick" aria-selected="false">Tour</button></div>
+  <div id="helpHow" role="tabpanel" aria-labelledby="htHow"><div class="howlist" id="howList"></div></div>
+  <div id="helpQuick" role="tabpanel" aria-labelledby="htTour" hidden>
+  <div class="btns" id="helpTour" style="margin:10px 0 4px;justify-content:flex-start;align-items:center;flex-wrap:wrap"><span class="note" id="helpTourLead" style="margin:0 4px 0 0"></span><button id="helpTourQuick"></button><button id="helpTourHands"></button></div>
   <ol class="steps">
     <li><b>Start.</b> Pick a starter set (File, then New), or add people and props from the Add tab: click a tile, then click the floor.</li>
     <li><b>Block it.</b> Drag people and props across the floor. Drag the orange ring to turn them.</li>
@@ -996,20 +1015,15 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   </div>
 </div></div>
 
-<div id="mTour" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mTourT"><div class="dlg" style="width:min(460px,94vw)">
-  <div class="starthead"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b>Shot<span>Ref</span></b></div></div>
-  <h2 id="mTourT"></h2>
-  <p class="note" style="font-size:13px" id="mTourP"></p>
-  <div class="btns" style="margin-top:14px;flex-wrap:wrap"><button id="tourDemo" class="primary"></button><button id="tourQuick"></button><button id="tourHands"></button><button id="tourNo"></button></div>
-</div></div>
-
 <div id="mStart" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mStartT"><div class="dlg" style="width:min(820px,94vw)">
   <button class="x" data-close aria-label="Close">×</button>
-  <div class="starthead" id="startHead" style="display:none"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b>Shot<span>Ref</span></b><small>Block the shot. Move the camera. Guide the AI.</small></div></div>
+  <div class="starthead" id="startHead" style="display:none"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b>Shot<span>Ref</span></b></div></div>
   <h2 id="mStartT">Starter sets</h2>
   <p class="note" style="font-size:13px" id="mStartP">Pick a ready-made layout.</p>
+  <p class="startpick" id="startPick" hidden></p>
   <div class="startgrid" id="startGrid"></div>
-  <div class="btns" style="margin-top:12px;justify-content:space-between;align-items:center"><span class="note" style="margin:0">New here?</span><button id="stHelp" style="flex:none">Quick start</button></div>
+  <div class="btns" id="stLater" style="margin-top:12px;justify-content:space-between;align-items:center"><span class="note" style="margin:0">New here?</span><button id="stHelp" style="flex:none">Quick start</button></div>
+  <div class="startlinks" id="stFirst" style="display:none"><button type="button" class="link" id="stDemo"></button><span aria-hidden="true">·</span><button type="button" class="link" id="stOpen"></button></div>
 </div></div>
 
 <div id="mSettings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSettingsT"><div class="dlg" style="width:min(860px,96vw);max-height:92vh;overflow:auto">

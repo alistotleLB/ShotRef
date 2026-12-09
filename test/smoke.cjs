@@ -98,7 +98,7 @@ async function main() {
       await ctx.addInitScript(DL_SCRIPT);
       if (!firstLaunch) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
       /* the rare panel sections start folded; most checks work inside them, so they start open here unless a check asks for the real default */
-      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
+      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
       contexts.push(ctx);
       return ctx;
     };
@@ -905,7 +905,7 @@ check('dropping a file outside the view does not leave the page', async ({ open 
 const blurAll = p => p.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
 const toastText = p => p.evaluate(() => document.querySelector('#toast').textContent);
 /* first launch asks about the tour before the starter picker: say Not now */
-const skipTour = async p => { await p.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('the first-run tour question did not open'); }); await p.click('#tourNo'); };
+const skipTour = async p => { await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('the first-run start screen did not open'); }); };
 const isOpen = (p, id) => p.evaluate(id => { const m = document.getElementById(id); return !!m && !m.classList.contains('hidden'); }, id);
 
 check('path cancel is clickable at 1366', async ({ freshContext }) => {
@@ -1037,9 +1037,12 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   await p.waitForTimeout(200);
   ok(!(await isOpen(p, 'mConfirm')), 'asked to replace the scene on first launch');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('starter set did not load'); });
+  ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.tour.current().stop.id === 'g-add'), 'the guide did not start after the starter set');
+  await p.click('#tourEnd');
   await fileCmd(p, 'new');
   await p.locator('#mStart button', { hasText: 'Quick start' }).click();
   ok(await isOpen(p, 'mHelp'), 'Quick start guide button did not open the guide');
+  ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelector('#htTour').classList.contains('on')), 'Quick start did not open Help on its Tour tab');
   ok(!(await isOpen(p, 'mStart')), 'starter sets still open behind the guide');
   await p.reload();
   await p.waitForFunction(() => window.__shotref && window.__shotref.state);
@@ -1126,11 +1129,11 @@ check('shortcut letters do not change a focused dropdown', async ({ open }) => {
   ok(s.view === 'camera', 'C did not switch to camera view (view ' + s.view + ')');
   ok(s.g === g0, 'pressing C changed Mount on from "' + g0 + '" to "' + s.g + '"');
   await p.evaluate(() => { window.__shotref.setPref('camTab', 'shot'); window.__shotref.select(null); window.__shotref.select('camera'); }); await p.waitForTimeout(300); /* Look at is on the Shot tab */
-  const v0 = await focusPropSelect(p, 'Look at');
+  const v0 = await focusPropSelect(p, 'Keep in frame');
   ok(v0 !== null, 'setup: no Look at dropdown in the camera panel');
   await p.keyboard.press('p');
   await p.waitForTimeout(300);
-  const v1 = await p.evaluate(() => { const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Look at'); return { sel: row.querySelector('select').value, id: window.__shotref.state.camera.lookAtId }; });
+  const v1 = await p.evaluate(() => { const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Keep in frame'); return { sel: row.querySelector('select').value, id: window.__shotref.state.camera.lookAtId }; });
   ok(v1.sel === v0 && (v1.id || '') === v0, 'pressing P changed Look at from "' + v0 + '" to "' + v1.sel + '" (lookAtId ' + v1.id + ')');
 });
 
@@ -1430,9 +1433,7 @@ check('no storage: one clear toast, no size warning, no console spam', async ({ 
   await fc.ctx.addInitScript(TOAST_LOG);
   const p = await fc.open();
   await p.waitForTimeout(800);
-  ok(await isOpen(p, 'mTour'), 'the tour question did not open on this first visit');
-  await p.click('#tourNo');
-  ok(await isOpen(p, 'mStart'), 'starter sets did not open on this first visit');
+  ok(await isOpen(p, 'mStart'), 'the start screen did not open on this first visit');
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await p.waitForTimeout(700);
   await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
@@ -1553,7 +1554,7 @@ check('branding: tab icon, top-bar mark and welcome header', async ({ open, fres
   await skipTour(q);
   await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
   const w = await q.evaluate(() => ({ head: getComputedStyle(document.querySelector('#startHead')).display, h: document.querySelector('#mStartT').textContent }));
-  ok(w.head !== 'none' && w.h === 'Start a shot', 'welcome header ' + JSON.stringify(w));
+  ok(w.head !== 'none' && w.h === 'Make a reference clip for your AI video', 'welcome header ' + JSON.stringify(w));
 }, { serial: true });
 
 /* ---------------- platform layer: web save/open and the desktop bridge ---------------- */
@@ -2235,11 +2236,12 @@ check('timeline: Simple hides frame count, Remove key and FPS; Tracks collapse',
   ok(await shown('#tframe') && await shown('#bUnkey') && await shown('#inFps'), 'Advanced should show them');
 });
 
-check('timeline: tracks open by themselves once something is keyed', async ({ open }) => {
+check('timeline: tracks stay as they are when something is keyed (UX 1.13)', async ({ open }) => {
   const p = await open();
+  const was = await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0);
   await p.evaluate(() => window.__shotref.applyMove('dollyIn'));
   await p.waitForTimeout(300);
-  ok(await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0), 'tracks stayed closed after a camera move was keyed');
+  ok(await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0) === was, 'a camera move opened or closed the tracks');
 });
 
 for (const W of [1100, 1280, 1440]) {
@@ -2763,6 +2765,7 @@ check('people: menu and toolbar Sit / Stand up; a sofa has three seats and the n
 
 check('people: picking a pose at the playhead adds a blue action tag; drag retimes, right-click removes; blends over half a second', async ({ open }) => {
   const p = await open(); await p.waitForTimeout(400);
+  await p.evaluate(() => window.__shotref.tour.setTracks('open')); await p.waitForTimeout(200);
   const id = await idOfType(p, 'person'), xy = await starterXY(p);
   await p.mouse.click(...xy.person); await p.waitForTimeout(250);
   ok(await p.evaluate(() => /Pose for the whole shot/.test(document.querySelector('#props').textContent)), 'at 0 s the panel says Pose for the whole shot');
@@ -5398,65 +5401,21 @@ check('basic tour: Advanced controls switched and window resized mid-tour', asyn
   noErrors(p);
 });
 
-check('first run asks about the tour, once', async ({ freshContext }) => {
+check('first run start screen is skipped for restored and embedded sessions', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened before the tour question');
-  const t = await p.evaluate(() => ({ title: document.querySelector('#mTourT').textContent, body: document.querySelector('#mTourP').textContent, q: document.querySelector('#tourQuick').textContent, hHidden: document.querySelector('#tourHands').hidden, n: document.querySelector('#tourNo').textContent }));
-  /* the hands-on tour is switched off for now: only the quick tour is offered, with the one-tour wording */
-  ok(t.title && t.q === 'Take the quick tour' && t.hHidden && /one-minute tour/.test(t.body) && t.n === 'Not now', 'welcome text: ' + JSON.stringify(t));
-  await p.click('#tourNo');
-  ok(!(await isOpen(p, 'mTour')), 'Not now left the question open');
   await waitOpen(p, 'mStart');
-  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
-  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'the first-run windows came back after a reload');
-  noPageErrors(p);
-}, { serial: true });
-
-check('first run: Take the quick tour runs the basic tour, then the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourQuick');
-  ok(!(await isOpen(p, 'mTour')), 'the question stayed open');
-  ok(await p.evaluate(() => window.__shotref.tour.active()), 'the tour did not start');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened during the tour');
-  for (let n = 0; n < 12 && await p.evaluate(() => window.__shotref.tour.active()); n++) { await p.click('#tourNext'); await settle(p, 40); }
-  await waitOpen(p, 'mStart', 1500);
-  ok(await p.evaluate(() => window.__shotref.getPref('tourBasicDone', false)) === true, 'tourBasicDone was not remembered');
-  noPageErrors(p);
-});
-
-check('first run: ending the tour early still opens the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourQuick'); await settle(p, 200);
-  await p.keyboard.press('Escape');
-  await waitOpen(p, 'mStart', 1500);
-  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'the tour is still running');
-  /* a tour started later from the gear menu does not open the picker */
-  await p.click('#mStart .x'); await gearCmd(p, 'tour-basic');
-  ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu did not start the tour');
-  await p.click('#tourEnd'); await settle(p, 300);
-  ok(!(await isOpen(p, 'mStart')), 'a later tour opened the starter picker');
-});
-
-check('first run question is skipped for restored, opened and embedded sessions', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourNo'); await p.click('#mStart .x');
+  await p.evaluate(() => { document.querySelector('#mStart .x').click(); }); await settle(p, 100);
+  await p.evaluate(() => window.__shotref.tour.end()); /* the guide that follows */
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await settle(p, 900);
   await p.evaluate(() => { try { localStorage.removeItem('shotref.seenHelp'); } catch (e) { } });
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
-  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a restored session asked about the tour');
+  ok(!(await isOpen(p, 'mStart')), 'a restored session showed the start screen');
   const fe = await freshContext({ firstLaunch: true });
   await fe.ctx.addInitScript(() => { window.__SHOTREF_EMBED__ = { key: 'tourdemo', project: { app: 'ShotRef', version: 1, state: { camera: { base: { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [], settings: {} } } }; });
   const q = await fe.open(); await settle(q, 900);
-  ok(!(await isOpen(q, 'mTour')) && !(await isOpen(q, 'mStart')), 'an embedded session asked about the tour');
+  ok(!(await isOpen(q, 'mStart')), 'an embedded session showed the start screen');
 }, { serial: true });
 
 check('Help heading in the gear menu starts both tours; Quick start page has both buttons', async ({ open }) => {
@@ -5485,6 +5444,7 @@ check('Help heading in the gear menu starts both tours; Quick start page has bot
   ok(await p.evaluate(() => !window.__shotref.tour.active() && !window.__shotref.practicing()), 'the hands-on tour did not end');
   await gearCmd(p, 'help');
   ok(await isOpen(p, 'mHelp'), 'Quick start did not open');
+  await p.click('#htTour');
   const b = await p.evaluate(() => ({ q: document.querySelector('#helpTourQuick').textContent, h: document.querySelector('#helpTourHands').textContent, lead: document.querySelector('#helpTourLead').textContent }));
   ok(b.q === 'Take the quick tour' && b.h === 'Try it hands-on' && /guided walk/.test(b.lead), 'help page: ' + JSON.stringify(b));
   ok(await p.evaluate(() => !document.querySelector('#helpTourHands').hidden), 'switched on, the Quick start page still hides the hands-on button');
@@ -5506,41 +5466,6 @@ check('tour dimming is the charcoal at about 62 percent', async ({ open }) => {
   ok(rgb.join() === '14,15,18' && Math.abs(a - 0.62) < 0.03, 'dim colour is ' + c);
   await p.evaluate(() => window.__shotref.tour.end());
 });
-
-check('first run: Esc on the tour question counts as Not now and opens the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.keyboard.press('Escape');
-  ok(!(await isOpen(p, 'mTour')), 'Esc left the question open');
-  await waitOpen(p, 'mStart', 1500);
-  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'a tour started');
-}, { serial: true });
-
-check('first run: a file opened while the tour question is up closes it and keeps the file', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  await fc.ctx.addInitScript(FAKE_DESKTOP);
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  const st = await stateOf(p); st.objects = st.objects.slice(0, 2);
-  const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
-  await p.evaluate(t => window.__dsk.openCb({ text: t, name: 'late.shotref', path: 'E:/late.shotref' }), text);
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 2, null, { timeout: 4000 }).catch(() => { throw new Error('the opened project did not load'); });
-  await settle(p, 500);
-  ok(!(await isOpen(p, 'mTour')), 'the tour question stayed open over the opened project');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the opened project');
-  noPageErrors(p);
-}, { serial: true });
-
-check('first run: a refused tour start still opens the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour'); await p.click('#tourNo'); await waitOpen(p, 'mStart');
-  await p.click('#mStart .x'); await gearCmd(p, 'help'); ok(await isOpen(p, 'mHelp'), 'Quick start did not open');
-  const r = await p.evaluate(() => { const h = window.__shotref.startTour('basic', { firstRun: true }); return h === null; });
-  ok(r, 'the tour started over a dialog');
-  ok(await isOpen(p, 'mStart'), 'a refused first-run tour did not open the starter picker');
-}, { serial: true });
 
 check('basic tour: the picture stop puts the bubble in the top-left corner of the picture', async ({ freshContext }) => {
   for (const vp of [{ width: 1600, height: 900 }, { width: 1280, height: 720 }]) {
@@ -5972,13 +5897,12 @@ check('hands-on tour: the practice stage path checks, through the real tour', as
   }
 }, { timeout: 120000 });
 
-check('hands-on tour: refused while placing, and a first run still gets its picker', async ({ open }) => {
+check('hands-on tour: refused while placing', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.click('#addArea .tile[data-body=man]'); await settle(p, 150);
-  const r = await p.evaluate(() => { const S = window.__shotref; const h = S.startTour('hands', { firstRun: true }); const t = document.querySelector('#toast'); return { h, practicing: S.practicing(), tour: !!document.querySelector('#tour'), shown: t.classList.contains('show'), picker: !document.querySelector('#mStart').classList.contains('hidden') }; });
+  const r = await p.evaluate(() => { const S = window.__shotref; const h = S.startTour('hands'); const t = document.querySelector('#toast'); return { h, practicing: S.practicing(), tour: !!document.querySelector('#tour'), shown: t.classList.contains('show'), picker: !document.querySelector('#mStart').classList.contains('hidden') }; });
   ok(r.h === null && !r.practicing && !r.tour, 'the tour started while placing: ' + JSON.stringify(r));
   ok(r.shown, 'no toast said why');
-  ok(r.picker, 'the first-run picker did not open');
   noErrors(p);
 });
 
@@ -5997,22 +5921,6 @@ check('tour engine: keep() re-runs before, and an array target frames the union'
   await p.evaluate(() => window.__shotref.tour.end());
   noErrors(p);
 });
-
-check('first run: Try it hands-on runs the practice tour, then the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.evaluate(() => window.__shotref.setHandsTour(true)); /* switched off by default for now */
-  await p.click('#tourHands');
-  ok(!(await isOpen(p, 'mTour')), 'the question stayed open');
-  ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.practicing()), 'the hands-on tour did not start on the practice stage');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened during the tour');
-  await p.click('#tourEnd');
-  await waitOpen(p, 'mStart', 1500);
-  ok(!(await p.evaluate(() => window.__shotref.practicing())), 'still practising when the picker opened');
-  ok(await p.evaluate(() => window.__shotref.getPref('tourHandsDone', false)) === true, 'tourHandsDone was not remembered');
-  noPageErrors(p);
-}, { serial: true });
 
 /* ---------------- final review: dialogs over a tour, boot asset load vs practice, non-file drops ---------------- */
 const aboveTour = (p, sel) => p.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest(s.split(' ')[0]); }, sel);
@@ -7022,7 +6930,7 @@ check('the info line is a backed pill clear of the buttons, the toast is at the 
   noErrors(p);
 });
 
-check('camera moves sit in pairs: Static alone, seven pairs, then three', async ({ open }) => {
+check('camera moves sit in pairs: Static alone, Follow a person, seven pairs, then three', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await camTab(p, 'Move');
   const res = await p.evaluate(() => {
@@ -7031,7 +6939,7 @@ check('camera moves sit in pairs: Static alone, seven pairs, then three', async 
     return { rows: out.map(x => x.names), firstW: out[0].w, gw: document.querySelector('#props .movegrid').getBoundingClientRect().width };
   });
   ok(res.firstW > res.gw - 4, 'Static is not full width: ' + JSON.stringify(res));
-  const want = [['Static'], ['Dolly in', 'Dolly out'], ['Orbit left', 'Orbit right'], ['Truck left', 'Truck right'], ['Crane up', 'Crane down'], ['Pan left', 'Pan right'], ['Tilt up', 'Tilt down'], ['Zoom in', 'Dolly zoom'], ['Arc + push', 'Drone rise', 'Reveal']];
+  const want = [['Static'], ['Follow a person'], ['Dolly in', 'Dolly out'], ['Orbit left', 'Orbit right'], ['Truck left', 'Truck right'], ['Crane up', 'Crane down'], ['Pan left', 'Pan right'], ['Tilt up', 'Tilt down'], ['Zoom in', 'Dolly zoom'], ['Arc + push', 'Drone rise', 'Reveal']];
   ok(JSON.stringify(res.rows) === JSON.stringify(want), 'move rows: ' + JSON.stringify(res.rows));
   noErrors(p);
 });
@@ -7173,14 +7081,15 @@ check('guidance: framing happens at boot and on a scene swap, not on undo, redo 
   ok(await p.evaluate(() => window.__shotref.editCamPos().map(v => v.toFixed(3)).join()) === moved, 'undo, redo or a take switch moved the editor view');
   noErrors(p);
 });
-check('guidance: an empty stage leads with Getting started and a centre line, both gone once an item is placed', async ({ open }) => {
+check('guidance: an empty stage leads with Nothing selected, Scene look and Getting started, and a centre line, both gone once an item is placed', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await loadEmptyStarter(p); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 400);
   const e = await p.evaluate(() => {
     const first = document.querySelector('#props .sec h3'), eh = document.querySelector('#emptyHint'), s = getComputedStyle(eh), r = eh.getBoundingClientRect(), vp = document.querySelector('#vp').getBoundingClientRect();
     return { first: first && first.firstChild.textContent.trim(), shown: s.display !== 'none' && r.width > 0, text: eh.textContent, size: s.fontSize, color: s.color, bg: s.backgroundColor, pe: s.pointerEvents, cx: (r.left + r.right) / 2, vcx: (vp.left + vp.right) / 2 };
   });
-  ok(e.first === 'Getting started', 'the first section is ' + e.first);
+  ok(e.first === 'Nothing selected', 'the first section is ' + e.first);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(h => h.firstChild.textContent.trim()).slice(0, 3).join() === 'Nothing selected,Scene look,Getting started'), 'empty stage order: hint, Scene look, then Getting started');
   ok(e.shown && e.text === 'Your stage is empty. Click a person or prop on the left, then click the floor.', 'the centre line is missing: ' + JSON.stringify(e));
   ok(e.size === '15px' && e.color === 'rgb(236, 238, 241)' && e.bg === 'rgba(15, 16, 19, 0.7)' && e.pe === 'none', 'the centre line looks wrong: ' + JSON.stringify(e));
   ok(Math.abs(e.cx - e.vcx) < 2, 'the centre line is not centred: ' + JSON.stringify(e));
@@ -7229,22 +7138,24 @@ check('guidance: opening and closing the Start window leaves the scene, undo, au
   for (const k of Object.keys(a)) ok(a[k] === b[k], 'the Start window changed ' + k);
   noErrors(p);
 });
-check('guidance: Quick start has two tabs, seven steps, and Shortcuts holds the grid', async ({ open }) => {
+check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start steps); Shortcuts holds the grid', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await gearCmd(p, 'help'); ok(await isOpen(p, 'mHelp'), 'Quick start did not open');
   const q = await p.evaluate(() => ({ tabs: [...document.querySelectorAll('#mHelp .tabs button')].map(b => b.textContent), on: document.querySelector('#mHelp .tabs button.on').textContent, steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, keys: document.querySelector('#helpKeys').hidden, tourAbove: !!(document.querySelector('#helpTour').compareDocumentPosition(document.querySelector('#helpTabs')) & Node.DOCUMENT_POSITION_FOLLOWING), note: /Autosaved/.test(document.querySelector('#helpQuick').textContent) }));
-  ok(JSON.stringify(q.tabs) === '["Quick start","Shortcuts"]' && q.on === 'Quick start', 'tabs: ' + JSON.stringify(q));
-  ok(q.steps === 7 && q.quick && q.keys && q.tourAbove && q.note, 'Quick start tab: ' + JSON.stringify(q));
+  ok(JSON.stringify(q.tabs) === '["How do I…","Shortcuts","Tour"]' && q.on === 'How do I…', 'tabs: ' + JSON.stringify(q));
+  await p.click('#htTour'); await settle(p, 150);
+  const q2 = await p.evaluate(() => ({ steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, tour: !!document.querySelector('#helpQuick #helpTourQuick'), note: !!document.querySelector('#helpQuick p.note') }));
+  ok(q2.steps === 7 && q2.quick && q2.tour && q2.note, 'Tour tab: ' + JSON.stringify(q2));
   const first = await p.evaluate(() => document.querySelector('#helpQuick ol.steps > li').textContent);
   ok(first === 'Start. Pick a starter set (File, then New), or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
   for (const r of ['Space', 'Right-click', 'Double-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
-  /* it opens on Quick start every time */
+  /* it opens on How do I… every time */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('?'); await settle(p, 200);
-  ok(await isOpen(p, 'mHelp') && await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelector('#helpKeys').hidden), '? did not open it on the Quick start tab');
+  ok(await isOpen(p, 'mHelp') && await p.evaluate(() => !document.querySelector('#helpHow').hidden && document.querySelector('#helpQuick').hidden && document.querySelector('#helpKeys').hidden), '? did not open it on the How do I… tab');
   noErrors(p);
 });
 check('guidance: switching between takes or shots never re-frames the editor view', async ({ open }) => {
@@ -7386,12 +7297,6 @@ check('symbols: the transport buttons hold drawings, not text glyphs', async ({ 
   ok(b.svg && b.h !== a, 'the play drawing did not change to pause');
   await p.click('#bPlay'); await settle(p, 200);
   ok(await p.evaluate(() => document.querySelector('#bPlay').innerHTML) === a, 'pause did not go back to play');
-  noErrors(p);
-});
-check('first run: the tour question names the gear button on the web page', async ({ open }) => {
-  const p = await open(); await settle(p, 400);
-  const t = await p.evaluate(() => document.querySelector('#mTourP').textContent);
-  ok(/gear button, top right/.test(t) && !/Help menu/.test(t), 'welcome text: ' + t);
   noErrors(p);
 });
 check('messages: a faded bad message no longer blocks clicks, and neither does one just dismissed', async ({ open }) => {
@@ -7752,7 +7657,6 @@ check('fold: the step pills, keys 1/2/3, the View buttons, C, T and Look through
   await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select('camera'); }); await settle(p, 300);
   await expect('camera selected (no re-decide)', 236);
   await p.click('#props button:has-text("Look through camera")'); await settle(p, 300); await expect('Look through camera', 44);
-  await p.click('#props button:has-text("Back to editor")'); await settle(p, 300); await expect('Back to editor (camera still selected: Frame)', 44);
   noErrors(p);
 });
 
@@ -7850,7 +7754,8 @@ check('fold: the quick tour ended by a scene swap puts the panel back; practice 
   for (let n = 0; n < 6; n++) { await settle(p, 300); const g = await p.evaluate(TOUR_TARGET); if (!g || g.id === 'b-add') break; await p.click('#tourNext'); }
   await settle(p, 300);
   ok((await p.evaluate(TOUR_TARGET) || {}).id === 'b-add' && await leftW(p) === 236, 'setup: the Add stop did not open the panel');
-  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  const st = await stateOf(p);
+  await openFile(p, 'swap.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} })); await settle(p, 400); /* a starter set now lands in Build, which opens the panel by itself */
   ok(!(await p.evaluate(() => window.__shotref.tour.active())), 'the swap did not end the tour');
   ok(await leftW(p) === 44, 'the panel stayed open after the tour ended: ' + await leftW(p));
   /* practice: the fold the user had comes back, whatever the practice stage did to it */
@@ -9835,6 +9740,7 @@ check('still: a Video message does not linger into Still mode, a problem message
 /* ---- keys: select several keys on the timeline and delete them together (Video mode) ----
    Setup: the starter person has keys at 0, 1, 2 and 3 s, the box at 0 and 2 s, the shot camera at 0, 1 and 3 s; the person is selected. */
 async function keysSetup(p) {
+  await p.evaluate(() => window.__shotref.tour.setTracks('open')); /* tracks open only by hand or with the project (UX 1.13) */
   const ids = await p.evaluate(() => {
     const S = window.__shotref, st = S.state, per = st.objects.find(o => o.type === 'person'), box = st.objects.find(o => o.type === 'box');
     const pose = (o, x) => ({ p: [x, o.base.p[1], o.base.p[2]], r: [0, 0, 0], s: [1, 1, 1] });
@@ -10180,6 +10086,7 @@ check('shot sizes: Close-up and Extreme close are named in the info line and in 
 /* a shot camera move (keys: [t, p] pairs, each aiming 5 m down -z; one pair = a still camera), feel constant, and the editor view at 0,9,16 looking at 0,1,0 */
 const followScene = (p, keys, more) => p.evaluate(([keys, more]) => {
   const S = window.__shotref, aim = q => [q[0], q[1], q[2] - 5];
+  S.tour.setTracks('open'); /* the view these checks were measured with: a keyed scene used to open the tracks by itself */
   S.state.camera.mount = null; S.state.camera.lookAtId = null; S.state.camera.follow = false;
   if (keys.length > 1) S.state.camera.keys = keys.map(([t, q]) => ({ t, p: q, tg: aim(q), f: 35, roll: 0, fd: 5 }));
   else { S.state.camera.keys = []; S.state.camera.base = { p: keys[0][1], tg: aim(keys[0][1]), f: 35, roll: 0, fd: 5 }; }
@@ -10660,6 +10567,7 @@ check('follow: after a pause the view finishes its glide and then rests', async 
    (each [type, [x, y, z], scale or null]), a shot camera move as in followScene, and the editor view at eye looking at tg ---- */
 const climbScene = (p, keys, items, eye, tg, more) => p.evaluate(([keys, items, eye, tg, more]) => {
   const S = window.__shotref, aim = q => [q[0], q[1], q[2] - 5];
+  S.tour.setTracks('open'); /* as followScene */
   S.state.objects.length = 0; S.changed(true, true);
   const ids = items.map(([type, at, s]) => { const o = S.addObject(type); o.base.p = at.slice(); o.base.r = [0, 0, 0]; if (s) o.base.s = s.slice(); return o.id; });
   S.state.camera.mount = null; S.state.camera.lookAtId = null; S.state.camera.follow = false;
@@ -12854,47 +12762,21 @@ check('demo: starting it during the quick tour and on the practice stage ends th
   noErrors(p);
 });
 
-check('first run: the window is headed "Watch what you can do with ShotRef!" and Watch the demo is the main button', async ({ freshContext }) => {
+check('first run: Watch a 30-second demo first opens the car chase, with no guide', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
-  await waitOpen(p, 'mTour'); await settle(p, 100);
-  const t = await p.evaluate(() => ({ title: document.querySelector('#mTourT').textContent, demo: document.querySelector('#tourDemo') && document.querySelector('#tourDemo').textContent, primary: [...document.querySelectorAll('#mTour .primary')].map(b => b.id), focus: document.activeElement && document.activeElement.id, first: document.querySelector('#mTour .btns button').id, body: document.querySelector('#mTourP').textContent }));
-  ok(t.title === 'Watch what you can do with ShotRef!', 'heading: ' + t.title);
-  ok(t.demo === 'Watch the demo' && t.first === 'tourDemo', 'the demo button: ' + JSON.stringify(t));
-  ok(t.primary.join() === 'tourDemo', 'main buttons: ' + t.primary.join());
-  ok(t.focus === 'tourDemo', 'focus is on ' + t.focus);
-  ok(t.body === 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.', 'body: ' + t.body);
-  noPageErrors(p);
-}, { serial: true });
-
-check('first run: Watch the demo opens the car chase and no starter picker follows', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourDemo');
-  ok(!(await isOpen(p, 'mTour')), 'the window stayed open');
+  await waitOpen(p, 'mStart');
+  await p.click('#stDemo');
+  ok(!(await isOpen(p, 'mStart')), 'the window stayed open');
+  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'the guide started over the demo');
   ok(!(await isOpen(p, 'mConfirm')), 'the first run asked before replacing its own scene');
   await demoPlaying(p);
   await settle(p, 1500);
   ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the demo');
   ok(await p.evaluate(() => window.__shotref.playing && window.__shotref.state.objects.length >= 150 && window.__shotref.view === 'camera'), 'the demo is not playing in the camera view');
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
-  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a reload asked again');
+  ok(!(await isOpen(p, 'mStart')), 'a reload asked again');
   noPageErrors(p);
-}, { serial: true });
-
-check('first run: Take the quick tour and Not now still lead to the starter picker', async ({ freshContext }) => {
-  const a = await (await freshContext({ firstLaunch: true })).open();
-  await waitOpen(a, 'mTour'); await a.click('#tourQuick'); await settle(a, 200);
-  ok(await a.evaluate(() => window.__shotref.tour.active()), 'the quick tour did not start');
-  await a.keyboard.press('Escape');
-  await waitOpen(a, 'mStart', 1500).catch(() => { throw new Error('no starter picker after the quick tour'); });
-  ok(await a.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
-  const b = await (await freshContext({ firstLaunch: true })).open();
-  await waitOpen(b, 'mTour'); await b.click('#tourNo');
-  await waitOpen(b, 'mStart', 1500).catch(() => { throw new Error('no starter picker after Not now'); });
-  ok(await b.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
-  noPageErrors(a); noPageErrors(b);
 }, { serial: true });
 
 check('demo: it works on the claude.ai-like page', async ({ freshContext }) => {
@@ -12935,9 +12817,9 @@ check('demo: pausing, editing or leaving the camera view without a click also en
 check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
-  await waitOpen(p, 'mTour');
+  await waitOpen(p, 'mStart');
   await mkObj(p, 'person', [0, 0, 0]); await settle(p, 200);
-  await p.click('#tourDemo');
+  await p.click('#stDemo');
   await waitOpen(p, 'mConfirm', 1500).catch(() => { throw new Error('the first run replaced an edited scene without asking'); });
   await p.click('#mConfirm [data-close]'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
@@ -14294,8 +14176,8 @@ check('real mount: a straight walk does not wobble the point of view', async ({ 
 const rmCam = p => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
 const rmToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
 const rmLookAt = (p, v) => p.evaluate(v => {
-  const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Look at');
-  if (!row) throw new Error('no Look at row'); const s = row.querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true }));
+  const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Keep in frame');
+  if (!row) throw new Error('no Keep in frame row'); const s = row.querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true }));
 }, v);
 
 check('real mount: changing the mounted person\'s height or body keeps the camera at their eyes', async ({ open }) => {
@@ -14494,7 +14376,7 @@ check('real mount: turning, lens and focus changes keep the camera on its spot',
 check('real mount: mounting over a move or a subject says so, and Follow subject is hidden while mounted', async ({ open }) => {
   const p = await open(); await settle(p, 300); await rmKit(p);
   const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm, c = S.state.camera; W.clear(4); const r = { man: W.add('man', [0, 0, 0]), car: W.add('car', [4, 0, 0]), box: W.add('box', [2, 0, 6]) }; c.lookAtId = r.box; S.changed(true, true); r.names = { man: W.obj(r.man).name, car: W.obj(r.car).name }; return r; });
-  const follow = async () => { await rmPanel(p); return p.evaluate(() => [...document.querySelectorAll('#props label')].some(l => l.textContent.trim() === 'Follow subject')); };
+  const follow = async () => { await rmPanel(p); return p.evaluate(() => [...document.querySelectorAll('#props label')].some(l => l.textContent.trim() === 'Move with them')); };
   ok(await follow(), 'test set-up: no Follow subject box with a subject and no mount');
   const t1 = await p.evaluate(i => { window.__shotref.mountCamera(i); return document.querySelector('#toast').textContent; }, ids.man);
   ok(t1 === `The camera is now ${ids.names.man}'s eyes. Its own move was cleared; undo brings it back.`, 'mounting over a subject: ' + t1);
@@ -19616,3 +19498,249 @@ check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a mo
   noErrors(p);
 });
 
+
+/* ======================= UX 1.13 batch 2: first run, the guide, Follow a person, the Scene panel, Help, the still timeline ======================= */
+/* the tour corners frame this element (6 px margin, see src/tour.js PAD) */
+const framed = (p, sel) => p.evaluate(s => {
+  const es = [].concat(s).map(x => document.querySelector(x)), c = document.querySelector('.tour-corners'); if (es.some(e => !e) || !c) return false;
+  const rs = es.map(e => e.getBoundingClientRect()), a = { left: Math.min(...rs.map(r => r.left)), right: Math.max(...rs.map(r => r.right)), top: Math.min(...rs.map(r => r.top)), bottom: Math.max(...rs.map(r => r.bottom)) }, b = c.getBoundingClientRect();
+  return Math.abs(b.left - (a.left - 6)) < 3 && Math.abs(b.right - (a.right + 6)) < 3 && Math.abs(b.top - (a.top - 6)) < 3 && Math.abs(b.bottom - (a.bottom + 6)) < 3;
+}, sel);
+const tourBits = p => p.evaluate(() => {
+  const vis = s => { const e = document.querySelector(s); return !!e && !e.hidden && e.offsetWidth > 0; };
+  const h = window.__shotref.tour.current();
+  return { id: h && h.stop.id, text: (document.querySelector('.tour-text') || {}).textContent, count: (document.querySelector('.tour-count') || {}).textContent, next: vis('#tourNext'), back: vis('#tourBack'), end: vis('#tourEnd'), endText: (document.querySelector('#tourEnd') || {}).textContent, title: vis('.tour-title') };
+});
+
+check('UX 1.13: the first run shows only the start screen; picking a set starts the 3-step guide', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mStart'); await settle(p, 1200);
+  const t = await p.evaluate(() => ({
+    open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), tourBox: !!document.querySelector('#mTour'),
+    h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').textContent, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
+    links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stLater').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
+    cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
+  ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
+  ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
+  ok(t.links.join() === 'Watch a 30-second demo first,Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
+  await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
+  const g = await tourBits(p);
+  ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
+  ok(g.end && g.endText === 'Skip' && !g.next && !g.back && !g.title, 'the guide shows only Skip: ' + JSON.stringify(g));
+  /* Esc ends it; a reload shows nothing again */
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'Esc did not end the guide');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1000);
+  ok(!(await isOpen(p, 'mStart')) && await p.evaluate(() => !window.__shotref.tour.active()), 'the start screen or the guide came back after a reload');
+  noPageErrors(p);
+}, { serial: true });
+
+check('UX 1.13: closing the first-run start screen with × starts the guide; Skip ends it; Open a project starts none', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mStart');
+  await p.click('#mStart .x'); await settle(p, 300);
+  ok((await tourBits(p)).id === 'g-add', 'no guide after ×');
+  await p.click('#tourEnd'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && !document.querySelector('#tour')), 'Skip left the guide');
+  const q = await (await freshContext({ firstLaunch: true })).open();
+  await waitOpen(q, 'mStart');
+  await q.evaluate(() => { window.showOpenFilePicker = undefined; document.querySelector('#fOpen').click = () => { window.__picked = true; }; });
+  await q.click('#stOpen'); await settle(q, 300);
+  ok(await q.evaluate(() => window.__picked === true), 'Open a project did not ask for a file');
+  ok(!(await isOpen(q, 'mStart')) && await q.evaluate(() => !window.__shotref.tour.active()), 'Open a project left the start screen or started the guide');
+  noPageErrors(p); noPageErrors(q);
+}, { serial: true });
+
+check('UX 1.13: the guide moves on as you do each step, through the real controls', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.newProject(); S.state.settings.duration = 1; S.changed(true, true); S.goStep('build'); });
+  await settle(p, 300);
+  await p.evaluate(() => window.__shotref.tour.guide()); await settle(p, 300);
+  ok((await tourBits(p)).id === 'g-add', 'the guide did not start');
+  /* 1: a person from the left, then the floor */
+  await p.click('#addArea .tile[data-body=man]'); await settle(p, 100);
+  const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.45, r.top + r.height * 0.6]; });
+  await p.mouse.click(vp[0], vp[1]);
+  await p.waitForFunction(() => window.__shotref.tour.current() && window.__shotref.tour.current().stop.id === 'g-move', null, { timeout: 3000 }).catch(() => { throw new Error('placing a person did not move the guide on'); });
+  await settle(p, 500); /* the corners travel for 350 ms */
+  let g = await tourBits(p);
+  ok(g.text === 'Click 2 Frame, then pick a camera move.' && g.count === '2 of 3', 'step 2: ' + JSON.stringify(g));
+  ok(await framed(p, '#stepSeg [data-step=frame]'), 'step 2 does not point at 2 Frame');
+  /* in Frame with the person selected the moves are not on screen: it points at 2 Frame, which brings them */
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); S.goStep('frame'); S.select(o.id); }); await settle(p, 600);
+  ok(await p.evaluate(() => !document.querySelector('#right .movegrid')) && await framed(p, '#stepSeg [data-step=frame]'), 'step 2 with the moves off screen does not point at 2 Frame');
+  await p.click('#stepSeg [data-step=frame]'); await settle(p, 700);
+  ok(await framed(p, '#right .movegrid'), 'after 2 Frame, step 2 does not point at the camera moves');
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click();
+  await p.waitForFunction(() => window.__shotref.tour.current() && window.__shotref.tour.current().stop.id === 'g-export', null, { timeout: 3000 }).catch(() => { throw new Error('a camera move did not move the guide on'); });
+  await settle(p, 500);
+  g = await tourBits(p);
+  ok(g.text === 'Click 3 Export, then Export video.' && g.count === '3 of 3', 'step 3: ' + JSON.stringify(g));
+  ok(await framed(p, '#bExport'), 'step 3 does not point at 3 Export');
+  await p.click('#bExport'); await settle(p, 700);
+  ok(await framed(p, '#xoVideo'), 'after 3 Export, step 3 does not point at Export video');
+  await p.click('#xoVideo'); await settle(p, 300);
+  ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden') && (!window.__shotref.tour.active() || getComputedStyle(document.querySelector('#tour')).visibility === 'hidden')), 'the guide is drawn over the export window');
+  await p.waitForFunction(() => !window.__shotref.tour.exporting(), null, { timeout: 60000 });
+  await settle(p, 300);
+  await p.evaluate(() => document.querySelectorAll('#mExport [data-close]').forEach(b => { if (b.offsetWidth) b.click(); }));
+  await p.waitForFunction(() => !window.__shotref.tour.active(), null, { timeout: 3000 }).catch(() => { throw new Error('the guide did not finish after the export'); });
+  await p.waitForFunction(() => /That's your first reference clip\. The full tour is in Help\./.test(document.querySelector('#toast').textContent), null, { timeout: 3000 }).catch(() => { throw new Error('no closing message'); });
+  noErrors(p);
+}, { timeout: 90000 });
+
+check('UX 1.13: Follow a person in Camera moves sets Keep in frame and Move with them; Static stops it; the info line says Following', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('person', null, false, [1.5, 0, 0]); S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.follow = false; S.state.camera.mount = null; S.changed(true, true); S.goStep('frame'); });
+  await settle(p, 400);
+  const row = await p.evaluate(() => { const g = document.querySelector('#right .movegrid'), r = g && g.querySelector('[data-role=follow-row]'); return r ? { idx: [...g.children].indexOf(r), first: g.children[0].textContent, label: r.querySelector('button').textContent, opts: [...r.querySelectorAll('option')].map(o => o.textContent) } : null; });
+  ok(row && row.idx === 1 && /Static/.test(row.first) && /Follow a person$/.test(row.label) && row.opts.length >= 2, 'the row under Static: ' + JSON.stringify(row));
+  const who = await p.evaluate(() => { const S = window.__shotref, ps = S.state.objects.filter(o => o.type === 'person'); return { id: ps[1].id, name: ps[1].name }; });
+  await p.selectOption('#right [data-role=follow-who]', who.id);
+  ok(await p.evaluate(() => !window.__shotref.state.camera.follow), 'picking from the list alone started following');
+  const before = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
+  await p.locator('#right [data-role=follow-row] button').click(); await settle(p, 300);
+  let c = await p.evaluate(() => { const c = window.__shotref.state.camera; return { look: c.lookAtId, follow: c.follow, keys: c.keys.length, on: document.querySelector('#right [data-role=follow-row] button').classList.contains('on'), info: document.querySelector('#hud .shotdesc').textContent }; });
+  ok(c.look === who.id && c.follow === true && c.on, 'Follow a person did not follow: ' + JSON.stringify(c));
+  ok(c.info.endsWith('Following ' + who.name), 'info line: ' + c.info);
+  const after = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
+  ok(after.every((v, i) => Math.abs(v - before[i]) < 1e-3), 'the camera jumped: ' + JSON.stringify([before, after]));
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 300);
+  c = await p.evaluate(() => ({ follow: window.__shotref.state.camera.follow, info: document.querySelector('#hud .shotdesc').textContent }));
+  ok(c.follow && c.info.endsWith('Following ' + who.name + ' · dolly in'), 'a move on top: ' + JSON.stringify(c));
+  const k0 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
+  await p.locator('#right [data-role=follow-row] button').click(); await settle(p, 300);
+  const k1 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
+  ok(k1.keys === k0.keys && k1.undo === k0.undo && k1.at === k0.at, 'a second Follow click changed the move or made an undo step');
+  /* the Shot tab says the same in its words */
+  await p.locator('#right .tabs button', { hasText: 'Shot' }).click(); await settle(p, 300);
+  const labels = await p.evaluate(() => [...document.querySelectorAll('#props label')].map(l => l.textContent));
+  ok(labels.includes('Keep in frame') && labels.includes('Move with them') && !labels.includes('Look at') && !labels.includes('Follow subject'), 'Shot tab labels: ' + labels.join(' | '));
+  ok(await p.evaluate(() => ![...document.querySelectorAll('#props button')].some(b => b.textContent === 'Back to editor')), 'Back to editor is still in the Shot camera card');
+  await p.locator('#right .tabs button', { hasText: 'Move' }).click(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setT(0.4)); await settle(p, 100);
+  const at = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
+  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300);
+  c = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return { follow: c.follow, keys: c.keys.length, p: S.evalCam(S.T).p, p2: S.evalCam(S.T + 1).p, info: document.querySelector('#hud .shotdesc').textContent }; });
+  ok(!c.follow && c.keys === 0 && !/Following/.test(c.info), 'Static did not stop following: ' + JSON.stringify(c));
+  /* an unfollowed zoom stopped half way keeps the half-way framing */
+  await p.evaluate(() => { const S = window.__shotref; S.applyMove('zoomIn'); S.setT(S.state.settings.duration / 2); });
+  const mid = await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); return { p: e.p, f: e.f }; });
+  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300);
+  const st2 = await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); return { p: e.p, f: e.f }; });
+  ok(Math.abs(st2.f - mid.f) < 0.01 && st2.p.every((v, i) => Math.abs(v - mid.p[i]) < 1e-3), 'Static jumped back to the start framing: ' + JSON.stringify([mid, st2]));
+  ok(c.p.every((v, i) => Math.abs(v - at[i]) < 1e-3) && c.p2.every((v, i) => Math.abs(v - at[i]) < 1e-3), 'Static did not keep the camera where it was: ' + JSON.stringify([at, c.p, c.p2]));
+  noErrors(p);
+});
+
+check('UX 1.13: Follow a person is not offered while the camera is mounted or with nobody on the stage', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.goStep('frame'); S.mountCamera(S.state.objects.find(o => o.type === 'person').id); });
+  await settle(p, 400);
+  ok(await p.evaluate(() => !document.querySelector('#right [data-role=follow-row]') && !!document.querySelector('#right .movegrid')), 'the row shows on a mounted camera');
+  await p.evaluate(() => { const S = window.__shotref; S.mountCamera(null); S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.changed(true, true); });
+  await settle(p, 400);
+  ok(await p.evaluate(() => !document.querySelector('#right [data-role=follow-row]') && !!document.querySelector('#right .movegrid')), 'the row shows with nobody on the stage');
+  noErrors(p);
+});
+
+check('UX 1.13: nothing selected leads with a hint and Scene look; More folds the sky, clouds, ground and sun', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('sceneMore', false); S.goStep('build'); S.select(null); });
+  await settle(p, 400);
+  const look = () => p.evaluate(() => ({ heads: [...document.querySelectorAll('#props .sec > h3')].map(h => h.firstChild.textContent.trim()), hint: (document.querySelector('#props p.hint') || {}).textContent,
+    tiles: document.querySelectorAll('#props .sec:nth-of-type(2) .pictiles button').length, more: (document.querySelector('#props [data-role=scene-more]') || {}).textContent, exp: (document.querySelector('#props [data-role=scene-more]') || { getAttribute: () => null }).getAttribute('aria-expanded') }));
+  let s = await look();
+  ok(s.heads[0] === 'Nothing selected' && s.heads[1] === 'Scene look' && s.hint === 'Click a person or prop to change it. Add more from the left.', 'the panel order: ' + JSON.stringify(s));
+  ok(s.more === 'More: sky, clouds, ground and sun▸' && s.exp === 'false' && !s.heads.some(h => /Sky|Sun|Ground/.test(h)), 'folded: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => { const b = document.querySelector('#props .pictiles button'); const r = b.querySelector('img,canvas,span') ? b.getBoundingClientRect() : null; return !!r; }), 'no preset tiles');
+  await p.click('#props [data-role=scene-more]'); await settle(p, 300);
+  s = await look();
+  ok(s.exp === 'true' && s.heads.some(h => /Sky/.test(h)) && s.heads.some(h => /Sun/.test(h)), 'More did not open the controls: ' + JSON.stringify(s));
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  ok((await look()).exp === 'true', 'More did not stay open');
+  noErrors(p);
+});
+
+check('UX 1.13: a camera move or a key does not open the tracks; a project with keys opens with them', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.newProject(); S.addObject('box'); S.changed(true, true); S.goStep('frame'); });
+  await settle(p, 500);
+  const geo = () => p.evaluate(() => ({ open: window.__shotref.tour.tracksOpen(), closed: document.querySelector('#tl').classList.contains('closed'), vp: Math.round(document.querySelector('#vp').getBoundingClientRect().bottom), play: Math.round(document.querySelector('#bPlay').getBoundingClientRect().top) }));
+  const a = await geo();
+  ok(!a.open && a.closed, 'a new scene opened with tracks: ' + JSON.stringify(a));
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 500);
+  const b = await geo();
+  ok(!b.open && b.closed && b.vp === a.vp && b.play === a.play, 'the camera move moved the screen: ' + JSON.stringify([a, b]));
+  const st = await stateOf(p);
+  await openFile(p, 'keys.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} })); await settle(p, 600);
+  ok((await geo()).open, 'tracks closed after opening a project with keys');
+  await p.click('#bTracks'); await settle(p, 300);
+  ok(!(await geo()).open, 'Tracks did not close them by hand');
+  await p.locator('#right .movegrid button', { hasText: 'Dolly out' }).click().catch(() => {}); await settle(p, 300);
+  ok(!(await geo()).open, 'a move opened the tracks the user closed');
+  noErrors(p);
+});
+
+check('UX 1.13: Help opens on How do I…; Show me switches to the right place and points at the real control', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await gearCmd(p, 'help');
+  const h = await p.evaluate(() => ({ title: document.querySelector('#mHelpT').textContent, tabs: [...document.querySelectorAll('#helpTabs button')].map(b => b.textContent), on: document.querySelector('#helpTabs .on').textContent,
+    rows: [...document.querySelectorAll('#howList .howrow')].map(r => r.querySelector('span').textContent + '|' + r.querySelector('button').textContent), how: !document.querySelector('#helpHow').hidden }));
+  ok(h.title === 'Help' && h.tabs.join() === 'How do I…,Shortcuts,Tour' && h.on === 'How do I…' && h.how, 'Help window: ' + JSON.stringify(h));
+  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Take a picture of one moment', 'Export a video for the AI model', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
+  await p.click('#htTour'); await settle(p, 100);
+  ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelectorAll('#helpQuick ol.steps li').length === 7 && document.querySelector('#helpTourQuick').offsetWidth > 0), 'the Tour tab has no tour button or Quick start steps');
+  const show = async (k, sel, what) => {
+    await p.evaluate(() => window.__shotref.tour.openHelp()); await waitOpen(p, 'mHelp');
+    await p.click('#howList [data-how=' + k + ']'); await settle(p, 500);
+    ok(!(await isOpen(p, 'mHelp')), k + ': Help stayed open');
+    const t = await tourBits(p);
+    ok(t.id === 'show-' + k && !t.next && !t.end && !t.back, k + ': not a pointer: ' + JSON.stringify(t));
+    ok(await framed(p, sel), k + ': does not point at ' + (what || sel));
+  };
+  await show('follow', '#right [data-role=follow-row]');
+  ok(await p.evaluate(() => window.__shotref.selected === 'camera'), 'follow: not on the camera');
+  /* the click that ends the pointer keeps its focus (the person list stays the focused control) */
+  await p.click('#right [data-role=follow-who]'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && document.activeElement && document.activeElement.dataset.role === 'follow-who'), 'the ending click lost its focus or did not end the pointer');
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  /* a pointer is not a running tour: hover previews of the moves stay on */
+  await show('move', '#right .movegrid');
+  ok(await p.evaluate(() => !window.__shotref.tour.peekOff()), 'a Show me pointer turned the move previews off');
+  await p.mouse.click(5, 300); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'a click did not end the pointer');
+  await show('move', '#right .movegrid');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('lens', '#right [data-role=lens]');
+  ok(await p.evaluate(() => window.__shotref.getPref('camTab') === 'lens'), 'lens: not on the Lens tab');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('export', '#xoVideo');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('picture', '#modeSeg [data-mode=still]');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('save', '#bFile');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  /* walk: the person's Draw walk path button; a click on it goes through and starts drawing */
+  await p.evaluate(() => { const S = window.__shotref; S.goStep('build'); S.select(null); });
+  await show('walk', '#right [data-role=walk-draw]');
+  const sel = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === S.selected); return o && o.type; });
+  ok(sel === 'person', 'walk: no person selected: ' + sel);
+  await p.click('#right [data-role=walk-draw]'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && window.__shotref.tour.pathMode()), 'the click on Draw walk path did not reach it');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  /* the person already selected with Move & face folded: Show me opens it, and it stays open after the panel is rebuilt */
+  await p.evaluate(() => { const h = [...document.querySelectorAll('#right .sec > h3')].find(x => x.firstChild && x.firstChild.textContent.trim() === 'Move & face'); if (h && !h.parentNode.classList.contains('closed')) h.click(); });
+  await settle(p, 200);
+  ok(await p.evaluate(() => !document.querySelector('#right [data-role=walk-draw]') || !document.querySelector('#right [data-role=walk-draw]').offsetWidth), 'could not fold Move & face');
+  await show('walk', '#right [data-role=walk-draw]');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  /* nobody on the stage: walk points at the person tiles */
+  await emptyStage(p); await settle(p, 200);
+  await show('walk', ['#left [data-body=man]', '#left [data-body=woman]', '#left [data-body=child]'], 'the person tiles');
+  await p.keyboard.press('Escape');
+  noErrors(p);
+});

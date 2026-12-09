@@ -12,7 +12,10 @@
  *   snap     taken when the stop begins; waitFor(snap) must report a change since then (hands-on stops).
  *   done     the confirmation word shown with the tick once waitFor passes; the tour moves on 700 ms later.
  *   interactive: false  makes a stop of an interactive tour block clicks like a basic one.
- * ui: { next, back, end, finish, skip, progress(n, total) }, the labels (src/tour-copy.js).
+ * ui: { next, back, end, finish, skip, progress(n, total) }, the labels (src/tour-copy.js). A label left out hides its button (the first-run
+ *   guide has only End, labelled Skip, and no Next: its steps move on when done); no progress() hides the progress line.
+ * light: a Show me pointer (Help's How do I... rows): no buttons, and the first click anywhere ends it (a click on the target still reaches it).
+ * A stop with an empty title or text hides that line.
  * onEnd(reason): 'finish' | 'end' | 'esc' | 'external'.
  * canKey(e): true when an app key must reach the app (Esc while there is something to cancel).
  * paused(): true while something else owns the screen (an open dialog): the tour hides, ignores every key and does not measure or advance;
@@ -39,7 +42,7 @@ function el(tag, cls, attrs, text) {
 
 const tourActive = () => !!cur;
 
-function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, paused = null }) {
+function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, paused = null, light = false }) {
   if (!stops || !stops.length) return null;
   if (cur) cur.end('external');
   const prevFocus = document.activeElement;
@@ -71,12 +74,14 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
   const acts = el('div', 'tour-acts');
   acts.append(back, end, el('span', 'tour-sp'), next);
   bubble.append(title, body, prog, tick, acts);
+  if (light) { root.classList.add('light'); acts.hidden = true; }
+  back.hidden = !ui.back; end.hidden = !ui.end; prog.hidden = !ui.progress || light;
   root.append(dim, corners, ...hits, bubble);
   document.body.appendChild(root);
 
   const isPaused = () => { try { return !!paused && !!paused(); } catch (e) { return false; } };
   let wasPaused = false;
-  let i = -1, snap = null, done = false, doneTimer = 0, stopAt = 0, warned = false, lastKey = '', hadRect = false, ended = false;
+  let i = -1, snap = null, done = false, doneTimer = 0, stopAt = 0, warned = false, lastKey = '', hadRect = false, ended = false, keepFocus = false;
   const stopOf = () => stops[i];
   const stopInteractive = () => !!interactive && stopOf().interactive !== false;
 
@@ -160,6 +165,7 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
     set(hl, 0, b.top, b.left, b.bottom - b.top); set(hr, b.right, b.top, vw - b.right, b.bottom - b.top);
     set(hc, b.left, b.top, b.right - b.left, b.bottom - b.top);
     hc.style.display = stopInteractive() ? 'none' : '';
+    if (light) for (const e of hits) e.style.display = 'none'; /* a Show me pointer never blocks a click: the click ends it and still reaches the app */
     place(c);
   }
 
@@ -170,7 +176,8 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
     try { if (s.before) s.before(); } catch (e) { console.error('tour: before() failed for stop "' + (s.id || i) + '"', e); }
     try { snap = s.snap ? s.snap() : null; } catch (e) { snap = null; }
     title.textContent = s.title || ''; body.textContent = s.text || '';
-    count.textContent = ui.progress(i + 1, stops.length);
+    title.hidden = !s.title; body.hidden = !s.text;
+    if (ui.progress) count.textContent = ui.progress(i + 1, stops.length);
     dot.style.left = 'calc(3px + (100% - 6px) * ' + (stops.length > 1 ? i / (stops.length - 1) : 0) + ')';
     tick.hidden = true;
     back.disabled = i === 0;
@@ -181,7 +188,8 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
 
   function labels() {
     const last = i === stops.length - 1, wait = stopInteractive() && !!stopOf().waitFor && !done;
-    next.textContent = wait ? ui.skip : last ? ui.finish : ui.next;
+    const label = wait ? ui.skip : last ? ui.finish : ui.next;
+    next.textContent = label || ''; next.hidden = !label;
   }
 
   function go(n) { if (n >= 0 && n < stops.length) show(n); }
@@ -193,9 +201,10 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
     ended = true; clearTimeout(doneTimer);
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
+    window.removeEventListener('pointerdown', onLightDown, true);
     root.remove();
     if (cur === handle) cur = null;
-    if (prevFocus && prevFocus !== document.body && prevFocus.isConnected && prevFocus.focus) { try { prevFocus.focus({ preventScroll: true }); } catch (e) { } }
+    if (!keepFocus && prevFocus && prevFocus !== document.body && prevFocus.isConnected && prevFocus.focus) { try { prevFocus.focus({ preventScroll: true }); } catch (e) { } }
     if (onEnd) onEnd(reason);
   }
 
@@ -222,6 +231,8 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
   }
 
   function onResize() { measure(true); }
+  /* light: any press ends the pointer; on the target it goes on to the app (the centre hit area is off on interactive stops) */
+  function onLightDown(e) { if (!isPaused()) setTimeout(() => { keepFocus = true; finish('end'); }, 0); } /* the click owns the focus now (an opened list, a field) */
 
   /* capture phase: this runs before the app's own shortcut handler */
   function onKey(e) {
@@ -233,7 +244,7 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
     }
     if (k === 'Tab' && (!interactive || inBubble)) {
       /* keep Tab inside the bubble (hands-on stops leave Tab to the app unless focus is already here) */
-      const f = [...bubble.querySelectorAll('button:not(:disabled)')]; if (!f.length) return;
+      const f = [...bubble.querySelectorAll('button:not(:disabled)')].filter(b => !b.hidden && b.offsetWidth > 0); if (!f.length) return;
       e.preventDefault(); e.stopPropagation();
       const j = f.indexOf(document.activeElement);
       f[j < 0 ? (e.shiftKey ? f.length - 1 : 0) : (j + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
@@ -243,10 +254,12 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
     if (interactive && !inBubble && (e.target.closest && e.target.closest('input, textarea, select'))) return; /* typing in the app */
     const free = interactive && !inBubble; /* hands-on: the app keeps its shortcuts; arrows and Enter are only ours inside the bubble */
     if (onButton && (k === 'Enter' || k === ' ')) { e.stopPropagation(); return; } /* the button's own click runs */
+    /* the keys do what the shown buttons do: none with Next hidden (the guide's steps wait for you), no Back without its button */
+    const canNext = !next.hidden && !acts.hidden, canBack = !back.hidden && !acts.hidden;
     if (!free || inBubble) {
-      if (k === 'Enter' || k === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); nextStop(); return; }
-      if (k === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); backStop(); return; }
-    } else if (k === 'Enter' && (document.activeElement === document.body || document.activeElement === bubble)) {
+      if ((k === 'Enter' || k === 'ArrowRight') && canNext) { e.preventDefault(); e.stopPropagation(); nextStop(); return; }
+      if (k === 'ArrowLeft' && canBack) { e.preventDefault(); e.stopPropagation(); backStop(); return; }
+    } else if (k === 'Enter' && canNext && (document.activeElement === document.body || document.activeElement === bubble)) {
       e.preventDefault(); e.stopPropagation(); nextStop(); return;
     }
     if (!interactive) e.stopPropagation(); /* basic tour: no app shortcuts at all */
@@ -255,10 +268,11 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
   next.onclick = nextStop; back.onclick = backStop; end.onclick = () => finish('end');
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onResize);
+  if (light) window.addEventListener('pointerdown', onLightDown, true);
 
   const handle = {
     end: (reason = 'end') => finish(reason), next: nextStop, back: backStop,
-    get index() { return i; }, get stop() { return stops[i]; },
+    get index() { return i; }, get stop() { return stops[i]; }, light: !!light,
     tick: tickOnce,
   };
   cur = handle;

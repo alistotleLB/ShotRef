@@ -14,6 +14,7 @@
  *   openProject()                            native Open dialog -> Promise<{ text, name, path, mtime } | null>
  *   renameProject(path, name, mtime)         renames that file in its folder (never over another) -> Promise<{ ok, name, path, mtime } | { ok:false, exists? }>
  *   openPath(path)                           opens a file from the recent list again (as onOpenFile) -> Promise<boolean>
+ *   fileMenu()                               opens the window's File menu (Help, How do I... Save and reopen my work)
  *   setRecentMenu([{ id, name }])            File > Open recent: the page's recent projects; a click sends the menu command 'recent:<id>'
  *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | null>
  *   setTitle(str)                            window title
@@ -163,6 +164,8 @@ export const platform = {
   saveBlob, saveProject, openProject, pickFile, renameProject,
   /* desktop: open a file from the recent list again (the crash box's Discard); resolves false when it can't */
   async openPath(p) { if (!desk || typeof desk.openPath !== 'function') return false; try { return !!(await desk.openPath(p)); } catch (e) { return false; } },
+  /* desktop: opens the window's own File menu under its title (Help, How do I... Save and reopen my work) */
+  fileMenu() { if (desk && typeof desk.fileMenu === 'function') try { desk.fileMenu(); } catch (e) { console.error('ShotRef: file menu', e); } },
   /* desktop: File > Open recent shows these ([{ id, name }], newest first) */
   setRecentMenu(list) { if (desk && typeof desk.setRecentMenu === 'function') try { desk.setRecentMenu(list); } catch (e) { console.error('ShotRef: recent menu', e); } },
   currentName: () => cur.name,
