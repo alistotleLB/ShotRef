@@ -12130,7 +12130,7 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
   const man = await mkObj(p, 'person', [0, 0, 0]);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  for (const l of ['Drive', 'Duck', 'Film', 'Walk on phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
+  for (const l of ['Drive', 'Duck', 'Film', 'On phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
   const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
   for (const [label, key] of [['Duck', 'duck'], ['Film', 'film']]) {
     await poseBtnL(p, label).click(); await settle(p, 300);
@@ -12179,7 +12179,8 @@ check('walk on phone pose: walks like Walk with the phone held at the ear', asyn
   const still = await at(b, 1.5);
   ok(Math.abs(still.r.rEl[0] * 180 / Math.PI) > 100, 'standing still the phone dropped: elbow ' + (still.r.rEl[0] * 180 / Math.PI).toFixed(0));
   await p.evaluate(i => window.__shotref.select(i), b); await settle(p, 300);
-  ok(await poseBtnL(p, 'Walk on phone').count() === 1, 'no "Walk on phone" button in the pose list');
+  const lit = await p.$$eval('#props .posegrid button.on', l => l.map(b => b.textContent));
+  ok(JSON.stringify(lit) === '["Walk","On phone"]', 'Walk on phone shows as Walk with On phone: ' + JSON.stringify(lit));
   noErrors(p);
 });
 
@@ -18151,7 +18152,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
   ok(sys.length < 16700, 'the prompt grew to ' + sys.length + ' characters');
-  ok(/carry, walkcarry \(moving\)/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
+  ok(/carry, walkcarry \(moving\)/.test(sys) && /walk\+<pose> or run\+<pose>/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
 
@@ -19580,3 +19581,38 @@ check('UX 1.13: Reset view (Home) in the view toolbar puts the editor view back'
   ok(b.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'Home did not reset the view: ' + JSON.stringify([home, b]));
   noErrors(p);
 });
+check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a move and a pose combine, poses that can\'t be done on the move are off', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; delete o.acts; o.opts.pose = 'stand'; S.changed(true, true); S.select(o.id); S.setT(0); return o.id; });
+  await settle(p, 300);
+  const panel = () => p.evaluate(() => ({ heads: [...document.querySelectorAll('#props .posehead')].map(x => x.textContent), grids: [...document.querySelectorAll('#props .posehead + .posegrid')].map(g => [...g.querySelectorAll('button')].map(b => b.textContent)), on: [...document.querySelectorAll('#props .posegrid button.on')].map(b => b.textContent), off: [...document.querySelectorAll('#props .posegrid button:disabled')].map(b => b.textContent), tags: document.querySelectorAll('#props .posegrid i').length, heights: [...new Set([...document.querySelectorAll('#props .posehead + .posegrid button')].map(b => Math.round(b.getBoundingClientRect().height)))] }));
+  let s = await panel();
+  ok(JSON.stringify(s.heads) === '["Moves","Poses"]' && JSON.stringify(s.grids[0]) === '["In place","Walk","Run"]', 'sections: ' + JSON.stringify(s));
+  ok(!s.grids[1].some(t => /^(Walk|Run)/.test(t)) && s.grids[1][0] === 'Relaxed' && s.grids[1].includes('Carry') && s.tags === 0 && s.heights.length === 1, 'poses: ' + JSON.stringify(s));
+  ok(JSON.stringify(s.on) === '["In place","Relaxed"]' && !s.off.length, 'in place: ' + JSON.stringify(s));
+  const pose = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).opts.pose, id);
+  const click = t => p.evaluate(t => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === t).click(), t);
+  await click('Walk'); await settle(p, 200);
+  s = await panel();
+  ok(await pose() === 'walk' && JSON.stringify(s.on) === '["Walk","Relaxed"]' && JSON.stringify(s.off) === '["Sit","Crouch","Drive","Duck"]', 'Walk: ' + JSON.stringify(s));
+  await click('Wave'); await settle(p, 200);
+  ok(await pose() === 'walk+wave' && JSON.stringify((await panel()).on) === '["Walk","Wave"]', 'Walk and Wave: ' + await pose());
+  /* the arms wave over the walk; the legs walk */
+  const rig = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); S.applyAll(1.2); const w = S.rig(id); o.opts.pose = 'walk'; S.changed(true, true); S.applyAll(1.2); const g = S.rig(id); return { w, g }; }, id);
+  ok(Math.abs(rig.w.rSh[2] - rig.g.rSh[2]) > 0.5 && Math.abs(rig.w.lHip[0] - rig.g.lHip[0]) < 1e-3, 'Walk and Wave: the arm waves over the walking legs: ' + JSON.stringify(rig));
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; o.keys = []; S.changed(true, true); }, id); await settle(p, 200);
+  await click('Run'); await settle(p, 200);
+  ok(await pose() === 'run+wave', 'Run keeps the pose: ' + await pose());
+  await click('Carry'); await settle(p, 200); await click('Walk'); await settle(p, 200);
+  ok(await pose() === 'walkcarry', 'Walk and Carry is the old Walk carrying: ' + await pose());
+  await click('In place'); await settle(p, 200);
+  ok(await pose() === 'carry' && JSON.stringify((await panel()).on) === '["In place","Carry"]', 'In place keeps the pose: ' + await pose());
+  /* the prompt says what they do on the move */
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; o.opts.pose = 'phone'; S.drawPath(id, [[c[0], c[2] + 3]], false, 'new'); }, id);
+  ok(await pose() === 'walkphone', 'a walk drawn for someone on the phone: ' + await pose());
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+point'; S.changed(true, true); }, id);
+  const t = await p.evaluate(() => window.__shotref.promptText());
+  ok(/walks [^.]*, pointing/.test(t) && !/walk\+point/.test(t), 'the prompt words: ' + t);
+  noErrors(p);
+});
+

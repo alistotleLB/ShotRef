@@ -346,7 +346,7 @@ export function createEngine(host) {
     const extra = (tos.length ? ' Measured: ' + tos.join('; ') + '.' : '') + (notes.length ? ' ' + notes.join(' ') : '') + (walk && !pathBatch ? walkReport(o, walk, routeOn) : '');
     const round = walk && routeOn && /^It goes round/.test(notes[0] || '') ? ', round ' + notes[0].slice(14, -1) : '';
     if (paced) return { name: o.name, say: o.name + ' moves at ' + fmt(r4(clamp(speed, 0.3, host.isVehicle(o) ? 30 : 8))) + ' m/s, ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ': ' + said + '.' + extra };
-    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks', walkcarry: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' + extra };
+    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs' }[(own(host.POSES, o.opts.pose) || {}).gait] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' + extra };
   }
   /* two items tied together: one rides with the other (at any depth), or one sits in or on the other */
   const carriers = o => { const ids = new Set(); let q = o, n = 0; while (q && q.parent && n++ < 20) { ids.add(q.parent); q = S().objects.find(x => x.id === q.parent); } return ids; };

@@ -1721,7 +1721,7 @@ function buildPerson(o) {
 const STAND = { spine: [2, 0, 0], neck: [0, 0, 0], lSh: [3, 7, 0], rSh: [3, 7, 0], lEl: [10, 0], rEl: [10, 0], lHip: [0, 1], rHip: [0, 1], lKnee: 2, rKnee: 2, flat: 1, pelvis: [0, 0, 0], body: [0, 0, 0], gait: 0, rise: 0, lAnk: 0, rAnk: 0 };
 const CARRY_ARMS = { lSh: [10, 6, 0], rSh: [10, 6, 0], lEl: [80, 0], rEl: [80, 0] };
 const POSES = {
-  stand: { label: 'Stand', f: () => ({}) },
+  stand: { label: 'Relaxed', f: () => ({}) }, /* (Relaxed in the panel: Walk + Relaxed is a plain walk) */
   /* walking and running come from gait.js (gait: which one); f gets the gait's pose and can lay an arm or the head on top */
   walk: { label: 'Walk', anim: true, loco: true, gait: 'walk', f: (ph, g) => g },
   run: { label: 'Run', anim: true, loco: true, gait: 'run', f: (ph, g) => g },
@@ -1749,14 +1749,51 @@ const POSES = {
   /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
   film: { label: 'Film', f: () => ({ rSh: [80, -15, 0], rEl: [87, -12], lSh: [3, 7], lEl: [20], neck: [3, 0, 0] }) },
   /* Walk with the phone at the ear (the head tilt of On phone); standing still it settles into On phone */
-  walkphone: { label: 'Walk on phone', anim: true, loco: true, gait: 'walk', rest: () => POSES.phone.f(), f: (ph, g, gi) => ({ ...g, rSh: [24, 18, 0], rEl: [140, 0], neck: [g.neck[0] + 6 * gi.act, g.neck[1] + 12 * gi.act, g.neck[2]] }) },
+  walkphone: { label: 'Walk on phone', combo: ['walk', 'phone'], anim: true, loco: true, gait: 'walk', rest: () => POSES.phone.f(), f: (ph, g, gi) => ({ ...g, rSh: [24, 18, 0], rEl: [140, 0], neck: [g.neck[0] + 6 * gi.act, g.neck[1] + 12 * gi.act, g.neck[2]] }) },
   /* carrying a tray or a box: upper arms down by the sides, forearms level in front, the hands about a forearm ahead of the hips
      (the rides_with line in src/ai/prompt.js gives the assistant those numbers). Walk carrying keeps the arms still over the walk's legs and body */
   carry: { label: 'Carry', f: () => ({ ...CARRY_ARMS, spine: [-2, 0, 0] }) },
-  walkcarry: { label: 'Walk carrying', anim: true, loco: true, gait: 'walk', rest: () => POSES.carry.f(), f: (ph, g) => ({ ...g, ...CARRY_ARMS }) },
+  walkcarry: { label: 'Walk carrying', combo: ['walk', 'carry'], anim: true, loco: true, gait: 'walk', rest: () => POSES.carry.f(), f: (ph, g) => ({ ...g, ...CARRY_ARMS }) },
 };
 /* poses that are sat in: a seated person keeps their seat (and the car they ride in) when they switch between them */
 const sitPose = p => p === 'sit' || !!(POSES[p] && POSES[p].seat);
+/* Moves and poses (UX 1.13): the panel offers a move (In place, Walk, Run) and a pose done on top of it. A move with a pose is one
+   POSES key, 'walk+wave' (combo: [move, pose]): the move's legs and body, the pose's arms (an arm the pose leaves hanging keeps the
+   walk's swing) and its head turn added to the walk's. Walk on phone and Walk carrying keep their own keys (walkphone, walkcarry), so
+   older files and builds read them. Poses that can't be done on the move (sitting, crouching, ducking, driving) have no combo. */
+const PERSON_MOVES = ['walk', 'run'];
+const moveOk = p => !!POSES[p] && !POSES[p].loco && !POSES[p].combo && !sitPose(p) && p !== 'crouch' && p !== 'duck';
+const OLD_COMBO = { 'walk+phone': 'walkphone', 'walk+carry': 'walkcarry' };
+/* the key for a move (null: in place) with a pose; a pose that can't be done on the move gives the plain move */
+function comboKey(m, p) {
+  if (!m) return POSES[p] && !POSES[p].loco ? p : 'stand';
+  if (!p || p === 'stand' || !moveOk(p)) return m;
+  const k = m + '+' + p; return OLD_COMBO[k] || k;
+}
+/* a key as { move (null when in place), pose (the pose done on top, 'stand' for none) } */
+function splitPose(k) {
+  const d = POSES[k];
+  if (!d) return { move: null, pose: 'stand' };
+  if (d.combo) return { move: d.combo[0], pose: d.combo[1] };
+  return d.loco ? { move: k, pose: 'stand' } : { move: null, pose: k };
+}
+/* an arm a pose leaves by the side (On phone's free hand, Film's): on the move it keeps the walk's swing */
+const relaxedArm = (sh, el) => !!sh && Math.abs(sh[0] - STAND.lSh[0]) <= 5 && Math.abs((sh[1] || 0) - STAND.lSh[1]) <= 5 && !sh[2] && (!el || el[0] <= 25);
+function comboPose(m, p) {
+  const M = POSES[m], A = POSES[p];
+  return {
+    label: M.label + ' + ' + A.label.toLowerCase(), combo: [m, p], anim: true, loco: true, gait: M.gait, rest: () => A.f(0),
+    f: (ph, g, gi) => {
+      const a = A.f(A.anim ? ph * (A.cadence || 1) : 0), o = { ...g }; /* (an animated pose plays in step with the walk) */
+      for (const sd of ['l', 'r']) { const sh = a[sd + 'Sh'], el = a[sd + 'El']; if ((sh || el) && !relaxedArm(sh, el)) { if (sh) o[sd + 'Sh'] = sh; if (el) o[sd + 'El'] = el; } }
+      if (a.neck) o.neck = [g.neck[0] + a.neck[0] * gi.act, g.neck[1] + (a.neck[1] || 0) * gi.act, (g.neck[2] || 0) + (a.neck[2] || 0) * gi.act];
+      return o;
+    },
+  };
+}
+for (const p of Object.keys(POSES)) if (p !== 'stand' && moveOk(p)) for (const m of PERSON_MOVES) if (!OLD_COMBO[m + '+' + p]) POSES[m + '+' + p] = comboPose(m, p);
+/* the poses the panel shows (the moves have their own row) */
+const POSE_KEYS = Object.keys(POSES).filter(k => !POSES[k].loco);
 function fullPose(p) { const o = clone(STAND); for (const k in p) o[k] = p[k]; return o; }
 function mixPose(a, b, w) {
   const o = {};
@@ -4782,7 +4819,14 @@ function propsObject(p, o) {
   }
   if (o.type === 'person') {
     const cur = poseAt(o, T);
-    const pg = h('div', { class: 'posegrid' }, Object.entries(POSES).map(([k, d]) => peekHover(h('button', { class: cur === k ? 'on' : '', onclick: () => setPoseAt(o, k, T) }, d.label, d.anim && !still ? h('i', null, d.loco ? 'moves' : 'animated') : null), 'pose', k))); /* hover: the pose preview */
+    /* Moves (the whole body travels) and Poses (done in place, or on top of a move); with Walk or Run picked, the poses that can't be
+       done on the move are off. Hover: the preview of what a click gives */
+    const sp = splitPose(cur), tile = (k, label, on, off) => peekHover(h('button', { class: on ? 'on' : '', disabled: off || null, onclick: () => setPoseAt(o, k, T) }, label), 'pose', k);
+    const pg = h('div', null,
+      h('div', { class: 'posehead' }, 'Moves'),
+      h('div', { class: 'posegrid' }, [[null, 'In place'], ...PERSON_MOVES.map(m => [m, POSES[m].label])].map(([m, label]) => tile(comboKey(m, sp.pose), label, sp.move === m, false))),
+      h('div', { class: 'posehead' }, 'Poses'),
+      h('div', { class: 'posegrid' }, POSE_KEYS.map(k => tile(comboKey(sp.move, k), POSES[k].label, sp.pose === k, !!sp.move && k !== 'stand' && !moveOk(k)))));
     const def = POSES[cur] || POSES.stand;
     p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
       def.anim && !(def.loco && o.keys.length > 1) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
@@ -4791,7 +4835,7 @@ function propsObject(p, o) {
       isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (cur === 'drive' && (getObj(o.opts.seated) || {}).type === 'car' ? 'Driving ' : 'Sitting on ') + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
     if (o.acts && !still) {
       const rows = o.acts.map(a => {
-        const s = h('select', null, Object.entries(POSES).map(([k, d]) => h('option', { value: k }, d.label)));
+        const s = h('select', null, Object.entries(POSES).filter(([k, d]) => !d.combo || k === a.pose).map(([k, d]) => h('option', { value: k }, d.label))); /* (a move with a pose: only the one it is) */
         s.value = a.pose; s.onchange = () => { a.pose = s.value; if (!sitPose(a.pose)) delete a.at; changed(true, true); };
         return h('div', { class: 'actrow' }, h('span', { class: 't', title: 'Go to this moment', onclick: () => setTime(a.t) }, a.t.toFixed(2) + ' s'), s, a.at ? h('span', { title: 'Sits on the nearest seat', style: 'color:#6fc3ea' }, '⌂') : null,
           h('button', { title: 'Remove this action', 'aria-label': 'Remove this action', onclick: () => removeAct(o, a) }, '×'));
@@ -5759,7 +5803,7 @@ function walkKids(o) {
 /* ---- draw a path ---- */
 /* the pace a new path is drawn at: walking pace for people (pref walkSpeed; 3.5 m/s for a runner), 8 m/s for vehicles, else 1.5 */
 function defaultPace(o) {
-  if (o.type === 'person') return o.opts.pose === 'run' ? 3.5 : pref('walkSpeed');
+  if (o.type === 'person') return gaitKind(o.opts.pose) === 'run' ? 3.5 : pref('walkSpeed');
   if (isVehicle(o)) return 8;
   return 1.5;
 }
@@ -5894,7 +5938,7 @@ function finishPath() {
   if (pathFit && !walk) o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); /* the Speed slider shows the speed the fitted walk really has */
   if (sped) { o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); o.opts.pathAuto = true; }
   else if (walk && o.opts.pathAuto) { delete o.opts.pathSpeed; delete o.opts.pathAuto; } /* walked at walking pace again */
-  if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = speed > 2.6 ? 'run' : 'walk'; o.opts.evenPace = true; }
+  if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = comboKey(speed > 2.6 ? 'run' : 'walk', o.opts.pose); o.opts.evenPace = true; } /* (on the phone, they walk on the phone) */
   o.opts.faceTravel = true;
   const dur = times[times.length - 1] - t0, past = t0 + dur > lastT() + 0.01;
   changed(true, true);
@@ -5922,7 +5966,7 @@ function walkToMark(o, markId, arrive) {
   setKey(o.keys, t0, loc(cur, t0));
   setKey(o.keys, tA, loc({ ...cur, p: [r4(mp[0]), cur.p[1], r4(mp[2])] }, tA));
   const sp = Math.hypot(mp[0] - cur.p[0], mp[2] - cur.p[2]) / (tA - t0);
-  if (o.type === 'person' && !(POSES[o.opts.pose] || {}).loco) o.opts.pose = sp > 2.6 ? 'run' : 'walk';
+  if (o.type === 'person' && !(POSES[o.opts.pose] || {}).loco) o.opts.pose = comboKey(sp > 2.6 ? 'run' : 'walk', o.opts.pose);
   o.opts.faceTravel = true;
   changed(true, true); toast(`${o.name} reaches ${m.name} at ${tA.toFixed(1)} s`);
 }
@@ -7132,6 +7176,12 @@ const theOf = s => s.replace(/^an? /, 'the ');
 const carriedWord = o => { const x = state.objects.find(c => c.parent === o.id && c.visible !== false && c.type !== 'person'); return x ? describeObj(x) : 'something'; };
 const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone', clasp: 'stands with hands joined in front', behind: 'stands with hands behind the back', pockets: 'stands with hands in the pockets', folded: 'stands with arms folded', carry: 'stands carrying something', walkcarry: 'walks carrying something' };
 const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone', clasp: 'joins their hands in front', behind: 'puts their hands behind the back', pockets: 'puts their hands in the pockets', folded: 'folds their arms', carry: 'picks something up to carry', walkcarry: 'starts walking, carrying something' };
+/* a pose done on the move, after "walks" ("walks, waving"): the words for every walk+<pose> and run+<pose> */
+const WHILE_DOES = { wave: 'waving', point: 'pointing', talk: 'talking and gesturing', cheer: 'cheering with arms raised', phone: 'on the phone', arms: 'with their arms out', look: 'looking around', film: 'filming with a phone', clasp: 'with hands joined in front', behind: 'with hands behind the back', pockets: 'with hands in the pockets', folded: 'with arms folded', carry: 'carrying something' };
+for (const [k, d] of Object.entries(POSES)) if (d.combo && !DOES[k]) {
+  const [m, p] = d.combo, w = WHILE_DOES[p] || POSES[p].label.toLowerCase();
+  DOES[k] = DOES[m] + ', ' + w; THEN_DOES[k] = THEN_DOES[m] + ', ' + w;
+}
 const MOVE_WORDS = { 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'subtle move': 'drifts subtly' };
 /* where a world point lands in the frame at time t: x and y from -1 to 1, in front of the lens or not, and whether it is in shot */
 function frameOf(pt, t) {
@@ -7237,7 +7287,8 @@ function writePrompt() {
       if (par) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
         const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
-        s += ` ${DOES[mid] === 'runs' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${mid === 'walkphone' ? ', on the phone' : mid === 'walkcarry' ? ', carrying ' + carriedWord(o) : ''}`;
+        const sp = splitPose(mid), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose]; /* (a pose done on the move: "walks …, waving") */
+        s += ` ${gaitKind(mid) === 'run' ? 'runs' : 'walks'} ${travelWords(o, L, G)}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
         if (L > 0.3) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
       } else s += ` ${(DOES[pose] || 'stands').replace(/something$/, () => carriedWord(o))}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
       for (const act of o.acts || []) s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[act.pose] || poseLabel(act.pose).toLowerCase()).replace(/something$/, () => carriedWord(o))}`;
@@ -7267,7 +7318,7 @@ function writeStillPrompt(t) {
     else {
       const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
       if (par) s += ` sits in ${theOf(describeObj(par))}`;
-      else s += ' ' + (walking ? (pose === 'run' ? 'runs' : 'walks') : DOES[pose] || 'stands') + ' in ' + placeWord(a.x);
+      else s += ' ' + (walking ? (gaitKind(pose) === 'run' ? 'runs' : 'walks') : DOES[pose] || 'stands') + ' in ' + placeWord(a.x);
       s += faceWords(o, t, !walking && !par);
     }
     out.push(s + '.');
@@ -9365,7 +9416,7 @@ function aiSceneText() {
 function aiCatalogText() {
   return ['Catalogue types: ' + Object.keys(CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
     'Sizes at scale 1 (width x depth x height, metres; the front faces +Z): ' + catalogSizes() + '.',
-    'Poses: ' + Object.entries(POSES).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '.'].join('\n');
+    'Poses: ' + Object.entries(POSES).filter(([k]) => !k.includes('+')).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '; walk+<pose> or run+<pose> moves doing a pose (not seated, crouch or duck).'].join('\n');
 }
 let aiSystemText = null;
 const aiSystem = () => aiSystemText || (aiSystemText = AI_SYSTEM + '\n\nThe catalogue (fixed)\n' + aiCatalogText());
