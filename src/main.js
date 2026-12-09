@@ -4876,12 +4876,14 @@ function propsObject(p, o) {
     const cur = poseAt(o, T);
     /* Moves (the whole body travels) and Poses (done in place, or on top of a move); with Walk or Run picked, the poses that can't be
        done on the move are off. Hover: the preview of what a click gives */
-    const sp = splitPose(cur), tile = (k, label, on, off) => peekHover(h('button', { class: on ? 'on' : '', disabled: off || null, onclick: () => setPoseAt(o, k, T) }, label), 'pose', k);
+    /* arrived: the walk has ended at the playhead, so a pose that can't be done on the move (Sit, Crouch…) is offered as the next action
+       (walk to a chair, then sit); during the walk, and for a walk on the spot, they stay off */
+    const sp = splitPose(cur), wk = sp.move && walkOf(o), arrived = !!wk && T >= wk.t1 - 1e-6, tile = (k, label, on, off) => peekHover(h('button', { class: on ? 'on' : '', disabled: off || null, onclick: () => setPoseAt(o, k, T) }, label), 'pose', k);
     const pg = h('div', null,
       h('div', { class: 'posehead' }, 'Moves'),
       h('div', { class: 'posegrid' }, [[null, 'In place'], ...PERSON_MOVES.map(m => [m, POSES[m].label])].map(([m, label]) => tile(comboKey(m, sp.pose), label, sp.move === m, false))),
       h('div', { class: 'posehead' }, 'Poses'),
-      h('div', { class: 'posegrid' }, POSE_KEYS.map(k => tile(comboKey(sp.move, k), POSES[k].label, sp.pose === k, !!sp.move && k !== 'stand' && !moveOk(k)))));
+      h('div', { class: 'posegrid' }, POSE_KEYS.map(k => tile(arrived && !moveOk(k) ? k : comboKey(sp.move, k), POSES[k].label, sp.pose === k, !!sp.move && k !== 'stand' && !moveOk(k) && !arrived))));
     const def = POSES[cur] || POSES.stand;
     p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
       def.anim && !(def.loco && o.keys.length > 1) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
@@ -7449,7 +7451,10 @@ function writePrompt() {
         const now = splitPose(act.pose), same = now.move && now.move === was.move; was = now; /* (already walking: "then at 2.0 s waves", not "starts walking") */
         if (same && now.pose === 'stand') continue; /* (back to a plain walk: nothing new to say) */
         const k = same ? now.pose : act.pose;
-        s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[k] || poseLabel(k).toLowerCase()).replace(/something$/, () => carriedWord(o))}`;
+        /* sitting down on a seat names it: "then at 3.0 s sits down on the chair" (the seat the action took, found by its place) */
+        const at = k === 'sit' && act.at ? (o.parent ? shownObj(o, act.t + 0.6).p : act.at.p) : null, seat = at && nearestSeat(at[0], at[2], o.id, 0.55, act.t);
+        const on = seat ? (isVehicle(seat.o) ? ' in ' : ' on ') + theOf(describeObj(seat.o)) : '';
+        s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[k] || poseLabel(k).toLowerCase()).replace(/something$/, () => carriedWord(o))}${on}`;
       }
       s += faceWords(o, 0, !moves && !par);
     }

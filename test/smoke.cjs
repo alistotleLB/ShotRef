@@ -1920,6 +1920,7 @@ check('right-click on a mark and on a diamond', async ({ open }) => {
   await p.keyboard.press('Escape');
   /* keyframe diamond: right-click still deletes it, and no menu opens */
   const pid = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); S.select(o.id); S.setKey(o.keys, 0, { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 2, { p: [1, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); return o.id; });
+  await p.evaluate(() => window.__shotref.tour.setTracks('open')); /* tracks open only by hand or with the project (UX 1.13) */
   await p.waitForSelector('.dia');
   await p.locator('.dia').first().click({ button: 'right' }); await p.waitForTimeout(250);
   ok(await p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).keys.length, pid) === 1, 'right-click on a diamond should delete the key');
@@ -14359,7 +14360,7 @@ check('real mount: turning, lens and focus changes keep the camera on its spot',
     await settle(p, 100);
     const after = await p.evaluate(() => ({ spot: window.__shotref.state.camera.mountSpot, toast: document.querySelector('#toast').textContent }));
     const want = k === 'man' ? 'eyes' : 'dash';
-    ok(r.log.every(x => x[1] === want) && r.keys > 1 && after.spot === want && !/left/.test(after.toast), k + ': ' + JSON.stringify([r, after]));
+    ok(r.log.every(x => x[1] === want) && r.keys > 1 && after.spot === want && !/camera left/i.test(after.toast), k + ': ' + JSON.stringify([r, after]));
   }
   /* Set start and Set end above the picture, with a pan between */
   await p.evaluate(i => { const S = window.__shotref; S.mountCamera(i); S.setT(0); S.select(null); S.setView('camera'); }, ids.man); await settle(p, 400);
@@ -14367,7 +14368,7 @@ check('real mount: turning, lens and focus changes keep the camera on its spot',
   await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); S.writeCam({ tg: [e.tg[0] + 3, e.tg[1], e.tg[2]] }, true); }); await settle(p, 200);
   await p.click('#camBar button:has-text("Set end")'); await settle(p, 300);
   const se = await p.evaluate(() => ({ spot: window.__shotref.state.camera.mountSpot, keys: window.__shotref.state.camera.keys.length, toast: document.querySelector('#toast').textContent }));
-  ok(se.spot === 'eyes' && se.keys === 2 && !/left/.test(se.toast), 'Set start and Set end: ' + JSON.stringify(se));
+  ok(se.spot === 'eyes' && se.keys === 2 && !/camera left/i.test(se.toast), 'Set start and Set end: ' + JSON.stringify(se));
   noErrors(p);
 });
 
@@ -20014,5 +20015,23 @@ check('UX 1.13 review fixes: a pose done on the move keeps playing after the wal
   /* the assistant: walk+phone and walk+carry are Walk on phone and Walk carrying */
   const ai = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); delete o.acts; S.changed(true, true); const r = S.ai.run('add_action', { id: o.name, t: 1, pose: 'walk+phone' }); return { r: JSON.stringify(r).slice(0, 200), acts: o.acts }; }, id);
   ok(ai.acts && ai.acts.length === 1 && ai.acts[0].pose === 'walkphone', 'walk+phone from the assistant: ' + JSON.stringify(ai));
+  noErrors(p);
+});
+check('UX 1.13 review fixes: Sit, Crouch, Drive and Duck are off during a walk and offered once it ends; walk to a chair, then sit, reads so in the prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects = S.state.objects.filter(x => x.type !== 'person' || x === S.state.objects.find(y => y.type === 'person'));
+    const o = S.state.objects.find(x => x.type === 'person'), ch = S.addObject('chair'); ch.base.p = [0, 0, 4.6]; ch.base.r = [0, 180, 0];
+    delete o.acts; o.opts.pose = 'walk'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2.5, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); S.select(o.id); S.setT(1); return o.id;
+  });
+  await settle(p, 300);
+  const off = () => p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].filter(b => b.disabled).map(b => b.textContent));
+  ok(JSON.stringify(await off()) === '["Sit","Crouch","Drive","Duck"]', 'during the walk: ' + JSON.stringify(await off()));
+  await p.evaluate(id => { const S = window.__shotref; S.setT(3); S.select(id); }, id); await settle(p, 300); /* (setT leaves the panel; a scrub by hand rebuilds it) */
+  ok(!(await off()).length, 'after the walk: ' + JSON.stringify(await off()));
+  await p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === 'Sit').click()); await settle(p, 300);
+  const r = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { acts: o.acts, pose: o.opts.pose, prompt: S.promptText() }; }, id);
+  ok(r.pose === 'walk' && r.acts && r.acts.length === 1 && r.acts[0].pose === 'sit' && Math.abs(r.acts[0].t - 3) < 0.05, 'Sit after the walk: ' + JSON.stringify(r.acts));
+  ok(/walks [^.]*, then at 3\.0 s sits down on the chair\./.test(r.prompt), 'the prompt: ' + r.prompt);
   noErrors(p);
 });
