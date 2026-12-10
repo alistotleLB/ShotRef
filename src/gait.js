@@ -43,8 +43,8 @@ const GAIT = {
     foot: { st: [[0, 16], [0.15, 0]], sw: [[0.12, -28], [0.5, -2], [0.8, 12]] }, clear: 0.015, rise: 85, leave: 72, /* foot pitch keys (deg, toes up): heel strike, flat; in the swing. The toes clear the floor by 1.5 cm mid-swing; the heel rises at most rise (deg), and once it has risen leave the foot leaves the floor (main.js) */
     lift: 0.06, liftV: 0.02, liftQ: 4, land: 0.03, /* the ankle's arch (m): lift + liftV v, its top 2/(2+liftQ) of the way; the heel's late descent */
     swSlow: 1, /* the swing's pitch keys at 1 m/s and under, as a share (back to full by 3 m/s) */
-    sway: 0.018, yaw: 4, roll: 2.5, pitch: 1, /* pelvis: shift over the planted foot (m), turn, tilt and tip (deg) */
-    lean: 4, twist: 5, arm: 12, armV: 9, arm0: 3, armOut: 7, el0: 14, el1: 14, head: 2, armLag: 0.03,
+    sway: 0.018, yaw: 4, roll: 2.5, pitch: 1, /* pelvis: shift over the planted foot (m), turn, tilt and tip (deg). (Less turn makes the legs reach further: at 2 deg the leg solver snapped in rare cases) */
+    lean: 4, twist: 3, arm: 12, armV: 9, arm0: 3, armOut: 7, el0: 14, el1: 14, head: 2, armLag: 0.03,
   },
   run: {
     s0: 0.78, s1: 0.49, s2: 0, vc: 0.5, /* 2.0 m at 2.5 m/s, 2.5 at 3.5, 3.2 at 5 */
@@ -57,8 +57,8 @@ const GAIT = {
     foot: { st: [[0, 6], [0.15, 0]], sw: [[0.08, -45], [0.5, -15], [0.85, 4]] }, clear: 0.03, rise: 72, leave: 58, /* (leave: where the cap starts to bite, so the knee is still bending as the foot goes) */
     lift: 0.16, liftV: 0.01, liftQ: 3, land: 0.03, /* (the folding knee lifts the foot; a high arch on top whipped the ankle round at over 13 m/s) */
     swSlow: 0.15, /* (a jog's toes point down less after toe-off: at full pitch, slower than 2.5 m/s, they turned down through the floor) */
-    sway: 0.008, yaw: 7, roll: 2, pitch: 4,
-    lean: 10, twist: 9, arm: 22, armV: 5, arm0: 7, armOut: 12, el0: 72, /* (higher, the hands reach the chin and cross the middle) */ el1: 14, head: 5, armLag: 0.04,
+    sway: 0.003, yaw: 7, roll: 2, pitch: 4,
+    lean: 10, twist: 5, arm: 10, armV: 2.5, arm0: -5, armOut: 12, el0: 88, /* (the arms swing about 14 deg forward and 24 back at 3.5 m/s: further forward they reached out in front; higher el0, the hands reach the chin and cross the middle) */ el1: 14, head: 5, armLag: 0.04,
   },
 };
 /* a gait's constants: 'walk', 'run', or a number m between them (0 walk, 1 run: a pose change from one to the other, so the two blend
@@ -526,9 +526,10 @@ export function gaitPose(kind, phase, speed, sh, o = {}) {
     legs.legs[name] = { T, fyaw: ryaw, alpha, down: down ? 1 : 0, keep: steer ? 0 : down ? 1 : 1 - sstep(0, 0.12, w) + sstep(0.8, 1, w) }; /* (steered, a leg reaching sideways needs more of it, so it goes and comes back over longer) */ /* (the twist's refinement gone by an eighth of the swing: further on, a foot pitched steeply down with its leg turned in has no well-defined heading, and the refinement could land on another twist) */
   }
   solveLegs(sh, legs, pose, info);
-  /* the upper body: chest turned against the pelvis, arms swinging opposite the legs, the head kept level */
+  /* the upper body: chest turned against the pelvis and kept upright against its tilt (only the hips tilt: a chest that tilted with
+     them rocked the shoulders and read as dancing), arms swinging opposite the legs, the head kept level */
   const rs = rest.spine || [0, 0, 0], rn = rest.neck || [0, 0, 0];
-  const spine = [lerp(rs[0], g.lean, act), lerp(rs[1] || 0, -pv.yaw + g.twist * Math.cos(TAU * ul), act), lerp(rs[2] || 0, 0, act)];
+  const spine = [lerp(rs[0], g.lean, act), lerp(rs[1] || 0, -pv.yaw + g.twist * Math.cos(TAU * ul), act), lerp(rs[2] || 0, -pv.roll, act)];
   const Rs = mul(Rp, rotXYZ(spine[0] * D2R, spine[1] * D2R, spine[2] * D2R));
   const want = rotXYZ(lerp(rs[0] + (rn[0] || 0), g.head, act) * D2R, 0, 0);
   const nk = eulerXYZ(mul(transpose(Rs), want)).map(x => x * R2D);

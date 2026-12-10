@@ -333,6 +333,10 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   const lost = keyTotal(a) - keyTotal(b);
   /* only when the keys that are left are exactly some of the old ones: a move applied over a longer one, a new walk path or a recording also end with fewer keys, but those keys are new */
   const onlyTaken = (xa, xb) => { const ka = Array.isArray(xa && xa.keys) ? xa.keys : [], kb = Array.isArray(xb && xb.keys) ? xb.keys : []; return kb.every(k => ka.some(q => same(q, k))); };
+  /* Clear move: the shot's camera keys all gone, nothing else changed on the stage ("Undo: clear camera move") */
+  const camKeys = s => Array.isArray(s.camera && s.camera.keys) ? s.camera.keys.length : 0;
+  const camRest = s => { const { keys, base, follow, ...r } = s.camera || {}; return r; }; /* a mount or a lens change is not a clear */
+  if (camKeys(a) > 0 && !camKeys(b) && a.shotId === b.shotId && same(camRest(a), camRest(b)) && B.every(o => same(inA.get(o.id), o))) return 'clear camera move';
   if (lost >= 2 && a.shotId === b.shotId && onlyTaken(a.camera, b.camera) && B.every(o => onlyTaken(inA.get(o.id), o))) return 'remove ' + lost + ' keys';
   /* turning only changes the angles (alone, or around the middle of several); moving anything else is a move */
   const turnedObj = (p, o) => {

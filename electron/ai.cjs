@@ -14,7 +14,7 @@
  *                              { id, type: 'status', status: 'thinking' | 'tool' | 'writing', name? } while it streams; req.model one of MODELS;
  *                              { id, type: 'status', status: 'thought', name } the thinking's latest heading or sentence (see thoughtOf)
  *   shotref:ai-cancel (id)
- *   shotref:ai-open (name)     opens one of Anthropic's own pages in the system browser ('keys', 'billing'; never a URL from the page)
+ *   shotref:ai-open (name)     opens one of Anthropic's own pages in the system browser ('account', 'keys', 'billing'; never a URL from the page)
  * Tests replace the API client with global.__shotrefAiClient (an object with beta.messages.stream and models.retrieve like the SDK's).
  */
 const { app, ipcMain, safeStorage, shell } = require('electron');
@@ -46,7 +46,7 @@ const BETAS = ['server-side-fallback-2026-07-01', 'context-management-2025-06-27
 const LIMITS = { system: 200000, messages: 400, json: 24 * 1024 * 1024, tools: 40 };
 
 /* the only pages the assistant's links open */
-const PAGES = { keys: 'https://platform.claude.com/settings/keys', billing: 'https://platform.claude.com/settings/billing' };
+const PAGES = { account: 'https://platform.claude.com/', keys: 'https://platform.claude.com/settings/keys', billing: 'https://platform.claude.com/settings/billing' }; /* account: the console home, where a newcomer signs up, then finds keys and billing */
 
 const keyFile = () => path.join(app.getPath('userData'), 'shotref-ai.json');
 let cachedKey; /* undefined: not read yet; null: none */

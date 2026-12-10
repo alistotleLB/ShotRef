@@ -47,7 +47,7 @@ export const ANSWER_BUDGET = 2; /* dollars: an answer that costs more stops betw
 const MAX_ROUNDS = 30; /* tool rounds in one answer before it stops and says so */
 const STEP_SLOW = 15 * 1000, STEP_LIMIT = 90 * 1000; /* a step that waits (a look renders) says so after 15 s and is given up after 90 s */
 const MAX_MESSAGES = 380; /* under the main process's own trim (400), which this chat then never reaches */
-const MAX_LOOKS = 4; /* looks through the camera in one answer (the prompt asks for the same) */
+export const MAX_LOOKS = 4; /* looks through the camera in one answer (the prompt asks for the same) */
 const MAX_TEXT = 20000; /* characters of one message (the popup's box stops there too and says so) */
 const MAX_PICTURES = 40, MAX_PICTURE_BYTES = 12 * 1024 * 1024; /* pictures kept in one chat, and their base64 size (the main process refuses requests over 24 MB); past either a look answers in words only */
 const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.type === 'image') { n++; bytes += (b.source && typeof b.source.data === 'string' ? b.source.data.length : 0); } };
@@ -55,8 +55,8 @@ const pictures = msgs => { let n = 0, bytes = 0; const add = b => { if (b && b.t
   return { n, bytes }; };
 
 /* the tools that never change the scene (no baseline check is taken before them) */
-const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt', 'look_from_above']);
-const MAX_PLANS = 6; /* plans from above in one answer (cheap pictures, but each stays in the chat) */
+export const READ_ONLY = new Set(['look_through_camera', 'look_at_scene', 'suggest_angles', 'check_shot', 'try_cameras', 'get_prompt', 'look_from_above']);
+export const MAX_PLANS = 6; /* plans from above in one answer (cheap pictures, but each stays in the chat) */
 /* changes that leave the shot's picture as it was (grouping, a picture for the film strip, a name): no final look for them alone */
 const UNSEEN = { group_items: 1, take_picture: 1 };
 /* milliseconds, for the tool timing in the usage log */
@@ -68,7 +68,18 @@ const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 /* the effort the conversation is at: the last effort-only system message's, else the chat's own */
 const levelIn = (msgs, base) => { for (let i = msgs.length - 1; i >= 0; i--) { const m = msgs[i]; if (m && m.role === 'system' && m.output_config && m.output_config.effort) return m.output_config.effort; } return base; };
 const effortMsg = e => ({ role: 'system', content: [], output_config: { effort: e } });
-const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
+export const pictureSame = (name, input) => !!UNSEEN[name] || ((name === 'manage_shot' || name === 'manage_take') && !!input && input.action === 'rename');
+
+/* the lines that differ between two scene texts (counted, so a repeated line removed or added shows), or null when only the order changed
+   (the connector, connector.js, tells its app the same way) */
+export const sceneChanges = (from, to) => {
+  const count = t => { const m = new Map(); for (const l of t.split('\n')) m.set(l, (m.get(l) || 0) + 1); return m; };
+  const was = count(from), now = count(to), gone = [], added = [];
+  for (const [l, k] of was) for (let i = now.get(l) || 0; i < k; i++) gone.push(l);
+  for (const [l, k] of now) for (let i = was.get(l) || 0; i < k; i++) added.push(l);
+  if (!gone.length && !added.length) return null;
+  return 'Lines now gone:\n' + (gone.join('\n') || '(none)') + '\nLines now:\n' + (added.join('\n') || '(none)');
+};
 
 export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null, memory = null }) {
   /* memory(): the notes kept between chats as text (null when off or empty); a message carries them when they differ from what this chat last saw */
@@ -79,15 +90,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
   let seen = null; /* the scene as the model knows it in this conversation (whole or pieced from changes): later messages carry only what changed */
   let whole = null; /* the last scene text it got whole; a look_at_scene answers in one line only while nothing changed since */
   const SCENE_MAX = 60000;
-  /* the lines that differ between two scene texts (counted, so a repeated line removed or added shows), or null when only the order changed */
-  const changes = (from, to) => {
-    const count = t => { const m = new Map(); for (const l of t.split('\n')) m.set(l, (m.get(l) || 0) + 1); return m; };
-    const was = count(from), now = count(to), gone = [], added = [];
-    for (const [l, k] of was) for (let i = now.get(l) || 0; i < k; i++) gone.push(l);
-    for (const [l, k] of now) for (let i = was.get(l) || 0; i < k; i++) added.push(l);
-    if (!gone.length && !added.length) return null;
-    return 'Lines now gone:\n' + (gone.join('\n') || '(none)') + '\nLines now:\n' + (added.join('\n') || '(none)');
-  };
+  const changes = sceneChanges;
   /* the scene for a new message: whole the first time, then the lines that changed (or a word that nothing did) */
   const sceneFor = cur => {
     const all = () => { whole = cur; return 'Current scene:\n' + cur; };

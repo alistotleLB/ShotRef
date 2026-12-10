@@ -1,11 +1,12 @@
 /* ShotRef desktop shell. Loads the same dist/ShotRef.html as the web build; the page only talks to this file through preload.cjs.
  * See the contract at the top of src/platform.js. */
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, screen, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, screen, nativeTheme, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const quiet = require('./quiet.cjs'); /* test runs only: windows never come in front or take focus (see quiet.cjs) */
 const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
+const connector = require('./connector.cjs'); /* another AI app's way in to the building tools (off until the person turns it on) */
 const ai = require('./ai.cjs'); /* the AI assistant's key and its requests to Anthropic (the page itself stays offline) */
 
 const PAGE = path.join(__dirname, '..', 'dist', 'ShotRef.html');
@@ -14,6 +15,9 @@ const PROJECT_FILTERS = [{ name: 'ShotRef project', extensions: ['shotref', 'jso
 const isProjectFile = p => /\.(shotref|json)$/i.test(p);
 
 let win = null;
+/* files ShotRef opened or saved lately (newest first): Save and rename write straight to one only while it is unchanged on disk, and the
+   page's recent list opens one again (shotref:open-path). More than the page keeps (Settings: up to 50), so its saved files stay openable. */
+const RECENT_FILES = 60;
 const WHATS_NEW_DELAY_MS = 700; /* let the window paint first */
 let closeAllowed = false;
 let pageReady = false; /* the page registered its menu callback, so it can answer a close request */
@@ -29,7 +33,7 @@ function loadSettings() {
     const s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     settings = {
       folders: s && typeof s.folders === 'object' && s.folders ? s.folders : {},
-      recent: Array.isArray(s && s.recent) ? s.recent.filter(p => typeof p === 'string').slice(0, 8) : [],
+      recent: Array.isArray(s && s.recent) ? s.recent.filter(p => typeof p === 'string').slice(0, RECENT_FILES) : [],
       autoUpdate: !(s && s.autoUpdate === false), /* on unless the user turned it off in Help */
       lastVersion: s && typeof s.lastVersion === 'string' ? s.lastVersion : null, /* the version that last ran: drives What's new */
       window: cleanWindow(s && s.window), /* where the window was last: {x, y, width, height, maximized} */
@@ -58,7 +62,7 @@ function folderFor(kind) {
 }
 function rememberFolder(kind, file) { settings.folders[kind] = path.dirname(file); saveSettings(); }
 function addRecent(file) {
-  settings.recent = [file, ...settings.recent.filter(p => p !== file)].slice(0, 8);
+  settings.recent = [file, ...settings.recent.filter(p => p !== file)].slice(0, RECENT_FILES);
   saveSettings();
   try { app.addRecentDocument(file); } catch (e) { /* not fatal */ }
   buildMenu();
@@ -74,6 +78,32 @@ function plainError(e) {
   return 'Could not write the file (' + ((e && e.message) || 'unknown error') + ').';
 }
 const cleanName = (n, fallback) => (typeof n === 'string' && n.trim() ? n.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+/* an export's name, cleaned and fitted to 120 characters: the scene and shot names ("Park meeting - Shot 1 - …") are shortened, the
+   longest first, so the ending ("2.74s", "Picture 12", a date stamp) and the extension always stay */
+function keepExt(n, fallback) {
+  const raw = typeof n === 'string' ? n.slice(0, 400) : '', ext = path.extname(raw).replace(/[^\w.]/g, '').slice(0, 12);
+  const whole = (raw.trim() ? raw.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_');
+  const stem = ext && whole.endsWith(ext) ? whole.slice(0, -ext.length) : whole;
+  const parts = stem.split(' - ');
+  /* the ending: the short parts at the end (moment, picture number, date stamp), at most 48 characters, kept whole */
+  let k = parts.length - 1, end = '';
+  while (k > 0 && (' - ' + parts[k] + end).length <= 48) end = ' - ' + parts[k--] + end;
+  const head = parts.slice(0, k + 1), len = () => head.join(' - ').length + end.length + ext.length;
+  while (len() > 120) {
+    let i = -1; /* the longest name part that may shrink, down to 8 characters */
+    for (let j = 0; j < head.length; j++) if (head[j].length > 8 && (i < 0 || head[j].length > head[i].length)) i = j;
+    if (i < 0) break;
+    head[i] = head[i].slice(0, Math.max(8, head[i].length - (len() - 120))).trim();
+  }
+  /* still too long (names made of many short parts): cut the names, never the ending */
+  return head.join(' - ').slice(0, 120 - end.length - ext.length).replace(/[\s-]+$/, '').trim() + end + ext;
+}
+/* the Save dialog suggests "Park meeting - Shot 1 (2).mp4" when that name is taken in the folder, as a browser download does */
+function freeName(dir, name) {
+  const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+  for (let i = 1; i < 100; i++) { const f = path.join(dir, i === 1 ? name : `${stem} (${i})${ext}`); try { if (!fs.existsSync(f)) return f; } catch (e) { return f; } }
+  return path.join(dir, name);
+}
 const cleanFilters = f => (Array.isArray(f) ? f : [])
   .filter(x => x && typeof x.name === 'string' && Array.isArray(x.extensions)).slice(0, 6)
   .map(x => ({ name: x.name.slice(0, 60), extensions: x.extensions.filter(e => typeof e === 'string' && /^[\w.]{1,12}$/.test(e)).slice(0, 8) }))
@@ -92,10 +122,12 @@ async function writeAtomic(file, data, enc) {
   catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
 }
 
+/* a file's last-modified time (ms), or null: a project restored after a restart writes straight to its file only while the file is unchanged */
+const mtimeOf = file => fs.promises.stat(file).then(s => s.mtimeMs, () => null);
 async function readProject(file) {
   const text = await fs.promises.readFile(file, 'utf8');
   allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
-  return { text, name: path.basename(file), path: file };
+  return { text, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
 }
 async function openPath(file) { /* argv, second launch, recent menu */
   if (win && !pageReady) { pendingFile = file; return; } /* the page is not listening yet: open it once it is */
@@ -111,13 +143,20 @@ const fileFromArgs = args => args.slice(1).find(a => typeof a === 'string' && !a
 ipcMain.handle('shotref:save-blob', async (e, name, data, filters) => {
   try {
     if (typeof name !== 'string' || !(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) return { ok: false, error: 'Bad request.' };
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(folderFor('export'), cleanName(name, 'shotref-export')), filters: cleanFilters(filters) });
+    const r = await dialog.showSaveDialog(win, { defaultPath: freeName(folderFor('export'), keepExt(name, 'shotref-export')), filters: cleanFilters(filters) });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
     const buf = data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     await writeAtomic(r.filePath, buf);
     rememberFolder('export', r.filePath);
-    return { ok: true, name: path.basename(r.filePath), folder: path.dirname(r.filePath) }; /* the folder: the Export window says where the video went */
+    savedFiles.add(r.filePath);
+    return { ok: true, name: path.basename(r.filePath), folder: path.dirname(r.filePath), path: r.filePath }; /* the folder: the Export window says where the video went; the path: Show in folder */
   } catch (err) { console.error('ShotRef: save failed', err); return { ok: false, error: plainError(err) }; }
+});
+/* Show in folder (the "Video saved" window and the saved-file message): only a file this session saved through save-blob */
+const savedFiles = new Set();
+ipcMain.handle('shotref:show-in-folder', async (e, file) => {
+  if (typeof file !== 'string' || !savedFiles.has(file)) return false;
+  try { if (!fs.existsSync(file)) return false; shell.showItemInFolder(file); return true; } catch (err) { console.error('ShotRef: show in folder', err); return false; }
 });
 
 ipcMain.handle('shotref:save-project', async (e, text, opts) => {
@@ -126,6 +165,9 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     opts = opts && typeof opts === 'object' ? opts : {};
     /* write straight to a path only if we handed it out ourselves; anything else gets the Save dialog */
     let file = !opts.saveAs && typeof opts.path === 'string' && allowedPaths.has(opts.path) ? opts.path : null;
+    /* a project restored after a restart is still linked to its file: written straight there only if the file is in the recent list and
+       nobody changed or moved it since ShotRef last read or wrote it (same last-modified time); otherwise the Save dialog */
+    if (!file && !opts.saveAs && typeof opts.path === 'string' && typeof opts.mtime === 'number' && settings.recent.includes(opts.path) && (await mtimeOf(opts.path)) === opts.mtime) file = opts.path;
     if (!file) {
       const r = await dialog.showSaveDialog(win, {
         defaultPath: path.join(folderFor('project'), cleanName(opts.name, 'shotref.shotref')),
@@ -136,8 +178,55 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     }
     await writeAtomic(file, text, 'utf8');
     allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
-    return { ok: true, name: path.basename(file), path: file };
+    return { ok: true, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
   } catch (err) { console.error('ShotRef: project save failed', err); return { ok: false, error: plainError(err) }; }
+});
+
+/* rename the open project's file in its folder (the name in the top bar). Only a file ShotRef handed out, or one in the recent list that
+   nobody changed since (same last-modified time, as Save checks). Never over another file. -> { ok, name, path, mtime } | { ok:false, exists? } */
+ipcMain.handle('shotref:rename-project', async (e, file, name, mtime) => {
+  try {
+    if (typeof file !== 'string' || typeof name !== 'string' || !name.trim() || !isProjectFile(file)) return { ok: false, error: 'Bad request.' };
+    const known = (allowedPaths.has(file) || settings.recent.includes(file)) && (typeof mtime !== 'number' ? allowedPaths.has(file) : (await mtimeOf(file)) === mtime); /* (the file as ShotRef last saw it, not one another program put there since) */
+    if (!known) return { ok: false, error: 'Not a file ShotRef opened.' };
+    const to = path.join(path.dirname(file), cleanName(name.replace(/\.shotref$/i, ''), 'Untitled scene') + '.shotref');
+    if (to !== file) {
+      /* only the case changes: the same file, unless the folder tells names apart by case (then another file may have that name) */
+      const same = to.toLowerCase() === file.toLowerCase() && !(await fs.promises.readdir(path.dirname(file)).catch(() => [])).includes(path.basename(to));
+      if (!same) { /* claim the new name first ('wx' fails if any file has it), so a rename never replaces another file */
+        try { await (await fs.promises.open(to, 'wx')).close(); }
+        catch (err) { if (err && err.code === 'EEXIST') return { ok: false, exists: true, name: path.basename(to) }; throw err; }
+      }
+      try { await fs.promises.rename(file, to); }
+      catch (err) { if (!same) await fs.promises.unlink(to).catch(() => {}); throw err; }
+      allowedPaths.delete(file); allowedPaths.add(to);
+      settings.recent = settings.recent.map(p => (p === file ? to : p)); addRecent(to);
+    }
+    return { ok: true, name: path.basename(to), path: to, mtime: await mtimeOf(to) };
+  } catch (err) { console.error('ShotRef: rename failed', err); return { ok: false, error: plainError(err) }; }
+});
+/* open a saved file again (the crash box's Discard, a saved file in the recent list): only a project file ShotRef opened or saved lately */
+ipcMain.handle('shotref:open-path', async (e, file) => {
+  if (typeof file !== 'string' || !isProjectFile(file) || !(settings.recent.includes(file) || allowedPaths.has(file))) return false;
+  try {
+    const f = await readProject(file);
+    /* the loader's own test (normalizeProject): an older file may have no app marker; a file with no scene in it is not one */
+    const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    try { const j = JSON.parse(f.text); if (!isObj(j) || (j.app !== undefined && j.app !== 'ShotRef') || !isObj(j.state) || !isObj(j.state.camera)) return false; } catch (e) { return false; } /* damaged: the caller keeps what it has */
+    send('shotref:open-file', f); return true;
+  }
+  catch (err) { console.error('ShotRef: could not open the saved file again', err); return false; }
+});
+/* File > Open recent lists the page's own recent projects (one list, with the Recent projects window): [{ id, name }], newest first */
+let pageRecent = [];
+/* Help, How do I... "Save and reopen my work": the File menu opens under its own title, the control the answer is in */
+ipcMain.on('shotref:file-menu', e => {
+  const m = Menu.getApplicationMenu(), f = m && m.items.find(i => i.label === 'File');
+  if (f && f.submenu && win && !win.isDestroyed() && e.sender === win.webContents) f.submenu.popup({ window: win, x: 0, y: 0 });
+});
+ipcMain.on('shotref:recent-menu', (e, list) => {
+  pageRecent = Array.isArray(list) ? list.filter(r => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 50).map(r => ({ id: r.id.slice(0, 80), name: r.name.slice(0, 80) })) : [];
+  buildMenu();
 });
 
 ipcMain.handle('shotref:open-project', async () => {
@@ -164,14 +253,17 @@ ipcMain.handle('shotref:pick-file', async (e, kind, filters) => {
   } catch (err) { console.error('ShotRef: pick failed', err); return null; }
 });
 
-ipcMain.on('shotref:page-ready', () => { pageReady = true; if (pendingFile) { const f = pendingFile; pendingFile = null; openPath(f); } });
+ipcMain.on('shotref:page-ready', () => { pageReady = true; send('shotref:update', updater.state()); /* a reloaded page starts from idle: give it what is known */ if (pendingFile) { const f = pendingFile; pendingFile = null; openPath(f); } });
 ipcMain.on('shotref:set-title', (e, t) => { if (typeof t === 'string' && win && !win.isDestroyed()) win.setTitle(t.slice(0, 200)); });
 ipcMain.on('shotref:close-ok', () => { closeAllowed = true; if (win && !win.isDestroyed()) win.close(); });
 ipcMain.on('shotref:version-sync', e => { e.returnValue = app.getVersion(); });
 /* buttons in the page's About window */
 ipcMain.on('shotref:whats-new', () => { showWhatsNew(null, false).catch(e => console.error("ShotRef: What's new", e)); });
-ipcMain.on('shotref:check-updates', () => { updater.checkNow(true).catch(e => console.error('ShotRef: update check', e)); });
+ipcMain.on('shotref:check-updates', () => updater.act('check'));
+/* the update status and buttons in About (electron/updater.cjs); See what's new is here, beside the other What's new box */
+ipcMain.on('shotref:update-act', (e, name) => { if (name === 'news') showUpdateNews().catch(err => console.error("ShotRef: What's new", err)); else updater.act(String(name)); });
 ai.register();
+connector.register({ getWin: () => win });
 
 /* ---------- What's new ----------
    After an update, list every change between the version that last ran here and this one: all of them, newest first.
@@ -214,6 +306,32 @@ function showWhatsNew(since, fromUpdate) {
     notes, buttons: ['Start working'], defaultId: 0, cancelId: 0,
   });
 }
+/* See what's new, before updating: every version newer than this one, newest first, from the release notes the update check
+   downloaded (GitHub's release text: its list items, and the general line); none: the GitHub releases page instead */
+const decodeHtml = t => t.replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0*39;|&apos;/g, "'")
+  .replace(/&#(\d+);|&#x([0-9a-f]+);/gi, (m, d, x) => { try { return String.fromCodePoint(d ? +d : parseInt(x, 16)); } catch (e) { return ''; } }).replace(/&amp;/g, '&');
+const plainText = t => decodeHtml(String(t).replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+function noteItems(note) {
+  if (typeof note !== 'string' || !note.trim()) return [];
+  const lis = [...note.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)].map(m => plainText(m[1])).filter(Boolean);
+  const lines = note.replace(/<br\s*\/?>|<\/p>|<\/h\d>|<\/li>/gi, '\n').split('\n').map(l => plainText(l).replace(/^[-*\u2022]\s+/, ''));
+  const general = lines.some(l => l.toLowerCase() === GENERAL_LINE.toLowerCase()) ? [GENERAL_LINE] : [];
+  if (!lis.length && !/<[a-z]/i.test(note)) { const md = note.split('\n').map(l => l.trim()).filter(l => /^[-*\u2022]\s/.test(l)); if (md.length) return [...md.map(l => plainText(l.replace(/^[-*\u2022]\s+/, ''))), ...general]; } /* plain Markdown: its bullet lines */
+  return [...lis, ...general]; /* headings, the intro, the download table and footer are not changes: a fix-only release is just the general line */
+}
+function updateNotes(i) {
+  const cur = app.getVersion(), rn = i && i.releaseNotes;
+  const list = Array.isArray(rn) ? rn.map(n => ({ version: String((n && n.version) || ''), note: n && n.note })) : rn ? [{ version: String(i.version || ''), note: rn }] : [];
+  return foldGeneral(list.filter(n => verCmp(n.version, cur) > 0).map(n => ({ version: n.version, items: noteItems(n.note) })).filter(n => n.items.length)
+    .sort((a, b) => verCmp(b.version, a.version)));
+}
+async function showUpdateNews() {
+  const notes = updateNotes(updater.info()), since = app.getVersion();
+  if (notes.length) return popup.show(win, { type: 'info', title: "What's new", width: 520, message: "What's new since " + since, notes, buttons: ['Close'], defaultId: 0, cancelId: 0 });
+  const r = await popup.show(win, { type: 'info', title: "What's new", message: "What's new since " + since, buttons: ['Open download page', 'Close'], defaultId: 0, cancelId: 1 });
+  if (r.response === 0) updater.act('page');
+  return r;
+}
 /* once per launch, after the window is up: remember this version, and show the notes if it went up */
 function whatsNewOnLaunch() {
   const cur = app.getVersion(), prev = settings.lastVersion;
@@ -227,14 +345,14 @@ function whatsNewOnLaunch() {
 /* ---------- menu ---------- */
 const HANDS_TOUR = false; /* mirrors HANDS_TOUR_DEFAULT in src/main.js: the hands-on tour is switched off for now */
 function buildMenu() {
-  const recent = settings.recent.map(p => ({ label: path.basename(p), sublabel: p, click: () => openPath(p) }));
-  /* Ctrl+S, Ctrl+Shift+S and Ctrl+O are handled by the page itself; registerAccelerator:false only shows the label */
+  /* the page's recent projects (newest first), then More… for the Recent projects window with pictures; & is doubled so it shows */
+  const recent = pageRecent.map(r => ({ label: (r.name || 'Untitled scene').replace(/&/g, '&&'), click: () => send('shotref:menu', 'recent:' + r.id) }));
+  /* Ctrl+N, Ctrl+S, Ctrl+Shift+S and Ctrl+O are handled by the page itself; registerAccelerator:false only shows the label */
   const tpl = [
     { label: 'File', submenu: [
-      { label: 'New', click: () => send('shotref:menu', 'new') },
+      { label: 'New', accelerator: 'CmdOrCtrl+N', registerAccelerator: false, click: () => send('shotref:menu', 'new') },
       { label: 'Open…', accelerator: 'CmdOrCtrl+O', registerAccelerator: false, click: () => send('shotref:menu', 'open') },
-      { label: 'Open recent file', submenu: recent.length ? recent : [{ label: 'No recent projects', enabled: false }] },
-      { label: 'Browse recent projects…', click: () => send('shotref:menu', 'recent') }, /* the page's own Recent projects window, with pictures */
+      { label: 'Open recent', submenu: [...(recent.length ? recent : [{ label: 'No recent projects', enabled: false }]), { type: 'separator' }, { label: 'More…', click: () => send('shotref:menu', 'recent') }] },
       { type: 'separator' },
       { label: 'Save', accelerator: 'CmdOrCtrl+S', registerAccelerator: false, click: () => send('shotref:menu', 'save') },
       { label: 'Save as…', accelerator: 'CmdOrCtrl+Shift+S', registerAccelerator: false, click: () => send('shotref:menu', 'save-as') },
@@ -244,13 +362,13 @@ function buildMenu() {
       { label: 'Exit', click: () => { if (win && !win.isDestroyed()) win.close(); else app.quit(); } },
     ] },
     { label: 'Help', submenu: [
-      { label: 'Quick start', click: () => send('shotref:menu', 'help') },
+      { label: 'How do I…', click: () => send('shotref:menu', 'help') }, /* the Help window, on its How do I... tab (TOUR_COPY.howTo.tab) */
       /* the same two labels as TOUR_COPY.menu in src/tour-copy.js (this file cannot import the page's ES module) */
       { label: 'Take the quick tour', click: () => send('shotref:menu', 'tour-basic') },
       /* the hands-on tour is switched off for now (see handsTourOn in src/main.js): set HANDS_TOUR to true here as well to bring it back */
       { label: 'Try it hands-on', visible: HANDS_TOUR, click: () => send('shotref:menu', 'tour-hands') },
       { type: 'separator' },
-      { label: 'Check for updates…', click: () => updater.checkNow(true) },
+      { label: 'Check for updates…', click: () => send('shotref:menu', 'check-updates') }, /* the page opens About and checks; the result shows there (queued until the page listens) */
       { label: 'Check for updates automatically', type: 'checkbox', checked: settings.autoUpdate, click: i => { settings.autoUpdate = i.checked; saveSettings(); } },
       { type: 'separator' },
       { label: "What's new", click: () => showWhatsNew(null, false) },
@@ -336,18 +454,23 @@ function createWindow(startFile) {
   win.on('close', e => {
     clearTimeout(saveWinTimer); rememberWindow(); /* keep the last place even if a quick close follows a move */
     if (closeAllowed || !pageReady || wc.isCrashed()) return; /* a page that never started cannot ask, so do not trap the window */
-    e.preventDefault(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() */
+    e.preventDefault(); updater.closeAsked(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() */
   });
   /* the page crashed (graphics or memory failure): say so in ShotRef's own box and reload it, which restores the autosave (finding 8) */
   wc.on('render-process-gone', (e, d) => {
     if (!d || d.reason === 'clean-exit' || !win || win.isDestroyed()) return;
     pageReady = false; /* a crashed page can't answer a close request */
+    connector.pageGone();
     const me = win;
     popup.show(me, { type: 'error', title: 'ShotRef', message: 'ShotRef stopped unexpectedly.', detail: 'Reopen it to carry on. Your work comes back from the last autosave.', buttons: ['Reopen', 'Close'], defaultId: 0, cancelId: 1 })
       .then(r => { if (me.isDestroyed()) return; if (r.response === 0) me.webContents.reload(); else { closeAllowed = true; me.close(); } });
   });
-  win.on('closed', () => { clearTimeout(saveWinTimer); win = null; pageReady = false; });
+  win.on('closed', () => { clearTimeout(saveWinTimer); win = null; pageReady = false; connector.pageGone(); });
   startFile = startFile || pendingFile; pendingFile = null;
+  wc.on('did-start-navigation', (d, url, inPlace, isMain) => { /* a reload: calls wait for the new page. Electron's current form (the event's own fields), else its older arguments */
+    const main = d && typeof d.isMainFrame === 'boolean' ? d.isMainFrame : isMain, same = d && typeof d.isSameDocument === 'boolean' ? d.isSameDocument : inPlace;
+    if (main && !same) connector.pageGone();
+  });
   if (startFile) wc.once('did-finish-load', () => openPath(startFile)); /* the preload queues it until the page listens */
   win.loadFile(PAGE);
 }
@@ -365,8 +488,9 @@ else {
     app.setAppUserModelId('app.shotref.desktop');
     nativeTheme.themeSource = 'dark'; /* a dark title bar and menu whatever Windows is set to: the page is dark */
     loadSettings(); hardenSession(session.defaultSession);
-    updater.init({ getWin: () => win, getSettings: () => settings });
+    updater.init({ getWin: () => win, getSettings: () => settings, send: s => send('shotref:update', s) });
     buildMenu();
+    connector.init();
     createWindow(fileFromArgs(process.argv));
     updater.scheduleAutoCheck();
   });

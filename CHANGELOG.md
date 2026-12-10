@@ -2,6 +2,52 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Next (after 1.13.0, not released)
+
+### Connector test fixes: what the shot check and the prompt missed (2026-12-10)
+- What's new: covered by "General performance and stability improvements."
+- Why: an MCP test (a woman walks round her convertible, gets in and drives off; a drone follow, then a cut to her point of view) had problems ShotRef did not report or misdescribed.
+- Shot check: people attached to a car (`rides_with`) were skipped entirely. On their feet they now get the walk and run pace, sliding and jump checks (by their path inside the car) and the inside check, against their own car only while walking ("walks through Car, which they ride with").
+- `src/keys.js`: on the camera, a key beside a hold gets no slope, so two equal camera keys hold still; before, the "held" camera dipped 0.4 m and drifted before its move. Not on paths: tried there too, it made a walker brake harder into the stop after a hold and the gait check caught a pelvis jolt.
+- Prompt: someone attached to a car who walks round it first reads on foot, then "gets in and drives the light blue convertible" (was "rides in…, then starts walking"); plurals ending in s, sh, ch, x or z take -es ("dry brushes", "two boxes"); a camera more than 3 m up looking down more than 3 degrees reads "high angle" (also in the camera info line).
+- Cuts inside a shot (Ali, 2026-12-10: the camera can switch angle with a key one frame after the one before). ShotRef now knows such a cut: each side is its own move (no guard keys needed, clean at any frame rate, motion blur does not cross it), the shot check notes the cut instead of calling it a lurch, and the prompt says "At 16.0 s it cuts to …". The AI learns it from the camera move tool's description. What's new (proposed, for Ali to approve at release): "Cuts inside a shot: put a camera key one frame after the last and the shot cuts cleanly to the new angle."
+- 4 new checks; two camera pan checks updated (their pans ended on a hold, which no longer overshoots).
+
+### Calmer walk and run (2026-12-10)
+- What's new (proposed, for Ali to approve at release): "Calmer walk and run: shoulders stay level, and runners keep their arms in."
+- Why: Ali found the walk and run looked "almost dancing", and the run reached its arms out in front. The chest tilted with the hips at every step, so the shoulders rocked.
+- `src/gait.js`: the chest is kept upright against the pelvis tilt (spine roll = -pelvis roll); chest twist walk 5 to 3, run 9 to 5; run hip shift 0.008 to 0.003 m; run arms `arm` 22 to 10, `armV` 5 to 2.5, `arm0` 7 to -5, `el0` 72 to 88.
+- Tried and left out: halving the hip turn, tilt and shift (Ali saw no difference next to the upright chest, and less hip turn makes the legs reach further: 7 walk and pace checks caught small snaps in rare cases). Replaying motion capture (CMU, 100STYLE) or game loops (Quaternius) on the mannequin was also tried and ruled out: the feet slid and the body popped. Mockups (local only, not committed: about 13 MB of pages with the videos inside): `docs/mockups/walk-run/`, `docs/mockups/calmer-walk/`.
+
+### Use the assistant's tools with a Claude plan: the connector (2026-12-10)
+- What's new (proposed, for Ali to approve at release): "Use your Claude plan: add ShotRef to the Claude desktop app and ask Claude to build your shot. No API key."
+- Why: people without an API key could not use the assistant. Anthropic does not allow another app to offer a claude.ai sign-in, so ShotRef offers its building tools to the Claude desktop app as an MCP connector instead. The API-key assistant is unchanged. Plan and Ali's decisions: `docs/plans/2026-12-10-mcp-connector.md`.
+- The assistant window, with no key: two ways in (Use your Claude plan / Use an API key). The Claude steps: Add ShotRef to Claude (the connector file goes to Downloads and is handed to the Claude app; the by-hand way is always shown), a first request to copy, the connection status. Settings, AI assistant: "Use with Claude or another app" (off by default), its status, Set up with Claude, and in Advanced the lines for another app (not tested).
+- While Claude works: the launcher reads "Claude is building…", the built-in chat's Send waits, the turn keeps its shot, and Ctrl+Z takes a whole turn back.
+- Review (Ali, 2026-12-10: "I want the MCP to also be able to do visual check, and do 2 rounds of recursive improvement to the shot. The same with any animated shots.", then "how about we do 4 rounds. alternating between technical and aesthetic"): `finish` is a review of up to four rounds. Rounds 1 and 3 are technical: ShotRef measures the shot and shows it (one frame for a still shot, numbered frames over time for a moving one, a closer set in round 3), and Claude fixes what is wrong. Rounds 2 and 4 are for the look: Claude gets the frame (a moving shot's first, middle and last frames at full size) and improves the weakest one or two of composition, depth, a clean read, light, lens and the camera move, keeping what the person asked for. A technical round with nothing to fix goes straight to the look; a look round with no change after it ends the review. The API-key assistant keeps its single final check.
+- Closed ShotRef: Claude's first tool call opens it (through Windows Explorer, so it starts with its own settings).
+- New: `src/ai/connector.js`, `electron/connector.cjs`, `connector/bridge.mjs`, `connector/manifest.json`, `scripts/build-connector.mjs`; `@modelcontextprotocol/sdk` as a devDependency bundled into the bridge (its licences are in About). 11 page checks and 5 desktop checks, one of them a real bridge process building in the real app.
+- Audit (2026-12-10, Claude and Codex Astra, each on their own; Gemini was out of quota): 18 findings, none critical, all fixed the same day (`docs/audits/2026-12-10-connector-audit.md`). The main ones: a step meant for the old project can no longer land in a new one; ShotRef's own assistant waits while Claude has a turn open; ShotRef and the bridge prove who they are with a key before anything runs; steps whose app has left never run; photos from ShotRef's own chat stay out of the connector.
+- Not tested: clicking through the Claude app itself (Ali's checklist), ChatGPT desktop (not on the build PC), Claude's Free plan.
+
+## 1.13.0 (2026-12-09)
+
+### UX round: 34 changes from three usability audits (2026-12-09)
+- What's new (Ali approved 2026-12-09, "Yes, all three"; goes into `electron/whats-new.json` at release):
+  - "New start screen: pick a set, then three quick steps take you to your first clip."
+  - "Saving you can trust: a project keeps its file name, and "Don't save" really discards."
+  - "Better walks: walks start at the beginning, show their timing, and can be reshaped by dragging. People can wave, carry or use a phone while walking."
+  - "Follow a person: a new camera move that keeps someone in frame as they move."
+  - "General performance and stability improvements."
+- Plan, sources and Ali's decisions: `docs/plans/2026-12-09-ux-round.md`; approved words and looks: `docs/ux-audit/2026-12-09-plan/proposals.html`.
+- Saving and files (batches 0, 1): a reopened project stays linked to its file (Ctrl+S writes there while the file is unchanged on disk); Don't save discards, and only a crash offers "Recover unsaved changes?" (Keep changes / Discard); one name per project (Save as suggests it, renaming the top bar renames the file); one recent list (File > Open recent is the Recent projects list, cards say "Saved file" or "Not saved to a file"); opening a file starts a fresh undo history and asks nothing when nothing is unsaved.
+- Walks (batch 1): a new walk starts at 0:00 at walking pace and says its timing; Change shows Starts at / Ends at, Stretch to whole shot, Start at 0:00 for a late walk; path points are handles; Redraw walk replaces it (Continue from here keeps the walk before); the view can't orbit under the floor; Reset view (Home).
+- Moves and Poses (a0d1f4d): the Pose section has Moves (In place, Walk, Run) and Poses that combine (`'walk+wave'`); Stand is Relaxed; Walk on phone / Walk carrying are Walk + On phone / Walk + Carry (old keys kept).
+- First run and finding things (batch 2): one start screen with the three steps, then a 3-step guide (the 9-step tour stays in Help); Follow a person in Camera moves; nothing selected leads with a hint and Scene look; Help opens on How do I… with Show me; the timeline area keeps its height.
+- Export, takes, pictures, undo (batch 3a): file names from scene and shot, Show in folder (desktop); one home for export settings (the Video options window is gone); the prompt places people against each other and says who enters or leaves; take menu note; Still pictures with the moment, a Save icon and a Moment slider; Undo in the Delete and Clear move messages; "X replaced Y."; the file name prefix is gone.
+- Assistant and About (batch 3b): the assistant's setup page before a key; About drops the online sentence and shows the update status itself (Update now / See what's new / Later); long names end in "…"; "▶ Playing"; clearer right-click entries; Ctrl+N; Effort words that fit.
+- Round end: a whole-branch review by Fable (Astra and Gemini out of quota) found 9 issues, 7 fixed (0a8c934): Don't save no longer comes back through Open recent; a crash Discard whose file can't be read keeps the unsaved mark; a pose on the move keeps playing after the walk; prompt words for actions during a walk and for the still prompt; Stretch / Start at 0:00 keep actions off 0 s; the assistant's walk+phone / walk+carry. Ali's decisions on the other two: Sit, Crouch and the other in-place poses are allowed from the moment a walk ends (walk to a chair, then sit) and stay off only during the walk; File > Open recent keeps one row per project (a Save as chain shows its last file), no change. The in-place poses and the seat named in the prompt ("then at 3.0 s sits down on the chair") are 08ca45e, with two out-of-date checks brought up to date. Tests: npm test 883/885 then the 2 fixed; test:desktop 84/84 with the 1.13.0 What's new entry.
+
 ## 1.12.0 (2026-12-08)
 
 ### "Show me options" for the assistant, as trial takes (2026-12-08)

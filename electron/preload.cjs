@@ -10,9 +10,15 @@ function channel(name) {
 const menuChannel = channel('shotref:menu');
 const onMenu = fn => { menuChannel(fn); if (typeof fn === 'function') ipcRenderer.send('shotref:page-ready'); };
 const onOpenFile = channel('shotref:open-file');
+const onUpdate = channel('shotref:update');
 /* streamed text of AI requests: one listener (the page's), set once */
 let aiCb = null;
 ipcRenderer.on('shotref:ai-event', (e, v) => { if (aiCb) aiCb(v); });
+/* the connector (electron/connector.cjs): calls from another AI app, and the link's status */
+let linkCall = null, linkState = null, linkDrop = null;
+ipcRenderer.on('shotref:link-call', (e, v) => { if (linkCall) linkCall(v); });
+ipcRenderer.on('shotref:link-state', (e, v) => { if (linkState) linkState(v); });
+ipcRenderer.on('shotref:link-drop', (e, v) => { if (linkDrop) linkDrop(v); });
 const aiEvents = fn => { if (typeof fn === 'function') aiCb = fn; };
 
 contextBridge.exposeInMainWorld('shotrefDesktop', {
@@ -22,14 +28,25 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     saveAs: !!(opts && opts.saveAs),
     path: opts && typeof opts.path === 'string' ? opts.path : null,
     name: opts && typeof opts.name === 'string' ? opts.name : null,
+    mtime: opts && typeof opts.mtime === 'number' ? opts.mtime : null,
   }),
   openProject: () => ipcRenderer.invoke('shotref:open-project'),
+  renameProject: (file, name, mtime) => ipcRenderer.invoke('shotref:rename-project', String(file), String(name), typeof mtime === 'number' ? mtime : null),
+  openPath: file => ipcRenderer.invoke('shotref:open-path', String(file)),
+  showInFolder: file => ipcRenderer.invoke('shotref:show-in-folder', String(file)),
+  setRecentMenu: list => ipcRenderer.send('shotref:recent-menu', Array.isArray(list) ? list.map(r => ({ id: String(r && r.id), name: String(r && r.name) })) : []),
+  fileMenu: () => ipcRenderer.send('shotref:file-menu'),
   pickFile: (kind, filters) => ipcRenderer.invoke('shotref:pick-file', String(kind), filters),
   setTitle: t => ipcRenderer.send('shotref:set-title', String(t)),
   onMenu, onOpenFile,
   closeOk: () => ipcRenderer.send('shotref:close-ok'),
   whatsNew: () => ipcRenderer.send('shotref:whats-new'),
   checkUpdates: () => ipcRenderer.send('shotref:check-updates'),
+  /* the update status in About (electron/updater.cjs): every change (queued until the page listens), and About's buttons */
+  updates: {
+    onState: onUpdate,
+    act: name => ipcRenderer.send('shotref:update-act', String(name)),
+  },
   /* the AI assistant (electron/ai.cjs): the key stays in the main process; requests go out from there */
   ai: {
     status: () => ipcRenderer.invoke('shotref:ai-status'),
@@ -41,5 +58,18 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     setMemory: m => ipcRenderer.invoke('shotref:ai-memory-set', m),
     open: name => ipcRenderer.invoke('shotref:ai-open', String(name)),
     onEvent: aiEvents,
+  },
+  /* the connector (electron/connector.cjs): another AI app on this computer uses the building tools through the main process */
+  link: {
+    status: () => ipcRenderer.invoke('shotref:link-status'),
+    set: on => ipcRenderer.invoke('shotref:link-set', on === true),
+    install: () => ipcRenderer.invoke('shotref:link-install'),
+    showFile: () => ipcRenderer.invoke('shotref:link-show-file'),
+    open: name => ipcRenderer.invoke('shotref:link-open', String(name)),
+    ready: info => ipcRenderer.send('shotref:link-ready', info),
+    result: (id, r) => ipcRenderer.send('shotref:link-result', id, r),
+    onCall: fn => { if (typeof fn === 'function') linkCall = fn; },
+    onDrop: fn => { if (typeof fn === 'function') linkDrop = fn; },
+    onState: fn => { if (typeof fn === 'function') linkState = fn; },
   },
 });

@@ -98,7 +98,7 @@ async function main() {
       await ctx.addInitScript(DL_SCRIPT);
       if (!firstLaunch) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
       /* the rare panel sections start folded; most checks work inside them, so they start open here unless a check asks for the real default */
-      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
+      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
       contexts.push(ctx);
       return ctx;
     };
@@ -556,11 +556,17 @@ check('last tab to write keeps its photo', async ({ open, fixtures }) => {
   noPageErrors(b);
 }, { serial: true });
 
-check('save file name has a date', async ({ open, downloads }) => {
+check('UX 1.13: a saved file is named after the scene ("Untitled scene" if never named)', async ({ open, downloads }) => {
   const p = await open();
   await fileCmd(p, 'save');
   const f = await downloads(p).wait('.shotref');
-  ok(/^shotref-\d{8}-\d{4}\.shotref$/.test(f.name), 'file is called ' + f.name);
+  ok(f.name === 'Untitled scene.shotref', 'file is called ' + f.name);
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'save');
+  await p.waitForFunction(() => window.__dl.length >= 2);
+  const names = await p.evaluate(() => window.__dl.map(x => x.name));
+  ok(names[1] === 'Cafe meeting.shotref', 'named scene saved as ' + names.join(', '));
+  ok(await p.getAttribute('#projName', 'title') === 'Rename', 'the name field tooltip is ' + await p.getAttribute('#projName', 'title'));
 });
 
 
@@ -899,7 +905,7 @@ check('dropping a file outside the view does not leave the page', async ({ open 
 const blurAll = p => p.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
 const toastText = p => p.evaluate(() => document.querySelector('#toast').textContent);
 /* first launch asks about the tour before the starter picker: say Not now */
-const skipTour = async p => { await p.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('the first-run tour question did not open'); }); await p.click('#tourNo'); };
+const skipTour = async p => { await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('the first-run start screen did not open'); }); };
 const isOpen = (p, id) => p.evaluate(id => { const m = document.getElementById(id); return !!m && !m.classList.contains('hidden'); }, id);
 
 check('path cancel is clickable at 1366', async ({ freshContext }) => {
@@ -967,16 +973,16 @@ check('space works after changing fps dropdown', async ({ open }) => {
 
 check('dialogs trap focus', async ({ open }) => {
   const p = await open();
-  await exportDialog(p);
+  await gearCmd(p, 'settings'); /* the Video options… window is gone (UX 1.13): Settings has plenty of controls to Tab through */
   await p.waitForTimeout(100);
-  const inside = () => p.evaluate(() => { const a = document.activeElement; return a && document.querySelector('#mExport').contains(a) ? 'ok' : (a ? a.tagName + '#' + a.id : 'none'); });
-  ok(await inside() === 'ok', 'focus did not move into the Export dialog: ' + await inside());
+  const inside = () => p.evaluate(() => { const a = document.activeElement; return a && document.querySelector('#mSettings').contains(a) ? 'ok' : (a ? a.tagName + '#' + a.id : 'none'); });
+  ok(await inside() === 'ok', 'focus did not move into the Settings dialog: ' + await inside());
   for (let i = 0; i < 10; i++) { await p.keyboard.press('Tab'); const w = await inside(); ok(w === 'ok', 'Tab ' + (i + 1) + ' left the dialog: ' + w); }
   for (let i = 0; i < 6; i++) { await p.keyboard.press('Shift+Tab'); const w = await inside(); ok(w === 'ok', 'Shift+Tab ' + (i + 1) + ' left the dialog: ' + w); }
   const aria = await p.evaluate(() => [...document.querySelectorAll('.modal')].every(m => m.getAttribute('role') === 'dialog' && m.getAttribute('aria-modal') === 'true') && [...document.querySelectorAll('.dlg .x')].every(x => x.getAttribute('aria-label') === 'Close'));
   ok(aria, 'dialogs are missing role="dialog" aria-modal or the × has no aria-label');
   await p.keyboard.press('Escape');
-  ok(!(await isOpen(p, 'mExport')), 'Esc did not close the dialog');
+  ok(!(await isOpen(p, 'mSettings')), 'Esc did not close the dialog');
 });
 
 check('confirm accepts Enter', async ({ open }) => {
@@ -1031,9 +1037,12 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   await p.waitForTimeout(200);
   ok(!(await isOpen(p, 'mConfirm')), 'asked to replace the scene on first launch');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('starter set did not load'); });
+  ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.tour.current().stop.id === 'g-add'), 'the guide did not start after the starter set');
+  await p.click('#tourEnd');
   await fileCmd(p, 'new');
   await p.locator('#mStart button', { hasText: 'Quick start' }).click();
   ok(await isOpen(p, 'mHelp'), 'Quick start guide button did not open the guide');
+  ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelector('#htTour').classList.contains('on')), 'Quick start did not open Help on its Tour tab');
   ok(!(await isOpen(p, 'mStart')), 'starter sets still open behind the guide');
   await p.reload();
   await p.waitForFunction(() => window.__shotref && window.__shotref.state);
@@ -1053,7 +1062,7 @@ check('friendly error on bad file', async ({ open }) => {
 
 check('toast shows above an open dialog', async ({ open }) => {
   const p = await open();
-  await exportDialog(p);
+  await gearCmd(p, 'settings');
   await p.evaluate(() => window.__shotref.exportPNG(0));
   await p.waitForTimeout(300);
   const top = await p.evaluate(() => document.querySelector('#toast').getBoundingClientRect().top);
@@ -1120,11 +1129,11 @@ check('shortcut letters do not change a focused dropdown', async ({ open }) => {
   ok(s.view === 'camera', 'C did not switch to camera view (view ' + s.view + ')');
   ok(s.g === g0, 'pressing C changed Mount on from "' + g0 + '" to "' + s.g + '"');
   await p.evaluate(() => { window.__shotref.setPref('camTab', 'shot'); window.__shotref.select(null); window.__shotref.select('camera'); }); await p.waitForTimeout(300); /* Look at is on the Shot tab */
-  const v0 = await focusPropSelect(p, 'Look at');
+  const v0 = await focusPropSelect(p, 'Keep in frame');
   ok(v0 !== null, 'setup: no Look at dropdown in the camera panel');
   await p.keyboard.press('p');
   await p.waitForTimeout(300);
-  const v1 = await p.evaluate(() => { const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Look at'); return { sel: row.querySelector('select').value, id: window.__shotref.state.camera.lookAtId }; });
+  const v1 = await p.evaluate(() => { const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Keep in frame'); return { sel: row.querySelector('select').value, id: window.__shotref.state.camera.lookAtId }; });
   ok(v1.sel === v0 && (v1.id || '') === v0, 'pressing P changed Look at from "' + v0 + '" to "' + v1.sel + '" (lookAtId ' + v1.id + ')');
 });
 
@@ -1424,9 +1433,7 @@ check('no storage: one clear toast, no size warning, no console spam', async ({ 
   await fc.ctx.addInitScript(TOAST_LOG);
   const p = await fc.open();
   await p.waitForTimeout(800);
-  ok(await isOpen(p, 'mTour'), 'the tour question did not open on this first visit');
-  await p.click('#tourNo');
-  ok(await isOpen(p, 'mStart'), 'starter sets did not open on this first visit');
+  ok(await isOpen(p, 'mStart'), 'the start screen did not open on this first visit');
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await p.waitForTimeout(700);
   await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
@@ -1448,28 +1455,16 @@ check('build escapes </script inside the app code', async () => {
   ok(out === 'x<\\/script>y', 'replacement gives ' + JSON.stringify(out));
 });
 
-check('Tab from the depth range fields stays in the export dialog', async ({ open }) => {
-  const p = await open();
-  await p.evaluate(() => { const s = window.__shotref.state.settings; s.style = 'depth'; s.depthAuto = false; window.__shotref.changed(true, true); });
-  await exportDialog(p);
-  const n = await p.evaluate(() => document.querySelectorAll('#exDepthRow .nf input').length);
-  ok(n === 2, 'setup: expected Near and Far fields, found ' + n);
-  for (const i of [0, 1]) {
-    await p.evaluate(i => document.querySelectorAll('#exDepthRow .nf input')[i].focus(), i);
-    await p.keyboard.press('Tab');
-    const w = await p.evaluate(() => { const a = document.activeElement; return a && document.querySelector('#mExport').contains(a) ? 'ok' : (a ? a.tagName + '#' + a.id : 'none'); });
-    ok(w === 'ok', 'Tab from field ' + (i + 1) + ' left the dialog: ' + w);
-  }
-});
-
-check('depth range labels cannot be dragged while exporting (they are not on screen while a video renders)', async ({ open }) => {
+check('the depth range fields sit under Change in the Export panel and keep their values while a video renders', async ({ open }) => {
   const p = await open();
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.style = 'depth'; s.depthAuto = false; s.depthNear = 1; s.depthFar = 20; s.size = 1280; s.duration = 4; window.__shotref.changed(true, true); });
-  await exportDialog(p); /* from Video options…: the options are swapped for the progress while the video renders (task 5) */
-  await p.click('#exVideo');
+  await exportDialog(p); await settle(p, 200);
+  const n = await p.evaluate(() => document.querySelectorAll('#xoFormat .nf input').length);
+  ok(n === 2, 'expected Near and Far fields under Change, found ' + n);
+  await p.click('#xoVideo');
   await p.waitForFunction(() => /Rendering frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
-  ok(await p.evaluate(() => !!document.querySelector('#exDepthRow .nf-l') && !document.querySelector('#exDepthRow').getClientRects().length), 'the depth range shows while the video renders');
-  ok(await p.evaluate(() => window.__shotref.state.settings.depthNear) === 1, 'depthNear changed during export'); /* the range cannot be reached at all while rendering */
+  ok(await p.evaluate(() => [...document.querySelectorAll('#xoFormat .nf input')].every(i => i.closest('[inert]'))), 'the depth fields can be reached while the video renders');
+  ok(await p.evaluate(() => window.__shotref.state.settings.depthNear) === 1, 'depthNear changed during export');
   await p.click('#exCancel');
   await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 20000 });
 }, { timeout: 60000 });
@@ -1509,12 +1504,12 @@ check('data URL cache forgets removed files', async ({ open, fixtures }) => {
   ok(!after.includes(id), 'removed photo still cached');
 });
 
-check('frame pack (from the Video options window) stops after a failed frame', async ({ open }) => {
+check('frame pack (from the Export panel) stops after a failed frame', async ({ open }) => {
   const p = await open();
   await p.evaluate(TOAST_LOG);
   await p.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (cb) { cb(null); }; });
   await exportDialog(p);
-  await p.click('#exEnds');
+  await p.click('#xoPack');
   await p.waitForTimeout(1500);
   const n = await p.evaluate(() => window.__toasts.filter(t => /Could not make that frame/.test(t)).length);
   ok(n === 1, 'error toast shown ' + n + ' times');
@@ -1547,7 +1542,7 @@ check('branding: tab icon, top-bar mark and welcome header', async ({ open, fres
   await skipTour(q);
   await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
   const w = await q.evaluate(() => ({ head: getComputedStyle(document.querySelector('#startHead')).display, h: document.querySelector('#mStartT').textContent }));
-  ok(w.head !== 'none' && w.h === 'Start a shot', 'welcome header ' + JSON.stringify(w));
+  ok(w.head !== 'none' && w.h === 'Make a reference clip for your AI video', 'welcome header ' + JSON.stringify(w));
 }, { serial: true });
 
 /* ---------------- platform layer: web save/open and the desktop bridge ---------------- */
@@ -1561,9 +1556,12 @@ const FAKE_DESKTOP = `(() => {
       if (d.fail) return { ok: false, error: 'disk full' };
       if (d.cancel) return { ok: false, canceled: true };
       const path = (o && !o.saveAs && o.path) || 'C:/shots/' + ((o && o.name) || 'new.shotref');
+      (d.files = d.files || {})[path] = text; /* what the file holds now (openPath reads it again) */
       return { ok: true, name: path.split('/').pop(), path };
     },
     openProject: async () => d.nextOpen, setTitle: t => d.titles.push(t),
+    renameProject: async (path, name) => { d.calls.push({ k: 'rename', path, name }); if (d.renameExists) return { ok: false, exists: true, name: name + '.shotref' }; const np = path.replace(/[^/]*$/, name + '.shotref'); return { ok: true, name: np.split('/').pop(), path: np, mtime: 1 }; },
+    openPath: async p => { d.calls.push({ k: 'openPath', p }); const text = d.readable !== false && d.files && d.files[p]; if (!text || !d.openCb) return false; setTimeout(() => d.openCb({ name: p.split('/').pop(), path: p, text, mtime: 1 })); return true; }, setRecentMenu: l => { d.recentMenu = l; },
     onMenu: cb => { d.menu = cb; }, onOpenFile: cb => { d.openCb = cb; }, closeOk: () => { d.closed++; } };
 })();`;
 const desktopPage = async (freshContext) => {
@@ -1589,7 +1587,7 @@ check('web: Ctrl+Shift+S saves like Save', async ({ open, downloads }) => {
   const p = await open();
   await p.keyboard.press('Control+Shift+S');
   const f = await downloads(p).wait('.shotref');
-  ok(/^shotref-\d{8}-\d{4}\.shotref$/.test(f.name), 'file is called ' + f.name);
+  ok(f.name === 'Untitled scene.shotref', 'file is called ' + f.name); /* the scene's name since UX 1.13 */
   ok((await p.title()) === 'ShotRef', 'web title must stay ShotRef, got ' + (await p.title()));
 });
 
@@ -1599,7 +1597,7 @@ check('desktop: Save reuses the file, Save as asks again, title shows name and u
   await fileCmd(p, 'save');
   await p.waitForFunction(() => window.__dsk.calls.length === 1);
   let c = await p.evaluate(() => window.__dsk.calls.slice());
-  ok(c[0].k === 'proj' && !c[0].o.saveAs && !c[0].o.path && /^shotref-\d{8}-\d{4}\.shotref$/.test(c[0].o.name), 'first save ' + JSON.stringify(c[0]));
+  ok(c[0].k === 'proj' && !c[0].o.saveAs && !c[0].o.path && c[0].o.name === 'Untitled scene.shotref', 'first save ' + JSON.stringify(c[0]));
   await p.waitForFunction(() => window.__dsk.titles.length > 0);
   const t = await p.evaluate(() => window.__dsk.titles.slice(-1)[0]);
   ok(t.includes('.shotref') && t.endsWith('ShotRef') && !t.includes('•'), 'saved title ' + t);
@@ -1636,9 +1634,8 @@ check('desktop: Open uses the native dialog and later Save writes back to that f
   const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
   await p.evaluate(t => { window.__dsk.nextOpen = { text: t, name: 'scene.shotref', path: 'D:/work/scene.shotref' }; }, text);
   await p.keyboard.press('Control+O');
-  await p.waitForSelector('#mConfirm:not(.hidden)');
-  await p.click('#cfOk');
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 1); /* nothing unsaved: no question (UX 1.13) */
+  ok(!(await isOpen(p, 'mConfirm')), 'Open asked although nothing was unsaved');
   const t = await p.evaluate(() => window.__dsk.titles.slice(-1)[0]);
   ok(t.includes('scene.shotref') && !t.includes('•'), 'title ' + t);
   await dirtyEdit(p);
@@ -1664,7 +1661,7 @@ check('desktop: menu commands, opened-file events and exports go through the bri
   await p.evaluate(() => window.__dsk.menu('save'));
   await p.waitForFunction(() => window.__dsk.calls.length === 2);
   await exportDialog(p);
-  await p.click('#exFrame');
+  await p.click('#xoPng');
   await p.waitForFunction(() => window.__dsk.calls.some(x => x.k === 'blob'), null, { timeout: 30000 });
   const b = await p.evaluate(() => window.__dsk.calls.find(x => x.k === 'blob'));
   ok(/\.png$/.test(b.n) && b.size > 1000 && JSON.stringify(b.f).includes('png'), 'png via bridge ' + JSON.stringify(b));
@@ -1676,7 +1673,7 @@ check('desktop: the frame pack goes through the Save dialog as a zip', async ({ 
   await p.click('#bExport'); await p.click('#xoPack');
   await p.waitForFunction(() => window.__dsk.calls.some(x => x.k === 'blob'), null, { timeout: 30000 });
   const b = await p.evaluate(() => window.__dsk.calls.find(x => x.k === 'blob'));
-  ok(/-frames.zip$/.test(b.n) && b.size > 3000 && JSON.stringify(b.f).includes('zip'), 'zip via bridge ' + JSON.stringify(b));
+  ok(/ - frames\.zip$/.test(b.n) && b.size > 3000 && JSON.stringify(b.f).includes('zip'), 'zip via bridge ' + JSON.stringify(b));
 });
 
 check('desktop: closing asks about unsaved changes (Save / Dont save / Cancel)', async ({ freshContext }) => {
@@ -1740,28 +1737,25 @@ check('desktop: opening a file or starter over unsaved changes offers to save fi
   ok(/save changes/i.test(l.t) && l.b.includes("Don't save"), 'starter dialog ' + JSON.stringify(l));
 });
 
-check('desktop: undo back past an Open does not let Save overwrite the opened file', async ({ freshContext }) => {
+check('desktop: opening a file starts a fresh undo history; Save writes to the opened file', async ({ freshContext }) => {
   const p = await desktopPage(freshContext);
+  await dirtyEdit(p);
   const st = await stateOf(p);
   st.objects = st.objects.slice(0, 1);
   const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
   await p.evaluate(t => { window.__dsk.nextOpen = { text: t, name: 'b.shotref', path: 'D:/b.shotref' }; }, text);
   await p.keyboard.press('Control+O');
   await p.waitForSelector('#mConfirm:not(.hidden)');
-  await p.click('#cfOk');
+  await p.click('#cfAlt'); /* Don't save */
   await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Undo should have nothing to undo right after Open');
   await p.keyboard.press('Control+Z');
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 3);
+  await p.waitForTimeout(300);
+  ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'Ctrl+Z after Open must not bring the old scene back');
   await fileCmd(p, 'save');
   await p.waitForFunction(() => window.__dsk.calls.length === 1);
-  let c = await p.evaluate(() => window.__dsk.calls[0]);
-  ok(!c.o.path, 'Save after undoing the Open must ask for a file, got path ' + c.o.path);
-  await p.keyboard.press('Control+Y'); /* redo: B again, and Save writes to B */
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
-  await fileCmd(p, 'save');
-  await p.waitForFunction(() => window.__dsk.calls.length === 2);
-  c = await p.evaluate(() => window.__dsk.calls[1]);
-  ok(c.o.path === 'D:/b.shotref', 'redo should bring B back with its path, got ' + c.o.path);
+  const c = await p.evaluate(() => window.__dsk.calls[0]);
+  ok(c.o.path === 'D:/b.shotref' && !c.o.saveAs, 'Save should write to the opened file, got ' + JSON.stringify(c.o));
 });
 
 check('desktop: after Save as, undoing an edit still saves to that file', async ({ freshContext }) => {
@@ -1862,7 +1856,7 @@ check('right-click on a person opens the page menu; Duplicate works; Esc closes'
   ok(await p.evaluate(() => window.__prevented) === true, 'the page must preventDefault the contextmenu event (so Electron shows no native menu)');
   const labels = await menuLabels(p);
   ok(labels, 'no menu opened');
-  for (const l of ['Draw walk path', 'Frame: Medium shot', 'Frame: Close-up', 'Face camera', 'Aim camera at this', 'Pull focus here', 'Duplicate', 'Hide', 'Delete'])
+  for (const l of ['Draw walk path', 'Frame: Medium shot', 'Frame: Close-up', 'Turn to the camera', 'Point the camera here', 'Pull focus here', 'Duplicate', 'Hide', 'Delete'])
     ok(labels.some(x => x.startsWith(l)), 'missing "' + l + '" in ' + JSON.stringify(labels));
   ok(await p.evaluate(() => window.__shotref.selected) === o.id, 'right-click should select the item');
   await p.keyboard.press('Escape');
@@ -1926,6 +1920,7 @@ check('right-click on a mark and on a diamond', async ({ open }) => {
   await p.keyboard.press('Escape');
   /* keyframe diamond: right-click still deletes it, and no menu opens */
   const pid = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); S.select(o.id); S.setKey(o.keys, 0, { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 2, { p: [1, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); return o.id; });
+  await p.evaluate(() => window.__shotref.tour.setTracks('open')); /* tracks open only by hand or with the project (UX 1.13) */
   await p.waitForSelector('.dia');
   await p.locator('.dia').first().click({ button: 'right' }); await p.waitForTimeout(250);
   ok(await p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).keys.length, pid) === 1, 'right-click on a diamond should delete the key');
@@ -2082,7 +2077,7 @@ check('top bar: project name lives in the project, is undoable and names the fil
   ok(await p.evaluate(() => document.title) === 'ShotRef', 'the page title changed with the project name');
   await fileCmd(p, 'save');
   const f = await downloads(p).wait('.shotref');
-  ok(/^desert-chase-\d{8}-\d{4}\.shotref$/.test(f.name), 'file is called ' + f.name);
+  ok(f.name === 'Desert chase.shotref', 'file is called ' + f.name);
   ok(JSON.parse(f.text()).state.meta.name === 'Desert chase', 'the saved file has no project name');
   await p.click('#bUndo');
   ok(await p.evaluate(() => document.querySelector('#projName').value) === '', 'undo did not clear the name field');
@@ -2197,8 +2192,8 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   const p = await open();
   ok(await p.$('#vpTools') === null, 'the old tool group is still there');
   const info = await p.evaluate(() => [...document.querySelectorAll('#vpRight .ib')].map(b => ({ id: b.id || b.dataset.g, tip: b.dataset.tip, shown: b.getClientRects().length > 0 })));
-  ok(info.length === 8 && info.every(i => i.tip), 'expected 8 icon buttons with tooltips: ' + JSON.stringify(info));
-  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bGrid,bPip,bCamHere', 'Simple should show Snap, Zoom to, Grid, Preview, Camera here: ' + info.filter(i => i.shown).map(i => i.id));
+  ok(info.length === 9 && info.every(i => i.tip), 'expected 9 icon buttons with tooltips: ' + JSON.stringify(info));
+  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bHome,bGrid,bPip,bCamHere', 'Simple should show Snap, Zoom to, Reset view, Grid, Preview, Camera here: ' + info.filter(i => i.shown).map(i => i.id));
   await p.hover('#bFocus');
   const tip = await p.evaluate(() => { const t = document.querySelector('#tip'); return t.classList.contains('show') ? t.textContent : 'none'; });
   ok(/Zoom to the selection/.test(tip), 'no tooltip on hover: ' + tip);
@@ -2230,11 +2225,12 @@ check('timeline: Simple hides frame count, Remove key and FPS; Tracks collapse',
   ok(await shown('#tframe') && await shown('#bUnkey') && await shown('#inFps'), 'Advanced should show them');
 });
 
-check('timeline: tracks open by themselves once something is keyed', async ({ open }) => {
-  const p = await open();
+check('timeline: tracks stay as they are when something is keyed (UX 1.13)', async ({ open }) => {
+  const p = await open(); await settle(p, 600); /* (read the tracks once the page has started, not while it is still laying out) */
+  const was = await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0);
   await p.evaluate(() => window.__shotref.applyMove('dollyIn'));
   await p.waitForTimeout(300);
-  ok(await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0), 'tracks stayed closed after a camera move was keyed');
+  ok(await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0) === was, 'a camera move opened or closed the tracks');
 });
 
 for (const W of [1100, 1280, 1440]) {
@@ -2561,7 +2557,7 @@ check('a plain click on an item inside a multi-selection selects only it; draggi
   /* locked members and face-camera / drop-to-floor skip locked items */
   await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).locked = true; S.changed(true, true); }, person);
   await p.waitForTimeout(250);
-  ok(await p.locator('#props button:has-text("Face camera")').count() === 0, 'Face camera is not offered when every person is locked');
+  ok(await p.locator('#props button:has-text("Turn to the camera")').count() === 0, 'Turn to the camera is not offered when every person is locked');
   noErrors(p);
 });
 
@@ -2677,13 +2673,13 @@ check('people: Eyeline panel, selection toolbar and right-click menu set where t
   ok((await p.getAttribute('#selBar [data-tip="Stop looking at the camera"]', 'class') || '').includes('on'), 'the toolbar eye is lit while looking at the camera');
   await p.click('#selBar [data-tip="Stop looking at the camera"]');
   ok(!(await objOf(p, id)).opts.lookAt, 'the toolbar toggles it off');
-  await p.click('#selBar [data-tip="Look at the camera"]');
+  await p.click('#selBar [data-tip="Look into the lens"]');
   ok((await objOf(p, id)).opts.lookAt === 'camera', 'and on');
   await p.click('#selBar [data-tip="Stop looking at the camera"]');
   await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
   let labels = await menuLabels(p);
-  ok(labels && labels.includes('Look at the camera'), 'menu: ' + JSON.stringify(labels));
-  await clickItem(p, 'Look at the camera');
+  ok(labels && labels.includes('Look into the lens'), 'menu: ' + JSON.stringify(labels));
+  await clickItem(p, 'Look into the lens');
   ok((await objOf(p, id)).opts.lookAt === 'camera', 'the menu sets it');
   await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
   ok((await menuLabels(p)).includes('Stop looking at the camera'), 'the menu then offers Stop');
@@ -2758,12 +2754,14 @@ check('people: menu and toolbar Sit / Stand up; a sofa has three seats and the n
 
 check('people: picking a pose at the playhead adds a blue action tag; drag retimes, right-click removes; blends over half a second', async ({ open }) => {
   const p = await open(); await p.waitForTimeout(400);
+  await p.evaluate(() => window.__shotref.tour.setTracks('open')); await p.waitForTimeout(200);
   const id = await idOfType(p, 'person'), xy = await starterXY(p);
   await p.mouse.click(...xy.person); await p.waitForTimeout(250);
   ok(await p.evaluate(() => /Pose for the whole shot/.test(document.querySelector('#props').textContent)), 'at 0 s the panel says Pose for the whole shot');
   await p.evaluate(() => window.__shotref.setT(2)); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(250);
-  ok(/Pose from 2\.00 s/.test(await p.textContent('#props')), 'at 2 s the panel says Pose from 2.00 s: ' + (await p.textContent('#props')).slice(0, 200));
+  ok(/Pose for the whole shot/.test(await p.textContent('#props')), 'at 2 s with no change of action the panel still says Pose for the whole shot (UX 1.13): ' + (await p.textContent('#props')).slice(0, 200));
   await p.click('#props .posegrid button:has-text("Wave")'); await p.waitForTimeout(300);
+  ok(/Pose from 0:02\.00/.test(await p.textContent('#props')), 'after Wave at 2 s the panel says Pose from 0:02.00: ' + (await p.textContent('#props')).slice(0, 200));
   let o = await objOf(p, id);
   ok(o.acts && o.acts.length === 1 && o.acts[0].pose === 'wave' && Math.abs(o.acts[0].t - 2) < 0.05 && o.opts.pose === 'stand', 'an action, not a new start pose: ' + JSON.stringify([o.acts, o.opts.pose]));
   ok(/Actions over time/.test(await p.textContent('#props')), 'the Actions over time list shows');
@@ -2821,7 +2819,7 @@ check('people: Face the camera turns them and stops the path steering them (menu
   await p.waitForTimeout(300);
   const xy = await starterXY(p);
   await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
-  await clickItem(p, 'Face camera'); await p.waitForTimeout(200);
+  await clickItem(p, 'Turn to the camera'); await p.waitForTimeout(200);
   const o = await objOf(p, id);
   ok(Math.abs(o.base.r[1] - 90) < 1 && o.opts.faceTravel === false, 'faces +x, travel-steering off: ' + JSON.stringify([o.base.r, o.opts.faceTravel]));
   const r = await rigOf(p, id);
@@ -3266,7 +3264,7 @@ const OLD_RAISED = () => {
 };
 const keysOf = st => st.objects.map(o => JSON.stringify([o.id, o.base.p, o.keys.map(k => [k.t, k.p])]));
 
-check('opening an old file never moves anything: a raised crate and a y-keyed ball stay where they were (Can float), and Undo still reaches the old scene', async ({ open }) => {
+check('opening an old file never moves anything: a raised crate and a y-keyed ball stay where they were (Can float), and Open starts a fresh undo history', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const file = OLD_RAISED();
   const before = keysOf(file.state);
@@ -3276,10 +3274,7 @@ check('opening an old file never moves anything: a raised crate and a y-keyed ba
   ok(JSON.stringify(keysOf(st)) === JSON.stringify(before), 'positions and keys identical: ' + JSON.stringify(keysOf(st)));
   ok(st.objects.find(o => o.id === 'crate1').opts.free === true && st.objects.find(o => o.id === 'ball1').opts.free === true, 'the raised ones are Can float');
   ok(!st.objects.find(o => o.id === 'rest1').opts.free, 'one resting on the floor is left alone');
-  await p.click('#bUndo'); await settle(p, 300);
-  ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 3 && !(await p.evaluate(() => window.__shotref.state.objects.some(o => o.id === 'crate1'))), 'Undo goes back to the scene before Open');
-  await p.click('#bRedo'); await settle(p, 300);
-  ok(JSON.stringify(keysOf(await stateOf(p))) === JSON.stringify(before), 'Redo brings the opened file back unchanged');
+  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Open starts a fresh undo history (UX 1.13)');
   noErrors(p);
 });
 
@@ -3865,8 +3860,8 @@ check('sun gizmo: an object in front of the sun is picked first; the sun still p
 });
 
 /* ======================= batch 9: shots, Export panel, prompt, frame pack, contact sheet ======================= */
-/* opens the old Export window through the panel's "Video options…" button */
-const exportDialog = async p => { await p.click('#bExport'); await p.click('#xoOptions'); };
+/* the Export panel with its settings open (UX 1.13: Change holds every setting; there is no Video options… window) */
+const exportDialog = async p => { await p.click('#bExport'); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); };
 const chipNames = p => p.evaluate(() => [...document.querySelectorAll('#shotBar .shotchip:not(.add)')].map(c => c.firstChild.textContent + '|' + c.querySelector('small').textContent));
 /* the store-only zip: parse the central directory and check every CRC. Returns [{name, data, crc}] */
 const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -4023,7 +4018,8 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   const heads = await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(x => x.textContent.replace(/\?$/, '')));
   for (const w of ['Export', 'Export video', 'Frame pack', 'Prompt for the AI model']) ok(heads.includes(w), 'no "' + w + '" section: ' + heads.join());
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
-  for (const w of ['Export video (MP4)', 'Frame pack (zip)', 'Current frame (PNG)', 'Copy frame', 'Video options…', 'Copy prompt', 'Rewrite from scene']) ok(btns.includes(w), 'no "' + w + '" button: ' + btns.join(' | '));
+  for (const w of ['Export video (MP4)', 'Frame pack (zip)', 'Current frame (PNG)', 'Copy frame', 'Copy prompt', 'Rewrite from scene']) ok(btns.includes(w), 'no "' + w + '" button: ' + btns.join(' | '));
+  ok(!btns.includes('Video options…') && !(await p.evaluate(() => !!document.querySelector('#xoOptions, #exOpts'))), 'the Video options… window is still there (UX 1.13 removed it)');
   ok(!btns.some(b => /^Every shot/.test(b)) && !heads.includes('All shots'), 'Every shot offered with one shot');
   await p.click('#xoChange'); await settle(p, 100); /* the format settings are folded behind the summary line */
   ok((await p.evaluate(() => document.querySelectorAll('#props .stylechips button').length)) === 4, 'four render style chips');
@@ -4036,9 +4032,6 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   ok(await p.evaluate(() => window.__shotref.state.settings.aspect) === '9:16', 'aspect');
   const sum = await p.evaluate(() => document.querySelector('#xoSummary').textContent);
   ok(/1080×1920/.test(sum), 'summary line: ' + sum);
-  await p.click('#xoOptions'); await settle(p, 150);
-  ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden')), 'Video options did not open the window');
-  await p.keyboard.press('Escape');
   await p.keyboard.press('Escape'); await settle(p, 150);
   ok(await p.evaluate(() => document.querySelector('#stepSeg .on').dataset.step) !== 'export', 'Esc should leave the Export step');
   await p.keyboard.press('3'); await settle(p, 150);
@@ -4107,14 +4100,14 @@ check('frame pack: a zip with the start, middle and end frames and the prompt op
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('orbitL'); S.state.settings.size = 1280; S.changed(true, true); });
   await p.click('#bExport'); await p.click('#xoPack');
   const z = await downloads(p).wait('.zip', 30000);
-  ok(/^shotref-shaded-\d{8}-\d{4}-frames\.zip$/.test(z.name), 'zip name ' + z.name);
+  ok(z.name === 'Untitled scene - Shot 1 - frames.zip', 'zip name ' + z.name); /* UX 1.13 names */
   const files = readZip(z.bytes), names = files.map(f => f.name);
   ok(files.length === 4, 'files: ' + names.join());
-  for (const w of ['-1-start.png', '-2-middle.png', '-3-end.png', '-prompt.txt']) ok(names.some(n => n.endsWith(w) && n.startsWith('shotref-shaded-')), 'missing ' + w + ' in ' + names.join());
+  for (const w of ['-1-start.png', '-2-middle.png', '-3-end.png', '-prompt.txt']) ok(names.some(n => n.endsWith(w.replace(/^-/, ' - ')) && n.startsWith('Untitled scene - Shot 1 - ')), 'missing ' + w + ' in ' + names.join());
   const png = n => files.find(f => f.name.endsWith(n)).data;
-  for (const n of ['-1-start.png', '-2-middle.png', '-3-end.png']) { const s = pngSize(png(n)); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, n + ' ' + JSON.stringify(s)); }
-  ok(!png('-1-start.png').equals(png('-3-end.png')) && !png('-1-start.png').equals(png('-2-middle.png')), 'the three frames are identical: the camera did not move between them');
-  const txt = files.find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8');
+  for (const n of [' - 1-start.png', ' - 2-middle.png', ' - 3-end.png']) { const s = pngSize(png(n)); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, n + ' ' + JSON.stringify(s)); }
+  ok(!png(' - 1-start.png').equals(png(' - 3-end.png')) && !png(' - 1-start.png').equals(png(' - 2-middle.png')), 'the three frames are identical: the camera did not move between them');
+  const txt = files.find(f => f.name.endsWith(' - prompt.txt')).data.toString('utf8');
   ok(txt === (await p.evaluate(() => window.__shotref.promptText())) + '\n', 'prompt.txt differs from the prompt: ' + txt);
   noErrors(p);
 });
@@ -4126,10 +4119,10 @@ check('frame pack: your edited prompt goes into the zip, and the shot name into 
   await p.click('#bExport'); await p.fill('#props textarea.promptbox', 'Hand written prompt for Kling.');
   await p.click('#xoPack');
   const z = await downloads(p).wait('.zip', 30000);
-  ok(/^shotref-Shot_2-shaded-/.test(z.name), 'zip name ' + z.name);
+  ok(z.name === 'Untitled scene - Shot 2 - frames.zip', 'zip name ' + z.name);
   const files = readZip(z.bytes);
-  ok(files.every(f => f.name.startsWith('shotref-Shot_2-shaded-')), files.map(f => f.name).join());
-  ok(files.find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8') === 'Hand written prompt for Kling.\n', 'prompt not the edited one');
+  ok(files.every(f => f.name.startsWith('Untitled scene - Shot 2 - ')), files.map(f => f.name).join());
+  ok(files.find(f => f.name.endsWith(' - prompt.txt')).data.toString('utf8') === 'Hand written prompt for Kling.\n', 'prompt not the edited one');
   noErrors(p);
 });
 
@@ -4145,18 +4138,18 @@ check('frame pack: stops with one message after a failed frame', async ({ open }
   noPageErrors(p);
 });
 
-check('current frame (PNG) names the shot when there are several', async ({ open, downloads }) => {
+check('current frame (PNG) names the scene, the shot and the moment', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { window.__shotref.state.settings.size = 1280; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await p.click('#xoPng');
   const a = await downloads(p).wait('.png', 30000);
-  ok(!/Shot/.test(a.name), 'one shot: no shot name: ' + a.name);
+  ok(a.name === 'Untitled scene - Shot 1 - 0.00s.png', 'one shot (UX 1.13: the shot is always named): ' + a.name);
   await p.keyboard.press('Escape');
   await p.click('#shotBar .shotchip.add'); await settle(p, 150);
   await p.evaluate(() => { window.__dl.length = 0; });
   await p.click('#bExport'); await p.click('#xoPng');
   const b = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-Shot_2-frame0001-shaded-/.test(b.name), 'name ' + b.name);
+  ok(b.name === 'Untitled scene - Shot 2 - 0.00s.png', 'name ' + b.name);
   noErrors(p);
 });
 
@@ -4180,7 +4173,7 @@ check('contact sheet: first and last frame of every shot on one PNG, and the sho
   await p.screenshot({ path: process.env.G_SHOTS ? path.join(process.env.G_SHOTS, 'g-sheet.png') : undefined });
   await p.click('#sheetSave');
   const png = await downloads(p).wait('.png', 20000);
-  ok(/contact-sheet/.test(png.name) && pngSize(png.bytes).w === 1028, 'saved ' + png.name);
+  ok(/ - contact sheet\.png$/.test(png.name) && pngSize(png.bytes).w === 1028, 'saved ' + png.name);
   noErrors(p);
 });
 
@@ -4193,7 +4186,7 @@ check('every shot renders one video per shot, named after the shot, with each sh
   await p.click('#bExport'); await p.click('#xoAll');
   await p.waitForFunction(() => (window.__dl || []).filter(d => /\.(mp4|webm)$/.test(d.name)).length === 2, null, { timeout: 90000 });
   const dl = await p.evaluate(() => window.__dl.map(d => ({ name: d.name, size: d.size })));
-  ok(/Shot_1/.test(dl[0].name) && /Shot_2/.test(dl[1].name) && dl.every(d => d.size > 1000), JSON.stringify(dl));
+  ok(dl[0].name === 'Untitled scene - Shot 1.mp4' && dl[1].name === 'Untitled scene - Shot 2.mp4' && dl.every(d => d.size > 1000), JSON.stringify(dl));
   await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 10000 });
   const s = await stateOf(p);
   ok(s.shotId === s.shots[0].id && s.settings.duration === 1, 'the first shot is not active again: ' + JSON.stringify([s.shotId, s.settings.duration]));
@@ -4260,7 +4253,7 @@ check('takes: a Take button sits between the project name and File, and says Tak
   ok(await takeBtnText(p) === 'Take 1', 'label: ' + await takeBtnText(p));
   await p.click('#bTake');
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => ({ c: b.dataset.cmd || '', t: b.textContent.trim(), d: b.disabled })));
-  ok(items.some(i => /^New take/.test(i.t)) && items.some(i => /^Rename take/.test(i.t)) && items.some(i => /^Compare takes/.test(i.t) && i.d) && items.some(i => /^Delete take/.test(i.t) && i.d) && items.some(i => /^Duplicate take/.test(i.t)), JSON.stringify(items));
+  ok(items.some(i => /^New take/.test(i.t)) && items.some(i => /^Rename take/.test(i.t)) && items.some(i => /^Compare takes/.test(i.t) && i.d) && items.some(i => /^Delete take/.test(i.t) && i.d) && !items.some(i => /^Duplicate take/.test(i.t)), JSON.stringify(items)); /* New take already copies and switches (UX 1.13) */
   ok(await p.evaluate(() => !window.__shotref.state.takes), 'just opening the menu changed the project');
   noErrors(p);
 });
@@ -4542,17 +4535,18 @@ const setPrefUI = async (p, key, val) => {
   else if (kind === 'range') await p.evaluate(([s, v]) => { const e = document.querySelector(s); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, val]);
   else { await p.fill(sel, String(val)); await p.dispatchEvent(sel, 'change'); }
 };
-const PREF_KEYS = ['experimental', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'filePrefix', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
+const PREF_KEYS = ['experimental', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
 
 check('settings: every preference has a control, and the old placeholder text is gone', async ({ open }) => {
-  const p = await open(); await openSettings(p);
+  const p = await open(); await p.evaluate(() => window.__shotref.setSimple(false)); await openSettings(p); /* the date stamp is an Advanced setting */
   const have = await p.evaluate(() => [...document.querySelectorAll('#setBody [data-pref]')].map(e => e.dataset.pref));
   const miss = PREF_KEYS.filter(k => !have.includes(k));
   ok(!miss.length, 'no control for: ' + miss.join(', '));
   const heads = await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].map(e => e.textContent.trim()));
   for (const h of ['New scenes', 'Blocking', 'Export', 'Viewport', 'Mouse & keys', 'Saving']) ok(heads.includes(h), 'missing section ' + h + ': ' + heads.join('|'));
   ok(!/nothing to set yet/i.test(await p.textContent('#mSettings')), 'placeholder text still shown');
-  ok(await p.isVisible('#setBody button:has-text("Reset all settings")') && await p.isVisible('#setBody button:has-text("Clear recent projects")') && await p.isVisible('#setBody button:has-text("Open quick start")'), 'buttons missing');
+  ok(await p.isVisible('#setBody button:has-text("Reset all settings")') && await p.isVisible('#setBody button:has-text("Clear recent projects")') , 'buttons missing');
+  ok(await p.locator('#setBody button:has-text("Open quick start")').count() === 0, 'Open quick start is still in Settings (it is in Help)');
   noErrors(p);
 });
 check('settings: "Keep things on the ground" lives in Settings only, not in the gear menu', async ({ open }) => {
@@ -4600,9 +4594,11 @@ check('settings: viewport options (labels, arrows, hints, shadows, preview quali
   ok(st2.shadows === true && st2.pixelRatio >= 1, 'not restored: ' + st2.shadows + ' ' + st2.pixelRatio);
   noErrors(p);
 });
-check('settings: file name prefix, date stamp and video quality reach the exports', async ({ open, downloads }) => {
-  const p = await open(); await openSettings(p);
-  await setPrefUI(p, 'filePrefix', 'my:film'); await setPrefUI(p, 'dateStamp', false);
+check('settings: the date stamp (Advanced) and video quality reach the exports; an old file name prefix is ignored', async ({ open, downloads }) => {
+  const p = await open();
+  await p.evaluate(() => { window.__shotref.setPref('filePrefix', 'myfilm'); window.__shotref.setSimple(false); }); await openSettings(p);
+  ok(!(await p.$('#setBody [data-pref="filePrefix"]')), 'the file name prefix is still in Settings');
+  await setPrefUI(p, 'dateStamp', true);
   await setPrefUI(p, 'videoQuality', 'standard');
   const bStd = await p.evaluate(() => window.__shotref.videoBitrate(1920, 1080, 24));
   await setPrefUI(p, 'videoQuality', 'max');
@@ -4610,10 +4606,18 @@ check('settings: file name prefix, date stamp and video quality reach the export
   await setPrefUI(p, 'videoQuality', 'high');
   const bHigh = await p.evaluate(() => window.__shotref.videoBitrate(1920, 1080, 24));
   ok(bStd < bHigh && bHigh < bMax, 'bitrates ' + [bStd, bHigh, bMax]);
+  await blurAll(p); /* out of the name field, where Escape does not close Settings */
   await p.keyboard.press('Escape');
   await p.keyboard.press('p');
   const d = await downloads(p).wait('.png');
-  ok(/^myfilm-frame0001-shaded\.png$/.test(d.name), 'file name: ' + d.name);
+  ok(/^Untitled scene - Shot 1 - 0\.00s - \d{8}-\d{4}\.png$/.test(d.name), 'file name: ' + d.name);
+  /* Simple mode hides the date stamp unless it is on */
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('dateStamp', false); S.setSimple(true); }); await openSettings(p);
+  ok(!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp shows in Simple mode while off');
+  /* while it is on (an older setting), Simple mode still shows it, so it can be turned off */
+  await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('dateStamp', true)); await openSettings(p);
+  ok(!!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp is hidden in Simple mode while on');
+  await p.evaluate(() => window.__shotref.setPref('dateStamp', false));
   noErrors(p);
 });
 check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are used', async ({ open }) => {
@@ -4630,13 +4634,13 @@ check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are us
 });
 check('settings: Reset all settings brings back every default, and a blocked localStorage still applies the change', async ({ open }) => {
   const p = await open(); await openSettings(p);
-  await setPrefUI(p, 'newDuration', 15); await setPrefUI(p, 'orbitSpeed', 2); await setPrefUI(p, 'showHints', false); await setPrefUI(p, 'filePrefix', 'zzz');
+  await setPrefUI(p, 'newDuration', 15); await setPrefUI(p, 'orbitSpeed', 2); await setPrefUI(p, 'showHints', false);
   ok((await prefsOf(p)).newDuration === 15, 'not saved');
   await p.click('#setBody button:has-text("Reset all settings")');
   await settle(p, 200);
   const pr = await prefsOf(p);
-  ok(!['newDuration', 'orbitSpeed', 'showHints', 'filePrefix'].some(k => k in pr), 'prefs not cleared: ' + JSON.stringify(pr));
-  ok(await p.inputValue('#setBody [data-pref="newDuration"]') === '5' && await p.isChecked('#setBody [data-pref="showHints"]') && await p.inputValue('#setBody [data-pref="filePrefix"]') === 'shotref', 'controls not reset');
+  ok(!['newDuration', 'orbitSpeed', 'showHints'].some(k => k in pr), 'prefs not cleared: ' + JSON.stringify(pr));
+  ok(await p.inputValue('#setBody [data-pref="newDuration"]') === '5' && await p.isChecked('#setBody [data-pref="showHints"]'), 'controls not reset');
   /* a browser that refuses to store: the change still works for this visit */
   await p.evaluate(() => { Storage.prototype.setItem = function () { throw new DOMException('no', 'QuotaExceededError'); }; });
   await setPrefUI(p, 'showHints', false); await settle(p, 300);
@@ -5395,65 +5399,21 @@ check('basic tour: Advanced controls switched and window resized mid-tour', asyn
   noErrors(p);
 });
 
-check('first run asks about the tour, once', async ({ freshContext }) => {
+check('first run start screen is skipped for restored and embedded sessions', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened before the tour question');
-  const t = await p.evaluate(() => ({ title: document.querySelector('#mTourT').textContent, body: document.querySelector('#mTourP').textContent, q: document.querySelector('#tourQuick').textContent, hHidden: document.querySelector('#tourHands').hidden, n: document.querySelector('#tourNo').textContent }));
-  /* the hands-on tour is switched off for now: only the quick tour is offered, with the one-tour wording */
-  ok(t.title && t.q === 'Take the quick tour' && t.hHidden && /one-minute tour/.test(t.body) && t.n === 'Not now', 'welcome text: ' + JSON.stringify(t));
-  await p.click('#tourNo');
-  ok(!(await isOpen(p, 'mTour')), 'Not now left the question open');
   await waitOpen(p, 'mStart');
-  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
-  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'the first-run windows came back after a reload');
-  noPageErrors(p);
-}, { serial: true });
-
-check('first run: Take the quick tour runs the basic tour, then the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourQuick');
-  ok(!(await isOpen(p, 'mTour')), 'the question stayed open');
-  ok(await p.evaluate(() => window.__shotref.tour.active()), 'the tour did not start');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened during the tour');
-  for (let n = 0; n < 12 && await p.evaluate(() => window.__shotref.tour.active()); n++) { await p.click('#tourNext'); await settle(p, 40); }
-  await waitOpen(p, 'mStart', 1500);
-  ok(await p.evaluate(() => window.__shotref.getPref('tourBasicDone', false)) === true, 'tourBasicDone was not remembered');
-  noPageErrors(p);
-});
-
-check('first run: ending the tour early still opens the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourQuick'); await settle(p, 200);
-  await p.keyboard.press('Escape');
-  await waitOpen(p, 'mStart', 1500);
-  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'the tour is still running');
-  /* a tour started later from the gear menu does not open the picker */
-  await p.click('#mStart .x'); await gearCmd(p, 'tour-basic');
-  ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu did not start the tour');
-  await p.click('#tourEnd'); await settle(p, 300);
-  ok(!(await isOpen(p, 'mStart')), 'a later tour opened the starter picker');
-});
-
-check('first run question is skipped for restored, opened and embedded sessions', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourNo'); await p.click('#mStart .x');
+  await p.evaluate(() => { document.querySelector('#mStart .x').click(); }); await settle(p, 100);
+  await p.evaluate(() => window.__shotref.tour.end()); /* the guide that follows */
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await settle(p, 900);
   await p.evaluate(() => { try { localStorage.removeItem('shotref.seenHelp'); } catch (e) { } });
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
-  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a restored session asked about the tour');
+  ok(!(await isOpen(p, 'mStart')), 'a restored session showed the start screen');
   const fe = await freshContext({ firstLaunch: true });
   await fe.ctx.addInitScript(() => { window.__SHOTREF_EMBED__ = { key: 'tourdemo', project: { app: 'ShotRef', version: 1, state: { camera: { base: { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [], settings: {} } } }; });
   const q = await fe.open(); await settle(q, 900);
-  ok(!(await isOpen(q, 'mTour')) && !(await isOpen(q, 'mStart')), 'an embedded session asked about the tour');
+  ok(!(await isOpen(q, 'mStart')), 'an embedded session showed the start screen');
 }, { serial: true });
 
 check('Help heading in the gear menu starts both tours; Quick start page has both buttons', async ({ open }) => {
@@ -5482,6 +5442,7 @@ check('Help heading in the gear menu starts both tours; Quick start page has bot
   ok(await p.evaluate(() => !window.__shotref.tour.active() && !window.__shotref.practicing()), 'the hands-on tour did not end');
   await gearCmd(p, 'help');
   ok(await isOpen(p, 'mHelp'), 'Quick start did not open');
+  await p.click('#htTour');
   const b = await p.evaluate(() => ({ q: document.querySelector('#helpTourQuick').textContent, h: document.querySelector('#helpTourHands').textContent, lead: document.querySelector('#helpTourLead').textContent }));
   ok(b.q === 'Take the quick tour' && b.h === 'Try it hands-on' && /guided walk/.test(b.lead), 'help page: ' + JSON.stringify(b));
   ok(await p.evaluate(() => !document.querySelector('#helpTourHands').hidden), 'switched on, the Quick start page still hides the hands-on button');
@@ -5503,41 +5464,6 @@ check('tour dimming is the charcoal at about 62 percent', async ({ open }) => {
   ok(rgb.join() === '14,15,18' && Math.abs(a - 0.62) < 0.03, 'dim colour is ' + c);
   await p.evaluate(() => window.__shotref.tour.end());
 });
-
-check('first run: Esc on the tour question counts as Not now and opens the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.keyboard.press('Escape');
-  ok(!(await isOpen(p, 'mTour')), 'Esc left the question open');
-  await waitOpen(p, 'mStart', 1500);
-  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'a tour started');
-}, { serial: true });
-
-check('first run: a file opened while the tour question is up closes it and keeps the file', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  await fc.ctx.addInitScript(FAKE_DESKTOP);
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  const st = await stateOf(p); st.objects = st.objects.slice(0, 2);
-  const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
-  await p.evaluate(t => window.__dsk.openCb({ text: t, name: 'late.shotref', path: 'E:/late.shotref' }), text);
-  await p.waitForFunction(() => window.__shotref.state.objects.length === 2, null, { timeout: 4000 }).catch(() => { throw new Error('the opened project did not load'); });
-  await settle(p, 500);
-  ok(!(await isOpen(p, 'mTour')), 'the tour question stayed open over the opened project');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the opened project');
-  noPageErrors(p);
-}, { serial: true });
-
-check('first run: a refused tour start still opens the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour'); await p.click('#tourNo'); await waitOpen(p, 'mStart');
-  await p.click('#mStart .x'); await gearCmd(p, 'help'); ok(await isOpen(p, 'mHelp'), 'Quick start did not open');
-  const r = await p.evaluate(() => { const h = window.__shotref.startTour('basic', { firstRun: true }); return h === null; });
-  ok(r, 'the tour started over a dialog');
-  ok(await isOpen(p, 'mStart'), 'a refused first-run tour did not open the starter picker');
-}, { serial: true });
 
 check('basic tour: the picture stop puts the bubble in the top-left corner of the picture', async ({ freshContext }) => {
   for (const vp of [{ width: 1600, height: 900 }, { width: 1280, height: 720 }]) {
@@ -5969,13 +5895,12 @@ check('hands-on tour: the practice stage path checks, through the real tour', as
   }
 }, { timeout: 120000 });
 
-check('hands-on tour: refused while placing, and a first run still gets its picker', async ({ open }) => {
+check('hands-on tour: refused while placing', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.click('#addArea .tile[data-body=man]'); await settle(p, 150);
-  const r = await p.evaluate(() => { const S = window.__shotref; const h = S.startTour('hands', { firstRun: true }); const t = document.querySelector('#toast'); return { h, practicing: S.practicing(), tour: !!document.querySelector('#tour'), shown: t.classList.contains('show'), picker: !document.querySelector('#mStart').classList.contains('hidden') }; });
+  const r = await p.evaluate(() => { const S = window.__shotref; const h = S.startTour('hands'); const t = document.querySelector('#toast'); return { h, practicing: S.practicing(), tour: !!document.querySelector('#tour'), shown: t.classList.contains('show'), picker: !document.querySelector('#mStart').classList.contains('hidden') }; });
   ok(r.h === null && !r.practicing && !r.tour, 'the tour started while placing: ' + JSON.stringify(r));
   ok(r.shown, 'no toast said why');
-  ok(r.picker, 'the first-run picker did not open');
   noErrors(p);
 });
 
@@ -5994,22 +5919,6 @@ check('tour engine: keep() re-runs before, and an array target frames the union'
   await p.evaluate(() => window.__shotref.tour.end());
   noErrors(p);
 });
-
-check('first run: Try it hands-on runs the practice tour, then the starter picker', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.evaluate(() => window.__shotref.setHandsTour(true)); /* switched off by default for now */
-  await p.click('#tourHands');
-  ok(!(await isOpen(p, 'mTour')), 'the question stayed open');
-  ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.practicing()), 'the hands-on tour did not start on the practice stage');
-  ok(!(await isOpen(p, 'mStart')), 'the starter picker opened during the tour');
-  await p.click('#tourEnd');
-  await waitOpen(p, 'mStart', 1500);
-  ok(!(await p.evaluate(() => window.__shotref.practicing())), 'still practising when the picker opened');
-  ok(await p.evaluate(() => window.__shotref.getPref('tourHandsDone', false)) === true, 'tourHandsDone was not remembered');
-  noPageErrors(p);
-}, { serial: true });
 
 /* ---------------- final review: dialogs over a tour, boot asset load vs practice, non-file drops ---------------- */
 const aboveTour = (p, sel) => p.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest(s.split(' ')[0]); }, sel);
@@ -6134,11 +6043,11 @@ check('About: version, where it runs, build date, privacy, copyright and licence
   const p = await open();
   await gearCmd(p, 'about');
   const o = await p.evaluate(() => ({
-    ver: document.querySelector('#aboutVer').textContent, priv: document.querySelector('#aboutPrivacy').textContent,
-    copy: document.querySelector('#aboutCopy').textContent, lic: document.querySelector('#aboutLic').hidden,
+    ver: document.querySelector('#aboutVer').textContent, priv: !!document.querySelector('#aboutPrivacy') || [...document.querySelectorAll('#mAbout .dlg > p')].some(e => /online|offline/i.test(e.textContent)),
+    updBox: !document.querySelector('#aboutUpdBox').hidden, copy: document.querySelector('#aboutCopy').textContent, lic: document.querySelector('#aboutLic').hidden,
     news: document.querySelector('#aboutNews').offsetParent !== null, upd: document.querySelector('#aboutUpd').offsetParent !== null }));
   ok(/^Version \d+\.\d+\.\d+ \u00b7 (Web page|On claude\.ai) \u00b7 built \d{1,2} [A-Z][a-z]{2} \d{4}$/.test(o.ver), 'version line: ' + o.ver);
-  ok(/Works offline/.test(o.priv) && /never uploads/.test(o.priv), 'privacy line: ' + o.priv);
+  ok(!o.priv && !o.updBox, 'About has no online/offline line and no update status on the web: ' + JSON.stringify(o));
   ok(o.copy === '\u00a9 2026 Ali Chehade Farhat', 'copyright: ' + o.copy);
   ok(o.lic && !o.news && !o.upd, 'licences should start folded and the desktop buttons hidden: ' + JSON.stringify(o));
   await p.click('#aboutLicBtn');
@@ -6506,7 +6415,7 @@ check('declutter: Frame with camera selects the camera with that person picked',
   const ids = await p.evaluate(() => { const S = __shotref; while (S.state.objects.filter(o => o.type === 'person').length < 2) S.addObject('person'); return S.state.objects.filter(o => o.type === 'person').map(o => o.id); });
   ok(ids.length === 2, 'need two people');
   await p.evaluate(id => { __shotref.select(id); }, ids[0]); await settle(p, 300);
-  ok(!(await p.innerText('#props')).includes('Aim camera at this'), 'the Camera section is back');
+  ok(!(await p.innerText('#props')).includes('Point the camera here'), 'the Camera section is back');
   await p.evaluate(id => { __shotref.select(id); }, ids[1]); await settle(p, 300);
   await p.click('#props [data-role="frame-cam"]'); await settle(p, 300);
   ok(await p.evaluate(() => __shotref.selected) === 'camera', 'camera not selected');
@@ -7019,7 +6928,7 @@ check('the info line is a backed pill clear of the buttons, the toast is at the 
   noErrors(p);
 });
 
-check('camera moves sit in pairs: Static alone, seven pairs, then three', async ({ open }) => {
+check('camera moves sit in pairs: Static alone, Follow a person, seven pairs, then three', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await camTab(p, 'Move');
   const res = await p.evaluate(() => {
@@ -7028,7 +6937,7 @@ check('camera moves sit in pairs: Static alone, seven pairs, then three', async 
     return { rows: out.map(x => x.names), firstW: out[0].w, gw: document.querySelector('#props .movegrid').getBoundingClientRect().width };
   });
   ok(res.firstW > res.gw - 4, 'Static is not full width: ' + JSON.stringify(res));
-  const want = [['Static'], ['Dolly in', 'Dolly out'], ['Orbit left', 'Orbit right'], ['Truck left', 'Truck right'], ['Crane up', 'Crane down'], ['Pan left', 'Pan right'], ['Tilt up', 'Tilt down'], ['Zoom in', 'Dolly zoom'], ['Arc + push', 'Drone rise', 'Reveal']];
+  const want = [['Static'], ['Follow a person'], ['Dolly in', 'Dolly out'], ['Orbit left', 'Orbit right'], ['Truck left', 'Truck right'], ['Crane up', 'Crane down'], ['Pan left', 'Pan right'], ['Tilt up', 'Tilt down'], ['Zoom in', 'Dolly zoom'], ['Arc + push', 'Drone rise', 'Reveal']];
   ok(JSON.stringify(res.rows) === JSON.stringify(want), 'move rows: ' + JSON.stringify(res.rows));
   noErrors(p);
 });
@@ -7170,14 +7079,15 @@ check('guidance: framing happens at boot and on a scene swap, not on undo, redo 
   ok(await p.evaluate(() => window.__shotref.editCamPos().map(v => v.toFixed(3)).join()) === moved, 'undo, redo or a take switch moved the editor view');
   noErrors(p);
 });
-check('guidance: an empty stage leads with Getting started and a centre line, both gone once an item is placed', async ({ open }) => {
+check('guidance: an empty stage leads with Nothing selected, Scene look and Getting started, and a centre line, both gone once an item is placed', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await loadEmptyStarter(p); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 400);
   const e = await p.evaluate(() => {
     const first = document.querySelector('#props .sec h3'), eh = document.querySelector('#emptyHint'), s = getComputedStyle(eh), r = eh.getBoundingClientRect(), vp = document.querySelector('#vp').getBoundingClientRect();
     return { first: first && first.firstChild.textContent.trim(), shown: s.display !== 'none' && r.width > 0, text: eh.textContent, size: s.fontSize, color: s.color, bg: s.backgroundColor, pe: s.pointerEvents, cx: (r.left + r.right) / 2, vcx: (vp.left + vp.right) / 2 };
   });
-  ok(e.first === 'Getting started', 'the first section is ' + e.first);
+  ok(e.first === 'Nothing selected', 'the first section is ' + e.first);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(h => h.firstChild.textContent.trim()).slice(0, 3).join() === 'Nothing selected,Scene look,Getting started'), 'empty stage order: hint, Scene look, then Getting started');
   ok(e.shown && e.text === 'Your stage is empty. Click a person or prop on the left, then click the floor.', 'the centre line is missing: ' + JSON.stringify(e));
   ok(e.size === '15px' && e.color === 'rgb(236, 238, 241)' && e.bg === 'rgba(15, 16, 19, 0.7)' && e.pe === 'none', 'the centre line looks wrong: ' + JSON.stringify(e));
   ok(Math.abs(e.cx - e.vcx) < 2, 'the centre line is not centred: ' + JSON.stringify(e));
@@ -7226,22 +7136,24 @@ check('guidance: opening and closing the Start window leaves the scene, undo, au
   for (const k of Object.keys(a)) ok(a[k] === b[k], 'the Start window changed ' + k);
   noErrors(p);
 });
-check('guidance: Quick start has two tabs, seven steps, and Shortcuts holds the grid', async ({ open }) => {
+check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start steps); Shortcuts holds the grid', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await gearCmd(p, 'help'); ok(await isOpen(p, 'mHelp'), 'Quick start did not open');
   const q = await p.evaluate(() => ({ tabs: [...document.querySelectorAll('#mHelp .tabs button')].map(b => b.textContent), on: document.querySelector('#mHelp .tabs button.on').textContent, steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, keys: document.querySelector('#helpKeys').hidden, tourAbove: !!(document.querySelector('#helpTour').compareDocumentPosition(document.querySelector('#helpTabs')) & Node.DOCUMENT_POSITION_FOLLOWING), note: /Autosaved/.test(document.querySelector('#helpQuick').textContent) }));
-  ok(JSON.stringify(q.tabs) === '["Quick start","Shortcuts"]' && q.on === 'Quick start', 'tabs: ' + JSON.stringify(q));
-  ok(q.steps === 7 && q.quick && q.keys && q.tourAbove && q.note, 'Quick start tab: ' + JSON.stringify(q));
+  ok(JSON.stringify(q.tabs) === '["How do I…","Shortcuts","Tour"]' && q.on === 'How do I…', 'tabs: ' + JSON.stringify(q));
+  await p.click('#htTour'); await settle(p, 150);
+  const q2 = await p.evaluate(() => ({ steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, tour: !!document.querySelector('#helpQuick #helpTourQuick'), note: !!document.querySelector('#helpQuick p.note') }));
+  ok(q2.steps === 7 && q2.quick && q2.tour && q2.note, 'Tour tab: ' + JSON.stringify(q2));
   const first = await p.evaluate(() => document.querySelector('#helpQuick ol.steps > li').textContent);
   ok(first === 'Start. Pick a starter set (File, then New), or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
   for (const r of ['Space', 'Right-click', 'Double-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
-  /* it opens on Quick start every time */
+  /* it opens on How do I… every time */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('?'); await settle(p, 200);
-  ok(await isOpen(p, 'mHelp') && await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelector('#helpKeys').hidden), '? did not open it on the Quick start tab');
+  ok(await isOpen(p, 'mHelp') && await p.evaluate(() => !document.querySelector('#helpHow').hidden && document.querySelector('#helpQuick').hidden && document.querySelector('#helpKeys').hidden), '? did not open it on the How do I… tab');
   noErrors(p);
 });
 check('guidance: switching between takes or shots never re-frames the editor view', async ({ open }) => {
@@ -7383,12 +7295,6 @@ check('symbols: the transport buttons hold drawings, not text glyphs', async ({ 
   ok(b.svg && b.h !== a, 'the play drawing did not change to pause');
   await p.click('#bPlay'); await settle(p, 200);
   ok(await p.evaluate(() => document.querySelector('#bPlay').innerHTML) === a, 'pause did not go back to play');
-  noErrors(p);
-});
-check('first run: the tour question names the gear button on the web page', async ({ open }) => {
-  const p = await open(); await settle(p, 400);
-  const t = await p.evaluate(() => document.querySelector('#mTourP').textContent);
-  ok(/gear button, top right/.test(t) && !/Help menu/.test(t), 'welcome text: ' + t);
   noErrors(p);
 });
 check('messages: a faded bad message no longer blocks clicks, and neither does one just dismissed', async ({ open }) => {
@@ -7571,40 +7477,41 @@ check('export finish: the panel button shows only the progress (no Aspect), then
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 2; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoVideo');
   await p.waitForFunction(() => /Rendering frame|Starting|Finishing/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
-  const run = await p.evaluate(() => ({ title: document.querySelector('#exRunT').textContent, aspect: !!document.querySelector('#exAspect').getClientRects().length, shown: [...document.querySelectorAll('#mExport button, #mExport select, #mExport input')].filter(e => e.getClientRects().length).map(e => e.id || e.textContent.trim()) }));
+  const run = await p.evaluate(() => ({ title: document.querySelector('#exRunT').textContent, aspect: !!document.querySelector('#exAspect'), shown: [...document.querySelectorAll('#mExport button, #mExport select, #mExport input')].filter(e => e.getClientRects().length).map(e => e.id || e.textContent.trim()) }));
   ok(run.title === 'Exporting video…' && !run.aspect && run.shown.join() === 'exCancel', 'while rendering: ' + JSON.stringify(run));
   const f = await downloads(p).wait('.mp4', 50000);
   await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
   const d = await p.evaluate(() => ({ head: document.querySelector('#exDoneT').textContent, file: document.querySelector('#exFile').textContent, where: document.querySelector('#exWhere').textContent, focus: document.activeElement && document.activeElement.id, main: document.querySelector('#exDoneBtn').classList.contains('primary'), tick: getComputedStyle(document.querySelector('.extick svg')).stroke, btns: [...document.querySelectorAll('#mExport button')].filter(e => e.getClientRects().length).map(e => e.textContent.trim()) }));
   ok(d.head === 'Video saved' && d.file.startsWith(f.name + ' · ') && d.where === 'Look in your Downloads folder.', 'finish: ' + JSON.stringify(d));
   ok(d.focus === 'exDoneBtn' && d.main && d.tick === 'rgb(89, 209, 138)', 'Done focused and main, tick green: ' + JSON.stringify(d));
-  ok(d.btns.join() === '×,Done,Copy prompt', 'buttons: ' + d.btns.join());
+  ok(d.btns.join() === '×,Copy prompt,Done', 'buttons (no Show in folder in a browser): ' + d.btns.join());
+  ok(f.name === 'Untitled scene - Shot 1.mp4', 'video file name: ' + f.name);
   await settle(p, 2500);
   ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden')), 'the finish window did not stay');
   await p.keyboard.press('Escape'); await settle(p, 200);
   ok(await p.evaluate(() => document.querySelector('#mExport').classList.contains('hidden')), 'Esc did not close it');
-  await p.click('#xoOptions'); await settle(p, 200);
-  ok(await p.evaluate(() => !document.querySelector('#exOpts').hidden && document.querySelector('#exDone').hidden), 'Video options… did not open on the options');
   noErrors(p);
 }, { timeout: 90000 });
 
-check('export finish: from Video options… the options give way to the progress and the finish; Cancel there brings the options back', async ({ open, downloads }) => {
+check('export: one home for the settings (UX 1.13): Change holds Motion blur and the depth range; Cancel closes the small window', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1920; s.duration = 6; window.__shotref.changed(true, true); });
   await exportDialog(p); await settle(p, 200);
-  await p.click('#exVideo');
+  const labels = () => p.evaluate(() => [...document.querySelectorAll('#xoFormat label, #xoFormat .lbl')].map(x => x.textContent.trim()));
+  let l = await labels();
+  ok(l.includes('Motion blur') && l.includes('Grid in export') && !l.includes('Auto depth range'), 'Change holds: ' + l.join(' | '));
+  await p.click('#props .stylechips button >> nth=2'); await settle(p, 200); /* Depth */
+  l = await labels();
+  ok(await p.evaluate(() => window.__shotref.state.settings.style) === 'depth' && l.includes('Auto depth range'), 'Depth style shows the depth range under Change: ' + l.join(' | '));
+  await p.click('#xoFormat label:has-text("Auto depth range")'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.state.settings.depthAuto && document.querySelectorAll('#xoFormat .nf input').length === 2), 'Near and Far fields after unticking Auto');
+  ok(!(await p.evaluate(() => !!document.querySelector('#exOpts, #xoOptions, #exAspect'))), 'the Video options… window is still in the page');
+  await p.evaluate(() => { const s = window.__shotref.state.settings; s.style = 'shaded'; window.__shotref.changed(true, true); });
+  await p.click('#xoVideo');
   await p.waitForFunction(() => /Rendering frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
-  ok(await p.evaluate(() => !document.querySelector('#exAspect').getClientRects().length && !document.querySelector('#exStyles').getClientRects().length), 'the options show while rendering');
   await p.click('#exCancel');
-  await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 20000 });
-  ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden') && !document.querySelector('#exOpts').hidden && document.activeElement.id === 'exVideo'), 'Cancel from the options window should bring the options back, focus on Export video');
-  await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 1; window.__shotref.changed(true, true); });
-  await p.click('#exVideo');
-  await downloads(p).wait('.mp4', 50000);
-  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
-  ok(await p.evaluate(() => document.querySelector('#exOpts').hidden), 'the options show with the finish');
-  await p.click('#exDoneBtn'); await settle(p, 200);
-  ok(await p.evaluate(() => document.querySelector('#mExport').classList.contains('hidden')), 'Done did not close the window');
+  await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 20000 }); await settle(p, 200);
+  ok(await p.evaluate(() => document.querySelector('#mExport').classList.contains('hidden')), 'Cancel did not close the small window');
   noErrors(p);
 }, { timeout: 90000 });
 
@@ -7749,7 +7656,6 @@ check('fold: the step pills, keys 1/2/3, the View buttons, C, T and Look through
   await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select('camera'); }); await settle(p, 300);
   await expect('camera selected (no re-decide)', 236);
   await p.click('#props button:has-text("Look through camera")'); await settle(p, 300); await expect('Look through camera', 44);
-  await p.click('#props button:has-text("Back to editor")'); await settle(p, 300); await expect('Back to editor (camera still selected: Frame)', 44);
   noErrors(p);
 });
 
@@ -7803,7 +7709,8 @@ check('framing: a scene loaded in the Export step is framed for the open panel w
     await p.click('#stepSeg [data-step="export"]'); await settle(p, 300);
     ok(await leftW(p) === 44, kind + ': setup: Export should fold the panel');
     if (kind === 'wide') await openFile(p, 'wide.shotref', wide); else { await p.evaluate(k => window.__shotref.loadStarter(k), kind); await settle(p, 400); }
-    ok(await p.evaluate(() => window.__shotref.view) === 'camera', kind + ': setup: the scene should load in the camera view');
+    if (kind === 'wide') ok(await p.evaluate(() => window.__shotref.view) === 'camera', kind + ': setup: the scene should load in the camera view');
+    else ok(await p.evaluate(() => window.__shotref.currentStep()) === 'build', kind + ': a starter set lands in Build (UX 1.13)');
     await p.click('#stepSeg [data-step="build"]'); await settle(p, 500);
     ok(await leftW(p) === 236, kind + ': the panel is ' + await leftW(p) + ' px in Build');
     const r = await p.evaluate(() => {
@@ -7846,7 +7753,8 @@ check('fold: the quick tour ended by a scene swap puts the panel back; practice 
   for (let n = 0; n < 6; n++) { await settle(p, 300); const g = await p.evaluate(TOUR_TARGET); if (!g || g.id === 'b-add') break; await p.click('#tourNext'); }
   await settle(p, 300);
   ok((await p.evaluate(TOUR_TARGET) || {}).id === 'b-add' && await leftW(p) === 236, 'setup: the Add stop did not open the panel');
-  await p.evaluate(() => window.__shotref.loadStarter('dialogue')); await settle(p, 400);
+  const st = await stateOf(p);
+  await openFile(p, 'swap.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} })); await settle(p, 400); /* a starter set now lands in Build, which opens the panel by itself */
   ok(!(await p.evaluate(() => window.__shotref.tour.active())), 'the swap did not end the tour');
   ok(await leftW(p) === 44, 'the panel stayed open after the tour ended: ' + await leftW(p));
   /* practice: the fold the user had comes back, whatever the practice stage did to it */
@@ -8399,7 +8307,7 @@ check('still: Still mode hides every time control and Video mode shows them agai
   await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
   ok(/Drift/.test(await panel()), 'Drift did not come back in Video');
   await p.evaluate(i => window.__shotref.select(i), ids.person); await settle(p, 400);
-  ok(/Draw walk path/.test(await panel()), 'Draw walk path did not come back in Video');
+  ok(/Draw walk path|Redraw walk/.test(await panel()), 'Draw walk path did not come back in Video');
   noErrors(p);
 });
 check('still: no animation word is on screen in Still mode', async ({ open }) => {
@@ -8441,7 +8349,7 @@ check('still: time shortcuts do nothing in Still mode', async ({ open }) => {
   /* Video mode: the same keys still work */
   await p.evaluate(() => window.__shotref.still.set(false)); await settle(p, 200);
   await press('End'); let c = await info(); ok(c.T > 1, 'setup: End does nothing in Video mode: ' + JSON.stringify(c));
-  await press('Home'); c = await info(); ok(c.T === 0, 'Home does not work in Video mode');
+  await press('Home'); c = await info(); ok(c.T > 1, 'Home (Reset view since UX 1.13) moved the playhead'); /* the ⏮ button goes to the start */
   await p.evaluate(() => window.__shotref.setT(0.7));
   await press('K'); c = await info(); ok(c.keys === a.keys + 1, 'K does not set a key in Video mode: ' + JSON.stringify([a, c]));
   /* the rest still work in Still mode */
@@ -8525,15 +8433,15 @@ check('still: Take picture sits above the picture when a pane shows the camera, 
     noErrors(p);
   }
 }, { timeout: 90000 });
-check('still: taking a picture adds a numbered tile with its small picture, highlighted for a moment, and says "Picture 3 taken"', async ({ open }) => {
+check('still: taking a picture adds a numbered tile with its small picture, highlighted for a moment, and says "Picture 3 added" with Save', async ({ open }) => {
   const p = await open('app.html'); await settle(p, 500);
   await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.setView('editor'); }); await settle(p, 300);
   for (let i = 0; i < 3; i++) { await p.click('#stripTake'); await settle(p, 120); }
   const t = await tilesOf(p);
   ok(t.length === 3 && t.map(x => x.num).join(' ') === '1 2 3', 'tiles: ' + JSON.stringify(t.map(x => x.num)));
   ok(/\bnew\b/.test(t[2].cls) && !/\bnew\b/.test(t[0].cls), 'the new tile is not the highlighted one: ' + t.map(x => x.cls).join(' | '));
-  const toast = await p.evaluate(() => ({ text: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') }));
-  ok(toast.text === 'Picture 3 taken' && toast.ok, 'toast: ' + JSON.stringify(toast));
+  const toast = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, ok: document.querySelector('#toast').classList.contains('ok'), btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent) }));
+  ok(toast.text === 'Picture 3 added' && toast.ok && toast.btns.join() === 'Save', 'toast: ' + JSON.stringify(toast));
   await p.waitForFunction(() => ![...document.querySelectorAll('#stripTiles .ftile')].some(e => e.classList.contains('new')), null, { timeout: 2000 }).catch(() => { throw new Error('the highlight stays longer than 2 s'); });
   await p.waitForFunction(() => { const im = [...document.querySelectorAll('#stripTiles .ftile img')]; return im.length === 3 && im.every(i => (i.getAttribute('src') || '').startsWith('data:image/')); }, null, { timeout: 3000 }).catch(() => { throw new Error('the small pictures are not drawn within 3 s'); });
   ok(await p.evaluate(() => [...document.querySelectorAll('[src], [href]')].every(e => !/^\s*blob:/i.test(e.getAttribute('src') || e.getAttribute('href') || ''))), 'a blob: URL is in the page');
@@ -9180,7 +9088,7 @@ check('still: Save picture, Copy picture and the prompt act on the picture on sc
   /* nothing looked at: the live set (green), at the export size */
   await p.click('#xsSave');
   let f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'live file name: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - Picture 3\.png$/.test(f.name), 'live file name (a set that never moves, in no picture: the next number): ' + f.name);
   let s = pngSize(f.bytes); ok(s.sig === '89504e47' && s.w === 1280 && s.h === 720, 'live picture size ' + JSON.stringify(s));
   ok(isGreen(await pixelOf(p, pngUrl(f.bytes))), 'the live picture is not green: ' + await pixelOf(p, pngUrl(f.bytes)));
   const liveBox = (await exProps(p)).box;
@@ -9195,20 +9103,20 @@ check('still: Save picture, Copy picture and the prompt act on the picture on sc
   await dlClear(p);
   await p.click('#xsSave');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-picture-02-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - Picture 2\.png$/.test(f.name), 'picture 2 file name: ' + f.name);
   s = pngSize(f.bytes); ok(s.w === 1280 && s.h === 720, 'picture 2 size ' + JSON.stringify(s));
   ok(isBlue(await pixelOf(p, pngUrl(f.bytes))), 'picture 2 is not blue: ' + await pixelOf(p, pngUrl(f.bytes)));
   ok((await lookInfo(p)).looking === ids.b, 'saving ended looking');
   /* the button above the large picture, and the tile's menu, save the picture they belong to */
   await dlClear(p); await p.click('#lookSave');
   f = await downloads(p).wait('.png', 30000);
-  ok(/-picture-02-shaded-/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
+  ok(/ - Picture 2\.png$/.test(f.name) && isBlue(await pixelOf(p, pngUrl(f.bytes))), 'Save picture above the large picture: ' + f.name);
   await p.keyboard.press('Escape'); await settle(p, 200);
   await dlClear(p);
   const t = await tilesOf(p); await p.mouse.click(t[0].x, t[0].y, { button: 'right' }); await settle(p, 150);
   await p.click('#ctxMenu [data-cmd="picsave"]');
   f = await downloads(p).wait('.png', 30000);
-  ok(/-picture-01-shaded-/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
+  ok(/ - Picture 1\.png$/.test(f.name) && isRed(await pixelOf(p, pngUrl(f.bytes))), 'the tile menu saved ' + f.name);
   /* Copy picture and Ctrl+C: the live set, then the picture being looked at */
   await stubClipboard(p);
   await p.click('#xsCopy'); await p.waitForFunction(() => window.__clip.length === 1, null, { timeout: 8000 });
@@ -9266,7 +9174,7 @@ check('still: Save all makes a zip of numbered PNGs in strip order plus one prom
   await p.evaluate(() => { window.__locks = []; const o = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function () { window.__locks.push([...document.body.children].some(e => e.inert)); return o.apply(this, arguments); }; });
   await p.click('#xsAll');
   const z = await downloads(p).wait('.zip', 40000);
-  ok(/^shotref-pictures-\d{8}-\d{4}\.zip$/.test(z.name), 'zip name ' + z.name);
+  ok(/ - pictures\.zip$/.test(z.name), 'zip name ' + z.name);
   const files = readZip(z.bytes), names = files.map(f => f.name);
   ok(names.join() === 'picture-01.png,picture-02.png,picture-03.png,prompts.txt', 'files: ' + names.join());
   for (const [i, w] of [isRed, isBlue, isGreen].entries()) {
@@ -9360,7 +9268,7 @@ check('still: the contact sheet has every picture with its number and fits frame
   ok(!/shot/i.test(note), 'the sheet window talks about shots: ' + note);
   await p.click('#sheetSave');
   const f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-contact-sheet-\d{8}-\d{4}\.png$/.test(f.name), 'sheet file name: ' + f.name);
+  ok(/ - contact sheet\.png$/.test(f.name), 'sheet file name: ' + f.name);
   const r = await sheetBlocks(p, pngUrl(f.bytes));
   ok(r.n === 3, 'the sheet does not show three pictures side by side: ' + JSON.stringify([r.n, r.blocks]));
   const [A, B, C] = r.blocks.map(b => b.x1 - b.x0), hC = r.vert[1] - r.vert[0] + 1;
@@ -9488,7 +9396,7 @@ check('still: a Video prompt edit survives a visit to Still, and the Still box n
   ok((await exProps(p)).box === 'My Video words for Kling.', 'the Video box lost its edit: ' + (await exProps(p)).box);
   await p.click('#xoPack');
   const z = await downloads(p).wait('.zip', 30000);
-  ok(readZip(z.bytes).find(f => f.name.endsWith('-prompt.txt')).data.toString('utf8') === 'My Video words for Kling.\n', 'currentPrompt() is not the Video edit');
+  ok(readZip(z.bytes).find(f => f.name.endsWith(' - prompt.txt')).data.toString('utf8') === 'My Video words for Kling.\n', 'currentPrompt() is not the Video edit');
   await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
   ok((await exProps(p)).box === 'My Still words.', 'the Still edit was lost by the switch: ' + (await exProps(p)).box);
   noErrors(p);
@@ -9528,10 +9436,10 @@ check('still: Save all says in its one saved message when the live set is not in
   await p.evaluate(() => window.__shotref.state.settings.size = 1280);
   const press = async () => { await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; }); await p.click('#stripAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600); return p.evaluate(() => ({ all: window.__toasts.filter(t => /^Saved |not in a picture/.test(t)), now: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') })); };
   let r = await press();
-  ok(r.all.length === 1 && /^Saved shotref-pictures-.*\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
+  ok(r.all.length === 1 && /^Saved .* - pictures\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
   await paintLive(p, ids.o, '#ff8000'); await settle(p, 300);
   r = await press();
-  ok(r.all.length === 1 && /^Saved shotref-pictures-\S+\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
+  ok(r.all.length === 1 && /^Saved .* - pictures\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
   await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a);
   r = await press();
   ok(r.all.length === 1 && /not in the zip\.$/.test(r.all[0]) && (await lookInfo(p)).looking === ids.a, 'while looking: ' + JSON.stringify(r));
@@ -9545,11 +9453,11 @@ check('still: the P key saves the picture on screen in Still mode and the frame 
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); S.newShot(false); S.still.set(true); S.setView('editor'); }); await settle(p, 400);
   await blurAll(p); await p.keyboard.press('p');
   let f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-picture-shaded-\d{8}-\d{4}\.png$/.test(f.name), 'Still mode: ' + f.name);
+  ok(/^Untitled scene - Shot \d+ - Picture 1\.png$/.test(f.name), 'Still mode, a set that never moves: the next picture number: ' + f.name);
   await p.evaluate(() => { window.__shotref.still.set(false); window.__dl.length = 0; }); await settle(p, 300);
   await blurAll(p); await p.keyboard.press('p');
   f = await downloads(p).wait('.png', 30000);
-  ok(/^shotref-Shot_2-frame0001-shaded-/.test(f.name), 'Video mode: ' + f.name);
+  ok(f.name === 'Untitled scene - Shot 2 - 0.00s.png', 'Video mode: ' + f.name);
   noErrors(p);
 });
 check('still: a person in a car "sits in" it in the still prompt, and "rides in" it in the Video prompt', async ({ open }) => {
@@ -9669,7 +9577,7 @@ check('still: the page under the claude.ai policy takes, looks at and saves a pi
   await p.evaluate(i => window.__shotref.still.save(i), id);
   await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }).catch(() => { throw new Error('the picture was not handed to the downloads capability'); });
   const f = await p.evaluate(() => window.__saved);
-  ok(/^shotref-picture-.*\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
+  ok(/ - Shot \d+ - (\d+\.\d{2}s|Picture \d+)\.png$/.test(f.filename) && f.size > 1000, 'the saved picture: ' + JSON.stringify(f));
   ok(bad.length === 0, 'blocked requests: ' + bad.join(' | '));
   noErrors(p);
 }, { timeout: 90000 });
@@ -9779,7 +9687,7 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
   ok(s.focus && s.shot && s.pose, 'a message did not show in Still mode: ' + JSON.stringify(s));
   ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
   const v = await run(false);
-  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
+  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to (walk \+ )?wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
   noErrors(p);
 }, { timeout: 90000 });
 check('still: the editor grid is not part of a picture', async ({ open }) => {
@@ -9831,6 +9739,7 @@ check('still: a Video message does not linger into Still mode, a problem message
 /* ---- keys: select several keys on the timeline and delete them together (Video mode) ----
    Setup: the starter person has keys at 0, 1, 2 and 3 s, the box at 0 and 2 s, the shot camera at 0, 1 and 3 s; the person is selected. */
 async function keysSetup(p) {
+  await p.evaluate(() => window.__shotref.tour.setTracks('open')); /* tracks open only by hand or with the project (UX 1.13) */
   const ids = await p.evaluate(() => {
     const S = window.__shotref, st = S.state, per = st.objects.find(o => o.type === 'person'), box = st.objects.find(o => o.type === 'box');
     const pose = (o, x) => ({ p: [x, o.base.p[1], o.base.p[2]], r: [0, 0, 0], s: [1, 1, 1] });
@@ -10176,6 +10085,7 @@ check('shot sizes: Close-up and Extreme close are named in the info line and in 
 /* a shot camera move (keys: [t, p] pairs, each aiming 5 m down -z; one pair = a still camera), feel constant, and the editor view at 0,9,16 looking at 0,1,0 */
 const followScene = (p, keys, more) => p.evaluate(([keys, more]) => {
   const S = window.__shotref, aim = q => [q[0], q[1], q[2] - 5];
+  S.tour.setTracks('open'); /* the view these checks were measured with: a keyed scene used to open the tracks by itself */
   S.state.camera.mount = null; S.state.camera.lookAtId = null; S.state.camera.follow = false;
   if (keys.length > 1) S.state.camera.keys = keys.map(([t, q]) => ({ t, p: q, tg: aim(q), f: 35, roll: 0, fd: 5 }));
   else { S.state.camera.keys = []; S.state.camera.base = { p: keys[0][1], tg: aim(keys[0][1]), f: 35, roll: 0, fd: 5 }; }
@@ -10656,6 +10566,7 @@ check('follow: after a pause the view finishes its glide and then rests', async 
    (each [type, [x, y, z], scale or null]), a shot camera move as in followScene, and the editor view at eye looking at tg ---- */
 const climbScene = (p, keys, items, eye, tg, more) => p.evaluate(([keys, items, eye, tg, more]) => {
   const S = window.__shotref, aim = q => [q[0], q[1], q[2] - 5];
+  S.tour.setTracks('open'); /* as followScene */
   S.state.objects.length = 0; S.changed(true, true);
   const ids = items.map(([type, at, s]) => { const o = S.addObject(type); o.base.p = at.slice(); o.base.r = [0, 0, 0]; if (s) o.base.s = s.slice(); return o.id; });
   S.state.camera.mount = null; S.state.camera.lookAtId = null; S.state.camera.follow = false;
@@ -12126,7 +12037,7 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
   const man = await mkObj(p, 'person', [0, 0, 0]);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  for (const l of ['Drive', 'Duck', 'Film', 'Walk on phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
+  for (const l of ['Drive', 'Duck', 'Film', 'On phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
   const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
   for (const [label, key] of [['Duck', 'duck'], ['Film', 'film']]) {
     await poseBtnL(p, label).click(); await settle(p, 300);
@@ -12175,7 +12086,8 @@ check('walk on phone pose: walks like Walk with the phone held at the ear', asyn
   const still = await at(b, 1.5);
   ok(Math.abs(still.r.rEl[0] * 180 / Math.PI) > 100, 'standing still the phone dropped: elbow ' + (still.r.rEl[0] * 180 / Math.PI).toFixed(0));
   await p.evaluate(i => window.__shotref.select(i), b); await settle(p, 300);
-  ok(await poseBtnL(p, 'Walk on phone').count() === 1, 'no "Walk on phone" button in the pose list');
+  const lit = await p.$$eval('#props .posegrid button.on', l => l.map(b => b.textContent));
+  ok(JSON.stringify(lit) === '["Walk","On phone"]', 'Walk on phone shows as Walk with On phone: ' + JSON.stringify(lit));
   noErrors(p);
 });
 
@@ -12849,47 +12761,21 @@ check('demo: starting it during the quick tour and on the practice stage ends th
   noErrors(p);
 });
 
-check('first run: the window is headed "Watch what you can do with ShotRef!" and Watch the demo is the main button', async ({ freshContext }) => {
+check('first run: Watch a 30-second demo first opens the car chase, with no guide', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
-  await waitOpen(p, 'mTour'); await settle(p, 100);
-  const t = await p.evaluate(() => ({ title: document.querySelector('#mTourT').textContent, demo: document.querySelector('#tourDemo') && document.querySelector('#tourDemo').textContent, primary: [...document.querySelectorAll('#mTour .primary')].map(b => b.id), focus: document.activeElement && document.activeElement.id, first: document.querySelector('#mTour .btns button').id, body: document.querySelector('#mTourP').textContent }));
-  ok(t.title === 'Watch what you can do with ShotRef!', 'heading: ' + t.title);
-  ok(t.demo === 'Watch the demo' && t.first === 'tourDemo', 'the demo button: ' + JSON.stringify(t));
-  ok(t.primary.join() === 'tourDemo', 'main buttons: ' + t.primary.join());
-  ok(t.focus === 'tourDemo', 'focus is on ' + t.focus);
-  ok(t.body === 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.', 'body: ' + t.body);
-  noPageErrors(p);
-}, { serial: true });
-
-check('first run: Watch the demo opens the car chase and no starter picker follows', async ({ freshContext }) => {
-  const fc = await freshContext({ firstLaunch: true });
-  const p = await fc.open();
-  await waitOpen(p, 'mTour');
-  await p.click('#tourDemo');
-  ok(!(await isOpen(p, 'mTour')), 'the window stayed open');
+  await waitOpen(p, 'mStart');
+  await p.click('#stDemo');
+  ok(!(await isOpen(p, 'mStart')), 'the window stayed open');
+  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'the guide started over the demo');
   ok(!(await isOpen(p, 'mConfirm')), 'the first run asked before replacing its own scene');
   await demoPlaying(p);
   await settle(p, 1500);
   ok(!(await isOpen(p, 'mStart')), 'the starter picker opened over the demo');
   ok(await p.evaluate(() => window.__shotref.playing && window.__shotref.state.objects.length >= 150 && window.__shotref.view === 'camera'), 'the demo is not playing in the camera view');
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900);
-  ok(!(await isOpen(p, 'mTour')) && !(await isOpen(p, 'mStart')), 'a reload asked again');
+  ok(!(await isOpen(p, 'mStart')), 'a reload asked again');
   noPageErrors(p);
-}, { serial: true });
-
-check('first run: Take the quick tour and Not now still lead to the starter picker', async ({ freshContext }) => {
-  const a = await (await freshContext({ firstLaunch: true })).open();
-  await waitOpen(a, 'mTour'); await a.click('#tourQuick'); await settle(a, 200);
-  ok(await a.evaluate(() => window.__shotref.tour.active()), 'the quick tour did not start');
-  await a.keyboard.press('Escape');
-  await waitOpen(a, 'mStart', 1500).catch(() => { throw new Error('no starter picker after the quick tour'); });
-  ok(await a.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
-  const b = await (await freshContext({ firstLaunch: true })).open();
-  await waitOpen(b, 'mTour'); await b.click('#tourNo');
-  await waitOpen(b, 'mStart', 1500).catch(() => { throw new Error('no starter picker after Not now'); });
-  ok(await b.evaluate(() => !window.__shotref.demoWatching() && window.__shotref.state.objects.length < 150), 'the demo opened');
-  noPageErrors(a); noPageErrors(b);
 }, { serial: true });
 
 check('demo: it works on the claude.ai-like page', async ({ freshContext }) => {
@@ -12930,9 +12816,9 @@ check('demo: pausing, editing or leaving the camera view without a click also en
 check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
-  await waitOpen(p, 'mTour');
+  await waitOpen(p, 'mStart');
   await mkObj(p, 'person', [0, 0, 0]); await settle(p, 200);
-  await p.click('#tourDemo');
+  await p.click('#stDemo');
   await waitOpen(p, 'mConfirm', 1500).catch(() => { throw new Error('the first run replaced an edited scene without asking'); });
   await p.click('#mConfirm [data-close]'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
@@ -14043,7 +13929,7 @@ check('real mount: the right-click menu offers mounting only on people and vehic
   const car = await labelsAt([2, 0.6, 1.3]);
   ok(car && car.includes('Mount camera on this'), 'menu on a car: ' + JSON.stringify(car));
   const lamp = await labelsAt([-6, 1, 0]);
-  ok(lamp && lamp.includes('Aim camera at this') && !lamp.some(l => /Mount camera|Unmount/.test(l)), 'menu on a lamp: ' + JSON.stringify(lamp));
+  ok(lamp && lamp.includes('Point the camera here') && !lamp.some(l => /Mount camera|Unmount/.test(l)), 'menu on a lamp: ' + JSON.stringify(lamp));
   await p.evaluate(i => window.__shotref.mountCamera(i), ids.car);
   const on = await labelsAt([2, 0.6, 1.3]);
   ok(on && on.includes('Unmount camera') && !on.includes('Mount camera on this'), 'menu on the mounted car: ' + JSON.stringify(on));
@@ -14289,8 +14175,8 @@ check('real mount: a straight walk does not wobble the point of view', async ({ 
 const rmCam = p => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
 const rmToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
 const rmLookAt = (p, v) => p.evaluate(v => {
-  const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Look at');
-  if (!row) throw new Error('no Look at row'); const s = row.querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true }));
+  const row = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === 'Keep in frame');
+  if (!row) throw new Error('no Keep in frame row'); const s = row.querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true }));
 }, v);
 
 check('real mount: changing the mounted person\'s height or body keeps the camera at their eyes', async ({ open }) => {
@@ -14474,7 +14360,7 @@ check('real mount: turning, lens and focus changes keep the camera on its spot',
     await settle(p, 100);
     const after = await p.evaluate(() => ({ spot: window.__shotref.state.camera.mountSpot, toast: document.querySelector('#toast').textContent }));
     const want = k === 'man' ? 'eyes' : 'dash';
-    ok(r.log.every(x => x[1] === want) && r.keys > 1 && after.spot === want && !/left/.test(after.toast), k + ': ' + JSON.stringify([r, after]));
+    ok(r.log.every(x => x[1] === want) && r.keys > 1 && after.spot === want && !/camera left/i.test(after.toast), k + ': ' + JSON.stringify([r, after]));
   }
   /* Set start and Set end above the picture, with a pan between */
   await p.evaluate(i => { const S = window.__shotref; S.mountCamera(i); S.setT(0); S.select(null); S.setView('camera'); }, ids.man); await settle(p, 400);
@@ -14482,14 +14368,14 @@ check('real mount: turning, lens and focus changes keep the camera on its spot',
   await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); S.writeCam({ tg: [e.tg[0] + 3, e.tg[1], e.tg[2]] }, true); }); await settle(p, 200);
   await p.click('#camBar button:has-text("Set end")'); await settle(p, 300);
   const se = await p.evaluate(() => ({ spot: window.__shotref.state.camera.mountSpot, keys: window.__shotref.state.camera.keys.length, toast: document.querySelector('#toast').textContent }));
-  ok(se.spot === 'eyes' && se.keys === 2 && !/left/.test(se.toast), 'Set start and Set end: ' + JSON.stringify(se));
+  ok(se.spot === 'eyes' && se.keys === 2 && !/camera left/i.test(se.toast), 'Set start and Set end: ' + JSON.stringify(se));
   noErrors(p);
 });
 
 check('real mount: mounting over a move or a subject says so, and Follow subject is hidden while mounted', async ({ open }) => {
   const p = await open(); await settle(p, 300); await rmKit(p);
   const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm, c = S.state.camera; W.clear(4); const r = { man: W.add('man', [0, 0, 0]), car: W.add('car', [4, 0, 0]), box: W.add('box', [2, 0, 6]) }; c.lookAtId = r.box; S.changed(true, true); r.names = { man: W.obj(r.man).name, car: W.obj(r.car).name }; return r; });
-  const follow = async () => { await rmPanel(p); return p.evaluate(() => [...document.querySelectorAll('#props label')].some(l => l.textContent.trim() === 'Follow subject')); };
+  const follow = async () => { await rmPanel(p); return p.evaluate(() => [...document.querySelectorAll('#props label')].some(l => l.textContent.trim() === 'Move with them')); };
   ok(await follow(), 'test set-up: no Follow subject box with a subject and no mount');
   const t1 = await p.evaluate(i => { window.__shotref.mountCamera(i); return document.querySelector('#toast').textContent; }, ids.man);
   ok(t1 === `The camera is now ${ids.names.man}'s eyes. Its own move was cleared; undo brings it back.`, 'mounting over a subject: ' + t1);
@@ -16205,8 +16091,8 @@ check('AI scan, camera: under the floor, a lurch, a snapped corner, a swing no o
     L.cam([0, 1.5, 4.5], [0, 1.1, 0]);
     L.move([[0, [0, 1.5, 8], [0, 1.2, 0]], [6, [0, 1.5, 4.2], [0, 1.2, 0]]], 'gentle'); out.push = L.scan();
     L.move([[0, [-6, 1.5, 6], [0, 1.2, 0]], [3, [0, 1.6, 7], [0, 1.2, 0]], [6, [6, 1.5, 6], [0, 1.2, 0]]], 'gentle'); out.arc = L.scan();
-    /* a pan at 45 degrees a second */
-    L.move([[0, [0, 1.5, 6], [-6, 1.2, 0]], [2, [0, 1.5, 6], [6, 1.2, 0]], [6, [0, 1.5, 6], [6, 1.2, 0]]]); out.slowPan = L.scan();
+    /* a pan of 90 degrees in 3 s, easing in and out (it stops at the hold: since 2026-12-10 a hold no longer swings past and back, so its peak is about 50 degrees a second) */
+    L.move([[0, [0, 1.5, 6], [-6, 1.2, 0]], [3, [0, 1.5, 6], [6, 1.2, 0]], [6, [0, 1.5, 6], [6, 1.2, 0]]]); out.slowPan = L.scan();
     return out;
   }, AI_SCAN_LIB);
   aiFinds(r.floor, /^camera: The camera is under the floor \(-0\.5 m\)/, 'camera under the floor');
@@ -16435,7 +16321,7 @@ check('AI scan, camera: a pan is judged in frame widths a second (the same swing
     c.base.p = [0, 1.6, 3]; c.base.tg = [0, 1.4, 12]; S.changed(true, true); out.mountedUp = L.scan();
     return out;
   }, AI_SCAN_LIB);
-  aiFinds(r.long, /^cammove: The camera pans 1\.\d frame widths a second for \d\.\d s \(\d+° a second on a 85 mm lens\), too fast to follow/, 'a pan on a long lens');
+  aiFinds(r.long, /^cammove: The camera pans [12]\.\d frame widths a second for \d\.\d s \(\d+° a second on a 85 mm lens\), too fast to follow/, 'a pan on a long lens');
   aiQuiet(r.wide, 'the same pan on a wide lens'); aiQuiet(r.whip, 'a whip pan of 0.3 s');
   aiFinds(r.bend, /^cammove: The camera (jolts aside at \d+\.\d m\/s \(its path bends \d+° in a quarter second\)|snaps round a corner)/, 'a bend taken fast');
   ok(!r.bend.some(x => { const m = /lurches from (\d+\.\d) to (\d+\.\d) m\/s/.exec(x); return m && m[1] === m[2]; }), 'a lurch between two equal speeds: ' + JSON.stringify(r.bend));
@@ -18147,7 +18033,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
   ok(sys.length < 16700, 'the prompt grew to ' + sys.length + ' characters');
-  ok(/carry, walkcarry \(moving\)/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
+  ok(/carry, walkcarry \(moving\)/.test(sys) && /walk\+<pose> or run\+<pose>/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
 
@@ -19236,4 +19122,1308 @@ check('AI options: make_options makes one take per idea and starts on A, refuses
   });
   ok(only.disabled && /no other take/.test(only.title) && only.on === 'B', 'Discard all waits when only options are left: ' + JSON.stringify(only));
   noErrors(p);
+});
+
+/* =================== UX 1.13 batch 0: behaviour fixes =================== */
+const autosaveText = p => p.evaluate(async () => { const r = await window.__shotref.readAutosave(); return r && r.raw; });
+check('UX 1.13 desktop: after a restart the project is still linked to its file; Ctrl+S overwrites it', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  const st = await stateOf(p);
+  st.objects = st.objects.slice(0, 2);
+  const text = JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} });
+  await p.evaluate(t => window.__dsk.openCb({ text: t, name: 'b.shotref', path: 'D:/b.shotref' }), text);
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 2);
+  await dirtyEdit(p); /* an unsaved change too: it comes back with its mark */
+  await p.evaluate(() => window.__shotref.flushAutosave());
+  await p.waitForFunction(async () => { const r = await window.__shotref.readAutosave(); return !!(r && r.raw && r.raw.includes('D:/b.shotref') && JSON.parse(r.raw).state.objects.length === 3); }, null, { timeout: 5000 });
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length === 3);
+  await p.waitForFunction(() => window.__shotref.docInfo().path, null, { timeout: 5000 }).catch(() => {});
+  /* unsaved changes came back without a close being asked: the crash box (UX 1.13), Keep changes */
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  ok(await p.textContent('#cfText') === 'ShotRef closed before your last changes to b were saved.', 'recovery text: ' + await p.textContent('#cfText'));
+  await p.click('#cfOk');
+  const info = await p.evaluate(() => window.__shotref.docInfo());
+  ok(info.path === 'D:/b.shotref' && info.name === 'b.shotref' && info.dirty, 'restored project should be linked and unsaved: ' + JSON.stringify(info));
+  const title = await p.evaluate(() => window.__dsk.titles[window.__dsk.titles.length - 1]);
+  ok(title === '\u2022 b.shotref - ShotRef', 'title bar: ' + title);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+S');
+  await p.waitForFunction(() => window.__dsk.calls.some(c => c.k === 'proj'));
+  const c = await p.evaluate(() => window.__dsk.calls.find(x => x.k === 'proj'));
+  ok(c.o.path === 'D:/b.shotref' && !c.o.saveAs, 'Ctrl+S should overwrite the file with no dialog: ' + JSON.stringify(c.o));
+  noErrors(p);
+});
+check('UX 1.13 desktop: closing with Don\'t save discards; the next start does not bring the changes back', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.addObject('box'); S.changed(true); });
+  const n = await p.evaluate(() => window.__shotref.state.objects.length);
+  await p.evaluate(() => window.__shotref.flushAutosave());
+  await p.waitForFunction(async k => { const r = await window.__shotref.readAutosave(); return !!(r && r.raw && JSON.parse(r.raw).state.objects.length === k); }, n, { timeout: 5000 });
+  await p.evaluate(() => window.__dsk.menu('close-request'));
+  await p.waitForSelector('#mConfirm:not(.hidden)');
+  await p.click('#cfAlt'); /* Don't save */
+  await p.waitForFunction(() => window.__dsk.closed === 1, null, { timeout: 5000 });
+  ok(!(await autosaveText(p)), 'the autosave should be gone after Don\'t save');
+  await p.evaluate(() => { window.__shotref.addObject('box'); window.__shotref.changed(true); window.__shotref.flushAutosave(true); }); /* nothing is stored while closing */
+  await p.waitForTimeout(500);
+  ok(!(await autosaveText(p)), 'nothing may be autosaved after Don\'t save');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForTimeout(300);
+  const m = await p.evaluate(() => window.__shotref.state.objects.length);
+  ok(m === 3 && m !== n, 'the next start should be a fresh scene, has ' + m + ' items (discarded scene had ' + n + ')');
+});
+check('UX 1.13: opening a file over a scene with no unsaved changes does not ask, and starts a fresh undo history', async ({ open }) => {
+  const p = await open();
+  ok(!(await p.evaluate(() => window.__shotref.docInfo().dirty)), 'setup: a fresh page should have no unsaved changes');
+  const st = await stateOf(p);
+  st.objects = st.objects.slice(0, 1);
+  const asked = await openFile(p, 'one.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} }));
+  ok(!asked, 'no "Open this file?" question when nothing is unsaved');
+  ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'the file did not open');
+  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Undo should have nothing to undo right after Open');
+  noErrors(p);
+});
+check('UX 1.13: the editor view cannot orbit or pan below the floor', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setEditCam([6, -4, 6], [0, 1, 0]));
+  await settle(p, 300);
+  let y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  ok(y >= 0.099, 'a view put under the floor comes back above it, eye at ' + y);
+  await p.evaluate(() => window.__shotref.setEditCam([0, -5, 1], [0, -5.5, 0])); await settle(p, 300); /* camera and target both under it, as a pan would leave them */
+  y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  ok(y >= 0.099, 'a view panned under the floor is lifted above it, eye at ' + y);
+  /* a long upward drag orbits the view down: it stops at the floor */
+  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 40 }; });
+  await p.evaluate(() => window.__shotref.setEditCam([6, 3, 6], [0, 0.2, 0])); await settle(p, 300);
+  const y0 = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  await p.mouse.move(box.x, box.y + 200); await p.mouse.down(); await p.mouse.move(box.x, box.y - 30, { steps: 10 }); await p.mouse.up();
+  await settle(p, 800);
+  y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
+  ok(y < y0 - 0.5, 'setup: an upward drag should orbit the view down, eye went ' + y0 + ' -> ' + y);
+  ok(y >= 0.099, 'orbiting down stops at the floor, eye at ' + y);
+  noErrors(p);
+});
+check('UX 1.13: the Frame step always opens on its Move tab', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { window.__shotref.setPref('camTab', 'lens'); });
+  await p.click('#stepSeg button[data-step="build"]'); await settle(p, 200);
+  await p.click('#stepSeg button[data-step="frame"]'); await settle(p, 300);
+  const tab = await p.evaluate(() => { const b = document.querySelector('#props .tabs [aria-selected="true"]'); return b && b.textContent.trim(); });
+  ok(/^Move/.test(tab || ''), 'Frame opened on ' + tab);
+  noErrors(p);
+});
+check('UX 1.13: clicking or dragging on the time ruler moves the playhead', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  if (await p.evaluate(() => document.querySelector('#tl').classList.contains('closed'))) await p.click('#bTracks');
+  await settle(p, 300);
+  const r = await p.evaluate(() => { const b = document.querySelector('#rulerLane').getBoundingClientRect(); return { x: b.left, w: b.width, y: b.top + b.height / 2 }; });
+  const L = await p.evaluate(() => window.__shotref.state.settings.duration);
+  await p.mouse.click(r.x + r.w * 0.5, r.y); await settle(p, 200);
+  let t = await p.evaluate(() => window.__shotref.T);
+  ok(Math.abs(t - L * 0.5) < 0.15, 'a click at the middle of the ruler: playhead at ' + t + ' of ' + L);
+  await p.mouse.move(r.x + r.w * 0.2, r.y); await p.mouse.down(); await p.mouse.move(r.x + r.w * 0.75, r.y, { steps: 5 }); await p.mouse.up(); await settle(p, 200);
+  t = await p.evaluate(() => window.__shotref.T);
+  ok(Math.abs(t - L * 0.75) < 0.15, 'a drag on the ruler: playhead at ' + t + ' of ' + L);
+  noErrors(p);
+});
+check('UX 1.13: File > New opens in step 1 Build, and Ctrl+N runs New', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#stepSeg button[data-step="frame"]'); await settle(p, 200);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+n');
+  await p.waitForSelector('#mStart:not(.hidden)', { timeout: 3000 }).catch(() => { throw new Error('Ctrl+N did not open New'); });
+  await p.click('#startGrid .card[data-kind="empty"]');
+  if (await p.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden'))) await p.click('#cfOk');
+  await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
+  await settle(p, 200);
+  ok((await p.evaluate(() => window.__shotref.currentStep())) === 'build', 'New should land in Build, is in ' + await p.evaluate(() => window.__shotref.currentStep()));
+  noErrors(p);
+});
+check('UX 1.13 desktop: Ctrl+N over unsaved changes asks to save first', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  await dirtyEdit(p);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+n');
+  await p.waitForSelector('#mStart:not(.hidden)');
+  await p.click('#startGrid .card[data-kind="empty"]');
+  await p.waitForSelector('#mConfirm:not(.hidden)');
+  ok(/save changes/i.test(await p.textContent('#cfTitle')), 'expected the Save changes question');
+});
+check('UX 1.13: after fitting a walk to the shot, Speed shows the walk\'s real speed', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person');
+    S.setT(0); S.drawPath(o.id, [[0, 2], [0, 5]], true);
+    const fit = o.opts.pathSpeed, d1 = o.keys[o.keys.length - 1].t;
+    S.drawPath(o.id, [[0, 2], [0, 5]], false); /* the same walk at the speed now shown */
+    return { fit, d1, d2: o.keys[o.keys.length - 1].t, L: S.state.settings.duration, id: o.id };
+  });
+  ok(r.fit > 0 && Math.abs(r.d1 - r.L) < 0.05, 'fitted walk ends on the last frame: ' + JSON.stringify(r));
+  ok(Math.abs(r.d2 - r.d1) < 0.1, 'walking at the shown speed takes the same time as the fitted walk: ' + JSON.stringify(r));
+  await p.evaluate(id => { window.__shotref.setSimple(false); window.__shotref.select(id); }, r.id); await settle(p, 300); /* Speed is in Advanced mode since UX 1.13 */
+  const shown = await p.evaluate(() => [...document.querySelectorAll('#props .row')].filter(x => /^Speed/.test(x.textContent)).map(x => x.textContent).join('|'));
+  ok(shown.includes(r.fit.toFixed(1) + ' m/s'), 'Speed slider shows ' + shown + ', walk speed ' + r.fit);
+  noErrors(p);
+});
+/* ---------------- UX 1.13 batch 1: one name, recovery, one recent list, walks, path handles, Reset view ---------------- */
+check('UX 1.13 desktop: Save as suggests the scene name; renaming a saved project renames its file', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext);
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'saveas');
+  await p.waitForFunction(() => window.__shotref.docInfo().path);
+  const c = await p.evaluate(() => window.__dsk.calls.filter(x => x.k === 'proj').pop());
+  ok(c.o.name === 'Cafe meeting.shotref', 'Save as suggested ' + c.o.name);
+  await p.fill('#projName', 'Rooftop'); await p.press('#projName', 'Enter');
+  await p.waitForFunction(() => window.__shotref.docInfo().path === 'C:/shots/Rooftop.shotref');
+  const r = await p.evaluate(() => ({ v: document.querySelector('#projName').value, toast: document.querySelector('#toast').textContent, name: window.__shotref.state.meta.name, title: window.__dsk.titles.pop(), dirty: window.__shotref.docInfo().dirty }));
+  ok(r.v === 'Rooftop' && r.name === 'Rooftop' && r.toast === 'Renamed to Rooftop.shotref' && /Rooftop\.shotref/.test(r.title) && !r.dirty, 'after rename: ' + JSON.stringify(r));
+  /* a name another file already has: nothing is renamed, the old name stays */
+  await p.evaluate(() => { window.__dsk.renameExists = true; });
+  await p.fill('#projName', 'Taken'); await p.press('#projName', 'Enter');
+  await p.waitForFunction(() => document.querySelector('#toast').classList.contains('bad'));
+  ok(await p.inputValue('#projName') === 'Rooftop' && await p.evaluate(() => window.__shotref.docInfo().path) === 'C:/shots/Rooftop.shotref', 'a refused rename changed the name');
+  noErrors(p);
+});
+check('UX 1.13 desktop: after a crash ShotRef asks Recover unsaved changes? (Keep changes / Discard); a clean restart says "Opened <name>."', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_DESKTOP);
+  const p = await fc.open();
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'saveas');
+  await p.waitForFunction(() => window.__shotref.docInfo().path && !window.__shotref.docInfo().dirty);
+  await fc.ctx.addInitScript(t => { window.__savedCafe = t; }, await p.evaluate(() => window.__dsk.files['C:/shots/Cafe meeting.shotref']));
+  await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForFunction(() => /^Opened /.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
+  ok(await p.textContent('#toast') === 'Opened Cafe meeting.', 'clean restart message: ' + await p.textContent('#toast'));
+  ok(await p.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a clean restart asked about recovery');
+  /* unsaved changes, then the page goes without being asked (a crash) */
+  const n = await p.evaluate(() => window.__shotref.state.objects.length);
+  await dirtyEdit(p); await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  const box = await p.evaluate(() => ({ t: document.querySelector('#cfTitle').textContent, x: document.querySelector('#cfText').textContent, ok: document.querySelector('#cfOk').textContent, alt: document.querySelector('#cfAlt').textContent, cancel: getComputedStyle(document.querySelector('#mConfirm .btns [data-close]')).display }));
+  ok(box.t === 'Recover unsaved changes?' && box.x === 'ShotRef closed before your last changes to Cafe meeting were saved.' && box.ok === 'Keep changes' && box.alt === 'Discard' && box.cancel === 'none', 'recovery box: ' + JSON.stringify(box));
+  await p.click('#cfOk'); await settle(p, 200);
+  ok(await p.evaluate(n => window.__shotref.state.objects.length === n + 1 && window.__shotref.docInfo().dirty, n), 'Keep changes did not keep them');
+  await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  await p.evaluate(() => { window.__dsk.files = { 'C:/shots/Cafe meeting.shotref': window.__savedCafe }; });
+  await p.click('#cfAlt'); await settle(p, 600);
+  const d = await p.evaluate(() => ({ calls: window.__dsk.calls.filter(x => x.k === 'openPath').map(x => x.p), dirty: window.__shotref.docInfo().dirty, n: window.__shotref.state.objects.length, path: window.__shotref.docInfo().path }));
+  ok(d.calls[0] === 'C:/shots/Cafe meeting.shotref' && !d.dirty && d.n === n && d.path === 'C:/shots/Cafe meeting.shotref', 'Discard did not bring the saved file back: ' + JSON.stringify(d));
+  /* the file can't be read any more: Discard keeps the recovered changes rather than losing everything */
+  await dirtyEdit(p); await p.evaluate(() => window.__shotref.flushAutosave()); await settle(p, 600);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+  await p.click('#cfAlt'); await settle(p, 600);
+  ok(await p.evaluate(n => window.__shotref.state.objects.length === n + 1 && window.__shotref.docInfo().dirty, n), 'Discard with the file gone lost the recovered changes');
+  noErrors(p);
+});
+check('UX 1.13: one recent list: cards say "Saved file" or "Not saved to a file"; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
+  const p = await open(); await settle(p, 300);
+  await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
+  await fileCmd(p, 'save'); await p.waitForFunction(() => window.__dl.length >= 1);
+  await p.evaluate(() => window.__shotref.saveRecentNow());
+  await p.evaluate(() => { const S = window.__shotref; S.newProject(true); S.addObject('box'); S.changed(true); return S.saveRecentNow(); });
+  await p.evaluate(() => window.__shotref.saveRecentNow());
+  await menuCmd(p, '#bFile', 'open'); await p.waitForSelector('#mRecent:not(.hidden) .rcard');
+  const cards = await p.$$eval('#recentGrid .rcard', l => l.map(c => c.querySelector('b').textContent + ' | ' + c.querySelector('small').textContent));
+  const note = await p.textContent('#recNote');
+  ok(cards.some(c => /^Cafe meeting \| Saved file · (just now|1 min ago)$/.test(c)) && cards.some(c => /^Untitled scene \| Not saved to a file · Open now$/.test(c)), 'cards: ' + JSON.stringify(cards));
+  ok(note === 'Scenes marked "Not saved to a file" are kept only in this browser. Save them to keep a copy.', 'note: ' + note);
+  /* desktop: the page sends the list for File > Open recent, newest first; a click opens that project */
+  const q = await desktopPage(freshContext);
+  await q.fill('#projName', 'Rooftop'); await q.press('#projName', 'Enter');
+  await fileCmd(q, 'saveas'); await q.waitForFunction(() => window.__shotref.docInfo().path);
+  await q.waitForFunction(() => (window.__dsk.recentMenu || []).some(r => r.name === 'Rooftop'));
+  const id = await q.evaluate(() => window.__dsk.recentMenu[0].id);
+  await q.evaluate(() => { const S = window.__shotref; S.newProject(true); S.saveRecentNow(); });
+  await q.waitForFunction(() => window.__dsk.recentMenu.length >= 2);
+  await q.evaluate(id => window.__dsk.menu('recent:' + id), id);
+  await q.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 }).then(() => q.click('#cfAlt')).catch(() => {}); /* the new scene is unsaved: Don't save */
+  await q.waitForFunction(() => document.querySelector('#projName').value === 'Rooftop', null, { timeout: 5000 });
+  ok(await q.evaluate(() => window.__dsk.calls.some(c => c.k === 'openPath' && c.p === 'C:/shots/Rooftop.shotref')), 'the saved file\'s card did not open its file from disk');
+  ok(await q.evaluate(() => window.__shotref.docInfo().path) === 'C:/shots/Rooftop.shotref', 'the saved file\'s card did not link back to its file');
+  /* a saved file that can't be read any more (moved, deleted): its kept copy opens, unsaved, so Save asks where */
+  await q.evaluate(() => { window.__dsk.readable = false; const S = window.__shotref; S.newProject(true); S.saveRecentNow(); });
+  await q.waitForFunction(() => document.querySelector('#projName').value !== 'Rooftop', null, { timeout: 5000 });
+  await q.evaluate(id => window.__dsk.menu('recent:' + id), id);
+  await q.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 }).then(() => q.click('#cfAlt')).catch(() => {});
+  await q.waitForFunction(() => document.querySelector('#projName').value === 'Rooftop', null, { timeout: 5000 });
+  ok(await q.evaluate(() => !window.__shotref.docInfo().path && window.__shotref.docInfo().dirty), 'the copy of an unreadable file: ' + JSON.stringify(await q.evaluate(() => window.__shotref.docInfo())));
+  noErrors(p); noErrors(q);
+});
+check('UX 1.13: a new walk starts at 0:00 at walking pace, says its timing, and speeds up only when it must', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); S.select(o.id); S.setT(2); return o.id; });
+  await settle(p, 300);
+  const btn = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent));
+  ok(btn.includes('Draw walk path') && !btn.includes('Redraw walk') && !btn.includes('Continue from here'), 'buttons without a walk: ' + btn.join('|'));
+  ok(!(await p.evaluate(() => [...document.querySelectorAll('#props .row')].some(r => /^Speed/.test(r.textContent)))), 'Speed shows in Simple mode');
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Draw walk path').click());
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'drawing a new walk did not go to 0:00');
+  await p.keyboard.press('Escape');
+  const short = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; S.setT(2); S.drawPath(id, [[c[0], c[2] + 3]], false, 'new'); return { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t, name: o.name, toast: document.querySelector('#toast').textContent }; }, id);
+  ok(short.t0 === 0 && short.t1 > 3 / 1.5 && short.t1 < 3 / 1.3 + 0.8, 'a short walk at walking pace (about 1.4 m/s, plus easing in and out): ' + JSON.stringify(short));
+  ok(new RegExp('^' + short.name + ' walks 3\\.\\d m, from 0:00 to 0:0' + Math.round(short.t1) + '\\.$').test(short.toast), 'message: ' + short.toast);
+  const long = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; S.drawPath(id, [[c[0], c[2] + 14]], false, 'new'); return { n: o.keys.length, t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t, L: S.state.settings.duration, name: o.name, toast: document.querySelector('#toast').textContent, auto: o.opts.pathAuto }; }, id);
+  ok(long.n === 2 && long.t0 === 0 && Math.abs(long.t1 - long.L) < 0.05 && long.auto === true, 'a long walk is sped up to the end (and replaces the last one): ' + JSON.stringify(long));
+  ok(long.toast === long.name + ' walks 14.0 m, sped up to finish by 0:0' + long.L + '.', 'message: ' + long.toast);
+  await p.evaluate(id => window.__shotref.select(id), id); await settle(p, 300);
+  const panel = await p.evaluate(() => ({ btns: [...document.querySelectorAll('#props button')].map(b => b.textContent), walk: (document.querySelector('#props [data-role=walk-times]') || {}).textContent }));
+  ok(panel.btns.includes('Redraw walk') && panel.btns.includes('Continue from here') && panel.btns.includes('Stretch to whole shot'), 'buttons with a walk: ' + panel.btns.join('|'));
+  ok(panel.walk === 'Walk0:00 to 0:0' + long.L + 'Change', 'walk row: ' + panel.walk);
+  await p.evaluate(() => window.__shotref.setT(2)); await settle(p, 200);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Continue from here').click());
+  ok(await p.evaluate(() => window.__shotref.T) === 2, 'Continue from here moved the playhead');
+  await p.keyboard.press('Escape'); await p.evaluate(id => window.__shotref.select(id), id); await settle(p, 200);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Redraw walk').click());
+  ok(await p.evaluate(() => window.__shotref.T) === 0, 'Redraw walk did not go to 0:00');
+  await p.keyboard.press('Escape'); await p.evaluate(id => window.__shotref.select(id), id); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.setSimple(false); }); await settle(p, 200);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#props .row')].some(r => /^Speed/.test(r.textContent))), 'Speed is missing in Advanced mode');
+  noErrors(p);
+});
+check('UX 1.13: Change shows Starts at / Ends at; Stretch to whole shot; a late walk warns and Start at 0:00 fixes it; Continue from here keeps the walk before', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); const c = S.evalObj(o, 0).p; S.drawPath(o.id, [[c[0], c[2] + 2]], false, 'new'); S.select(o.id); return o.id; });
+  await settle(p, 300);
+  const keys = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).keys.map(k => k.t), id);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Change').click()); await settle(p, 200);
+  const rows = await p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent));
+  ok(rows.includes('Starts at') && rows.includes('Ends at'), 'Change did not show the fields: ' + rows.join('|'));
+  await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Ends at'), i = r.querySelector('input'); i.value = '4'; i.dispatchEvent(new Event('change')); });
+  let k = await keys(); ok(k[0] === 0 && Math.abs(k[k.length - 1] - 4) < 1e-3, 'Ends at 4: ' + k);
+  await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Starts at'), i = r.querySelector('input'); i.value = '3'; i.dispatchEvent(new Event('change')); });
+  k = await keys(); ok(Math.abs(k[0] - 3) < 1e-3 && Math.abs(k[k.length - 1] - 7) < 1e-3, 'Starts at 3 moves the walk: ' + k);
+  await settle(p, 200);
+  const late = await p.evaluate(() => ({ note: (document.querySelector('#props .note.late') || {}).textContent, btn: [...document.querySelectorAll('#props button')].some(b => b.textContent === 'Start at 0:00'), name: window.__shotref.state.objects.find(x => x.type === 'person').name }));
+  ok(late.note === late.name + " starts walking at 3.0 s and won't finish before the shot ends." && late.btn, 'late warning: ' + JSON.stringify(late));
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Start at 0:00').click()); await settle(p, 200);
+  k = await keys(); ok(k[0] === 0 && Math.abs(k[k.length - 1] - 4) < 1e-3, 'Start at 0:00: ' + k);
+  ok(!(await p.$('#props .note.late')), 'the warning stayed after Start at 0:00');
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Stretch to whole shot').click()); await settle(p, 200);
+  k = await keys(); const L = await p.evaluate(() => window.__shotref.state.settings.duration);
+  ok(k[0] === 0 && Math.abs(k[k.length - 1] - L) < 0.05, 'Stretch to whole shot (to the last frame): ' + k);
+  /* Continue from here: a stretch added from the playhead, the walk before it kept */
+  const before = k.length, route = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return [0.5, 1, 1.5].map(t => S.evalObj(o, t).p.map(v => +v.toFixed(3))); }, id);
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); S.setT(2); const c = S.evalObj(o, 2).p; S.drawPath(id, [[c[0] + 1, c[2]]], false, 'continue'); }, id);
+  k = await keys(); ok(k[0] === 0 && k.some(t => Math.abs(t - 2) < 0.05) && k.length >= 2 && k.length <= before + 1, 'Continue from here: ' + k);
+  const route2 = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return [0.5, 1, 1.5].map(t => S.evalObj(o, t).p.map(v => +v.toFixed(3))); }, id);
+  ok(route2.every((q, i) => Math.hypot(q[0] - route[i][0], q[2] - route[i][2]) < 0.15), 'Continue from here changed the walk before the playhead: ' + JSON.stringify([route, route2]));
+  /* starting too late to finish even sped up: the message names the cause */
+  const t = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); S.setT(S.state.settings.duration - 0.5); const c = S.evalObj(o, S.T).p; S.drawPath(id, [[c[0] + 20, c[2]]], false, 'continue'); return { toast: document.querySelector('#toast').textContent, name: o.name, T: S.T }; }, id);
+  ok(t.toast === t.name + ' starts walking at ' + t.T.toFixed(1) + " s and won't finish before the shot ends.", 'late message: ' + t.toast);
+  noErrors(p);
+});
+check('UX 1.13: Pose header says "Pose for the whole shot" wherever the playhead is, "Pose from 0:00.71" after a change of action', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); delete o.acts; S.changed(true, true); S.select(o.id); S.setT(0.7); });
+  await settle(p, 300);
+  const head = () => p.evaluate(() => document.querySelector('#props .keyline').textContent);
+  ok((await head()).includes('Pose for the whole shot'), 'header: ' + await head());
+  await p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].find(b => /^Wave/.test(b.textContent)).click()); await settle(p, 300);
+  ok(/Pose from 0:00\.7[01]$/.test(await head()), 'after a change at 0.7 s (on a frame): ' + await head());
+  await p.evaluate(() => window.__shotref.setT(0.2)); await blurAll(p); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await settle(p, 300); /* (the playhead moved by hand) */
+  ok((await head()).includes('Starting pose (at 0 s)'), 'before the change: ' + await head());
+  noErrors(p);
+});
+check('UX 1.13: a selected person\'s walk points are handles: "Drag to move this point" and a drag moves that point', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); const c = S.evalObj(o, 0).p; S.drawPath(o.id, [[c[0] + 3, c[2]]], false, 'new'); S.select(o.id); S.setView('editor'); return o.id; });
+  await settle(p, 500);
+  const at = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), k = o.keys[o.keys.length - 1]; return { xy: S.project(k.p[0], k.p[1] + 0.03, k.p[2]), p: k.p.slice(), n: o.keys.length }; }, id);
+  ok(await p.evaluate(([x, y]) => window.__shotref.pickAtScreen(x, y), at.xy) === 'op:' + (at.n - 1), 'the end point is not a handle');
+  await p.mouse.move(at.xy[0] - 20, at.xy[1]); await settle(p, 120); await p.mouse.move(at.xy[0], at.xy[1]); await settle(p, 200);
+  ok(await p.evaluate(() => document.querySelector('#tip').classList.contains('show') && document.querySelector('#tip').textContent), 'no tooltip') ;
+  ok(await p.textContent('#tip') === 'Drag to move this point', 'tooltip: ' + await p.textContent('#tip'));
+  await p.mouse.down(); await p.mouse.move(at.xy[0] + 30, at.xy[1] + 20, { steps: 5 }); await p.mouse.move(at.xy[0] + 60, at.xy[1] + 40, { steps: 5 }); await p.mouse.up(); await settle(p, 300);
+  const after = await p.evaluate(id => { const o = window.__shotref.state.objects.find(x => x.id === id); return { p: o.keys[o.keys.length - 1].p, n: o.keys.length }; }, id);
+  ok(after.n === at.n && Math.hypot(after.p[0] - at.p[0], after.p[2] - at.p[2]) > 0.2 && Math.abs(after.p[1] - at.p[1]) < 1e-6, 'the drag did not move the point: ' + JSON.stringify([at, after]));
+  ok(!(await p.evaluate(() => document.querySelector('#tip').classList.contains('show'))), 'the tooltip stayed during the drag');
+  await blurAll(p); await p.keyboard.press('Control+z'); await settle(p, 300);
+  const undone = await p.evaluate(id => { const o = window.__shotref.state.objects.find(x => x.id === id); return o.keys[o.keys.length - 1].p; }, id);
+  ok(Math.hypot(undone[0] - at.p[0], undone[2] - at.p[2]) < 1e-3, 'one undo did not put the point back: ' + JSON.stringify([at.p, undone]));
+  noErrors(p);
+});
+check('UX 1.13: Reset view (Home) in the view toolbar puts the editor view back', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  ok(await p.getAttribute('#bHome', 'data-tip') === 'Reset view (Home)', 'button tip: ' + await p.getAttribute('#bHome', 'data-tip'));
+  await p.click('#bHome'); await settle(p, 200);
+  const home = await p.evaluate(() => window.__shotref.editCamPos());
+  await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await settle(p, 200);
+  await p.click('#bHome'); await settle(p, 200);
+  const a = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(a.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'the button did not reset the view: ' + JSON.stringify([home, a]));
+  await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await blurAll(p); await settle(p, 200);
+  await p.keyboard.press('Home'); await settle(p, 200);
+  const b = await p.evaluate(() => window.__shotref.editCamPos());
+  ok(b.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'Home did not reset the view: ' + JSON.stringify([home, b]));
+  noErrors(p);
+});
+check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a move and a pose combine, poses that can\'t be done on the move are off', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; delete o.acts; o.opts.pose = 'stand'; S.changed(true, true); S.select(o.id); S.setT(0); return o.id; });
+  await settle(p, 300);
+  const panel = () => p.evaluate(() => ({ heads: [...document.querySelectorAll('#props .posehead')].map(x => x.textContent), grids: [...document.querySelectorAll('#props .posehead + .posegrid')].map(g => [...g.querySelectorAll('button')].map(b => b.textContent)), on: [...document.querySelectorAll('#props .posegrid button.on')].map(b => b.textContent), off: [...document.querySelectorAll('#props .posegrid button:disabled')].map(b => b.textContent), tags: document.querySelectorAll('#props .posegrid i').length, heights: [...new Set([...document.querySelectorAll('#props .posehead + .posegrid button')].map(b => Math.round(b.getBoundingClientRect().height)))] }));
+  let s = await panel();
+  ok(JSON.stringify(s.heads) === '["Moves","Poses"]' && JSON.stringify(s.grids[0]) === '["In place","Walk","Run"]', 'sections: ' + JSON.stringify(s));
+  ok(!s.grids[1].some(t => /^(Walk|Run)/.test(t)) && s.grids[1][0] === 'Relaxed' && s.grids[1].includes('Carry') && s.tags === 0 && s.heights.length === 1, 'poses: ' + JSON.stringify(s));
+  ok(JSON.stringify(s.on) === '["In place","Relaxed"]' && !s.off.length, 'in place: ' + JSON.stringify(s));
+  const pose = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).opts.pose, id);
+  const click = t => p.evaluate(t => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === t).click(), t);
+  await click('Walk'); await settle(p, 200);
+  s = await panel();
+  ok(await pose() === 'walk' && JSON.stringify(s.on) === '["Walk","Relaxed"]' && JSON.stringify(s.off) === '["Sit","Crouch","Drive","Duck"]', 'Walk: ' + JSON.stringify(s));
+  await click('Wave'); await settle(p, 200);
+  ok(await pose() === 'walk+wave' && JSON.stringify((await panel()).on) === '["Walk","Wave"]', 'Walk and Wave: ' + await pose());
+  /* the arms wave over the walk; the legs walk */
+  const rig = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); S.applyAll(1.2); const w = S.rig(id); o.opts.pose = 'walk'; S.changed(true, true); S.applyAll(1.2); const g = S.rig(id); return { w, g }; }, id);
+  ok(Math.abs(rig.w.rSh[2] - rig.g.rSh[2]) > 0.5 && Math.abs(rig.w.lHip[0] - rig.g.lHip[0]) < 1e-3, 'Walk and Wave: the arm waves over the walking legs: ' + JSON.stringify(rig));
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; o.keys = []; S.changed(true, true); }, id); await settle(p, 200);
+  await click('Run'); await settle(p, 200);
+  ok(await pose() === 'run+wave', 'Run keeps the pose: ' + await pose());
+  await click('Carry'); await settle(p, 200); await click('Walk'); await settle(p, 200);
+  ok(await pose() === 'walkcarry', 'Walk and Carry is the old Walk carrying: ' + await pose());
+  await click('In place'); await settle(p, 200);
+  ok(await pose() === 'carry' && JSON.stringify((await panel()).on) === '["In place","Carry"]', 'In place keeps the pose: ' + await pose());
+  /* the prompt says what they do on the move */
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; o.opts.pose = 'phone'; S.drawPath(id, [[c[0], c[2] + 3]], false, 'new'); }, id);
+  ok(await pose() === 'walkphone', 'a walk drawn for someone on the phone: ' + await pose());
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+point'; S.changed(true, true); }, id);
+  const t = await p.evaluate(() => window.__shotref.promptText());
+  ok(/walks [^.]*, pointing/.test(t) && !/walk\+point/.test(t), 'the prompt words: ' + t);
+  noErrors(p);
+});
+
+
+/* ======================= UX 1.13 batch 2: first run, the guide, Follow a person, the Scene panel, Help, the still timeline ======================= */
+/* the tour corners frame this element (6 px margin, see src/tour.js PAD) */
+const framed = (p, sel) => p.evaluate(s => {
+  const es = [].concat(s).map(x => document.querySelector(x)), c = document.querySelector('.tour-corners'); if (es.some(e => !e) || !c) return false;
+  const rs = es.map(e => e.getBoundingClientRect()), a = { left: Math.min(...rs.map(r => r.left)), right: Math.max(...rs.map(r => r.right)), top: Math.min(...rs.map(r => r.top)), bottom: Math.max(...rs.map(r => r.bottom)) }, b = c.getBoundingClientRect();
+  return Math.abs(b.left - (a.left - 6)) < 3 && Math.abs(b.right - (a.right + 6)) < 3 && Math.abs(b.top - (a.top - 6)) < 3 && Math.abs(b.bottom - (a.bottom + 6)) < 3;
+}, sel);
+const tourBits = p => p.evaluate(() => {
+  const vis = s => { const e = document.querySelector(s); return !!e && !e.hidden && e.offsetWidth > 0; };
+  const h = window.__shotref.tour.current();
+  return { id: h && h.stop.id, text: (document.querySelector('.tour-text') || {}).textContent, count: (document.querySelector('.tour-count') || {}).textContent, next: vis('#tourNext'), back: vis('#tourBack'), end: vis('#tourEnd'), endText: (document.querySelector('#tourEnd') || {}).textContent, title: vis('.tour-title') };
+});
+
+check('UX 1.13: the first run shows only the start screen; picking a set starts the 3-step guide', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mStart'); await settle(p, 1200);
+  const t = await p.evaluate(() => ({
+    open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), tourBox: !!document.querySelector('#mTour'),
+    h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').textContent, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
+    links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stLater').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
+    cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
+  ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
+  ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
+  ok(t.links.join() === 'Watch a 30-second demo first,Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
+  await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
+  const g = await tourBits(p);
+  ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
+  ok(g.end && g.endText === 'Skip' && !g.next && !g.back && !g.title, 'the guide shows only Skip: ' + JSON.stringify(g));
+  /* Esc ends it; a reload shows nothing again */
+  await p.keyboard.press('Escape'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'Esc did not end the guide');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1000);
+  ok(!(await isOpen(p, 'mStart')) && await p.evaluate(() => !window.__shotref.tour.active()), 'the start screen or the guide came back after a reload');
+  noPageErrors(p);
+}, { serial: true });
+
+check('UX 1.13: closing the first-run start screen with × starts the guide; Skip ends it; Open a project starts none', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true });
+  const p = await fc.open();
+  await waitOpen(p, 'mStart');
+  await p.click('#mStart .x'); await settle(p, 300);
+  ok((await tourBits(p)).id === 'g-add', 'no guide after ×');
+  await p.click('#tourEnd'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && !document.querySelector('#tour')), 'Skip left the guide');
+  const q = await (await freshContext({ firstLaunch: true })).open();
+  await waitOpen(q, 'mStart');
+  await q.evaluate(() => { window.showOpenFilePicker = undefined; document.querySelector('#fOpen').click = () => { window.__picked = true; }; });
+  await q.click('#stOpen'); await settle(q, 300);
+  ok(await q.evaluate(() => window.__picked === true), 'Open a project did not ask for a file');
+  ok(!(await isOpen(q, 'mStart')) && await q.evaluate(() => !window.__shotref.tour.active()), 'Open a project left the start screen or started the guide');
+  noPageErrors(p); noPageErrors(q);
+}, { serial: true });
+
+check('UX 1.13: the guide moves on as you do each step, through the real controls', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.newProject(); S.state.settings.duration = 1; S.changed(true, true); S.goStep('build'); });
+  await settle(p, 300);
+  await p.evaluate(() => window.__shotref.tour.guide()); await settle(p, 300);
+  ok((await tourBits(p)).id === 'g-add', 'the guide did not start');
+  /* 1: a person from the left, then the floor */
+  await p.click('#addArea .tile[data-body=man]'); await settle(p, 100);
+  const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.45, r.top + r.height * 0.6]; });
+  await p.mouse.click(vp[0], vp[1]);
+  await p.waitForFunction(() => window.__shotref.tour.current() && window.__shotref.tour.current().stop.id === 'g-move', null, { timeout: 3000 }).catch(() => { throw new Error('placing a person did not move the guide on'); });
+  await settle(p, 500); /* the corners travel for 350 ms */
+  let g = await tourBits(p);
+  ok(g.text === 'Click 2 Frame, then pick a camera move.' && g.count === '2 of 3', 'step 2: ' + JSON.stringify(g));
+  ok(await framed(p, '#stepSeg [data-step=frame]'), 'step 2 does not point at 2 Frame');
+  /* in Frame with the person selected the moves are not on screen: it points at 2 Frame, which brings them */
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); S.goStep('frame'); S.select(o.id); }); await settle(p, 600);
+  ok(await p.evaluate(() => !document.querySelector('#right .movegrid')) && await framed(p, '#stepSeg [data-step=frame]'), 'step 2 with the moves off screen does not point at 2 Frame');
+  await p.click('#stepSeg [data-step=frame]'); await settle(p, 700);
+  ok(await framed(p, '#right .movegrid'), 'after 2 Frame, step 2 does not point at the camera moves');
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click();
+  await p.waitForFunction(() => window.__shotref.tour.current() && window.__shotref.tour.current().stop.id === 'g-export', null, { timeout: 3000 }).catch(() => { throw new Error('a camera move did not move the guide on'); });
+  await settle(p, 500);
+  g = await tourBits(p);
+  ok(g.text === 'Click 3 Export, then Export video.' && g.count === '3 of 3', 'step 3: ' + JSON.stringify(g));
+  ok(await framed(p, '#bExport'), 'step 3 does not point at 3 Export');
+  await p.click('#bExport'); await settle(p, 700);
+  ok(await framed(p, '#xoVideo'), 'after 3 Export, step 3 does not point at Export video');
+  await p.click('#xoVideo'); await settle(p, 300);
+  ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden') && (!window.__shotref.tour.active() || getComputedStyle(document.querySelector('#tour')).visibility === 'hidden')), 'the guide is drawn over the export window');
+  await p.waitForFunction(() => !window.__shotref.tour.exporting(), null, { timeout: 60000 });
+  await settle(p, 300);
+  await p.evaluate(() => document.querySelectorAll('#mExport [data-close]').forEach(b => { if (b.offsetWidth) b.click(); }));
+  await p.waitForFunction(() => !window.__shotref.tour.active(), null, { timeout: 3000 }).catch(() => { throw new Error('the guide did not finish after the export'); });
+  await p.waitForFunction(() => /That's your first reference clip\. The full tour is in Help\./.test(document.querySelector('#toast').textContent), null, { timeout: 3000 }).catch(() => { throw new Error('no closing message'); });
+  noErrors(p);
+}, { timeout: 90000 });
+
+check('UX 1.13: Follow a person in Camera moves sets Keep in frame and Move with them; Static stops it; the info line says Following', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.addObject('person', null, false, [1.5, 0, 0]); S.state.camera.keys = []; S.state.camera.lookAtId = null; S.state.camera.follow = false; S.state.camera.mount = null; S.changed(true, true); S.goStep('frame'); });
+  await settle(p, 400);
+  const row = await p.evaluate(() => { const g = document.querySelector('#right .movegrid'), r = g && g.querySelector('[data-role=follow-row]'); return r ? { idx: [...g.children].indexOf(r), first: g.children[0].textContent, label: r.querySelector('button').textContent, opts: [...r.querySelectorAll('option')].map(o => o.textContent) } : null; });
+  ok(row && row.idx === 1 && /Static/.test(row.first) && /Follow a person$/.test(row.label) && row.opts.length >= 2, 'the row under Static: ' + JSON.stringify(row));
+  const who = await p.evaluate(() => { const S = window.__shotref, ps = S.state.objects.filter(o => o.type === 'person'); return { id: ps[1].id, name: ps[1].name }; });
+  await p.selectOption('#right [data-role=follow-who]', who.id);
+  ok(await p.evaluate(() => !window.__shotref.state.camera.follow), 'picking from the list alone started following');
+  const before = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
+  await p.locator('#right [data-role=follow-row] button').click(); await settle(p, 300);
+  let c = await p.evaluate(() => { const c = window.__shotref.state.camera; return { look: c.lookAtId, follow: c.follow, keys: c.keys.length, on: document.querySelector('#right [data-role=follow-row] button').classList.contains('on'), info: document.querySelector('#hud .shotdesc').textContent }; });
+  ok(c.look === who.id && c.follow === true && c.on, 'Follow a person did not follow: ' + JSON.stringify(c));
+  ok(c.info.endsWith('Following ' + who.name), 'info line: ' + c.info);
+  const after = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
+  ok(after.every((v, i) => Math.abs(v - before[i]) < 1e-3), 'the camera jumped: ' + JSON.stringify([before, after]));
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 300);
+  c = await p.evaluate(() => ({ follow: window.__shotref.state.camera.follow, info: document.querySelector('#hud .shotdesc').textContent }));
+  ok(c.follow && c.info.endsWith('Following ' + who.name + ' · dolly in'), 'a move on top: ' + JSON.stringify(c));
+  const k0 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
+  await p.locator('#right [data-role=follow-row] button').click(); await settle(p, 300);
+  const k1 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
+  ok(k1.keys === k0.keys && k1.undo === k0.undo && k1.at === k0.at, 'a second Follow click changed the move or made an undo step');
+  /* the Shot tab says the same in its words */
+  await p.locator('#right .tabs button', { hasText: 'Shot' }).click(); await settle(p, 300);
+  const labels = await p.evaluate(() => [...document.querySelectorAll('#props label')].map(l => l.textContent));
+  ok(labels.includes('Keep in frame') && labels.includes('Move with them') && !labels.includes('Look at') && !labels.includes('Follow subject'), 'Shot tab labels: ' + labels.join(' | '));
+  ok(await p.evaluate(() => ![...document.querySelectorAll('#props button')].some(b => b.textContent === 'Back to editor')), 'Back to editor is still in the Shot camera card');
+  await p.locator('#right .tabs button', { hasText: 'Move' }).click(); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setT(0.4)); await settle(p, 100);
+  const at = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
+  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300);
+  c = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return { follow: c.follow, keys: c.keys.length, p: S.evalCam(S.T).p, p2: S.evalCam(S.T + 1).p, info: document.querySelector('#hud .shotdesc').textContent }; });
+  ok(!c.follow && c.keys === 0 && !/Following/.test(c.info), 'Static did not stop following: ' + JSON.stringify(c));
+  /* an unfollowed zoom stopped half way keeps the half-way framing */
+  await p.evaluate(() => { const S = window.__shotref; S.applyMove('zoomIn'); S.setT(S.state.settings.duration / 2); });
+  const mid = await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); return { p: e.p, f: e.f }; });
+  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300);
+  const st2 = await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); return { p: e.p, f: e.f }; });
+  ok(Math.abs(st2.f - mid.f) < 0.01 && st2.p.every((v, i) => Math.abs(v - mid.p[i]) < 1e-3), 'Static jumped back to the start framing: ' + JSON.stringify([mid, st2]));
+  ok(c.p.every((v, i) => Math.abs(v - at[i]) < 1e-3) && c.p2.every((v, i) => Math.abs(v - at[i]) < 1e-3), 'Static did not keep the camera where it was: ' + JSON.stringify([at, c.p, c.p2]));
+  noErrors(p);
+});
+
+check('UX 1.13: Follow a person is not offered while the camera is mounted or with nobody on the stage', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.goStep('frame'); S.mountCamera(S.state.objects.find(o => o.type === 'person').id); });
+  await settle(p, 400);
+  ok(await p.evaluate(() => !document.querySelector('#right [data-role=follow-row]') && !!document.querySelector('#right .movegrid')), 'the row shows on a mounted camera');
+  await p.evaluate(() => { const S = window.__shotref; S.mountCamera(null); S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.changed(true, true); });
+  await settle(p, 400);
+  ok(await p.evaluate(() => !document.querySelector('#right [data-role=follow-row]') && !!document.querySelector('#right .movegrid')), 'the row shows with nobody on the stage');
+  noErrors(p);
+});
+
+check('UX 1.13: nothing selected leads with a hint and Scene look; More folds the sky, clouds, ground and sun', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('sceneMore', false); S.goStep('build'); S.select(null); });
+  await settle(p, 400);
+  const look = () => p.evaluate(() => ({ heads: [...document.querySelectorAll('#props .sec > h3')].map(h => h.firstChild.textContent.trim()), hint: (document.querySelector('#props p.hint') || {}).textContent,
+    tiles: document.querySelectorAll('#props .sec:nth-of-type(2) .pictiles button').length, more: (document.querySelector('#props [data-role=scene-more]') || {}).textContent, exp: (document.querySelector('#props [data-role=scene-more]') || { getAttribute: () => null }).getAttribute('aria-expanded') }));
+  let s = await look();
+  ok(s.heads[0] === 'Nothing selected' && s.heads[1] === 'Scene look' && s.hint === 'Click a person or prop to change it. Add more from the left.', 'the panel order: ' + JSON.stringify(s));
+  ok(s.more === 'More: sky, clouds, ground and sun▸' && s.exp === 'false' && !s.heads.some(h => /Sky|Sun|Ground/.test(h)), 'folded: ' + JSON.stringify(s));
+  ok(await p.evaluate(() => { const b = document.querySelector('#props .pictiles button'); const r = b.querySelector('img,canvas,span') ? b.getBoundingClientRect() : null; return !!r; }), 'no preset tiles');
+  await p.click('#props [data-role=scene-more]'); await settle(p, 300);
+  s = await look();
+  ok(s.exp === 'true' && s.heads.some(h => /Sky/.test(h)) && s.heads.some(h => /Sun/.test(h)), 'More did not open the controls: ' + JSON.stringify(s));
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  ok((await look()).exp === 'true', 'More did not stay open');
+  noErrors(p);
+});
+
+check('UX 1.13: a camera move or a key does not open the tracks; a project with keys opens with them', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.newProject(); S.addObject('box'); S.changed(true, true); S.goStep('frame'); });
+  await settle(p, 500);
+  const geo = () => p.evaluate(() => ({ open: window.__shotref.tour.tracksOpen(), closed: document.querySelector('#tl').classList.contains('closed'), vp: Math.round(document.querySelector('#vp').getBoundingClientRect().bottom), play: Math.round(document.querySelector('#bPlay').getBoundingClientRect().top) }));
+  const a = await geo();
+  ok(!a.open && a.closed, 'a new scene opened with tracks: ' + JSON.stringify(a));
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 500);
+  const b = await geo();
+  ok(!b.open && b.closed && b.vp === a.vp && b.play === a.play, 'the camera move moved the screen: ' + JSON.stringify([a, b]));
+  const st = await stateOf(p);
+  await openFile(p, 'keys.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} })); await settle(p, 600);
+  ok((await geo()).open, 'tracks closed after opening a project with keys');
+  await p.click('#bTracks'); await settle(p, 300);
+  ok(!(await geo()).open, 'Tracks did not close them by hand');
+  await p.locator('#right .movegrid button', { hasText: 'Dolly out' }).click().catch(() => {}); await settle(p, 300);
+  ok(!(await geo()).open, 'a move opened the tracks the user closed');
+  noErrors(p);
+});
+
+check('UX 1.13: Help opens on How do I…; Show me switches to the right place and points at the real control', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await gearCmd(p, 'help');
+  const h = await p.evaluate(() => ({ title: document.querySelector('#mHelpT').textContent, tabs: [...document.querySelectorAll('#helpTabs button')].map(b => b.textContent), on: document.querySelector('#helpTabs .on').textContent,
+    rows: [...document.querySelectorAll('#howList .howrow')].map(r => r.querySelector('span').textContent + '|' + r.querySelector('button').textContent), how: !document.querySelector('#helpHow').hidden }));
+  ok(h.title === 'Help' && h.tabs.join() === 'How do I…,Shortcuts,Tour' && h.on === 'How do I…' && h.how, 'Help window: ' + JSON.stringify(h));
+  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Take a picture of one moment', 'Export a video for the AI model', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
+  await p.click('#htTour'); await settle(p, 100);
+  ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelectorAll('#helpQuick ol.steps li').length === 7 && document.querySelector('#helpTourQuick').offsetWidth > 0), 'the Tour tab has no tour button or Quick start steps');
+  const show = async (k, sel, what) => {
+    await p.evaluate(() => window.__shotref.tour.openHelp()); await waitOpen(p, 'mHelp');
+    await p.click('#howList [data-how=' + k + ']'); await settle(p, 500);
+    ok(!(await isOpen(p, 'mHelp')), k + ': Help stayed open');
+    const t = await tourBits(p);
+    ok(t.id === 'show-' + k && !t.next && !t.end && !t.back, k + ': not a pointer: ' + JSON.stringify(t));
+    ok(await framed(p, sel), k + ': does not point at ' + (what || sel));
+  };
+  await show('follow', '#right [data-role=follow-row]');
+  ok(await p.evaluate(() => window.__shotref.selected === 'camera'), 'follow: not on the camera');
+  /* the click that ends the pointer keeps its focus (the person list stays the focused control) */
+  await p.click('#right [data-role=follow-who]'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && document.activeElement && document.activeElement.dataset.role === 'follow-who'), 'the ending click lost its focus or did not end the pointer');
+  await p.keyboard.press('Escape'); await settle(p, 100);
+  /* a pointer is not a running tour: hover previews of the moves stay on */
+  await show('move', '#right .movegrid');
+  ok(await p.evaluate(() => !window.__shotref.tour.peekOff()), 'a Show me pointer turned the move previews off');
+  await p.mouse.click(5, 300); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active()), 'a click did not end the pointer');
+  await show('move', '#right .movegrid');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('lens', '#right [data-role=lens]');
+  ok(await p.evaluate(() => window.__shotref.getPref('camTab') === 'lens'), 'lens: not on the Lens tab');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('export', '#xoVideo');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('picture', '#modeSeg [data-mode=still]');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  await show('save', '#bFile');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  /* walk: the person's Draw walk path button; a click on it goes through and starts drawing */
+  await p.evaluate(() => { const S = window.__shotref; S.goStep('build'); S.select(null); });
+  await show('walk', '#right [data-role=walk-draw]');
+  const sel = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === S.selected); return o && o.type; });
+  ok(sel === 'person', 'walk: no person selected: ' + sel);
+  await p.click('#right [data-role=walk-draw]'); await settle(p, 200);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && window.__shotref.tour.pathMode()), 'the click on Draw walk path did not reach it');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  /* the person already selected with Move & face folded: Show me opens it, and it stays open after the panel is rebuilt */
+  await p.evaluate(() => { const h = [...document.querySelectorAll('#right .sec > h3')].find(x => x.firstChild && x.firstChild.textContent.trim() === 'Move & face'); if (h && !h.parentNode.classList.contains('closed')) h.click(); });
+  await settle(p, 200);
+  ok(await p.evaluate(() => !document.querySelector('#right [data-role=walk-draw]') || !document.querySelector('#right [data-role=walk-draw]').offsetWidth), 'could not fold Move & face');
+  await show('walk', '#right [data-role=walk-draw]');
+  await p.keyboard.press('Escape'); await settle(p, 150);
+  /* nobody on the stage: walk points at the person tiles */
+  await emptyStage(p); await settle(p, 200);
+  await show('walk', ['#left [data-body=man]', '#left [data-body=woman]', '#left [data-body=child]'], 'the person tiles');
+  await p.keyboard.press('Escape');
+  noErrors(p);
+});
+
+/* ======================= UX 1.13 batch 3a: export names, one home for settings, prompt, takes, pictures, undo, moves ======================= */
+const dlNames = p => p.evaluate(() => window.__dl.map(x => x.name));
+const waitDl = (p, n, ms = 60000) => p.waitForFunction(n => window.__dl.length >= n, n, { timeout: ms });
+
+check('UX 1.13 batch 3a: file names say the scene and shot ("Park meeting - Shot 1.mp4", " - Take 2" only with two takes, a picture\'s moment)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.meta = { ...(S.state.meta || {}), name: 'Park meeting' }; const s = S.state.settings; s.size = 1280; s.duration = 0.5; S.changed(true, true); S.setT(2.74); });
+  await p.click('#bExport'); await settle(p, 200);
+  await p.click('#xoPng'); await waitDl(p, 1);
+  await p.click('#xoPack'); await waitDl(p, 2);
+  await p.click('#xoVideo'); await waitDl(p, 3);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 }); await p.click('#exDoneBtn');
+  let n = await dlNames(p);
+  ok(n[0] === 'Park meeting - Shot 1 - 2.74s.png', 'picture: ' + n[0]);
+  ok(n[1] === 'Park meeting - Shot 1 - frames.zip', 'frame pack: ' + n[1]);
+  ok(n[2] === 'Park meeting - Shot 1.mp4', 'video: ' + n[2]);
+  const zipNames = await p.evaluate(() => { const d = window.__dl[1], b = atob(d.b64), out = []; for (let i = 0; i < b.length - 46; i++) if (b.charCodeAt(i) === 0x50 && b.charCodeAt(i + 1) === 0x4b && b.charCodeAt(i + 2) === 1 && b.charCodeAt(i + 3) === 2) { const l = b.charCodeAt(i + 28) | (b.charCodeAt(i + 29) << 8); out.push(decodeURIComponent(escape(b.slice(i + 46, i + 46 + l)))); } return out; });
+  ok(zipNames.join('|') === 'Park meeting - Shot 1 - 1-start.png|Park meeting - Shot 1 - 2-middle.png|Park meeting - Shot 1 - 3-end.png|Park meeting - Shot 1 - prompt.txt', 'in the zip: ' + zipNames.join('|'));
+  /* two takes: the take joins the name; two shots: Every shot names each video by its shot */
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.newShot(); S.changed(true, true); }); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.select('export')); await settle(p, 300);
+  await p.click('#xoAll'); await waitDl(p, 5, 90000);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 30000 }); await p.click('#exDoneBtn');
+  n = await dlNames(p);
+  ok(n.slice(3).sort().join('|') === 'Park meeting - Shot 1 - Take 2.mp4|Park meeting - Shot 2 - Take 2.mp4', 'every shot with two takes: ' + n.slice(3).join('|'));
+  noErrors(p);
+}, { timeout: 150000 });
+
+check('UX 1.13 batch 3a: "Video saved" has no Show in folder in a browser and still says Downloads', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await startExport(p, 320, 0.5);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 40000 });
+  const r = await p.evaluate(() => ({ where: document.querySelector('#exWhere').textContent, show: !!document.querySelector('#exShow').getClientRects().length }));
+  ok(r.where === 'Look in your Downloads folder.' && !r.show, 'browser finish: ' + JSON.stringify(r));
+  await p.click('#exDoneBtn');
+  await p.click('#xoPng'); await waitDl(p, 2);
+  await settle(p, 200);
+  ok(!(await p.evaluate(() => document.querySelectorAll('#toast button').length)), 'the saved-file message has a button in a browser');
+  noErrors(p);
+}, { timeout: 80000 });
+
+check('UX 1.13 batch 3a: the prompt places two people in one third against each other and says who leaves or enters, and roughly when', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  const t1 = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera; S.state.objects.length = 0; c.lookAtId = null;
+    const a = S.addObject('person', null, false, [-0.3, 0, 0]), b = S.addObject('person', null, false, [0.3, 0, 0]);
+    b.name = 'Woman 1'; b.opts.body = 'woman'; b.color = '#c0392b'; a.color = '#2e6fd8'; a.r = [0, 0, 0]; S.changed(true, true);
+    return S.promptText();
+  });
+  ok(/A man in an? [a-z ]+ top and a woman in an? [a-z ]+ top stand near the centre of frame, the man on the left/.test(t1), 'pair: ' + t1);
+  ok(!/stands in the centre of frame/.test(t1), 'the pair is still two sentences: ' + t1);
+  const t2 = await p.evaluate(() => {
+    const S = window.__shotref, [a, b] = S.state.objects;
+    a.keys = [{ t: 0, p: [0, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }, { t: 4, p: [-9, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }]; a.opts.pose = 'walk';
+    b.keys = [{ t: 0, p: [9, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }, { t: 4, p: [0.5, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }]; b.opts.pose = 'walk';
+    S.state.settings.duration = 5; S.changed(true, true);
+    return S.promptText();
+  });
+  ok(/The man walks out of frame on the left at about \d+(\.5)? s\./.test(t2), 'leaves: ' + t2);
+  ok(/A woman in an? [a-z ]+ top enters from the right at about \d+(\.5)? s/.test(t2), 'enters: ' + t2);
+  ok(!/, out of frame|, into frame/.test(t2), 'the walk still says into or out of frame as well: ' + t2);
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: the Take menu explains takes in one line; New take says "Now on Take 2, a copy of Take 1."', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.click('#bTake'); await settle(p, 150);
+  const m = await p.evaluate(() => ({ head: document.querySelector('#ctxMenu .head').textContent, note: (document.querySelector('#ctxMenu .mnote') || {}).textContent }));
+  ok(m.head === 'Takes' && m.note === 'Each take is a full copy of the scene and its shots.', 'menu header: ' + JSON.stringify(m));
+  await p.click('#ctxMenu [data-cmd=newtake]'); await settle(p, 200);
+  ok(await toastText(p) === 'Now on Take 2, a copy of Take 1.', 'toast: ' + await toastText(p));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: Delete and Clear move messages have Undo; the undo says "Undo: clear camera move"', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 200);
+  const n0 = await p.evaluate(() => window.__shotref.state.objects.length);
+  await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 250);
+  const d = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent), n: window.__shotref.state.objects.length }));
+  ok(d.text === 'Man 1 deleted' && d.btns.join() === 'Undo' && d.n === n0 - 1, 'delete message: ' + JSON.stringify(d));
+  await p.click('#toast button'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) === n0, 'Undo in the message did not bring Man 1 back');
+  /* Clear move */
+  await p.evaluate(() => { window.__shotref.applyMove('dollyIn'); window.__shotref.select('camera'); }); await settle(p, 300);
+  await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent.trim() === 'Clear move'); b.click(); }); await settle(p, 250);
+  const c = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent), keys: window.__shotref.state.camera.keys.length }));
+  ok(c.text === 'Camera move cleared' && c.btns.join() === 'Undo' && c.keys === 0, 'clear message: ' + JSON.stringify(c));
+  await p.click('#toast button'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 2 && await toastText(p) === 'Undo: clear camera move', 'undo of Clear move: ' + await toastText(p));
+  /* an Undo button whose step is no longer the latest does nothing */
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 200);
+  ok(await p.evaluate(() => { window.__staleUndo = document.querySelector('#toast button'); return !!window.__staleUndo; }), 'no Undo button after the second delete');
+  await p.evaluate(() => { window.__shotref.addObject('box'); }); await settle(p, 200);
+  const before = await p.evaluate(() => window.__shotref.state.objects.length);
+  await p.evaluate(() => window.__staleUndo.click()); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) === before, 'a stale Undo button undid a later step');
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: a camera move over another says which it replaced, only when there was one', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  await p.evaluate(() => window.__shotref.applyMove('orbitL')); await settle(p, 150);
+  ok(await toastText(p) === 'Orbit left added. Press Space to play.', 'first move: ' + await toastText(p));
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 150);
+  ok(await toastText(p) === 'Dolly in replaced Orbit left. Press Space to play.', 'second move: ' + await toastText(p));
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 150);
+  ok(await toastText(p) === 'Dolly in added. Press Space to play.', 'the same move again: ' + await toastText(p));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a: Still tiles show the moment and an always-visible Save; the Moment slider moves the playhead and never edits the scene', async ({ open }) => {
+  const p = await open(); await promptScene(p);
+  await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.state.meta = { ...(S.state.meta || {}), name: 'Park meeting' }; S.changed(true, true); S.still.set(true); S.setView('editor'); }); await settle(p, 300);
+  const sl = await p.evaluate(() => ({ shown: document.querySelector('#stillMoment').getClientRects().length > 0, label: document.querySelector('#stillMoment .lbl').textContent }));
+  ok(sl.shown && sl.label === 'Moment', 'the Moment slider is not shown for an animated set: ' + JSON.stringify(sl));
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state)), h0 = await p.evaluate(() => window.__shotref.history.length);
+  await p.evaluate(() => { const r = document.querySelector('#momentRange'); r.value = String(Math.round(2.75 * window.__shotref.state.settings.fps)); r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 250);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - 2.75) < 0.05 && await p.evaluate(() => document.querySelector('#momentTxt').textContent) === '0:02.75', 'the slider did not move the playhead: ' + await p.evaluate(() => [window.__shotref.T, document.querySelector('#momentTxt').textContent]));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === before && await p.evaluate(() => window.__shotref.history.length) === h0, 'the Moment slider edited the scene or made an undo step');
+  await p.click('#stripTake'); await settle(p, 300);
+  const t = await p.evaluate(() => { const el = document.querySelector('#stripTiles .ftile'), sv = el.querySelector('.save'); return { when: el.querySelector('.when').textContent, op: getComputedStyle(sv).opacity, vis: sv.getClientRects().length > 0, tip: sv.dataset.tip || sv.title }; });
+  ok(t.when === '0:02.75' && t.vis && t.op === '1' && t.tip === 'Save picture', 'tile: ' + JSON.stringify(t));
+  await p.click('#stripTiles .ftile .save'); await waitDl(p, 1);
+  ok((await dlNames(p))[0] === 'Park meeting - Shot 1 - 2.75s.png', 'picture name: ' + (await dlNames(p))[0]);
+  /* the toast's Save saves the picture too */
+  await p.click('#stripTake'); await settle(p, 200);
+  ok(await p.evaluate(() => document.querySelector('#toast').firstChild.textContent) === 'Picture 2 added', 'toast: ' + await toastText(p));
+  await p.click('#toast button'); await waitDl(p, 2);
+  ok((await dlNames(p))[1] === 'Park meeting - Shot 1 - 2.75s - Picture 2.png', 'two pictures at one moment: ' + (await dlNames(p))[1]);
+  /* the slider reaches the last frame, and undo after an edit comes back to the moment the user left */
+  const slide = v => p.evaluate(v => { const r = document.querySelector('#momentRange'); r.value = v === 'max' ? r.max : v; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }, v);
+  await slide('max'); await settle(p, 200);
+  const endT = await p.evaluate(() => { const S = window.__shotref; const st = S.state.settings; return [S.T, (Math.max(2, Math.round(st.duration * st.fps)) - 1) / st.fps]; });
+  ok(Math.abs(endT[0] - endT[1]) < 1e-6, 'the slider stops short of the last frame: ' + JSON.stringify(endT));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].base.p[0] += 1; S.changed(true, true); S.undo(); }); await settle(p, 200);
+  ok(Math.abs(await p.evaluate(() => window.__shotref.T) - endT[1]) < 1e-6, 'undo moved the Moment away from where the user left it: ' + await p.evaluate(() => window.__shotref.T));
+  /* a set that never changes over time has no slider */
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.state.camera.keys = []; S.changed(true, true); S.still.set(true); }); await settle(p, 300);
+  ok(!(await p.evaluate(() => document.querySelector('#stillMoment').getClientRects().length)), 'the Moment slider shows for a set that never changes');
+  noErrors(p);
+}, { timeout: 60000 });
+
+check('UX 1.13 batch 3b: long names end in "…" on 3D labels and in the top bar, with the full name on hover', async ({ open }) => {
+  const p = await open(); await p.waitForTimeout(400);
+  const long = 'Detective Inspector Margaret Featherstonehaugh-Wolstenholme';
+  const id = await idOfType(p, 'person');
+  await p.evaluate(([i, n]) => { const S = window.__shotref; S.state.objects.find(o => o.id === i).name = n; S.changed(true, true); S.setView('editor'); }, [id, long]);
+  await p.fill('#projName', long + ' at the docks'); await p.press('#projName', 'Enter');
+  await settle(p, 400);
+  const l = await p.evaluate(n => { const el = [...document.querySelectorAll('#labels .lbl3d')].find(e => e.textContent === n); if (!el) return null; const cs = getComputedStyle(el);
+    return { cut: el.classList.contains('cut'), title: el.title, w: el.offsetWidth, ell: cs.textOverflow, pe: cs.pointerEvents }; }, long);
+  ok(l && l.cut && l.title === long && l.w <= 182 && l.ell === 'ellipsis' && l.pe === 'none', '3D label: ' + JSON.stringify(l));
+  /* the pointer over the cut label shows the full name (the view's tooltip); the view still gets the pointer there */
+  const box = await p.locator('#labels .lbl3d.cut').boundingBox();
+  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await settle(p, 100);
+  const under = await p.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return { id: e && e.id, tip: document.querySelector('#c').title }; }, [box.x + box.width / 2, box.y + box.height / 2]);
+  ok(under.id === 'c' && under.tip === long, 'over the cut label: ' + JSON.stringify(under));
+  await p.mouse.move(box.x + box.width / 2, box.y + 200); await settle(p, 100);
+  ok(!(await p.evaluate(() => document.querySelector('#c').title)), 'the tooltip stayed after the pointer left the label');
+  /* a short name is not cut and lets the pointer through */
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(o => o.id === i).name = 'Ann'; S.changed(true, true); }, id); await settle(p, 400);
+  const s2 = await p.evaluate(() => { const el = [...document.querySelectorAll('#labels .lbl3d')].find(e => e.textContent === 'Ann'); return el && { cut: el.classList.contains('cut'), title: el.title, pe: getComputedStyle(el).pointerEvents }; });
+  ok(s2 && !s2.cut && !s2.title && s2.pe === 'none', 'short label: ' + JSON.stringify(s2));
+  /* the top bar */
+  await p.hover('#projName');
+  const tb = await p.evaluate(() => { const e = document.querySelector('#projName'); return { title: e.title, val: e.value, ell: getComputedStyle(e).textOverflow, over: e.scrollWidth > e.clientWidth }; });
+  ok(tb.over && tb.ell === 'ellipsis' && tb.title === long + ' at the docks', 'top bar: ' + JSON.stringify(tb));
+  await p.fill('#projName', 'Cafe'); await p.press('#projName', 'Enter'); await settle(p, 300);
+  await p.mouse.move(5, 5); await p.hover('#projName');
+  ok(await p.getAttribute('#projName', 'title') === 'Rename', 'a short name keeps the Rename tip: ' + await p.getAttribute('#projName', 'title'));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3b: the info line says "▶ Playing" while playing, never the red "● PLAY"', async ({ open }) => {
+  const p = await open(); await p.waitForTimeout(400);
+  await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.setView('camera'); }); await settle(p, 300);
+  await p.locator('#c').click({ position: { x: 300, y: 200 } }); await p.keyboard.press('Space'); await settle(p, 300);
+  const h = await p.evaluate(() => ({ text: document.querySelector('#hud').textContent, red: !!document.querySelector('#hud .rec'), play: (document.querySelector('#hud .playing') || {}).textContent }));
+  await p.keyboard.press('Space');
+  ok(h.play === '▶ Playing' && !/PLAY/.test(h.text) && !h.red, 'info line while playing: ' + JSON.stringify(h));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3b: a person\'s right-click menu says Look into the lens, Turn to the camera, Point the camera here', async ({ open }) => {
+  const p = await open(); await p.waitForTimeout(500);
+  const xy = await starterXY(p);
+  await p.mouse.click(...xy.person, { button: 'right' }); await p.waitForTimeout(200);
+  const labels = await menuLabels(p) || [];
+  await p.keyboard.press('Escape');
+  for (const l of ['Look into the lens', 'Turn to the camera', 'Point the camera here']) ok(labels.includes(l), 'missing "' + l + '": ' + JSON.stringify(labels));
+  ok(!labels.some(l => /^(Look at the camera|Face camera|Aim camera at this)$/.test(l)), 'old names left: ' + JSON.stringify(labels));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3b follow-ups: the gear menu says Help; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
+  const p = await open();
+  const items = await p.evaluate(() => { document.querySelector('#bMenu').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
+  await p.keyboard.press('Escape');
+  ok(items.includes('help=Help') && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
+  await gearCmd(p, 'help'); await settle(p, 200);
+  ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
+  /* a later start screen (File > New) has no step row */
+  await p.keyboard.press('Escape');
+  await menuCmd(p, '#bFile', 'new'); await settle(p, 300);
+  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden') && document.querySelector('#startSteps').hidden), 'File > New shows the step row');
+  const fc = await freshContext({ firstLaunch: true });
+  const q = await fc.open();
+  await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 });
+  const st = await q.evaluate(() => { const r = document.querySelector('#startSteps'); return { shown: !r.hidden && r.getClientRects().length > 0, text: [...r.children].map(c => c.textContent), afterLine: r.previousElementSibling && r.previousElementSibling.id }; });
+  ok(st.shown && JSON.stringify(st.text) === JSON.stringify(['1Build', '2Frame', '3Export']) && st.afterLine === 'mStartP', 'step row: ' + JSON.stringify(st));
+  noErrors(p);
+});
+
+check('UX 1.13 batch 3a follow-up fixes: every Still route names a set that never moves by picture number; same-named shots don\'t clash', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, St = S.still, out = {};
+    S.state.meta = { ...(S.state.meta || {}), name: 'Park meeting' }; S.changed(true, true);
+    St.set(true);
+    out.liveEmpty = St.fileName(null); /* nothing taken yet: the next number */
+    const a = St.take().id; out.liveInA = St.fileName(null); /* the live set is picture 1 */
+    S.state.objects[0].base.p[0] += 1; S.changed(true, true);
+    out.liveNew = St.fileName(null); /* changed since: the next number */
+    out.a = St.fileName(a);
+    St.set(false);
+    /* moving sets: two shots with the same name, a picture of each at the same moment */
+    S.applyMove('dollyIn'); S.newShot(false); S.applyMove('dollyIn');
+    for (const sh of S.state.shots) sh.name = 'Wide';
+    S.changed(true, true);
+    St.set(true); S.setT(0); const m2 = St.take().id; St.set(false);
+    S.switchShot(S.state.shots[0].id); St.set(true); S.setT(0); const m1 = St.take().id;
+    out.m1 = St.fileName(m1); out.m2 = St.fileName(m2); out.liveMoving = St.fileName(null);
+    St.set(false);
+    out.video = St.fileName(null);
+    return out;
+  });
+  ok(r.liveEmpty === 'Park meeting - Shot 1 - Picture 1.png', 'live set, nothing taken: ' + r.liveEmpty);
+  ok(r.liveInA === 'Park meeting - Shot 1 - Picture 1.png' && r.a === r.liveInA, 'live set in picture 1: ' + JSON.stringify(r));
+  ok(r.liveNew === 'Park meeting - Shot 1 - Picture 2.png', 'live set changed since: ' + r.liveNew);
+  ok(r.m1 !== r.m2 && / - 0\.00s - Picture \d+\.png$/.test(r.m1) && / - 0\.00s - Picture \d+\.png$/.test(r.m2), 'two moving pictures of same-named shots: ' + JSON.stringify([r.m1, r.m2]));
+  ok(/ - 0\.00s\.png$/.test(r.video), 'Video mode keeps the moment: ' + r.video);
+  noErrors(p);
+});
+
+/* ======================= UX 1.13 round end: whole-branch review fixes ======================= */
+check('UX 1.13 review fixes: a pose done on the move keeps playing after the walk, reads right in both prompts and after an action, stays off 0 s when the walk is moved, and the assistant can say walk+phone', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); delete o.acts; o.opts.pose = 'walk'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); return o.id; });
+  /* already walking, then waving: "then at 1.5 s waves", never "starts walking" again; back to a plain walk says nothing new */
+  const w1 = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.acts = [{ t: 1.5, pose: 'walk+wave' }]; S.changed(true, true); return S.promptText(); }, id);
+  ok(/then at 1\.5 s waves/.test(w1) && !/then at 1\.5 s starts walking/.test(w1), 'walk then wave: ' + w1);
+  const w2 = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; o.acts = [{ t: 2.5, pose: 'walk' }]; S.changed(true, true); return S.promptText(); }, id); /* (the walk is told by its middle, 1.5 s) */
+  ok(/walks [^.]*, waving/.test(w2) && !/then at 2\.5 s/.test(w2), 'wave then a plain walk: ' + w2);
+  /* the still prompt: walking, "…, waving"; stopped at the end, "waves" */
+  const st = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); delete o.acts; S.changed(true, true); S.still.set(true); S.setT(1); const a = S.still.prompt(null); S.setT(S.state.settings.duration - 0.1); const b = S.still.prompt(null); S.still.set(false); return { a, b }; }, id);
+  ok(/walks in [^.]*, waving/.test(st.a), 'still prompt, walking: ' + st.a);
+  ok(/ waves in /.test(st.b) && !/walks, waving/.test(st.b), 'still prompt, stopped: ' + st.b);
+  /* after the walk the wave goes on (the arm is not frozen) */
+  const arm = await p.evaluate(id => { const S = window.__shotref; S.applyAll(3.6); const a = S.rig(id).rEl; S.applyAll(3.75); const b = S.rig(id).rEl; return { a, b }; }, id); /* (Wave moves the forearm) */
+  ok(Math.hypot(arm.a[0] - arm.b[0], arm.a[1] - arm.b[1], arm.a[2] - arm.b[2]) > 0.05, 'the arm stopped waving after the walk: ' + JSON.stringify(arm));
+  /* Stretch to whole shot: an action at the walk's start moves with it but stays a frame in (0 s is the starting pose) */
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk'; o.keys = [{ t: 2, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [0, 0, 3], r: [0, 0, 0], s: [1, 1, 1] }]; o.acts = [{ t: 2, pose: 'walk+wave' }]; S.changed(true, true); S.setT(3); S.select(id); }, id);
+  await settle(p, 300);
+  await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent === 'Change'); if (b) b.click(); }); await settle(p, 200);
+  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Stretch to whole shot').click()); await settle(p, 200);
+  const acts = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { acts: o.acts, k0: o.keys[0].t, fps: S.state.settings.fps }; }, id);
+  ok(acts.k0 === 0 && acts.acts && acts.acts.length === 1 && acts.acts[0].t > 0 && acts.acts[0].t <= 1.01 / acts.fps, 'the action after Stretch: ' + JSON.stringify(acts));
+  /* the assistant: walk+phone and walk+carry are Walk on phone and Walk carrying */
+  const ai = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); delete o.acts; S.changed(true, true); const r = S.ai.run('add_action', { id: o.name, t: 1, pose: 'walk+phone' }); return { r: JSON.stringify(r).slice(0, 200), acts: o.acts }; }, id);
+  ok(ai.acts && ai.acts.length === 1 && ai.acts[0].pose === 'walkphone', 'walk+phone from the assistant: ' + JSON.stringify(ai));
+  noErrors(p);
+});
+check('UX 1.13 review fixes: Sit, Crouch, Drive and Duck are off during a walk and offered once it ends; walk to a chair, then sit, reads so in the prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects = S.state.objects.filter(x => x.type !== 'person' || x === S.state.objects.find(y => y.type === 'person'));
+    const o = S.state.objects.find(x => x.type === 'person'), ch = S.addObject('chair'); ch.base.p = [0, 0, 4.6]; ch.base.r = [0, 180, 0];
+    delete o.acts; o.opts.pose = 'walk'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2.5, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); S.select(o.id); S.setT(1); return o.id;
+  });
+  await settle(p, 300);
+  const off = () => p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].filter(b => b.disabled).map(b => b.textContent));
+  ok(JSON.stringify(await off()) === '["Sit","Crouch","Drive","Duck"]', 'during the walk: ' + JSON.stringify(await off()));
+  await p.evaluate(id => { const S = window.__shotref; S.setT(3); S.select(id); }, id); await settle(p, 300); /* (setT leaves the panel; a scrub by hand rebuilds it) */
+  ok(!(await off()).length, 'after the walk: ' + JSON.stringify(await off()));
+  await p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === 'Sit').click()); await settle(p, 300);
+  const r = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { acts: o.acts, pose: o.opts.pose, prompt: S.promptText() }; }, id);
+  ok(r.pose === 'walk' && r.acts && r.acts.length === 1 && r.acts[0].pose === 'sit' && Math.abs(r.acts[0].t - 3) < 0.05, 'Sit after the walk: ' + JSON.stringify(r.acts));
+  ok(/walks [^.]*, then at 3\.0 s sits down on the chair\./.test(r.prompt), 'the prompt: ' + r.prompt);
+  noErrors(p);
+});
+
+check('UX 1.13 Sol review fixes: Continue from here after sitting sets off again; a pose taken up mid-walk is not "waving" from the start; Look around keeps looking after the walk; Action speed for a move with an animated pose; Show me picks a grouped person alone', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => {
+    const S = window.__shotref; S.state.settings.duration = 10; S.state.objects = S.state.objects.filter(x => x.type !== 'person' || x === S.state.objects.find(y => y.type === 'person'));
+    const o = S.state.objects.find(x => x.type === 'person'), ch = S.addObject('chair'); ch.base.p = [0, 0, 4.6]; ch.base.r = [0, 180, 0];
+    delete o.acts; delete o.grp; o.opts.pose = 'walk'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2.5, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); S.setT(3); S.select(o.id); return o.id;
+  });
+  await settle(p, 300);
+  await p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === 'Sit').click()); await settle(p, 300);
+  const c = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id), seat = o.acts[0].at.p;
+    S.setT(4); S.drawPath(id, [[3, 7]], false, 'continue');
+    const at = S.evalObj(o, 6).p; return { acts: o.acts.map(a => a.pose + '@' + a.t), away: Math.hypot(at[0] - seat[0], at[2] - seat[2]) };
+  }, id);
+  ok(c.acts.join() === 'sit@3,walk@4' && c.away > 0.5, 'Continue from here after Sit: ' + JSON.stringify(c));
+  const w = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id);
+    o.opts.pose = 'walk'; o.acts = [{ t: 1, pose: 'walk+wave' }]; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true);
+    const later = S.promptText();
+    o.opts.pose = 'walk+wave'; delete o.acts; S.changed(true, true);
+    return { later, start: S.promptText() };
+  }, id);
+  ok(!/, waving/.test(w.later) && /then at 1\.0 s waves/.test(w.later), 'waving from 1 s: ' + w.later);
+  ok(/walks [^.]*, waving/.test(w.start), 'waving from the start: ' + w.start);
+  const look = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id);
+    o.opts.pose = 'walk+look'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1.5, p: [0, 0, 2], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true);
+    const at = t => { S.applyAll(t); return S.rig(id).neck[1]; }; return { a: at(4), b: at(5.5) };
+  }, id);
+  ok(Math.abs(look.a - look.b) > 0.1, 'Look around after the walk: ' + JSON.stringify(look));
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; S.changed(true, true); S.select(id); }, id); await settle(p, 300);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#props label, #props .lbl, #props span')].some(e => e.textContent.trim() === 'Action speed')), 'no Action speed for Walk + Wave on a path');
+  const note = await p.evaluate(id => JSON.stringify(window.__shotref.ai.run('change_items', { items: [{ id, action_speed: 1.5 }] })), id);
+  ok(!/none of their poses is animated/.test(note), 'the assistant: ' + note);
+  const sm = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id), ch = S.state.objects.find(x => x.type === 'chair');
+    o.grp = 'g1'; ch.grp = 'g1'; S.state.groups = { g1: { name: 'Group' } }; S.changed(true, true); S.select(ch.id);
+    S.tour.openHelp(); return true;
+  }, id);
+  await waitOpen(p, 'mHelp'); await p.click('#howList [data-how=walk]'); await settle(p, 500);
+  ok(sm && await framed(p, '#right [data-role=walk-draw]'), 'Show me for a grouped person: no Draw walk path button');
+  noErrors(p);
+});
+
+/* ---------------- the connector: another AI app builds here through the assistant's tools (src/ai/connector.js) ---------------- */
+const linkText = r => r.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
+check('connector: the tool list is the assistant\'s without remember and make_options, with finish, the guide switch and the read-only marks', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, t = S.ai.linkTools(), by = n => t.find(x => x.name === n);
+    return { names: t.map(x => x.name), ro: t.filter(x => x.readOnly).map(x => x.name).sort().join(), look: by('look_at_scene'), fin: by('finish'), guide: S.ai.linkGuide() };
+  });
+  ok(!r.names.includes('remember') && !r.names.includes('make_options') && r.names[r.names.length - 1] === 'finish' && r.names.includes('add_items'), 'the list: ' + r.names.join());
+  ok(r.ro === 'check_shot,get_prompt,look_at_scene,look_from_above,look_through_camera,suggest_angles,try_cameras', 'read-only: ' + r.ro);
+  ok(r.look.input_schema.properties.have_guide.type === 'boolean' && /first in every request/.test(r.look.description) && !/Each message from the person/.test(r.look.description), 'look_at_scene: ' + JSON.stringify(r.look).slice(0, 300));
+  ok(r.fin.input_schema.type === 'object' && /one undo step/.test(r.fin.description), 'finish: ' + JSON.stringify(r.fin));
+  ok(r.guide.startsWith('SHOTREF WORKING GUIDE') && /Working through the connector/.test(r.guide) && /The catalogue \(fixed\)/.test(r.guide) && /Making it look good/.test(r.guide), 'the guide: ' + r.guide.slice(0, 200));
+});
+check('connector: a turn starts with look_at_scene (guide first, left out with have_guide), builds, and finish makes it one undo step', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] });
+    const n0 = S.state.objects.length, h0 = S.history.at;
+    const early = await L.call('add_items', { items: [{ type: 'box', x: 0, z: 0 }] });
+    const a = await L.call('look_at_scene', {});
+    const busy = L.busy, pinned = S.ai.answerShot();
+    const b = await L.call('look_at_scene', { have_guide: true });
+    const c = await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    const d = await L.call('add_items', { items: [{ type: 'person', name: 'Karim', x: 1.2, z: 0 }] });
+    const steps = S.history.at - h0;
+    const none = await L.call('remember', { add: 'x' }), odd = await L.call('no_such_tool', {});
+    const shown = await L.call('finish', {}), openStill = L.busy; /* round 1: is it right? */
+    const look2 = await L.call('finish', {}); /* nothing to fix: on to the look, with no second copy of the same picture */
+    const f = await L.call('finish', {}); /* nothing to improve: the review ends */
+    const after = { busy: L.busy, pinned: S.ai.answerShot(), n: S.state.objects.length, step: S.history.at - h0, last: L.lastStep === S.ai.stepId() };
+    S.undo();
+    const again = await L.call('finish', {});
+    return { early, a, b, c, d, f, shown: shown.content.map(x => x.type).join(), openStill, look2: [look2.content.map(x => x.type).join(), look2.content.map(x => x.text || '').join('\n')], none, odd, again, busy, pinned, steps, after, n0, undone: S.state.objects.length };
+  });
+  ok(!r.early.ok && /Call look_at_scene first/.test(linkText(r.early)), 'a first call that is not a look is refused: ' + linkText(r.early));
+  ok(r.a.ok && linkText(r.a).startsWith('SHOTREF WORKING GUIDE') && /THE SCENE NOW\n/.test(linkText(r.a)), 'the first look carries the guide: ' + linkText(r.a).slice(0, 120));
+  ok(r.busy === true && r.pinned != null, 'a turn is open and holds its shot: ' + r.busy + ' ' + r.pinned);
+  ok(r.b.ok && !/SHOTREF WORKING GUIDE/.test(linkText(r.b)) && /Unchanged since the scene text you last saw/.test(linkText(r.b)), 'have_guide leaves the guide out: ' + linkText(r.b).slice(0, 160));
+  ok(r.c.ok && r.d.ok && r.steps === 2, 'each call that changes the scene is an undo step at once: ' + r.steps);
+  ok(!r.none.ok && /no tool "remember"/.test(linkText(r.none)) && !r.odd.ok, 'tools left out are refused: ' + linkText(r.none));
+  ok(/image/.test(r.shown) && r.openStill === true, 'the first finish shows the shot nobody looked at, and waits: ' + r.shown + ' ' + r.openStill);
+  ok(!/image/.test(r.look2[0]) && /Review round 2 of 4: does it look good/.test(r.look2[1]) && /Nothing has changed since the picture/.test(r.look2[1]), 'the look round of an unchanged still shot sends no second picture: ' + r.look2[0] + ' ' + r.look2[1].slice(0, 200));
+  ok(r.f.ok && /The review is done \(2 rounds\)/.test(linkText(r.f)) && /one undo step/.test(linkText(r.f)), 'finish: ' + linkText(r.f).slice(0, 300));
+  ok(r.after.busy === false && r.after.pinned == null && r.after.n === r.n0 + 2 && r.after.step === 1 && r.after.last, 'the turn is closed and is one step: ' + JSON.stringify(r.after));
+  ok(r.undone === r.n0, 'one Undo takes the whole turn back: ' + r.undone + ' of ' + r.n0);
+  ok(r.again.ok && /Nothing to finish/.test(linkText(r.again)), 'finish with no turn: ' + linkText(r.again));
+});
+check('connector: a look comes back as a picture, looks are limited per turn, and a new turn may look again', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] });
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    const looks = []; for (let i = 0; i < 5; i++) looks.push(await L.call('look_through_camera', {}));
+    const plan = await L.call('look_from_above', {});
+    await L.call('finish', {});
+    const next = await L.call('look_through_camera', {}); /* a new turn, soon after a look at the scene */
+    L.stop();
+    return { looks: looks.map(x => ({ ok: x.ok, kinds: x.content.map(b => b.type).join(), mime: (x.content.find(b => b.type === 'image') || {}).mimeType, size: ((x.content.find(b => b.type === 'image') || {}).data || '').length, text: x.content[0].text.slice(0, 90) })), plan: plan.content.map(b => b.type).join(), next: next.ok, busy: L.busy };
+  });
+  ok(r.looks.slice(0, 4).every(x => x.ok && x.kinds === 'text,image' && x.mime === 'image/jpeg' && x.size > 2000), 'four looks, each a picture in MCP\'s shape: ' + JSON.stringify(r.looks[0]));
+  ok(!r.looks[4].ok && /looked 4 times in this turn/.test(r.looks[4].text), 'the fifth is refused: ' + r.looks[4].text);
+  ok(/image/.test(r.plan), 'the plan from above is a picture too: ' + r.plan);
+  ok(r.next === true && r.busy === false, 'a new turn looks again, and stop() ends it: ' + JSON.stringify([r.next, r.busy]));
+}, { timeout: 120000 });
+check('connector: what the person changes between two calls is told with the next answer, and the turn\'s step stays its own', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] });
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'box', name: 'Crate', x: 2, z: 0 }] });
+    const quiet = await L.call('check_shot', {});
+    const o = S.addObject('person'); o.name = 'Hand made'; S.changed(true, true); /* the person adds someone by hand */
+    const told = await L.call('check_shot', {});
+    const once = await L.call('check_shot', {});
+    await L.call('finish', {}); await L.call('finish', {}); /* the two rounds of a shot that needs nothing */
+    const f = await L.call('finish', {});
+    return { quiet: quiet.content.map(b => b.text).join('\n'), told: told.content.map(b => b.text).join('\n'), once: once.content.map(b => b.text).join('\n'), f: f.content.map(b => b.text).join('\n'), last: L.lastStep };
+  });
+  ok(!/From ShotRef, not the person/.test(r.quiet), 'no note when nothing changed: ' + r.quiet.slice(0, 200));
+  ok(/\[From ShotRef, not the person\] The scene changed since your last call/.test(r.told) && /Hand made/.test(r.told), 'the hand edit is told: ' + r.told.slice(-300));
+  ok(!/The scene changed since your last call/.test(r.once), 'and told once: ' + r.once.slice(-200));
+  ok(r.last == null && /Ctrl\+Z in ShotRef steps back through it/.test(r.f), 'a step of the person\'s came between, so the turn is not one step: ' + r.f);
+});
+check('connector: finish lists only the problems the turn brought in, keeps the turn open for the fix, then says what is left', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref; let probs = ['An old problem.'];
+    const L = S.ai.linkWith({ idle: 0, check: () => probs.slice() });
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    await L.call('look_through_camera', {}); /* seen after the change: no final picture needed */
+    probs = ['An old problem.', 'Mona\'s head is cut off.'];
+    const first = await L.call('finish', {}), open1 = L.busy;
+    const look = await L.call('finish', {}); /* nothing fixed: the look round still names what is measured */
+    const second = await L.call('finish', {}), open2 = L.busy;
+    /* a turn that changed the shot after its last look gets the finished shot as a picture, once */
+    probs = ['An old problem.'];
+    await L.call('add_items', { items: [{ type: 'box', x: 1.5, z: 0.5 }] });
+    const third = await L.call('finish', {}), open3 = L.busy, h3 = S.history.at;
+    await L.call('change_items', { items: [{ id: 'Mona', x: 0.4 }] }); /* a fix after the picture: still the same turn */
+    await L.call('finish', {}); /* round 2 */
+    const fourth = await L.call('finish', {});
+    return { look: look.content.map(b => b.text || '').join('\n'), first: first.content.map(b => b.text || '').join('\n'), open1, second: second.content.map(b => b.text || '').join('\n'), open2, third: third.content.map(b => b.type).join(), thirdText: third.content.map(b => b.text || '').join('\n'), open3, fourth: fourth.content.map(b => b.text || '').join('\n'), open4: L.busy, oneStep: L.lastStep === S.ai.stepId() };
+  });
+  ok(/Review round 2 of 4/.test(r.look) && /still has these problems/.test(r.look) && /Mona's head is cut off/.test(r.look), 'the look round: ' + r.look.slice(0, 200));
+  ok(/Review round 1 of 4/.test(r.first) && /Mona's head is cut off/.test(r.first) && !/An old problem/.test(r.first) && /call finish again/.test(r.first) && r.open1 === true, 'the first finish: ' + r.first);
+  ok(/still finds these problems/.test(r.second) && /Mona's head is cut off/.test(r.second) && r.open2 === false, 'the second finish closes it: ' + r.second);
+  ok(/image/.test(r.third) && /The finished shot as the person will see it/.test(r.thirdText) && /has no new problems/.test(r.thirdText) && r.open3 === true, 'the final picture, and the turn stays open for a fix: ' + r.third + ' ' + r.open3 + ' ' + r.thirdText.slice(0, 200));
+  ok(/one undo step/.test(r.fourth) && r.open4 === false && r.oneStep, 'the fix after the picture is in the same undo step: ' + JSON.stringify([r.fourth, r.open4, r.oneStep]));
+}, { timeout: 120000 });
+check('connector: a turn ends by itself when no call comes, calls run one at a time, and it waits for the built-in assistant, a tour and an export', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 150 });
+    const h0 = S.history.at;
+    /* three calls sent at once, as an app may: they run in order */
+    const [a, b, c] = await Promise.all([L.call('look_at_scene', {}), L.call('add_items', { items: [{ type: 'person', name: 'One', x: 0, z: 0 }] }), L.call('change_items', { items: [{ id: 'One', name: 'Uno' }] })]);
+    const during = L.busy;
+    await new Promise(res => setTimeout(res, 500));
+    const idle = { busy: L.busy, pinned: S.ai.answerShot(), steps: S.history.at - h0, named: S.state.objects.some(o => o.name === 'Uno') };
+    /* the built-in assistant mid-answer: the connector waits */
+    let let_go; const hold = new Promise(res => { let_go = res; });
+    const ag = S.ai.agent(); const real = ag.ask;
+    const mine = S.ai.agentWith(async () => { await hold; return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; }, { check: false });
+    const asking = mine.ask('hello');
+    await new Promise(res => setTimeout(res, 50));
+    const whileAsk = await L.call('look_at_scene', {});
+    let_go(); await asking;
+    const afterAsk = await L.call('look_at_scene', { have_guide: true });
+    L.stop();
+    return { a: a.ok, b: b.ok, c: c.ok, during, idle, whileAsk: [whileAsk.ok, whileAsk.content[0].text], afterAsk: afterAsk.ok };
+  });
+  ok(r.a && r.b && r.c && r.during === true, 'three calls at once ran in order: ' + JSON.stringify(r));
+  ok(r.idle.busy === false && r.idle.pinned == null && r.idle.steps === 1 && r.idle.named, 'the idle turn closed as one step: ' + JSON.stringify(r.idle));
+  ok(r.whileAsk[0] === false && /own assistant is working/.test(r.whileAsk[1]) && r.afterAsk === true, 'it waits for the built-in assistant: ' + JSON.stringify(r.whileAsk));
+});
+
+check('connector: after ShotRef ends a turn (another project) nothing builds until the app looks again; a new turn on a changed scene must look first', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => x.content.map(b => b.text || '').join('\n');
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'box', name: 'Crate', x: 2, z: 0 }] });
+    /* two steps already in line when ShotRef ends the turn (as a project swap does): neither runs */
+    const queued = [L.call('look_through_camera', {}), L.call('add_items', { items: [{ type: 'box', name: 'Late', x: 3, z: 0 }] })];
+    L.stop();
+    const n1 = S.state.objects.length;
+    const [q1, q2] = await Promise.all(queued);
+    const after = await L.call('add_items', { items: [{ type: 'box', name: 'Later', x: 4, z: 0 }] });
+    const n2 = S.state.objects.length;
+    const look = await L.call('look_at_scene', { have_guide: true });
+    const ok1 = await L.call('add_items', { items: [{ type: 'box', name: 'Now', x: 4, z: 0 }] });
+    for (let i = 0; i < 3; i++) await L.call('finish', {}); /* the two rounds of a shot that needs nothing, then the close */
+    const closed = !L.busy;
+    /* a finished turn, then the person edits: the next turn has to look first */
+    const o = S.addObject('person'); o.name = 'Hand made'; S.changed(true, true);
+    const blind = await L.call('change_items', { items: [{ id: 'Now', x: 5 }] });
+    const look2 = await L.call('look_at_scene', { have_guide: true });
+    const ok2 = await L.call('change_items', { items: [{ id: 'Now', x: 5 }] });
+    L.stop();
+    return { closed, q2: [q2.ok, say(q2)], after: [after.ok, say(after)], same: n1 === n2, look: look.ok, ok1: ok1.ok, blind: [blind.ok, say(blind)], look2: /Hand made/.test(say(look2)), ok2: ok2.ok, late: S.state.objects.some(x => x.name === 'Late' || x.name === 'Later') };
+  });
+  ok(r.q2[0] === false && /turn was ended in ShotRef/.test(r.q2[1]) && r.after[0] === false && /turn was ended in ShotRef/.test(r.after[1]) && r.same && !r.late, 'steps after a forced end do not run: ' + JSON.stringify(r));
+  ok(r.look && r.ok1, 'after a look it builds again: ' + JSON.stringify([r.look, r.ok1]));
+  ok(r.closed && r.blind[0] === false && /scene changed since your last turn/.test(r.blind[1]) && r.look2 && r.ok2, 'a new turn on a changed scene looks first: ' + JSON.stringify(r.blind));
+}, { timeout: 120000 });
+check('connector: a turn belongs to the app that opened it, a step nobody waits for runs nothing, and a hand edit before finish or before the turn closes is still told', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, say = x => x.content.map(b => b.text || '').join('\n');
+    const L = S.ai.linkWith({ idle: 150, check: () => [] });
+    await L.call('look_at_scene', {}, { from: 1 });
+    const other = await L.call('add_items', { items: [{ type: 'box', name: 'Theirs', x: 1, z: 1 }] }, { from: 2 });
+    const mine = await L.call('add_items', { items: [{ type: 'box', name: 'Mine', x: 2, z: 0 }] }, { from: 1 });
+    const n0 = S.state.objects.length;
+    const gone = await L.call('add_items', { items: [{ type: 'box', name: 'Ghost', x: 3, z: 0 }] }, { from: 1, gone: () => true });
+    /* the person edits, then finish comes: the answer says so */
+    const a = S.addObject('person'); a.name = 'By hand'; S.changed(true, true);
+    const fin = await L.call('finish', {}, { from: 1 });
+    /* the person edits just before an idle turn closes: the next answer carries it */
+    await L.call('add_items', { items: [{ type: 'box', name: 'Two', x: 2, z: 2 }] }, { from: 1 });
+    const b = S.addObject('person'); b.name = 'Second hand'; S.changed(true, true);
+    await new Promise(res => setTimeout(res, 500));
+    const closed = !L.busy;
+    const next = await L.call('check_shot', {}, { from: 2 }); /* and now the other app may work */
+    L.stop();
+    return { other: [other.ok, say(other)], mine: mine.ok, gone: [gone.ok, say(gone), S.state.objects.length === n0 + 1, S.state.objects.some(x => x.name === 'Ghost')], fin: say(fin), closed, next: [next.ok, say(next)] };
+  });
+  ok(r.other[0] === false && /Another app is building in ShotRef/.test(r.other[1]) && r.mine, 'another app waits: ' + JSON.stringify(r.other));
+  ok(r.gone[0] === false && /no longer waits/.test(r.gone[1]) && !r.gone[3], 'a dropped step runs nothing: ' + JSON.stringify(r.gone));
+  ok(/The scene changed since your last call/.test(r.fin) && /By hand/.test(r.fin), 'finish tells a hand edit made just before it: ' + r.fin.slice(-300));
+  ok(r.closed && r.next[0] && /The scene changed since your last call/.test(r.next[1]) && /Second hand/.test(r.next[1]), 'an edit before the turn closed is carried to the next answer: ' + JSON.stringify(r.next).slice(-400));
+});
+check('connector: photos shared in ShotRef\'s own chat stay out of it, it waits behind the start screen, and the tools carry honest marks', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, say = x => x.content.map(b => b.text || '').join('\n');
+    const c = document.createElement('canvas'); c.width = 64; c.height = 48; c.getContext('2d').fillRect(0, 0, 64, 48);
+    S.ai.setReference([c.toDataURL('image/jpeg')]);
+    const own = S.ai.sceneText();
+    const L = S.ai.linkWith({ idle: 0, check: () => [] });
+    const look = await L.call('look_at_scene', { have_guide: true });
+    const side = await L.call('look_through_camera', { with_photo: 'side' });
+    const plate = await L.call('set_plate', { photo_number: 1 });
+    for (let i = 0; i < 3 && L.busy; i++) await L.call('finish', {}); /* the review, then the close */
+    const back = S.ai.sceneText();
+    document.querySelector('#mStart').classList.remove('hidden');
+    const held = await L.call('look_at_scene', {});
+    document.querySelector('#mStart').classList.add('hidden');
+    const t = S.ai.linkTools(), by = n => t.find(x => x.name === n);
+    return { own: /Photos shared in this chat/.test(own), look: /Photos shared in this chat/.test(say(look)), side: [side.ok, side.content.map(b => b.type).join(), say(side).slice(0, 160)], plate: [plate.ok, say(plate).slice(0, 160)], back: /Photos shared in this chat/.test(back), held: [held.ok, say(held)],
+      marks: [by('add_items').destructive, by('set_camera').destructive, by('remove_items').destructive, by('look_at_scene').destructive, by('finish').destructive] };
+  });
+  ok(r.own && !r.look && r.back, 'the chat\'s photos are in ShotRef\'s own scene text only: ' + JSON.stringify([r.own, r.look, r.back]));
+  ok(r.side[0] === true && /There is no photo from the person in this chat/.test(r.side[2]) && r.plate[0] === false, 'no chat photo reaches the connector: ' + JSON.stringify([r.side, r.plate]));
+  ok(r.held[0] === false && /start screen/.test(r.held[1]), 'it waits behind the start screen: ' + JSON.stringify(r.held));
+  ok(JSON.stringify(r.marks) === '[false,true,true,false,false]', 'the marks: ' + JSON.stringify(r.marks));
+}, { timeout: 120000 });
+
+check('connector: finish is a review in four rounds that alternate: is the shot right, does it look good, and both again; then one undo step', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => x.content.map(b => b.text || '').join('\n'), kinds = x => x.content.map(b => b.type).join();
+    await L.call('look_at_scene', {});
+    const first = await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    const second = await L.call('add_items', { items: [{ type: 'person', name: 'Karim', x: 1.2, z: 0.2 }] });
+    for (let i = 0; i < 4; i++) await L.call('look_through_camera', {}); /* the turn's own looks, used up */
+    const r1 = await L.call('finish', {});
+    const extra = [await L.call('look_through_camera', {}), await L.call('look_through_camera', {}), await L.call('look_through_camera', {})]; /* 2 more for the round */
+    const fix = await L.call('set_camera', { position: [0.6, 1.6, 5], aim: [0.6, 1.3, 0], lens: 40 });
+    const r2 = await L.call('finish', {});
+    await L.call('change_items', { items: [{ id: 'Karim', turn: -20 }] });
+    const r3 = await L.call('finish', {});
+    await L.call('set_camera', { position: [0.6, 1.5, 4.6], aim: [0.6, 1.3, 0], lens: 40 });
+    const r4 = await L.call('finish', {}), open4 = L.busy;
+    await L.call('change_items', { items: [{ id: 'Mona', turn: 15 }] });
+    const r5 = await L.call('finish', {});
+    return { fix: fix.ok, nudge: [/call finish before you answer/.test(say(first)), /call finish before you answer/.test(say(second))], r1: [kinds(r1), say(r1)], extra: extra.map(x => x.ok), r2: [kinds(r2), say(r2)], r3: [kinds(r3), say(r3)], r4: [kinds(r4), say(r4)], open4, r5: say(r5), open5: L.busy, oneStep: L.lastStep === S.ai.stepId() };
+  });
+  ok(r.nudge[0] === true && r.nudge[1] === false, 'the first change of a turn says how it ends, once: ' + JSON.stringify(r.nudge));
+  ok(/image/.test(r.r1[0]) && /Review round 1 of 4: is the shot right/.test(r.r1[1]) && /This round is technical/.test(r.r1[1]) && /The camera's picture at/.test(r.r1[1]) && /the next round is about how the shot looks/.test(r.r1[1]), 'round 1, technical, a still shot as one frame: ' + r.r1[0] + ' ' + r.r1[1].slice(0, 300));
+  ok(r.extra.join() === 'true,true,false' && r.fix, 'two more looks for the round: ' + r.extra.join());
+  ok(/image/.test(r.r2[0]) && /Review round 2 of 4: does it look good/.test(r.r2[1]) && /This round is about the look/.test(r.r2[1]) && /composition/.test(r.r2[1]) && /Keep what the person asked for/.test(r.r2[1]) && /ShotRef then checks that nothing broke/.test(r.r2[1]), 'round 2, the look, with the changed frame: ' + r.r2[1].slice(0, 200));
+  ok(/image/.test(r.r3[0]) && /Review round 3 of 4: is the shot right/.test(r.r3[1]) && /may have broken something/.test(r.r3[1]), 'round 3, technical again: ' + r.r3[1].slice(0, 200));
+  ok(/image/.test(r.r4[0]) && /Review round 4 of 4: does it look good/.test(r.r4[1]) && /that closes the turn/.test(r.r4[1]) && r.open4 === true, 'round 4, the look again: ' + r.r4[1].slice(0, 200));
+  ok(/The review is done \(4 rounds\)/.test(r.r5) && /one undo step/.test(r.r5) && r.open5 === false && r.oneStep, 'the fifth finish closes it as one undo step: ' + JSON.stringify([r.r5, r.open5, r.oneStep]));
+}, { timeout: 180000 });
+check('connector: a moving shot is reviewed over time in the technical rounds (a closer strip the second time) and as three full frames in the look rounds', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => x.content.map(b => b.text || '').join('\n'), kinds = x => x.content.map(b => b.type).join();
+    const size = x => x.content.filter(b => b.type === 'image').reduce((n, b) => n + b.data.length, 0);
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: -2, z: 0, pose: 'walk' }] });
+    const path = await L.call('set_path', { id: 'Mona', points: [{ t: 0, x: -2, z: 0 }, { t: 4, x: 2, z: 0 }] });
+    const r1 = await L.call('finish', {});
+    const r2 = await L.call('finish', {}); /* nothing fixed: straight on to the look */
+    const cam = await L.call('set_camera', { position: [0, 1.6, 7], aim: [0, 1.2, 0], lens: 35 });
+    const r3 = await L.call('finish', {});
+    const r4 = await L.call('finish', {}); /* nothing broke: the look once more */
+    const r5 = await L.call('finish', {}); /* nothing improved: done */
+    const n = t => { const m = /The shot over time, (\d+) frames/.exec(t); return m ? +m[1] : 0; };
+    return { path: path.ok, cam: cam.ok, r1: [kinds(r1), n(say(r1)), /Read the frames in order/.test(say(r1)), /Review round 1 of 4/.test(say(r1)), size(r1)],
+      r2: [kinds(r2), /three moments at full size/.test(say(r2)), /The first frame\./.test(say(r2)) && /The middle\./.test(say(r2)) && /The last frame\./.test(say(r2)), /the camera move/.test(say(r2)), size(r2)],
+      r3: [kinds(r3), n(say(r3)), /Review round 3 of 4/.test(say(r3)), size(r3)], r4: [kinds(r4), /Review round 4 of 4/.test(say(r4)), size(r4)], r5: say(r5), open: L.busy };
+  });
+  ok(r.path && r.cam, 'the walk and the camera were set: ' + JSON.stringify([r.path, r.cam]));
+  ok((r.r1[0].match(/image/g) || []).length === 1 && r.r1[1] >= 2 && r.r1[1] <= 9 && r.r1[2] && r.r1[3], 'round 1 is the shot over time: ' + JSON.stringify(r.r1));
+  ok((r.r2[0].match(/image/g) || []).length === 3 && r.r2[1] && r.r2[2] && r.r2[3], 'round 2 is the first, middle and last frames: ' + JSON.stringify(r.r2));
+  ok(/image/.test(r.r3[0]) && r.r3[1] > r.r1[1] && r.r3[2], 'round 3 looks closer over time (more frames): ' + JSON.stringify(r.r3));
+  ok((r.r4[0].match(/image/g) || []).length === 3 && r.r4[1], 'round 4 is three frames again: ' + JSON.stringify(r.r4));
+  ok([r.r1[4], r.r2[4], r.r3[3], r.r4[2]].every(b => b > 2000 && b < 900 * 1024), 'each round\'s pictures stay under 900 KB together: ' + JSON.stringify([r.r1[4], r.r2[4], r.r3[3], r.r4[2]]));
+  ok(/The review is done \(4 rounds\)/.test(r.r5) && r.open === false, 'then it closes: ' + r.r5.slice(0, 200) + ' sizes ' + JSON.stringify([r.r1[4], r.r2[4], r.r3[3], r.r4[2]]));
+}, { timeout: 240000 });
+check('AI scan, riders on foot: someone attached to a car who walks through it too fast is found; walking beside it and a seated driver are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    L.reset(4); L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Car', x: 0, z: 0 }, { type: 'person', name: 'Wen', x: 4, z: 0 }, { type: 'person', name: 'Dee', x: 6, z: 0 }] }));
+    L.must(L.A.run('seat_person', { person: 'Dee', on: 'Car', pose: 'drive' }));
+    L.must(L.A.run('change_items', { items: [{ id: 'Wen', rides_with: 'Car' }] }));
+    L.cam([0, 1.6, 14], [0, 1, 0]);
+    L.path('Wen', 'walk', [[0, 3, 0], [1, -3, 0]]); /* 6 m in a second, through the car */
+    out.bad = L.scan();
+    L.path('Wen', 'walk', [[0, 3, -3], [4, 3, 3]]); /* 1.5 m/s beside it */
+    out.good = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /Wen walks at [\d.]+ m\/s, too fast for a walk/, 'a rider walking too fast');
+  aiFinds(r.bad, /Wen walks through Car, which they ride with/, 'a rider walking through their car');
+  aiQuiet(r.good.filter(x => /Wen|Dee/.test(x)), 'a rider walking beside the car and a seated driver');
+});
+check('keys: a hold between two equal camera keys stays still with smooth motion, and the move after it still eases', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), S = L.S; L.reset(8); S.state.settings.interp = 'smooth';
+    L.move([[0, [0, 4, 10], [0, 1, 0]], [4, [0, 4, 10], [0, 1, 0]], [8, [10, 9, 6], [5, 1, 0]]]);
+    const at = t => { const c = S.evalCam(t); return c.p.concat(c.tg, [c.f]); };
+    const a = at(0), mid = [1, 2, 3, 3.9].map(at), late = at(6);
+    return { a, drift: Math.max(...mid.map(m => Math.max(...m.map((v, j) => Math.abs(v - a[j]))))), moved: Math.abs(late[0] - a[0]) };
+  }, AI_SCAN_LIB);
+  ok(r.drift < 1e-6, "the held camera drifts by " + r.drift + " " + JSON.stringify(r.a));
+  ok(r.moved > 1, 'the move after the hold happens: ' + r.moved);
+});
+check('prompt: a rider who walks round their car reads on foot and then gets in; plurals take -es; a camera well above eye level looking down reads high angle', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), S = L.S, out = {}; L.reset(6);
+    L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Car', x: 0, z: 0, turn: 90 }, { type: 'person', name: 'Woman 1', body: 'woman', x: 1.5, z: 2.5 }, { type: 'box', x: -3, z: -3, scale: 0.5 }, { type: 'box', x: 3, z: -3, scale: 0.5 }] }));
+    L.must(L.A.run('change_items', { items: [{ id: 'Woman 1', rides_with: 'Car' }] }));
+    L.path('Woman 1', 'walk', [[0, 1.5, 2.5], [2, -1.5, 2.5], [3, -1.5, 1.6]]);
+    const o = S.state.objects.find(x => x.name === 'Woman 1'); o.acts = [{ t: 3, pose: 'drive' }];
+    L.cam([0, 1.6, 12], [0, 1, 0]);
+    out.low = S.promptText();
+    L.cam([0, 5, 14], [0, 3.8, 0]); /* 5 m up, about 5 degrees down */
+    out.high = S.promptText();
+    return out;
+  }, AI_SCAN_LIB);
+  ok(!/rides in/.test(r.low) && /walks/.test(r.low) && /then at 3\.0 s gets in and drives the /.test(r.low), 'the rider: ' + r.low);
+  ok(/two boxes/.test(r.low) && !/boxs/.test(r.low), 'plural: ' + r.low);
+  ok(/eye level/.test(r.low) && /high angle/.test(r.high), 'angles: ' + JSON.stringify([r.low.slice(0, 80), r.high.slice(0, 80)]));
+});
+check('cuts inside a shot: two camera keys one frame apart cut cleanly (each side its own move, nothing drawn between), the scan calls it a cut and not a lurch, a key one frame on at the same speed is no cut, and the prompt says it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), S = L.S, out = {}; L.reset(16); S.state.settings.fps = 24;
+    L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'car', name: 'Car', x: 40, z: 0 }] }));
+    const F = 1 / 24, A = [0, 1.6, 10], A2 = [4, 1.6, 10], B = [40, 1.6, 8], B2 = [44, 1.6, 8];
+    L.move([[0, A, [0, 1.2, 0]], [8, A2, [4, 1.2, 0]], [8 + F, B, [40, 1, 0]], [16, B2, [44, 1, 0]]]);
+    const P = t => S.evalCam(t).p.map(v => Math.round(v * 1000) / 1000);
+    out.mid = P(4); out.beforeCut = P(8); out.inGap = P(8 + F / 2); out.afterCut = P(8 + F); out.mid2 = P(12);
+    out.scan = L.scan(); out.prompt = S.promptText();
+    /* the same move, but the key one frame on carries on at the same speed: no cut */
+    L.move([[0, A, [0, 1.2, 0]], [8, A2, [4, 1.2, 0]], [8 + F, [4 + 0.5 / 24, 1.6, 10], [4 + 0.5 / 24, 1.2, 0]], [16, [8, 1.6, 10], [8, 1.2, 0]]]);
+    out.noCut = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  const near = (a, b) => a.every((v, j) => Math.abs(v - b[j]) < 0.01);
+  ok(near(r.mid, [2, 1.6, 10]) && near(r.mid2, [42, 1.6, 8]), 'each side moves on its own, with no swing towards the other: ' + JSON.stringify([r.mid, r.mid2]));
+  ok(near(r.beforeCut, [4, 1.6, 10]) && near(r.inGap, [4, 1.6, 10]) && near(r.afterCut, [40, 1.6, 8]), 'the picture holds until the cut, then jumps: ' + JSON.stringify([r.beforeCut, r.inGap, r.afterCut]));
+  aiFinds(r.scan, /^note: The camera cuts to a new angle at 8\.04 s/, 'the cut note');
+  ok(!r.scan.some(x => /lurch|travels at|pans|jolts|snaps/.test(x)), 'nothing measured across the cut: ' + JSON.stringify(r.scan));
+  ok(!r.noCut.some(x => /cuts to a new angle/.test(x)), 'a key one frame on at the same speed is no cut: ' + JSON.stringify(r.noCut));
+  ok(/At 8\.0 s it cuts to an? [a-z]/.test(r.prompt) && !/^The camera[^.]*cut/m.test(r.prompt), 'the prompt: ' + r.prompt);
 });

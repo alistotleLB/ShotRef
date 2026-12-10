@@ -11,21 +11,41 @@ export const TOUR_COPY = {
     progress: (n, total) => `${n} of ${total}`,
   },
 
-  // First-run window, shown before "Start a shot".
-  welcome: {
-    title: 'Watch what you can do with ShotRef!',
-    // the main button: opens the car chase demo (openDemo in main.js)
-    demo: 'Watch the demo',
-    // the Windows app: the demo is in the gear menu, the tours in the Help menu
-    body: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take one of the short tours of where everything is. The demo stays under the gear button, the tours in the Help menu.',
-    // while the hands-on tour is switched off (see handsTourOn in main.js)
-    bodySolo: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. The demo stays under the gear button, the tour in the Help menu.',
-    // the web and claude.ai pages have no Help menu: the demo and the tours are in the gear menu
-    bodyWeb: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take one of the short tours of where everything is. They all stay under the gear button, top right.',
-    bodySoloWeb: 'A 30-second car chase, one shot with no cuts, made in ShotRef. Or take the one-minute tour of where everything is. Both stay under the gear button, top right.',
-    quick: 'Take the quick tour',
-    hands: 'Try it hands-on',
-    notNow: 'Not now',
+  // The start screen on a fresh install (UX 1.13 item 10): only this, no welcome box or Quick start page.
+  start: {
+    title: 'Make a reference clip for your AI video',
+    line: 'Block the shot. Move the camera. Guide the AI.',
+    pick: 'Pick a starting point:',
+    demo: 'Watch a 30-second demo first',
+    open: 'Open a project',
+    // the row of the three steps under the heading (first run only), as on the step pills
+    steps: ['Build', 'Frame', 'Export'],
+  },
+
+  // The 3-step guide after the start screen: each step points at the real control and moves on once it is done.
+  guide: {
+    skip: 'Skip',
+    'g-add': 'Add people and props: click one on the left, then click the floor.',
+    'g-move': 'Click 2 Frame, then pick a camera move.',
+    'g-export': 'Click 3 Export, then Export video.',
+    // a message once the third step is done
+    done: "That's your first reference clip. The full tour is in Help.",
+  },
+
+  // Help window, How do I... tab: each row's Show me points at the real control.
+  howTo: {
+    tab: 'How do I…',
+    show: 'Show me',
+    note: 'Show me points at the control on screen.',
+    rows: [
+      ['walk', 'Make someone walk'],
+      ['follow', 'Make the camera follow a person'],
+      ['move', 'Give the camera a move'],
+      ['lens', 'Change the lens'],
+      ['picture', 'Take a picture of one moment'],
+      ['export', 'Export a video for the AI model'],
+      ['save', 'Save and reopen my work'],
+    ],
   },
 
   // Gear menu heading and items (the desktop Help menu reuses quick and hands; demo is in the gear menu on every platform).
@@ -36,7 +56,7 @@ export const TOUR_COPY = {
     hands: 'Try it hands-on',
   },
 
-  // Line at the top of the Quick start page.
+  // The Help window's Tour tab: the line above the tour buttons (the Quick start steps sit under them).
   helpPage: {
     lead: 'Want a guided walk round the screen first?',
     quick: 'Take the quick tour',

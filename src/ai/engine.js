@@ -53,6 +53,9 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const REACH = 500; /* metres from the middle: anything further is a mistake */
 /* own keys only: a name such as "constructor" from the model never matches a built-in */
 const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+/* the catalogue says walk+<pose>: Walk + On phone and Walk + Carry keep their older keys */
+const POSE_ALIAS = { 'walk+phone': 'walkphone', 'walk+carry': 'walkcarry' };
+const poseKey = k => (typeof k === 'string' && own(POSE_ALIAS, k)) || k;
 const okColor = c => typeof c === 'string' && HEX.test(c.trim());
 const vec3 = v => Array.isArray(v) && v.length === 3 && v.every(fin);
 const fmt = v => String(r4(v));
@@ -145,7 +148,7 @@ export function createEngine(host) {
         if (f) o.opts[f] = it[k].trim().toLowerCase(); else o.color = it[k].trim().toLowerCase();
       }
       if (it.pose != null) {
-        const p = own(host.POSES, it.pose); if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
+        it.pose = poseKey(it.pose); const p = own(host.POSES, it.pose); if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
         const seated = host.sitPose(it.pose);
         if (seated && !o.opts.seated) bad('"' + it.pose + '" needs a seat: use seat_person.');
         if (!seated) standUp(o); /* a standing pose gets them up out of the seat, as Stand up does */
@@ -330,7 +333,7 @@ export function createEngine(host) {
     o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
     if (o.type !== 'person' && points.some(q => isObj(q) && fin(q.y))) o.opts.free = true; /* given heights: it floats there, as add_items does (people stay on the floor) */
     if (o.type === 'person') {
-      if (pose != null) { const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
+      if (pose != null) { pose = poseKey(pose); const P = own(host.POSES, pose); if (!P || host.sitPose(pose)) bad('pose must be a standing pose such as walk or run.'); o.opts.pose = pose; }
       if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
       o.opts.faceTravel = true;
     } else {
@@ -346,7 +349,7 @@ export function createEngine(host) {
     const extra = (tos.length ? ' Measured: ' + tos.join('; ') + '.' : '') + (notes.length ? ' ' + notes.join(' ') : '') + (walk && !pathBatch ? walkReport(o, walk, routeOn) : '');
     const round = walk && routeOn && /^It goes round/.test(notes[0] || '') ? ', round ' + notes[0].slice(14, -1) : '';
     if (paced) return { name: o.name, say: o.name + ' moves at ' + fmt(r4(clamp(speed, 0.3, host.isVehicle(o) ? 30 : 8))) + ' m/s, ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ': ' + said + '.' + extra };
-    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs', walkphone: 'walks', walkcarry: 'walks' }[o.opts.pose] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' + extra };
+    return { name: o.name, say: o.name + ' ' + (o.type === 'person' ? ({ walk: 'walks', run: 'runs' }[(own(host.POSES, o.opts.pose) || {}).gait] || 'moves') : 'moves') + ', ' + fmt(pts[0].t) + ' to ' + fmt(pts[pts.length - 1].t) + ' s' + round, text: o.name + ' moves through ' + pts.length + ' points from ' + fmt(pts[0].t) + ' s to ' + fmt(pts[pts.length - 1].t) + ' s.' + extra };
   }
   /* two items tied together: one rides with the other (at any depth), or one sits in or on the other */
   const carriers = o => { const ids = new Set(); let q = o, n = 0; while (q && q.parent && n++ < 20) { ids.add(q.parent); q = S().objects.find(x => x.id === q.parent); } return ids; };
@@ -506,7 +509,7 @@ export function createEngine(host) {
       dirty = true;
       return { name: o.name, say: o.name + ': action at ' + fmt(ts) + ' s removed', text: 'Removed ' + o.name + "'s " + hit.pose + ' at ' + fmt(ts) + ' s.' };
     }
-    if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
+    pose = poseKey(pose); if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
     if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
     if (Math.round(t * host.fps()) / host.fps() < eps && !host.sitPose(pose)) standUp(o); /* a standing starting pose gets them up */
     host.poseAt(o, pose, t); dirty = true;
@@ -621,7 +624,7 @@ export function createEngine(host) {
     if (it.action_speed != null) {
       if (o.type !== 'person') bad('action_speed is for people only.');
       if (!fin(it.action_speed)) bad('action_speed is a number from 0.2 to 3 (1 is normal).');
-      const v = r4(clamp(it.action_speed, 0.2, 3)), anim = [o.opts.pose, ...(o.acts || []).map(a => a.pose)].some(k => { const P = own(host.POSES, k || 'stand'); return P && P.anim && !P.loco; });
+      const v = r4(clamp(it.action_speed, 0.2, 3)), anim = [o.opts.pose, ...(o.acts || []).map(a => a.pose)].some(k => { const P = own(host.POSES, k || 'stand'); return P && P.anim && (!P.loco || !!(P.combo && (own(host.POSES, P.combo[1]) || {}).anim)); });
       o.opts.speed = v;
       notes.push('action speed ' + fmt(v) + 'x' + (anim ? '' : ' (none of their poses is animated yet: it plays animated poses such as talk or wave)'));
     }
@@ -651,7 +654,7 @@ export function createEngine(host) {
     const end = ts[ts.length - 1];
     if (end > host.duration() + 1e-6) bad('At ' + fmt(v) + ' m/s ' + o.name + "'s path ends at " + fmt(Math.round(end * 100) / 100) + ' s, after the shot ends (' + fmt(host.duration()) + ' s): make the shot longer with set_scene, or go faster.');
     ks.forEach((k, i) => { k.t = ts[i]; });
-    const runs = o.type === 'person' && v > 2.6 && o.opts.pose === 'walk', walks = o.type === 'person' && v < 2 && o.opts.pose === 'run';
+    const gk = o.type === 'person' ? (own(host.POSES, o.opts.pose) || {}).gait : null, runs = v > 2.6 && gk === 'walk', walks = v < 2 && gk === 'run'; /* (walk+wave, walkphone… by their gait) */
     const par = o.parent ? S().objects.find(x => x.id === o.parent) : null;
     return 'path retimed to ' + fmt(v) + ' m/s' + (par ? ' relative to ' + par.name + ' (it rides with it)' : '') + (v !== r4(sp) ? (sp < v ? ' (the least is 0.3)' : ' (the most is ' + top + ')') : '') + ', ' + fmt(ts[0]) + ' to ' + fmt(Math.round(end * 100) / 100) + ' s'
       + (runs ? '; that is a run\'s speed, so give pose run' : walks ? '; that is a walk\'s speed, so give pose walk' : '') + ((o.acts || []).length ? '; their actions keep their times' : '');

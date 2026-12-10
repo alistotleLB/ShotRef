@@ -91,8 +91,8 @@ async function run() {
     const page = await app.firstWindow();
     await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 60000 });
     /* a fresh profile asks about the tour and opens the starter sets: neither is part of a test */
-    await page.waitForFunction(() => !document.querySelector('#mTour').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
-    await page.evaluate(() => { for (const s of ['#mTour', '#mStart']) { const e = document.querySelector(s); if (e) e.classList.add('hidden'); } });
+    await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
+    await page.evaluate(() => { for (const s of ['#mStart']) { const e = document.querySelector(s); if (e) e.classList.add('hidden'); } });
     if (DRY) await app.evaluate(STAND_IN); /* free: a stand-in for Anthropic in the main process, as the desktop tests use */
     const st = await page.evaluate(() => window.shotrefDesktop.ai.status());
     console.log(st.hasKey ? 'Using the API key stored in ShotRef.' : 'No API key found.');

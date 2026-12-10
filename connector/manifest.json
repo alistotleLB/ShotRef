@@ -1,0 +1,23 @@
+{
+  "manifest_version": "0.3",
+  "name": "shotref",
+  "display_name": "ShotRef",
+  "version": "0.0.0",
+  "description": "Build and frame shots in ShotRef from Claude: people, props and camera moves, staged while you watch.",
+  "long_description": "ShotRef is a simple 3D blocking tool for making reference clips and frames for AI video generators. This connector lets Claude build in the ShotRef window you have open: it places people and props, sets the camera and its move, looks at the shot and fixes it. You watch it happen, and Ctrl+Z in ShotRef takes a whole turn back.\n\nIt works only on this computer, with the ShotRef desktop app. Nothing is sent anywhere by the connector itself.",
+  "author": { "name": "Ali Chehade Farhat", "url": "https://github.com/alistotleLB/ShotRef" },
+  "homepage": "https://github.com/alistotleLB/ShotRef",
+  "repository": { "type": "git", "url": "https://github.com/alistotleLB/ShotRef" },
+  "documentation": "https://github.com/alistotleLB/ShotRef#readme",
+  "support": "https://github.com/alistotleLB/ShotRef/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": ["3d", "blocking", "camera", "storyboard", "video"],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/server/index.js"] }
+  },
+  "tools_generated": true,
+  "compatibility": { "platforms": ["win32"], "runtimes": { "node": ">=18.0.0" } }
+}

@@ -127,8 +127,22 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
   } },
-  { name: '22-first-run', note: 'first launch: "Watch what you can do with ShotRef!"', firstRun: true, run: async p => {
-    await p.waitForSelector('#mTour:not(.hidden)', { timeout: 8000 });
+  { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the demo and Open links', firstRun: true, run: async p => {
+    await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
+    await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 6, null, { timeout: 15000 }).catch(() => {});
+  } },
+  { name: '31-guide', note: 'first launch, Empty stage picked: the guide, step 1 of 3 (only Skip)', firstRun: true, run: async p => {
+    await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
+    await p.click('#startGrid .card[data-kind=empty]'); await p.waitForTimeout(800);
+  } },
+  { name: '32-help-how', note: 'Help window on How do I…: seven rows with Show me', run: async p => {
+    await p.evaluate(() => window.__shotref.tour.openHelp()); await p.waitForTimeout(300);
+  } },
+  { name: '33-follow', note: 'camera Move tab: Follow a person under Static, following Man 1 with a dolly in; the info line says Following', run: async p => {
+    await p.evaluate(() => { const S = window.__shotref; S.goStep('frame'); S.tour.followPerson(S.state.objects.find(o => o.type === 'person').id); S.applyMove('dollyIn'); }); await p.waitForTimeout(500);
+  } },
+  { name: '34-show-me', note: 'Show me for "Change the lens": the Lens tab with the Lens section pointed at', run: async p => {
+    await p.evaluate(() => window.__shotref.tour.showMe('lens')); await p.waitForTimeout(900);
   } },
   { name: '23-gear-menu', note: 'gear menu open: Car chase demo under Settings', run: async p => { await p.click('#bMenu'); } },
   { name: '24-demo', note: 'the car chase demo opened from the gear menu, stopped at 14.9 s (inside the police car)', run: async p => {
