@@ -2010,7 +2010,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const pic = await c.call('look_through_camera');
       const img = pic.content.find(b => b.type === 'image');
       ok(!pic.isError && img && img.mimeType === 'image/jpeg' && img.data.length > 2000, 'a look comes back as a picture: ' + JSON.stringify(pic.content.map(b => b.type)) + ' ' + said(cam).slice(0, 120));
-      let fin = await c.call('finish'); for (let i = 0; i < 2 && await page.evaluate(() => window.__shotref.ai.link.busy); i++) fin = await c.call('finish'); /* a first report (problems, or the finished shot) keeps the turn open */
+      let fin = await c.call('finish'); for (let i = 0; i < 5 && await page.evaluate(() => window.__shotref.ai.link.busy); i++) fin = await c.call('finish'); /* the review's rounds keep the turn open: finish until it says the review is done */
+      ok(/The review is done/.test(said(fin)), 'the review ran through: ' + said(fin).slice(0, 200));
       ok(!fin.isError && /undo step|is kept/.test(said(fin)), 'finish: ' + said(fin).slice(0, 300));
       await sleep(700);
       ok(!/is building/.test(await page.evaluate(() => document.querySelector('#bAssist').textContent)), 'the launcher is back to Assistant');

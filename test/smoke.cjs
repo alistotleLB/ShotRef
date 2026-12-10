@@ -20107,12 +20107,13 @@ check('connector: a turn starts with look_at_scene (guide first, left out with h
     const d = await L.call('add_items', { items: [{ type: 'person', name: 'Karim', x: 1.2, z: 0 }] });
     const steps = S.history.at - h0;
     const none = await L.call('remember', { add: 'x' }), odd = await L.call('no_such_tool', {});
-    const shown = await L.call('finish', {}), openStill = L.busy;
-    const f = await L.call('finish', {});
+    const shown = await L.call('finish', {}), openStill = L.busy; /* round 1: is it right? */
+    const look2 = await L.call('finish', {}); /* nothing to fix: on to the look, with no second copy of the same picture */
+    const f = await L.call('finish', {}); /* nothing to improve: the review ends */
     const after = { busy: L.busy, pinned: S.ai.answerShot(), n: S.state.objects.length, step: S.history.at - h0, last: L.lastStep === S.ai.stepId() };
     S.undo();
     const again = await L.call('finish', {});
-    return { early, a, b, c, d, f, shown: shown.content.map(x => x.type).join(), openStill, none, odd, again, busy, pinned, steps, after, n0, undone: S.state.objects.length };
+    return { early, a, b, c, d, f, shown: shown.content.map(x => x.type).join(), openStill, look2: [look2.content.map(x => x.type).join(), look2.content.map(x => x.text || '').join('\n')], none, odd, again, busy, pinned, steps, after, n0, undone: S.state.objects.length };
   });
   ok(!r.early.ok && /Call look_at_scene first/.test(linkText(r.early)), 'a first call that is not a look is refused: ' + linkText(r.early));
   ok(r.a.ok && linkText(r.a).startsWith('SHOTREF WORKING GUIDE') && /THE SCENE NOW\n/.test(linkText(r.a)), 'the first look carries the guide: ' + linkText(r.a).slice(0, 120));
@@ -20121,7 +20122,8 @@ check('connector: a turn starts with look_at_scene (guide first, left out with h
   ok(r.c.ok && r.d.ok && r.steps === 2, 'each call that changes the scene is an undo step at once: ' + r.steps);
   ok(!r.none.ok && /no tool "remember"/.test(linkText(r.none)) && !r.odd.ok, 'tools left out are refused: ' + linkText(r.none));
   ok(/image/.test(r.shown) && r.openStill === true, 'the first finish shows the shot nobody looked at, and waits: ' + r.shown + ' ' + r.openStill);
-  ok(r.f.ok && /one undo step/.test(linkText(r.f)), 'finish: ' + linkText(r.f).slice(0, 300));
+  ok(!/image/.test(r.look2[0]) && /Review round 2 of 4: does it look good/.test(r.look2[1]) && /Nothing has changed since the picture/.test(r.look2[1]), 'the look round of an unchanged still shot sends no second picture: ' + r.look2[0] + ' ' + r.look2[1].slice(0, 200));
+  ok(r.f.ok && /The review is done \(2 rounds\)/.test(linkText(r.f)) && /one undo step/.test(linkText(r.f)), 'finish: ' + linkText(r.f).slice(0, 300));
   ok(r.after.busy === false && r.after.pinned == null && r.after.n === r.n0 + 2 && r.after.step === 1 && r.after.last, 'the turn is closed and is one step: ' + JSON.stringify(r.after));
   ok(r.undone === r.n0, 'one Undo takes the whole turn back: ' + r.undone + ' of ' + r.n0);
   ok(r.again.ok && /Nothing to finish/.test(linkText(r.again)), 'finish with no turn: ' + linkText(r.again));
@@ -20154,7 +20156,7 @@ check('connector: what the person changes between two calls is told with the nex
     const o = S.addObject('person'); o.name = 'Hand made'; S.changed(true, true); /* the person adds someone by hand */
     const told = await L.call('check_shot', {});
     const once = await L.call('check_shot', {});
-    await L.call('finish', {}); /* the finished shot, never looked at */
+    await L.call('finish', {}); await L.call('finish', {}); /* the two rounds of a shot that needs nothing */
     const f = await L.call('finish', {});
     return { quiet: quiet.content.map(b => b.text).join('\n'), told: told.content.map(b => b.text).join('\n'), once: once.content.map(b => b.text).join('\n'), f: f.content.map(b => b.text).join('\n'), last: L.lastStep };
   });
@@ -20173,6 +20175,7 @@ check('connector: finish lists only the problems the turn brought in, keeps the 
     await L.call('look_through_camera', {}); /* seen after the change: no final picture needed */
     probs = ['An old problem.', 'Mona\'s head is cut off.'];
     const first = await L.call('finish', {}), open1 = L.busy;
+    const look = await L.call('finish', {}); /* nothing fixed: the look round still names what is measured */
     const second = await L.call('finish', {}), open2 = L.busy;
     /* a turn that changed the shot after its last look gets the finished shot as a picture, once */
     probs = ['An old problem.'];
@@ -20181,9 +20184,10 @@ check('connector: finish lists only the problems the turn brought in, keeps the 
     await L.call('change_items', { items: [{ id: 'Mona', x: 0.4 }] }); /* a fix after the picture: still the same turn */
     await L.call('finish', {}); /* round 2 */
     const fourth = await L.call('finish', {});
-    return { first: first.content.map(b => b.text || '').join('\n'), open1, second: second.content.map(b => b.text || '').join('\n'), open2, third: third.content.map(b => b.type).join(), thirdText: third.content.map(b => b.text || '').join('\n'), open3, fourth: fourth.content.map(b => b.text || '').join('\n'), open4: L.busy, oneStep: L.lastStep === S.ai.stepId() };
+    return { look: look.content.map(b => b.text || '').join('\n'), first: first.content.map(b => b.text || '').join('\n'), open1, second: second.content.map(b => b.text || '').join('\n'), open2, third: third.content.map(b => b.type).join(), thirdText: third.content.map(b => b.text || '').join('\n'), open3, fourth: fourth.content.map(b => b.text || '').join('\n'), open4: L.busy, oneStep: L.lastStep === S.ai.stepId() };
   });
-  ok(/Review round 1 of 2/.test(r.first) && /Mona's head is cut off/.test(r.first) && !/An old problem/.test(r.first) && /call finish again/.test(r.first) && r.open1 === true, 'the first finish: ' + r.first);
+  ok(/Review round 2 of 4/.test(r.look) && /still has these problems/.test(r.look) && /Mona's head is cut off/.test(r.look), 'the look round: ' + r.look.slice(0, 200));
+  ok(/Review round 1 of 4/.test(r.first) && /Mona's head is cut off/.test(r.first) && !/An old problem/.test(r.first) && /call finish again/.test(r.first) && r.open1 === true, 'the first finish: ' + r.first);
   ok(/still finds these problems/.test(r.second) && /Mona's head is cut off/.test(r.second) && r.open2 === false, 'the second finish closes it: ' + r.second);
   ok(/image/.test(r.third) && /The finished shot as the person will see it/.test(r.thirdText) && /has no new problems/.test(r.thirdText) && r.open3 === true, 'the final picture, and the turn stays open for a fix: ' + r.third + ' ' + r.open3 + ' ' + r.thirdText.slice(0, 200));
   ok(/one undo step/.test(r.fourth) && r.open4 === false && r.oneStep, 'the fix after the picture is in the same undo step: ' + JSON.stringify([r.fourth, r.open4, r.oneStep]));
@@ -20230,7 +20234,7 @@ check('connector: after ShotRef ends a turn (another project) nothing builds unt
     const n2 = S.state.objects.length;
     const look = await L.call('look_at_scene', { have_guide: true });
     const ok1 = await L.call('add_items', { items: [{ type: 'box', name: 'Now', x: 4, z: 0 }] });
-    await L.call('finish', {}); await L.call('finish', {}); /* the finished shot first, then the close */
+    for (let i = 0; i < 3; i++) await L.call('finish', {}); /* the two rounds of a shot that needs nothing, then the close */
     const closed = !L.busy;
     /* a finished turn, then the person edits: the next turn has to look first */
     const o = S.addObject('person'); o.name = 'Hand made'; S.changed(true, true);
@@ -20282,7 +20286,7 @@ check('connector: photos shared in ShotRef\'s own chat stay out of it, it waits 
     const look = await L.call('look_at_scene', { have_guide: true });
     const side = await L.call('look_through_camera', { with_photo: 'side' });
     const plate = await L.call('set_plate', { photo_number: 1 });
-    await L.call('finish', {}); await L.call('finish', {}); /* the review, then the close */
+    for (let i = 0; i < 3 && L.busy; i++) await L.call('finish', {}); /* the review, then the close */
     const back = S.ai.sceneText();
     document.querySelector('#mStart').classList.remove('hidden');
     const held = await L.call('look_at_scene', {});
@@ -20297,7 +20301,7 @@ check('connector: photos shared in ShotRef\'s own chat stay out of it, it waits 
   ok(JSON.stringify(r.marks) === '[false,true,true,false,false]', 'the marks: ' + JSON.stringify(r.marks));
 }, { timeout: 120000 });
 
-check('connector: finish is a visual review in two rounds: a still shot comes back as one frame, each round after a change shows the result, the third finish closes as one undo step', async ({ open }) => {
+check('connector: finish is a review in four rounds that alternate: is the shot right, does it look good, and both again; then one undo step', async ({ open }) => {
   const p = await open();
   const r = await p.evaluate(async () => {
     const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => x.content.map(b => b.text || '').join('\n'), kinds = x => x.content.map(b => b.type).join();
@@ -20308,34 +20312,47 @@ check('connector: finish is a visual review in two rounds: a still shot comes ba
     const r1 = await L.call('finish', {});
     const extra = [await L.call('look_through_camera', {}), await L.call('look_through_camera', {}), await L.call('look_through_camera', {})]; /* 2 more for the round */
     const fix = await L.call('set_camera', { position: [0.6, 1.6, 5], aim: [0.6, 1.3, 0], lens: 40 });
-    const r2 = await L.call('finish', {}), open2 = L.busy;
+    const r2 = await L.call('finish', {});
     await L.call('change_items', { items: [{ id: 'Karim', turn: -20 }] });
     const r3 = await L.call('finish', {});
-    return { fix: [fix.ok, say(fix).slice(0, 120)], nudge: [/call finish before you answer/.test(say(first)), /call finish before you answer/.test(say(second))], r1: [kinds(r1), say(r1)], extra: extra.map(x => x.ok), r2: [kinds(r2), say(r2)], open2, r3: say(r3), open3: L.busy, oneStep: L.lastStep === S.ai.stepId() };
+    await L.call('set_camera', { position: [0.6, 1.5, 4.6], aim: [0.6, 1.3, 0], lens: 40 });
+    const r4 = await L.call('finish', {}), open4 = L.busy;
+    await L.call('change_items', { items: [{ id: 'Mona', turn: 15 }] });
+    const r5 = await L.call('finish', {});
+    return { fix: fix.ok, nudge: [/call finish before you answer/.test(say(first)), /call finish before you answer/.test(say(second))], r1: [kinds(r1), say(r1)], extra: extra.map(x => x.ok), r2: [kinds(r2), say(r2)], r3: [kinds(r3), say(r3)], r4: [kinds(r4), say(r4)], open4, r5: say(r5), open5: L.busy, oneStep: L.lastStep === S.ai.stepId() };
   });
   ok(r.nudge[0] === true && r.nudge[1] === false, 'the first change of a turn says how it ends, once: ' + JSON.stringify(r.nudge));
-  ok(/image/.test(r.r1[0]) && /Review round 1 of 2/.test(r.r1[1]) && /The camera's picture at/.test(r.r1[1]) && !/The shot over time/.test(r.r1[1]) && /ShotRef shows you the result for round 2/.test(r.r1[1]), 'round 1, a still shot as one frame: ' + r.r1[0] + ' ' + r.r1[1].slice(0, 300));
-  ok(r.extra.join() === 'true,true,false', 'two more looks for the round: ' + r.extra.join());
-  ok(r.fix[0], 'the fix ran: ' + JSON.stringify(r.fix));
-  ok(/image/.test(r.r2[0]) && /Review round 2 of 2/.test(r.r2[1]) && /that closes the turn/.test(r.r2[1]) && r.open2 === true, 'round 2 shows the result of the fixes: ' + r.r2[1].slice(0, 200));
-  ok(/The review is done \(2 rounds\)/.test(r.r3) && /one undo step/.test(r.r3) && r.open3 === false && r.oneStep, 'the third finish closes it as one undo step: ' + JSON.stringify([r.r3, r.open3, r.oneStep]));
+  ok(/image/.test(r.r1[0]) && /Review round 1 of 4: is the shot right/.test(r.r1[1]) && /This round is technical/.test(r.r1[1]) && /The camera's picture at/.test(r.r1[1]) && /the next round is about how the shot looks/.test(r.r1[1]), 'round 1, technical, a still shot as one frame: ' + r.r1[0] + ' ' + r.r1[1].slice(0, 300));
+  ok(r.extra.join() === 'true,true,false' && r.fix, 'two more looks for the round: ' + r.extra.join());
+  ok(/image/.test(r.r2[0]) && /Review round 2 of 4: does it look good/.test(r.r2[1]) && /This round is about the look/.test(r.r2[1]) && /composition/.test(r.r2[1]) && /Keep what the person asked for/.test(r.r2[1]) && /ShotRef then checks that nothing broke/.test(r.r2[1]), 'round 2, the look, with the changed frame: ' + r.r2[1].slice(0, 200));
+  ok(/image/.test(r.r3[0]) && /Review round 3 of 4: is the shot right/.test(r.r3[1]) && /may have broken something/.test(r.r3[1]), 'round 3, technical again: ' + r.r3[1].slice(0, 200));
+  ok(/image/.test(r.r4[0]) && /Review round 4 of 4: does it look good/.test(r.r4[1]) && /that closes the turn/.test(r.r4[1]) && r.open4 === true, 'round 4, the look again: ' + r.r4[1].slice(0, 200));
+  ok(/The review is done \(4 rounds\)/.test(r.r5) && /one undo step/.test(r.r5) && r.open5 === false && r.oneStep, 'the fifth finish closes it as one undo step: ' + JSON.stringify([r.r5, r.open5, r.oneStep]));
 }, { timeout: 180000 });
-check('connector: a moving shot is reviewed over time: numbered frames in round 1, a closer set in round 2, and the motion is what the app is asked to judge', async ({ open }) => {
+check('connector: a moving shot is reviewed over time in the technical rounds (a closer strip the second time) and as three full frames in the look rounds', async ({ open }) => {
   const p = await open();
   const r = await p.evaluate(async () => {
     const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => x.content.map(b => b.text || '').join('\n'), kinds = x => x.content.map(b => b.type).join();
+    const size = x => x.content.filter(b => b.type === 'image').reduce((n, b) => n + b.data.length, 0);
     await L.call('look_at_scene', {});
     await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: -2, z: 0, pose: 'walk' }] });
     const path = await L.call('set_path', { id: 'Mona', points: [{ t: 0, x: -2, z: 0 }, { t: 4, x: 2, z: 0 }] });
     const r1 = await L.call('finish', {});
-    await L.call('set_camera_move', { preset: 'pushIn' }).then(x => x.ok ? x : L.call('set_camera', { position: [0, 1.6, 6], aim: [0, 1.2, 0], lens: 35 }));
-    const r2 = await L.call('finish', {});
+    const r2 = await L.call('finish', {}); /* nothing fixed: straight on to the look */
+    const cam = await L.call('set_camera', { position: [0, 1.6, 7], aim: [0, 1.2, 0], lens: 35 });
     const r3 = await L.call('finish', {});
+    const r4 = await L.call('finish', {}); /* nothing broke: the look once more */
+    const r5 = await L.call('finish', {}); /* nothing improved: done */
     const n = t => { const m = /The shot over time, (\d+) frames/.exec(t); return m ? +m[1] : 0; };
-    return { path: [path.ok, say(path).slice(0, 120)], r1: [kinds(r1), n(say(r1)), /Read the frames in order/.test(say(r1)), /Review round 1 of 2/.test(say(r1))], r2: [kinds(r2), n(say(r2)), /Review round 2 of 2/.test(say(r2))], r3: say(r3), open: L.busy };
+    return { path: path.ok, cam: cam.ok, r1: [kinds(r1), n(say(r1)), /Read the frames in order/.test(say(r1)), /Review round 1 of 4/.test(say(r1)), size(r1)],
+      r2: [kinds(r2), /three moments at full size/.test(say(r2)), /The first frame\./.test(say(r2)) && /The middle\./.test(say(r2)) && /The last frame\./.test(say(r2)), /the camera move/.test(say(r2)), size(r2)],
+      r3: [kinds(r3), n(say(r3)), /Review round 3 of 4/.test(say(r3)), size(r3)], r4: [kinds(r4), /Review round 4 of 4/.test(say(r4)), size(r4)], r5: say(r5), open: L.busy };
   });
-  ok(r.path[0], 'the walk was set: ' + JSON.stringify(r.path));
-  ok(/image/.test(r.r1[0]) && r.r1[1] >= 2 && r.r1[1] <= 9 && r.r1[2] && r.r1[3], 'round 1 is the shot over time: ' + JSON.stringify(r.r1));
-  ok(/image/.test(r.r2[0]) && r.r2[1] > r.r1[1] && r.r2[2], 'round 2 looks closer (more frames): ' + JSON.stringify(r.r2));
-  ok(/The review is done \(2 rounds\)/.test(r.r3) && r.open === false, 'then it closes: ' + r.r3.slice(0, 200));
-}, { timeout: 180000 });
+  ok(r.path && r.cam, 'the walk and the camera were set: ' + JSON.stringify([r.path, r.cam]));
+  ok((r.r1[0].match(/image/g) || []).length === 1 && r.r1[1] >= 2 && r.r1[1] <= 9 && r.r1[2] && r.r1[3], 'round 1 is the shot over time: ' + JSON.stringify(r.r1));
+  ok((r.r2[0].match(/image/g) || []).length === 3 && r.r2[1] && r.r2[2] && r.r2[3], 'round 2 is the first, middle and last frames: ' + JSON.stringify(r.r2));
+  ok(/image/.test(r.r3[0]) && r.r3[1] > r.r1[1] && r.r3[2], 'round 3 looks closer over time (more frames): ' + JSON.stringify(r.r3));
+  ok((r.r4[0].match(/image/g) || []).length === 3 && r.r4[1], 'round 4 is three frames again: ' + JSON.stringify(r.r4));
+  ok([r.r1[4], r.r2[4], r.r3[3], r.r4[2]].every(b => b > 2000 && b < 900 * 1024), 'each round\'s pictures stay under 900 KB together: ' + JSON.stringify([r.r1[4], r.r2[4], r.r3[3], r.r4[2]]));
+  ok(/The review is done \(4 rounds\)/.test(r.r5) && r.open === false, 'then it closes: ' + r.r5.slice(0, 200) + ' sizes ' + JSON.stringify([r.r1[4], r.r2[4], r.r3[3], r.r4[2]]));
+}, { timeout: 240000 });

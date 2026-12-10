@@ -11045,7 +11045,7 @@ let aiLinkClient = null, aiLinkGuide = null; /* the app's name as the person kno
 const aiLinkWatch = new Set(); /* who hears the link's status change (the Claude steps, Settings) */
 const aiLinkMake = (o = {}) => {
   const link = createConnector({
-    engine: aiEngine, names: AI_TOOL_NAMES, sceneText: () => aiNoPhotos(aiSceneTextPinned), check: aiCheckPinned, moving: () => aiOnShot(aiShotMoves),
+    engine: aiEngine, names: AI_TOOL_NAMES, sceneText: () => aiNoPhotos(aiSceneTextPinned), check: aiCheckPinned, moving: () => aiOnShot(aiShotMoves), span: () => aiOnShot(() => state.settings.duration),
     guide: () => aiLinkGuide || (aiLinkGuide = linkGuide(aiSystem())),
     blocked: () => (tourBusy() ? 'A tour is showing in ShotRef. Ask the person to finish or close it, then try again.'
       : !$('#mStart').classList.contains('hidden') ? 'ShotRef is showing its start screen. Ask the person to pick a set or close it, then try again.'

@@ -56,7 +56,7 @@ Claude desktop app  <-- MCP over stdio -->  bridge (small script, runs in Claude
   - calls run one at a time;
   - every request starts with `look_at_scene`, whose answer carries ShotRef's working guide unless Claude says it already has it (Claude's app may cut long server instructions, a tool answer is never cut);
   - the same limits as the assistant (4 looks through the camera, 6 plans from above, per turn);
-  - a `finish` tool that is a review in two rounds (added on Ali's request, 2026-12-10): each round ShotRef measures the finished shot, reports only the problems this turn brought in, and shows the shot as a picture (a moving shot as frames over time); Claude fixes and improves and calls it again; the last call makes the turn one undo step. A turn also ends after 45 seconds with no call (90 during the review);
+  - a `finish` tool that is a review of up to four rounds (added on Ali's requests, 2026-12-10), alternating between technical (ShotRef measures the shot and shows it, a moving shot as frames over time; Claude fixes what is wrong) and the look (Claude improves how it looks, from full-size frames); a look round with nothing to improve ends it, and the last call makes the turn one undo step. A turn also ends after 45 seconds with no call (90 during the review);
   - if the person edits by hand meanwhile, their edit wins and the next tool answer tells Claude what changed;
   - refused with a plain reason while a tour, the practice stage, an export, a recording or the built-in assistant is busy.
 - **Left out of the connector on purpose:** `remember` (Claude's app has its own memory) and `make_options` (its result is drawn by ShotRef's chat window).
