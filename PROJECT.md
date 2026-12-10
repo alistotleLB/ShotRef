@@ -7,7 +7,7 @@ A "very dumbed-down Blender" in one offline HTML file: block people and props, m
 
 ## Current state            (rewritten every session, 15 lines max)
 Works:   ShotRef 1.13.0 (UX round) on branch ux-1.13, NOT merged, pushed or released. 1.12.0 is the last release (2026-12-08, main 5642195).
-New:     branch mcp-connector (from ux-1.13), NOT committed: the connector. The Claude desktop app builds in ShotRef on the person's own Claude plan, no API key
+New:     branch mcp-connector (from ux-1.13), committed 94cca2d, NOT pushed or merged: the connector. The Claude desktop app builds in ShotRef on the person's own Claude plan, no API key
          (plan: docs/plans/2026-12-10-mcp-connector.md). Why MCP: Anthropic does not allow other apps to offer a claude.ai sign-in. Sign in with ChatGPT is allowed for
          open-source local apps but means a second AI engine: register now, decide later.
          Built: src/ai/connector.js (turns, guide, finish), electron/connector.cjs (named pipe, key check, off by default), connector/bridge.mjs (MCP, packed as
@@ -23,8 +23,9 @@ Open:    from 1.13: two PROVISIONAL messages in src/main.js need Ali's words; mo
          What's new line for the connector is proposed in CHANGELOG.md ("Next"), not approved. README needs a line and a screenshot for the connector at release.
          About's licence list lacks @anthropic-ai/sdk (older than this work).
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
-Next:    commit; build the installer; Ali's hands-on test with the Claude app (checklist in the hand-over); then release with 1.13.0 or as 1.14.0.
-Go back: main (1.12.0) is untouched; ux-1.13 is untouched; everything new is uncommitted on mcp-connector.
+Next:    Ali installs release/ShotRef-Setup-1.13.0.exe (built 2026-12-10 from mcp-connector; unsigned; the shipped bridge starts and lists 28 tools) and runs the
+         hands-on test with the Claude app (6 steps, in docs/audits/2026-12-10-connector-audit.md); then release with 1.13.0 or as 1.14.0.
+Go back: main (1.12.0) is untouched; ux-1.13 is untouched; the connector is one commit on mcp-connector.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22

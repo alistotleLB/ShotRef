@@ -201,3 +201,14 @@ Status for all: VERIFIED BY CODE TRACE unless it says REPRODUCED. "Found by" nam
 
 - No test for a project swap in the middle of a turn, two bridges at once, or the link switched off mid-turn.
 - No test with the real Claude app (cannot be automated).
+
+## Ali's hands-on test with the Claude app
+
+Use the installed build (`release/ShotRef-Setup-1.13.0.exe`), started from the Start menu, not from a terminal inside the Claude app.
+
+1. Open ShotRef, click Assistant, choose "Use your Claude plan", then "Add ShotRef to Claude". Claude should ask to install it: choose Install. If Claude doesn't ask, use the by-hand steps on the same screen.
+2. Back in ShotRef, the screen should say "Connected to Claude".
+3. In Claude, paste the example request and choose "Always allow". ShotRef's top bar should read "Claude is building…" while the scene appears.
+4. Press Ctrl+Z once in ShotRef. The whole thing should go.
+5. Close ShotRef and ask Claude for a change. ShotRef should open by itself.
+6. In ShotRef's Settings, untick "Use with Claude or another app" and ask Claude again. Claude should say the link is off.
