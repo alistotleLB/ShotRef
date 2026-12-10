@@ -4,6 +4,12 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Next (after 1.13.0, not released)
 
+### Calmer walk and run (2026-12-10)
+- What's new (proposed, for Ali to approve at release): "Calmer walk and run: shoulders stay level, and runners keep their arms in."
+- Why: Ali found the walk and run looked "almost dancing", and the run reached its arms out in front. The chest tilted with the hips at every step, so the shoulders rocked.
+- `src/gait.js`: the chest is kept upright against the pelvis tilt (spine roll = -pelvis roll); chest twist walk 5 to 3, run 9 to 5; run hip shift 0.008 to 0.003 m; run arms `arm` 22 to 10, `armV` 5 to 2.5, `arm0` 7 to -5, `el0` 72 to 88.
+- Tried and left out: halving the hip turn, tilt and shift (Ali saw no difference next to the upright chest, and less hip turn makes the legs reach further: 7 walk and pace checks caught small snaps in rare cases). Replaying motion capture (CMU, 100STYLE) or game loops (Quaternius) on the mannequin was also tried and ruled out: the feet slid and the body popped. Mockups (local only, not committed: about 13 MB of pages with the videos inside): `docs/mockups/walk-run/`, `docs/mockups/calmer-walk/`.
+
 ### Use the assistant's tools with a Claude plan: the connector (2026-12-10)
 - What's new (proposed, for Ali to approve at release): "Use your Claude plan: add ShotRef to the Claude desktop app and ask Claude to build your shot. No API key."
 - Why: people without an API key could not use the assistant. Anthropic does not allow another app to offer a claude.ai sign-in, so ShotRef offers its building tools to the Claude desktop app as an MCP connector instead. The API-key assistant is unchanged. Plan and Ali's decisions: `docs/plans/2026-12-10-mcp-connector.md`.
