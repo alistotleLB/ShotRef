@@ -2,9 +2,9 @@
   {
     "version": "1.13.0",
     "items": [
+      "Use your Claude plan: add ShotRef to the Claude desktop app and ask Claude to build your shot. No API key.",
       "New start screen: pick a set, then three quick steps take you to your first clip.",
-      "Saving you can trust: a project keeps its file name, and \"Don't save\" really discards.",
-      "Better walks: walks start at the beginning, show their timing, and can be reshaped by dragging. People can wave, carry or use a phone while walking.",
+      "Better walks: calmer, with level shoulders. People can wave, carry or use a phone while walking.",
       "Follow a person: a new camera move that keeps someone in frame as they move.",
       "General performance and stability improvements."
     ]
