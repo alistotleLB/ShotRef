@@ -254,6 +254,8 @@ ipcMain.handle('shotref:pick-file', async (e, kind, filters) => {
 
 ipcMain.on('shotref:page-ready', () => { pageReady = true; send('shotref:update', updater.state()); /* a reloaded page starts from idle: give it what is known */ if (pendingFile) { const f = pendingFile; pendingFile = null; openPath(f); } });
 ipcMain.on('shotref:set-title', (e, t) => { if (typeof t === 'string' && win && !win.isDestroyed()) win.setTitle(t.slice(0, 200)); });
+/* the page says a close request is a new one (a second click while it is still asking is not): Restart to update counts it */
+ipcMain.on('shotref:close-asked', e => { if (win && !win.isDestroyed() && e.sender === win.webContents) updater.closeAsked(); });
 ipcMain.on('shotref:close-ok', () => { closeAllowed = true; if (win && !win.isDestroyed()) win.close(); });
 ipcMain.on('shotref:version-sync', e => { e.returnValue = app.getVersion(); });
 /* buttons in the page's About window */
@@ -452,7 +454,7 @@ function createWindow(startFile) {
   win.on('close', e => {
     clearTimeout(saveWinTimer); rememberWindow(); /* keep the last place even if a quick close follows a move */
     if (closeAllowed || !pageReady || wc.isCrashed()) return; /* a page that never started cannot ask, so do not trap the window */
-    e.preventDefault(); updater.closeAsked(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() */
+    e.preventDefault(); send('shotref:menu', 'close-request'); /* the page asks about unsaved work and calls closeOk() (and closeAsked() when it is a new close) */
   });
   /* the page crashed (graphics or memory failure): say so in ShotRef's own box and reload it, which restores the autosave (finding 8) */
   wc.on('render-process-gone', (e, d) => {

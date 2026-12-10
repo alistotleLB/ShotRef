@@ -8886,10 +8886,12 @@ function showExDone() {
   $('#exFile').title = exSaved.map(f => f.name).join('\n');
   /* "Saved in the files folder." with the full path on hover; Show in folder (desktop only) opens it with the file picked */
   const fname = folder ? folder.split(/[\\/]/).filter(Boolean).pop() || folder : '';
-  putText($('#exWhere'), platform.kind === 'desktop' ? (folder ? 'Saved in the ' + fname + ' folder.' : 'Look in the folder you chose.') : 'Look in your Downloads folder.');
-  $('#exWhere').title = platform.kind === 'desktop' && folder ? folder : '';
-  const shown = (exSaved.find(f => f.path) || {}).path || '';
-  $('#exShow').hidden = !(platform.canShowFolder && shown); $('#exShow').dataset.path = shown;
+  /* videos saved in different folders (Every shot, a folder picked for each): "Saved in 2 folders.", and Show in folder opens each one */
+  const folders = [...new Set(exSaved.map(f => f.folder).filter(Boolean))];
+  putText($('#exWhere'), platform.kind === 'desktop' ? (folders.length > 1 ? `Saved in ${folders.length} folders.` : folder ? 'Saved in the ' + fname + ' folder.' : 'Look in the folder you chose.') : 'Look in your Downloads folder.');
+  $('#exWhere').title = platform.kind === 'desktop' && folder ? folders.join('\n') : '';
+  const shown = folders.length > 1 ? folders.map(d => exSaved.find(f => f.folder === d && f.path)).filter(Boolean).map(f => f.path) : [(exSaved.find(f => f.path) || {}).path].filter(Boolean);
+  $('#exShow').hidden = !(platform.canShowFolder && shown.length); $('#exShow').dataset.path = JSON.stringify(shown);
   exBody('done'); exSay($('#exDoneT').textContent + '. ' + $('#exFile').textContent); $('#exDoneBtn').focus();
 }
 /* the export window's live region (#exLive) speaks only at the start, the finish and an error; the progress text is not read out every frame */
@@ -9339,13 +9341,14 @@ async function openDialog() {
   if (f && typeof f.text === 'string') loadProjectText(f.text, f);
 }
 /* The desktop window asked to close. Nothing unsaved: allow it. Otherwise ask, and only allow it once it is safe. */
+async function closeSave() { const r = await saveProject(false); if (r.ok) platform.closeOk(); }
 function closeRequested() {
   if (practicing) return endPracticeFirst(closeRequested); /* so the question below is about the real scene */
   if (exporting) { toast('Wait for the export to finish before closing.', 4000, 'bad'); return; }
   if (!platform.isDirty()) { platform.closeOk(); return; }
   const nm = platform.currentName();
   confirmBox('Save changes before closing?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved.',
-    async () => { const r = await saveProject(false); if (r.ok) platform.closeOk(); }, 'Save',
+    closeSave, 'Save',
     { label: "Don't save", cb: discardAndClose });
 }
 /* "Don't save": the autosave is cleared (and the Recent projects copy not updated) before the window closes. A crash still restores it. */
@@ -9356,7 +9359,8 @@ async function forgetRecentEdits() {
   const path = platform.kind === 'desktop' && platform.currentPath(); if (!path) return;
   const id = recentId();
   try {
-    await recentTx('readwrite', st => { const g = st.get(id); g.onsuccess = () => { const r = g.result; if (r && r.file && r.file.path === path && r.dirty !== false) st.put({ ...r, dirty: false }); }; return true; });
+    /* its copy holds the edits thrown away: it is dropped (copy: false), so the row only ever opens the file from disk */
+    await recentTx('readwrite', st => { const g = st.get(id); g.onsuccess = () => { const r = g.result; if (r && r.file && r.file.path === path && r.dirty !== false) { const { data, ...rest } = r; st.put({ ...rest, dirty: false, copy: false }); } }; return true; });
   } catch (e) { console.error('ShotRef: could not update the recent list', e); }
 }
 async function discardAndClose() {
@@ -9368,7 +9372,11 @@ async function discardAndClose() {
 }
 /* menu clicks from the desktop app's native menu */
 function onDesktopMenu(cmd) {
-  if (cmd === 'close-request') { closeRequested(); return; }
+  if (cmd === 'close-request') {
+    /* the window's close button again while "Save changes before closing?" is still open: the same close, not a new one (Restart to update stays armed) */
+    if (!$('#mConfirm').classList.contains('hidden') && cfCb === closeSave) return;
+    platform.closeAsked(); closeRequested(); return;
+  }
   if (cmd === 'about') { openAbout(); return; } /* only a window: a running tour just pauses under it */
   if (cmd === 'check-updates') { platform.checkUpdates(); openAbout(); return; } /* Help > Check for updates…: the result shows in About */
   if (practicing && !/^tour-/.test(cmd)) { endPracticeFirst(() => onDesktopMenu(cmd)); return; }
@@ -11082,7 +11090,7 @@ function recentThumb() {
    playing, recording or exporting). Nothing happens at all where IndexedDB is unavailable. */
 let recentTimer = null, recentDirty = false;
 const recentStats = { writes: 0, thumbs: 0 }; /* for the smoke test */
-const RECENT_EVERY_MS = 180000, RECENT_MAX_TEXT = 40e6;
+const RECENT_EVERY_MS = 180000; let RECENT_MAX_TEXT = 40e6; /* (tests lower it: recentMaxText) */
 const recentOn = () => pref('recentOn') && idb.ok !== false;
 const recentBusy = () => !!practicing || exporting || swapping || cmpBusy || dragActive || playing || !!rec || !!placing || !!pathMode || gizmo.dragging;
 function markRecentDirty() {
@@ -11098,11 +11106,12 @@ async function saveRecentNow() {
   if (!recentOn() || practicing || exporting || swapping || cmpBusy || discarding) return false;
   clearTimeout(recentTimer); recentTimer = null; recentDirty = false;
   flushAutosave(); /* pending autosave first, and wait for its photo writes: recents must never crowd it out */
-  const text = projectText();
-  if (text.length > RECENT_MAX_TEXT) return false; /* too big for a list of copies */
+  const text = projectText(), big = text.length > RECENT_MAX_TEXT; /* too big for a list of copies */
   /* file: the file it was last opened from or saved to ("Saved file" on its card; desktop: opening the card links to it again), dirty: unsaved changes */
   const fname = platform.currentName(), file = fname ? { name: fname, ...(linkedFile() ? { path: platform.currentPath(), mtime: platform.currentMtime() } : {}) } : null;
-  const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), data: text, file, dirty: platform.isDirty() };
+  if (big && !(platform.kind === 'desktop' && file && file.path)) return false; /* (no copy and no file to open: nothing to list) */
+  /* copy: false, a row with no copy of the project (too big): it opens its file from disk */
+  const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
   await idb.queue;
   recentStats.writes++;
   let ok = await recentPut(row);
@@ -11145,7 +11154,7 @@ async function renderRecent() {
   note.textContent = 'Scenes marked "Not saved to a file" are kept only ' + whereSaved() + '. Save them to keep a copy.';
   rows.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   for (const r of rows) {
-    const cur = r.id === recentId(), readable = (() => { try { normalizeProject(JSON.parse(r.data), projectDefaults()); return true; } catch (e) { return false; } })();
+    const cur = r.id === recentId(), readable = recentReadable(r);
     const del = h('button', { class: 'del', title: 'Remove from recent projects', 'aria-label': 'Remove ' + String(r.name || 'project') + ' from recent projects', onclick: async e => { e.stopPropagation(); await recentTx('readwrite', st => { st.delete(r.id); return true; }); renderRecent(); } }, '×');
     const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (readable ? '' : ' bad'), role: 'button', tabindex: 0, 'data-id': String(r.id), onclick: () => openRecentRow(r, readable, cur) },
       typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : h('div', { class: 'noimg' }),
@@ -11155,15 +11164,21 @@ async function renderRecent() {
   }
 }
 const recentFile = r => r && r.file && typeof r.file === 'object' && typeof r.file.name === 'string' && r.file.name ? r.file : null;
+/* can the row be opened? Its copy reads as a project, or (no copy kept: too big, or Don't save dropped it) it has a file to open on the desktop */
+const recentReadable = r => {
+  if (r.copy === false) { const f = recentFile(r); return platform.kind === 'desktop' && !!f && typeof f.path === 'string'; }
+  try { normalizeProject(JSON.parse(r.data), projectDefaults()); return true; } catch (e) { return false; }
+};
 const recentKind = r => recentFile(r) ? 'Saved file' : 'Not saved to a file';
 async function openRecentRow(r, readable, cur) {
   const f0 = recentFile(r);
   let unread = false;
-  if (!cur && platform.kind === 'desktop' && f0 && typeof f0.path === 'string' && r.dirty === false) {
+  if (!cur && platform.kind === 'desktop' && f0 && typeof f0.path === 'string' && (r.dirty === false || r.copy === false)) {
     /* a saved file opens as it is on disk now (it may have changed since); if it can't be read (moved, deleted), the kept copy opens
-       as unsaved, so Save asks where to put it */
+       as unsaved, so Save asks where to put it. A row with no copy has nothing else to open. */
     closeModal($('#mRecent'));
     if (await platform.openPath(f0.path)) return;
+    if (r.copy === false) { toast(`Can't find ${f0.name}. It may have been moved or deleted.`, 6000, 'bad'); return; }
     unread = true;
   }
   if (!readable) { toast("This project can't be opened here (damaged, or made by a newer ShotRef). It stays in the list until you remove it.", 5000, 'bad'); return; }
@@ -11190,8 +11205,7 @@ async function syncRecentMenu(rows, put) {
 async function openRecentById(id) {
   const rows = await recentRows(), r = (rows || []).find(x => String(x.id) === id);
   if (!r) { syncRecentMenu(rows); openRecent(); return; } /* gone meanwhile: show the list */
-  let readable = true; try { normalizeProject(JSON.parse(r.data), projectDefaults()); } catch (e) { readable = false; }
-  openRecentRow(r, readable, r.id === recentId());
+  openRecentRow(r, recentReadable(r), r.id === recentId());
 }
 /* Open: the recent projects (web, claude.ai); the desktop app keeps its own native dialog (File > Recent projects shows the list) */
 const openProjectUI = () => platform.kind === 'desktop' ? openDialog() : openRecent();
@@ -11304,7 +11318,7 @@ function wire() {
   $('#cfAlt').onclick = () => { closeModal($('#cfAlt')); cfAltCb && cfAltCb(); };
   $('#exDoneBtn').onclick = () => closeModal($('#exDoneBtn')); $('#exClose').onclick = () => closeModal($('#exClose'));
   $('#exCopyPrompt').onclick = () => copyPromptText(currentPrompt(), $('#exPromptBox'));
-  $('#exShow').onclick = () => { const f = $('#exShow').dataset.path; if (f) showInFolder(f); };
+  $('#exShow').onclick = () => { let fs = []; try { fs = JSON.parse($('#exShow').dataset.path || '[]'); } catch (e) { } for (const f of fs) if (typeof f === 'string' && f) showInFolder(f); };
   $('#sheetSave').onclick = () => { if (sheetBlob) saveFile(nameFrom([sceneWord(), 'contact sheet']) + '.png', sheetBlob); };
   $('#exCancel').onclick = () => { exCancel = true; };
 
@@ -11850,7 +11864,7 @@ async function boot() {
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
     takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
-    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
+    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },
