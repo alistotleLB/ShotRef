@@ -11039,11 +11039,13 @@ const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onS
 /* ---- the connector: another AI app on this computer (the Claude desktop app) builds here with the same engine, on the person's own
    plan (src/ai/connector.js; the desktop side is electron/connector.cjs). A turn of it holds its shot as an answer does: aiAns names the
    connector as the "agent" (busy, stop()), so aiOnShot, aiInterrupt and every wait for an answer treat it the same. ---- */
+/* whether the shot has anything that moves (the review then shows it over time): a camera move or a camera that rides, a path, or a pose that changes */
+const aiShotMoves = () => { const c = state.camera || {}; return (Array.isArray(c.keys) && c.keys.length > 1) || !!c.mount || state.objects.some(o => (Array.isArray(o.keys) && o.keys.length > 1) || (Array.isArray(o.acts) && o.acts.length > 0)); };
 let aiLinkClient = null, aiLinkGuide = null; /* the app's name as the person knows it ("Claude"), and the working guide (built once) */
 const aiLinkWatch = new Set(); /* who hears the link's status change (the Claude steps, Settings) */
 const aiLinkMake = (o = {}) => {
   const link = createConnector({
-    engine: aiEngine, names: AI_TOOL_NAMES, sceneText: () => aiNoPhotos(aiSceneTextPinned), check: aiCheckPinned,
+    engine: aiEngine, names: AI_TOOL_NAMES, sceneText: () => aiNoPhotos(aiSceneTextPinned), check: aiCheckPinned, moving: () => aiOnShot(aiShotMoves),
     guide: () => aiLinkGuide || (aiLinkGuide = linkGuide(aiSystem())),
     blocked: () => (tourBusy() ? 'A tour is showing in ShotRef. Ask the person to finish or close it, then try again.'
       : !$('#mStart').classList.contains('hidden') ? 'ShotRef is showing its start screen. Ask the person to pick a set or close it, then try again.'

@@ -12,10 +12,14 @@ New:     branch mcp-connector (from ux-1.13), committed 94cca2d, NOT pushed or m
          open-source local apps but means a second AI engine: register now, decide later.
          Built: src/ai/connector.js (turns, guide, finish), electron/connector.cjs (named pipe, key check, off by default), connector/bridge.mjs (MCP, packed as
          ShotRef.mcpb), the two-ways screen and Claude steps in the assistant window, Settings switch. Version still 1.13.0 (Ali decides: part of 1.13.0 or 1.14.0).
+Review:  finish is now a visual review in two rounds (Ali, 2026-12-10): a still shot as one frame, a moving shot as frames over time; Claude fixes and improves each
+         round; the API-key assistant keeps its one final check. ShotRef cannot force Claude to call finish: Ali's hands-on test shows how reliably it does.
 Audit:   docs/audits/2026-12-10-connector-audit.md (Claude + Codex Astra; Gemini out of quota until about 2026-12-14). 18 findings, none critical, ALL FIXED on Ali's
          "Yes, fix all 18" (table at the top of the report). Open decision V2: names in someone else's scene file could read as instructions to Claude.
 Tests:   2026-12-10 after the fixes: npm test 896/896 (616 s); test:desktop 89/89; 0 Electron left. 14 connector checks (9 page, 5 desktop; one runs the real bridge
-         against the real app, one a fake program on the link). New screens looked at in dist/link-shots/.
+         against the real app, one a fake program on the link). New screens looked at in dist/link-shots/. After the review rounds: the 11 page and 5 desktop
+         connector checks pass (the full suites were not run again: only src/ai/connector.js and one helper in main.js changed).
+Other:   another session is working in this same folder (walk and run: src/gait.js, docs/mockups/, a CHANGELOG section). Its work is uncommitted and not in these commits.
 Not tested: clicking through the Claude app itself (needs Ali, with an INSTALLED build), ChatGPT desktop (not on this PC), Claude's Free plan, Anthropic's file validator.
 Careful: never start ShotRef with its normal settings folder from inside the Claude app (its terminal, or Claude Code): Windows gives it a private copy of AppData,
          and that copy of shotref-connector.json would then hide the real one from the bridge. Tests are safe (their own folders). Use a normal terminal or the installed app.

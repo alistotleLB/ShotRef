@@ -20,7 +20,7 @@ All 18 confirmed findings are fixed. The findings below are kept as they were wr
 | A5 two apps | A turn belongs to the app that opened it; another app waits. | page check |
 | A6 chat photos | Photos from ShotRef's own chat are hidden from the connector. | page check |
 | A7 hand edit before finish | Told in the finish answer, after a picture wait, or carried to the next answer. | page check |
-| A8 second undo step | The turn stays open after the final picture, so a fix is in the same undo step. | page check |
+| A8 second undo step | The turn stays open after the final picture, so a fix is in the same undo step. (Since then `finish` became a two-round review; the turn stays open through all of it.) | page check |
 | A9 six-minute wait | The bridge answers at once when ShotRef has just closed. | code reading only |
 | A10 program path | Only a local .exe is ever opened. | code reading only |
 | A11 switch may not stick | A failed save shows in the status line. | code reading only |
