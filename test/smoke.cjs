@@ -2226,7 +2226,7 @@ check('timeline: Simple hides frame count, Remove key and FPS; Tracks collapse',
 });
 
 check('timeline: tracks stay as they are when something is keyed (UX 1.13)', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await settle(p, 600); /* (read the tracks once the page has started, not while it is still laying out) */
   const was = await p.evaluate(() => document.querySelector('#tlBody').getClientRects().length > 0);
   await p.evaluate(() => window.__shotref.applyMove('dollyIn'));
   await p.waitForTimeout(300);
@@ -20033,5 +20033,49 @@ check('UX 1.13 review fixes: Sit, Crouch, Drive and Duck are off during a walk a
   const r = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return { acts: o.acts, pose: o.opts.pose, prompt: S.promptText() }; }, id);
   ok(r.pose === 'walk' && r.acts && r.acts.length === 1 && r.acts[0].pose === 'sit' && Math.abs(r.acts[0].t - 3) < 0.05, 'Sit after the walk: ' + JSON.stringify(r.acts));
   ok(/walks [^.]*, then at 3\.0 s sits down on the chair\./.test(r.prompt), 'the prompt: ' + r.prompt);
+  noErrors(p);
+});
+
+check('UX 1.13 Sol review fixes: Continue from here after sitting sets off again; a pose taken up mid-walk is not "waving" from the start; Look around keeps looking after the walk; Action speed for a move with an animated pose; Show me picks a grouped person alone', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await p.evaluate(() => {
+    const S = window.__shotref; S.state.settings.duration = 10; S.state.objects = S.state.objects.filter(x => x.type !== 'person' || x === S.state.objects.find(y => y.type === 'person'));
+    const o = S.state.objects.find(x => x.type === 'person'), ch = S.addObject('chair'); ch.base.p = [0, 0, 4.6]; ch.base.r = [0, 180, 0];
+    delete o.acts; delete o.grp; o.opts.pose = 'walk'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2.5, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); S.setT(3); S.select(o.id); return o.id;
+  });
+  await settle(p, 300);
+  await p.evaluate(() => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === 'Sit').click()); await settle(p, 300);
+  const c = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id), seat = o.acts[0].at.p;
+    S.setT(4); S.drawPath(id, [[3, 7]], false, 'continue');
+    const at = S.evalObj(o, 6).p; return { acts: o.acts.map(a => a.pose + '@' + a.t), away: Math.hypot(at[0] - seat[0], at[2] - seat[2]) };
+  }, id);
+  ok(c.acts.join() === 'sit@3,walk@4' && c.away > 0.5, 'Continue from here after Sit: ' + JSON.stringify(c));
+  const w = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id);
+    o.opts.pose = 'walk'; o.acts = [{ t: 1, pose: 'walk+wave' }]; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 4], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true);
+    const later = S.promptText();
+    o.opts.pose = 'walk+wave'; delete o.acts; S.changed(true, true);
+    return { later, start: S.promptText() };
+  }, id);
+  ok(!/, waving/.test(w.later) && /then at 1\.0 s waves/.test(w.later), 'waving from 1 s: ' + w.later);
+  ok(/walks [^.]*, waving/.test(w.start), 'waving from the start: ' + w.start);
+  const look = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id);
+    o.opts.pose = 'walk+look'; o.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1.5, p: [0, 0, 2], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true);
+    const at = t => { S.applyAll(t); return S.rig(id).neck[1]; }; return { a: at(4), b: at(5.5) };
+  }, id);
+  ok(Math.abs(look.a - look.b) > 0.1, 'Look around after the walk: ' + JSON.stringify(look));
+  await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; S.changed(true, true); S.select(id); }, id); await settle(p, 300);
+  ok(await p.evaluate(() => [...document.querySelectorAll('#props label, #props .lbl, #props span')].some(e => e.textContent.trim() === 'Action speed')), 'no Action speed for Walk + Wave on a path');
+  const note = await p.evaluate(id => JSON.stringify(window.__shotref.ai.run('change_items', { items: [{ id, action_speed: 1.5 }] })), id);
+  ok(!/none of their poses is animated/.test(note), 'the assistant: ' + note);
+  const sm = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id), ch = S.state.objects.find(x => x.type === 'chair');
+    o.grp = 'g1'; ch.grp = 'g1'; S.state.groups = { g1: { name: 'Group' } }; S.changed(true, true); S.select(ch.id);
+    S.tour.openHelp(); return true;
+  }, id);
+  await waitOpen(p, 'mHelp'); await p.click('#howList [data-how=walk]'); await settle(p, 500);
+  ok(sm && await framed(p, '#right [data-role=walk-draw]'), 'Show me for a grouped person: no Draw walk path button');
   noErrors(p);
 });

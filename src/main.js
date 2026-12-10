@@ -1795,7 +1795,9 @@ function comboPose(m, p) {
     f: (ph, g, gi, tph = 0) => {
       const a = A.f(A.anim ? tph * (A.cadence || 1) : 0), o = { ...g }; /* (an animated pose plays in time at the Action speed, so it keeps going before and after the walk) */
       for (const sd of ['l', 'r']) { const sh = a[sd + 'Sh'], el = a[sd + 'El']; if ((sh || el) && !relaxedArm(sh, el)) { if (sh) o[sd + 'Sh'] = sh; if (el) o[sd + 'El'] = el; } }
-      if (a.neck) o.neck = [g.neck[0] + a.neck[0] * gi.act, g.neck[1] + (a.neck[1] || 0) * gi.act, (g.neck[2] || 0) + (a.neck[2] || 0) * gi.act];
+      /* the head turn: its still part fades in with the walk (the rest pose has it already); an animated pose's turn plays the whole time (Look around keeps looking) */
+      const n0 = A.f(0).neck || [0, 0, 0], an = a.neck ? a.neck.map((v, i) => (v || 0) - (n0[i] || 0)) : null;
+      if (a.neck) o.neck = [0, 1, 2].map(i => (g.neck[i] || 0) + (n0[i] || 0) * gi.act + an[i]);
       return o;
     },
   };
@@ -4886,7 +4888,7 @@ function propsObject(p, o) {
       h('div', { class: 'posegrid' }, POSE_KEYS.map(k => tile(arrived && !moveOk(k) ? k : comboKey(sp.move, k), POSES[k].label, sp.pose === k, !!sp.move && k !== 'stand' && !moveOk(k) && !arrived))));
     const def = POSES[cur] || POSES.stand;
     p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
-      def.anim && !(def.loco && o.keys.length > 1) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
+      def.anim && !(def.loco && o.keys.length > 1 && !(def.combo && (POSES[def.combo[1]] || {}).anim)) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
       still ? null : h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
       def.loco && !still ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
       isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (cur === 'drive' && (getObj(o.opts.seated) || {}).type === 'car' ? 'Driving ' : 'Sitting on ') + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
@@ -6043,6 +6045,10 @@ function finishPath() {
   if (sped) { o.opts.pathSpeed = Math.max(0.01, Math.round(speed * 1e4) / 1e4); o.opts.pathAuto = true; }
   else if (walk && o.opts.pathAuto) { delete o.opts.pathSpeed; delete o.opts.pathAuto; } /* walked at walking pace again */
   if (person) { if (!(POSES[o.opts.pose] || {}).loco) o.opts.pose = comboKey(speed > 2.6 ? 'run' : 'walk', o.opts.pose); o.opts.evenPace = true; } /* (on the phone, they walk on the phone) */
+  if (person && t0 > eps) { /* carrying on from a pose done in place (sat down after the walk): they set off again from there, on the move */
+    const lay = actLayer(o, t0), cp = lay.cur.pose;
+    if (lay.cur.at || !(POSES[cp] || {}).loco) setActs(o, [...(o.acts || []).filter(a => Math.abs(a.t - t0) > eps), { t: r4(t0), pose: comboKey(splitPose(o.opts.pose).move || 'walk', splitPose(cp).pose) }]);
+  }
   o.opts.faceTravel = true;
   const dur = times[times.length - 1] - t0, past = t0 + dur > lastT() + 0.01;
   changed(true, true);
@@ -7437,7 +7443,7 @@ function writePrompt() {
       if (par) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
         const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
-        const sp = splitPose(mid), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose]; /* (a pose done on the move: "walks …, waving") */
+        const sp = splitPose(poseAt(o, L)), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose]; /* (a pose done on the move from the start: "walks …, waving"; one taken up later is its own "then at …") */
         const verb = gaitKind(mid) === 'run' ? 'runs' : 'walks', x = frameCrossings(o, end, L, G); /* who enters or leaves the picture, and roughly when */
         if (x.enter) s += ` enters${x.enter.side ? ' from the ' + x.enter.side : ''} at about ${aboutT(x.enter.t)} s${verb === 'runs' ? ', running' : ''}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
         else {
@@ -9215,7 +9221,7 @@ const SHOW_ME = {
     const o = (getObj(selected) && getObj(selected).type === 'person' && getObj(selected)) || persons()[0];
     if (!o) return addPersonTiles();
     if (currentStep() !== 'build') goStep('build');
-    select(o.id);
+    select(o.id, 'single'); /* (alone: a grouped person's whole group would show the group panel, without the button) */
     return revealing(() => $('#right [data-role=walk-draw]'));
   },
   follow: () => {

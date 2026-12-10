@@ -13,7 +13,7 @@ Built:   The 34 approved UX changes from three usability audits + Ali's follow-u
 Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Effort defaults to Adaptive.
 Tests:   2026-12-09 round end: npm test 883/885 (613 s, 4 side by side): 2 out-of-date checks, fixed and passing; then the changed areas again (210 checks) pass;
          test:desktop 83/84, the 84th (What's new needed the 1.13.0 entry) fixed and passing; 0 Electron left. npm run visual: 34 screens, no page errors.
-Reviews: Fable only. Gemini was out of weekly quota; the Astra whole-branch review ran at 21:29 and again at 21:31 on 2026-12-09 and failed both times (Codex could not reach ChatGPT: "workspace routing discovery failed", HTTP 500). Worth one more Astra try before release.
+Reviews: Fable, then Codex Sol (gpt-6.2-sol, high; Astra failed twice on a connection error, Gemini out of weekly quota). Sol: 14 findings, 6 fixed in the Sol-fixes commit; left for Ali: Don't save then a moved file brings the edits back from the Recent copy (needs words), a project over 40 MB with photos/models is missing from File > Open recent, a second close click during Restart to update installs without reopening.
 Open:    two messages still marked PROVISIONAL in src/main.js (renaming a file onto an existing name or failing; a crash Discard whose file can't be opened) need Ali's words.
          Model names in Settings still cut off in the Model box; an automatic update offer waits while the assistant chat is open; a hung download stays on "Downloading N%" (batch 3b notes).
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.

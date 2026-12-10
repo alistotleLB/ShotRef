@@ -83,15 +83,19 @@ function keepExt(n, fallback) {
   const raw = typeof n === 'string' ? n.slice(0, 400) : '', ext = path.extname(raw).replace(/[^\w.]/g, '').slice(0, 12);
   const whole = (raw.trim() ? raw.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_');
   const stem = ext && whole.endsWith(ext) ? whole.slice(0, -ext.length) : whole;
-  const parts = stem.split(' - '), len = () => parts.join(' - ').length + ext.length;
+  const parts = stem.split(' - ');
+  /* the ending: the short parts at the end (moment, picture number, date stamp), at most 48 characters, kept whole */
+  let k = parts.length - 1, end = '';
+  while (k > 0 && (' - ' + parts[k] + end).length <= 48) end = ' - ' + parts[k--] + end;
+  const head = parts.slice(0, k + 1), len = () => head.join(' - ').length + end.length + ext.length;
   while (len() > 120) {
-    let i = -1; /* the longest part that may shrink: every part but the last (when there are several), down to 8 characters */
-    for (let j = 0; j < (parts.length > 1 ? parts.length - 1 : 1); j++) if (parts[j].length > 8 && (i < 0 || parts[j].length > parts[i].length)) i = j;
+    let i = -1; /* the longest name part that may shrink, down to 8 characters */
+    for (let j = 0; j < head.length; j++) if (head[j].length > 8 && (i < 0 || head[j].length > head[i].length)) i = j;
     if (i < 0) break;
-    parts[i] = parts[i].slice(0, Math.max(8, parts[i].length - (len() - 120))).trim();
+    head[i] = head[i].slice(0, Math.max(8, head[i].length - (len() - 120))).trim();
   }
-  const out = parts.join(' - ');
-  return (out.length + ext.length > 120 ? out.slice(0, 120 - ext.length).trim() : out) + ext;
+  /* still too long (names made of many short parts): cut the names, never the ending */
+  return head.join(' - ').slice(0, 120 - end.length - ext.length).replace(/[\s-]+$/, '').trim() + end + ext;
 }
 /* the Save dialog suggests "Park meeting - Shot 1 (2).mp4" when that name is taken in the folder, as a browser download does */
 function freeName(dir, name) {
@@ -205,7 +209,9 @@ ipcMain.handle('shotref:open-path', async (e, file) => {
   if (typeof file !== 'string' || !isProjectFile(file) || !(settings.recent.includes(file) || allowedPaths.has(file))) return false;
   try {
     const f = await readProject(file);
-    try { if (JSON.parse(f.text).app !== 'ShotRef') return false; } catch (e) { return false; } /* damaged: the caller keeps what it has */
+    /* the loader's own test (normalizeProject): an older file may have no app marker; a file with no scene in it is not one */
+    const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    try { const j = JSON.parse(f.text); if (!isObj(j) || (j.app !== undefined && j.app !== 'ShotRef') || !isObj(j.state) || !isObj(j.state.camera)) return false; } catch (e) { return false; } /* damaged: the caller keeps what it has */
     send('shotref:open-file', f); return true;
   }
   catch (err) { console.error('ShotRef: could not open the saved file again', err); return false; }

@@ -624,7 +624,7 @@ export function createEngine(host) {
     if (it.action_speed != null) {
       if (o.type !== 'person') bad('action_speed is for people only.');
       if (!fin(it.action_speed)) bad('action_speed is a number from 0.2 to 3 (1 is normal).');
-      const v = r4(clamp(it.action_speed, 0.2, 3)), anim = [o.opts.pose, ...(o.acts || []).map(a => a.pose)].some(k => { const P = own(host.POSES, k || 'stand'); return P && P.anim && !P.loco; });
+      const v = r4(clamp(it.action_speed, 0.2, 3)), anim = [o.opts.pose, ...(o.acts || []).map(a => a.pose)].some(k => { const P = own(host.POSES, k || 'stand'); return P && P.anim && (!P.loco || !!(P.combo && (own(host.POSES, P.combo[1]) || {}).anim)); });
       o.opts.speed = v;
       notes.push('action speed ' + fmt(v) + 'x' + (anim ? '' : ' (none of their poses is animated yet: it plays animated poses such as talk or wave)'));
     }
