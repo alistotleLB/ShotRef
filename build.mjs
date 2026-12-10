@@ -18,7 +18,7 @@ const BUILD_DATE = new Date().toISOString().slice(0, 10);
 let DEMO;
 try { DEMO = JSON.parse(fs.readFileSync('samples/street-chase.shotref', 'utf8')); if (!DEMO || DEMO.app !== 'ShotRef' || !DEMO.state) throw new Error('not a project'); }
 catch (e) { console.error('ShotRef build: samples/street-chase.shotref is missing or is not a project file'); process.exit(1); }
-const r = await build({ entryPoints: ['src/main.js'], bundle: true, minify: !debug, sourcemap: debug ? 'inline' : false, format: 'iife', write: false, target: 'es2020', legalComments: 'none', define: { __APP_VERSION__: JSON.stringify(JSON.parse(fs.readFileSync('package.json', 'utf8')).version), __BUILD_DATE__: JSON.stringify(BUILD_DATE), __LICENSES__: JSON.stringify(LICENSES), __DEMO__: JSON.stringify(DEMO) } });
+const r = await build({ entryPoints: ['src/main.js'], bundle: true, minify: !debug, sourcemap: debug ? 'inline' : false, format: 'iife', write: false, loader: { '.webp': 'dataurl' }, target: 'es2020', legalComments: 'none', define: { __APP_VERSION__: JSON.stringify(JSON.parse(fs.readFileSync('package.json', 'utf8')).version), __BUILD_DATE__: JSON.stringify(BUILD_DATE), __LICENSES__: JSON.stringify(LICENSES), __DEMO__: JSON.stringify(DEMO) } });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script'); /* the JS string '<\\/script' is the 8 characters <\/script */
 const html = fs.readFileSync('src/index.html', 'utf8').replace('<script>/*APP*/</script>', () => '<script>' + js + '</script>');
 fs.mkdirSync('dist', { recursive: true });

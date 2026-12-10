@@ -6,9 +6,15 @@ const arr = v => Array.isArray(v) ? v : [v];
 const clone = o => JSON.parse(JSON.stringify(o));
 const halfFrame = fps => 0.5 / fps;
 
-/* slope of field f at key i (Catmull-Rom). Ends are flat, unless natural: then they follow the first/last segment */
-export function tangent(keys, i, f, natural) {
+/* do two values hold still (every number the same, to a millionth)? */
+const same = (a, b) => a.length === b.length && a.every((v, j) => Math.abs(v - b[j]) < 1e-6);
+/* slope of field f at key i (Catmull-Rom). Ends are flat, unless natural: then they follow the first/last segment. holds: a key beside a hold
+   (the key before or after it has the same value, field by field) is flat too, so the hold stays still instead of bulging out and back. The
+   camera asks for it (two equal keys at 0 s and 4.5 s then a move dipped and drifted through the "held" part: MCP test, 2026-12-10); paths
+   do not (a walker's gait is tuned to the curve as it is, and a drawn walk path has its own hold rule in pathCubics) */
+export function tangent(keys, i, f, natural, holds = false) {
   const n = keys.length, a = arr(keys[i][f]);
+  if (holds && ((i > 0 && same(a, arr(keys[i - 1][f]))) || (i < n - 1 && same(a, arr(keys[i + 1][f]))))) return a.map(() => 0);
   if (i === 0 || i === n - 1) {
     if (!natural || n < 2) return a.map(() => 0);
     const j0 = i === 0 ? 0 : n - 2, j1 = j0 + 1, p = arr(keys[j0][f]), q = arr(keys[j1][f]), dt = keys[j1].t - keys[j0].t;
@@ -18,8 +24,8 @@ export function tangent(keys, i, f, natural) {
   return a.map((_, j) => dt > 0 ? (q[j] - p[j]) / dt : 0);
 }
 
-/* value of field f at time t, always as an array. mode: 'linear', 'smooth', 'natural', anything else = ease in/out at every key */
-export function sampleField(keys, t, f, mode) {
+/* value of field f at time t, always as an array. mode: 'linear', 'smooth', 'natural', anything else = ease in/out at every key. holds: see tangent */
+export function sampleField(keys, t, f, mode, holds = false) {
   const n = keys.length, g = i => arr(keys[i][f]);
   if (n === 1 || t <= keys[0].t) return g(0).slice();
   if (t >= keys[n - 1].t) return g(n - 1).slice();
@@ -30,8 +36,8 @@ export function sampleField(keys, t, f, mode) {
   const s2 = s * s, s3 = s2 * s;
   const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
   const sm = mode === 'smooth' || mode === 'natural', nat = mode === 'natural';
-  const m0 = sm ? tangent(keys, i, f, nat) : a.map(() => 0);
-  const m1 = sm ? tangent(keys, i + 1, f, nat) : a.map(() => 0);
+  const m0 = sm ? tangent(keys, i, f, nat, holds) : a.map(() => 0);
+  const m1 = sm ? tangent(keys, i + 1, f, nat, holds) : a.map(() => 0);
   return a.map((v, j) => h00 * v + h10 * hh * m0[j] + h01 * b[j] + h11 * hh * m1[j]);
 }
 

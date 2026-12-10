@@ -2055,23 +2055,25 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(await page.locator('#aiKeyIn').isVisible() && await page.locator('#assistant .aiBody button', { hasText: 'Back' }).isVisible(), 'the key steps, with Back');
     await page.locator('#assistant .aiBody button', { hasText: 'Back' }).click(); await sleep(150);
     await page.locator('#assistant button', { hasText: 'Use your Claude plan' }).click(); await sleep(300);
-    const steps = await page.evaluate(() => { const p = document.getElementById('assistant'); return { text: p.querySelector('.aiBody').textContent, pic: !!p.querySelector('svg.aiDuo'), state: p.querySelector('.aiLinkState').textContent }; });
-    ok(/Use ShotRef with your Claude plan/.test(steps.text) && /Add ShotRef to Claude/.test(steps.text) && /Always allow/.test(steps.text) && steps.pic && /Not added yet/.test(steps.state), 'the Claude steps: ' + JSON.stringify(steps).slice(0, 400));
+    const steps = await page.evaluate(() => { const p = document.getElementById('assistant'); return { text: p.querySelector('.aiBody').textContent, pic: (i => !!i && i.complete && i.naturalWidth > 0 && /^data:image\/webp/.test(i.src))(p.querySelector('img.aiDuo')), state: p.querySelector('.aiLinkState').textContent }; });
+    ok(/Use ShotRef with your Claude plan/.test(steps.text) && /Add ShotRef to Claude/.test(steps.text) && /Always allow/.test(steps.text) && steps.pic && steps.state === '' && !/API key here/.test(steps.text), 'the Claude steps (no status line until it is added, no photo warning): ' + JSON.stringify(steps).slice(0, 400));
     await page.locator('#assistant button', { hasText: 'Add ShotRef to Claude' }).first().click(); await sleep(500);
     const sp = await app.evaluate(() => globalThis.__shotrefLinkSpawn.slice());
     const file = path.join(dl, 'ShotRef.mcpb');
     ok(sp.length === 1 && sp[0][0] === 'C:\\Fake\\claude-desktop.exe' && sp[0][1] === file && fs.existsSync(file) && fs.readFileSync(file).slice(0, 2).toString() === 'PK', 'the connector file is in Downloads and handed to Claude: ' + JSON.stringify(sp));
     const afterAdd = await page.evaluate(() => { const p = document.getElementById('assistant'); return { text: p.querySelector('.aiBody').textContent, state: p.querySelector('.aiLinkState').textContent }; });
-    ok(/Claude is opening/.test(afterAdd.text) && /Waiting for Claude to connect/.test(afterAdd.state) && /Show the file/.test(afterAdd.text), 'after Add: ' + JSON.stringify(afterAdd).slice(0, 500));
+    ok(!/Claude is opening/.test(afterAdd.text) && /Waiting for Claude to connect/.test(afterAdd.state) && /Show the file/.test(afterAdd.text), 'after Add: ' + JSON.stringify(afterAdd).slice(0, 500));
     ok(await canConnect(pipe), 'adding turned the link on');
     await page.locator('#assistant button', { hasText: 'Show the file' }).click(); await sleep(200);
     ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).join() === 'show:' + file, 'Show the file');
     /* a bridge connects: the steps say so */
     const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: path.join(userData, 'shotref-connector.json') });
     try {
-      await c.start(); await c.req('tools/list'); await sleep(500);
-      const conn = await page.evaluate(() => document.querySelector('#assistant .aiLinkState').textContent);
-      ok(/Connected to Claude/.test(conn), 'connected: ' + conn);
+      await c.start('local-agent-mode-ShotRef'); await c.req('tools/list'); await sleep(500); /* the name the Claude desktop app gives */
+      const who = await page.evaluate(async () => ({ client: (await window.shotrefDesktop.link.status()).client, toast: document.querySelector('#toast').textContent }));
+      ok(who.client === 'Claude' && /^Claude is connected/.test(who.toast), 'its internal name is shown as Claude: ' + JSON.stringify(who));
+      const conn = await page.evaluate(() => { const p = document.querySelector('#assistant'), vis = e => !!(e && e.offsetParent); return { badge: vis(p.querySelector('.aiBadge')) && p.querySelector('.aiBadge').textContent, add: vis([...p.querySelectorAll('.aiBody button')].find(b => /Add ShotRef to Claude/.test(b.textContent))), state: vis(p.querySelector('.aiLinkState')), install: /Choose Install/.test(p.querySelector('.aiBody').innerText) }; });
+      ok(conn.badge === 'Connected' && !conn.add && !conn.state && !conn.install, 'connected: a Connected badge in place of the Add button, and the install notes gone: ' + JSON.stringify(conn));
     } finally { c.end(); }
     await sleep(300);
     /* no Claude app on the computer: the first step is to get it */

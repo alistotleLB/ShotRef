@@ -4,6 +4,15 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Next (after 1.13.0, not released)
 
+### Connector test fixes: what the shot check and the prompt missed (2026-12-10)
+- What's new: covered by "General performance and stability improvements."
+- Why: an MCP test (a woman walks round her convertible, gets in and drives off; a drone follow, then a cut to her point of view) had problems ShotRef did not report or misdescribed.
+- Shot check: people attached to a car (`rides_with`) were skipped entirely. On their feet they now get the walk and run pace, sliding and jump checks (by their path inside the car) and the inside check, against their own car only while walking ("walks through Car, which they ride with").
+- `src/keys.js`: on the camera, a key beside a hold gets no slope, so two equal camera keys hold still; before, the "held" camera dipped 0.4 m and drifted before its move. Not on paths: tried there too, it made a walker brake harder into the stop after a hold and the gait check caught a pelvis jolt.
+- Prompt: someone attached to a car who walks round it first reads on foot, then "gets in and drives the light blue convertible" (was "rides in…, then starts walking"); plurals ending in s, sh, ch, x or z take -es ("dry brushes", "two boxes"); a camera more than 3 m up looking down more than 3 degrees reads "high angle" (also in the camera info line).
+- Cuts inside a shot (Ali, 2026-12-10: the camera can switch angle with a key one frame after the one before). ShotRef now knows such a cut: each side is its own move (no guard keys needed, clean at any frame rate, motion blur does not cross it), the shot check notes the cut instead of calling it a lurch, and the prompt says "At 16.0 s it cuts to …". The AI learns it from the camera move tool's description. What's new (proposed, for Ali to approve at release): "Cuts inside a shot: put a camera key one frame after the last and the shot cuts cleanly to the new angle."
+- 4 new checks; two camera pan checks updated (their pans ended on a hold, which no longer overshoots).
+
 ### Calmer walk and run (2026-12-10)
 - What's new (proposed, for Ali to approve at release): "Calmer walk and run: shoulders stay level, and runners keep their arms in."
 - Why: Ali found the walk and run looked "almost dancing", and the run reached its arms out in front. The chest tilted with the hips at every step, so the shoulders rocked.

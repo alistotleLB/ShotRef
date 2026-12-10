@@ -13,6 +13,7 @@
  * Everything from the assistant or the project goes into the page as text (textContent); only **bold** becomes <b>, built as nodes.
  * A final line "Choices: A | B | C" in the assistant's reply becomes tap-to-answer buttons (the system prompt asks for it).
  */
+import DUO_PIC from './assets/claude-duo.webp';
 const SVG = {
   chat: 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z',
   tick: 'M3 8.5l3 3 7-7',
@@ -24,22 +25,12 @@ const SVG = {
   play: 'M5 3.5v9l7.5-4.5z',
   warn: 'M8 2l6.5 11.5h-13zM8 6.5v3M8 11.6v.1',
   edit: 'M10.5 3l2.5 2.5L6 12.5H3.5V10z',
+  copy: 'M6 6h7v7.5H6zM3.5 10.5V3h7',
+  back: 'M9.5 3.5L5 8l4.5 4.5',
 };
-/* the Claude steps' picture: the other app's window on the left, ShotRef's on the right, and the way the work goes */
-function duoPicture() {
-  const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 280 84'); s.setAttribute('class', 'aiDuo'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'You type in Claude. Claude builds in ShotRef.');
-  const add = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; s.append(n); return n; };
-  add('rect', { x: 1, y: 1, width: 118, height: 82, rx: 6 }); add('rect', { x: 161, y: 1, width: 118, height: 82, rx: 6 });
-  add('text', { x: 10, y: 16 }, 'Claude'); add('text', { x: 170, y: 16 }, 'ShotRef');
-  add('path', { d: 'M10 34h66M10 46h84M10 58h48', class: 'aiDuoDim' });
-  add('path', { d: 'M126 42h26M146 36l6 6-6 6', class: 'aiDuoGo' });
-  /* a floor, two people and a camera */
-  add('path', { d: 'M170 70h100', class: 'aiDuoDim' });
-  add('circle', { cx: 196, cy: 40, r: 4 }); add('path', { d: 'M196 44v16M196 60l-4 10M196 60l4 10M190 50h12' });
-  add('circle', { cx: 222, cy: 40, r: 4 }); add('path', { d: 'M222 44v16M222 60l-4 10M222 60l4 10M216 50h12' });
-  add('path', { d: 'M246 52h14v10h-14zM260 55l7-3v10l-7-3', class: 'aiDuoGo' });
-  return s;
-}
+/* the Claude steps' picture: the two windows from Ali's mockup (docs/mockups/connector-setup/ali-mockup.webp), cut out with
+   a see-through background; the build puts it in the page as a data: URL (claude.ai allows no blob: images) */
+const duoPicture = () => el('img.aiDuo', { src: DUO_PIC, alt: 'You type in Claude. Claude builds in ShotRef.', width: '272', height: '83', draggable: 'false' });
 const LINK_ASK = 'In ShotRef, put two people talking at a caf\u00e9 table and slowly push the camera in.';
 const NS = 'http://www.w3.org/2000/svg';
 function icon(name, cls) {
@@ -64,6 +55,7 @@ function el(tag, attrs, ...kids) {
   return n;
 }
 const spinner = () => el('span.aiSpin', { 'aria-hidden': 'true' });
+const backBtn = go => el('button.aiLine.aiBack', { type: 'button', on: { click: go } }, icon('back'), 'Back');
 
 /* the assistant's words: paragraphs, **bold** and "Choices:" lines. Returns nodes; never markup. */
 const CHOICE_RE = /^\s*choices\s*:\s*(.+)$/i;
@@ -216,13 +208,17 @@ export function createAssistantUI(host) {
     let was = !!st.connected;
     linkPaint = s => {
       if (view !== 'link') return;
-      state.classList.toggle('aiBad', !!s.error); state.classList.toggle('ok', !!s.connected && !s.error);
+      const on = !!s.connected && !s.error;
+      state.classList.toggle('aiBad', !!s.error);
       if (s.error) state.replaceChildren(s.error);
-      else if (s.connected) state.replaceChildren(icon('tick'), 'Connected to ' + (s.client || 'Claude') + '. Ask it for a shot.');
-      else if (s.on) state.replaceChildren(spinner(), 'Waiting for Claude to connect\u2026');
-      else state.replaceChildren('Not added yet.');
+      else if (s.on && !s.connected) state.replaceChildren(spinner(), 'Waiting for Claude to connect\u2026');
+      else state.replaceChildren();
+      state.hidden = !state.firstChild;
+      /* connected: a small badge takes the Add button's place, and the install notes have done their job */
+      badge.hidden = !on; for (const b of [add, getApp]) if (b) b.hidden = on; howTo.hidden = on; step1.classList.toggle('done', on);
+      if (on) { msg.textContent = ''; msg.classList.remove('aiBad'); }
       if (s.connected && !was) host.toast((s.client || 'Claude') + ' is connected to ShotRef.', 3500, 'ok');
-      was = !!s.connected; byHand.hidden = !s.file;
+      was = !!s.connected; byHand.hidden = !s.file || on;
     };
     const msg = el('p.aiNote', { role: 'status' });
     const install = async btn => {
@@ -230,21 +226,24 @@ export function createAssistantUI(host) {
       const r = await conn.install(); btn.disabled = false;
       if (!r || !r.ok) { msg.classList.add('aiBad'); msg.textContent = (r && r.error) || 'Couldn\'t add ShotRef to Claude.'; return; }
       const where = r.downloads === false ? 'The connector file, ShotRef.mcpb, is saved in ShotRef\'s own folder: use Show the file.' : 'The connector file, ShotRef.mcpb, is in your Downloads folder.';
-      msg.textContent = r.how === 'opened' ? 'Claude is opening\u2026' : r.how === 'failed' ? 'Claude didn\'t start. Open Claude yourself and add the file by hand. ' + where : where;
+      msg.textContent = r.how === 'opened' ? '' /* the waiting line says it */ : r.how === 'failed' ? 'Claude didn\'t start. Open Claude yourself and add the file by hand. ' + where : where;
       linkPaint(await conn.status());
     };
     const add = el('button.aiPrimary', { type: 'button', on: { click: () => install(add) } }, 'Add ShotRef to Claude');
+    const getApp = st.claude ? null : el('button.aiPrimary', { type: 'button', on: { click: () => conn.open('claude') } }, 'Get the Claude app');
+    const badge = el('span.aiBadge', { hidden: true }, icon('tick'), 'Connected');
+    const howTo = el('p', { text: 'The Claude desktop app opens and asks to install ShotRef. Choose Install.' });
     const byHand = el('p.aiNote', { hidden: !st.file }, 'If Claude doesn\'t ask: in Claude, open Settings, then Extensions, and drop the file in. ', el('button.aiLink', { type: 'button', on: { click: () => conn.showFile() } }, 'Show the file'));
     const noApp = el('button.aiLine', { type: 'button', on: { click: () => install(noApp) } }, 'I have it: get the connector file');
     const step1 = st.claude
-      ? el('li', null, el('b', { text: 'Add ShotRef to Claude' }), el('div.aiBtns', null, add), el('p', { text: 'The Claude desktop app opens and asks to install ShotRef. Choose Install.' }), msg, byHand, state)
+      ? el('li', null, el('b', { text: 'Add ShotRef to Claude' }), el('div.aiBtns', null, add, badge), howTo, msg, byHand, state)
       : el('li', null, el('b', { text: 'Get the Claude desktop app' }), el('p', { text: 'ShotRef didn\'t find it on this computer. It is free to download; building with it uses your Claude plan.' }),
-        el('div.aiBtns', null, el('button.aiPrimary', { type: 'button', on: { click: () => conn.open('claude') } }, 'Get the Claude app'), el('button.aiLine', { type: 'button', on: { click: () => showLink() } }, 'Check again'), noApp), msg, byHand, state);
+        el('div.aiBtns', null, getApp, badge, el('button.aiLine', { type: 'button', on: { click: () => showLink() } }, 'Check again'), noApp), msg, byHand, state);
     const ask = el('span', { text: LINK_ASK });
     const copy = el('button.aiLine', { type: 'button', on: { click: async () => {
-      try { await navigator.clipboard.writeText(LINK_ASK); host.toast('Copied. Paste it into Claude.', null, 'ok'); }
+      try { await navigator.clipboard.writeText(LINK_ASK); host.toast('Copied. Paste it into Claude.', null, 'ok'); copy.replaceChildren(icon('tick'), 'Copied'); clearTimeout(copy.t); copy.t = setTimeout(() => copy.replaceChildren(icon('copy'), 'Copy'), 1800); }
       catch (e) { const r = document.createRange(); r.selectNodeContents(ask); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); host.toast('Press Ctrl+C to copy it.', null, 'info'); }
-    } } }, 'Copy');
+    } } }, icon('copy'), 'Copy');
     body.replaceChildren(el('div.aiEmpty.aiSetup.aiLinkSetup', null,
       el('h3', { text: 'Use ShotRef with your Claude plan' }),
       el('p', { text: 'You type in the Claude desktop app. Claude builds your scene here, and you watch it happen.' }),
@@ -252,8 +251,7 @@ export function createAssistantUI(host) {
       el('ol.aiSteps', null, step1,
         el('li', null, el('b', { text: 'Ask Claude for a shot' }), el('div.aiAsk', null, ask, copy),
           el('p', { text: 'The first time, Claude asks before it uses ShotRef. Choose "Always allow", or it asks again for each kind of step.' }))),
-      el('p.aiNote', { text: 'Photos you paste into Claude don\'t reach ShotRef. To match a photo, use an API key here instead.' }),
-      el('div.aiBtns', null, el('button.aiLink', { type: 'button', on: { click: async () => { view = null; linkPaint = null; await setView(); } } }, 'Back'))));
+      el('div.aiBtns', null, backBtn(async () => { view = null; linkPaint = null; await setView(); }))));
     linkPaint(st);
     setTimeout(() => (st.claude ? add : body.querySelector('button')).focus(), 0);
   }
@@ -285,7 +283,7 @@ export function createAssistantUI(host) {
       el('label', { for: 'aiKeyIn', text: 'API key' }), inp,
       el('div.aiBtns', null, save, link('account')), msg,
       el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Your key stays on this computer.' }),
-      conn ? el('div.aiBtns', null, el('button.aiLink', { type: 'button', on: { click: () => showWays(st) } }, 'Back')) : null));
+      conn ? el('div.aiBtns', null, backBtn(() => showWays(st))) : null));
     if (open) setTimeout(() => inp.focus(), 0);
   }
   const link = name => el('button.aiLink', { type: 'button', on: { click: () => ai.open(name) } }, LINKS[name]);

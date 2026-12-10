@@ -16091,8 +16091,8 @@ check('AI scan, camera: under the floor, a lurch, a snapped corner, a swing no o
     L.cam([0, 1.5, 4.5], [0, 1.1, 0]);
     L.move([[0, [0, 1.5, 8], [0, 1.2, 0]], [6, [0, 1.5, 4.2], [0, 1.2, 0]]], 'gentle'); out.push = L.scan();
     L.move([[0, [-6, 1.5, 6], [0, 1.2, 0]], [3, [0, 1.6, 7], [0, 1.2, 0]], [6, [6, 1.5, 6], [0, 1.2, 0]]], 'gentle'); out.arc = L.scan();
-    /* a pan at 45 degrees a second */
-    L.move([[0, [0, 1.5, 6], [-6, 1.2, 0]], [2, [0, 1.5, 6], [6, 1.2, 0]], [6, [0, 1.5, 6], [6, 1.2, 0]]]); out.slowPan = L.scan();
+    /* a pan of 90 degrees in 3 s, easing in and out (it stops at the hold: since 2026-12-10 a hold no longer swings past and back, so its peak is about 50 degrees a second) */
+    L.move([[0, [0, 1.5, 6], [-6, 1.2, 0]], [3, [0, 1.5, 6], [6, 1.2, 0]], [6, [0, 1.5, 6], [6, 1.2, 0]]]); out.slowPan = L.scan();
     return out;
   }, AI_SCAN_LIB);
   aiFinds(r.floor, /^camera: The camera is under the floor \(-0\.5 m\)/, 'camera under the floor');
@@ -16321,7 +16321,7 @@ check('AI scan, camera: a pan is judged in frame widths a second (the same swing
     c.base.p = [0, 1.6, 3]; c.base.tg = [0, 1.4, 12]; S.changed(true, true); out.mountedUp = L.scan();
     return out;
   }, AI_SCAN_LIB);
-  aiFinds(r.long, /^cammove: The camera pans 1\.\d frame widths a second for \d\.\d s \(\d+° a second on a 85 mm lens\), too fast to follow/, 'a pan on a long lens');
+  aiFinds(r.long, /^cammove: The camera pans [12]\.\d frame widths a second for \d\.\d s \(\d+° a second on a 85 mm lens\), too fast to follow/, 'a pan on a long lens');
   aiQuiet(r.wide, 'the same pan on a wide lens'); aiQuiet(r.whip, 'a whip pan of 0.3 s');
   aiFinds(r.bend, /^cammove: The camera (jolts aside at \d+\.\d m\/s \(its path bends \d+° in a quarter second\)|snaps round a corner)/, 'a bend taken fast');
   ok(!r.bend.some(x => { const m = /lurches from (\d+\.\d) to (\d+\.\d) m\/s/.exec(x); return m && m[1] === m[2]; }), 'a lurch between two equal speeds: ' + JSON.stringify(r.bend));
@@ -20356,3 +20356,74 @@ check('connector: a moving shot is reviewed over time in the technical rounds (a
   ok([r.r1[4], r.r2[4], r.r3[3], r.r4[2]].every(b => b > 2000 && b < 900 * 1024), 'each round\'s pictures stay under 900 KB together: ' + JSON.stringify([r.r1[4], r.r2[4], r.r3[3], r.r4[2]]));
   ok(/The review is done \(4 rounds\)/.test(r.r5) && r.open === false, 'then it closes: ' + r.r5.slice(0, 200) + ' sizes ' + JSON.stringify([r.r1[4], r.r2[4], r.r3[3], r.r4[2]]));
 }, { timeout: 240000 });
+check('AI scan, riders on foot: someone attached to a car who walks through it too fast is found; walking beside it and a seated driver are quiet', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), out = {};
+    L.reset(4); L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Car', x: 0, z: 0 }, { type: 'person', name: 'Wen', x: 4, z: 0 }, { type: 'person', name: 'Dee', x: 6, z: 0 }] }));
+    L.must(L.A.run('seat_person', { person: 'Dee', on: 'Car', pose: 'drive' }));
+    L.must(L.A.run('change_items', { items: [{ id: 'Wen', rides_with: 'Car' }] }));
+    L.cam([0, 1.6, 14], [0, 1, 0]);
+    L.path('Wen', 'walk', [[0, 3, 0], [1, -3, 0]]); /* 6 m in a second, through the car */
+    out.bad = L.scan();
+    L.path('Wen', 'walk', [[0, 3, -3], [4, 3, 3]]); /* 1.5 m/s beside it */
+    out.good = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  aiFinds(r.bad, /Wen walks at [\d.]+ m\/s, too fast for a walk/, 'a rider walking too fast');
+  aiFinds(r.bad, /Wen walks through Car, which they ride with/, 'a rider walking through their car');
+  aiQuiet(r.good.filter(x => /Wen|Dee/.test(x)), 'a rider walking beside the car and a seated driver');
+});
+check('keys: a hold between two equal camera keys stays still with smooth motion, and the move after it still eases', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), S = L.S; L.reset(8); S.state.settings.interp = 'smooth';
+    L.move([[0, [0, 4, 10], [0, 1, 0]], [4, [0, 4, 10], [0, 1, 0]], [8, [10, 9, 6], [5, 1, 0]]]);
+    const at = t => { const c = S.evalCam(t); return c.p.concat(c.tg, [c.f]); };
+    const a = at(0), mid = [1, 2, 3, 3.9].map(at), late = at(6);
+    return { a, drift: Math.max(...mid.map(m => Math.max(...m.map((v, j) => Math.abs(v - a[j]))))), moved: Math.abs(late[0] - a[0]) };
+  }, AI_SCAN_LIB);
+  ok(r.drift < 1e-6, "the held camera drifts by " + r.drift + " " + JSON.stringify(r.a));
+  ok(r.moved > 1, 'the move after the hold happens: ' + r.moved);
+});
+check('prompt: a rider who walks round their car reads on foot and then gets in; plurals take -es; a camera well above eye level looking down reads high angle', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), S = L.S, out = {}; L.reset(6);
+    L.must(L.A.run('add_items', { items: [{ type: 'car', name: 'Car', x: 0, z: 0, turn: 90 }, { type: 'person', name: 'Woman 1', body: 'woman', x: 1.5, z: 2.5 }, { type: 'box', x: -3, z: -3, scale: 0.5 }, { type: 'box', x: 3, z: -3, scale: 0.5 }] }));
+    L.must(L.A.run('change_items', { items: [{ id: 'Woman 1', rides_with: 'Car' }] }));
+    L.path('Woman 1', 'walk', [[0, 1.5, 2.5], [2, -1.5, 2.5], [3, -1.5, 1.6]]);
+    const o = S.state.objects.find(x => x.name === 'Woman 1'); o.acts = [{ t: 3, pose: 'drive' }];
+    L.cam([0, 1.6, 12], [0, 1, 0]);
+    out.low = S.promptText();
+    L.cam([0, 5, 14], [0, 3.8, 0]); /* 5 m up, about 5 degrees down */
+    out.high = S.promptText();
+    return out;
+  }, AI_SCAN_LIB);
+  ok(!/rides in/.test(r.low) && /walks/.test(r.low) && /then at 3\.0 s gets in and drives the /.test(r.low), 'the rider: ' + r.low);
+  ok(/two boxes/.test(r.low) && !/boxs/.test(r.low), 'plural: ' + r.low);
+  ok(/eye level/.test(r.low) && /high angle/.test(r.high), 'angles: ' + JSON.stringify([r.low.slice(0, 80), r.high.slice(0, 80)]));
+});
+check('cuts inside a shot: two camera keys one frame apart cut cleanly (each side its own move, nothing drawn between), the scan calls it a cut and not a lurch, a key one frame on at the same speed is no cut, and the prompt says it', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(lib => {
+    const L = eval(lib), S = L.S, out = {}; L.reset(16); S.state.settings.fps = 24;
+    L.must(L.A.run('add_items', { items: [{ type: 'person', name: 'Ann', x: 0, z: 0 }, { type: 'car', name: 'Car', x: 40, z: 0 }] }));
+    const F = 1 / 24, A = [0, 1.6, 10], A2 = [4, 1.6, 10], B = [40, 1.6, 8], B2 = [44, 1.6, 8];
+    L.move([[0, A, [0, 1.2, 0]], [8, A2, [4, 1.2, 0]], [8 + F, B, [40, 1, 0]], [16, B2, [44, 1, 0]]]);
+    const P = t => S.evalCam(t).p.map(v => Math.round(v * 1000) / 1000);
+    out.mid = P(4); out.beforeCut = P(8); out.inGap = P(8 + F / 2); out.afterCut = P(8 + F); out.mid2 = P(12);
+    out.scan = L.scan(); out.prompt = S.promptText();
+    /* the same move, but the key one frame on carries on at the same speed: no cut */
+    L.move([[0, A, [0, 1.2, 0]], [8, A2, [4, 1.2, 0]], [8 + F, [4 + 0.5 / 24, 1.6, 10], [4 + 0.5 / 24, 1.2, 0]], [16, [8, 1.6, 10], [8, 1.2, 0]]]);
+    out.noCut = L.scan();
+    return out;
+  }, AI_SCAN_LIB);
+  const near = (a, b) => a.every((v, j) => Math.abs(v - b[j]) < 0.01);
+  ok(near(r.mid, [2, 1.6, 10]) && near(r.mid2, [42, 1.6, 8]), 'each side moves on its own, with no swing towards the other: ' + JSON.stringify([r.mid, r.mid2]));
+  ok(near(r.beforeCut, [4, 1.6, 10]) && near(r.inGap, [4, 1.6, 10]) && near(r.afterCut, [40, 1.6, 8]), 'the picture holds until the cut, then jumps: ' + JSON.stringify([r.beforeCut, r.inGap, r.afterCut]));
+  aiFinds(r.scan, /^note: The camera cuts to a new angle at 8\.04 s/, 'the cut note');
+  ok(!r.scan.some(x => /lurch|travels at|pans|jolts|snaps/.test(x)), 'nothing measured across the cut: ' + JSON.stringify(r.scan));
+  ok(!r.noCut.some(x => /cuts to a new angle/.test(x)), 'a key one frame on at the same speed is no cut: ' + JSON.stringify(r.noCut));
+  ok(/At 8\.0 s it cuts to an? [a-z]/.test(r.prompt) && !/^The camera[^.]*cut/m.test(r.prompt), 'the prompt: ' + r.prompt);
+});

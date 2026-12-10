@@ -66,7 +66,7 @@ let server = null, listenError = null, saveError = null, info = null, lastFile =
 const socks = new Set(), pending = new Map(), waiting = [];
 
 function load() {
-  try { const j = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); if (j && typeof j === 'object') st = { on: j.on === true, key: typeof j.key === 'string' && /^[0-9a-f]{32,128}$/.test(j.key) ? j.key : null, lastUsed: typeof j.lastUsed === 'number' ? j.lastUsed : null, client: typeof j.client === 'string' ? j.client.slice(0, 60) : null }; }
+  try { const j = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); if (j && typeof j === 'object') st = { on: j.on === true, key: typeof j.key === 'string' && /^[0-9a-f]{32,128}$/.test(j.key) ? j.key : null, lastUsed: typeof j.lastUsed === 'number' ? j.lastUsed : null, client: friendly(j.client) }; }
   catch (e) { /* none yet */ }
   if (!st.key) st.key = crypto.randomBytes(32).toString('hex');
 }
@@ -105,7 +105,15 @@ const toPage = (ch, v) => { const w = getWin(); if (w && !w.isDestroyed()) w.web
 
 const write = (sock, obj) => { try { if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n'); } catch (e) { /* gone */ } };
 /* the app on the other end, in the words the person knows (its own name for itself is a program's, like "claude-ai"); null when it gave none */
-const friendly = n => { const s = String(n == null ? '' : n); return /claude/i.test(s) ? 'Claude' : /chatgpt|openai|codex/i.test(s) ? 'ChatGPT' : s.replace(/[^\w .-]/g, '').trim().slice(0, 40) || null; };
+/* the name people know the other app by: the Claude desktop app may call itself 'local-agent-mode-ShotRef', and an internal
+   name like that (lower case, joined with - or _) is never shown: the page then says Claude */
+const friendly = n => {
+  const s = String(n == null ? '' : n).trim();
+  if (/claude|local[-_ ]?agent/i.test(s)) return 'Claude';
+  if (/chatgpt|openai|codex/i.test(s)) return 'ChatGPT';
+  const t = s.replace(/[^\w .-]/g, '').trim().slice(0, 40);
+  return !t || /^[a-z0-9]+([-_.][a-z0-9]+)+$/.test(t) ? null : t;
+};
 /* a result as the page gave it, kept to text and pictures */
 function cleanResult(r) {
   const content = [];

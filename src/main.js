@@ -499,18 +499,54 @@ const FEEL = {
   gentle: u => lerp(u, u * u * (3 - 2 * u), 0.7),
   strong: u => u * u * u * (u * (u * 6 - 15) + 10),
 };
-function camTime(t) {
-  const k = state.camera.keys; if (k.length < 2) return t;
+function camTime(t, k = state.camera.keys) {
+  if (k.length < 2) return t;
   const a = k[0].t, b = k[k.length - 1].t;
   if (t <= a || t >= b || b - a < 1e-6) return t;
   return a + (FEEL[state.camera.feel] || FEEL.gentle)((t - a) / (b - a)) * (b - a);
 }
+/* ---- cuts inside a shot (2026-12-10, Ali: "the camera can switch frames by placing a new key only 1 frame after the previous one"): two
+   camera keys one frame apart where the picture jumps (the camera travels, turns or zooms far more in that frame than in the frames either
+   side, so a dense recorded move or a guard key beside a cut is not one). The move on each side of a cut is its own: sampled from its own
+   keys (natural ends, so it runs up to the cut at speed), with the Feel over its own time, and the picture holds the earlier side until the
+   later side's first key. So nothing between the two angles is ever drawn, at any frame rate or with motion blur. camCuts() -> [i]: a cut
+   between keys i and i + 1; camSections() -> [{ i0, i1, t0, t1 }] (one, the whole move, when there is no cut) ---- */
+const CUT_GAP = 1.5; /* frames: keys this close are one frame apart (key times are snapped to frames) */
+const camAim = k => { const d = [k.tg[0] - k.p[0], k.tg[1] - k.p[1], k.tg[2] - k.p[2]], l = Math.hypot(d[0], d[1], d[2]) || 1; return d.map(v => v / l); };
+function camCuts(keys = state.camera.keys, fps = state.settings.fps || 30) {
+  const n = keys.length, gap = CUT_GAP / fps, out = [];
+  if (n < 2) return out;
+  /* how far a segment moves in one frame: travel (m), turn of the aim (degrees), zoom (log of the lens ratio) */
+  const rate = i => {
+    if (i < 0 || i >= n - 1) return [0, 0, 0];
+    const a = keys[i], b = keys[i + 1], fr = Math.max(1, (b.t - a.t) * fps), u = camAim(a), v = camAim(b);
+    const turn = Math.acos(clamp(u[0] * v[0] + u[1] * v[1] + u[2] * v[2], -1, 1)) * R2D, zoom = Math.abs(Math.log((b.f || 35) / (a.f || 35)));
+    return [dist3(a.p, b.p) / fr, turn / fr, zoom / fr];
+  };
+  for (let i = 0; i < n - 1; i++) {
+    if (keys[i + 1].t - keys[i].t >= gap) continue;
+    const [d, a, z] = rate(i), L = rate(i - 1), R = rate(i + 1);
+    if (d > 0.25 + 3 * Math.max(L[0], R[0]) || a > 5 + 3 * Math.max(L[1], R[1]) || z > 0.15 + 3 * Math.max(L[2], R[2])) out.push(i);
+  }
+  return out;
+}
+function camSections(keys = state.camera.keys) {
+  const cuts = camCuts(keys), out = []; let i0 = 0;
+  for (const i of [...cuts, keys.length - 1]) { out.push({ i0, i1: i, t0: keys[i0] ? keys[i0].t : 0, t1: keys[i] ? keys[i].t : 0 }); i0 = i + 1; }
+  return out;
+}
+/* the section the picture shows at time t (a cut's gap shows the earlier side) */
+function camSectionAt(t, secs = camSections()) { let s = secs[0]; for (const x of secs) if (t >= x.t0 - 1e-9) s = x; return s; }
+/* the times the picture cuts (the first key of each later side) */
+const cutTimes = () => camSections().slice(1).map(s => s.t0);
 function evalCamRaw(t) {
   const c = state.camera;
   if (!c.keys.length) { const b = c.base; return { ...b, fd: typeof b.fd === 'number' ? b.fd : dist3(b.p, b.tg) }; }
-  const m = 'natural'; t = camTime(t);
-  const r = { p: sampleField(c.keys, t, 'p', m), tg: sampleField(c.keys, t, 'tg', m), f: sampleField(c.keys, t, 'f', m)[0], roll: sampleField(c.keys, t, 'roll', m)[0] };
-  r.fd = c.keys.every(k => typeof k.fd === 'number') ? Math.max(0.05, sampleField(c.keys, t, 'fd', m)[0]) : dist3(r.p, r.tg);
+  let keys = c.keys;
+  if (keys.length > 1) { const secs = camSections(keys); if (secs.length > 1) { const s = camSectionAt(t, secs); keys = keys.slice(s.i0, s.i1 + 1); } }
+  const m = 'natural'; t = camTime(t, keys);
+  const r = { p: sampleField(keys, t, 'p', m, true), tg: sampleField(keys, t, 'tg', m, true), f: sampleField(keys, t, 'f', m, true)[0], roll: sampleField(keys, t, 'roll', m, true)[0] }; /* (true: a hold between two equal keys stays still) */
+  r.fd = keys.every(k => typeof k.fd === 'number') ? Math.max(0.05, sampleField(keys, t, 'fd', m, true)[0]) : dist3(r.p, r.tg);
   return r;
 }
 function ensureDof() { const c = state.camera; if (!c.dof) c.dof = { on: false, fstop: 2.8, auto: true, strength: 3 }; return c.dof; }
@@ -4548,7 +4584,7 @@ function describeShot(still = false) { /* still: the info pill over the picture 
   }
   out.push(Math.round(cs.f) + ' mm');
   const ang = Math.asin(clamp(o.y, -1, 1)) * R2D;
-  out.push(ang < -60 ? 'overhead' : ang < -14 ? 'high angle' : ang > 12 || (cs.p[1] < 0.8 && ang > 3) ? 'low angle' : 'eye level');
+  out.push(ang < -60 ? 'overhead' : ang < -14 || (cs.p[1] > 3 && ang < -3) ? 'high angle' : ang > 12 || (cs.p[1] < 0.8 && ang > 3) ? 'low angle' : 'eye level'); /* (a camera well above anyone's eyes looking down is high, however gentle the tilt) */
   if (Math.abs(cs.roll || 0) > 3) out.push('dutch angle');
   const mv = detectMove();
   /* "Following Man 2 · truck right" */
@@ -4556,16 +4592,19 @@ function describeShot(still = false) { /* still: the info pill over the picture 
   return out.join(' · ');
 }
 /* names the camera move from its first and last key: dolly, truck, crane, orbit, pan, tilt, zoom, dolly zoom */
-function detectMove() {
-  const c = state.camera, subj = subject(), track = c.follow && subj;
+/* sec: one side of a cut inside the shot (camSections); without it, the first side, and the title adds how many cuts follow ("Crane up + 1 cut") */
+function detectMove(sec) {
+  const c = state.camera, subj = subject(), track = c.follow && subj, secs = c.keys.length > 1 ? camSections() : null;
+  const part = sec || (secs && secs[0]), ks = part ? c.keys.slice(part.i0, part.i1 + 1) : c.keys, cutWord = !sec && secs && secs.length > 1 ? (secs.length - 1) + (secs.length === 2 ? ' cut' : ' cuts') : null;
   if (c.keys.length < 2 && !track) return { title: 'Static camera', sub: 'The camera does not move. Set a start and end frame, pick a move, or record one.' };
-  const a = evalCam(c.keys.length ? c.keys[0].t : 0), b = evalCam(c.keys.length ? c.keys[c.keys.length - 1].t : lastT());
+  if (ks.length < 2 && !track) return { follow: null, moves: [], title: 'Static camera' + (cutWord ? ' + ' + cutWord : ''), sub: `${state.settings.duration.toFixed(1)} s · ${c.keys.length} keys` };
+  const a = evalCam(ks.length ? ks[0].t : 0), b = evalCam(ks.length ? ks[ks.length - 1].t : lastT());
   const P0 = new THREE.Vector3().fromArray(a.p), P1 = new THREE.Vector3().fromArray(b.p), G0 = new THREE.Vector3().fromArray(a.tg), G1 = new THREE.Vector3().fromArray(b.tg);
   const D = Math.max(0.3, P0.distanceTo(G0)), fwd = G0.clone().sub(P0).normalize(), right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
   const d = P1.clone().sub(P0), dF = d.dot(fwd), dR = d.dot(right), dY = d.y, aim = G1.distanceTo(G0), parts = [];
   if (track) parts.push('Tracking ' + subj.name);
-  if (!(track && c.keys.length < 2)) {
-    if (c.keys.length > 8) parts.push('Free / recorded move');
+  if (!(track && ks.length < 2)) {
+    if (ks.length > 8) parts.push('Free / recorded move');
     else {
       const zoom = b.f / a.f;
       if (d.length() < 0.15 * D) { /* the camera stays: it turns */
@@ -4585,7 +4624,7 @@ function detectMove() {
   }
   const feel = (FEELS.find(f => f[0] === (c.feel || 'gentle')) || FEELS[1])[1].toLowerCase(); /* the Feel buttons' own words */
   const shown = parts.slice(0, 3);
-  return { follow: track ? subj.name : null, moves: shown.filter(x => !(track && x === 'Tracking ' + subj.name)), title: shown.join(' + '), sub: `${state.settings.duration.toFixed(1)} s · ${feel} · ${c.keys.length} key${c.keys.length === 1 ? '' : 's'}` };
+  return { follow: track ? subj.name : null, moves: shown.filter(x => !(track && x === 'Tracking ' + subj.name)), title: shown.join(' + ') + (cutWord ? ' + ' + cutWord : ''), sub: `${state.settings.duration.toFixed(1)} s · ${feel} · ${c.keys.length} key${c.keys.length === 1 ? '' : 's'}` };
 }
 /* the Start and End frames as small JPEG data: URLs (no blob: URLs: the claude.ai sandbox forbids them), cached until the scene or frame changes */
 let thumbCache = { key: '', s: '', e: '' };
@@ -7320,6 +7359,7 @@ function bodyPoint(o, t, frac = 0.55) {
 const placeWord = x => x < -0.35 ? 'the left of frame' : x > 0.35 ? 'the right of frame' : 'the centre of frame';
 /* "from the left of frame to the right of frame, toward the camera, into frame" */
 function travelWords(o, t0, t1, frameWords = true) { /* frameWords false: the prompt says entering and leaving in its own sentence */
+  { const ct = cutTimes().find(x => x > t0 + 1e-9 && x <= t1); if (ct) t1 = Math.max(t0, ct - 1e-3); } /* (as the angle it starts in sees it: up to a cut inside the shot) */
   const a = shownObj(o, t0).p, b = shownObj(o, t1).p, fa = frameOf(bodyPoint(o, t0), t0), fb = frameOf(bodyPoint(o, t1), t1), out = [];
   const c = evalCam(t0), fwd = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x), d = new THREE.Vector3(b[0] - a[0], 0, b[2] - a[2]);
   const side = d.dot(right), depth = d.dot(fwd);
@@ -7333,9 +7373,10 @@ function travelWords(o, t0, t1, frameWords = true) { /* frameWords false: the pr
 function frameCrossings(o, end, t0 = 0, t1 = end) { /* t0..t1: while they move; a crossing outside it is the camera's doing, not their walk */
   const step = Math.max(1 / state.settings.fps, end / 240), at = t => frameOf(bodyPoint(o, t), t), last = Math.min(end, t1 + step);
   const side = f => Math.abs(f.x) >= Math.abs(f.y) ? (f.x < 0 ? 'left' : 'right') : null; /* over the top or bottom edge: no side */
-  let prev = at(0), lastIn = prev.inFrame ? prev : null, enter = null, leave = null;
+  let prev = at(0), lastIn = prev.inFrame ? prev : null, enter = null, leave = null; const cuts = cutTimes();
   for (let t = step; t <= last + 1e-6 && !leave; t += step) {
     const tt = Math.min(t, last), f = at(tt), walking = tt >= t0 - 1e-6;
+    if (cuts.some(ct => ct > tt - step + 1e-9 && ct <= tt + 1e-9)) { if (f.inFrame) lastIn = f; prev = f; continue; } /* (in or out of the picture at a cut is the camera's doing) */
     if (!prev.inFrame && f.inFrame && !enter && !lastIn && walking && tt >= 0.25) enter = { t: tt, side: side(f) };
     if (prev.inFrame && !f.inFrame && walking) leave = { t: tt, side: side(lastIn || prev) };
     if (f.inFrame) lastIn = f;
@@ -7352,7 +7393,7 @@ function atTime(t, fn) { applyAll(t); try { return fn(); } finally { applyAll(T)
 const pluralWord = (label, n) => {
   if (n === 1) return (/^[aeiou]/.test(label) ? 'an ' : 'a ') + label;
   const words = ['', 'a', 'two', 'three', 'four', 'five', 'six'];
-  return (words[n] || n) + ' ' + (label === 'cactus' ? 'cacti' : label.endsWith('s') ? label : label.replace(/y$/, 'ie') + 's');
+  return (words[n] || n) + ' ' + (label === 'cactus' ? 'cacti' : /(ss|sh|ch|x|z)$/.test(label) ? label + 'es' : label.endsWith('s') ? label : label.replace(/([^aeiou])y$/, '$1ie') + 's'); /* brushes, boxes, glasses; stairs stay stairs; bodies but keys */
 };
 /* the sentence that opens a prompt, worked out at time t: shot size, who it is of, lens, angle. Also the camera at t, the subject and the size word. */
 function shotLead(t) {
@@ -7396,15 +7437,21 @@ function writePrompt() {
   const st = state.settings, cam = state.camera, end = lastT(), out = [];
   const lead = shotLead(0), { c0, subj } = lead;
   out.push(lead.text);
-  const mv = atTime(0, detectMove);
-  let line = 'The camera ' + mv.title.split(' + ').map(part => { const x = part.toLowerCase(); return x.startsWith('tracking ') && subj ? 'tracks with ' + theOf(describeObj(subj)) : MOVE_WORDS[x] || x; }).join(' and ');
-  if (mv.title !== 'Static camera' && cam.keys.length > 1) {
-    const speed = dist3(evalCam(0).p, evalCam(end).p) / Math.max(0.5, end);
-    line += speed < 0.35 ? ' slowly' : speed > 2 ? ' quickly' : '';
-    line += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
-    const endSize = atTime(end, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
-    if (endSize && lead.size && endSize.toLowerCase() !== lead.size) line += `, ending on a ${endSize.toLowerCase()}`;
-  }
+  /* the move, side by side of any cut inside the shot (camSections): "The camera cranes up …. At 16.0 s it cuts to a wide shot …; the camera then trucks right." */
+  const secs = cam.keys.length > 1 ? camSections() : [null];
+  const moveWords = (sec, t0, t1, size) => {
+    const mv = atTime(t0, () => detectMove(sec || undefined));
+    let w = mv.title.split(' + ').map(part => { const x = part.toLowerCase(); return x.startsWith('tracking ') && subj ? 'tracks with ' + theOf(describeObj(subj)) : MOVE_WORDS[x] || x; }).join(' and ');
+    if (mv.title !== 'Static camera' && cam.keys.length > 1) {
+      const speed = dist3(evalCam(t0).p, evalCam(t1).p) / Math.max(0.5, t1 - t0);
+      w += speed < 0.35 ? ' slowly' : speed > 2 ? ' quickly' : '';
+      w += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
+      const endSize = atTime(t1, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
+      if (endSize && size && endSize.toLowerCase() !== size) w += `, ending on a ${endSize.toLowerCase()}`;
+    }
+    return { w, still: mv.title === 'Static camera' };
+  };
+  let line = 'The camera ' + moveWords(secs[0], 0, secs.length > 1 ? secs[0].t1 : end, lead.size).w;
   if (mountObj()) {
     const who = theOf(describeObj(mountObj())), sp = cam.mountSpot;
     line += sp === 'eyes' ? `, a point-of-view shot through the eyes of ${who}` : sp === 'dash' ? `, a dashcam view from inside ${who}` : sp === 'top' ? `, camera mounted on top of ${who}` : `, mounted on ${who}`;
@@ -7412,6 +7459,11 @@ function writePrompt() {
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
   else if ((cam.natural || 0) > 0.05 && !onSpot()) line += ', with the slight natural float and tremor of a real camera'; /* not applied on a spot */
   out.push(line + '.');
+  secs.slice(1).forEach((sc, j) => {
+    const ld = shotLead(sc.t0), t1 = j + 2 < secs.length ? secs[j + 2].t0 - 1e-3 : end, mw = moveWords(sc, sc.t0, Math.max(sc.t0, Math.min(t1, sc.t1)), ld.size);
+    const what = ld.text.replace(/\.$/, '').replace(/^Shot(?= of|,)/, 'a new angle').replace(/^[A-Z]/, m => (/^[AEIOU]/.test(m) ? 'an ' : 'a ') + m.toLowerCase());
+    out.push(`At ${sc.t0.toFixed(1)} s it cuts to ${what}` + (mw.still ? ', held still.' : `; the camera ${mw.w}.`));
+  });
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   /* two people standing in the same third are one sentence that says who is on the left (UX 1.13):
      "A man in a blue top and a woman in a red top stand near the centre of frame, the man on the left." */
@@ -7441,7 +7493,9 @@ function writePrompt() {
     if (isVehicle(o)) s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else {
       const pose = o.opts.pose || 'stand';
-      if (par) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
+      /* someone attached to a car who starts on their feet with a path of their own walks round it first: they are described on foot, and
+         a later seated action is them getting in (MCP test, 2026-12-10: "rides in the convertible, then at 1.0 s starts walking") */
+      if (par && !(moves && !sitPose(pose) && !(o.opts && o.opts.seated))) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
         const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
         const sp = splitPose(poseAt(o, L)), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose]; /* (a pose done on the move from the start: "walks …, waving"; one taken up later is its own "then at …") */
@@ -7453,11 +7507,13 @@ function writePrompt() {
         }
         if (x.leave) leaves = ` ${verb} out of frame${x.leave.side ? ' on the ' + x.leave.side : ''} at about ${aboutT(x.leave.t)} s.`;
       } else s += ` ${(DOES[pose] || 'stands').replace(/something$/, () => carriedWord(o))}` + (a.inFrame ? ' in ' + placeWord(a.x) : ' just out of frame');
-      let was = splitPose(o.opts.pose);
+      let was = splitPose(o.opts.pose), wasK = o.opts.pose || 'stand';
       for (const act of o.acts || []) {
-        const now = splitPose(act.pose), same = now.move && now.move === was.move; was = now; /* (already walking: "then at 2.0 s waves", not "starts walking") */
+        const now = splitPose(act.pose), same = now.move && now.move === was.move, before = wasK; was = now; wasK = act.pose; /* (already walking: "then at 2.0 s waves", not "starts walking") */
         if (same && now.pose === 'stand') continue; /* (back to a plain walk: nothing new to say) */
         const k = same ? now.pose : act.pose;
+        /* on their feet, then seated in what they ride with: "then at 4.6 s gets in and drives the blue car" */
+        if (par && isVehicle(par) && sitPose(k) && !sitPose(before)) { s += `, then at ${act.t.toFixed(1)} s ${k === 'drive' ? 'gets in and drives' : 'gets into'} ${theOf(describeObj(par))}`; continue; }
         /* sitting down on a seat names it: "then at 3.0 s sits down on the chair" (the seat the action took, found by its place) */
         const at = k === 'sit' && act.at ? (o.parent ? shownObj(o, act.t + 0.6).p : act.at.p) : null, seat = at && nearestSeat(at[0], at[2], o.id, 0.55, act.t);
         const on = seat ? (isVehicle(seat.o) ? ' in ' : ' on ') + theOf(describeObj(seat.o)) : '';
@@ -8715,7 +8771,8 @@ function renderExportFrame(r, t, w, hh) {
    the read-back pixels (slower, same picture). makeBlur's buffers live for one export: dispose() at its end, also on cancel, failure and a lost
    context. Stills, the frame pack, the contact sheet and the real-time WebM fallback never use it. */
 const BLUR_N = 16, BLUR_SHUTTER = 0.5;
-const blurTimes = (t, fps) => { const end = lastT(); return Array.from({ length: BLUR_N }, (_, k) => clamp(t + ((k + 0.5) / BLUR_N - 0.5) * BLUR_SHUTTER / fps, 0, end)); };
+/* (a moment never reaches across a cut inside the shot: the frame right after a cut is that angle only, sharp where the shutter would open before it) */
+const blurTimes = (t, fps) => { const end = lastT(), cuts = cutTimes(); return Array.from({ length: BLUR_N }, (_, k) => { let u = clamp(t + ((k + 0.5) / BLUR_N - 0.5) * BLUR_SHUTTER / fps, 0, end); for (const ct of cuts) { if (t >= ct - 1e-9 && u < ct) u = ct; else if (t < ct - 1e-9 && u >= ct) u = ct - 1e-6; } return u; }); };
 const SRGB_GLSL = `
   vec3 toLin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
   vec3 toSrgb(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }`;
@@ -10109,7 +10166,28 @@ function aiScanShotNow() {
   /* per person: how far they have slid without steps, how much of the shot they are in the picture, the
      camera's subject, hidden, or stand with their back to the lens */
   const stat = new Map(fr.map(o => [o.id, { slide: 0, spun: 0, inF: 0, vis: 0, subj: 0, chk: 0, hid: 0, by: '', h0: null, h1: 0, back: 0, free: false, tall: 0, hist: [] }]));
+  /* the legs at speed sp (m/s over the ground they stand on): a walk or run at the wrong speed, or sliding without steps. big: their size */
+  const legFlags = (o, t, sp, big, lay, S) => {
+    const pose = lay.cur.pose, gk = gaitKind(pose), v1 = sp / big; /* the legs' speed, in their own size */
+    if (gk === 'walk' && v1 > 2.3) flag(o.id + ':pace', t, 'move', f => o.name + ' walks at ' + m1(f.v) + ' m/s, too fast for a walk (about 1.4): give the path more time, or use run', 0.5, v1);
+    /* (a club runner sprints at 8 or 9 m/s, the fastest people alive reach about 12) */
+    if (gk === 'run' && v1 > 8.5) flag(o.id + ':pace', t, 'move', f => o.name + ' runs at ' + m1(f.v) + ' m/s, ' + (f.v > 12 ? 'faster than anyone can run (the fastest sprinters reach about 12; a run is 3 to 6): give the path more time' : 'a flat-out sprint (a run is 3 to 6): give the path more time, unless a sprint is meant'), 0.5, v1);
+    /* too slow for the legs: a stretch of 1.5 s or more of walking under 0.6 m/s or running under 2.5, judged where it happens (someone
+       may crawl, then hurry: the shot's top speed says nothing). Setting off and stopping pass through such speeds in less time */
+    if (gk && v1 > 0.15 && v1 < (gk === 'run' ? 2.5 : 0.6)) { const f = flag(o.id + ':slow', t, 'move', f => o.name + (gk === 'run' ? ' runs at ' + m1(f.sum / f.cnt) + ' m/s, a walking pace (a run is 3 to 6): use walk, or give the path less time' : ' walks at only ' + m1(f.sum / f.cnt) + ' m/s (a walk is about 1.4): give the path less time, or a longer way'), 1.5); f.sum = (f.sum || 0) + v1; f.cnt = (f.cnt || 0) + 1; }
+    /* moving in a pose with no steps, faster than a shuffle (0.25 m/s): a step back or aside is fine (under 1.25 s and under 2 m: the demo's
+       parent pulls the child 1.8 m back from the kerb in a second), a glide is not. Being moved onto a seat by a change of pose is not a slide */
+    if (!gk && sp > 0.25 && !lay.cur.at && !(lay.prev && lay.w < 1 && lay.prev.at)) { S.slide += sp * dt; flag(o.id + ':slide', t, 'move', f => o.name + ' slides ' + m1(f.v) + ' m along the path in pose ' + pose + ' without taking steps: give the path pose walk or run', 1.25, S.slide, 2); } else S.slide = 0;
+  };
+  /* people who ride with something (a car, a truck bed) but are on their feet at the moment: walking round the car before getting in, or
+     out of it after. They get the on-foot checks, by their own path inside what carries them (the car's speed is not their legs'), and
+     the check for being inside things; inside what carries them only while they walk or run (standing up in a convertible or a truck bed
+     is fine). Seated, they are skipped, as before. Their framing and eyelines are not judged (MCP test, 2026-12-10: a woman attached to
+     her car walked through it at 4.7 m/s and nothing was reported) */
+  const riders = persons().filter(o => shown(o) && o.parent && !(o.opts && o.opts.seated));
+  const riderS = new Map(riders.map(o => [o.id, { slide: 0 }])), riderCarry = new Map(riders.map(o => { const s = new Set(); for (let q = parentOf(o); q; q = parentOf(q)) s.add(q.id); return [o.id, s]; }));
   const kq = Math.max(1, Math.round(0.25 / dt)), kh = Math.max(1, Math.round(0.4 / dt)), hs = Math.max(1, Math.round(n / 16)), camP = [], camD = [], camW = [], rollA = [], carH = new Map(cars.map(o => [o.id, []]));
+  const cutT = cutTimes(); let cutAt = -1; /* cuts inside the shot, and the sample the last one came at: the camera's speed and turns are never measured across one */
   try {
     for (let i = 0; i < n; i++) {
       const t = i * dt; applyAll(t, true); prepRenderCam(t);
@@ -10136,16 +10214,7 @@ function aiScanShotNow() {
         /* a subject behind something: looked for at 16 or so moments of the shot (a ray each to the eyes and the chest) */
         if (i % hs === 0 && vis && (subj || o.id === camSubj)) { S.chk++; const by = hiddenBy(o, rig, b, i); if (by) { S.hid++; S.by = by; if (S.h0 == null) S.h0 = t; S.h1 = t; } }
         if (afoot && was) {
-          const lay = actLayer(o, t), pose = lay.cur.pose, gk = gaitKind(pose), big = g.scale.y || 1, v1 = sp / big; /* the legs' speed, in their own size */
-          if (gk === 'walk' && v1 > 2.3) flag(o.id + ':pace', t, 'move', f => o.name + ' walks at ' + m1(f.v) + ' m/s, too fast for a walk (about 1.4): give the path more time, or use run', 0.5, v1);
-          /* (a club runner sprints at 8 or 9 m/s, the fastest people alive reach about 12) */
-          if (gk === 'run' && v1 > 8.5) flag(o.id + ':pace', t, 'move', f => o.name + ' runs at ' + m1(f.v) + ' m/s, ' + (f.v > 12 ? 'faster than anyone can run (the fastest sprinters reach about 12; a run is 3 to 6): give the path more time' : 'a flat-out sprint (a run is 3 to 6): give the path more time, unless a sprint is meant'), 0.5, v1);
-          /* too slow for the legs: a stretch of 1.5 s or more of walking under 0.6 m/s or running under 2.5, judged where it happens (someone
-             may crawl, then hurry: the shot's top speed says nothing). Setting off and stopping pass through such speeds in less time */
-          if (gk && v1 > 0.15 && v1 < (gk === 'run' ? 2.5 : 0.6)) { const f = flag(o.id + ':slow', t, 'move', f => o.name + (gk === 'run' ? ' runs at ' + m1(f.sum / f.cnt) + ' m/s, a walking pace (a run is 3 to 6): use walk, or give the path less time' : ' walks at only ' + m1(f.sum / f.cnt) + ' m/s (a walk is about 1.4): give the path less time, or a longer way'), 1.5); f.sum = (f.sum || 0) + v1; f.cnt = (f.cnt || 0) + 1; }
-          /* moving in a pose with no steps, faster than a shuffle (0.25 m/s): a step back or aside is fine (under 1.25 s and under 2 m: the demo's
-             parent pulls the child 1.8 m back from the kerb in a second), a glide is not. Being moved onto a seat by a change of pose is not a slide */
-          if (!gk && sp > 0.25 && !lay.cur.at && !(lay.prev && lay.w < 1 && lay.prev.at)) { S.slide += sp * dt; flag(o.id + ':slide', t, 'move', f => o.name + ' slides ' + m1(f.v) + ' m along the path in pose ' + pose + ' without taking steps: give the path pose walk or run', 1.25, S.slide, 2); } else S.slide = 0;
+          legFlags(o, t, sp, g.scale.y || 1, actLayer(o, t), S);
           /* turning faster than a full turn a second through most of a half turn (150 degrees or more at that rate): nobody spins like that.
              A startled quarter turn passes (the demo's man crossing snaps 100 degrees round to the cars) */
           const spin = Math.abs(deg(wrap(yaw - was.yaw))) / dt;
@@ -10210,6 +10279,26 @@ function aiScanShotNow() {
         if (camIn) flag('cam>' + s.o.id, t, 'camera', 'The camera is inside ' + s.o.name + ' (fine if it is meant to film from inside)');
         else if (lensFar > 0 && s.still && !lensSkip(s.o) && lensReach(s, lensFar)) { const nl = nearLens(s, lensFar); if (nl) flag('lens>' + s.o.id, t, 'framing', f => s.o.name + ' is ' + m1(f.d[0]) + ' m from the lens and ' + (f.d[1] >= AI_NEAR_COVER ? 'fills ' + Math.round(f.d[1] * 100) + '% of the frame' : 'cuts across the middle of the frame') + ': move it or the camera, unless shooting past it is meant', 0.75, nl[1], Infinity, nl); }
       }
+      for (const o of riders) {
+        const lay = actLayer(o, t), pose = lay.cur.pose, key = 'ride:' + o.id, S = riderS.get(o.id);
+        if (sitPose(pose)) { prev.delete(key); S.slide = 0; continue; }
+        const lp = evalLocal(o, t).p, was = prev.get(key), g = views.get(o.id).group; prev.set(key, lp.slice());
+        if (was) {
+          const d = Math.hypot(lp[0] - was[0], lp[2] - was[2]);
+          if (d > Math.max(0.6, 20 * dt)) flag(o.id + ':jump', t, 'jump', o.name + ' jumps ' + m1(d) + ' m ' + (every ? 'in one frame' : 'in ' + dt.toFixed(2) + ' s'));
+          else legFlags(o, t, d / dt, g.scale.y || 1, lay, S);
+        }
+        g.updateMatrixWorld(true);
+        const b = boxOf(o), c = b.getCenter(new THREE.Vector3()), r = aiRig(o.id), walking = !!gaitKind(pose), own = riderCarry.get(o.id);
+        c.y = b.min.y + Math.min(0.5, (b.max.y - b.min.y) / 2);
+        const at = r ? [c, r.hip, r.chest, r.lSh, r.rSh] : [c];
+        for (const s of sol) {
+          const mine = own.has(s.o.id);
+          if ((mine && !walking) || at[0].distanceToSquared(s.c) > (s.r + 1.6) * (s.r + 1.6)) continue;
+          let pi = 0; for (const w of at) if ((pi = inside(s, w))) break;
+          if (pi) flag(o.id + '>' + s.o.id, t, 'overlap', mine ? o.name + ' walks through ' + s.o.name + ', which they ride with: route their path round it, and end it beside the door where they get in' : o.name + ' is inside ' + s.o.name + partWords(s, pi));
+        }
+      }
       for (const pp of ppl) if (pp.id !== mount && pb.get(pp.id).clone().expandByScalar(0.1).containsPoint(cam.position)) flag('cam>' + pp.id, t, 'camera', 'The camera passes through ' + pp.name + ': move its path round them');
       /* two vehicles through each other: their footprints overlap (parked ones are compared once) */
       for (let a = 0; a < carS.length; a++) for (let b = a + 1; b < carS.length; b++) {
@@ -10237,12 +10326,14 @@ function aiScanShotNow() {
       /* the camera as the picture has it (on its mount, with Handheld and Natural motion): under the floor */
       camW.push(cam.position.clone()); rollA.push(camState.roll || 0);
       if (cam.position.y < 0) flag('cam:floor', t, 'camera', f => 'The camera is under the floor (' + m1(-f.v) + ' m): ' + (mount ? 'raise what it rides on, or pick a higher place on it' : 'lift it above y 0'), 0, -cam.position.y);
+      /* a cut to a new angle (two camera keys one frame apart): said once, as a note, and each side is measured as its own move */
+      for (const ct of cutT) if (ct > t - dt + 1e-9 && ct <= t + 1e-9) { cutAt = i; flag('cam:cut' + i, t, 'note', 'The camera cuts to a new angle at ' + (Math.round(ct * 100) / 100) + ' s (two keys one frame apart): fine when meant; each side is checked as its own move'); }
       /* the camera's own move, on its clean path (what the keys say, without Handheld or Natural motion). Riding on something, the ride decides */
       const c = camState;
       if (!mount && !pilotActive) {
         const d = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], dl = Math.hypot(d[0], d[1], d[2]) || 1; camP.push(c.p.slice()); camD.push(d.map(x => x / dl));
         const vel = j => camP[j].map((x, k) => (x - camP[j - 1][k]) / dt);
-        if (i >= 1) {
+        if (i >= 1 && i - 1 >= cutAt) {
           const a = camD[i], b = camD[i - 1], pan = deg(Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1))) / dt, v1 = vel(i), s1 = Math.hypot(v1[0], v1[1], v1[2]);
           /* how fast the picture slides, in frame widths a second (the aim's swing over the lens's angle of view across): the same pan is calm
              on a wide lens and a blur on a long one. Past about one width a second nothing can be followed. A whip pan is fine: any swing under 0.4 s, or a
@@ -10250,7 +10341,7 @@ function aiScanShotNow() {
           const wide = pan / (2 * deg(Math.atan(Math.tan(cam.fov * D2R / 2) * cam.aspect)));
           if (wide > AI_PAN_WIDTHS) flag('cam:pan', t, 'cammove', f => 'The camera pans ' + m1(f.v) + ' frame widths a second for ' + m1(f.t1 - f.t + dt) + ' s (' + Math.round(f.d[0]) + '° a second on a ' + Math.round(f.d[1]) + ' mm lens), too fast to follow (about 1 is the limit): move the aim less between keys, give it more time, or use a wider lens (a whip pan shorter than 0.4 s is fine)', AI_WHIP[0], wide, Infinity, [pan, c.f]).whip = true;
           if (s1 > 40) flag('cam:fast', t, 'cammove', f => 'The camera travels at ' + kmh(f.v) + ' km/h: give the move more time or a shorter path', 0.25, s1);
-          if (i - kq >= 1) {
+          if (i - kq >= 1 && i - kq - 1 >= cutAt) {
             const v0 = vel(i - kq), s0 = Math.hypot(v0[0], v0[1], v0[2]), acc = Math.hypot(v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]) / (kq * dt), turn = s0 > 0.7 && s1 > 0.7 ? deg(Math.acos(clamp((v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2]) / (s0 * s1), -1, 1))) : 0;
             /* over a quarter second: a corner of more than 75 degrees is a snap; more than 1.2 g, or the speed tripling with a real step in it, is
                a lurch when the speed changes and a jolt aside when only the direction does. One finding, worded by its worst moment */
