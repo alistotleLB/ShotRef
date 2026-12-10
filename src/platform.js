@@ -24,6 +24,8 @@
  *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })
  *                                            -> { ok, message?: { content, stop_reason, stop_details }, error?, code? }; ai.cancel(id);
  *                                            ai.onEvent(cb): cb({ id, type: 'text', text }) while a request streams (electron/ai.cjs)
+ *   link.status() / set(on) / install() / showFile() / open(name) / ready({ tools }) / result(id, answer) /
+ *                                            onCall(cb) / onDrop(cb) / onState(cb): the connector, another AI app's way in (electron/connector.cjs)
  *   onOpenFile(cb)                           cb({ text, name, path }): a file passed on launch, double-clicked or picked from Recent
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
@@ -159,7 +161,38 @@ const ai = {
   idleLimit: 4 * 60 * 1000, /* longer than the main process's own watchdog (3 min), which normally answers first */
 };
 
+/* the connector's link (desktop only: another AI app on this computer uses the building tools through the main process; see
+   electron/connector.cjs). serve({ tools }, run): the page is ready; run({ name, input, client, from, gone() }) -> a Promise of the call's
+   answer (from: which connection sent it; gone(): the main process no longer waits for this answer). */
+const linkApi = desk && desk.link && typeof desk.link.ready === 'function' ? desk.link : null;
+const LINK_OFF = { on: false, listening: false, error: null, connected: false, client: null, lastUsed: null, claude: false, file: null, other: null };
+const connector = {
+  available: () => !!linkApi,
+  async status() { if (!linkApi) return LINK_OFF; try { return (await linkApi.status()) || LINK_OFF; } catch (e) { return LINK_OFF; } },
+  async set(on) { if (!linkApi) return LINK_OFF; try { return (await linkApi.set(on === true)) || LINK_OFF; } catch (e) { return LINK_OFF; } },
+  async install() { if (!linkApi) return { ok: false, error: 'Only the desktop app can link to another app.' }; try { return (await linkApi.install()) || { ok: false, error: 'no answer' }; } catch (e) { return { ok: false, error: errText(e) }; } },
+  showFile() { if (linkApi) linkApi.showFile().catch(() => {}); },
+  open(name) { if (linkApi) linkApi.open(name).catch(() => {}); },
+  onState(fn) { if (linkApi) try { linkApi.onState(fn); } catch (e) { console.error('ShotRef: connector state', e); } },
+  serve(info, run) {
+    if (!linkApi) return;
+    try {
+      /* calls the main process gave up on (the app disconnected, the link was turned off, the time limit): one still waiting in line runs nothing */
+      const dropped = new Set();
+      if (typeof linkApi.onDrop === 'function') linkApi.onDrop(ids => { for (const id of Array.isArray(ids) ? ids : []) dropped.add(id); });
+      linkApi.onCall(c => {
+        if (!c || typeof c.name !== 'string') return;
+        Promise.resolve().then(() => run({ name: c.name, input: c.input, client: c.client || null, from: c.from == null ? null : c.from, gone: () => dropped.has(c.id) }))
+          .catch(e => { console.error('ShotRef: a connector call failed', e); return { ok: false, content: [{ type: 'text', text: 'ShotRef ran into a problem with that step.' }] }; })
+          .then(r => { dropped.delete(c.id); try { linkApi.result(c.id, r); } catch (e) { console.error('ShotRef: connector answer', e); } });
+      });
+      linkApi.ready(info);
+    } catch (e) { console.error('ShotRef: connector', e); }
+  },
+};
+
 export const platform = {
+  connector,
   ai,
   kind, version: desk ? desk.version : null,
   saveBlob, saveProject, openProject, pickFile, renameProject,

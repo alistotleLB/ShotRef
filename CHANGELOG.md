@@ -2,6 +2,18 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Next (after 1.13.0, not released)
+
+### Use the assistant's tools with a Claude plan: the connector (2026-12-10)
+- What's new (proposed, for Ali to approve at release): "Use your Claude plan: add ShotRef to the Claude desktop app and ask Claude to build your shot. No API key."
+- Why: people without an API key could not use the assistant. Anthropic does not allow another app to offer a claude.ai sign-in, so ShotRef offers its building tools to the Claude desktop app as an MCP connector instead. The API-key assistant is unchanged. Plan and Ali's decisions: `docs/plans/2026-12-10-mcp-connector.md`.
+- The assistant window, with no key: two ways in (Use your Claude plan / Use an API key). The Claude steps: Add ShotRef to Claude (the connector file goes to Downloads and is handed to the Claude app; the by-hand way is always shown), a first request to copy, the connection status. Settings, AI assistant: "Use with Claude or another app" (off by default), its status, Set up with Claude, and in Advanced the lines for another app (not tested).
+- While Claude works: the launcher reads "Claude is building…", the built-in chat's Send waits, the turn keeps its shot, and Ctrl+Z takes a whole turn back. A `finish` tool gives Claude ShotRef's final check and the finished shot.
+- Closed ShotRef: Claude's first tool call opens it (through Windows Explorer, so it starts with its own settings).
+- New: `src/ai/connector.js`, `electron/connector.cjs`, `connector/bridge.mjs`, `connector/manifest.json`, `scripts/build-connector.mjs`; `@modelcontextprotocol/sdk` as a devDependency bundled into the bridge (its licences are in About). 9 page checks and 5 desktop checks, one of them a real bridge process building in the real app.
+- Audit (2026-12-10, Claude and Codex Astra, each on their own; Gemini was out of quota): 18 findings, none critical, all fixed the same day (`docs/audits/2026-12-10-connector-audit.md`). The main ones: a step meant for the old project can no longer land in a new one; ShotRef's own assistant waits while Claude has a turn open; ShotRef and the bridge prove who they are with a key before anything runs; steps whose app has left never run; photos from ShotRef's own chat stay out of the connector.
+- Not tested: clicking through the Claude app itself (Ali's checklist), ChatGPT desktop (not on the build PC), Claude's Free plan.
+
 ## 1.13.0 (2026-12-09)
 
 ### UX round: 34 changes from three usability audits (2026-12-09)

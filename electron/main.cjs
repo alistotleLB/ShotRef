@@ -6,6 +6,7 @@ const path = require('path');
 const quiet = require('./quiet.cjs'); /* test runs only: windows never come in front or take focus (see quiet.cjs) */
 const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
+const connector = require('./connector.cjs'); /* another AI app's way in to the building tools (off until the person turns it on) */
 const ai = require('./ai.cjs'); /* the AI assistant's key and its requests to Anthropic (the page itself stays offline) */
 
 const PAGE = path.join(__dirname, '..', 'dist', 'ShotRef.html');
@@ -262,6 +263,7 @@ ipcMain.on('shotref:check-updates', () => updater.act('check'));
 /* the update status and buttons in About (electron/updater.cjs); See what's new is here, beside the other What's new box */
 ipcMain.on('shotref:update-act', (e, name) => { if (name === 'news') showUpdateNews().catch(err => console.error("ShotRef: What's new", err)); else updater.act(String(name)); });
 ai.register();
+connector.register({ getWin: () => win });
 
 /* ---------- What's new ----------
    After an update, list every change between the version that last ran here and this one: all of them, newest first.
@@ -458,12 +460,17 @@ function createWindow(startFile) {
   wc.on('render-process-gone', (e, d) => {
     if (!d || d.reason === 'clean-exit' || !win || win.isDestroyed()) return;
     pageReady = false; /* a crashed page can't answer a close request */
+    connector.pageGone();
     const me = win;
     popup.show(me, { type: 'error', title: 'ShotRef', message: 'ShotRef stopped unexpectedly.', detail: 'Reopen it to carry on. Your work comes back from the last autosave.', buttons: ['Reopen', 'Close'], defaultId: 0, cancelId: 1 })
       .then(r => { if (me.isDestroyed()) return; if (r.response === 0) me.webContents.reload(); else { closeAllowed = true; me.close(); } });
   });
-  win.on('closed', () => { clearTimeout(saveWinTimer); win = null; pageReady = false; });
+  win.on('closed', () => { clearTimeout(saveWinTimer); win = null; pageReady = false; connector.pageGone(); });
   startFile = startFile || pendingFile; pendingFile = null;
+  wc.on('did-start-navigation', (d, url, inPlace, isMain) => { /* a reload: calls wait for the new page. Electron's current form (the event's own fields), else its older arguments */
+    const main = d && typeof d.isMainFrame === 'boolean' ? d.isMainFrame : isMain, same = d && typeof d.isSameDocument === 'boolean' ? d.isSameDocument : inPlace;
+    if (main && !same) connector.pageGone();
+  });
   if (startFile) wc.once('did-finish-load', () => openPath(startFile)); /* the preload queues it until the page listens */
   win.loadFile(PAGE);
 }
@@ -483,6 +490,7 @@ else {
     loadSettings(); hardenSession(session.defaultSession);
     updater.init({ getWin: () => win, getSettings: () => settings, send: s => send('shotref:update', s) });
     buildMenu();
+    connector.init();
     createWindow(fileFromArgs(process.argv));
     updater.scheduleAutoCheck();
   });

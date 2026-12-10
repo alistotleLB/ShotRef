@@ -6,7 +6,9 @@
  *         contextLine() ("Car chase · Shot 1"), projectKey() (changes when another project opens), blocked() (tour, practice, export,
  *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind), models ([{ id, name, note }]), getModel(), setModel(id),
  *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame), play(),
- *         preview(pose|null) (an angle shown in the camera picture), addAngle(angle) -> the new shot's name or null, nextShotName()
+ *         preview(pose|null) (an angle shown in the camera picture), addAngle(angle) -> the new shot's name or null, nextShotName(),
+ *         link (optional, the connector: another AI app builds here on the person's own plan): available(), status(), install(), showFile(),
+ *         open(name), watch(fn(status)), busy() (that app has a turn open), client() (its name)
  *
  * Everything from the assistant or the project goes into the page as text (textContent); only **bold** becomes <b>, built as nodes.
  * A final line "Choices: A | B | C" in the assistant's reply becomes tap-to-answer buttons (the system prompt asks for it).
@@ -23,6 +25,22 @@ const SVG = {
   warn: 'M8 2l6.5 11.5h-13zM8 6.5v3M8 11.6v.1',
   edit: 'M10.5 3l2.5 2.5L6 12.5H3.5V10z',
 };
+/* the Claude steps' picture: the other app's window on the left, ShotRef's on the right, and the way the work goes */
+function duoPicture() {
+  const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 280 84'); s.setAttribute('class', 'aiDuo'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'You type in Claude. Claude builds in ShotRef.');
+  const add = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; s.append(n); return n; };
+  add('rect', { x: 1, y: 1, width: 118, height: 82, rx: 6 }); add('rect', { x: 161, y: 1, width: 118, height: 82, rx: 6 });
+  add('text', { x: 10, y: 16 }, 'Claude'); add('text', { x: 170, y: 16 }, 'ShotRef');
+  add('path', { d: 'M10 34h66M10 46h84M10 58h48', class: 'aiDuoDim' });
+  add('path', { d: 'M126 42h26M146 36l6 6-6 6', class: 'aiDuoGo' });
+  /* a floor, two people and a camera */
+  add('path', { d: 'M170 70h100', class: 'aiDuoDim' });
+  add('circle', { cx: 196, cy: 40, r: 4 }); add('path', { d: 'M196 44v16M196 60l-4 10M196 60l4 10M190 50h12' });
+  add('circle', { cx: 222, cy: 40, r: 4 }); add('path', { d: 'M222 44v16M222 60l-4 10M222 60l4 10M216 50h12' });
+  add('path', { d: 'M246 52h14v10h-14zM260 55l7-3v10l-7-3', class: 'aiDuoGo' });
+  return s;
+}
+const LINK_ASK = 'In ShotRef, put two people talking at a caf\u00e9 table and slowly push the camera in.';
 const NS = 'http://www.w3.org/2000/svg';
 function icon(name, cls) {
   const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('aria-hidden', 'true');
@@ -92,6 +110,7 @@ const money = (d, lower) => { const s = d < 0.01 ? 'Under 1¢' : 'About $' + d.t
 
 export function createAssistantUI(host) {
   const { agent, ai } = host;
+  const conn = host.link && host.link.available() ? host.link : null; /* the connector: only where the desktop app offers it */
   let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = [] /* the photos waiting in the box */, photos = [] /* every photo sent in this chat: photos[i] is Photo i + 1 */, project = host.projectKey();
   let run = null; /* the answer being built: { list, count } */
   let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = 0, ready = false; /* ready: the last answer built a shot (the launcher says so while hidden) */
@@ -163,15 +182,89 @@ export function createAssistantUI(host) {
   /* setup (no key) or the chat */
   async function setView() {
     const st = await ai.status();
-    if (!st.hasKey) { if (view !== 'setup') showSetup(st); return; }
+    if (view === 'link') return; /* the Claude steps stay until Back */
+    if (!st.hasKey) { if (view !== 'setup' && view !== 'ways') (conn ? showWays : showSetup)(st); return; }
     if (view === 'chat') return;
     view = 'chat'; modelSel.hidden = btnNew.hidden = false; tabs.hidden = !host.memory; page = 'chat'; paintTabs(); body.replaceChildren(thread); comp.hidden = false;
     if (!thread.childElementCount) emptyState();
     else if (thread.querySelector('.aiMe')) { paintCtx(); ctx.hidden = false; }
   }
 
+  /* the screens before the chat: nothing to pick or restart yet */
+  const bare = () => { comp.hidden = true; ctx.hidden = true; tabs.hidden = true; modelSel.hidden = btnNew.hidden = true; body.removeAttribute('role'); body.removeAttribute('aria-labelledby'); };
+  /* no key yet, and this copy can link to the Claude app: the two ways in */
+  function showWays(st) {
+    view = 'ways'; bare();
+    const plan = el('button.aiPrimary', { type: 'button', on: { click: () => showLink() } }, 'Use your Claude plan');
+    body.replaceChildren(el('div.aiEmpty.aiSetup', null,
+      el('h3', { text: 'Describe a shot, get a scene' }),
+      el('p.aiEx', { text: 'Try: "Two people talk across a caf\u00e9 table. Slow push-in on her."' }),
+      el('h4', { text: 'Two ways to use it' }),
+      el('div.aiWay', null, plan, el('p', { text: 'You chat in the Claude desktop app, and Claude builds here while you watch. No API key.' })),
+      el('div.aiWay', null, el('button.aiLine', { type: 'button', on: { click: () => showSetup(st) } }, 'Use an API key'), el('p', { text: 'You chat right here in ShotRef. Anthropic bills you for each request.' }))));
+    if (open) setTimeout(() => plan.focus(), 0);
+  }
+  /* the Claude steps (also from Settings, with or without a key): add ShotRef to the Claude app, then ask Claude for a shot */
+  let linkPaint = null;
+  async function showLink() {
+    if (!conn || host.blocked()) return;
+    if (agent.busy) { host.toast('Wait for this answer to finish.', null, 'bad'); return; }
+    if (!open) { pop.hidden = false; open = true; unseen = false; place(); paintLauncher(); }
+    const st = await conn.status();
+    view = 'link'; bare(); page = 'chat';
+    const state = el('p.aiLinkState', { role: 'status' });
+    let was = !!st.connected;
+    linkPaint = s => {
+      if (view !== 'link') return;
+      state.classList.toggle('aiBad', !!s.error); state.classList.toggle('ok', !!s.connected && !s.error);
+      if (s.error) state.replaceChildren(s.error);
+      else if (s.connected) state.replaceChildren(icon('tick'), 'Connected to ' + (s.client || 'Claude') + '. Ask it for a shot.');
+      else if (s.on) state.replaceChildren(spinner(), 'Waiting for Claude to connect\u2026');
+      else state.replaceChildren('Not added yet.');
+      if (s.connected && !was) host.toast((s.client || 'Claude') + ' is connected to ShotRef.', 3500, 'ok');
+      was = !!s.connected; byHand.hidden = !s.file;
+    };
+    const msg = el('p.aiNote', { role: 'status' });
+    const install = async btn => {
+      btn.disabled = true; msg.classList.remove('aiBad'); msg.textContent = 'Getting the connector ready\u2026';
+      const r = await conn.install(); btn.disabled = false;
+      if (!r || !r.ok) { msg.classList.add('aiBad'); msg.textContent = (r && r.error) || 'Couldn\'t add ShotRef to Claude.'; return; }
+      const where = r.downloads === false ? 'The connector file, ShotRef.mcpb, is saved in ShotRef\'s own folder: use Show the file.' : 'The connector file, ShotRef.mcpb, is in your Downloads folder.';
+      msg.textContent = r.how === 'opened' ? 'Claude is opening\u2026' : r.how === 'failed' ? 'Claude didn\'t start. Open Claude yourself and add the file by hand. ' + where : where;
+      linkPaint(await conn.status());
+    };
+    const add = el('button.aiPrimary', { type: 'button', on: { click: () => install(add) } }, 'Add ShotRef to Claude');
+    const byHand = el('p.aiNote', { hidden: !st.file }, 'If Claude doesn\'t ask: in Claude, open Settings, then Extensions, and drop the file in. ', el('button.aiLink', { type: 'button', on: { click: () => conn.showFile() } }, 'Show the file'));
+    const noApp = el('button.aiLine', { type: 'button', on: { click: () => install(noApp) } }, 'I have it: get the connector file');
+    const step1 = st.claude
+      ? el('li', null, el('b', { text: 'Add ShotRef to Claude' }), el('div.aiBtns', null, add), el('p', { text: 'The Claude desktop app opens and asks to install ShotRef. Choose Install.' }), msg, byHand, state)
+      : el('li', null, el('b', { text: 'Get the Claude desktop app' }), el('p', { text: 'ShotRef didn\'t find it on this computer. It is free to download; building with it uses your Claude plan.' }),
+        el('div.aiBtns', null, el('button.aiPrimary', { type: 'button', on: { click: () => conn.open('claude') } }, 'Get the Claude app'), el('button.aiLine', { type: 'button', on: { click: () => showLink() } }, 'Check again'), noApp), msg, byHand, state);
+    const ask = el('span', { text: LINK_ASK });
+    const copy = el('button.aiLine', { type: 'button', on: { click: async () => {
+      try { await navigator.clipboard.writeText(LINK_ASK); host.toast('Copied. Paste it into Claude.', null, 'ok'); }
+      catch (e) { const r = document.createRange(); r.selectNodeContents(ask); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); host.toast('Press Ctrl+C to copy it.', null, 'info'); }
+    } } }, 'Copy');
+    body.replaceChildren(el('div.aiEmpty.aiSetup.aiLinkSetup', null,
+      el('h3', { text: 'Use ShotRef with your Claude plan' }),
+      el('p', { text: 'You type in the Claude desktop app. Claude builds your scene here, and you watch it happen.' }),
+      duoPicture(),
+      el('ol.aiSteps', null, step1,
+        el('li', null, el('b', { text: 'Ask Claude for a shot' }), el('div.aiAsk', null, ask, copy),
+          el('p', { text: 'The first time, Claude asks before it uses ShotRef. Choose "Always allow", or it asks again for each kind of step.' }))),
+      el('p.aiNote', { text: 'Photos you paste into Claude don\'t reach ShotRef. To match a photo, use an API key here instead.' }),
+      el('div.aiBtns', null, el('button.aiLink', { type: 'button', on: { click: async () => { view = null; linkPaint = null; await setView(); } } }, 'Back'))));
+    linkPaint(st);
+    setTimeout(() => (st.claude ? add : body.querySelector('button')).focus(), 0);
+  }
+  if (conn) conn.watch(s => { if (linkPaint) linkPaint(s); });
+  /* who is building from outside right now ("Claude"), or null */
+  const linkBusy = () => (conn && conn.busy() ? conn.client() || 'Claude' : null);
+  /* true (and says why) while that app has a turn open: ShotRef's own assistant waits, whichever way it was asked (Send, a choice, Try again) */
+  const linkHold = () => { const who = linkBusy(); if (who) host.toast(who + ' is building in this scene. Wait for it to finish.', null, 'bad'); return !!who; };
+
   function showSetup(st) {
-    view = 'setup'; comp.hidden = true; ctx.hidden = true; tabs.hidden = true; modelSel.hidden = btnNew.hidden = true; /* nothing to pick or restart before a key is saved */ body.removeAttribute('role'); body.removeAttribute('aria-labelledby');
+    view = 'setup'; bare();
     const inp = el('input.aiKey', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', id: 'aiKeyIn' });
     const msg = el('p.aiNote', { role: 'status' });
     const save = el('button.aiPrimary', { type: 'button', on: { click: async () => {
@@ -191,7 +284,8 @@ export function createAssistantUI(host) {
       el('p.aiCostLine', { text: 'Anthropic bills you for each request: about $1 for a typical one on the default model, less for small changes.' }),
       el('label', { for: 'aiKeyIn', text: 'API key' }), inp,
       el('div.aiBtns', null, save, link('account')), msg,
-      el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Your key stays on this computer.' })));
+      el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Your key stays on this computer.' }),
+      conn ? el('div.aiBtns', null, el('button.aiLink', { type: 'button', on: { click: () => showWays(st) } }, 'Back')) : null));
     if (open) setTimeout(() => inp.focus(), 0);
   }
   const link = name => el('button.aiLink', { type: 'button', on: { click: () => ai.open(name) } }, LINKS[name]);
@@ -437,7 +531,7 @@ export function createAssistantUI(host) {
     const p = el('p', { text: (text ? text + ' ' : '') + (quiet ? '' : changed.trim()) });
     const btns = el('div.aiBtns');
     const card = el('div.aiErr', { role: 'alert' }, el('b', null, icon('warn'), title), p, btns);
-    const tryBtn = (label, go = again) => el('button.aiLine', { type: 'button', on: { click: () => { if (agent.busy) return; stopCountdown(); card.remove(); go(); } } }, label);
+    const tryBtn = (label, go = again) => el('button.aiLine', { type: 'button', on: { click: () => { if (agent.busy || linkHold()) return; stopCountdown(); card.remove(); go(); } } }, label);
     if (res.code === 'credit') btns.append(el('button.aiLine', { type: 'button', on: { click: () => ai.open('billing') } }, 'Add credit'), tryBtn('Try again'));
     else if (res.code === 'key' || res.code === 'nokey' || res.code === 'model') btns.append(el('button.aiLine', { type: 'button', on: { click: () => host.openSettings() } }, 'Open Settings'), tryBtn('Try again'));
     else if (res.code === 'long') btns.append(el('button.aiLine', { type: 'button', on: { click: () => { if (!agent.busy) newChat(); } } }, 'New chat'));
@@ -470,7 +564,7 @@ export function createAssistantUI(host) {
   async function send(text, imgs, again = false, renew = false, extra = '') {
     text = String(text || '').trim();
     imgs = imgs && imgs.length ? imgs : null;
-    if ((!text && !imgs) || agent.busy) return;
+    if ((!text && !imgs) || agent.busy || linkHold()) return;
     if (imgs && !again) { for (const im of imgs) { photos.push(im); im.n = photos.length; } if (host.reference) host.reference(photos.map(p => p.url)); } /* numbered for the whole chat */
     if (!again) busyTries = 0; /* a new message gets its own automatic retries */
     retireErrors();
@@ -561,6 +655,7 @@ export function createAssistantUI(host) {
   }
   function submit() {
     if (agent.busy || decoding) return;
+    if (linkHold()) return; /* the message stays in the box */
     const t = box.value, imgs = pending.slice();
     if (!t.trim() && !imgs.length) return;
     const extra = optionsAsk();
@@ -680,8 +775,9 @@ export function createAssistantUI(host) {
   function paintLauncher() {
     launcher.classList.toggle('on', open);
     launcher.setAttribute('aria-expanded', String(open));
-    const working = agent.busy && !open;
-    if (working) { lIcon.replaceWith(lIcon.__spin || (lIcon.__spin = spinner())); lText.textContent = stText.textContent || 'Working…'; }
+    const who = agent.busy ? null : linkBusy(); /* another app building here shows whether the window is open or not */
+    const working = (agent.busy && !open) || !!who;
+    if (working) { lIcon.replaceWith(lIcon.__spin || (lIcon.__spin = spinner())); lText.textContent = who ? who + ' is building\u2026' : stText.textContent || 'Working…'; }
     else { if (lIcon.__spin && lIcon.__spin.parentNode) lIcon.__spin.replaceWith(lIcon); lText.textContent = unseen && !open && ready ? 'Shot ready' : 'Assistant'; }
     lDot.hidden = !(unseen && !open && !agent.busy);
   }
@@ -708,5 +804,5 @@ export function createAssistantUI(host) {
   }
   setInterval(tick, 500);
 
-  return { launcher, el: pop, toggle, open: show, hide, isOpen: () => open, tick, send };
+  return { launcher, el: pop, toggle, open: show, hide, isOpen: () => open, tick, send, showLink };
 }

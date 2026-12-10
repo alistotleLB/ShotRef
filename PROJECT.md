@@ -7,22 +7,29 @@ A "very dumbed-down Blender" in one offline HTML file: block people and props, m
 
 ## Current state            (rewritten every session, 15 lines max)
 Works:   ShotRef 1.13.0 (UX round) on branch ux-1.13, NOT merged, pushed or released. 1.12.0 is the last release (2026-12-08, main 5642195).
-Built:   The 34 approved UX changes from three usability audits + Ali's follow-ups (plan: docs/plans/2026-12-09-ux-round.md): batches 0, 1, 2, 3a (+2 follow-ups), 3b, Moves and Poses (a0d1f4d).
-         Round end: whole-branch review by Fable, 7 of 9 fixed (0a8c934); Ali's decisions: in-place poses offered once a walk ends, the prompt names the seat (08ca45e); Open recent keeps one row per project.
-         What's new 1.13.0 words approved by Ali, already in electron/whats-new.json; version 1.13.0 in package.json.
-Off:     the hands-on tour (built, tested, switched off). Turn on: HANDS_TOUR_DEFAULT in src/main.js + HANDS_TOUR in electron/main.cjs. Effort defaults to Adaptive.
-Tests:   2026-12-09 round end: npm test 883/885 (613 s, 4 side by side): 2 out-of-date checks, fixed and passing; then the changed areas again (210 checks) pass;
-         test:desktop 83/84, the 84th (What's new needed the 1.13.0 entry) fixed and passing; 0 Electron left. npm run visual: 34 screens, no page errors.
-Reviews: Fable, then Codex Sol (gpt-6.2-sol, high; Astra failed twice on a connection error, Gemini out of weekly quota). Sol: 14 findings, 6 fixed in the Sol-fixes commit; left for Ali: Don't save then a moved file brings the edits back from the Recent copy (needs words), a project over 40 MB with photos/models is missing from File > Open recent, a second close click during Restart to update installs without reopening.
-Open:    two messages still marked PROVISIONAL in src/main.js (renaming a file onto an existing name or failing; a crash Discard whose file can't be opened) need Ali's words.
-         Model names in Settings still cut off in the Model box; an automatic update offer waits while the assistant chat is open; a hung download stays on "Downloading N%" (batch 3b notes).
+New:     branch mcp-connector (from ux-1.13), NOT committed: the connector. The Claude desktop app builds in ShotRef on the person's own Claude plan, no API key
+         (plan: docs/plans/2026-12-10-mcp-connector.md). Why MCP: Anthropic does not allow other apps to offer a claude.ai sign-in. Sign in with ChatGPT is allowed for
+         open-source local apps but means a second AI engine: register now, decide later.
+         Built: src/ai/connector.js (turns, guide, finish), electron/connector.cjs (named pipe, key check, off by default), connector/bridge.mjs (MCP, packed as
+         ShotRef.mcpb), the two-ways screen and Claude steps in the assistant window, Settings switch. Version still 1.13.0 (Ali decides: part of 1.13.0 or 1.14.0).
+Audit:   docs/audits/2026-12-10-connector-audit.md (Claude + Codex Astra; Gemini out of quota until about 2026-12-14). 18 findings, none critical, ALL FIXED on Ali's
+         "Yes, fix all 18" (table at the top of the report). Open decision V2: names in someone else's scene file could read as instructions to Claude.
+Tests:   2026-12-10 after the fixes: npm test 896/896 (616 s); test:desktop 89/89; 0 Electron left. 14 connector checks (9 page, 5 desktop; one runs the real bridge
+         against the real app, one a fake program on the link). New screens looked at in dist/link-shots/.
+Not tested: clicking through the Claude app itself (needs Ali, with an INSTALLED build), ChatGPT desktop (not on this PC), Claude's Free plan, Anthropic's file validator.
+Careful: never start ShotRef with its normal settings folder from inside the Claude app (its terminal, or Claude Code): Windows gives it a private copy of AppData,
+         and that copy of shotref-connector.json would then hide the real one from the bridge. Tests are safe (their own folders). Use a normal terminal or the installed app.
+Open:    from 1.13: two PROVISIONAL messages in src/main.js need Ali's words; model names cut off in Settings; update offer waits while the chat is open.
+         What's new line for the connector is proposed in CHANGELOG.md ("Next"), not approved. README needs a line and a screenshot for the connector at release.
+         About's licence list lacks @anthropic-ai/sdk (older than this work).
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
-Next:    Ali checks the branch in the app (first run, saving, walks, Follow a person, About's update status), then merge to main and release 1.13.0 with the release skill (it also republishes the claude.ai artifact 6uRy4QMBjvK9Rn5PLedSUq).
-Go back: main (1.12.0) is untouched; tag v1.12.0 is the last release.
+Next:    commit; build the installer; Ali's hands-on test with the Claude app (checklist in the hand-over); then release with 1.13.0 or as 1.14.0.
+Go back: main (1.12.0) is untouched; ux-1.13 is untouched; everything new is uncommitted on mcp-connector.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
 "This is a review only. ... do not change my project files. The only exception is PROJECT.md" - Ali, 2026-11-22
+"I want users who do not have an API key to be able to use the AI assistant." - Ali, 2026-12-10
 Claude's reading (from CLAUDE.md): keep it simple and visual for a TV producer; easy beats powerful; power-user detail behind Advanced.
 
 ## What matters most
@@ -33,6 +40,8 @@ In: blocking, camera moves, people poses/walks, location photo, MP4/PNG export, 
 Out (ideas only, see CLAUDE.md): photo-to-scene on claude.ai (the desktop assistant does it), prompt card, OpenPose styles, shot list, audio.
 
 ## Decisions and why
+- Design direction (written 2026-12-10 from the existing look, for new screens): dark panels (--panel, --card), one orange for the main action (--acc), the assistant's violet (--ai) only for the assistant, 13 px working text with 12 px notes, plain sentences, line icons at one weight.
+- No-key users reach the assistant through an MCP connector to the Claude desktop app, not a sign-in inside ShotRef (2026-12-10). Why: Anthropic forbids other apps offering claude.ai login; a connector is the allowed way and reuses the same tools.
 - One codebase, three outputs (offline file, Windows app via Electron, web app). Only file handling differs, in src/platform.js. Why: every fix reaches all three.
 - Electron over Tauri. Why: Ali ranked updatability, performance, stability, portability, file handling over size; Electron pins its own browser engine.
 - New project files use `.shotref`. Why: Windows can't give `.shotref.json` its own icon/double-click without taking over all .json files.

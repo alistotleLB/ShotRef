@@ -22,6 +22,7 @@
   },
   "private": true,
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "electron": "45.4.1",
     "electron-builder": "26.18.0",
     "esbuild": "^0.28.2",
@@ -41,6 +42,16 @@
       "dist/ShotRef.html",
       "branding/shotref.ico",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/connector",
+        "to": "connector",
+        "filter": [
+          "ShotRef.mcpb",
+          "bridge.cjs"
+        ]
+      }
     ],
     "fileAssociations": [
       {

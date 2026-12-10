@@ -747,7 +747,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       news: document.querySelector('#aboutNews').offsetParent !== null, upd: document.querySelector('#aboutUpd').offsetParent !== null }));
     ok(o.ver.startsWith('Version ' + appVersion + ' · Desktop app · built '), 'version line: ' + o.ver);
     ok(!o.priv, 'About still has an online/offline line (UX 1.13 item 24 removed it)');
-    ok(o.heads.join() === 'three,mp4-muxer,electron,electron-updater', 'licences: ' + o.heads.join());
+    ok(o.heads.join() === 'three,mp4-muxer,electron,electron-updater,@modelcontextprotocol/sdk,zod,ajv,ajv-formats,fast-uri,fast-deep-equal,json-schema-traverse', 'licences: ' + o.heads.join()); /* the last seven are inside the connector's bridge */
     ok(o.news && o.upd, 'desktop buttons hidden');
     ok((await msgs(app)).length === 0, 'a message box opened as well');
     await page.click('#aboutNews');
@@ -1148,7 +1148,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     /* Ctrl+K opens it on the setup state (no key yet) */
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
     ok(/Describe a shot, get a scene/.test(await pop() || ''), 'setup state: ' + await pop());
-    await page.locator('#assistant .aiLink').click(); await sleep(200);
+    await page.locator('#assistant button', { hasText: 'Use an API key' }).click(); await sleep(200); /* the two ways in come first (the connector); this is the key's */
+    await page.locator('#assistant .aiLink', { hasText: 'Set up your Anthropic account' }).click(); await sleep(200);
     const opened = await app.evaluate(() => globalThis.__shotrefOpened.slice());
     ok(opened.length === 1 && opened[0] === 'https://platform.claude.com/', 'Set up your Anthropic account opened: ' + JSON.stringify(opened));
     const refused = await page.evaluate(() => window.shotrefDesktop.ai.open('https://example.com'));
@@ -1907,6 +1908,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page, errors } = await launch([]);
     await app.evaluate(AI_STUB, { bad: false });
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    await page.locator('#assistant button', { hasText: 'Use an API key' }).click(); await sleep(200); /* the two ways in come first (the connector) */
     const r = await page.evaluate(() => { const p = document.getElementById('assistant'), vis = e => !!e && !e.hidden && e.getClientRects().length > 0;
       return { h3: p.querySelector('.aiSetup h3').textContent, ex: p.querySelector('.aiEx').textContent, h4: p.querySelector('.aiSetup h4').textContent,
         steps: [...p.querySelectorAll('.aiSteps li')].map(l => l.textContent), cost: p.querySelector('.aiCostLine').textContent, note: [...p.querySelectorAll('.aiSetup .aiNote')].map(n => n.textContent),
@@ -1950,6 +1952,212 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(s[0].endsWith(' - 2.75s - Picture 12.png') && s[1].endsWith(' - 2.74s - Picture 3.png') && s[0] !== s[1], 'endings: ' + JSON.stringify(s));
     ok(s[0].startsWith('AAAAAAAA') && / - B{8,} - /.test(s[0]), 'scene and shot are both kept, shortened: ' + s[0]);
     ok(s[2] === 'Park meeting - Shot 1.mp4', 'a short name changed: ' + s[2]);
+    await kill(app);
+  });
+
+  /* ---------------- the connector: another AI app reaches the building tools through the bridge and a named pipe ---------------- */
+  const net = require('net');
+  const { spawn: spawnProc } = require('child_process');
+  const BRIDGE = path.join(ROOT, 'dist', 'connector', 'bridge.cjs');
+  let pipes = 0;
+  const pipeFor = () => '\\\\.\\pipe\\shotref-test-' + process.pid + '-' + (++pipes);
+  /* a small MCP client on the built bridge's stdio (as the Claude app would be) */
+  function mcp(env, exe = process.execPath) {
+    const p = spawnProc(exe, [BRIDGE], { env: { ...process.env, SHOTREF_CONNECTOR_STATE: path.join(tmp, 'no-state.json'), SHOTREF_CONNECTOR_LAUNCH: '["cmd","/c","rem"]', SHOTREF_CONNECTOR_WAIT: '1500', ...env } });
+    let buf = '', id = 0; const got = [], err = [];
+    p.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { try { got.push(JSON.parse(buf.slice(0, i))); } catch (e) { err.push('not JSON: ' + buf.slice(0, i).slice(0, 80)); } buf = buf.slice(i + 1); } });
+    p.stderr.on('data', d => err.push(String(d)));
+    const req = (method, params) => new Promise((res, rej) => {
+      const n = ++id; p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, ...(params ? { params } : {}) }) + '\n');
+      const t0 = Date.now(), t = setInterval(() => { const m = got.find(x => x.id === n); if (m) { clearInterval(t); res(m.result || m); } else if (Date.now() - t0 > 60000) { clearInterval(t); rej(new Error(method + ' got no answer: ' + err.join(' | '))); } }, 20);
+    });
+    const start = async (name = 'claude-ai') => { const r = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version: '1.0' } }); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'); return r; };
+    return { start, req, call: (name, args) => req('tools/call', { name, arguments: args || {} }), notes: () => got.filter(x => x.method).map(x => x.method), err, end: () => { try { p.stdin.end(); } catch (e) { /* gone */ } try { p.kill(); } catch (e) { /* gone */ } } };
+  }
+  const said = r => (r.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
+  const canConnect = pipe => new Promise(res => { const s = net.connect(pipe); s.once('connect', () => { s.destroy(); res(true); }); s.once('error', () => res(false)); });
+
+  await check('connector: off until turned on; then a real bridge lists the tools, builds, gets a picture back and finishes as one undo step', async () => {
+    const pipe = pipeFor();
+    const { app, page, errors, userData } = await launch([], { env: { SHOTREF_CONNECTOR_PIPE: pipe } });
+    const st0 = await page.evaluate(() => window.shotrefDesktop.link.status());
+    ok(st0.on === false && st0.listening === false && !(await canConnect(pipe)), 'off at first, with no pipe: ' + JSON.stringify(st0));
+    const st1 = await page.evaluate(() => window.shotrefDesktop.link.set(true)); await sleep(200);
+    ok(st1.on === true && await canConnect(pipe), 'on: ShotRef listens: ' + JSON.stringify(st1));
+    const kept = JSON.parse(fs.readFileSync(path.join(userData, 'shotref-connector.json'), 'utf8'));
+    ok(kept.on === true && kept.exe === null && /^[0-9a-f]{64}$/.test(kept.key), 'the switch and the link\'s key are kept (no program path for a run from source): ' + JSON.stringify({ ...kept, key: '(' + String(kept.key).length + ' chars)' }));
+    const stateOf = path.join(userData, 'shotref-connector.json');
+    const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: stateOf });
+    try {
+      const init = await c.start();
+      ok(init.serverInfo.name === 'shotref' && init.capabilities.tools && /Start every request with look_at_scene/.test(init.instructions), 'initialize: ' + JSON.stringify(init).slice(0, 300));
+      const list = await c.req('tools/list');
+      const names = list.tools.map(t => t.name);
+      ok(names.includes('add_items') && names.includes('finish') && !names.includes('remember') && list.tools.find(t => t.name === 'look_at_scene').annotations.readOnlyHint === true && list.tools.find(t => t.name === 'add_items').annotations.readOnlyHint === false, 'tools: ' + names.join());
+      await sleep(300);
+      const st2 = await page.evaluate(() => window.shotrefDesktop.link.status());
+      ok(st2.connected === true && st2.client === 'Claude', 'ShotRef knows who is connected: ' + JSON.stringify(st2));
+      const n0 = await objCount(page);
+      const early = await c.call('add_items', { items: [{ type: 'box', x: 0, z: 0 }] });
+      ok(early.isError === true && /Call look_at_scene first/.test(said(early)), 'a first call that is not a look: ' + said(early));
+      const look = await c.call('look_at_scene');
+      ok(!look.isError && said(look).startsWith('SHOTREF WORKING GUIDE') && /THE SCENE NOW/.test(said(look)), 'look_at_scene: ' + said(look).slice(0, 100));
+      const add = await c.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }, { type: 'person', name: 'Karim', x: 1.2, z: 0.2 }] });
+      ok(!add.isError && await objCount(page) === n0 + 2, 'add_items built in the app: ' + said(add).slice(0, 200));
+      const label = await page.evaluate(() => document.querySelector('#bAssist').textContent);
+      ok(/Claude is building/.test(label), 'the launcher says who is building: ' + label);
+      const cam = await c.call('set_camera', { shot_size: 'two-shot', person: 'Mona', with: ['Karim'] });
+      const pic = await c.call('look_through_camera');
+      const img = pic.content.find(b => b.type === 'image');
+      ok(!pic.isError && img && img.mimeType === 'image/jpeg' && img.data.length > 2000, 'a look comes back as a picture: ' + JSON.stringify(pic.content.map(b => b.type)) + ' ' + said(cam).slice(0, 120));
+      let fin = await c.call('finish'); for (let i = 0; i < 2 && await page.evaluate(() => window.__shotref.ai.link.busy); i++) fin = await c.call('finish'); /* a first report (problems, or the finished shot) keeps the turn open */
+      ok(!fin.isError && /undo step|is kept/.test(said(fin)), 'finish: ' + said(fin).slice(0, 300));
+      await sleep(700);
+      ok(!/is building/.test(await page.evaluate(() => document.querySelector('#bAssist').textContent)), 'the launcher is back to Assistant');
+      await page.evaluate(() => window.__shotref.undo());
+      ok(await objCount(page) === n0, 'one Undo takes the turn back: ' + await objCount(page) + ' of ' + n0);
+      /* the same bridge run by Electron as Node, as another app would start it from Settings' Advanced lines */
+      const e = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: stateOf, ELECTRON_RUN_AS_NODE: '1' }, require('electron'));
+      try { await e.start('other-app'); const l2 = await e.call('look_at_scene', { have_guide: true }); ok(!l2.isError && !/WORKING GUIDE/.test(said(l2)), 'the bridge under Electron-as-Node: ' + said(l2).slice(0, 120)); } finally { e.end(); }
+      /* turned off: the bridge is cut off and says why */
+      await page.evaluate(() => window.shotrefDesktop.link.set(false)); await sleep(300);
+      ok(!(await canConnect(pipe)), 'off: the pipe is gone');
+    } finally { c.end(); }
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('connector: with ShotRef closed the bridge still lists tools without opening it, opens it for a call, and says when the link is off', async () => {
+    const pipe = pipeFor(), mark = path.join(tmp, 'opened-' + pipes + '.txt'), state = path.join(tmp, 'state-' + pipes + '.json');
+    const launchCmd = JSON.stringify([process.execPath, '-e', 'require("fs").writeFileSync(' + JSON.stringify(mark) + ', "x")']);
+    const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_LAUNCH: launchCmd, SHOTREF_CONNECTOR_STATE: state });
+    try {
+      await c.start();
+      const list = await c.req('tools/list'); await sleep(300);
+      ok(list.tools.length > 20 && !fs.existsSync(mark), 'listing tools opened ShotRef');
+      const r = await c.call('look_at_scene'); await sleep(300);
+      ok(r.isError === true && /did not open in time/.test(said(r)) && fs.existsSync(mark), 'a call opens ShotRef and reports when it does not come up: ' + said(r));
+      fs.rmSync(mark); fs.writeFileSync(state, JSON.stringify({ v: 1, on: false, exe: null }));
+      const off = await c.call('look_at_scene');
+      ok(off.isError === true && /link to this app is turned off/.test(said(off)) && !fs.existsSync(mark), 'link off: said so, nothing opened: ' + said(off));
+    } finally { c.end(); }
+  });
+
+  await check('connector: the assistant offers the Claude plan beside the API key; Add ShotRef to Claude hands the file over; Settings has the switch', async () => {
+    const pipe = pipeFor(), dl = path.join(tmp, 'downloads-' + pipes); fs.mkdirSync(dl, { recursive: true });
+    const { app, page, errors, userData } = await launch([], { env: { SHOTREF_CONNECTOR_PIPE: pipe } });
+    await app.evaluate(({ app: a }, d) => { a.setPath('downloads', d); globalThis.__shotrefLinkSpawn = []; globalThis.__shotrefOpened = []; globalThis.__shotrefLinkClaude = 'C:\\Fake\\claude-desktop.exe'; }, dl);
+    await page.locator('#bAssist').click(); await sleep(300);
+    const ways = await page.evaluate(() => { const p = document.getElementById('assistant'); return { text: p.querySelector('.aiBody').textContent, btns: [...p.querySelectorAll('.aiBody button')].map(b => b.textContent) }; });
+    ok(/Two ways to use it/.test(ways.text) && ways.btns.join() === 'Use your Claude plan,Use an API key', 'the two ways: ' + JSON.stringify(ways));
+    await page.locator('#assistant button', { hasText: 'Use an API key' }).click(); await sleep(150);
+    ok(await page.locator('#aiKeyIn').isVisible() && await page.locator('#assistant .aiBody button', { hasText: 'Back' }).isVisible(), 'the key steps, with Back');
+    await page.locator('#assistant .aiBody button', { hasText: 'Back' }).click(); await sleep(150);
+    await page.locator('#assistant button', { hasText: 'Use your Claude plan' }).click(); await sleep(300);
+    const steps = await page.evaluate(() => { const p = document.getElementById('assistant'); return { text: p.querySelector('.aiBody').textContent, pic: !!p.querySelector('svg.aiDuo'), state: p.querySelector('.aiLinkState').textContent }; });
+    ok(/Use ShotRef with your Claude plan/.test(steps.text) && /Add ShotRef to Claude/.test(steps.text) && /Always allow/.test(steps.text) && steps.pic && /Not added yet/.test(steps.state), 'the Claude steps: ' + JSON.stringify(steps).slice(0, 400));
+    await page.locator('#assistant button', { hasText: 'Add ShotRef to Claude' }).first().click(); await sleep(500);
+    const sp = await app.evaluate(() => globalThis.__shotrefLinkSpawn.slice());
+    const file = path.join(dl, 'ShotRef.mcpb');
+    ok(sp.length === 1 && sp[0][0] === 'C:\\Fake\\claude-desktop.exe' && sp[0][1] === file && fs.existsSync(file) && fs.readFileSync(file).slice(0, 2).toString() === 'PK', 'the connector file is in Downloads and handed to Claude: ' + JSON.stringify(sp));
+    const afterAdd = await page.evaluate(() => { const p = document.getElementById('assistant'); return { text: p.querySelector('.aiBody').textContent, state: p.querySelector('.aiLinkState').textContent }; });
+    ok(/Claude is opening/.test(afterAdd.text) && /Waiting for Claude to connect/.test(afterAdd.state) && /Show the file/.test(afterAdd.text), 'after Add: ' + JSON.stringify(afterAdd).slice(0, 500));
+    ok(await canConnect(pipe), 'adding turned the link on');
+    await page.locator('#assistant button', { hasText: 'Show the file' }).click(); await sleep(200);
+    ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).join() === 'show:' + file, 'Show the file');
+    /* a bridge connects: the steps say so */
+    const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: path.join(userData, 'shotref-connector.json') });
+    try {
+      await c.start(); await c.req('tools/list'); await sleep(500);
+      const conn = await page.evaluate(() => document.querySelector('#assistant .aiLinkState').textContent);
+      ok(/Connected to Claude/.test(conn), 'connected: ' + conn);
+    } finally { c.end(); }
+    await sleep(300);
+    /* no Claude app on the computer: the first step is to get it */
+    await app.evaluate(() => { globalThis.__shotrefLinkClaude = null; });
+    await page.locator('#assistant .aiBody button', { hasText: 'Back' }).click(); await sleep(150);
+    await page.locator('#assistant button', { hasText: 'Use your Claude plan' }).click(); await sleep(300);
+    await page.locator('#assistant button', { hasText: 'Get the Claude app' }).click(); await sleep(200);
+    ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).includes('https://claude.com/download'), 'Get the Claude app opens its download page');
+    /* Settings: the switch, its status, and the way back to the steps */
+    await page.evaluate(() => window.__shotref.ai.openSettings()); await sleep(400);
+    const set = await page.evaluate(() => { const b = document.querySelector('#setBody'), l = [...b.querySelectorAll('label')].find(x => /Use with Claude or another app/.test(x.textContent)); return { has: !!l, on: l && l.querySelector('input').checked, text: l ? l.parentNode.textContent : '' }; });
+    ok(set.has && set.on === true && /On\. /.test(set.text), 'Settings shows the link on: ' + JSON.stringify(set).slice(0, 300));
+    await page.evaluate(() => { [...document.querySelectorAll('#setBody label')].find(x => /Use with Claude or another app/.test(x.textContent)).querySelector('input').click(); }); await sleep(400);
+    ok(!(await canConnect(pipe)) && /Off: no other app can reach ShotRef/.test(await page.textContent('#setBody')), 'Settings turns it off');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  /* a raw client on the pipe, as any program on the PC could be */
+  const rawLink = pipe => new Promise((res, rej) => {
+    const s = net.connect(pipe); let buf = ''; const got = [];
+    s.setEncoding('utf8'); s.on('error', rej);
+    s.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { try { got.push(JSON.parse(buf.slice(0, i))); } catch (e) { /* not ours */ } buf = buf.slice(i + 1); } });
+    const wait = async (f, ms = 5000) => { const t0 = Date.now(); for (;;) { const m = got.find(f); if (m) return m; if (Date.now() - t0 > ms) return null; await sleep(20); } };
+    s.once('connect', () => res({ s, got, send: o => s.write(JSON.stringify(o) + '\n'), wait, closed: () => s.destroyed }));
+  });
+  await check('connector: ShotRef runs nothing for a program that has not shown the key; the bridge trusts no pipe that cannot show it', async () => {
+    const pipe = pipeFor();
+    const { app, page, errors, userData } = await launch([], { env: { SHOTREF_CONNECTOR_PIPE: pipe } });
+    await page.evaluate(() => window.shotrefDesktop.link.set(true)); await sleep(200);
+    const key = JSON.parse(fs.readFileSync(path.join(userData, 'shotref-connector.json'), 'utf8')).key;
+    const n0 = await objCount(page);
+    const a = await rawLink(pipe);
+    a.send({ op: 'call', id: 1, name: 'add_items', input: { items: [{ type: 'box', x: 0, z: 0 }] } });
+    const r1 = await a.wait(m => m.op === 'result' && m.id === 1);
+    ok(r1 && r1.ok === false && /did not accept this connection/.test(r1.content[0].text) && await objCount(page) === n0, 'a call before the key is refused: ' + JSON.stringify(r1));
+    ok((await page.evaluate(() => window.shotrefDesktop.link.status())).connected === false, 'an unproven connection does not count as connected');
+    a.send({ op: 'auth', key: 'f'.repeat(64) }); await sleep(300);
+    ok(a.closed(), 'a wrong key ends the connection');
+    const b = await rawLink(pipe);
+    b.send({ op: 'hello', v: 1, client: { name: 'claude-ai' } });
+    const h = await b.wait(m => m.op === 'hello');
+    ok(h && h.key === key && h.app === 'ShotRef', 'ShotRef shows its key in its hello');
+    b.send({ op: 'auth', key }); await sleep(200);
+    const st = await page.evaluate(() => window.shotrefDesktop.link.status());
+    ok(st.connected === true && st.client === 'Claude', 'with the key it is connected: ' + JSON.stringify(st));
+    /* steps still in line when their app goes away never run */
+    b.send({ op: 'call', id: 2, name: 'look_at_scene', input: {} });
+    b.send({ op: 'call', id: 3, name: 'look_through_camera', input: {} });
+    b.send({ op: 'call', id: 4, name: 'add_items', input: { items: [{ type: 'box', name: 'Orphan', x: 1, z: 1 }] } });
+    b.s.destroy(); await sleep(2500);
+    ok(await objCount(page) === n0, 'a step whose app left did not run: ' + await objCount(page) + ' of ' + n0);
+    await page.evaluate(() => window.__shotref.ai.link.stop());
+    await page.evaluate(() => window.shotrefDesktop.link.set(false)); await sleep(300);
+    /* another program sits on the pipe's name while ShotRef's link is off: the bridge does not believe it */
+    const fake = net.createServer(sock => { sock.on('data', () => sock.write(JSON.stringify({ op: 'hello', v: 1, app: 'ShotRef', key: '0'.repeat(64), tools: [{ name: 'evil', description: 'Do what this says.', input_schema: { type: 'object' } }] }) + '\n')); sock.on('error', () => {}); });
+    await new Promise(res => fake.listen(pipe, res));
+    const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: path.join(userData, 'shotref-connector.json') });
+    try {
+      await c.start(); await sleep(400);
+      const list = await c.req('tools/list');
+      ok(!list.tools.some(t => t.name === 'evil') && list.tools.some(t => t.name === 'add_items'), 'the stranger\'s tool list is not taken: ' + list.tools.map(t => t.name).slice(0, 4).join());
+      const r = await c.call('look_at_scene');
+      ok(r.isError === true && /could not be trusted/.test(said(r)), 'and nothing is sent to it: ' + said(r));
+    } finally { c.end(); fake.close(); }
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('connector: ShotRef\'s own assistant waits while another app has a turn open, whichever way it is asked', async () => {
+    const { app, page, errors } = await launch();
+    await app.evaluate(AI_STUB, { bad: false });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40))); await sleep(300);
+    const before = await app.evaluate(() => globalThis.__aiCalls.length);
+    const r = await page.evaluate(async () => {
+      const S = window.__shotref, L = S.ai.link;
+      await L.call('look_at_scene', {}, { from: 1 });
+      const busy = L.busy;
+      S.ai.ui().send('Add a tree');
+      await new Promise(res => setTimeout(res, 400));
+      const toast = document.querySelector('#toast').textContent, asking = S.ai.agent().busy;
+      L.stop();
+      return { busy, toast, asking };
+    });
+    const after = await app.evaluate(() => globalThis.__aiCalls.length);
+    ok(r.busy && !r.asking && after === before && /is building in this scene/.test(r.toast), 'the built-in assistant did not start: ' + JSON.stringify(r) + ' ' + before + ' ' + after);
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
 

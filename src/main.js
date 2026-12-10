@@ -15,8 +15,9 @@ import { TOUR_COPY } from './tour-copy.js';
 import { normalizeKit, kitSig, kitSize } from './kits.js';
 import { createEngine } from './ai/engine.js';
 import { createAgent } from './ai/agent.js';
+import { createConnector, linkTools, linkGuide } from './ai/connector.js';
 import * as SOLVE from './ai/solve.js';
-import { AI_TOOLS } from './ai/tools.js';
+import { AI_TOOLS, AI_TOOL_NAMES } from './ai/tools.js';
 import { AI_SYSTEM } from './ai/prompt.js';
 import { AI_MODELS, AI_DEFAULT_MODEL } from './ai/models.js';
 import { hasFeature } from './features.js';
@@ -7833,17 +7834,18 @@ function takeMenuItems() {
    Keep all as takes (the marks go) and Discard all (back to the take they started from, the options go). Each is one undo step. The
    buttons wait while an answer runs (aiWorking, from the chat popup). */
 let aiWorking = false, optKey = '';
+let aiLinkOn = false; /* another AI app has a turn open through the connector (aiLink): the same waits as aiWorking */
 const optTakes = () => hasTakes() ? state.takes.filter(t => t.opt) : [];
 const optFrom = list => list.length ? state.takes.find(t => t.id === list[0].opt.from && !t.opt) || null : null;
 function syncOptBar() {
-  const bar = $('#optBar'), list = optTakes(), cur = list.find(t => t.id === state.takeId), wait = aiWorking || exporting || rec;
+  const bar = $('#optBar'), list = optTakes(), cur = list.find(t => t.id === state.takeId), wait = aiWorking || aiLinkOn || exporting || rec;
   const back = hasTakes() && state.takes.some(t => !t.opt && takeReadable(t)); /* Discard all needs a take to go back to */
   const key = list.length ? JSON.stringify([list.map(t => [t.id, t.opt.letter, t.opt.idea, takeReadable(t)]), state.takeId, wait, !!optFrom(list), back]) : '';
   if (key === optKey) return;
   const had = bar.contains(document.activeElement) ? (document.activeElement.dataset.opt || '') : null; /* keyboard focus in the bar stays on the same control */
   optKey = key; bar.textContent = ''; bar.hidden = !list.length;
   if (!list.length) return;
-  const why = wait ? (aiWorking ? 'Wait for the assistant to finish' : 'Wait for the export to finish') : null;
+  const why = wait ? (aiWorking || aiLinkOn ? 'Wait for the assistant to finish' : 'Wait for the export to finish') : null;
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Option on stage' }, ...list.map(t => h('button', {
     class: t.id === state.takeId ? 'on' : null, 'aria-pressed': t.id === state.takeId ? 'true' : 'false', disabled: wait || !takeReadable(t),
     title: why || 'Option ' + t.opt.letter + ': ' + t.opt.idea, 'data-opt': t.opt.letter, onclick: () => { if (t.id !== state.takeId) switchTake(t.id); },
@@ -7857,7 +7859,7 @@ function syncOptBar() {
   if (had != null) { const b = bar.querySelector('[data-opt="' + had + '"]:not(:disabled)'); if (b) b.focus(); }
 }
 function optEnd(kind) {
-  if (exporting || rec || aiWorking) return;
+  if (exporting || rec || aiWorking || aiLinkOn) return;
   aiInterrupt(); /* nothing should be running (the buttons wait), but an answer never outlives a take change */
   const list = optTakes(); if (!list.length) return;
   const cur = list.find(t => t.id === state.takeId), from = optFrom(list);
@@ -9503,7 +9505,34 @@ function aiKeySection() {
   const model = selectRow('Model', AI_MODELS.map(m => [m.id, m.name + ': ' + m.note]), () => pref('aiModel'), v => { setPref('aiModel', v); if (assistant) assistant.tick(); });
   const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['adaptive', 'Adaptive (recommended)'], ['high', 'High: most careful'], ['xhigh', 'Extra high: slowest, costs most']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
   /* Model and Effort are Advanced mode only (the default model and Adaptive suit almost everyone) */
-  return sec('AI assistant', h('div', null, box, ...(simple ? [] : [model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
+  return sec('AI assistant', h('div', null, box, platform.connector.available() ? aiLinkBox() : null, ...(simple ? [] : [model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
+}
+/* Settings, AI assistant: the connector's switch (another AI app builds here on the person's own plan), its status and its setup */
+function aiLinkBox() {
+  const box = h('div', { style: 'margin:12px 0 4px' });
+  const fill = async () => {
+    const s = await platform.connector.status(); box.innerHTML = '';
+    const c = h('input', { type: 'checkbox' }); c.checked = !!s.on;
+    c.addEventListener('change', async () => { c.disabled = true; await platform.connector.set(c.checked); fill(); });
+    const who = s.client || 'Claude';
+    const now = s.error ? s.error : !s.on ? 'Off: no other app can reach ShotRef.' : s.connected ? 'Connected to ' + who + '.' : s.lastUsed ? 'On. Last used ' + new Date(s.lastUsed).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.' : 'On. Waiting for Claude to connect.';
+    box.append(h('label', { class: 'row', style: 'gap:8px;cursor:pointer;width:auto' }, c, 'Use with Claude or another app'),
+      h('p', { class: 'note', style: 'margin:4px 0' }, 'Lets the Claude desktop app build in ShotRef on your Claude plan, with no API key.'),
+      h('p', { class: 'note', role: 'status', style: 'margin:4px 0 8px' + (s.error ? ';color:var(--red)' : '') }, now),
+      h('div', { class: 'btns' }, h('button', { onclick: () => { closeModal($('#mSettings')); if (assistant) assistant.showLink(); } }, 'Set up with Claude\u2026')),
+      h('p', { class: 'note', style: 'margin:8px 0 0' }, 'To take ShotRef out of Claude as well: in Claude, open Settings, then Extensions.'));
+    /* Advanced: any other app that starts local MCP servers (not tested with one; the Claude steps are the tested way) */
+    if (!simple && s.other) {
+      const text = JSON.stringify({ mcpServers: { shotref: s.other } }, null, 2);
+      const ta = h('textarea', { readonly: '', rows: '8', spellcheck: 'false', 'aria-label': 'Connector settings for another app', style: 'width:100%;font-family:Consolas,monospace;font-size:12px;margin-top:4px' }); ta.value = text;
+      box.append(h('p', { class: 'note', style: 'margin:10px 0 0' }, 'Other apps (not tested): an app that can start a local MCP server can use these settings.'), ta,
+        h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: async () => { try { await navigator.clipboard.writeText(text); toast('Copied', null, 'ok'); } catch (e) { ta.focus(); ta.select(); toast('Press Ctrl+C to copy it.'); } } }, 'Copy')));
+    }
+  };
+  fill();
+  const heard = () => { if (!box.isConnected) { aiLinkWatch.delete(heard); return; } fill(); }; /* gone with the Settings window that showed it */
+  aiLinkWatch.add(heard);
+  return box;
 }
 function openSettings() { buildSettings(); openModal('mSettings'); $('#mSettings .dlg').scrollTop = 0; }
 
@@ -9643,8 +9672,8 @@ function aiSceneText() {
   const pl = st.plate && plateAsset() ? st.plate : null;
   const plN = pl ? aiPhotoNumber(plateAsset().b64) : 0;
   /* the photos' jobs, here and not in the system prompt: only a chat with photos pays for the words */
-  if (aiChatPhotos.length) L.push('Photos shared in this chat: ' + (aiChatPhotos.length === 1 ? 'Photo 1' : 'Photo 1 to Photo ' + aiChatPhotos.length) + ' (numbered in the order the person shared them, for the whole chat; call them that).'
-    + (aiChatPhotos.length > 1 ? ' Each may have its own job: use what the person says each is for. The location goes behind its shot with set_plate photo_number (each shot has its own); a photo of where people stand is matched with look_through_camera with_photo "overlay" and its photo_number (match places and turns, not its background); a car or prop is built with make_model at real size in its colours. When the job of a photo is unclear and it changes the build, ask one short question with choices.' : ''));
+  if (aiPhotosNow().length) L.push('Photos shared in this chat: ' + (aiPhotosNow().length === 1 ? 'Photo 1' : 'Photo 1 to Photo ' + aiPhotosNow().length) + ' (numbered in the order the person shared them, for the whole chat; call them that).'
+    + (aiPhotosNow().length > 1 ? ' Each may have its own job: use what the person says each is for. The location goes behind its shot with set_plate photo_number (each shot has its own); a photo of where people stand is matched with look_through_camera with_photo "overlay" and its photo_number (match places and turns, not its background); a car or prop is built with make_model at real size in its colours. When the job of a photo is unclear and it changes the build, ask one short question with choices.' : ''));
   if (pl) L.push('Location photo behind the scene' + (plN ? ' (Photo ' + plN + ' from this chat)' : '') + ': see-through ' + Math.round((pl.overlay || 0) * 100) + '%, ground ' + ({ hide: 'hidden', solid: 'solid' }[pl.ground] || 'shadows only') + ', ' + (pl.export !== false ? 'in exports' : 'not in exports') + (setMoves(pl) ? ', moves like a real set as the camera moves (pans, push-ins and short moves; a bigger move keeps it fixed)' : '') + '.');
   /* takes and Still mode's film strip (manage_take, take_picture), each on its own line */
   if (hasTakes()) L.push('Takes: ' + st.takes.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + (x.id === st.takeId ? ' (current)' : !takeReadable(x) ? ' (damaged, can\'t be opened)' : '')).join(', ') + '.');
@@ -9750,11 +9779,16 @@ function aiPoseAt(o, pose, t) {
 /* ---- the assistant looks through the camera (look_through_camera): the shot's picture as a JPEG, where each person lands in it, and
    optionally the person's last photo laid over it or beside it. Read-only: the scene and the playhead come back as they were. ---- */
 let aiChatPhotos = []; /* the data: URLs of the photos sent in this chat, in order: [0] is Photo 1 (assistant-ui sets them; a new chat clears them) */
+/* the chat's photos belong to ShotRef's own chat: another app building through the connector never sees them (its turn, or its own
+   read of the scene text: aiNoPhotos) */
+let aiPhotosHidden = false;
+const aiPhotosNow = () => (aiLinkOn || aiPhotosHidden ? [] : aiChatPhotos);
+const aiNoPhotos = fn => { const was = aiPhotosHidden; aiPhotosHidden = true; try { return fn(); } finally { aiPhotosHidden = was; } };
 const aiPhotoList = v => (Array.isArray(v) ? v : v ? [v] : []).filter(u => typeof u === 'string' && u.startsWith('data:image/'));
 /* Photo n of this chat (1-based), or the latest when n is not given; null when there is none */
-const aiPhoto = n => n == null ? aiChatPhotos[aiChatPhotos.length - 1] || null : Number.isInteger(n) && n >= 1 ? aiChatPhotos[n - 1] || null : null;
+const aiPhoto = n => n == null ? aiPhotosNow()[aiPhotosNow().length - 1] || null : Number.isInteger(n) && n >= 1 ? aiPhotosNow()[n - 1] || null : null;
 /* which chat photo (its number) an asset's bytes came from, or 0 */
-const aiPhotoNumber = b64 => { const i = aiChatPhotos.findIndex(u => u.slice(u.indexOf(',') + 1) === b64); return i + 1; };
+const aiPhotoNumber = b64 => { const i = aiPhotosNow().findIndex(u => u.slice(u.indexOf(',') + 1) === b64); return i + 1; };
 /* a JPEG's or PNG's size in pixels from its base64 bytes, without decoding the picture (so set_plate stays synchronous); null when unreadable */
 function imageSize(b64) {
   let s; try { s = atob(b64); } catch (e) { return null; }
@@ -10893,12 +10927,12 @@ const aiEngineCore = createEngine({
   },
   /* the location photo from the chat (set_plate): its bytes become a project asset once (the same photo again reuses it) */
   plate: {
-    count: () => aiChatPhotos.length,
-    chat: n => { const u = aiPhoto(n), m = u && /^data:(image\/[a-z+.-]+);base64,/i.exec(u); if (!m) return null; const z = imageSize(u.slice(m[0].length)); return { aspect: z && z.w && z.h ? r4(z.w / z.h) : null, n: n == null ? aiChatPhotos.length : n }; },
+    count: () => aiPhotosNow().length,
+    chat: n => { const u = aiPhoto(n), m = u && /^data:(image\/[a-z+.-]+);base64,/i.exec(u); if (!m) return null; const z = imageSize(u.slice(m[0].length)); return { aspect: z && z.w && z.h ? r4(z.w / z.h) : null, n: n == null ? aiPhotosNow().length : n }; },
     useChat(n) {
       const u = aiPhoto(n), m = /^data:(image\/[a-z+.-]+);base64,/i.exec(u), b64 = u.slice(m[0].length), z = imageSize(b64);
       for (const [id, a] of Object.entries(assets)) if (a && a.kind === 'plate' && a.b64 === b64) return id;
-      const id = uid(); assets[id] = { kind: 'plate', name: 'Photo ' + (n == null ? aiChatPhotos.length : n) + ' from the chat', b64, mime: m[1].toLowerCase(), aspect: r4(z.w / z.h) };
+      const id = uid(); assets[id] = { kind: 'plate', name: 'Photo ' + (n == null ? aiPhotosNow().length : n) + ' from the chat', b64, mime: m[1].toLowerCase(), aspect: r4(z.w / z.h) };
       return id;
     },
     current: () => { const a = plateAsset(); return a ? { aspect: a.aspect || 1.5 } : null; },
@@ -11002,6 +11036,29 @@ const aiSceneTextPinned = () => aiOnShot(aiSceneText), aiCheckPinned = () => aiO
    (the agent's routine option, per-message effort; measured 2026-12-08: 16% cheaper, 25% quicker, same problems left) */
 const aiEffortLevel = () => (pref('aiEffort') === 'adaptive' ? 'high' : pref('aiEffort')), aiRoutine = () => (pref('aiEffort') === 'adaptive' ? true : null);
 const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), memory: () => aiMemory.text(), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), effort: aiEffortLevel, routine: aiRoutine, check: aiCheckPinned, finalLook: true }));
+/* ---- the connector: another AI app on this computer (the Claude desktop app) builds here with the same engine, on the person's own
+   plan (src/ai/connector.js; the desktop side is electron/connector.cjs). A turn of it holds its shot as an answer does: aiAns names the
+   connector as the "agent" (busy, stop()), so aiOnShot, aiInterrupt and every wait for an answer treat it the same. ---- */
+let aiLinkClient = null, aiLinkGuide = null; /* the app's name as the person knows it ("Claude"), and the working guide (built once) */
+const aiLinkWatch = new Set(); /* who hears the link's status change (the Claude steps, Settings) */
+const aiLinkMake = (o = {}) => {
+  const link = createConnector({
+    engine: aiEngine, names: AI_TOOL_NAMES, sceneText: () => aiNoPhotos(aiSceneTextPinned), check: aiCheckPinned,
+    guide: () => aiLinkGuide || (aiLinkGuide = linkGuide(aiSystem())),
+    blocked: () => (tourBusy() ? 'A tour is showing in ShotRef. Ask the person to finish or close it, then try again.'
+      : !$('#mStart').classList.contains('hidden') ? 'ShotRef is showing its start screen. Ask the person to pick a set or close it, then try again.'
+      : !$('#mConfirm').classList.contains('hidden') ? 'ShotRef is asking the person a question. Ask them to answer it in ShotRef, then try again.'
+      : aiAgent.busy || (aiAns && aiAns.agent !== link && aiAns.agent.busy) ? 'ShotRef\'s own assistant is working on an answer. Wait for it to finish, then try again.' : null),
+    onTurn: on => {
+      if (on) { settleNow(); aiAns = { agent: link, shot: aiCurShot() }; } /* the person's last edit settles first, as before an answer */
+      else if (aiAns && aiAns.agent === link) aiAns = null;
+      aiLinkOn = on; syncOptBar(); if (assistant) assistant.tick();
+    },
+    ...o,
+  });
+  return link;
+};
+const aiLink = aiLinkMake();
 /* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings, toast,
@@ -11014,6 +11071,8 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
   projectKey: () => platform.getDoc(),
   blocked: () => !!(tourBusy() || practicing || exporting || rec),
   busy: on => { aiWorking = !!on; syncOptBar(); },
+  link: { available: () => platform.connector.available(), status: () => platform.connector.status(), install: () => platform.connector.install(), showFile: () => platform.connector.showFile(),
+    open: name => platform.connector.open(name), watch: fn => { aiLinkWatch.add(fn); }, busy: () => aiLink.busy, client: () => aiLinkClient },
 }) : null;
 if (assistant) { $('#modeSeg').before(assistant.launcher); aiMemory.load(); }
 /* synchronous, before the swap: a reply still on its way runs no tools, and what the answer built so far becomes a step of the project it was built in */
@@ -11796,6 +11855,11 @@ async function boot() {
   /* only now: queued menu / file events from the desktop shell must see the restored scene and its unsaved mark */
   wireAbout();
   platform.onMenu(onDesktopMenu);
+  /* the connector: from here on another AI app's calls can run (the main process holds them until this) */
+  if (hasFeature('assistant') && platform.connector.available()) {
+    platform.connector.onState(s => { for (const f of [...aiLinkWatch]) try { f(s); } catch (e) { console.error(e); } });
+    platform.connector.serve({ tools: linkTools(AI_TOOLS) }, c => { if (!aiLink.busy) aiLinkClient = c.client || aiLinkClient; return aiLink.call(c.name, c.input, { from: c.from, gone: c.gone }); });
+  }
   platform.onOpenFile(f => { if (f && typeof f.text === 'string') { launchFile = true; startFirst = false; closeModal($('#mStart')); loadProjectText(f.text, f, true); } });
  { let counted = false; try { counted = sessionStorage.getItem('shotref.counted'); sessionStorage.setItem('shotref.counted', '1'); } catch (e) { } if (!counted) setPref('launchCount', Math.min(1e6, (+getPref('launchCount', 0) || 0) + 1)); } /* once per browser session, not per page load */
   applyPrefs(); setView('editor'); setGizmoMode('translate');
@@ -11841,7 +11905,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
     marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
       const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },

@@ -764,6 +764,22 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiSetup h4{margin:0 0 4px;font-size:13px;font-weight:600}
 .aiSteps{margin:0 0 8px;padding-left:20px;color:var(--ink2)}
 .aiSteps li{margin:2px 0}
+/* the connector's screens: the two ways in, and the Claude steps */
+.aiWay{margin:12px 0 0}
+.aiEmpty .aiWay p{margin:6px 0 0}
+#assistant .aiDuo{display:block;width:100%;max-width:300px;height:auto;margin:0 0 12px;stroke:var(--ink2);stroke-width:1.4}
+#assistant .aiDuo rect,#assistant .aiDuo .aiDuoDim{stroke:var(--line2)}
+#assistant .aiDuo .aiDuoGo{stroke:var(--ai)}
+#assistant .aiDuo text{fill:var(--ink2);stroke:none;font-size:11px;font-weight:600}
+.aiLinkSetup .aiSteps li{margin:0 0 12px}
+.aiLinkSetup .aiSteps b{font-weight:600;color:var(--ink)}
+.aiLinkSetup .aiSteps p{margin:6px 0 0}
+.aiEmpty.aiLinkSetup .aiBtns{margin:8px 0 2px}
+.aiAsk{display:flex;gap:8px;align-items:flex-start;margin:6px 0 0;padding:8px;background:var(--field);border:1px solid var(--line);border-radius:5px;color:var(--ink)}
+.aiAsk span{flex:1;font-style:italic;user-select:text}
+.aiLinkSetup .aiSteps p.aiLinkState{display:flex;align-items:center;gap:8px;margin:8px 0 0;color:var(--ink2)}
+.aiEmpty p.aiLinkState.ok{color:var(--ok)}
+.aiEmpty p.aiLinkState.aiBad{color:var(--red)}
 .aiEmpty p.aiCostLine{margin:0 0 4px}
 .aiStarters{display:flex;flex-direction:column;gap:6px}
 .aiStarters button{text-align:left;background:var(--card);border:1px solid var(--line);padding:8px 10px;white-space:normal;display:flex;gap:8px;align-items:flex-start}

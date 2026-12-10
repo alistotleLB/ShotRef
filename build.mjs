@@ -6,9 +6,13 @@ const debug = process.argv.includes('--debug');
 const reflow = t => t.replace(/\r/g, '').trim().split(/\n\s*\n/).map(p => p.replace(/\s*\n\s*/g, ' ')).join('\n\n');
 const lic = (name, desktop) => {
   const dir = 'node_modules/' + name;
-  return { name, version: JSON.parse(fs.readFileSync(dir + '/package.json', 'utf8')).version, desktop, text: reflow(fs.readFileSync(dir + '/LICENSE', 'utf8')) };
+  const file = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'].map(f => dir + '/' + f).find(f => fs.existsSync(f));
+  if (!file) { console.error('ShotRef build: no licence file in ' + dir); process.exit(1); }
+  return { name, version: JSON.parse(fs.readFileSync(dir + '/package.json', 'utf8')).version, desktop, text: reflow(fs.readFileSync(file, 'utf8')) };
 };
-const LICENSES = [lic('three', false), lic('mp4-muxer', false), lic('electron', true), lic('electron-updater', true)];
+/* the last seven are bundled into the connector's bridge (scripts/build-connector.mjs), which ships beside the desktop app */
+const LICENSES = [lic('three', false), lic('mp4-muxer', false), lic('electron', true), lic('electron-updater', true),
+  ...['@modelcontextprotocol/sdk', 'zod', 'ajv', 'ajv-formats', 'fast-uri', 'fast-deep-equal', 'json-schema-traverse'].map(n => lic(n, true))];
 const BUILD_DATE = new Date().toISOString().slice(0, 10);
 /* the car chase demo (gear menu, first-run window) travels in the page: the sample project as a JSON value */
 let DEMO;
@@ -21,3 +25,5 @@ fs.mkdirSync('dist', { recursive: true });
 const out = debug ? 'dist/ShotRef.debug.html' : 'dist/ShotRef.html';
 fs.writeFileSync(out, html);
 console.log('ok', (html.length/1024).toFixed(0) + ' KB' + (debug ? ' (debug: ' + out + ')' : ''));
+/* the connector another AI app installs (the desktop app ships it beside itself; the page never loads it) */
+if (!debug) { const { buildConnector } = await import('./scripts/build-connector.mjs'); const c = await buildConnector(); console.log('ok connector', (c.bridge / 1024).toFixed(0) + ' KB bridge,', (c.pack / 1024).toFixed(0) + ' KB ShotRef.mcpb'); }

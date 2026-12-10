@@ -20079,3 +20079,219 @@ check('UX 1.13 Sol review fixes: Continue from here after sitting sets off again
   ok(sm && await framed(p, '#right [data-role=walk-draw]'), 'Show me for a grouped person: no Draw walk path button');
   noErrors(p);
 });
+
+/* ---------------- the connector: another AI app builds here through the assistant's tools (src/ai/connector.js) ---------------- */
+const linkText = r => r.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
+check('connector: the tool list is the assistant\'s without remember and make_options, with finish, the guide switch and the read-only marks', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, t = S.ai.linkTools(), by = n => t.find(x => x.name === n);
+    return { names: t.map(x => x.name), ro: t.filter(x => x.readOnly).map(x => x.name).sort().join(), look: by('look_at_scene'), fin: by('finish'), guide: S.ai.linkGuide() };
+  });
+  ok(!r.names.includes('remember') && !r.names.includes('make_options') && r.names[r.names.length - 1] === 'finish' && r.names.includes('add_items'), 'the list: ' + r.names.join());
+  ok(r.ro === 'check_shot,get_prompt,look_at_scene,look_from_above,look_through_camera,suggest_angles,try_cameras', 'read-only: ' + r.ro);
+  ok(r.look.input_schema.properties.have_guide.type === 'boolean' && /first in every request/.test(r.look.description) && !/Each message from the person/.test(r.look.description), 'look_at_scene: ' + JSON.stringify(r.look).slice(0, 300));
+  ok(r.fin.input_schema.type === 'object' && /one undo step/.test(r.fin.description), 'finish: ' + JSON.stringify(r.fin));
+  ok(r.guide.startsWith('SHOTREF WORKING GUIDE') && /Working through the connector/.test(r.guide) && /The catalogue \(fixed\)/.test(r.guide) && /Making it look good/.test(r.guide), 'the guide: ' + r.guide.slice(0, 200));
+});
+check('connector: a turn starts with look_at_scene (guide first, left out with have_guide), builds, and finish makes it one undo step', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] });
+    const n0 = S.state.objects.length, h0 = S.history.at;
+    const early = await L.call('add_items', { items: [{ type: 'box', x: 0, z: 0 }] });
+    const a = await L.call('look_at_scene', {});
+    const busy = L.busy, pinned = S.ai.answerShot();
+    const b = await L.call('look_at_scene', { have_guide: true });
+    const c = await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    const d = await L.call('add_items', { items: [{ type: 'person', name: 'Karim', x: 1.2, z: 0 }] });
+    const steps = S.history.at - h0;
+    const none = await L.call('remember', { add: 'x' }), odd = await L.call('no_such_tool', {});
+    const shown = await L.call('finish', {}), openStill = L.busy;
+    const f = await L.call('finish', {});
+    const after = { busy: L.busy, pinned: S.ai.answerShot(), n: S.state.objects.length, step: S.history.at - h0, last: L.lastStep === S.ai.stepId() };
+    S.undo();
+    const again = await L.call('finish', {});
+    return { early, a, b, c, d, f, shown: shown.content.map(x => x.type).join(), openStill, none, odd, again, busy, pinned, steps, after, n0, undone: S.state.objects.length };
+  });
+  ok(!r.early.ok && /Call look_at_scene first/.test(linkText(r.early)), 'a first call that is not a look is refused: ' + linkText(r.early));
+  ok(r.a.ok && linkText(r.a).startsWith('SHOTREF WORKING GUIDE') && /THE SCENE NOW\n/.test(linkText(r.a)), 'the first look carries the guide: ' + linkText(r.a).slice(0, 120));
+  ok(r.busy === true && r.pinned != null, 'a turn is open and holds its shot: ' + r.busy + ' ' + r.pinned);
+  ok(r.b.ok && !/SHOTREF WORKING GUIDE/.test(linkText(r.b)) && /Unchanged since the scene text you last saw/.test(linkText(r.b)), 'have_guide leaves the guide out: ' + linkText(r.b).slice(0, 160));
+  ok(r.c.ok && r.d.ok && r.steps === 2, 'each call that changes the scene is an undo step at once: ' + r.steps);
+  ok(!r.none.ok && /no tool "remember"/.test(linkText(r.none)) && !r.odd.ok, 'tools left out are refused: ' + linkText(r.none));
+  ok(/image/.test(r.shown) && r.openStill === true, 'the first finish shows the shot nobody looked at, and waits: ' + r.shown + ' ' + r.openStill);
+  ok(r.f.ok && /one undo step/.test(linkText(r.f)), 'finish: ' + linkText(r.f).slice(0, 300));
+  ok(r.after.busy === false && r.after.pinned == null && r.after.n === r.n0 + 2 && r.after.step === 1 && r.after.last, 'the turn is closed and is one step: ' + JSON.stringify(r.after));
+  ok(r.undone === r.n0, 'one Undo takes the whole turn back: ' + r.undone + ' of ' + r.n0);
+  ok(r.again.ok && /Nothing to finish/.test(linkText(r.again)), 'finish with no turn: ' + linkText(r.again));
+});
+check('connector: a look comes back as a picture, looks are limited per turn, and a new turn may look again', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] });
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    const looks = []; for (let i = 0; i < 5; i++) looks.push(await L.call('look_through_camera', {}));
+    const plan = await L.call('look_from_above', {});
+    await L.call('finish', {});
+    const next = await L.call('look_through_camera', {}); /* a new turn, soon after a look at the scene */
+    L.stop();
+    return { looks: looks.map(x => ({ ok: x.ok, kinds: x.content.map(b => b.type).join(), mime: (x.content.find(b => b.type === 'image') || {}).mimeType, size: ((x.content.find(b => b.type === 'image') || {}).data || '').length, text: x.content[0].text.slice(0, 90) })), plan: plan.content.map(b => b.type).join(), next: next.ok, busy: L.busy };
+  });
+  ok(r.looks.slice(0, 4).every(x => x.ok && x.kinds === 'text,image' && x.mime === 'image/jpeg' && x.size > 2000), 'four looks, each a picture in MCP\'s shape: ' + JSON.stringify(r.looks[0]));
+  ok(!r.looks[4].ok && /looked 4 times in this turn/.test(r.looks[4].text), 'the fifth is refused: ' + r.looks[4].text);
+  ok(/image/.test(r.plan), 'the plan from above is a picture too: ' + r.plan);
+  ok(r.next === true && r.busy === false, 'a new turn looks again, and stop() ends it: ' + JSON.stringify([r.next, r.busy]));
+}, { timeout: 120000 });
+check('connector: what the person changes between two calls is told with the next answer, and the turn\'s step stays its own', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] });
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'box', name: 'Crate', x: 2, z: 0 }] });
+    const quiet = await L.call('check_shot', {});
+    const o = S.addObject('person'); o.name = 'Hand made'; S.changed(true, true); /* the person adds someone by hand */
+    const told = await L.call('check_shot', {});
+    const once = await L.call('check_shot', {});
+    await L.call('finish', {}); /* the finished shot, never looked at */
+    const f = await L.call('finish', {});
+    return { quiet: quiet.content.map(b => b.text).join('\n'), told: told.content.map(b => b.text).join('\n'), once: once.content.map(b => b.text).join('\n'), f: f.content.map(b => b.text).join('\n'), last: L.lastStep };
+  });
+  ok(!/From ShotRef, not the person/.test(r.quiet), 'no note when nothing changed: ' + r.quiet.slice(0, 200));
+  ok(/\[From ShotRef, not the person\] The scene changed since your last call/.test(r.told) && /Hand made/.test(r.told), 'the hand edit is told: ' + r.told.slice(-300));
+  ok(!/The scene changed since your last call/.test(r.once), 'and told once: ' + r.once.slice(-200));
+  ok(r.last == null && /Ctrl\+Z in ShotRef steps back through it/.test(r.f), 'a step of the person\'s came between, so the turn is not one step: ' + r.f);
+});
+check('connector: finish lists only the problems the turn brought in, keeps the turn open for the fix, then says what is left', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref; let probs = ['An old problem.'];
+    const L = S.ai.linkWith({ idle: 0, check: () => probs.slice() });
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'person', name: 'Mona', x: 0, z: 0 }] });
+    await L.call('look_through_camera', {}); /* seen after the change: no final picture needed */
+    probs = ['An old problem.', 'Mona\'s head is cut off.'];
+    const first = await L.call('finish', {}), open1 = L.busy;
+    const second = await L.call('finish', {}), open2 = L.busy;
+    /* a turn that changed the shot after its last look gets the finished shot as a picture, once */
+    probs = ['An old problem.'];
+    await L.call('add_items', { items: [{ type: 'box', x: 1.5, z: 0.5 }] });
+    const third = await L.call('finish', {}), open3 = L.busy, h3 = S.history.at;
+    await L.call('change_items', { items: [{ id: 'Mona', x: 0.4 }] }); /* a fix after the picture: still the same turn */
+    const fourth = await L.call('finish', {});
+    return { first: first.content.map(b => b.text || '').join('\n'), open1, second: second.content.map(b => b.text || '').join('\n'), open2, third: third.content.map(b => b.type).join(), thirdText: third.content.map(b => b.text || '').join('\n'), open3, fourth: fourth.content.map(b => b.text || '').join('\n'), open4: L.busy, oneStep: L.lastStep === S.ai.stepId() };
+  });
+  ok(/Mona's head is cut off/.test(r.first) && !/An old problem/.test(r.first) && /call finish once more/.test(r.first) && r.open1 === true, 'the first finish: ' + r.first);
+  ok(/still finds these problems/.test(r.second) && /Mona's head is cut off/.test(r.second) && r.open2 === false, 'the second finish closes it: ' + r.second);
+  ok(/image/.test(r.third) && /The finished shot as the person will see it/.test(r.thirdText) && /The shot over time/.test(r.thirdText) && r.open3 === true, 'the final picture, and the turn stays open for a fix: ' + r.third + ' ' + r.open3 + ' ' + r.thirdText.slice(0, 200));
+  ok(/one undo step/.test(r.fourth) && r.open4 === false && r.oneStep, 'the fix after the picture is in the same undo step: ' + JSON.stringify([r.fourth, r.open4, r.oneStep]));
+}, { timeout: 120000 });
+check('connector: a turn ends by itself when no call comes, calls run one at a time, and it waits for the built-in assistant, a tour and an export', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 150 });
+    const h0 = S.history.at;
+    /* three calls sent at once, as an app may: they run in order */
+    const [a, b, c] = await Promise.all([L.call('look_at_scene', {}), L.call('add_items', { items: [{ type: 'person', name: 'One', x: 0, z: 0 }] }), L.call('change_items', { items: [{ id: 'One', name: 'Uno' }] })]);
+    const during = L.busy;
+    await new Promise(res => setTimeout(res, 500));
+    const idle = { busy: L.busy, pinned: S.ai.answerShot(), steps: S.history.at - h0, named: S.state.objects.some(o => o.name === 'Uno') };
+    /* the built-in assistant mid-answer: the connector waits */
+    let let_go; const hold = new Promise(res => { let_go = res; });
+    const ag = S.ai.agent(); const real = ag.ask;
+    const mine = S.ai.agentWith(async () => { await hold; return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] } }; }, { check: false });
+    const asking = mine.ask('hello');
+    await new Promise(res => setTimeout(res, 50));
+    const whileAsk = await L.call('look_at_scene', {});
+    let_go(); await asking;
+    const afterAsk = await L.call('look_at_scene', { have_guide: true });
+    L.stop();
+    return { a: a.ok, b: b.ok, c: c.ok, during, idle, whileAsk: [whileAsk.ok, whileAsk.content[0].text], afterAsk: afterAsk.ok };
+  });
+  ok(r.a && r.b && r.c && r.during === true, 'three calls at once ran in order: ' + JSON.stringify(r));
+  ok(r.idle.busy === false && r.idle.pinned == null && r.idle.steps === 1 && r.idle.named, 'the idle turn closed as one step: ' + JSON.stringify(r.idle));
+  ok(r.whileAsk[0] === false && /own assistant is working/.test(r.whileAsk[1]) && r.afterAsk === true, 'it waits for the built-in assistant: ' + JSON.stringify(r.whileAsk));
+});
+
+check('connector: after ShotRef ends a turn (another project) nothing builds until the app looks again; a new turn on a changed scene must look first', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => x.content.map(b => b.text || '').join('\n');
+    await L.call('look_at_scene', {});
+    await L.call('add_items', { items: [{ type: 'box', name: 'Crate', x: 2, z: 0 }] });
+    /* two steps already in line when ShotRef ends the turn (as a project swap does): neither runs */
+    const queued = [L.call('look_through_camera', {}), L.call('add_items', { items: [{ type: 'box', name: 'Late', x: 3, z: 0 }] })];
+    L.stop();
+    const n1 = S.state.objects.length;
+    const [q1, q2] = await Promise.all(queued);
+    const after = await L.call('add_items', { items: [{ type: 'box', name: 'Later', x: 4, z: 0 }] });
+    const n2 = S.state.objects.length;
+    const look = await L.call('look_at_scene', { have_guide: true });
+    const ok1 = await L.call('add_items', { items: [{ type: 'box', name: 'Now', x: 4, z: 0 }] });
+    await L.call('finish', {}); await L.call('finish', {}); /* the finished shot first, then the close */
+    const closed = !L.busy;
+    /* a finished turn, then the person edits: the next turn has to look first */
+    const o = S.addObject('person'); o.name = 'Hand made'; S.changed(true, true);
+    const blind = await L.call('change_items', { items: [{ id: 'Now', x: 5 }] });
+    const look2 = await L.call('look_at_scene', { have_guide: true });
+    const ok2 = await L.call('change_items', { items: [{ id: 'Now', x: 5 }] });
+    L.stop();
+    return { closed, q2: [q2.ok, say(q2)], after: [after.ok, say(after)], same: n1 === n2, look: look.ok, ok1: ok1.ok, blind: [blind.ok, say(blind)], look2: /Hand made/.test(say(look2)), ok2: ok2.ok, late: S.state.objects.some(x => x.name === 'Late' || x.name === 'Later') };
+  });
+  ok(r.q2[0] === false && /turn was ended in ShotRef/.test(r.q2[1]) && r.after[0] === false && /turn was ended in ShotRef/.test(r.after[1]) && r.same && !r.late, 'steps after a forced end do not run: ' + JSON.stringify(r));
+  ok(r.look && r.ok1, 'after a look it builds again: ' + JSON.stringify([r.look, r.ok1]));
+  ok(r.closed && r.blind[0] === false && /scene changed since your last turn/.test(r.blind[1]) && r.look2 && r.ok2, 'a new turn on a changed scene looks first: ' + JSON.stringify(r.blind));
+}, { timeout: 120000 });
+check('connector: a turn belongs to the app that opened it, a step nobody waits for runs nothing, and a hand edit before finish or before the turn closes is still told', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, say = x => x.content.map(b => b.text || '').join('\n');
+    const L = S.ai.linkWith({ idle: 150, check: () => [] });
+    await L.call('look_at_scene', {}, { from: 1 });
+    const other = await L.call('add_items', { items: [{ type: 'box', name: 'Theirs', x: 1, z: 1 }] }, { from: 2 });
+    const mine = await L.call('add_items', { items: [{ type: 'box', name: 'Mine', x: 2, z: 0 }] }, { from: 1 });
+    const n0 = S.state.objects.length;
+    const gone = await L.call('add_items', { items: [{ type: 'box', name: 'Ghost', x: 3, z: 0 }] }, { from: 1, gone: () => true });
+    /* the person edits, then finish comes: the answer says so */
+    const a = S.addObject('person'); a.name = 'By hand'; S.changed(true, true);
+    const fin = await L.call('finish', {}, { from: 1 });
+    /* the person edits just before an idle turn closes: the next answer carries it */
+    await L.call('add_items', { items: [{ type: 'box', name: 'Two', x: 2, z: 2 }] }, { from: 1 });
+    const b = S.addObject('person'); b.name = 'Second hand'; S.changed(true, true);
+    await new Promise(res => setTimeout(res, 500));
+    const closed = !L.busy;
+    const next = await L.call('check_shot', {}, { from: 2 }); /* and now the other app may work */
+    L.stop();
+    return { other: [other.ok, say(other)], mine: mine.ok, gone: [gone.ok, say(gone), S.state.objects.length === n0 + 1, S.state.objects.some(x => x.name === 'Ghost')], fin: say(fin), closed, next: [next.ok, say(next)] };
+  });
+  ok(r.other[0] === false && /Another app is building in ShotRef/.test(r.other[1]) && r.mine, 'another app waits: ' + JSON.stringify(r.other));
+  ok(r.gone[0] === false && /no longer waits/.test(r.gone[1]) && !r.gone[3], 'a dropped step runs nothing: ' + JSON.stringify(r.gone));
+  ok(/The scene changed since your last call/.test(r.fin) && /By hand/.test(r.fin), 'finish tells a hand edit made just before it: ' + r.fin.slice(-300));
+  ok(r.closed && r.next[0] && /The scene changed since your last call/.test(r.next[1]) && /Second hand/.test(r.next[1]), 'an edit before the turn closed is carried to the next answer: ' + JSON.stringify(r.next).slice(-400));
+});
+check('connector: photos shared in ShotRef\'s own chat stay out of it, it waits behind the start screen, and the tools carry honest marks', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, say = x => x.content.map(b => b.text || '').join('\n');
+    const c = document.createElement('canvas'); c.width = 64; c.height = 48; c.getContext('2d').fillRect(0, 0, 64, 48);
+    S.ai.setReference([c.toDataURL('image/jpeg')]);
+    const own = S.ai.sceneText();
+    const L = S.ai.linkWith({ idle: 0, check: () => [] });
+    const look = await L.call('look_at_scene', { have_guide: true });
+    const side = await L.call('look_through_camera', { with_photo: 'side' });
+    const plate = await L.call('set_plate', { photo_number: 1 });
+    await L.call('finish', {});
+    const back = S.ai.sceneText();
+    document.querySelector('#mStart').classList.remove('hidden');
+    const held = await L.call('look_at_scene', {});
+    document.querySelector('#mStart').classList.add('hidden');
+    const t = S.ai.linkTools(), by = n => t.find(x => x.name === n);
+    return { own: /Photos shared in this chat/.test(own), look: /Photos shared in this chat/.test(say(look)), side: [side.ok, side.content.map(b => b.type).join(), say(side).slice(0, 160)], plate: [plate.ok, say(plate).slice(0, 160)], back: /Photos shared in this chat/.test(back), held: [held.ok, say(held)],
+      marks: [by('add_items').destructive, by('set_camera').destructive, by('remove_items').destructive, by('look_at_scene').destructive, by('finish').destructive] };
+  });
+  ok(r.own && !r.look && r.back, 'the chat\'s photos are in ShotRef\'s own scene text only: ' + JSON.stringify([r.own, r.look, r.back]));
+  ok(r.side[0] === true && /There is no photo from the person in this chat/.test(r.side[2]) && r.plate[0] === false, 'no chat photo reaches the connector: ' + JSON.stringify([r.side, r.plate]));
+  ok(r.held[0] === false && /start screen/.test(r.held[1]), 'it waits behind the start screen: ' + JSON.stringify(r.held));
+  ok(JSON.stringify(r.marks) === '[false,true,true,false,false]', 'the marks: ' + JSON.stringify(r.marks));
+}, { timeout: 120000 });

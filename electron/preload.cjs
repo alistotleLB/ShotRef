@@ -14,6 +14,11 @@ const onUpdate = channel('shotref:update');
 /* streamed text of AI requests: one listener (the page's), set once */
 let aiCb = null;
 ipcRenderer.on('shotref:ai-event', (e, v) => { if (aiCb) aiCb(v); });
+/* the connector (electron/connector.cjs): calls from another AI app, and the link's status */
+let linkCall = null, linkState = null, linkDrop = null;
+ipcRenderer.on('shotref:link-call', (e, v) => { if (linkCall) linkCall(v); });
+ipcRenderer.on('shotref:link-state', (e, v) => { if (linkState) linkState(v); });
+ipcRenderer.on('shotref:link-drop', (e, v) => { if (linkDrop) linkDrop(v); });
 const aiEvents = fn => { if (typeof fn === 'function') aiCb = fn; };
 
 contextBridge.exposeInMainWorld('shotrefDesktop', {
@@ -53,5 +58,18 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     setMemory: m => ipcRenderer.invoke('shotref:ai-memory-set', m),
     open: name => ipcRenderer.invoke('shotref:ai-open', String(name)),
     onEvent: aiEvents,
+  },
+  /* the connector (electron/connector.cjs): another AI app on this computer uses the building tools through the main process */
+  link: {
+    status: () => ipcRenderer.invoke('shotref:link-status'),
+    set: on => ipcRenderer.invoke('shotref:link-set', on === true),
+    install: () => ipcRenderer.invoke('shotref:link-install'),
+    showFile: () => ipcRenderer.invoke('shotref:link-show-file'),
+    open: name => ipcRenderer.invoke('shotref:link-open', String(name)),
+    ready: info => ipcRenderer.send('shotref:link-ready', info),
+    result: (id, r) => ipcRenderer.send('shotref:link-result', id, r),
+    onCall: fn => { if (typeof fn === 'function') linkCall = fn; },
+    onDrop: fn => { if (typeof fn === 'function') linkDrop = fn; },
+    onState: fn => { if (typeof fn === 'function') linkState = fn; },
   },
 });
