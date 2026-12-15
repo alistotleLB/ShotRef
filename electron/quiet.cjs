@@ -1,5 +1,5 @@
-/* Quiet windows, for test runs only: test/desktop.cjs sets SHOTREF_TEST_QUIET=1 so the app's windows never come in
- * front of the owner's work or take keyboard focus. A packaged build ignores the variable, and without it every
+/* Quiet windows, for test runs only and optional: with SHOTREF_TEST_QUIET=1 in the environment the app's windows never come in
+ * front of the owner's work or take keyboard focus. test/desktop.cjs no longer sets it (Ali, 2026-12-15: visible windows test the real thing). A packaged build ignores the variable, and without it every
  * call below does exactly what the app did before (show, focus).
  * Quiet windows are still real, shown windows at their real place and size (so the placement, maximize and message
  * box checks still prove the real thing), but: fully transparent (opacity 0), click-through, never focusable (which on

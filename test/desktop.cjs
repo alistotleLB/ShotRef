@@ -16,7 +16,7 @@ const apps = [];
 
 async function launch(args = [], opts = {}) {
   const userData = opts.userData || path.join(tmp, 'profile' + (++launches));
-  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1', ...(opts.env || {}) } }); /* quiet windows: never in front, never focused (electron/quiet.cjs) */
+  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { ...process.env, ...(opts.env || {}) } }); /* real, visible windows (Ali, 2026-12-15); SHOTREF_TEST_QUIET=1 in the environment hides them (electron/quiet.cjs), optional */
   apps.push(app);
   const page = await app.firstWindow();
   const errors = [];
@@ -1002,8 +1002,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('test runs stay quiet: every window (the app and a message box) is shown but see-through, unfocusable and never focused', async () => {
-    const { app } = await launch();
+  await check('the optional quiet switch (SHOTREF_TEST_QUIET=1): every window (the app and a message box) is shown but see-through, unfocusable and never focused', async () => {
+    const { app } = await launch([], { env: { SHOTREF_TEST_QUIET: '1' } });
     await helpClick(app, 'What\'s new');
     ok(await popupPage(app), 'no box opened');
     const w = await app.evaluate(({ BrowserWindow }) => ({ focused: !!BrowserWindow.getFocusedWindow(),

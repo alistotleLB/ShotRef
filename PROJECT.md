@@ -72,7 +72,7 @@ Sandbox (claude.ai rules): see CLAUDE.md.
 - To build another commit without touching a checkout: `git archive <commit> src build.mjs package.json | tar -x -C <scratch>`, link node_modules there (`cmd /c mklink /J`), `node build.mjs`. Used for the real 1.8.0 build in the round-trip check.
 
 - In the Bash tool, `cd` into another working copy (worktree) moves the whole session there -> read sibling folders with `git -C <path>` and full paths, never `cd`.
-- Desktop test windows used to jump in front of Ali's work -> since 2026-11-28 `test/desktop.cjs` sets `SHOTREF_TEST_QUIET=1` (`electron/quiet.cjs`, ignored when packaged): windows are shown at their real place but see-through (opacity 0), click-through, unfocusable, shown inactive; occlusion tracking off so they keep drawing. Electron's showInactive does nothing for a modal window, so modal boxes use show() (focusable:false keeps focus away).
+- Desktop test windows: from 2026-11-28 to 2026-12-15 `test/desktop.cjs` hid them (`SHOTREF_TEST_QUIET=1`, `electron/quiet.cjs`: see-through, click-through, unfocusable). Since 2026-12-15 they are real, visible windows (Ali: hiding them reduced what the tests prove; his global rule of 2026-12-09); the switch is optional, set by hand.
 
 ## Ground rules
 Never: change project files during a review (except PROJECT.md); add a test framework or dependency without asking Ali; commit or publish without asking.
