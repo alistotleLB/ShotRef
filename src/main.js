@@ -4,7 +4,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX } from './project.js';
+import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX, ROAD_MIN, ROAD_MAX, ROAD_LEN } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
@@ -387,6 +387,7 @@ const CATALOG = {
   /* a custom model: opts.kit names a recipe in state.kits (kits.js); the Add panel lists recipes itself, so no tile of its own */
   kit: { label: 'Custom model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
 };
+const roadLen = o => { const L = o.opts && o.opts.length; return typeof L === 'number' && isFinite(L) ? clamp(L, ROAD_MIN, ROAD_MAX) : ROAD_LEN; };
 const isMountable = o => !!(o && CATALOG[o.type] && CATALOG[o.type].mountable === true);
 
 /* ============================== state ============================== */
@@ -1515,10 +1516,11 @@ const BUILD = {
     for (const px of [-0.82, 0.82]) { g.add(mk(BOX(0.07, 0.72, 0.07), post, px, 0.36, -0.06)); g.add(mk(BOX(0.07, 0.05, 0.7), foot, px, 0.025, -0.06)); }
     return { root: g };
   },
-  road: o => { /* an asphalt strip, 8 across and 20 long, a dashed centre line and solid edge lines; stretch it with scale */
-    const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, 20), M(o.color, { r: 0.95 }), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
+  road: o => { /* an asphalt strip, 8 across and opts.length long (20 if none), a dashed centre line (2 m dashes every 4 m) and solid edge lines */
+    const L = roadLen(o), hl = L / 2;
+    const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, L), M(o.color, { r: 0.95 }), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
     const paintMat = M('#ecece6', { r: 0.7 }); paintMat.polygonOffset = true; paintMat.polygonOffsetFactor = -2; paintMat.polygonOffsetUnits = -4; /* wins the depth test against the asphalt, even from far away */
-    const paint = [[-3.82, -10, -3.68, 10], [3.68, -10, 3.82, 10]]; for (let z = -9; z < 10; z += 4) paint.push([-0.07, z, 0.07, z + 2]);
+    const paint = [[-3.82, -hl, -3.68, hl], [3.68, -hl, 3.82, hl]]; for (let z = -hl + 1; z + 2 <= hl - 1 + 1e-6; z += 4) paint.push([-0.07, z, 0.07, z + 2]);
     const lines = mk(flatQuads(paint, 0.016), paintMat); lines.renderOrder = 1; g.add(lines);
     return { root: g };
   },
@@ -2310,7 +2312,7 @@ function syncScene(prune = true) {
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
     let v = views.get(o.id);
-    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light, o.type === 'kit' ? kitSig(kitOf(o)) : 0]);
+    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light, o.type === 'road' ? roadLen(o) : 0, o.type === 'kit' ? kitSig(kitOf(o)) : 0]);
     if (!v) { const g = new THREE.Group(); g.userData.objId = o.id; g.rotation.order = 'YXZ'; scene.add(g); v = { group: g, sig: null }; views.set(o.id, v); }
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
@@ -2970,10 +2972,17 @@ function setLayout(l, toastIt = true) {
   if (toastIt) toast(l === 'split' ? 'Split view: build on the left, see the shot on the right' : 'Single view');
   requestRender();
 }
+/* the corner preview. Its size can be dragged from its top left corner (pref pipScale: 0..1 of the largest it may be, a quarter
+   of the view: half its width and half its height); none stored is the usual size. Kept as a share, so a new window size or
+   picture shape keeps it in proportion. */
+const PIP_MIN = 140; /* px wide at the least, when the view has room */
+const pipMaxW = (w, hh, ar) => Math.min(w / 2, hh / 2 * ar);
+const pipScale = () => { const s = getPref('pipScale', null); return typeof s === 'number' && isFinite(s) && s > 0 ? Math.min(1, s) : null; };
 function pipRect(w, hh) {
-  const ar = arOf(state.settings.aspect);
-  let pw = Math.min(330, w * 0.32), ph = pw / ar;
-  if (ph > hh * 0.42) { ph = hh * 0.42; pw = ph * ar; }
+  const ar = arOf(state.settings.aspect), s = pipScale();
+  let pw, ph;
+  if (s !== null) { const mx = pipMaxW(w, hh, ar); pw = Math.max(Math.min(PIP_MIN, mx), s * mx); ph = pw / ar; }
+  else { pw = Math.min(330, w * 0.32); ph = pw / ar; if (ph > hh * 0.42) { ph = hh * 0.42; pw = ph * ar; } }
   return { x: Math.round(w - pw - 12), y: Math.round(hh - ph - 12), w: Math.round(pw), h: Math.round(ph) };
 }
 let depthCache = { v: -1, near: 0.5, far: 25 };
@@ -3155,9 +3164,10 @@ function draw() {
   showDome(view !== 'top'); /* the top view keeps the flat gradient (skyTex) */
   if (view === 'editor') {
     edCam.aspect = o.w / o.h; edCam.updateProjectionMatrix();
-    camRig.visible = true;
+    camRig.visible = true; camBody.visible = edCam.position.distanceTo(_v3.fromArray(camState.p)) > 0.6; /* hidden while the view stands in it (Look from the shot camera) */
     placePhotoSet('editor'); renderer.render(scene, edCam);
   } else {
+    camBody.visible = true;
     const half = TOP_HALF; topCam.left = -half * o.w / o.h; topCam.right = half * o.w / o.h; topCam.top = half; topCam.bottom = -half; topCam.updateProjectionMatrix();
     const gv = grid.visible; grid.visible = true;
     placePhotoSet('top'); renderer.render(scene, topCam);
@@ -4744,6 +4754,10 @@ const GUIDES = [['thirds', 'Rule of thirds'], ['center', 'Centre cross'], ['safe
 function propsCamera(p) {
   const c = state.camera, dof = ensureDof();
   /* no "Back to editor" here: 1 Build does that (UX 1.13) */
+  /* Advanced: Placement is the first section, above the tabs, so it shows on every tab */
+  if (!simple) p.append(sec('Placement',
+    vecRow('Position', () => camState.p, (v, cm) => writeCam({ p: v }, cm), { step: 0.02 }),
+    c.lookAtId ? null : vecRow('Aims at', () => camState.tg, (v, cm) => writeCam({ tg: v }, cm), { step: 0.02 })));
   p.append(sec('Shot camera', view === 'camera' ? null :
     h('div', { class: 'btns' },
       h('button', { onclick: () => navView('camera') }, 'Look through camera'),
@@ -4793,9 +4807,6 @@ function propsCamera(p) {
     }
     if (c.mount) msec.dataset.inuse = '1';
     p.append(msec);
-    if (!simple) p.append(sec('Placement',
-      vecRow('Position', () => camState.p, (v, cm) => writeCam({ p: v }, cm), { step: 0.02 }),
-      c.lookAtId ? null : vecRow('Aims at', () => camState.tg, (v, cm) => writeCam({ tg: v }, cm), { step: 0.02 })));
   } else if (tab === 'move') {
     p.append(moveCard());
     const mg = h('div', { class: 'movegrid' }, MOVES.map(([k, ic, l]) => {
@@ -4919,9 +4930,10 @@ function propsObject(p, o) {
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
-  p.append(sec(o.type === 'person' ? BODIES[bodyOf(o)].label : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
+  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
     o.locked ? h('div', { class: 'lockline' }, h('span', { html: svgI('lock') }), 'Locked: it will not move when dragged. ', h('button', { onclick: () => lockObjs([o], false) }, 'Unlock')) : null,
-    o.grp ? h('div', { class: 'note' }, 'Part of ' + groupName(o.grp) + '. ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(o.id); } }, 'Select the whole group')) : null));
+    o.grp ? h('div', { class: 'note' }, 'Part of ' + groupName(o.grp) + '. ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(o.id); } }, 'Select the whole group')) : null);
+  p.append(head);
   const rebuild = (cm = true) => { syncScene(); updateGizmo(); changed(cm); };
   const isMark = o.type === 'mark';
   if (isMark) {
@@ -5029,20 +5041,27 @@ function propsObject(p, o) {
     h('button', { onclick: duplicateSel }, 'Duplicate'),
     h('button', { class: 'danger', onclick: deleteSel }, 'Delete'));
   const travelNote = o.opts.faceTravel && o.keys.length > 1 && !still ? h('p', { class: 'note' }, 'Turning follows the path. Untick "Face travel direction" to steer by hand.') : null;
+  /* a road's length in metres as it stands (its own length times its scale along the road); the dashes repeat, they never stretch */
+  const along = () => Math.abs(tr().s[2]) || 1;
+  const roadRow = o.type === 'road' ? slider('Length', () => roadLen(o) * along(), (v, cm) => { o.opts.length = r4(clamp(v / along(), ROAD_MIN, ROAD_MAX)); rebuild(cm); }, { min: ROAD_MIN, max: ROAD_MAX, step: 1, fmt: v => Math.round(v) + ' m' }) : null;
+  if (roadRow) roadRow.dataset.role = 'road-length';
+  /* Placement (simple) or Transform (Advanced) is always the panel's first section, above the name */
   if (simple) {
-    p.append(sec('Placement',
+    p.insertBefore(sec('Placement',
       slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
+      roadRow,
       slider('Size', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); sizeTo(cur, cm); }, { min: 0.1, max: 5, step: 0.01, fmt: v => v.toFixed(2) + '×' }),
       grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
-      floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools));
+      floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools), head);
   } else {
     const uni = numField('×', () => tr().s[0], (v, cm) => { const cur = clone(tr()); const k = v / (cur.s[0] || 1); cur.s = cur.s.map(x => Math.max(0.01, x * k)); sizeTo(cur, cm); }, { step: 0.01, min: 0.01, dec: 2 });
-    p.append(sec('Transform',
+    p.insertBefore(sec('Transform',
       vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
       vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }),
+      roadRow,
       h('div', { class: 'row' }, h('label', null, 'Size'), h('div', { style: 'width:90px' }, uni), h('span', { class: 'note', style: 'margin:0' }, 'uniform')),
       vecRow('Scale', () => tr().s, (v, cm) => setPart('s')(v.map(x => Math.max(0.01, x)), cm), { step: 0.01, min: 0.01 }),
-      floatChk, travelNote, tools));
+      floatChk, travelNote, tools), head);
   }
   if (staticProp) p.append(moveSec);
   // ---- attach: ride with another item (people in a car, a cup on a tray)
@@ -5401,7 +5420,7 @@ function tickUI() {
     putStyle($('#pipFrame'), 'pointerEvents', rec ? 'none' : ''); } /* while recording a press there steers the camera, never switches the view */
   if (steersCam()) {
     putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop and keep · <kbd>Esc</kbd>: discard' : 'Get ready…')
-      : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly'); /* on a mount spot a drag turns the camera in place (see camControls 'start') */
+      : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + (getObj(selected) ? ' · Shift-drag: move it' : ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly')); /* an item picked in the picture: how to move it */ /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || pathMode ? pathMode ? 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
@@ -5737,11 +5756,14 @@ const MODE_TIP_MS = 6500; /* path and recording tips stay up long enough to read
 const snapWith = (v, on) => on ? r4(Math.round(v / pref('snapStep')) * pref('snapStep')) : r4(v); /* the Snap button rounds to the step chosen in Settings */
 const snapV = v => snapWith(v, snapOn);
 const _rc = new THREE.Raycaster();
+/* a Shift-drag in the camera picture aims through the camera as it stood at the press (set and cleared by the canvas drag) */
+let dragCam = null;
+const _v3 = new THREE.Vector3();
 function rayFromEvent(e) {
   const rect = canvas.getBoundingClientRect(), px = e.clientX - rect.left, py = e.clientY - rect.top;
   const R = viewRects(rect.width, rect.height);
   let r = R.work || { x: 0, y: 0, w: rect.width, h: rect.height }, cam = view === 'top' ? topCam : edCam;
-  if (camPane() && R.frame) { r = R.frame; cam = renderCam; prepRenderCam(T); }
+  if (camPane() && R.frame) { r = R.frame; if (dragCam) cam = dragCam; else { cam = renderCam; prepRenderCam(T); } }
   if (px < r.x || py < r.y || px > r.x + r.w || py > r.y + r.h) return null;
   if (view === 'top') topCam.updateMatrixWorld();
   _rc.setFromCamera(new THREE.Vector2((px - r.x) / r.w * 2 - 1, -((py - r.y) / r.h) * 2 + 1), cam);
@@ -5805,7 +5827,7 @@ function pickAt(rc, noRing = false) {
     if (hh.length) return { id: hh[0].object.userData.pick, point: hh[0].point };
     if (setHandle.visible && !noRing && rc.intersectObject(setHandle.children[3], false).length && !(ringGrp.visible && rc.intersectObjects([ringPick, ringKnob], false).length) && !(liftGrp.visible && rc.intersectObject(liftPick, false).length)) return { id: 'pwall', point: null }; /* the photo wall's handle, drawn on top */
     if (sunGrp.visible) targets.push(sunBall); /* the sun is picked by distance like everything else, so an object in front of it wins */
-    targets.push(camBody); if (targetMarker.visible) targets.push(targetMarker); if (ringGrp.visible && !noRing) targets.push(ringPick, ringKnob); if (liftGrp.visible && !noRing) targets.push(liftPick);
+    if (camBody.visible) targets.push(camBody); if (targetMarker.visible) targets.push(targetMarker); if (ringGrp.visible && !noRing) targets.push(ringPick, ringKnob); if (liftGrp.visible && !noRing) targets.push(liftPick);
   }
   const hits = rc.intersectObjects(targets, true);
   const out = camPane() ? new Set(mountHidden(renderCam)) : null; /* what the picture leaves out (their own head, a van's dark windscreen) can't be clicked through it */
@@ -6611,11 +6633,20 @@ function setView(v) {
   $('#vpRight').style.display = v === 'camera' ? 'none' : ''; /* every editor tool is hidden there */
   $('#camTools').style.display = v === 'camera' || splitOn() ? 'flex' : 'none'; /* framing: the aspect chip and the guides menu, over the camera picture (tickUI places it) */
   $('#camBar').style.display = v === 'camera' || splitOn() ? 'flex' : 'none';
-  $('#bCamHere').style.display = v === 'editor' ? '' : 'none';
+  $('#bCamHere').style.display = v === 'editor' ? '' : 'none'; $('#bViewCam').style.display = v === 'editor' ? '' : 'none';
   $('#bPip').style.display = v !== 'camera' && !splitOn() ? '' : 'none';
   $('#bSplit').classList.toggle('on', layout === 'split'); $('#bSplit').setAttribute('aria-pressed', String(layout === 'split'));
   if (focusPick && v !== 'camera' && !splitOn()) { focusPick = false; canvas.style.cursor = ''; }
   updateGizmo(); propsDirty = true;
+}
+/* the opposite: the build view goes to where the shot camera stands, looking at its aim point (it keeps its own lens, so the
+   picture's edges differ a little; the camera's frame lines show the shot's edges). Orbiting then turns round the aim point. */
+function editorViewToCam() {
+  const p = new THREE.Vector3().fromArray(camState.p), tg = new THREE.Vector3().fromArray(camState.tg);
+  if (p.distanceTo(tg) < 0.05) tg.copy(p).add(new THREE.Vector3(0, 0, -1).applyEuler(shotCam.rotation)); /* no aim to speak of: look the way the camera faces */
+  edCam.position.copy(p); edCam.up.set(0, 1, 0); edControls.target.copy(tg); edControls.update();
+  follow.depth0 = null; follow.v0 = null; followDrop(); requestRender();
+  toast('The build view now looks from the shot camera');
 }
 function camToEditorView() {
   const p = edCam.position.toArray(), tg = edControls.target.toArray();
@@ -6667,9 +6698,12 @@ function deleteSel() {
   syncScene(); updateGizmo(); changed(true, true);
   toast((list.length === 1 ? list[0].name : list.length + ' items') + ' deleted' + (kept ? ' (' + kept + ' locked ' + (kept === 1 ? 'item' : 'items') + ' kept)' : ''), null, 'info', undoAct());
 }
-function duplicateSel() {
-  const src = targetObjs(); if (!src.length) return;
-  const off = [0.8, 0, 0.4], gmap = {}, made = [], idMap = new Map(src.map(o => [o.id, uid()]));
+function duplicateSel() { duplicateObjs([0.8, 0, 0.4], true); }
+/* copies what is selected, moved by off, and selects the copies. commit false: no undo step of its own (an Alt-drag copies in place and
+   its release makes the one step). Returns the map from each original's id to its copy's id. */
+function duplicateObjs(off, commit) {
+  const src = targetObjs(); if (!src.length) return null;
+  const gmap = {}, made = [], idMap = new Map(src.map(o => [o.id, uid()]));
   for (const o of src) {
     const c = clone(o); c.id = idMap.get(o.id); if ('locked' in c) c.locked = false; c.name = nextName(o.type === 'person' ? BODIES[bodyOf(o)].label : catalogOf(o.type).label);
     /* a copy of something that rides on a copied parent rides on the copy, and is not nudged again; a seat on a copied car is the copied car */
@@ -6691,7 +6725,8 @@ function duplicateSel() {
   }
   pruneGroups(); syncScene();
   selIds = made.map(o => o.id); selected = selIds[selIds.length - 1]; updateGizmo(); uiDirty = true; propsDirty = true; pathRev = -1;
-  changed(true, true); toast(made.length === 1 ? 'Duplicated' : 'Duplicated ' + made.length + ' items');
+  changed(commit, true); toast(made.length === 1 ? 'Duplicated' : 'Duplicated ' + made.length + ' items');
+  return idMap;
 }
 function dropToFloor() {
   let n = 0;
@@ -9627,6 +9662,7 @@ function prefRange(key, label, { min, max, step, fmt }) {
 function resetPrefs() {
   const wasGround = groundOn();
   for (const k of Object.keys(PREF_DEFAULTS)) delete prefs[k];
+  delete prefs.pipScale; /* the corner preview's dragged size */
   savePrefs();
   if (!wasGround) setGround(true, true);
   pipOn = pref('pipDefault'); setLayout('single', false); applyPrefs(); syncTopUI(); uiDirty = true; propsDirty = true; requestRender();
@@ -9937,6 +9973,7 @@ function aiSceneText() {
       if (o.parent && getObj(o.parent)) bits.push('rides with ' + JSON.stringify(getObj(o.parent).name));
       if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : getObj(o.opts.lookAt) ? JSON.stringify(getObj(o.opts.lookAt).name) : '?'));
       if (o.type === 'car') { if (o.opts.convertible) bits.push('convertible'); if (o.opts.police) bits.push('police'); }
+      if (o.type === 'road') bits.push(Math.round(roadLen(o) * (Math.abs(o.base.s[2]) || 1)) + ' m long');
       if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
       if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
       if (o.type === 'person' && typeof o.opts.speed === 'number' && Math.abs(o.opts.speed - 1) > 1e-3) bits.push('action speed ' + fx(o.opts.speed) + 'x');
@@ -11586,11 +11623,38 @@ function wire() {
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
   $('#bFocus').onclick = focusSel; $('#bHome').onclick = resetView;
-  $('#bCamHere').onclick = camToEditorView;
+  $('#bCamHere').onclick = camToEditorView; $('#bViewCam').onclick = editorViewToCam;
   $('#bPip').onclick = () => { pipOn = !pipOn; syncTopUI(); };
   $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
   $('#pipFrame').onclick = () => { if (!rec) navView('camera'); };
+  /* right-click the corner preview: the picture's aspect, and its usual size once it was resized */
+  $('#pipFrame').addEventListener('contextmenu', e => {
+    e.preventDefault(); e.stopPropagation(); if (rec || exporting) return;
+    showMenu(e.clientX, e.clientY, [...aspectMenuItems(), '-', { label: 'Look through camera', fn: () => navView('camera'), key: 'C' },
+      ...(pipScale() !== null ? [{ label: 'Preview at its usual size', fn: () => { delete prefs.pipScale; savePrefs(); uiDirty = true; requestRender(); } }] : [])]);
+  });
+  { /* the preview's top left corner resizes it; the bottom right corner stays put. Double-click: the usual size again */
+    const grip = $('#pipGrip'); let rs = null;
+    grip.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || rec) return;
+      e.preventDefault(); e.stopPropagation();
+      try { grip.setPointerCapture(e.pointerId); } catch (_) { }
+      rs = { id: e.pointerId }; grip.classList.add('on'); canvasTipHide();
+    });
+    grip.addEventListener('pointermove', e => {
+      if (!rs || e.pointerId !== rs.id) return;
+      const r = vpEl.getBoundingClientRect(), w = r.width, hh = r.height, ar = arOf(state.settings.aspect);
+      const pw = Math.max((w - 12) - (e.clientX - r.left), ((hh - 12) - (e.clientY - r.top)) * ar); /* the pointer pulls along whichever side it is further out on */
+      const mx = pipMaxW(w, hh, ar); if (!(mx > 0)) return;
+      prefs.pipScale = clamp(pw / mx, Math.min(1, PIP_MIN / mx), 1); /* saved on release */
+      uiDirty = true; requestRender();
+    });
+    const end = e => { if (!rs || e.pointerId !== rs.id) return; rs = null; grip.classList.remove('on'); savePrefs(); };
+    grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+    grip.addEventListener('click', e => e.stopPropagation()); /* a resize never opens the camera view */
+    grip.addEventListener('dblclick', e => { e.stopPropagation(); delete prefs.pipScale; savePrefs(); uiDirty = true; requestRender(); });
+  }
   $('#bPlay').onclick = () => { if (rec) return; /* a recording plays to its end or to R */ if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
   /* the user touched something while the demo plays (a click, a key): it is just a project now, so its end says nothing */
   for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { demoWatching = false; }, true);
@@ -11671,9 +11735,19 @@ function wire() {
       pdown = null; return;
     }
     if (focusPick && camPane()) { rdown = null; e.stopImmediatePropagation(); const rc = rayFromEvent(e); if (e.button === 0 && rc) finishFocusPick(rc); pdown = null; return; }
-    if (rec || e.button !== 0 || camPane() || gizmo.axis) return;
+    if (rec || e.button !== 0 || gizmo.axis) return;
+    /* in the camera picture a drag steers the shot camera; Shift-drag on an item moves the item instead (Shift-drag on empty picture
+       still trucks the camera, a locked item too) */
+    const camDrag = camPane();
+    if (camDrag && !e.shiftKey) return;
     const rc = rayFromEvent(e); if (!rc) return;
     const hit = pickAt(rc);
+    if (camDrag) {
+      const co = hit && getObj(hit.id);
+      if (!co || co.locked) return;
+      const m = state.camera.mount, movesCam = m && (selIds.includes(co.id) ? selObjs() : [co]).some(q => rideIds(q).has(m)); /* what it carries goes along */
+      if (movesCam) { e.stopImmediatePropagation(); pdown = null; toast(co.name + ' carries the camera. Move it in the build view (press 1)', 3200, 'bad'); return; }
+    }
     if (!hit) {
       /* Shift-drag on empty space draws a selection box (a plain drag still orbits the view) */
       if (e.shiftKey) { e.stopImmediatePropagation(); box = { x0: e.clientX, y0: e.clientY, x1: null, y1: null }; dragActive = true; pdown = null; try { canvas.setPointerCapture(e.pointerId); } catch (_) { } }
@@ -11682,8 +11756,8 @@ function wire() {
     if (hit.id === 'cpath') return; /* the path line: a click selects the camera (on release); a press-drag still orbits */
     const ho = getObj(hit.id);
     /* Shift/Ctrl-click adds or removes one item; it never starts a drag */
-    if (ho && (e.shiftKey || e.ctrlKey || e.metaKey)) { e.stopImmediatePropagation(); select(hit.id, 'toggle'); pdown = null; return; }
-    if (ho && e.altKey) select(hit.id, 'single'); /* Alt-click picks one item inside a group */
+    if (ho && !camDrag && (e.shiftKey || e.ctrlKey || e.metaKey)) { e.stopImmediatePropagation(); select(hit.id, 'toggle'); pdown = null; return; }
+    /* Alt-click picks one item inside a group (on release, endDrag); Alt-drag copies what would move and drags the copies */
     /* a locked item can be selected but not dragged: the press goes on to orbit the view */
     if (ho && ho.locked) { if (selected !== hit.id && !selIds.includes(hit.id)) select(hit.id); return; }
     e.stopImmediatePropagation();
@@ -11736,6 +11810,7 @@ function wire() {
     }
     dragActive = true;
     drag.sx = e.clientX; drag.sy = e.clientY; drag.moved = false;
+    dragCam = camDrag ? renderCam.clone() : null; /* the pointer aims through the camera as it stood at the press, so a camera that follows the item can't pull the floor away under it */
     gizmo.enabled = false;
     try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
   }, { capture: true });
@@ -11745,6 +11820,16 @@ function wire() {
     if (drag) {
       if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 3) return;
       drag.moved = true; canvas.style.cursor = 'grabbing';
+      if (drag.kind === 'move' && drag.alt && !drag.copied && getObj(drag.id) && !rec) {
+        /* Alt-drag: copies in place, the originals stay, the copies follow the pointer (one undo step with the move, on release) */
+        drag.copied = true;
+        const map = duplicateObjs([0, 0, 0], false);
+        if (map) {
+          drag.id = map.get(drag.id) || selected; drag.items = dragItems();
+          const lead = getObj(drag.id);
+          if (drag.ground && lead) { const tr = evalObj(lead, T); drag.skip = rideIds(lead); drag.off = restOffset(views.get(lead.id), tr.r, tr.s); }
+        }
+      }
       const rc = rayFromEvent(e); if (!rc) return;
       if (drag.kind === 'lift') {
         const u = new THREE.Vector3(); if (!rc.ray.intersectPlane(drag.plane, u)) return;
@@ -11860,7 +11945,7 @@ function wire() {
   });
   /* a drag ends on mouse-up, or when the browser cuts it off (pointercancel, lost capture): either way it is saved (K2) */
   const endDrag = e => {
-    const d = drag; drag = null; dragActive = false; syncControls(); canvas.style.cursor = ''; sunDragging = false; ckHot = -1; opHot = -1;
+    const d = drag; drag = null; dragCam = null; dragActive = false; syncControls(); canvas.style.cursor = ''; sunDragging = false; ckHot = -1; opHot = -1;
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { }
     if (/^(Release|On top|Raised|Camera point at|Sun:|Photo wall:)|above the floor$/.test($('#modeBar').textContent)) hideModeBar();
     /* a click that did not drag narrows the selection to what was clicked (its group, or just it with Alt) */
@@ -12039,7 +12124,13 @@ function wire() {
     else if (k === 'arrowleft' || k === ',') { e.preventDefault(); setTime(clamp(snapT(T - (e.shiftKey ? 10 : 1) / state.settings.fps), 0, lastT())); }
     else if (k === '?') openModal('mHelp');
   });
+  /* Alt used with the mouse in the 3D view (Alt-drag copies, Alt-click picks one in a group): letting go of Alt would hand the keyboard to
+     the browser's or the window's menu (Windows), so Ctrl+Z did nothing until a click. That Alt release is ours; Alt alone still opens the menu. */
+  let altMouse = false;
+  window.addEventListener('pointerdown', e => { if (e.altKey && e.target === canvas) altMouse = true; }, true); /* before the canvas drag handler, which stops the event */
+  window.addEventListener('keydown', e => { if (e.key === 'Alt' && !e.repeat) altMouse = false; }, true);
   window.addEventListener('keyup', e => {
+    if (e.key === 'Alt' && altMouse) { altMouse = false; e.preventDefault(); }
     const k = e.key.toLowerCase();
     if (k === 'shift') flyKeys.delete('shift');
     if (flyKeys.delete(k) && ![...flyKeys].some(x => x !== 'shift')) { flyKeys.clear(); if (!rec) { pilotActive = false; changed(true); } }
@@ -12183,7 +12274,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+  window.__shotref = { newProject: () => newProject(true), sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
     marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
       const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },

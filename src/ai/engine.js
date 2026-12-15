@@ -42,6 +42,7 @@
  *         or the base in the world at t), MOVES / planMove(kind, amount) (the Move tab's presets), SHOTS / planShot(kind, personId, lens) -> { p, tg } | { err } } }
  */
 import { normalizeKit, kitSize } from '../kits.js';
+import { ROAD_MIN, ROAD_MAX } from '../project.js';
 import * as ARR from './arrange.js';
 import * as ROUTE from './route.js';
 
@@ -170,6 +171,12 @@ export function createEngine(host) {
       if (it.police != null) o.opts.police = !!it.police;
     }
     if (it.light != null) { if (o.type !== 'trafficlight' || !['red', 'amber', 'green'].includes(it.light)) bad('light is red, amber or green, for traffic lights.'); o.opts.light = it.light; }
+    if (it.length != null) { /* metres as it stands, as the panel's Length slider: its own length times its scale along the road */
+      if (o.type !== 'road') bad('length is for roads only.');
+      if (!fin(it.length)) bad('length must be metres.');
+      const along = Math.abs((o.base && o.base.s && o.base.s[2]) || 1) || 1;
+      o.opts.length = r4(clamp(it.length, ROAD_MIN, ROAD_MAX) / along);
+    }
   }
 
   /* ---- the camera rig (mount, subject, follow, lag, focus): every input checked here, the app's own functions do the rest ---- */

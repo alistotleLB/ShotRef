@@ -12,6 +12,17 @@ Developer notes on each milestone, newest first. What users see after an update 
 - No credits or licences are shown (Ali: confusing); the asset keeps `source` (site, id, title, creator, licence, page, height) in the file. New field only, older builds open these files.
 - 5 desktop checks, 1 web check.
 
+### Building and framing helpers (2026-12-15)
+- What's new (proposed, for Ali to approve at release): "Move things from the camera view: hold Shift and drag an item." / "Alt-drag an item to copy it." / "Roads have a Length: one road can run up to 400 m." / "Resize the camera preview from its top left corner; right-click it to change the aspect." / "Look from the shot camera: a Build view button puts your view where the camera stands."
+- Shift-drag in the camera picture moves an item across the floor (the pointer aims through the camera as it stood at the press; an item that carries the camera is refused). Shift-drag on empty picture still trucks the camera.
+- Alt-drag copies what is selected and drags the copy, as one undo step; Alt-click still picks one item in a group.
+- Placement / Transform is the first section of an item's panel, above its name; Advanced mode's camera Placement is first, above the tabs.
+- Roads: `opts.length` (4 to 400 m, older builds draw the usual 20 m); the dashes repeat.
+- The corner preview resizes from its top left corner up to a quarter of the 3D view (pref `pipScale`), right-click offers the aspect; the Build view has Look from the shot camera (`#bViewCam`).
+- After an Alt-drag, Ctrl+Z works at once: the Alt release no longer hands the keyboard to the Windows or browser menu.
+- The assistant can set a road's `length` (add and change items) and its scene text gives each road's length.
+- 7 new checks.
+
 ### Connector test fixes: what the shot check and the prompt missed (2026-12-10)
 - What's new: covered by "General performance and stability improvements."
 - Why: an MCP test (a woman walks round her convertible, gets in and drives off; a drone follow, then a cut to her point of view) had problems ShotRef did not report or misdescribed.

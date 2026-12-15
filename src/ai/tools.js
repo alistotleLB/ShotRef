@@ -33,6 +33,7 @@ const ITEM_FIELDS = {
   convertible: { type: 'boolean', description: 'Cars only: open top.' },
   police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof.' },
   light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },
+  length: { type: 'number', description: 'Roads only: length in metres (4 to 400, new roads are 20). One long road instead of several placed end to end; it grows from its middle, both ways.' },
 };
 
 /* placing by another item instead of x and z (add_items and change_items); ShotRef measures both footprints */

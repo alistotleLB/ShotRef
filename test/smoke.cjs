@@ -2192,8 +2192,8 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   const p = await open();
   ok(await p.$('#vpTools') === null, 'the old tool group is still there');
   const info = await p.evaluate(() => [...document.querySelectorAll('#vpRight .ib')].map(b => ({ id: b.id || b.dataset.g, tip: b.dataset.tip, shown: b.getClientRects().length > 0 })));
-  ok(info.length === 9 && info.every(i => i.tip), 'expected 9 icon buttons with tooltips: ' + JSON.stringify(info));
-  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bHome,bGrid,bPip,bCamHere', 'Simple should show Snap, Zoom to, Reset view, Grid, Preview, Camera here: ' + info.filter(i => i.shown).map(i => i.id));
+  ok(info.length === 10 && info.every(i => i.tip), 'expected 10 icon buttons with tooltips: ' + JSON.stringify(info));
+  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bHome,bGrid,bPip,bCamHere,bViewCam', 'Simple should show Snap, Zoom to, Reset view, Grid, Preview, Camera here, Look from the camera: ' + info.filter(i => i.shown).map(i => i.id));
   await p.hover('#bFocus');
   const tip = await p.evaluate(() => { const t = document.querySelector('#tip'); return t.classList.contains('show') ? t.textContent : 'none'; });
   ok(/Zoom to the selection/.test(tip), 'no tooltip on hover: ' + tip);
@@ -2582,12 +2582,12 @@ check('people: Add tab has Man, Woman and Child tiles that add that body with it
     ok(o.type === 'person' && o.opts.body === k && want[k].name.test(o.name) && Math.abs(o.opts.height - want[k].h) < 1e-6 && (k !== 'woman' || o.color === want[k].color), k + ' came out as ' + JSON.stringify({ n: o.name, b: o.opts.body, h: o.opts.height, c: o.color }));
   }
   /* the panel names the body and has the Man / Woman / Child buttons; switching rebuilds the mannequin */
-  const title = await p.evaluate(() => document.querySelector('#props .sec h3').textContent);
+  const title = await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent); /* the first is Placement */
   ok(title === 'Man', 'the panel title is the body: ' + title);
   await p.click('#props .seg [data-body="woman"]'); await p.waitForTimeout(200);
   const o2 = await p.evaluate(() => { const S = window.__shotref; return S.state.objects[S.state.objects.length - 1]; });
   ok(o2.opts.body === 'woman' && Math.abs(o2.opts.height - 1.66) < 1e-6, 'the body button changes body and height');
-  ok(await p.evaluate(() => document.querySelector('#props .sec h3').textContent) === 'Woman', 'the title follows');
+  ok(await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent) === 'Woman', 'the title follows');
   noErrors(p);
 });
 
@@ -20426,6 +20426,196 @@ check('cuts inside a shot: two camera keys one frame apart cut cleanly (each sid
   ok(!r.scan.some(x => /lurch|travels at|pans|jolts|snaps/.test(x)), 'nothing measured across the cut: ' + JSON.stringify(r.scan));
   ok(!r.noCut.some(x => /cuts to a new angle/.test(x)), 'a key one frame on at the same speed is no cut: ' + JSON.stringify(r.noCut));
   ok(/At 8\.0 s it cuts to an? [a-z]/.test(r.prompt) && !/^The camera[^.]*cut/m.test(r.prompt), 'the prompt: ' + r.prompt);
+});
+check('the corner preview resizes from its top left corner: no bigger than a quarter of the view, not too small, the bottom right stays, it never opens the camera view, it is remembered and a double-click gives the usual size', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 600);
+  const rect = () => p.evaluate(() => { const f = document.querySelector('#pipFrame'), r = f.getBoundingClientRect(), v = document.querySelector('#vp').getBoundingClientRect(); return { shown: f.style.display === 'block', l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height, vw: v.width, vh: v.height, view: window.__shotref.view }; });
+  const pull = async (dx, dy) => { const g = await p.evaluate(() => { const r = document.querySelector('#pipGrip').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }); await p.mouse.move(g[0], g[1]); await p.mouse.down(); await p.mouse.move(g[0] + dx / 2, g[1] + dy / 2); await p.mouse.move(g[0] + dx, g[1] + dy); await p.mouse.up(); await settle(p, 200); return rect(); };
+  const a = await rect();
+  ok(a.shown && a.view === 'editor', 'setup: the preview shows in the build view: ' + JSON.stringify(a));
+  const big = await pull(-2000, -2000);
+  ok(big.w <= big.vw / 2 + 1.5 && big.h <= big.vh / 2 + 1.5, 'at most a quarter of the view: ' + JSON.stringify(big));
+  ok(Math.abs(big.w - big.vw / 2) < 2 || Math.abs(big.h - big.vh / 2) < 2, 'pulled far out it fills the quarter: ' + JSON.stringify(big));
+  ok(Math.abs(big.r - a.r) < 1.5 && Math.abs(big.b - a.b) < 1.5, 'the bottom right corner moved: ' + JSON.stringify([a, big]));
+  ok(big.view === 'editor', 'a resize opened the ' + big.view + ' view');
+  const small = await pull(2000, 2000);
+  ok(small.w >= 139 && small.w < a.w, 'the smallest is 140 px wide: ' + JSON.stringify(small));
+  await pull(-200, -120); const mid = await rect();
+  const s = await p.evaluate(() => window.__shotref.getPref('pipScale'));
+  ok(typeof s === 'number' && s > 0 && s < 1, 'the size is kept: ' + s);
+  await p.reload(); await settle(p, 900);
+  const back = await rect();
+  ok(Math.abs(back.w - mid.w) < 2, 'the size after a reload: ' + JSON.stringify([mid, back]));
+  const g = await p.evaluate(() => { const r = document.querySelector('#pipGrip').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  await p.mouse.dblclick(g[0], g[1]); await settle(p, 200);
+  const usual = await rect();
+  ok(Math.abs(usual.w - Math.min(330, usual.vw * 0.32)) < 2 || Math.abs(usual.h - usual.vh * 0.42) < 2, 'double-click gives the usual size: ' + JSON.stringify(usual));
+  ok(usual.view === 'editor' && await p.evaluate(() => window.__shotref.getPref('pipScale', null)) === null, 'the double-click opened the camera view or kept the size');
+  noErrors(p);
+});
+check('camera view: Shift-drag on an item moves it across the floor and leaves the camera, a plain drag still steers the camera, and an item that carries the camera is refused', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); const c = JSON.parse(JSON.stringify(S.evalObj(o, 0))); c.p = [0, c.p[1], 0]; S.writeObj(o, c, true); S.changed(true, true); window.__box = o.id; S.goStep('frame'); });
+  await settle(p, 500);
+  const st = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.id === window.__box); return { box: S.evalObj(o, S.T).p.map(v => +v.toFixed(3)), cam: S.evalCam(S.T).p.map(v => +v.toFixed(3)), view: S.view }; });
+  const at = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.id === window.__box), c = S.evalObj(o, S.T).p; return S.project(c[0], c[1] + 0.25, c[2]); });
+  const drag = async (xy, dx, shift) => { if (shift) await p.keyboard.down('Shift'); await p.mouse.move(xy[0], xy[1]); await p.mouse.down(); for (let i = 1; i <= 6; i++) await p.mouse.move(xy[0] + dx * i / 6, xy[1]); await p.mouse.up(); if (shift) await p.keyboard.up('Shift'); await settle(p, 250); };
+  const a = await st();
+  ok(a.view === 'camera', 'setup: Frame shows the camera view: ' + a.view);
+  await drag(await at(), 160, true);
+  const b = await st();
+  ok(Math.hypot(b.box[0] - a.box[0], b.box[2] - a.box[2]) > 0.3, 'Shift-drag moved the box only ' + JSON.stringify([a.box, b.box]));
+  ok(Math.abs(b.box[1] - a.box[1]) < 0.01, 'the box stays on the floor: ' + JSON.stringify([a.box, b.box]));
+  ok(JSON.stringify(b.cam) === JSON.stringify(a.cam), 'the camera moved: ' + JSON.stringify([a.cam, b.cam]));
+  await drag(await at(), 120, false);
+  const c = await st();
+  ok(JSON.stringify(c.box) === JSON.stringify(b.box), 'a plain drag moved the box: ' + JSON.stringify([b.box, c.box]));
+  ok(JSON.stringify(c.cam) !== JSON.stringify(b.cam), 'a plain drag no longer steers the camera');
+  /* the camera rides on a car; the box and the car are selected together, so dragging the box would carry the camera */
+  await p.evaluate(() => { const S = window.__shotref, car = S.addObject('car'), q = JSON.parse(JSON.stringify(S.evalObj(car, 0))); q.p = [0, q.p[1], -8]; q.r = [0, 0, 0]; S.writeObj(car, q, true); S.changed(true, true); S.mountCamera(car.id); window.__car = car.id; S.goStep('frame'); S.select(window.__box); S.select(car.id, 'toggle'); });
+  await settle(p, 500);
+  const d = await st(), pt = await at();
+  ok(pt[0] > 0 && pt[1] > 0, 'setup: the box is in the picture: ' + JSON.stringify(pt));
+  await drag(pt, 160, true);
+  const e = await st();
+  ok(JSON.stringify(e.box) === JSON.stringify(d.box), 'the box moved with the camera-carrying car selected: ' + JSON.stringify([d.box, e.box]));
+  ok(/carries the camera/.test(await p.evaluate(() => document.querySelector('#toast').textContent)), 'no message said why');
+  noErrors(p);
+});
+check('panels: Placement (simple) and Transform (Advanced) are the first section of an item panel, above its name; Advanced puts the camera Placement first on every tab', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const first = () => p.evaluate(() => { const h = document.querySelector('#props .sec h3'); return h ? h.firstChild.textContent.trim() : null; });
+  const heads = () => p.evaluate(() => [...document.querySelectorAll('#props .sec h3')].map(h => h.firstChild.textContent.trim()));
+  await p.evaluate(() => { const S = window.__shotref; S.setSimple(true); S.select(S.addObject('box').id); }); await settle(p, 300);
+  ok(await first() === 'Placement', 'simple item panel: ' + JSON.stringify(await heads()));
+  ok((await heads())[1] === 'Box', 'the name section comes next: ' + JSON.stringify(await heads()));
+  await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300);
+  ok(await first() === 'Transform', 'Advanced item panel: ' + JSON.stringify(await heads()));
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.addObject('person').id); }); await settle(p, 300);
+  ok(await first() === 'Transform', 'Advanced person panel: ' + JSON.stringify(await heads()));
+  for (const tab of ['shot', 'move', 'lens']) {
+    await p.evaluate(t => { const S = window.__shotref; S.setPref('camTab', t); S.select('camera'); }, tab); await settle(p, 300);
+    ok(await first() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
+  }
+  ok((await heads()).filter(x => x === 'Placement').length === 1, 'the camera Placement shows once');
+  await p.evaluate(() => window.__shotref.setSimple(true)); await settle(p, 300);
+  ok(!(await heads()).includes('Placement'), 'simple camera panel has no Placement: ' + JSON.stringify(await heads()));
+  noErrors(p);
+});
+check('Alt-drag copies: the original stays, the copy follows the pointer, one undo removes it, a grouped item copies its group, and an Alt-click with no drag still picks one in a group', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); const o = S.addObject('box'); const c = JSON.parse(JSON.stringify(S.evalObj(o, 0))); c.p = [0, c.p[1], 0]; S.writeObj(o, c, true); S.select(null); S.changed(true, true); window.__a = o.id; });
+  await settle(p, 400);
+  const scr = id => p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(q => q.id === id), c = S.evalObj(o, S.T).p; return S.project(c[0], c[1] + 0.25, c[2]); }, id);
+  const altDrag = async (xy, dx) => { await p.keyboard.down('Alt'); await p.mouse.move(xy[0], xy[1]); await p.mouse.down(); for (let i = 1; i <= 6; i++) await p.mouse.move(xy[0] + dx * i / 6, xy[1] + 20 * i / 6); await p.mouse.up(); await p.keyboard.up('Alt'); await settle(p, 300); };
+  const objs = () => p.evaluate(() => window.__shotref.state.objects.map(o => ({ id: o.id, p: window.__shotref.evalObj(o, window.__shotref.T).p.map(v => +v.toFixed(2)), grp: o.grp || null })));
+  await altDrag(await scr(await p.evaluate(() => window.__a)), 180);
+  const a = await objs();
+  ok(a.length === 2, 'Alt-drag should make one copy: ' + JSON.stringify(a));
+  const orig = a.find(o => o.id === (a[0].id)), copy = a[1];
+  ok(JSON.stringify(orig.p) === JSON.stringify([0, orig.p[1], 0]), 'the original stays put: ' + JSON.stringify(a));
+  ok(Math.hypot(copy.p[0], copy.p[2]) > 0.3, 'the copy moved with the pointer: ' + JSON.stringify(a));
+  ok(await p.evaluate(() => window.__shotref.selected) === copy.id, 'the copy is selected');
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok((await objs()).length === 1, 'one undo removes the copy and its move: ' + JSON.stringify(await objs()));
+  /* a group of two: Alt-drag one copies both; Alt-click (no drag) picks just one */
+  await p.evaluate(() => { const S = window.__shotref, b = S.addObject('box'), c = JSON.parse(JSON.stringify(S.evalObj(b, 0))); c.p = [1.5, c.p[1], 0]; S.writeObj(b, c, true); S.select(window.__a); S.select(b.id, 'toggle'); });
+  await p.keyboard.press('Control+g'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  await altDrag(await scr(await p.evaluate(() => window.__a)), 200);
+  const g = await objs();
+  ok(g.length === 4 && new Set(g.map(o => o.grp)).size === 2, 'Alt-drag on a grouped item copies the group: ' + JSON.stringify(g));
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200);
+  const xy = await scr(await p.evaluate(() => window.__a));
+  await p.keyboard.down('Alt'); await p.mouse.click(xy[0], xy[1]); await p.keyboard.up('Alt'); await settle(p, 300);
+  const sel = await p.evaluate(() => [window.__shotref.selected, window.__shotref.state.objects.length]);
+  ok(sel[0] === await p.evaluate(() => window.__a) && sel[1] === 2, 'Alt-click picks one in the group and copies nothing: ' + JSON.stringify(sel));
+  ok(await p.evaluate(() => document.querySelectorAll('#props .chips button').length) === 0, 'Alt-click selected the whole group');
+  /* letting go of Alt after using it with the mouse stays with the page (Windows would otherwise focus the menu and Ctrl+Z would wait for a click); Alt alone still goes to the menu */
+  await p.evaluate(() => { window.__altUp = []; window.addEventListener('keyup', e => { if (e.key === 'Alt') window.__altUp.push(e.defaultPrevented); }); });
+  await altDrag(await scr(await p.evaluate(() => window.__a)), 160);
+  const n0 = (await objs()).length; await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok((await objs()).length === n0 - 1, 'Ctrl+Z right after the Alt-drag removes the copy (the Alt-click before picked one): ' + n0 + ' -> ' + (await objs()).length);
+  await p.keyboard.press('Alt');
+  ok(JSON.stringify(await p.evaluate(() => window.__altUp)) === '[true,false]', 'Alt after a drag is kept, Alt alone is not: ' + JSON.stringify(await p.evaluate(() => window.__altUp)));
+  noErrors(p);
+});
+check('roads: Length makes one long road (dashes repeat, the width stays), it counts the scale along the road, it is one undo step, it is saved and kept in range, and a road with no length is the usual 20 m', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('road'); S.select(o.id); window.__r = o.id; }); await settle(p, 300);
+  const size = () => p.evaluate(() => window.__shotref.sizeOf(window.__r));
+  const a = await size();
+  ok(Math.abs(a[2] - 20) < 0.05 && Math.abs(a[0] - 8) < 0.05, 'a new road is 8 x 20 m: ' + JSON.stringify(a));
+  const row = p.locator('#props [data-role=road-length] input[type=range]');
+  ok(await row.count() === 1, 'Placement has a Length slider for the road');
+  await row.evaluate(r => { r.value = '120'; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 300);
+  const b = await size();
+  ok(Math.abs(b[2] - 120) < 0.1 && Math.abs(b[0] - 8) < 0.05, 'Length 120 m: ' + JSON.stringify(b));
+  ok(/120 m/.test(await p.locator('#props [data-role=road-length]').textContent()), 'the slider shows 120 m');
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(Math.abs((await size())[2] - 20) < 0.05, 'one undo brings back 20 m: ' + JSON.stringify(await size()));
+  await p.keyboard.press('Control+y'); await settle(p, 300);
+  /* scaled to 2 along the road: the slider shows metres as it stands, and setting 120 m makes it 120 m */
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.id === window.__r), c = JSON.parse(JSON.stringify(S.evalObj(o, 0))); c.s = [1, 1, 2]; S.writeObj(o, c, true); S.changed(true, true); });
+  await settle(p, 300);
+  ok(Math.abs((await size())[2] - 240) < 0.2, 'scale 2 doubles it: ' + JSON.stringify(await size()));
+  await row.evaluate(r => { r.value = '120'; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 300);
+  ok(Math.abs((await size())[2] - 120) < 0.2, 'Length counts the scale: ' + JSON.stringify(await size()));
+  /* the loader: kept in range, dropped when not a number or not a road */
+  const fixed = await p.evaluate(() => { const S = window.__shotref, st = JSON.parse(JSON.stringify(S.state)), r = st.objects.find(q => q.id === window.__r);
+    st.objects.push({ ...r, id: 'rx', opts: { length: 9999 } }, { ...r, id: 'ry', opts: { length: 'long' } }, { ...r, id: 'bx', type: 'box', opts: { length: 50 } });
+    const out = S.normalize({ app: 'ShotRef', version: 2, state: st, assets: {} }), got = (out.state || out).objects;
+    return JSON.stringify(got.filter(o => ['rx', 'ry', 'bx'].includes(o.id)).map(o => [o.id, 'length' in o.opts ? o.opts.length : null])); });
+  ok(fixed === '[["rx",400],["ry",null],["bx",null]]', 'the loader: ' + fixed);
+  noErrors(p);
+});
+check('camera preview right-click offers the aspect (and the usual size once resized); Look from the shot camera moves the build view to the camera and hides its body there', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 500);
+  const pip = await p.evaluate(() => { const r = document.querySelector('#pipFrame').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  await p.mouse.click(pip[0], pip[1], { button: 'right' }); await settle(p, 200);
+  const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button, #ctxMenu [role=menuitem], #ctxMenu .item')].map(b => b.textContent.trim()));
+  ok(items.some(t => /9:16/.test(t)) && !items.some(t => /usual size/.test(t)), 'the menu: ' + JSON.stringify(items));
+  const was = await p.evaluate(() => window.__shotref.state.settings.aspect);
+  await p.locator('#ctxMenu').getByText(/9:16/).first().click(); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.settings.aspect) === '9:16' && was !== '9:16', 'the aspect changed to 9:16');
+  ok(await p.evaluate(() => window.__shotref.view) === 'editor', 'the right-click opened the camera view');
+  await p.evaluate(() => { window.__shotref.setPref('pipScale', 0.5); }); await settle(p, 300);
+  await p.mouse.click(pip[0] + 30, (await p.evaluate(() => { const r = document.querySelector('#pipFrame').getBoundingClientRect(); return r.top + r.height / 2; })), { button: 'right' }); await settle(p, 200);
+  ok(await p.locator('#ctxMenu').getByText('Preview at its usual size').count() === 1, 'a resized preview offers its usual size');
+  await p.locator('#ctxMenu').getByText('Preview at its usual size').click(); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.getPref('pipScale', null)) === null, 'the usual size is back');
+  /* Look from the shot camera */
+  ok(await p.locator('#bViewCam').isVisible(), 'the build view has the button');
+  await p.click('#bViewCam'); await settle(p, 400);
+  const r = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(S.T), e = S.edView(); return { c: c.p, tg: c.tg, e }; });
+  ok(!r.e.body, 'the camera body hides while the view stands in it');
+  ok(Math.hypot(r.e.tg[0] - r.tg[0], r.e.tg[1] - r.tg[1], r.e.tg[2] - r.tg[2]) < 0.01, 'it looks at the aim point: ' + JSON.stringify(r));
+  ok(Math.hypot(r.e.p[0] - r.c[0], r.e.p[1] - r.c[1], r.e.p[2] - r.c[2]) < 0.01, 'the build view stands at the camera: ' + JSON.stringify(r));
+  ok(/looks from the shot camera/.test(await p.evaluate(() => document.querySelector('#toast').textContent)), 'no message');
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 200);
+  ok(!(await p.locator('#bViewCam').isVisible()), 'the button hides in the camera view');
+  noErrors(p);
+});
+check('assistant: roads take a length (add and change, metres as they stand, kept in range), only roads take it, and the scene text says how long a road is', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, out = {};
+    out.add = S.ai.run('add_items', { items: [{ type: 'road', name: 'Main road', x: 0, z: 0, length: 150 }, { type: 'box', name: 'Crate', x: 6, z: 0 }] }); S.ai.finish();
+    const road = () => S.state.objects.find(o => o.name === 'Main road');
+    out.len1 = road().opts.length; out.size1 = S.sizeOf(road().id);
+    out.ch = S.ai.run('change_items', { items: [{ id: 'Main road', scale: [1, 1, 2], length: 9000 }] }); S.ai.finish();
+    out.len2 = road().opts.length; out.size2 = S.sizeOf(road().id);
+    try { out.bad = S.ai.run('change_items', { items: [{ id: 'Crate', length: 30 }] }); } catch (e) { out.bad = String(e && e.message || e); } S.ai.finish();
+    out.crate = 'length' in S.state.objects.find(o => o.name === 'Crate').opts;
+    out.text = S.ai.sceneText();
+    return out;
+  });
+  ok(r.len1 === 150 && Math.abs(r.size1[2] - 150) < 0.2, 'added 150 m long: ' + JSON.stringify([r.len1, r.size1, r.add]));
+  ok(r.len2 === 200 && Math.abs(r.size2[2] - 400) < 0.5, 'length counts the scale and stops at 400 m: ' + JSON.stringify([r.len2, r.size2]));
+  ok(/roads only/.test(JSON.stringify(r.bad)) && !r.crate, 'a box takes no length: ' + JSON.stringify(r.bad));
+  ok(/road[^\n]*400 m long/.test(r.text), 'the scene text: ' + (r.text.match(/[^\n]*Main road[^\n]*/) || [''])[0]);
+  noErrors(p);
 });
 
 check('this project: the x on a custom model asks, then takes the recipe and its items out as one undo step', async ({ open }) => {

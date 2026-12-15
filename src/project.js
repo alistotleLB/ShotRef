@@ -32,6 +32,7 @@ const fallbackUid = () => 'o' + Date.now().toString(36) + (n++).toString(36);
 export const DURATION_MAX = 120; /* seconds, the longest shot the Length field allows */
 export const TIME_MAX = 600; /* seconds: a key or an action further than this from the start is dropped */
 export const LENS_MIN = 8, LENS_MAX = 300; /* mm, the widest and longest the scroll wheel and moves reach */
+export const ROAD_MIN = 4, ROAD_MAX = 400, ROAD_LEN = 20; /* metres, a road's length as built (opts.length; none = 20, what older builds draw) */
 export const HEIGHT_MIN = 0.5, HEIGHT_MAX = 2.6; /* metres, a person's height (the walk is worked out for this range) */
 const SETTING_RANGES = { duration: [1, DURATION_MAX], fps: [1, 120], size: [320, 3840] };
 const inTime = t => typeof t === 'number' && Number.isFinite(t) && Math.abs(t) <= TIME_MAX;
@@ -162,6 +163,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('height' in op) { if (typeof op.height === 'number' && Number.isFinite(op.height) && op.height > 0) op.height = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, op.height)); else delete op.height; } /* text here hung the app */
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
+    if ('length' in op) { if (o.type === 'road' && typeof op.length === 'number' && Number.isFinite(op.length)) op.length = Math.min(ROAD_MAX, Math.max(ROAD_MIN, op.length)); else delete op.length; }
     for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
     if ('evenPace' in op && op.evenPace !== true) delete op.evenPace; /* a steady pace on a drawn walk path: kept only when exactly true */
   }

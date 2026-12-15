@@ -144,6 +144,16 @@ const SCREENS = [
   { name: '34-show-me', note: 'Show me for "Change the lens": the Lens tab with the Lens section pointed at', run: async p => {
     await p.evaluate(() => window.__shotref.tour.showMe('lens')); await p.waitForTimeout(900);
   } },
+  { name: '35-preview-resized', note: 'the corner preview made bigger from its top left grip, the pointer resting on it (the grip shows)', run: async p => {
+    await p.evaluate(() => window.__shotref.setPref('pipScale', 0.85)); await p.waitForTimeout(300);
+    const r = await p.evaluate(() => { const b = document.querySelector('#pipFrame').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; });
+    await p.mouse.move(r[0], r[1]); await p.waitForTimeout(300);
+  } },
+  { name: '36-preview-menu', note: 'right-click on the resized corner preview: the aspects, Look through camera, Preview at its usual size', run: async p => {
+    await p.evaluate(() => window.__shotref.setPref('pipScale', 0.85)); await p.waitForTimeout(300);
+    const r = await p.evaluate(() => { const b = document.querySelector('#pipFrame').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; });
+    await p.mouse.click(r[0], r[1], { button: 'right' }); await p.waitForTimeout(300);
+  } },
   { name: '23-gear-menu', note: 'gear menu open: Car chase demo under Settings', run: async p => { await p.click('#bMenu'); } },
   { name: '24-demo', note: 'the car chase demo opened from the gear menu, stopped at 14.9 s (inside the police car)', run: async p => {
     await p.click('#bMenu'); await p.locator('#ctxMenu button', { hasText: 'Car chase demo' }).click();
