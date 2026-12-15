@@ -4,6 +4,14 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Next (after 1.13.0, not released)
 
+### One Vehicle item with kinds, and bikes with riders (2026-12-15)
+- What's new (proposed, for Ali to approve at release): "Vehicles: one Vehicle item, then pick sedan, convertible, coupe, SUV, van, bus, police car or truck." and "Bikes: a bicycle, a scooter and a motorbike that people can ride."
+- Why: Ali asked for one Vehicle item with a Kind choice instead of separate Car and Van tiles, new vehicles (coupe, SUV, bus, box truck), and bikes with riders.
+- Kind: the Vehicle panel's first control. Switching keeps riders on their seats where the new kind has them (driver to the driver's seat), stands the rest beside it, moves a dashcam to the new dashboard and is one undo step. Saved on the old types (`car` + `opts.convertible`/`opts.police`, `van`) plus a new `opts.kind` for coupe, SUV, bus and truck, so older builds still open the files (they show a sedan or a van). Old files open unchanged. The Convertible switch is gone (it is a kind); Police lights stays for the other car kinds in Advanced mode.
+- Bikes: a person sat on a bike gets the Ride pose (legs on the pedals or footrests, hands on the grips; a bicycle's pedals go round with the distance ridden) and rides along its path; the camera mounts on the handlebars.
+- Assistant: `kind` on add and change, `seat_person` with pose `ride`; the catalogue lists the bikes and the vehicle kinds' sizes. The system prompt limit in the two checks went from 16,700 to 17,000 characters (now about 16,960).
+- 8 new checks; 6 older checks moved from the Convertible and Police lights switches to the Kind choice, and the mountable list now includes the bikes.
+
 ### Connector test fixes: what the shot check and the prompt missed (2026-12-10)
 - What's new: covered by "General performance and stability improvements."
 - Why: an MCP test (a woman walks round her convertible, gets in and drives off; a drone follow, then a cut to her point of view) had problems ShotRef did not report or misdescribed.

@@ -3117,10 +3117,10 @@ check('cars: a convertible has two seats and an open top; sitting in it makes th
   const man = await p.evaluate(() => window.__shotref.state.objects.find(o => o.type === 'person').id);
   const car = await mkObj(p, 'car', [3, 0, 3], { name: 'Roadster' });
   await p.evaluate(i => { const S = window.__shotref; S.select(i); }, car); await settle(p, 300);
-  ok(/Convertible \(open top\)/.test(await p.textContent('#props')), 'the car panel offers Convertible (open top)');
+  ok(await p.$$eval(kindSel + ' option', os => os.some(x => x.value === 'convertible')), 'the car panel offers the convertible kind');
   const closedSeat = await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1));
   ok(closedSeat && Math.abs(closedSeat.w.top - 0.48) < 0.01, 'a closed car has its own lower seats (0.48): ' + JSON.stringify(closedSeat && closedSeat.w));
-  await p.click('#props label:has-text("Convertible")'); await settle(p, 300);
+  await p.selectOption(kindSel, 'convertible'); await settle(p, 300);
   ok((await objOf(p, car)).opts.convertible === true, 'convertible on');
   const seat = await p.evaluate(() => window.__shotref.nearestSeat(3.4, 2.72, null, 1));
   ok(seat && Math.abs(seat.w.x - 3.4) < 0.05 && Math.abs(seat.w.z - 2.72) < 0.05 && Math.abs(seat.w.top - 0.7) < 0.01, 'front-left seat (down in the cockpit): ' + JSON.stringify(seat && seat.w));
@@ -11918,8 +11918,8 @@ check('police lights: a roof bar that flashes with shot time, the same at the sa
   const car = await mkObj(p, 'car', [0, 0, 0]);
   ok(await p.evaluate(i => window.__shotref.viewOf(i).lights, car) === null, 'a car has no lights bar until asked');
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
-  ok(/Police lights/.test(await p.textContent('#props')), 'the car panel offers Police lights');
-  await p.click('#props label:has-text("Police lights")'); await settle(p, 300);
+  ok(await p.$$eval(kindSel + ' option', os => os.some(x => x.value === 'police')), 'the car panel offers the police car kind');
+  await p.selectOption(kindSel, 'police'); await settle(p, 300);
   ok((await objOf(p, car)).opts.police === true, 'police on');
   const a = await lampsAt(p, car, 0.1), b = await lampsAt(p, car, 0.3);
   ok(a && a.length === 2 && a[0] > 1 && a[1] < 0.5, 'at 0.1 s the left (red) lamp is lit: ' + JSON.stringify(a));
@@ -12424,7 +12424,7 @@ check('cars: switching the top with people seated keeps them on their seats, and
   const people = () => p.evaluate(ids => JSON.stringify(ids.map(i => { const o = window.__shotref.state.objects.find(x => x.id === i); return [o.base.p, o.keys.map(k => k.p), (o.acts || []).map(a => a.at)]; })), [man, woman, kid, by]);
   const h0 = await hips(), before = await people(), b0 = JSON.parse(before);
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
-  const toggle = async () => { await p.click('#props label:has-text("Convertible")'); await settle(p, 300); };
+  const toggle = async () => { await p.selectOption(kindSel, await p.$eval(kindSel, x => x.value) === 'convertible' ? 'sedan' : 'convertible'); await settle(p, 300); };
   const stepName = async (id) => { /* what the undo step for switching this car's top is called */
     const a = await p.evaluate(() => JSON.stringify(window.__shotref.state));
     await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
@@ -12459,7 +12459,7 @@ check('cars: switching the top with people seated keeps them on their seats, and
   /* both ways: convertible, then closed again: the driver is back on his seat, his head under the roof lining */
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
   await toggle(); await toggle();
-  ok((await objOf(p, car)).opts.convertible === false, 'test setup: not closed again');
+  ok(!(await objOf(p, car)).opts.convertible, 'test setup: not closed again');
   const jb = await jointsOf(p, man, 0), top = jb.head[1] + 0.08 * jb.H;
   ok(top <= CLOSED.lining - 0.03 && Math.abs(jb.pelvis[1] - h0.man) < 0.005, 'back in the closed car the driver is not on his seat: head top ' + top.toFixed(3) + ', hips ' + jb.pelvis[1].toFixed(3));
   noErrors(p);
@@ -13518,7 +13518,7 @@ check('real mount: every item type says whether the camera can be mounted on it'
   const bad = Object.entries(f).filter(([, v]) => typeof v !== 'boolean').map(([k]) => k);
   ok(Object.keys(f).length > 20 && !bad.length, 'types without a yes or no: ' + JSON.stringify(bad));
   const yes = Object.keys(f).filter(k => f[k]).sort();
-  ok(JSON.stringify(yes) === JSON.stringify(['car', 'person', 'van']), 'mountable types: ' + JSON.stringify(yes));
+  ok(JSON.stringify(yes) === JSON.stringify(['bicycle', 'car', 'motorbike', 'person', 'scooter', 'van']), 'mountable types: ' + JSON.stringify(yes));
   const r = await p.evaluate(() => { const S = window.__shotref; return ['person', 'car', 'van', 'lamp', 'box', 'mark', 'no-such-type'].map(t => S.isMountable(t)); });
   ok(JSON.stringify(r) === JSON.stringify([true, true, true, false, false, false, false]), 'isMountable: ' + JSON.stringify(r));
   noErrors(p);
@@ -14213,7 +14213,7 @@ check('real mount: switching the mounted car\'s top keeps the camera on the dash
     return { open: !!W.obj(id).opts.convertible, spot: st.camera.mountSpot, err: W.dist(W.local(id, S.evalCam(S.T).p, S.T), sp), saved: W.dist(other.base.p, sp), aim: W.offAxis(id, S.T), sp };
   }, id);
   for (const want of [true, false]) {
-    await p.click('#props label:has-text("Convertible")'); await settle(p, 300);
+    await p.selectOption(kindSel, want ? 'convertible' : 'sedan'); await settle(p, 300);
     const r = await at();
     ok(r.open === want && r.spot === 'dash' && r.err < 0.002 && r.saved < 0.002 && r.aim < 0.5, (want ? 'opened' : 'closed') + ', the camera is not on the dashboard: ' + JSON.stringify(r));
   }
@@ -16169,7 +16169,7 @@ check('AI prompt and tools: the standing instructions cover looking good and mat
   for (const f of ['clouds', 'cloud_look', 'time_of_day', 'sun_from']) ok(sc[f] && sys.includes(f), 'set_scene has no ' + f);
   ok(JSON.stringify(sc.clouds.enum) === '["clear","few","scattered","mostly","overcast"]' && JSON.stringify(sc.cloud_look.enum) === '["fluffy","wispy","flat","storm"]', 'cloud words: ' + JSON.stringify([sc.clouds, sc.cloud_look]));
   ok(/which way they face/.test(tool('look_through_camera').description) && /eyelines/.test(tool('look_through_camera').description) && /nose first/.test(tool('set_path').description), 'tool descriptions do not say what the looks now measure');
-  ok(sys.length < 16700, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 17000, 'the prompt grew to ' + sys.length + ' characters');
   noErrors(p);
 });
 
@@ -18032,7 +18032,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     await ag.ask('hello');
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
-  ok(sys.length < 16700, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 17000, 'the prompt grew to ' + sys.length + ' characters');
   ok(/carry, walkcarry \(moving\)/.test(sys) && /walk\+<pose> or run\+<pose>/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
@@ -20426,4 +20426,167 @@ check('cuts inside a shot: two camera keys one frame apart cut cleanly (each sid
   ok(!r.scan.some(x => /lurch|travels at|pans|jolts|snaps/.test(x)), 'nothing measured across the cut: ' + JSON.stringify(r.scan));
   ok(!r.noCut.some(x => /cuts to a new angle/.test(x)), 'a key one frame on at the same speed is no cut: ' + JSON.stringify(r.noCut));
   ok(/At 8\.0 s it cuts to an? [a-z]/.test(r.prompt) && !/^The camera[^.]*cut/m.test(r.prompt), 'the prompt: ' + r.prompt);
+});
+
+/* ---------------- one Vehicle item with kinds, and bikes with riders (2026-12-15) ---------------- */
+const kindSel = '#props .row:has(label:text-is("Kind")) select';
+check('vehicles: the Add panel has one Vehicle tile and a Bikes category; its Kind lists the eight kinds', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const tiles = await p.$$eval('#addArea .tile', b => b.map(x => x.textContent.trim()));
+  ok(tiles.includes('Vehicle') && !tiles.includes('Car') && !tiles.includes('Van'), 'one Vehicle tile, no Car or Van: ' + tiles.join(', '));
+  ok(['Bicycle', 'Scooter', 'Motorbike'].every(k => tiles.includes(k)), 'the bikes are missing: ' + tiles.join(', '));
+  ok((await p.$$eval('#addArea .addcat', h => h.map(x => x.textContent))).includes('Bikes'), 'no Bikes heading');
+  const car = await mkObj(p, 'car', [3, 0, 3]);
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  const opts = await p.$$eval(kindSel + ' option', o => o.map(x => x.textContent));
+  ok(opts.join('|') === 'Sedan|Convertible|Coupe|SUV|Van|Bus|Police car|Truck', 'Kind choices: ' + opts.join('|'));
+  ok(await p.$eval(kindSel, s => s.value) === 'sedan', 'a new vehicle is a sedan');
+  ok(!/Police lights/.test(await p.textContent('#props')), 'Police lights shows outside Advanced mode');
+  noErrors(p);
+});
+
+check('vehicles: switching kind keeps the driver and passenger seated, moves the dashcam, renames, and is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const { car, man } = await sitDriver(p);
+  const woman = await mkObj(p, 'person', [3.4, 0, 3]);
+  await p.evaluate(a => { const S = window.__shotref, c = S.state.objects.find(x => x.id === a[0]), w = S.state.objects.find(x => x.id === a[1]), m = S.state.objects.find(x => x.id === a[2]); w.keys = []; S.sitPerson(w, S.freeSeat(c, w)); m.opts.pose = 'drive'; S.changed(true, true); S.mountCamera(c.id); }, [car, woman, man]);
+  await settle(p, 300);
+  const before = await stateOf(p);
+  await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
+  await p.selectOption(kindSel, 'bus'); await settle(p, 400);
+  const st = await stateOf(p), c = st.objects.find(o => o.id === car), m = st.objects.find(o => o.id === man), w = st.objects.find(o => o.id === woman);
+  ok(c.type === 'van' && c.opts.kind === 'bus' && !c.opts.convertible, 'saved as a van with kind bus: ' + JSON.stringify([c.type, c.opts]));
+  ok(/^Bus \d+$/.test(c.name), 'the automatic name did not follow the kind: ' + c.name);
+  const seats = await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i); return S.seatsOf(o).map(s => S.seatSpot(o, s)); }, car);
+  const at = async id => { const q = await worldP(p, id); return seats.findIndex(s => Math.hypot(s.x - q[0], s.z - q[2]) < 0.05); };
+  ok(await at(man) === 0 && m.opts.seated === car && m.parent === car && m.opts.pose === 'drive', 'the driver is not in the bus driver\'s seat: ' + JSON.stringify([await at(man), m.opts]));
+  ok(await at(woman) > 0 && w.opts.seated === car && w.parent === car, 'the passenger is not on a bus seat: ' + await at(woman));
+  const spot = await p.evaluate(i => window.__shotref.mountSpotFor(i), car);
+  ok(st.camera.mountSpot === 'dash' && st.camera.mount === car && near(st.camera.base.p, spot.p, 0.01), 'the dashcam did not move to the bus dashboard: ' + JSON.stringify([st.camera.base.p, spot.p]));
+  const v = await p.evaluate(i => window.__shotref.viewOf(i), car);
+  ok(v.size[2] > 10 && v.glass === 1, 'not drawn as a bus: ' + JSON.stringify(v.size));
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 300);
+  const back = await stateOf(p);
+  ok(canon(back.objects) === canon(before.objects) && canon(back.camera) === canon(before.camera), 'one undo did not bring the car, its riders and the camera back');
+  noErrors(p);
+});
+
+check('vehicles: a kind with fewer seats lets the extra riders out beside it, standing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  const bus = await mkObj(p, 'car', [0, 0, 0]);
+  const ids = await p.evaluate(b => { const S = window.__shotref, o = S.state.objects.find(x => x.id === b); S.switchKind(o, 'bus'); S.syncScene();
+    const out = []; for (let i = 0; i < 4; i++) { const q = S.addObject('person', null, false, [0, 0, 0]); q.keys = []; S.sitPerson(q, S.freeSeat(o, q)); out.push(q.id); }
+    return out; }, bus);
+  const res = await p.evaluate(a => { const S = window.__shotref, o = S.state.objects.find(x => x.id === a[0]); const n = S.switchKind(o, 'coupe'); S.syncScene(); S.changed(true, true); return { n, people: a[1].map(id => { const q = S.state.objects.find(x => x.id === id); return { seated: q.opts.seated, parent: q.parent || null, pose: q.opts.pose, y: S.evalObj(q, 0).p[1] }; }) }; }, [bus, ids]);
+  const seated = res.people.filter(q => q.seated === bus), out = res.people.filter(q => !q.seated);
+  ok(res.n === 2 && seated.length === 2 && out.length === 2, 'a coupe has 2 seats: ' + JSON.stringify(res));
+  ok(out.every(q => !q.parent && q.pose === 'stand' && Math.abs(q.y) < 1e-6), 'those who got out are not standing on the floor: ' + JSON.stringify(out));
+  ok(seated.every(q => q.parent === bus), 'the two seated riders no longer ride along');
+  noErrors(p);
+});
+
+check('vehicles: files from before open unchanged: a police convertible, a sedan, a van, and kinds this build does not know', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const O = (id, type, x, opts) => ({ id, type, name: id, color: '#cccccc', base: { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts, visible: true });
+  const objs = [O('pc', 'car', 0, { convertible: true, police: true, cockpit: 1 }), O('sd', 'car', 4, { cockpit: 1 }), O('vn', 'van', 8, {}), O('fx', 'car', 12, { cockpit: 1, kind: 'hovercar' }), O('bd', 'van', 16, { kind: 7 })];
+  const file = { app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: objs }, assets: {} };
+  await openFile(p, 'old.shotref', JSON.stringify(file)); await settle(p, 300);
+  const st = await stateOf(p), by = id => st.objects.find(o => o.id === id);
+  for (const o of objs.slice(0, 3)) ok(by(o.id) && by(o.id).type === o.type && canon(by(o.id).opts) === canon(o.opts), o.id + ' changed on opening: ' + JSON.stringify(by(o.id)));
+  ok(by('fx').opts.kind === 'hovercar' && !('kind' in by('bd').opts), 'an unknown kind is kept, a broken one removed: ' + JSON.stringify([by('fx').opts, by('bd').opts]));
+  const kinds = await p.evaluate(() => { const S = window.__shotref; return ['pc', 'sd', 'vn', 'fx'].map(id => S.vehicleKind(S.state.objects.find(o => o.id === id))); });
+  ok(kinds.join() === 'convertible,sedan,van,sedan', 'kinds read from old flags: ' + kinds.join());
+  const v = await p.evaluate(() => window.__shotref.viewOf('pc'));
+  ok(v.lights && v.lights.length === 2 && v.glass === 1, 'the police convertible lost its lights or its windscreen: ' + JSON.stringify([v.lights, v.glass]));
+  await p.evaluate(() => window.__shotref.select('pc')); await settle(p, 300);
+  ok(await p.$eval(kindSel, s => s.value) === 'convertible' && /Police lights/.test(await p.textContent('#props')), 'a police convertible shows Kind Convertible with its Police lights switch');
+  const pr = await p.evaluate(() => window.__shotref.promptText());
+  ok(/police convertible/.test(pr), 'the prompt does not name the police convertible: ' + pr);
+  noErrors(p);
+});
+
+check('vehicles: the coupe, SUV, bus and truck have seats, see-through glass, a dashboard spot and a wheel the driver holds', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const kind of ['coupe', 'suv', 'bus', 'truck']) {
+    await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.mount = null; S.state.camera.mountSpot = null; S.changed(true, true); });
+    const car = await mkObj(p, 'car', [0, 0, 0]), man = await mkObj(p, 'person', [2, 0, 0]);
+    const r = await p.evaluate(a => { const S = window.__shotref, o = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); S.switchKind(o, a[2]); S.syncScene();
+      const seats = S.seatsOf(o), d = seats.findIndex(s => s.drive); m.keys = []; S.sitPerson(m, { o, i: d, w: S.seatSpot(o, seats[d]) }); m.opts.pose = 'drive'; S.state.camera.keys = []; S.state.camera.base = { p: [9, 2, 22], tg: [0, 1, 0], f: 35, roll: 0, fd: 20 }; S.changed(true, true); S.syncScene();
+      const sp = S.mountSpotFor(o.id), v = S.viewOf(o.id); return { n: seats.length, d, sp, v, prompt: S.promptText() }; }, [car, man, kind]);
+    ok(r.n >= 2 && r.d >= 0, kind + ': seats ' + r.n + ', driver\'s seat ' + r.d);
+    ok(r.v.glass >= 1, kind + ' has no see-through glass');
+    const half = r.v.size.map(x => x / 2);
+    ok(r.sp && r.sp.spot === 'dash' && Math.abs(r.sp.p[0]) < half[0] && r.sp.p[1] < r.v.size[1] && Math.abs(r.sp.p[2]) < half[2], kind + ': the dashboard spot is outside it: ' + JSON.stringify([r.sp, r.v.size]));
+    const j = await jointsOf(p, man, 0), w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car);
+    ok(w, kind + ' has no steering wheel');
+    for (const h of [j.lHand, j.rHand]) ok(rimGap(h, w) < 0.05, kind + ': a hand is off the rim by ' + rimGap(h, w).toFixed(3) + ' m');
+    const word = { coupe: 'coupe', suv: 'SUV', bus: 'bus', truck: 'box truck' }[kind];
+    ok(new RegExp('drives the [a-z ]*' + word).test(r.prompt), kind + ': the prompt does not say who drives the ' + word + ': ' + r.prompt);
+  }
+  noErrors(p);
+});
+
+check('bikes: a rider gets on each bike, rides its path, and keeps hands on the grips and feet on the pedals or footrests', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const type of ['bicycle', 'scooter', 'motorbike']) {
+    await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+    const bike = await mkObj(p, type, [0, 0, 0]), man = await mkObj(p, 'person', [1, 0, 0]);
+    const o = await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); m.keys = []; S.sitPerson(m, S.freeSeat(b, m));
+      b.opts.faceTravel = true; b.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 12], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); return JSON.parse(JSON.stringify(m)); }, [bike, man]);
+    ok(o.opts.pose === 'ride' && o.opts.seated === bike && o.parent === bike, type + ': not riding: ' + JSON.stringify([o.opts.pose, o.opts.seated, o.parent]));
+    const w0 = await worldP(p, man, 0), w2 = await worldP(p, man, 2);
+    ok(w2[2] - w0[2] > 5, type + ': the rider did not travel with the bike: ' + w0 + ' -> ' + w2);
+    for (const t of [0.5, 1.1, 1.6]) {
+      const j = await jointsOf(p, man, t), tg = await p.evaluate(a => window.__shotref.rideTargets(a[0], a[1]), [bike, t]);
+      const d3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      [j.lHand, j.rHand].forEach((h, i) => ok(d3(h, tg.grips[i]) < 0.07, type + ' at ' + t + ' s: a hand is ' + d3(h, tg.grips[i]).toFixed(3) + ' m off its grip'));
+      [j.lAnk, j.rAnk].forEach((a, i) => { const f = tg.feet[i], dz = a[2] - f[2], dy = a[1] - f[1]; ok(Math.hypot(a[0] - f[0], dy, dz + 0.07 * j.H) < 0.08, type + ' at ' + t + ' s: a foot is off its ' + (type === 'bicycle' ? 'pedal' : 'footrest') + ': ' + JSON.stringify([a, f])); });
+      if (type === 'bicycle') ok(Math.abs(tg.crank - tg.angle) < 1e-6, 'the cranks drawn are not where the rider pedals: ' + JSON.stringify(tg));
+    }
+    if (type === 'bicycle') {
+      const a = await p.evaluate(i => [0.5, 1.5].map(t => window.__shotref.rideTargets(i, t).angle), bike);
+      ok(a[1] - a[0] > 3, 'the pedals do not go round as the bicycle rolls: ' + a);
+    }
+  }
+  noErrors(p);
+});
+
+check('bikes: the prompt says who rides or pedals, the Ride pose shows only on a bike, and the camera mounts on the handlebars', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; const c = S.state.camera; c.base = { p: [0, 1.6, 8], tg: [0, 0.9, 0], f: 30, roll: 0, fd: 8 }; c.keys = []; S.changed(true, true); });
+  const bike = await mkObj(p, 'bicycle', [0, 0, 0], { color: '#2f7fd0' }), man = await mkObj(p, 'person', [1, 0, 0]);
+  await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
+  ok(!(await poseBtnL(p, 'Ride').count()), 'Ride shows for someone not on a bike');
+  await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); m.keys = []; S.sitPerson(m, S.freeSeat(b, m)); b.keys = [{ t: 0, p: [-3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, { t: 3, p: [3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }]; b.opts.faceTravel = true; S.changed(true, true); }, [bike, man]);
+  await settle(p, 300);
+  ok(await poseBtnL(p, 'Ride').count() === 1 && /Get off/.test(await p.textContent('#props')), 'a rider has no Ride pose or Get off button');
+  const pr = await p.evaluate(() => window.__shotref.promptText());
+  ok(/pedals the blue bicycle/.test(pr) && /bicycle travels/.test(pr), 'the prompt: ' + pr);
+  await p.evaluate(i => window.__shotref.mountCamera(i), bike); await settle(p, 300);
+  const st = await stateOf(p);
+  ok(st.camera.mount === bike && st.camera.mountSpot === 'dash', 'the camera is not on the handlebars: ' + JSON.stringify([st.camera.mount, st.camera.mountSpot]));
+  ok(/handlebar camera view/.test(await p.evaluate(() => window.__shotref.promptText())), 'the prompt does not call it a handlebar camera');
+  await p.evaluate(i => { const S = window.__shotref; S.select(i); }, man); await settle(p, 300);
+  await p.click('#props button:has-text("Get off")'); await settle(p, 300);
+  const m = await objOf(p, man);
+  ok(!m.parent && !m.opts.seated && m.opts.pose === 'stand', 'Get off left them on the bike: ' + JSON.stringify([m.parent, m.opts]));
+  noErrors(p);
+});
+
+check('vehicles and bikes: the assistant sets a kind and seats a rider on a bike', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true);
+    S.ai.run('add_items', { items: [{ type: 'car', kind: 'suv', x: 0, z: 0 }, { type: 'motorbike', x: 4, z: 0, name: 'Bike' }, { type: 'person', x: 6, z: 0, name: 'Rider' }] });
+    const a = S.ai.run('seat_person', { person: 'Rider', on: 'Bike' });
+    const suv = S.state.objects.find(o => o.type === 'car');
+    const b = S.ai.run('change_items', { items: [{ id: suv.id, kind: 'truck' }] });
+    S.ai.finish();
+    const rider = S.state.objects.find(o => o.name === 'Rider');
+    return { a: String(a && (a.text || a)), b: String(b && (b.text || b)), suv: JSON.parse(JSON.stringify(suv)), rider: JSON.parse(JSON.stringify(rider)), cat: S.ai.catalog ? S.ai.catalog() : '' };
+  });
+  ok(r.suv.type === 'van' && r.suv.opts.kind === 'truck', 'the kinds did not apply: ' + JSON.stringify(r.suv));
+  ok(r.rider.opts.pose === 'ride' && r.rider.parent && r.rider.opts.seated === r.rider.parent, 'the rider is not riding the motorbike: ' + JSON.stringify(r.rider.opts) + ' ' + r.a);
+  noErrors(p);
 });
