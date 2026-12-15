@@ -1485,6 +1485,8 @@ function buildTruck(o) {
    pelvis rests); grip the right-hand grip (x mirrored for the left); lean the rider's forward lean (degrees); feet where the balls of
    the feet rest (x mirrored), or crank for the bicycle's pedals (the bottom bracket's y and z, the crank's length, the pedals' x, and
    gear: crank turns per wheel turn, inverted); dash the handlebar camera */
+const BIKE_STEER_MAX = 0.45; /* a bike's steering lock (radians) */
+const RIDE_TWIST = 1; /* a rider's chest turns this much of the bars' steer */
 const BIKE_GEO = {
   bicycle: { r: 0.34, rear: -0.52, front: 0.53, seat: { x: 0, z: -0.27, top: 0.88, yaw: 0 }, grip: [0.24, 0.98, 0.3], lean: 32, crank: { y: 0.29, z: -0.08, len: 0.17, px: 0.12, gear: 2.4 }, dash: [0, 1.08, 0.33], steer: { y: 0.68, z: 0.38, rake: 0.32 } },
   scooter: { r: 0.25, rear: -0.62, front: 0.62, seat: { x: 0, z: -0.12, top: 0.79, yaw: 0 }, grip: [0.33, 0.99, 0.36], lean: 14, feet: [0.13, 0.33, 0.14], dash: [0, 1.12, 0.47], steer: { y: 0.6, z: 0.5, rake: 0.35 } },
@@ -1520,7 +1522,7 @@ function bikeRun(g, geo, front, tw, spokes) {
   g.updateMatrixWorld(true);
   for (const m of front) fpiv.attach(m);
   const fw = list.find(w => w.front); fw.rest = fw.spin.rotation.x; /* under the raked axis the upright wheel has this turn: rolling adds to it, and the ground rule measures it upright (else its box tilts and reads 9 cm below the floor) */
-  return { list, r: geo.r, base: geo.front - geo.rear, max: 0.45 };
+  return { list, r: geo.r, base: geo.front - geo.rear, max: BIKE_STEER_MAX };
 }
 function buildBicycle(o) {
   const G = BIKE_GEO.bicycle, g = new THREE.Group(), frame = M(o.color, { r: 0.35, m: 0.3 }), dark = M('#1d1f23', { r: 0.6, m: 0.3 }), metal = M('#a7abb2', { r: 0.35, m: 0.7 });
@@ -2474,9 +2476,20 @@ function reach2(dz, dy, a, b, fwd) {
   const be = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1)), ga = Math.acos(clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1));
   return [(fwd ? al + be : al - be) * R2D, (Math.PI - ga) * R2D];
 }
+/* an arm reaching a point d = [outward, up, forward] from its shoulder, in the frame of the chest it hangs from (upper arm a, forearm to the
+   hand's middle b): the shoulder's lift forward and out and the elbow's bend, in degrees, as posePerson sets them (the shoulder turned
+   about x by -lift, then out about z; the elbow bending the forearm forward). A point out of reach is pointed at with the arm straight */
+function armReach(d, a, b) {
+  const L0 = Math.hypot(d[0], d[1], d[2]), k = Math.min(1, (a + b) * 0.9995 / Math.max(L0, 1e-4)), L = Math.max(L0 * k, 1e-4);
+  const el = Math.acos(clamp((L * L - a * a - b * b) / (2 * a * b), -1, 1)), P = a + b * Math.cos(el), Q = b * Math.sin(el);
+  const out = Math.asin(clamp(d[0] * k / P, -1, 1));
+  let lift = Math.atan2(Q, -P * Math.cos(out)) - Math.atan2(d[2] * k, d[1] * k);
+  while (lift > Math.PI) lift -= 2 * Math.PI; while (lift <= -Math.PI) lift += 2 * Math.PI;
+  return [lift * R2D, out * R2D, el * R2D];
+}
 /* the Ride pose on the bike a person sits on: the pelvis held on the saddle (gait 1 with the body's height: no lowest-sole rule), leaning
-   forward by the bike's lean, the head lifted to look ahead; each foot on its pedal or footrest and each hand on its grip, solved with
-   two bones in the side plane from the rig's own lengths (buildPerson: thigh and shin 0.245 H, upper arm 0.165 H, forearm to the
+   forward by the bike's lean, the head lifted to look ahead; each foot on its pedal or footrest (two bones in the side plane, reach2)
+   and each hand on its grip as the bars turn (armReach, in three dimensions), from the rig's own lengths (buildPerson: thigh and shin 0.245 H, upper arm 0.165 H, forearm to the
    hand's middle 0.18 H). The bicycle's pedals go round with its cranks (crankAngle), so the legs pedal as it rolls and rest when it
    stops. Riders are placed by sitPerson (the root at the saddle top less 0.21 H), the bike's size and theirs counted. null: not on a bike */
 function ridePose(P, o, t) {
@@ -2494,11 +2507,17 @@ function ridePose(P, o, t) {
     const [h, kn] = reach2(dz, dy, Lt, Ls, true), abd = Math.atan2(Math.abs(q[0]) - B.hip * H, Math.hypot(dz, dy)) * R2D;
     out[side + 'Hip'] = [h, abd]; out[side + 'Knee'] = kn;
   });
-  const Lu = 0.165 * H, Lf = 0.18 * H, shY = pel + 0.03 * H + 0.255 * H * Math.cos(sr), shZ = 0.255 * H * Math.sin(sr);
+  const Lu = 0.165 * H, Lf = 0.18 * H;
+  /* the bars turn with the front wheel (updateWheels) and the hands follow the grips. The chest turns with the bars (the spine's twist,
+     about its leaned axis), so the far grip stays in reach, and each arm is solved in three dimensions in the chest's own frame (armReach) */
+  const steer = steerAt(bike, t, G.front - G.rear, BIKE_STEER_MAX), tw = steer * RIDE_TWIST;
+  out.spine[1] = tw * R2D;
+  const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
   [1, -1].forEach((sd, i) => {
-    const q = rel([sd * G.grip[0], G.grip[1], G.grip[2]]), dz = q[2] - shZ, dy = q[1] - shY, side = i ? 'r' : 'l';
-    const [u, el] = reach2(dz, dy, Lu, Lf, false), abd = Math.atan2(Math.abs(q[0]) - B.sh * H, Math.hypot(dz, dy)) * R2D;
-    out[side + 'Sh'] = [u + s, abd, 0]; out[side + 'El'] = [el];
+    const q = rel(steerPoint(G, [sd * G.grip[0], G.grip[1], G.grip[2]], steer)), side = i ? 'r' : 'l';
+    const c = new THREE.Vector3(q[0], q[1] - (pel + 0.03 * H), q[2]).applyAxisAngle(X, -sr).applyAxisAngle(Y, -tw); /* the grip in the chest's frame */
+    const [a0, a1, el] = armReach([sd * c.x - B.sh * H, c.y - 0.255 * H, c.z], Lu, Lf);
+    out[side + 'Sh'] = [a0, a1, 0]; out[side + 'El'] = [el];
   });
   return out;
 }
@@ -2634,15 +2653,26 @@ function applyAll(t, lean = false) { /* lean: no wheels or lamps (the assistant'
   shotCam.aspect = arOf(state.settings.aspect); shotCam.filmGauge = 36; shotCam.setFocalLength(camState.f);
   skyDome.setTime(t); /* cloud drift follows shot time, so every render of a frame shows the same clouds */
 }
+/* the front wheels' steer at time t (radians, + left): the turn of the path over the wheelbase `base`, at most `max`; 0 when it does not
+   move (moving: personMotion's). A pure function of shot time: the drawn wheels (updateWheels) and a rider's hands (ridePose) read it */
+function steerAt(o, t, base = 2.7, max = 0.6, moving = personMotion(o, t).moving) {
+  if (!moving) return 0;
+  const a = travelYaw(o, t - 0.12), l = travelYaw(o, t + 0.12), tc = x => clamp(x, 0, lastT());
+  const p1 = evalLocal(o, tc(t - 0.12)).p, p2 = evalLocal(o, tc(t + 0.12)).p, u = Math.hypot(p2[0] - p1[0], p2[2] - p1[2]);
+  if (a == null || l == null || u <= 0.02) return 0;
+  let d = l - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+  return clamp(Math.atan(base * d / u), -max, max);
+}
+/* a point on a bike's turning front (its bars and grips, in bike space) turned by `steer` about the raked steering axis, as bikeRun's pivot turns it */
+function steerPoint(G, q, steer) {
+  if (!steer) return q;
+  const c = new THREE.Vector3(0, G.steer.y, G.steer.z), axis = new THREE.Vector3(0, Math.cos(G.steer.rake), -Math.sin(G.steer.rake));
+  return new THREE.Vector3(...q).sub(c).applyAxisAngle(axis, steer).add(c).toArray();
+}
 /* the wheels roll with the distance driven; the front ones steer into a curve (how fast the heading changes per metre; base is the
    wheelbase, a car's 2.7 m, and max the most they turn). A bicycle's cranks turn with the wheels, geared (crankAngle) */
 function updateWheels(v, o, t, info) {
-  const w = v.wheels; let steer = 0;
-  if (info.moving) {
-    const a = travelYaw(o, t - 0.12), l = travelYaw(o, t + 0.12), tc = x => clamp(x, 0, lastT());
-    const p1 = evalLocal(o, tc(t - 0.12)).p, p2 = evalLocal(o, tc(t + 0.12)).p, u = Math.hypot(p2[0] - p1[0], p2[2] - p1[2]);
-    if (a != null && l != null && u > 0.02) { let d = l - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; steer = clamp(Math.atan((w.base || 2.7) * d / u), -(w.max || 0.6), w.max || 0.6); }
-  }
+  const w = v.wheels, steer = steerAt(o, t, w.base || 2.7, w.max || 0.6, info.moving);
   const spin = info.dist != null ? info.dist / w.r : 0;
   for (const x of w.list) { x.spin.rotation.x = (x.rest || 0) + spin; if (x.front) x.piv.rotation.y = steer; }
   if (w.crank) w.crank.rotation.x = spin / w.gear;
@@ -5332,7 +5362,7 @@ function propsObject(p, o) {
   const travelNote = o.opts.faceTravel && o.keys.length > 1 && !still ? h('p', { class: 'note' }, 'Turning follows the path. Untick "Face travel direction" to steer by hand.') : null;
   /* a road's length in metres as it stands (its own length times its scale along the road); the dashes repeat, they never stretch */
   const along = () => Math.abs(tr().s[2]) || 1;
-  const roadRow = o.type === 'road' ? slider('Length', () => roadLen(o) * along(), (v, cm) => { o.opts.length = r4(clamp(v / along(), ROAD_MIN, ROAD_MAX)); rebuild(cm); }, { min: ROAD_MIN, max: ROAD_MAX, step: 1, fmt: v => Math.round(v) + ' m' }) : null;
+  const roadRow = o.type === 'road' ? slider('Length', () => roadLen(o) * along(), (v, cm) => { o.opts.length = r4(clamp(v / along(), ROAD_MIN, ROAD_MAX)); rebuild(cm); }, { min: ROAD_MIN * along(), max: ROAD_MAX * along(), step: 1, fmt: v => Math.round(v) + ' m' }) : null; /* (the range it can build at this scale) */
   if (roadRow) roadRow.dataset.role = 'road-length';
   /* Placement (simple) or Transform (Advanced) is always the panel's first section, above the name */
   if (simple) {
@@ -6556,13 +6586,13 @@ function kindFields(kind) {
 function switchKind(o, kind) {
   if (kind === 'sedan' && o.opts && o.opts.police === true && vehicleKind(o) !== 'police') kind = 'police'; /* lights on: the closed car with lights is the Police car */
   const K = VEHICLE_KINDS[kind]; if (!K || !vehicleKind(o) || vehicleKind(o) === kind) return -1;
-  const was = seatsOf(o), oldLabel = itemLabel(o), auto = o.name.startsWith(oldLabel + ' ') && /^\d+$/.test(o.name.slice(oldLabel.length + 1));
+  const was = seatsOf(o), sc = shownObj(o, T).s, oldLabel = itemLabel(o), auto = o.name.startsWith(oldLabel + ' ') && /^\d+$/.test(o.name.slice(oldLabel.length + 1));
   /* which seat each rider is in now, by their place on the set at the playhead */
   const riders = persons().filter(q => q.opts.seated === o.id).map(q => {
     const w = shownObj(q, T).p;
     let best = -1, bd = 0.45;
     was.forEach((st, i) => { const sp = seatSpot(o, st), d = Math.hypot(sp.x - w[0], sp.z - w[2]); if (d < bd) { bd = d; best = i; } });
-    if (best < 0 && q.parent === o.id) for (const lp of [q.base.p, ...q.keys.map(k => k.p)]) was.forEach((st, i) => { const d = Math.hypot(lp[0] - st.x, lp[2] - st.z); if (d < bd) { bd = d; best = i; } }); /* walked off by the playhead: where they sat, in the vehicle's own space */
+    if (best < 0 && q.parent === o.id) for (const lp of [q.base.p, ...q.keys.map(k => k.p)]) was.forEach((st, i) => { const d = Math.hypot(lp[0] - st.x * sc[0], lp[2] - st.z * sc[2]); if (d < bd) { bd = d; best = i; } }); /* walked off by the playhead: where they sat, in the vehicle's own space */
     return { q, i: best };
   }).filter(r => r.i >= 0); /* (someone not on any of its seats is left as they are) */
   const oldSpots = was.map(st => seatSpot(o, st)), oldTr = clone(shownObj(o, T));
@@ -6589,7 +6619,7 @@ function switchKind(o, kind) {
     const j = want(r), q = r.q; r.done = true;
     if (j >= 0) {
       taken.add(j);
-      const os = was[r.i], ns = now[j], d = [ns.x - os.x, ns.top - os.top, ns.z - os.z];
+      const os = was[r.i], ns = now[j], d = [(ns.x - os.x) * sc[0], (ns.top - os.top) * sc[1], (ns.z - os.z) * sc[2]]; /* seats scale with the vehicle (seatSpot); a rider's own space does not */
       const move = p => { p[0] = r4(p[0] + d[0]); p[1] = r4(p[1] + d[1]); p[2] = r4(p[2] + d[2]); };
       if (q.parent === o.id) { move(q.base.p); for (const k of q.keys) move(k.p); }
       else { const a = oldSpots[r.i], b = seatSpot(o, ns), dw = [b.x - a.x, (b.top - a.top), b.z - a.z]; const mv = p => { p[0] = r4(p[0] + dw[0]); p[1] = r4(p[1] + dw[1]); p[2] = r4(p[2] + dw[2]); }; mv(q.base.p); for (const k of q.keys) mv(k.p); }
@@ -6608,7 +6638,7 @@ function switchKind(o, kind) {
   for (const { q, a, i, from, local } of later) {
     const j = was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive ? i : now.findIndex(st => !st.drive);
     if (j < 0 || (local && q.parent !== o.id)) { delete a.at; continue; } /* no seat for it now, or its rider got out (its point was in the vehicle's space): they sit where they are */
-    if (q.parent === o.id) { const d = [now[j].x - was[i].x, now[j].top - was[i].top, now[j].z - was[i].z]; a.at.p = a.at.p.map((v, k) => r4(v + d[k])); }
+    if (q.parent === o.id) { const s = shownObj(o, a.t).s, d = [(now[j].x - was[i].x) * s[0], (now[j].top - was[i].top) * s[1], (now[j].z - was[i].z) * s[2]]; a.at.p = a.at.p.map((v, k) => r4(v + d[k])); }
     else if (!q.parent) { const b = seatSpot(o, now[j], a.t); a.at.p = [r4(a.at.p[0] + b.x - from.x), r4(a.at.p[1] + b.top - from.top), r4(a.at.p[2] + b.z - from.z)]; }
   }
   if (auto && K.name !== oldLabel) { o.name = ''; o.name = nextName(K.name); } /* (its own old name does not count) */
@@ -10436,9 +10466,9 @@ function aiSeat(p, item, pose) {
   }
   if (p.parent && p.parent !== item.id) attachTo(p, null); /* out of whatever they rode on (keeps their place in the world) */
   if (isVehicle(item) && p.parent !== item.id) attachTo(p, item.id); /* a car's riders ride along */
-  const tr = clone(evalObj(p, 0)); /* world pose at the start, then back into the parent's frame (as writeObj does) */
+  const tr = clone(evalObj(p, T)); /* world pose at the playhead (where the seat was found), then back into the parent's frame at the same moment (as writeObj does) */
   tr.p = [seat.w.x, seatY(p, seat), seat.w.z]; tr.r[1] = seat.w.yaw;
-  const l = toLocalPose(p, tr, 0);
+  const l = toLocalPose(p, tr, T);
   p.keys = []; delete p.opts.evenPace; delete p.acts; p.base = { p: l.p.map(r4), r: l.r.map(r4), s: l.s.map(r4) };
   p.opts.pose = pose; p.opts.seated = item.id; p.opts.faceTravel = false;
   return null;
@@ -12161,7 +12191,7 @@ function wire() {
     if (camDrag) {
       const co = hit && getObj(hit.id);
       if (!co || co.locked) return;
-      const m = state.camera.mount, movesCam = m && (selIds.includes(co.id) ? selObjs() : [co]).some(q => rideIds(q).has(m)); /* what it carries goes along */
+      const m = state.camera.mount, movesCam = m && (selIds.includes(co.id) ? selObjs() : groupMembers(co.id).map(getObj).filter(Boolean)).some(q => !q.locked && rideIds(q).has(m)); /* what it carries goes along; an unselected item is picked with its whole group (select) */
       if (movesCam) { e.stopImmediatePropagation(); pdown = null; toast(co.name + ' carries the camera. Move it in the build view (press 1)', 3200, 'bad'); return; }
     }
     if (!hit) {
@@ -12220,9 +12250,9 @@ function wire() {
       else if (ho && selected !== hit.id) { selected = hit.id; uiDirty = true; propsDirty = true; }
       const pos = hit.id === 'camera' ? camState.p : hit.id === 'target' ? camState.tg : evalObj(getObj(hit.id), T).p;
       const py = hit.point.y, g = planeHit(rc, py) || hit.point;
-      drag = { kind: 'move', id: hit.id, py, ox: g.x - pos[0], oz: g.z - pos[2], items: ho ? dragItems() : [], alt: e.altKey };
+      drag = { kind: 'move', id: hit.id, py, ox: g.x - pos[0], oz: g.z - pos[2], p0: pos.slice(), items: ho ? dragItems() : [], alt: e.altKey };
       /* one grounded item dragged over the scene: it rests on whatever is under it (a cup on a table) */
-      if (ho && drag.items.length === 1 && isGrounded(ho)) { const tr = evalObj(ho, T); drag.skip = rideIds(ho); drag.ground = true; drag.off = restOffset(views.get(ho.id), tr.r, tr.s); }
+      if (ho && drag.items.length === 1 && drag.items[0].id === ho.id && isGrounded(ho)) { const tr = evalObj(ho, T); drag.skip = rideIds(ho); drag.ground = true; drag.off = restOffset(views.get(ho.id), tr.r, tr.s); }
     }
     dragActive = true;
     drag.sx = e.clientX; drag.sy = e.clientY; drag.moved = false;
@@ -12318,8 +12348,8 @@ function wire() {
         const nx = snapV(g.x - drag.ox), nz = snapV(g.z - drag.oz);
         if (drag.id === 'camera') writeCam({ p: [nx, camState.p[1], nz] }, false);
         else if (drag.id === 'target') writeCam({ tg: [nx, camState.tg[1], nz] }, false);
-        else if (drag.items.length > 1) {
-          const f = drag.items.find(it => it.id === drag.id) || drag.items[0], dx = nx - f.tr.p[0], dz = nz - f.tr.p[2];
+        else if (drag.items.length > 1 || (drag.items[0] && drag.items[0].id !== drag.id)) { /* a group (the item dragged may be carried by another in it: a grouped rider by its vehicle) */
+          const f = drag.items.find(it => it.id === drag.id), p0 = f ? f.tr.p : drag.p0, dx = nx - p0[0], dz = nz - p0[2];
           for (const it of drag.items) { const cur = clone(it.tr); cur.p = [r4(it.tr.p[0] + dx), it.tr.p[1], r4(it.tr.p[2] + dz)]; writeObj(getObj(it.id), cur, false); }
         } else {
           const o = getObj(drag.id), cur = clone(evalObj(o, T));
@@ -12366,7 +12396,7 @@ function wire() {
     if (/^(Release|On top|Raised|Camera point at|Sun:|Photo wall:)|above the floor$/.test($('#modeBar').textContent)) hideModeBar();
     /* a click that did not drag narrows the selection to what was clicked (its group, or just it with Alt) */
     if (!d.moved && d.kind === 'move' && getObj(d.id)) select(d.id, d.alt ? 'single' : undefined);
-    if (d.moved && d.kind === 'move' && getObj(d.id) && getObj(d.id).type === 'person' && d.items.length <= 1) {
+    if (d.moved && d.kind === 'move' && getObj(d.id) && getObj(d.id).type === 'person' && d.items.length <= 1 && (!d.items[0] || d.items[0].id === d.id)) { /* only when the person dragged is what moved (not a rider carried by a grouped vehicle) */
       const o = getObj(d.id);
       if (d.seat) { sitPerson(o, d.seat); pdown = null; return; } /* dropped on a seat */
       if (isSeated(o)) { standPerson(o); pdown = null; return; } /* dragged away from the seat */
@@ -12744,7 +12774,9 @@ async function boot() {
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
     joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee), lAnk: w(P.lAnk), rAnk: w(P.rAnk) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     /* a bike's grips and the points its rider's feet rest on (the bicycle's pedals at time t), in the world: [left, right] each */
-    rideTargets: (id, t) => { const b = getObj(id), G = b && BIKE_GEO[b.type]; if (!G) return null; const v = views.get(id); applyAll(t); v.group.updateMatrixWorld(true); const W = q => v.group.localToWorld(new THREE.Vector3(...q)).toArray(); const a = G.crank ? crankAngle(b, t) : 0; return { grips: [1, -1].map(sd => W([sd * G.grip[0], G.grip[1], G.grip[2]])), feet: [1, -1].map(sd => G.crank ? W([sd * G.crank.px, G.crank.y - G.crank.len * Math.cos(a + (sd > 0 ? 0 : Math.PI)), G.crank.z - G.crank.len * Math.sin(a + (sd > 0 ? 0 : Math.PI))]) : W([sd * G.feet[0], G.feet[1], G.feet[2]])), crank: v.wheels && v.wheels.crank ? v.wheels.crank.rotation.x : null, angle: a }; },
+    rideTargets: (id, t) => { const b = getObj(id), G = b && BIKE_GEO[b.type]; if (!G) return null; const v = views.get(id); applyAll(t); v.group.updateMatrixWorld(true); const W = q => v.group.localToWorld(new THREE.Vector3(...q)).toArray(); const a = G.crank ? crankAngle(b, t) : 0;
+      const piv = v.wheels.list.find(w => w.front).piv, unturn = piv.parent.matrix.clone().invert(); /* the grips as drawn: through the steered front pivot */
+      return { grips: [1, -1].map(sd => piv.localToWorld(new THREE.Vector3(sd * G.grip[0], G.grip[1], G.grip[2]).applyMatrix4(unturn)).toArray()), steer: piv.rotation.y, feet: [1, -1].map(sd => G.crank ? W([sd * G.crank.px, G.crank.y - G.crank.len * Math.cos(a + (sd > 0 ? 0 : Math.PI)), G.crank.z - G.crank.len * Math.sin(a + (sd > 0 ? 0 : Math.PI))]) : W([sd * G.feet[0], G.feet[1], G.feet[2]])), crank: v.wheels && v.wheels.crank ? v.wheels.crank.rotation.x : null, angle: a }; },
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
     drawPath: (id, pts, fit = false, mode) => { const o = getObj(id); if (mode === 'new') setTime(0); const c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null, mode: o.type === 'person' ? mode : undefined }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },

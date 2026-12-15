@@ -20612,9 +20612,9 @@ check('assistant: roads take a length (add and change, metres as they stand, kep
     return out;
   });
   ok(r.len1 === 150 && Math.abs(r.size1[2] - 150) < 0.2, 'added 150 m long: ' + JSON.stringify([r.len1, r.size1, r.add]));
-  ok(r.len2 === 200 && Math.abs(r.size2[2] - 400) < 0.5, 'length counts the scale and stops at 400 m: ' + JSON.stringify([r.len2, r.size2]));
+  ok(r.len2 === 400 && Math.abs(r.size2[2] - 800) < 0.5, 'length counts the scale and stops at what it can build (400 m of road, scaled 2): ' + JSON.stringify([r.len2, r.size2]));
   ok(/roads only/.test(JSON.stringify(r.bad)) && !r.crate, 'a box takes no length: ' + JSON.stringify(r.bad));
-  ok(/road[^\n]*400 m long/.test(r.text), 'the scene text: ' + (r.text.match(/[^\n]*Main road[^\n]*/) || [''])[0]);
+  ok(/road[^\n]*800 m long/.test(r.text), 'the scene text: ' + (r.text.match(/[^\n]*Main road[^\n]*/) || [''])[0]);
   noErrors(p);
 });
 
@@ -20846,5 +20846,117 @@ check('assistant: find_model on the web page says to use make_model, and changes
   ok(!r.x.ok && /desktop app/.test(r.x.text) && /make_model/.test(r.x.text) && r.same, 'it points to make_model: ' + JSON.stringify(r));
   const t = await p.evaluate(() => { const S = window.__shotref; return S.ai.run('add_items', { items: [{ type: 'custom', model_id: 'pp:abcd1234' }] }); });
   ok(!t.ok && /find_model/.test(t.text), 'a pp: id it never downloaded is refused: ' + t.text);
+  noErrors(p);
+});
+
+check('bikes: on a curved path the bars turn and the rider\'s hands stay on the grips', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const type of ['bicycle', 'scooter', 'motorbike']) {
+    await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+    const bike = await mkObj(p, type, [0, 0, 0]), man = await mkObj(p, 'person', [1, 0, 0]);
+    await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); m.keys = []; S.sitPerson(m, S.freeSeat(b, m));
+      b.opts.faceTravel = true; b.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 1.5, p: [2, 0, 5], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [8, 0, 7], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); }, [bike, man]);
+    await settle(p, 300);
+    let most = 0;
+    for (const t of [0.8, 1.2, 1.5, 1.9, 2.3]) {
+      const j = await jointsOf(p, man, t), tg = await p.evaluate(a => window.__shotref.rideTargets(a[0], a[1]), [bike, t]);
+      most = Math.max(most, Math.abs(tg.steer));
+      const d3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      /* the motorbike's grips are a little beyond a 1.75 m rider's arms even riding straight (about 3.5 cm): there the hands point at them */
+      [j.lHand, j.rHand].forEach((h, i) => ok(d3(h, tg.grips[i]) < (type === 'motorbike' ? 0.07 : 0.01), type + ' at ' + t + ' s (steer ' + (tg.steer * 180 / Math.PI).toFixed(1) + ' deg): a hand is ' + d3(h, tg.grips[i]).toFixed(3) + ' m off its grip'));
+    }
+    ok(most > 0.15, type + ': the path should turn the bars (most steer ' + (most * 180 / Math.PI).toFixed(1) + ' deg)');
+  }
+  noErrors(p);
+});
+
+check('riders: the assistant seats a rider on a moving bike at the playhead, and a scaled vehicle that changes kind keeps its riders on the seats', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true);
+    S.ai.run('add_items', { items: [{ type: 'bicycle', x: 0, z: 0, name: 'Bike' }, { type: 'person', x: 3, z: 0, name: 'Rider' }] }); S.ai.finish();
+    const bike = S.state.objects.find(o => o.name === 'Bike');
+    bike.opts.faceTravel = true; bike.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 12], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true);
+    S.setT(2);
+    const a = S.ai.run('seat_person', { person: 'Rider', on: 'Bike' }); S.ai.finish();
+    const rider = S.state.objects.find(o => o.name === 'Rider'), seat = S.seatsOf(bike)[0];
+    const bikeOff = [0, 1, 2, 3].map(t => { const w = S.seatSpot(bike, seat, t), q = S.evalObj(rider, t).p; return +Math.hypot(q[0] - w.x, q[2] - w.z).toFixed(3); });
+    /* a double-size sedan with a driver and a passenger becomes a bus: each lands on their new seat, at the same height over its cushion */
+    S.state.objects.length = 0; S.changed(true, true); S.setT(0);
+    const car = S.addObject('car', null, false, [0, 0, 0]); car.base.s = [2, 2, 2];
+    const ppl = [S.addObject('person', null, false, [4, 0, 0]), S.addObject('person', null, false, [6, 0, 0])]; ppl.forEach(m => { m.keys = []; }); S.changed(true, true); S.syncScene();
+    const seats = S.seatsOf(car), d = seats.findIndex(s => s.drive), pas = seats.findIndex(s => !s.drive);
+    S.sitPerson(ppl[0], { o: car, i: d, w: S.seatSpot(car, seats[d]) }); ppl[0].opts.pose = 'drive';
+    S.sitPerson(ppl[1], { o: car, i: pas, w: S.seatSpot(car, seats[pas]) }); S.syncScene();
+    const lift = (m, w) => S.evalObj(m, 0).p[1] - w.top, before = [lift(ppl[0], S.seatSpot(car, seats[d], 0)), lift(ppl[1], S.seatSpot(car, seats[pas], 0))];
+    S.switchKind(car, 'bus'); S.changed(true, true); S.syncScene();
+    const now = S.seatsOf(car), nd = now.findIndex(s => s.drive), np = pas < now.length && !now[pas].drive ? pas : now.findIndex(s => !s.drive);
+    const kindOff = [[ppl[0], nd, before[0]], [ppl[1], np, before[1]]].map(([m, i, b]) => { const w = S.seatSpot(car, now[i], 0), q = S.evalObj(m, 0).p; return [+Math.hypot(q[0] - w.x, q[2] - w.z).toFixed(3), +Math.abs(q[1] - w.top - b).toFixed(3), m.opts.seated === car.id]; });
+    return { a: String(a && (a.text || a)), seated: rider.opts.seated === bike.id && rider.opts.pose === 'ride', bikeOff, kindOff };
+  });
+  ok(r.seated, 'the rider is not on the bike: ' + r.a);
+  ok(r.bikeOff.every(d => d < 0.02), 'the rider is off the moving bike\'s saddle (m, at 0, 1, 2 and 3 s): ' + JSON.stringify(r.bikeOff));
+  ok(r.kindOff.every(([d, h, s]) => s && d < 0.02 && h < 0.02), 'after Sedan to Bus at double size, a rider is off their seat ([across, up, seated]): ' + JSON.stringify(r.kindOff));
+  noErrors(p);
+});
+
+check('camera view: Shift-drag on an unselected item grouped with the vehicle that carries the camera is refused', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; const o = S.addObject('box'), car = S.addObject('car');
+    const c = JSON.parse(JSON.stringify(S.evalObj(o, 0))); c.p = [0, c.p[1], 0]; S.writeObj(o, c, true);
+    const q = JSON.parse(JSON.stringify(S.evalObj(car, 0))); q.p = [0, q.p[1], -8]; q.r = [0, 0, 0]; S.writeObj(car, q, true); S.changed(true, true);
+    S.mountCamera(car.id); window.__box = o.id; window.__car = car.id; S.select(o.id); S.select(car.id, 'toggle'); });
+  await p.keyboard.press('Control+g'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.goStep('frame'); }); await settle(p, 500);
+  const st = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.id === window.__box); return { box: S.evalObj(o, S.T).p.map(v => +v.toFixed(3)), grp: !!o.grp, view: S.view, sel: S.selIds ? S.selIds.length : null }; });
+  const pt = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.id === window.__box), c = S.evalObj(o, S.T).p; return S.project(c[0], c[1] + 0.25, c[2]); });
+  const a = await st();
+  ok(a.view === 'camera' && a.grp && pt[0] > 0 && pt[1] > 0, 'setup: the grouped box is in the camera picture: ' + JSON.stringify([a, pt]));
+  await p.keyboard.down('Shift'); await p.mouse.move(pt[0], pt[1]); await p.mouse.down(); for (let i = 1; i <= 6; i++) await p.mouse.move(pt[0] + 160 * i / 6, pt[1]); await p.mouse.up(); await p.keyboard.up('Shift'); await settle(p, 250);
+  const b = await st();
+  ok(JSON.stringify(b.box) === JSON.stringify(a.box), 'the box (and with it the car carrying the camera) moved: ' + JSON.stringify([a.box, b.box]));
+  ok(/carries the camera/.test(await p.evaluate(() => document.querySelector('#toast').textContent)), 'no message said why');
+  noErrors(p);
+});
+
+check('drag and Alt-drag on a rider grouped with their vehicle move the whole group, and the rider stays seated', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 400);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.mount = null; S.changed(true, true);
+    const car = S.addObject('car', null, false, [0, 0, 0]); car.opts.convertible = true; const m = S.addObject('person', null, false, [3, 0, 0]); m.keys = []; S.syncScene();
+    S.sitPerson(m, S.freeSeat(car, m)); S.select(car.id); S.select(m.id, 'toggle'); window.__car = car.id; window.__man = m.id; });
+  await p.keyboard.press('Control+g'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  const head = () => p.evaluate(() => { const S = window.__shotref; S.applyAll(S.T); const h = S.joints(window.__man).head; return S.project(h[0], h[1], h[2]); });
+  const all = () => p.evaluate(() => { const S = window.__shotref; return S.state.objects.map(o => ({ id: o.id, type: o.type, p: S.evalObj(o, S.T).p.map(v => +v.toFixed(2)), parent: o.parent || null, seated: o.opts.seated || null, pose: o.opts.pose || null })); });
+  const pull = async (xy, alt) => { if (alt) await p.keyboard.down('Alt'); await p.mouse.move(xy[0], xy[1]); await p.mouse.down(); for (let i = 1; i <= 6; i++) await p.mouse.move(xy[0] + 180 * i / 6, xy[1] + 20 * i / 6); await p.mouse.up(); if (alt) await p.keyboard.up('Alt'); await settle(p, 300); };
+  const a = await all(), xy = await head();
+  await pull(xy, false);
+  const b = await all(), car0 = a.find(o => o.type === 'car'), car1 = b.find(o => o.type === 'car'), man1 = b.find(o => o.type === 'person');
+  ok(Math.hypot(car1.p[0] - car0.p[0], car1.p[2] - car0.p[2]) > 0.3, 'a drag on the grouped rider did not move the car: ' + JSON.stringify([a, b]));
+  ok(man1.parent === car1.id && man1.seated === car1.id && man1.pose !== 'stand', 'the rider got out on a drag: ' + JSON.stringify(man1));
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  await pull(await head(), true);
+  const c = await all(), cars = c.filter(o => o.type === 'car'), men = c.filter(o => o.type === 'person');
+  ok(cars.length === 2 && men.length === 2, 'Alt-drag should copy the car and its rider: ' + JSON.stringify(c));
+  const nc = cars.find(o => o.id !== car1.id), nm = men.find(o => o.id !== man1.id);
+  ok(nc && JSON.stringify(cars.find(o => o.id === car1.id).p) === JSON.stringify(car1.p) && Math.hypot(nc.p[0] - car1.p[0], nc.p[2] - car1.p[2]) > 0.3, 'the original stays and the copied car follows the pointer: ' + JSON.stringify(c));
+  ok(nm && nm.parent === nc.id && nm.seated === nc.id && nm.pose !== 'stand', 'the copied rider is not seated in the copied car: ' + JSON.stringify(nm));
+  noErrors(p);
+});
+
+check('roads: the Length slider reaches what a scaled road can build, and the assistant\'s length on a scaled road is metres as it stands', async ({ open }) => {
+  const p = await open(); await settle(p, 400);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true);
+    S.ai.run('add_items', { items: [{ type: 'road', name: 'Long road', x: 0, z: 0, scale: [1, 1, 2] }, { type: 'road', name: 'Short road', x: 20, z: 0, scale: [1, 1, 0.5] }] }); S.ai.finish();
+    S.ai.run('change_items', { items: [{ id: 'Long road', length: 600 }, { id: 'Short road', length: 150 }] }); S.ai.finish();
+    const by = n => S.state.objects.find(o => o.name === n);
+    return { long: [by('Long road').opts.length, S.sizeOf(by('Long road').id)[2]], short: [by('Short road').opts.length, S.sizeOf(by('Short road').id)[2]], id: by('Long road').id };
+  });
+  ok(r.long[0] === 300 && Math.abs(r.long[1] - 600) < 0.5, 'length 600 on a road scaled 2 along: ' + JSON.stringify(r.long));
+  ok(r.short[0] === 300 && Math.abs(r.short[1] - 150) < 0.5, 'length 150 on a road scaled 0.5 along: ' + JSON.stringify(r.short));
+  await p.evaluate(i => window.__shotref.select(i), r.id); await settle(p, 300);
+  const rng = await p.locator('#props [data-role=road-length] input[type=range]').evaluate(e => [+e.min, +e.max, +e.value]);
+  ok(rng[0] === 8 && rng[1] === 800 && rng[2] === 600, 'the slider on a road scaled 2 along runs 8 to 800 m and shows 600: ' + JSON.stringify(rng));
   noErrors(p);
 });

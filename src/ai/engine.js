@@ -180,7 +180,7 @@ export function createEngine(host) {
       if (o.type !== 'road') bad('length is for roads only.');
       if (!fin(it.length)) bad('length must be metres.');
       const along = Math.abs((o.base && o.base.s && o.base.s[2]) || 1) || 1;
-      o.opts.length = r4(clamp(it.length, ROAD_MIN, ROAD_MAX) / along);
+      o.opts.length = r4(clamp(it.length / along, ROAD_MIN, ROAD_MAX)); /* the limits are on its own length (roadLen), so the scale comes off first */
     }
   }
 
