@@ -1519,6 +1519,7 @@ function bikeRun(g, geo, front, tw, spokes) {
   for (const m of front) g.add(m);
   g.updateMatrixWorld(true);
   for (const m of front) fpiv.attach(m);
+  const fw = list.find(w => w.front); fw.rest = fw.spin.rotation.x; /* under the raked axis the upright wheel has this turn: rolling adds to it, and the ground rule measures it upright (else its box tilts and reads 9 cm below the floor) */
   return { list, r: geo.r, base: geo.front - geo.rear, max: 0.45 };
 }
 function buildBicycle(o) {
@@ -2643,7 +2644,7 @@ function updateWheels(v, o, t, info) {
     if (a != null && l != null && u > 0.02) { let d = l - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; steer = clamp(Math.atan((w.base || 2.7) * d / u), -(w.max || 0.6), w.max || 0.6); }
   }
   const spin = info.dist != null ? info.dist / w.r : 0;
-  for (const x of w.list) { x.spin.rotation.x = spin; if (x.front) x.piv.rotation.y = steer; }
+  for (const x of w.list) { x.spin.rotation.x = (x.rest || 0) + spin; if (x.front) x.piv.rotation.y = steer; }
   if (w.crank) w.crank.rotation.x = spin / w.gear;
 }
 /* a bicycle's crank angle at time t (radians; 0 has the left pedal at the bottom): its wheels' turn, geared down */
@@ -6711,7 +6712,7 @@ function restOffset(v, r, s) {
   const g = v.group, p0 = g.position.clone(), q0 = g.quaternion.clone(), s0 = g.scale.clone();
   /* measured with the wheels straight and not turning: the height must not depend on where the playhead was */
   const wl = v.wheels ? v.wheels.list.map(w => [w, w.spin.rotation.x, w.piv.rotation.y]) : [];
-  for (const [w] of wl) { w.spin.rotation.x = 0; w.piv.rotation.y = 0; }
+  for (const [w] of wl) { w.spin.rotation.x = w.rest || 0; w.piv.rotation.y = 0; }
   g.position.set(0, 0, 0); g.rotation.set(r[0] * D2R, r[1] * D2R, r[2] * D2R, 'YXZ'); g.scale.fromArray(s); g.updateMatrixWorld(true);
   _gb.setFromObject(g); const m = _gb.isEmpty() ? 0 : Math.min(0, _gb.min.y);
   for (const [w, sp, st] of wl) { w.spin.rotation.x = sp; w.piv.rotation.y = st; }

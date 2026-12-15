@@ -20750,6 +20750,9 @@ check('bikes: a rider gets on each bike, rides its path, and keeps hands on the 
     const o = await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); m.keys = []; S.sitPerson(m, S.freeSeat(b, m));
       b.opts.faceTravel = true; b.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 3, p: [0, 0, 12], r: [0, 0, 0], s: [1, 1, 1] }]; S.changed(true, true); return JSON.parse(JSON.stringify(m)); }, [bike, man]);
     ok(o.opts.pose === 'ride' && o.opts.seated === bike && o.parent === bike, type + ': not riding: ' + JSON.stringify([o.opts.pose, o.opts.seated, o.parent]));
+    await settle(p, 300); /* the ground rule has run after the edit: the bike stands on the floor, its wheels on it (a front wheel under the raked steering once read as 9 cm below the floor and lifted it) */
+    const ys = await p.evaluate(i => window.__shotref.state.objects.find(x => x.id === i).keys.map(k => k.p[1]), bike);
+    ok(ys.every(y => Math.abs(y) < 2e-3), type + ' was lifted off the floor: ' + JSON.stringify(ys));
     const w0 = await worldP(p, man, 0), w2 = await worldP(p, man, 2);
     ok(w2[2] - w0[2] > 5, type + ': the rider did not travel with the bike: ' + w0 + ' -> ' + w2);
     for (const t of [0.5, 1.1, 1.6]) {
