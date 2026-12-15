@@ -30,8 +30,9 @@ const ITEM_FIELDS = {
   hair: { ...COLOR, description: 'People only: hair colour.' },
   skin: { ...COLOR, description: 'People only: skin colour.' },
   looks_at: { type: 'string', description: 'People only: id or name of what they look at, "camera", or "" to look ahead.' },
-  convertible: { type: 'boolean', description: 'Cars only: open top.' },
-  police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof.' },
+  kind: { type: 'string', enum: ['sedan', 'convertible', 'coupe', 'suv', 'van', 'bus', 'police', 'truck'], description: 'Vehicles only (type car or van): what kind it is; truck is a box lorry, police a police car; convertible, coupe and police are sedan-sized. Riders keep their seats where the new kind has them.' },
+  convertible: { type: 'boolean', description: 'Cars only: open top (the same as kind convertible).' },
+  police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof (kind police is the police car).' },
   light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },
   length: { type: 'number', description: 'Roads only: length in metres (4 to 400, new roads are 20). One long road instead of several placed end to end; it grows from its middle, both ways.' },
 };
@@ -148,16 +149,16 @@ export const AI_TOOLS = [
   },
   {
     name: 'seat_person',
-    description: 'Sit a person on a chair, sofa, bed or in a car seat (custom models have no seats) (a car\'s riders ride along with it). pose "drive" puts them at the wheel. This replaces any path they had.',
+    description: 'Sit a person on a chair, sofa, bed, in a vehicle\'s seat (a car, bus or truck; the van has none) or on a bike (bicycle, scooter, motorbike) (custom models have no seats). A vehicle\'s or a bike\'s riders ride along with it. pose "drive" puts them at the wheel; on a bike the pose is always "ride" (pedalling on a bicycle). This replaces any path they had.',
     input_schema: {
       type: 'object',
-      properties: { person: { type: 'string', description: 'id or name' }, on: { type: 'string', description: 'id or name of the seat item' }, pose: { type: 'string', enum: ['sit', 'drive'] } },
+      properties: { person: { type: 'string', description: 'id or name' }, on: { type: 'string', description: 'id or name of the seat item' }, pose: { type: 'string', enum: ['sit', 'drive', 'ride'] } },
       required: ['person', 'on'],
     },
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Cars and vans drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse). Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid }, one per person or item, all in one call.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Vehicles and bikes drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse); a bike\'s rider rides along. Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid }, one per person or item, all in one call.',
     input_schema: {
       type: 'object',
       properties: {

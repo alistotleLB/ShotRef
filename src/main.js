@@ -307,6 +307,9 @@ const IC = {
   bed: '<path d="M3 6v14M3 14h18v6M21 14v-3a2 2 0 00-2-2h-9v5M5 11.5h3"/>',
   car: '<path d="M3 15v-3l2-5h11l3 5h2v3z"/><circle cx="7.5" cy="16" r="2"/><circle cx="16.5" cy="16" r="2"/>',
   van: '<path d="M2 17V7h12v10M14 10h4l4 4v3M2 17h20"/><circle cx="7" cy="17.5" r="2"/><circle cx="18" cy="17.5" r="2"/><path d="M15.5 11.5h2.2l1.5 2.5h-3.7z"/>',
+  bicycle: '<circle cx="5.5" cy="16" r="3.5"/><circle cx="18.5" cy="16" r="3.5"/><path d="M5.5 16l4-7h6l3 7M9.5 9L12 16h2l1.5-7M8 7h3M15 6.5h2.5"/>',
+  scooter: '<circle cx="6" cy="17" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M3.5 13h7l1 4h4l2.5-11h2M8.5 9h4v4"/>',
+  motorbike: '<circle cx="5.5" cy="16" r="3.5"/><circle cx="18.5" cy="16" r="3.5"/><path d="M5.5 16l3.5-5h5l1.5 2h3l-3-6h2.5M9 11l2-2h4M11 16h4l1.5-3"/>',
   trafficlight: '<rect x="8" y="2.5" width="8" height="14" rx="2"/><circle cx="12" cy="6.2" r="1.3"/><circle cx="12" cy="9.5" r="1.3"/><circle cx="12" cy="12.8" r="1.3"/><path d="M12 16.5V21.5M9 21.5h6"/>',
   tcone: '<path d="M12 3l-4.5 14h9z"/><path d="M9.6 10h4.8M4 17h16v3.5H4z"/>',
   barrier: '<path d="M3 6h18v4H3zM3 12h18v4H3zM6 16v5M18 16v5M4 21h4M16 21h4M7 6l-2 4M12 6l-2 4M17 6l-2 4M7 12l-2 4M12 12l-2 4M17 12l-2 4"/>',
@@ -350,7 +353,34 @@ const BODY_SHAPE = {
   child: { sh: 0.112, tsx: 1.28, hip: 0.06, pel: 1, head: 1.32, hairLong: false },
 };
 const bodyOf = o => BODIES[o.opts && o.opts.body] ? o.opts.body : 'man';
-const isVehicle = o => o.type === 'car' || o.type === 'van'; /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
+/* bikes: people ride them (pose ride), the camera mounts on the handlebars */
+const BIKES = ['bicycle', 'scooter', 'motorbike'];
+const isBike = o => !!o && BIKES.includes(o.type);
+const isVehicle = o => o.type === 'car' || o.type === 'van' || isBike(o); /* things that drive: path label, speed, travel direction, wheels, the prompt's "drives" */
+/* the kinds of the one Vehicle item (UX 2026-12-15). Saved on the two older types so an older build draws something close: on a car,
+   Sedan (no flags), Convertible (opts.convertible), Police car (opts.police), Coupe and SUV (opts.kind); on a van, Van, Bus and Truck
+   (opts.kind; Truck is a box lorry). name: the automatic item name ("Car 2"); a kind unknown to this build reads as its type's first */
+const VEHICLE_KINDS = {
+  sedan: { label: 'Sedan', type: 'car', name: 'Car', word: 'car' },
+  convertible: { label: 'Convertible', type: 'car', name: 'Car', word: 'convertible' },
+  coupe: { label: 'Coupe', type: 'car', name: 'Coupe', word: 'coupe' },
+  suv: { label: 'SUV', type: 'car', name: 'SUV', word: 'SUV' },
+  van: { label: 'Van', type: 'van', name: 'Van', word: 'van' },
+  bus: { label: 'Bus', type: 'van', name: 'Bus', word: 'bus' },
+  police: { label: 'Police car', type: 'car', name: 'Police car', word: 'police car' },
+  truck: { label: 'Truck', type: 'van', name: 'Truck', word: 'box truck' },
+};
+function vehicleKind(o) {
+  if (!o || (o.type !== 'car' && o.type !== 'van')) return null;
+  const k = o.opts && o.opts.kind;
+  if (o.type === 'van') return k === 'bus' || k === 'truck' ? k : 'van';
+  if (k === 'coupe' || k === 'suv') return k;
+  return o.opts.convertible ? 'convertible' : o.opts.police ? 'police' : 'sedan';
+}
+/* a car's body: sedan (the closed car), convertible, coupe or suv; the police car is a sedan, its lights are opts.police */
+const carBody = o => { const k = vehicleKind(o); return k === 'police' ? 'sedan' : k; };
+/* the people who sit in it go along with it (a car's, a bus's or a bike's seats; a sofa's do not) */
+const carriesRiders = o => !!o && isVehicle(o);
 /* every type: label, Add panel category, starting colour and opts, and mountable (yes or no, written on every entry: can the camera be
    mounted on it, see MOUNT_SPOTS). A new type has to say. */
 const CATALOG = {
@@ -368,8 +398,12 @@ const CATALOG = {
   chair: { label: 'Chair', cat: 'Props', mountable: false, color: '#6f4b31' },
   sofa: { label: 'Sofa', cat: 'Props', mountable: false, color: '#5c6f88' },
   bed: { label: 'Bed', cat: 'Props', mountable: false, color: '#7a6a5a' },
-  car: { label: 'Car', cat: 'Props', mountable: true, color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
-  van: { label: 'Van', cat: 'Props', mountable: true, color: '#e9e6df' },
+  /* the Vehicle tile adds a car (a sedan); its Kind choice switches between car and van (VEHICLE_KINDS). noTile: no Add panel tile of its own */
+  car: { label: 'Car', tile: 'Vehicle', cat: 'Props', mountable: true, color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
+  van: { label: 'Van', cat: 'Props', mountable: true, noTile: true, color: '#e9e6df' },
+  bicycle: { label: 'Bicycle', cat: 'Bikes', mountable: true, color: '#2f7fd0' },
+  scooter: { label: 'Scooter', cat: 'Bikes', mountable: true, color: '#d8c23a' },
+  motorbike: { label: 'Motorbike', cat: 'Bikes', mountable: true, color: '#b3262b' },
   trafficlight: { label: 'Traffic light', cat: 'Props', mountable: false, color: '#2f3237', opts: { light: 'red' } },
   tcone: { label: 'Traffic cone', cat: 'Props', mountable: false, color: '#f26a1b' },
   barrier: { label: 'Road barrier', cat: 'Props', mountable: false, color: '#d8362f' },
@@ -419,6 +453,8 @@ function nextName(label) {
   while (names.has(label + ' ' + n)) n++;
   return label + ' ' + n;
 }
+/* the label an item's automatic name uses: a person's body, a vehicle's kind ("Bus 2"), else its type's */
+const itemLabel = o => o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].name : catalogOf(o.type).label;
 function makeObject(type, pos, extra = {}) {
   const c = CATALOG[type];
   return { id: uid(), type, name: nextName(type === 'person' ? BODIES.man.label : c.label), color: c.color, opts: clone(c.opts || {}), base: { p: pos || [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true, ...extra };
@@ -583,11 +619,16 @@ const MOUNT_SPOTS = {
     const y = r4(0.84 * H + 0.085 * H * (0.6 + 0.4 * b) + 0.01 * H * b), z = r4(0.07 * H * b);
     return { spot: 'eyes', p: [0, y, z], aim: [0, y, r4(z + 6)], f: 24 };
   },
-  /* behind the windscreen above the dashboard, in the middle (the steering wheel is on the left): the bonnet in the bottom of the picture */
-  car: o => o.opts.convertible ? { spot: 'dash', p: [0, 1.28, 0.2], aim: [0, 1.28, 6.2], f: 22 } : { spot: 'dash', p: [0, 1.3, 0.25], aim: [0, 1.3, 6.25], f: 22 },
-  /* high in the cab, behind the windscreen (left out of the shot: it is dark glass) */
-  van: () => ({ spot: 'dash', p: [0, 1.78, 1.3], aim: [0, 1.78, 7.3], f: 22 }),
+  /* behind the windscreen above the dashboard, in the middle (the steering wheel is on the left): the bonnet in the bottom of the picture
+     (the coupe's lower, under its raked windscreen; the SUV's lifted with its body) */
+  car: o => dashAt(({ convertible: [0, 1.28, 0.2], coupe: [0, 1.15, 0.05], suv: [0, 1.3 + SUV_CABIN.lift, 0.25] })[carBody(o)] || [0, 1.3, 0.25]),
+  /* high in the cab, behind the windscreen (left out of the shot: it is dark glass); the bus's and the truck's glass is clear */
+  van: o => dashAt(({ bus: [0, 1.95, 4.95], truck: [0, 2.3, 3.45] })[vehicleKind(o)] || [0, 1.78, 1.3]),
+  /* a bike's: on the handlebars, in the middle, looking ahead */
+  bicycle: () => dashAt(BIKE_GEO.bicycle.dash, 24), scooter: () => dashAt(BIKE_GEO.scooter.dash, 24), motorbike: () => dashAt(BIKE_GEO.motorbike.dash, 24),
 };
+const dashName = o => isBike(o) ? 'handlebars' : 'dashboard'; /* where a 'dash' spot is, in words */
+function dashAt(p, f = 22) { return { spot: 'dash', p: p.slice(), aim: [p[0], p[1], r4(p[2] + 6)], f }; }
 /* the generic spot: the middle of the top of the item's bounds (as built, before its turn and scale), a little above, looking along +Z */
 function topSpot(o) {
   const v = views.get(o.id), root = v && v.group.children[0];
@@ -715,7 +756,7 @@ function settleSpot() {
   const lim = (c.mountSpot === 'eyes' ? HEAD_NEAR * clamp(o.opts.height || 1.75, 0.5, 2.6) : SPOT_FAR) * s;
   if (!(c.keys.length ? c.keys.map(k => k.p) : [c.base.p]).some(q => dist3(q, pt) > lim)) return;
   const spot = c.mountSpot; setMount(o.id); propsDirty = true;
-  const msg = (spot === 'eyes' ? `The camera left ${o.name}'s eyes` : spot === 'dash' ? `The camera left ${o.name}'s dashboard` : `The camera left the top of ${o.name}`) + ', so it now rides along from where it is.';
+  const msg = (spot === 'eyes' ? `The camera left ${o.name}'s eyes` : spot === 'dash' ? `The camera left ${o.name}'s ${dashName(o)}` : `The camera left the top of ${o.name}`) + ', so it now rides along from where it is.';
   queueMicrotask(() => toast(msg)); /* after the tool's own message (a shot size or a move says what it did first) */
 }
 
@@ -1316,6 +1357,15 @@ const GLASS_OPACITY = 0.3; /* the windscreen: the riders' faces show through it 
    (|x| <= 0.24, y 1.16 to 1.40) is kept clear from the rear window to the windscreen, for a camera to fly through */
 const CAR_CABIN = { belt: 0.93, front: 0.9, back: -1.6, beltX: 0.8, roof: 1.51, roofTop: 1.54, roofFront: 0.05, roofBack: -1.0, roofX: 0.74, seat: 0.48 };
 const CLOSED_WHEEL = { ...CAR_WHEEL, y: CAR_WHEEL.y - (0.7 - CAR_CABIN.seat) }; /* where the convertible's is, seen from the driver's hips */
+/* the other closed bodies, built by the same builder: boot is where the boot's lid starts (the sedan's -1.38), lift raises the whole body
+   off its wheels (wheelR the tyre radius, the sedan's 0.36). The coupe is lower, its roof short and its rear window a long fastback; the
+   SUV is the sedan's cabin lifted on bigger wheels, its roof and glass carried to the tail over a load floor, with roof rails */
+const COUPE_CABIN = { ...CAR_CABIN, roof: 1.40, roofTop: 1.43, roofFront: -0.05, roofBack: -0.8, back: -1.75, boot: -1.55, seat: 0.42 };
+const SUV_CABIN = { ...CAR_CABIN, back: -2.08, roofBack: -1.95, boot: -2.05, lift: 0.22, wheelR: 0.42, wheelX: 0.86, load: true };
+const CABINS = { sedan: CAR_CABIN, coupe: COUPE_CABIN, suv: SUV_CABIN };
+const cabinOf = o => CABINS[carBody(o)] || CAR_CABIN;
+/* a closed car's steering wheel: the convertible's, seen from the driver's hips (so the Drive pose's hands reach its rim) */
+const closedWheel = C => C === CAR_CABIN ? CLOSED_WHEEL : { ...CAR_WHEEL, y: CAR_WHEEL.y - (0.7 - C.seat) };
 /* see-through glass is there to frame riders through: every ray goes straight through it (clicks, hover, double-click and
    menu focus, Attach to, and the ground rule's resting), so what is behind it is what gets picked, focused on or rested on */
 const seeThrough = m => { m.userData.seeThrough = true; m.raycast = () => {}; return m; };
@@ -1337,6 +1387,189 @@ function kitGeo(shape) {
   }
 }
 const kitScale = pt => pt.shape === 'capsule' ? [pt.size[0] * 2, pt.size[1], pt.size[2] * 2] : pt.shape === 'torus' ? [pt.size[0], pt.size[1] * 4, pt.size[2]] : pt.size.slice();
+/* ---- the bus, the box truck and the bikes (2026-12-15) ---- */
+/* parts collected per material and baked into one mesh each at the end (a bus has hundreds) */
+function merger(g) {
+  const map = new Map();
+  return {
+    put(geo, mat, x, y, z, rx = 0) { if (rx) geo.rotateX(rx); geo.translate(x, y, z); if (!map.has(mat)) map.set(mat, []); map.get(mat).push(geo); },
+    done() { for (const [mat, geos] of map) g.add(new THREE.Mesh(mergeGeometries(geos), mat)); },
+  };
+}
+/* see-through glass from four-corner panes ([a, b, c, d] each), as the closed car's band */
+function glassPanes(panes) {
+  const pos = []; for (const [a, b, c, d] of panes) pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); gg.computeVertexNormals();
+  const gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false; gm.side = THREE.DoubleSide;
+  const m = new THREE.Mesh(gg, gm); m.userData.noShadow = true; return seeThrough(m);
+}
+/* a steering wheel in front of a driver's seat, where the Drive pose's hands hold it: as the convertible's (CAR_WHEEL) is to its seat,
+   0.37 m above the cushion and 0.5 m ahead of its middle, its top tipped forward, the column running forward into the dashboard */
+function steeringWheel(g, seat, mat) {
+  const sw = new THREE.Group(); sw.position.set(seat.x, seat.top + CAR_WHEEL.y - 0.7, seat.z + CAR_WHEEL.z - CAR_SEATS[1].z); sw.rotation.x = CAR_WHEEL.tilt;
+  const steer = mk(new THREE.TorusGeometry(CAR_WHEEL.r, 0.022, 10, 32), mat); sw.add(steer);
+  sw.add(mk(BOX(2 * CAR_WHEEL.r, 0.03, 0.015), mat), mk(BOX(0.03, CAR_WHEEL.r, 0.015), mat, 0, -CAR_WHEEL.r / 2, 0));
+  const col = mk(new THREE.CylinderGeometry(0.025, 0.025, 0.3, 10), mat, 0, 0, 0.15); col.rotation.x = Math.PI / 2; sw.add(col);
+  g.add(sw); return steer;
+}
+/* a seat for a vehicle: a cushion (its top at s.top) on a dark base down to the floor, and a back leaned back a little */
+function seatParts(P, s, floor, cloth, dark, w = 0.44) {
+  P.put(BOX(w, 0.1, 0.44), cloth, s.x, s.top - 0.05, s.z);
+  P.put(BOX(w * 0.7, Math.max(0.02, s.top - 0.1 - floor), 0.32), dark, s.x, (s.top - 0.1 + floor) / 2, s.z);
+  P.put(BOX(w, 0.56, 0.08), cloth, s.x, s.top + 0.3, s.z - 0.24, -0.12);
+}
+/* a city bus, front at +Z, 10.6 m long: a low floor (top BUS_FLOOR), see-through glass all round from the belt line to the roof, the
+   driver's seat at the front on the -X side with a steering wheel, and nine rows of four seats either side of the aisle */
+const BUS = { L: 5.3, W: 1.25, belt: 1.25, roof: 2.55, top: 2.9, floor: 0.42, axles: [-2.8, 3.6], r: 0.5 };
+const BUS_SEATS = [{ x: -0.8, z: 4.25, top: 0.9, yaw: 0, drive: true }];
+for (const z of [2.9, 2.0, 1.1, 0.2, -0.7, -1.6, -2.5, -3.4, -4.3]) for (const x of [-0.92, -0.48, 0.48, 0.92]) BUS_SEATS.push({ x, z, top: 0.88, yaw: 0 });
+function buildBus(o) {
+  const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), cloth = M('#3c4b66', { r: 0.85 }), P = merger(g);
+  const { L, W, belt, roof, top, floor, axles, r } = BUS, arch = r + 0.1, archTop = 2 * r + 0.1;
+  P.put(BOX(2 * W - 0.1, 0.3, 2 * L - 0.1), dark, 0, floor - 0.15, 0); /* the floor (and the underside below it) */
+  const cuts = axles.map(z => [z - arch, z + arch]).sort((a, b) => a[0] - b[0]);
+  const spans = [[-L, cuts[0][0]], [cuts[0][1], cuts[1][0]], [cuts[1][1], L]];
+  for (const s of [-1, 1]) {
+    for (const [a, b] of spans) P.put(BOX(0.1, belt - 0.3, b - a), body, s * (W - 0.05), (belt + 0.3) / 2, (a + b) / 2); /* the sides below the windows */
+    for (const [a, b] of cuts) P.put(BOX(0.1, belt - archTop, b - a), body, s * (W - 0.05), (belt + archTop) / 2, (a + b) / 2); /* over the wheel arches */
+    for (let i = 0; i <= 8; i++) P.put(BOX(0.1, roof - belt, 0.1), trim, s * (W - 0.05), (roof + belt) / 2, -L + 0.05 + i * (2 * L - 0.1) / 8); /* window pillars */
+  }
+  for (const z of [-L + 0.05, L - 0.05]) P.put(BOX(2 * W, belt - 0.3, 0.1), body, 0, (belt + 0.3) / 2, z); /* front and back below the glass */
+  P.put(BOX(2 * W, top - roof, 2 * L), body, 0, (roof + top) / 2, 0); /* the roof */
+  P.put(BOX(2 * W - 0.2, 0.01, 2 * L - 0.2), M('#d9d5cc', { r: 0.95 }), 0, roof - 0.005, 0); /* its lining */
+  P.put(BOX(2 * W, 0.28, 0.16), dark, 0, 0.36, L + 0.06); P.put(BOX(2 * W, 0.28, 0.16), dark, 0, 0.36, -L - 0.06); /* bumpers */
+  P.put(BOX(2 * W - 0.2, belt - 0.05 - floor, 0.35), dark, 0, (belt - 0.05 + floor) / 2, L - 0.28); /* the dashboard across the front */
+  for (const z of [3.6, 4.6]) P.put(BOX(0.03, belt + 1.1 - 0.4, 0.04), trim, W + 0.005, (belt + 1.1 + 0.4) / 2, z); /* the front door's edges on the +X side */
+  for (const s of BUS_SEATS) seatParts(P, s, floor, cloth, dark, s.drive ? 0.5 : 0.42);
+  const c = [[-W, belt, L], [W, belt, L], [W, belt, -L], [-W, belt, -L]], up = v => [v[0], roof, v[2]];
+  const glass = glassPanes([0, 1, 2, 3].map(i => { const j = (i + 1) % 4; return [c[i], c[j], up(c[j]), up(c[i])]; }));
+  g.add(glass);
+  g.add(mk(BOX(1.5, 0.2, 0.03), M('#1a1208', { e: 0xffa31a, ei: 0.9 }), 0, (roof + top) / 2, L + 0.01)); /* the route sign over the windscreen */
+  for (const x of [-0.85, 0.85]) { g.add(mk(BOX(0.36, 0.16, 0.04), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.72, L + 0.02)); g.add(mk(BOX(0.2, 0.36, 0.04), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.85, -L - 0.02)); }
+  const steer = steeringWheel(g, BUS_SEATS[0], dark);
+  P.done();
+  return { root: g, wheels: { list: addWheels(g, [-1.02, 1.02], axles, r), r }, steer, glass: [glass] };
+}
+/* a box lorry, front at +Z, 7.6 m long: a cab (floor top 1.22, see-through windscreen and side windows, a driver's and a passenger's
+   seat) in front of a closed box on the chassis; the cab in the item's colour, the box light grey */
+const TRUCK = { W: 1.15, cabBack: 2.05, front: 3.8, low: 1.05, belt: 1.75, roof: 2.85, floor: 1.22, axles: [-2.3, 2.85], r: 0.5 };
+const TRUCK_SEATS = [{ x: -0.55, z: 2.72, top: 1.64, yaw: 0, drive: true }, { x: 0.55, z: 2.72, top: 1.64, yaw: 0 }];
+function buildTruck(o) {
+  const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), cloth = M('#4a4f58', { r: 0.85 }), P = merger(g);
+  const { W, cabBack: CB, front: F, low, belt, roof, floor, axles, r } = TRUCK, mid = (CB + F) / 2, len = F - CB;
+  P.put(BOX(0.9, 0.28, 7.3), dark, 0, 0.78, -0.05); /* the chassis */
+  P.put(BOX(2 * W - 0.1, 0.1, len), dark, 0, floor - 0.05, mid); /* the cab floor */
+  P.put(BOX(2 * W, belt - low, 0.1), body, 0, (belt + low) / 2, F - 0.05); /* the cab's front below the windscreen */
+  P.put(BOX(2 * W, low - 0.4, 0.12), dark, 0, (low + 0.4) / 2, F - 0.06); /* the front apron round the grille */
+  for (const s of [-1, 1]) P.put(BOX(0.1, belt - low, len), body, s * (W - 0.05), (belt + low) / 2, mid); /* the doors */
+  P.put(BOX(2 * W, roof + 0.12 - low, 0.1), body, 0, (roof + 0.12 + low) / 2, CB + 0.05); /* the cab's back wall */
+  P.put(BOX(2 * W, 0.12, len), body, 0, roof + 0.06, mid); /* the roof */
+  P.put(BOX(2 * W - 0.2, 0.01, len - 0.1), M('#cfcac0', { r: 0.95 }), 0, roof - 0.005, mid);
+  for (const s of [-1, 1]) { P.put(BOX(0.1, roof - belt, 0.1), trim, s * (W - 0.05), (roof + belt) / 2, F - 0.09); P.put(BOX(0.1, roof - belt, 0.1), trim, s * (W - 0.05), (roof + belt) / 2, CB + 0.12); } /* pillars */
+  P.put(BOX(2 * W - 0.1, 0.5, 0.35), dark, 0, belt - 0.2, F - 0.25); /* the dashboard */
+  for (const s of TRUCK_SEATS) seatParts(P, s, floor, cloth, dark, 0.5);
+  P.put(BOX(1.3, 0.45, 0.03), M('#3a3d42', { r: 0.6, m: 0.4 }), 0, 0.85, F + 0.01); /* the grille */
+  P.put(BOX(2 * W + 0.1, 0.25, 0.18), dark, 0, 0.45, F + 0.05); /* the bumper */
+  for (const s of [-1, 1]) { P.put(BOX(0.06, 0.4, 0.1), trim, s * (W + 0.2), 2.15, F - 0.15); P.put(BOX(0.22, 0.03, 0.03), trim, s * (W + 0.09), 2.3, F - 0.15); } /* mirrors */
+  P.put(BOX(2.45, 2.6, 5.6), M('#ecebe6', { r: 0.6 }), 0, 2.45, -1.0); /* the box (z -3.8 to 1.8, y 1.15 to 3.75) */
+  P.put(BOX(0.03, 2.4, 0.02), dark, 0, 2.45, -3.81); P.put(BOX(2.3, 0.12, 0.1), dark, 0, 0.6, -3.75); /* its rear door seam, the rear bar */
+  const c = [[-W, belt, CB + 0.12], [-W, belt, F], [W, belt, F], [W, belt, CB + 0.12]], up = v => [v[0], roof, v[2] > 3 ? v[2] - 0.08 : v[2]];
+  const glass = glassPanes([[c[0], c[1], up(c[1]), up(c[0])], [c[1], c[2], up(c[2]), up(c[1])], [c[2], c[3], up(c[3]), up(c[2])]]);
+  g.add(glass);
+  for (const x of [-0.85, 0.85]) { g.add(mk(BOX(0.34, 0.16, 0.04), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.78, F + 0.02)); g.add(mk(BOX(0.25, 0.14, 0.04), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.72, -3.81)); }
+  const steer = steeringWheel(g, TRUCK_SEATS[0], dark);
+  P.done();
+  return { root: g, wheels: { list: addWheels(g, [-1.0, 1.0], axles, r), r }, steer, glass: [glass] };
+}
+/* the bikes' shapes in bike space (front +Z): r the wheel radius and rear/front the axles' z; seat the saddle (its top, where a rider's
+   pelvis rests); grip the right-hand grip (x mirrored for the left); lean the rider's forward lean (degrees); feet where the balls of
+   the feet rest (x mirrored), or crank for the bicycle's pedals (the bottom bracket's y and z, the crank's length, the pedals' x, and
+   gear: crank turns per wheel turn, inverted); dash the handlebar camera */
+const BIKE_GEO = {
+  bicycle: { r: 0.34, rear: -0.52, front: 0.53, seat: { x: 0, z: -0.27, top: 0.88, yaw: 0 }, grip: [0.24, 0.98, 0.3], lean: 32, crank: { y: 0.29, z: -0.08, len: 0.17, px: 0.12, gear: 2.4 }, dash: [0, 1.08, 0.33], steer: { y: 0.68, z: 0.38, rake: 0.32 } },
+  scooter: { r: 0.25, rear: -0.62, front: 0.62, seat: { x: 0, z: -0.12, top: 0.79, yaw: 0 }, grip: [0.33, 0.99, 0.36], lean: 14, feet: [0.13, 0.33, 0.14], dash: [0, 1.12, 0.47], steer: { y: 0.6, z: 0.5, rake: 0.35 } },
+  motorbike: { r: 0.32, rear: -0.72, front: 0.74, seat: { x: 0, z: -0.24, top: 0.83, yaw: 0 }, grip: [0.36, 1.0, 0.38], lean: 20, feet: [0.2, 0.39, -0.1], dash: [0, 1.12, 0.44], steer: { y: 0.98, z: 0.52, rake: 0.32 } },
+};
+const BIKE_SEATS = Object.fromEntries(BIKES.map(k => [k, [BIKE_GEO[k].seat]]));
+/* a rod (cylinder) of radius r from a to b */
+function rod(a, b, r, mat) {
+  const A = new THREE.Vector3(...a), d = new THREE.Vector3(...b).sub(A), m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, Math.max(1e-4, d.length()), 10), mat);
+  m.position.copy(A).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); return m;
+}
+/* a bike wheel standing in the YZ plane (axle along X) at the origin: a tyre, spokes (thin for a bicycle, three wide ones for a cast
+   wheel) that show it turning, and a hub */
+function bikeWheel(r, tw, spokes, tyreM, rimM) {
+  const w = new THREE.Group(), ty = new THREE.Mesh(new THREE.TorusGeometry(r - tw, tw, 10, 40), tyreM); ty.rotation.y = Math.PI / 2; w.add(ty);
+  const n = spokes ? 8 : 3, sw = spokes ? 0.005 : 0.035;
+  for (let i = 0; i < n; i++) { const s = mk(BOX(spokes ? 0.005 : 0.03, 2 * (r - tw * 1.6), sw), rimM); s.rotation.x = i * Math.PI / n; w.add(s); }
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(spokes ? 0.025 : 0.06, spokes ? 0.025 : 0.06, spokes ? 0.1 : 0.12, 14), rimM); hub.rotation.z = Math.PI / 2; w.add(hub);
+  return w;
+}
+/* a bike's two wheels and its steering: the front wheel and every part listed in front turn together about the steering axis (raked
+   back by geo.steer.rake through y, z); updateWheels turns them (base: the wheelbase it steers with) */
+function bikeRun(g, geo, front, tw, spokes) {
+  const tyre = M('#151515', { r: 0.8 }), rim = M('#a7abb2', { r: 0.4, m: 0.6 }), list = [];
+  const ax = new THREE.Group(); ax.position.set(0, geo.steer.y, geo.steer.z); ax.rotation.x = -geo.steer.rake; g.add(ax);
+  const fpiv = new THREE.Group(); ax.add(fpiv);
+  for (const [z, isFront] of [[geo.rear, false], [geo.front, true]]) {
+    const spin = new THREE.Group(); spin.position.set(0, geo.r, z); spin.add(bikeWheel(geo.r, tw, spokes, tyre, rim));
+    if (isFront) { g.add(spin); front.push(spin); list.push({ piv: fpiv, spin, front: true }); }
+    else { const piv = new THREE.Group(); piv.position.set(0, geo.r, z); spin.position.set(0, 0, 0); piv.add(spin); g.add(piv); list.push({ piv, spin, front: false }); }
+  }
+  for (const m of front) g.add(m);
+  g.updateMatrixWorld(true);
+  for (const m of front) fpiv.attach(m);
+  return { list, r: geo.r, base: geo.front - geo.rear, max: 0.45 };
+}
+function buildBicycle(o) {
+  const G = BIKE_GEO.bicycle, g = new THREE.Group(), frame = M(o.color, { r: 0.35, m: 0.3 }), dark = M('#1d1f23', { r: 0.6, m: 0.3 }), metal = M('#a7abb2', { r: 0.35, m: 0.7 });
+  const BB = [0, G.crank.y, G.crank.z], ST = [0, 0.8, -0.24], HT = [0, 0.83, 0.33], HB = [0, G.steer.y, G.steer.z], RA = [0, G.r, G.rear], FA = [0, G.r, G.front];
+  g.add(rod(ST, HT, 0.018, frame), rod(BB, HB, 0.022, frame), rod(BB, ST, 0.02, frame), rod(HB, HT, 0.024, frame)); /* top, down and seat tubes, head tube */
+  for (const s of [-1, 1]) g.add(rod([s * 0.05, BB[1], BB[2]], [s * 0.055, RA[1], RA[2]], 0.011, frame), rod([s * 0.02, ST[1] - 0.02, ST[2]], [s * 0.055, RA[1], RA[2]], 0.01, frame)); /* chain and seat stays */
+  g.add(rod(ST, [0, G.seat.top - 0.04, G.seat.z + 0.02], 0.013, metal)); g.add(mk(BOX(0.13, 0.045, 0.26), dark, 0, G.seat.top - 0.022, G.seat.z)); /* seat post and saddle */
+  const front = [rod([0.05, HB[1] - 0.02, HB[2] + 0.01], [0.05, FA[1], FA[2]], 0.011, frame), rod([-0.05, HB[1] - 0.02, HB[2] + 0.01], [-0.05, FA[1], FA[2]], 0.011, frame), /* fork */
+    rod(HT, [0, 0.98, 0.28], 0.014, metal), rod([-G.grip[0], G.grip[1], G.grip[2]], [G.grip[0], G.grip[1], G.grip[2]], 0.012, metal), /* stem and bars */
+    rod([-G.grip[0] - 0.02, G.grip[1], G.grip[2]], [-G.grip[0] + 0.09, G.grip[1], G.grip[2]], 0.017, dark), rod([G.grip[0] + 0.02, G.grip[1], G.grip[2]], [G.grip[0] - 0.09, G.grip[1], G.grip[2]], 0.017, dark)]; /* grips */
+  const wheels = bikeRun(g, G, front, 0.018, true);
+  /* the cranks: the chainring on the right (-X), an arm each side, pedals at the ends; turned with the distance ridden (updateWheels) */
+  const crank = new THREE.Group(); crank.position.set(...BB); g.add(crank);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.008, 6, 28), metal); ring.rotation.y = Math.PI / 2; ring.position.x = -0.07; crank.add(ring);
+  for (const s of [1, -1]) { crank.add(mk(BOX(0.012, G.crank.len, 0.025), metal, s * 0.075, -s * G.crank.len / 2, 0)); crank.add(mk(BOX(0.08, 0.02, 0.06), dark, s * G.crank.px, -s * G.crank.len, 0)); } /* left arm down, right arm up at angle 0 */
+  wheels.crank = crank; wheels.gear = G.crank.gear;
+  return { root: g, wheels };
+}
+function buildScooter(o) {
+  const G = BIKE_GEO.scooter, g = new THREE.Group(), body = M(o.color, { r: 0.3, m: 0.25 }), dark = M('#1d1f23', { r: 0.6, m: 0.3 }), metal = M('#a7abb2', { r: 0.35, m: 0.7 });
+  g.add(mk(BOX(0.36, 0.05, 0.62), dark, 0, G.feet[1] - 0.025, 0.08)); /* the floorboard (feet rest on it) */
+  const rear = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.45, 8, 16), body); rear.rotation.x = Math.PI / 2; rear.scale.set(1.1, 1, 1); rear.position.set(0, 0.52, -0.45); g.add(rear); /* the rounded body over the engine */
+  g.add(mk(BOX(0.3, 0.08, 0.62), dark, 0, G.seat.top - 0.04, G.seat.z - 0.08)); /* the seat */
+  const shield = mk(BOX(0.46, 0.68, 0.05), body, 0, 0.64, 0.41); shield.rotation.x = -0.18; g.add(shield); /* the leg shield */
+  g.add(mk(new THREE.SphereGeometry(0.04, 12, 8), M('#550000', { e: 0xff2020, ei: 0.6 }), 0, 0.62, -0.88)); /* tail light */
+  const top = [0, 0.99, 0.44], front = [rod([0, G.r + 0.02, G.front - 0.03], top, 0.025, metal), /* the column */
+    mk(BOX(0.3, 0.12, 0.17), body, top[0], top[1] + 0.02, top[2]), rod([-G.grip[0], G.grip[1], G.grip[2]], [G.grip[0], G.grip[1], G.grip[2]], 0.013, metal), /* the headset and bars */
+    rod([-G.grip[0] - 0.02, G.grip[1], G.grip[2]], [-G.grip[0] + 0.09, G.grip[1], G.grip[2]], 0.019, dark), rod([G.grip[0] + 0.02, G.grip[1], G.grip[2]], [G.grip[0] - 0.09, G.grip[1], G.grip[2]], 0.019, dark),
+    mk(new THREE.SphereGeometry(0.05, 14, 10), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), 0, top[1] + 0.02, top[2] + 0.09)]; /* headlight */
+  const fender = new THREE.Mesh(new THREE.CylinderGeometry(G.r + 0.04, G.r + 0.04, 0.14, 20, 1, true, 0.2, 2.3), body); fender.rotation.z = Math.PI / 2; /* (the arc's angle a sits at height r sin a and ahead r cos a: from low at the front over the top) */ fender.position.set(0, G.r, G.front); fender.material.side = THREE.DoubleSide; front.push(fender); /* the front mudguard over the top of the wheel */
+  return { root: g, wheels: bikeRun(g, G, front, 0.05, false) };
+}
+function buildMotorbike(o) {
+  const G = BIKE_GEO.motorbike, g = new THREE.Group(), body = M(o.color, { r: 0.3, m: 0.35 }), dark = M('#1d1f23', { r: 0.6, m: 0.3 }), metal = M('#a7abb2', { r: 0.35, m: 0.7 }), engine = M('#4a4d52', { r: 0.5, m: 0.6 });
+  g.add(mk(BOX(0.3, 0.34, 0.46), engine, 0, 0.44, 0.04)); /* the engine */
+  const tank = new THREE.Mesh(new THREE.SphereGeometry(0.5, 20, 14), body); tank.scale.set(0.34, 0.24, 0.52); tank.position.set(0, 0.86, 0.18); g.add(tank);
+  g.add(mk(BOX(0.28, 0.08, 0.56), dark, 0, G.seat.top - 0.04, G.seat.z - 0.08)); /* the seat */
+  const tail = mk(BOX(0.2, 0.12, 0.34), body, 0, G.seat.top + 0.01, -0.68); tail.rotation.x = 0.18; g.add(tail);
+  g.add(mk(BOX(0.1, 0.05, 0.03), M('#550000', { e: 0xff2020, ei: 0.6 }), 0, G.seat.top + 0.02, -0.86)); /* tail light */
+  g.add(rod([0, 0.98, 0.5], [0, 0.48, -0.2], 0.03, dark)); /* the frame's spine */
+  for (const s of [-1, 1]) g.add(rod([s * 0.09, 0.44, -0.2], [s * 0.09, G.r, G.rear], 0.022, dark), rod([s * 0.12, G.feet[1], G.feet[2]], [s * (G.feet[0] + 0.06), G.feet[1], G.feet[2]], 0.012, metal)); /* swingarm, footpegs */
+  g.add(rod([-0.16, 0.3, 0.12], [-0.17, 0.46, -0.78], 0.04, metal)); /* the exhaust */
+  const front = [];
+  for (const s of [-1, 1]) front.push(rod([s * 0.09, G.r, G.front], [s * 0.09, 0.98, 0.5], 0.022, metal)); /* fork */
+  front.push(mk(BOX(0.24, 0.05, 0.1), dark, 0, 0.98, 0.49), rod([-G.grip[0], G.grip[1], G.grip[2]], [G.grip[0], G.grip[1], G.grip[2]], 0.012, metal), /* top clamp, bars */
+    rod([-G.grip[0] - 0.02, G.grip[1], G.grip[2]], [-G.grip[0] + 0.1, G.grip[1], G.grip[2]], 0.02, dark), rod([G.grip[0] + 0.02, G.grip[1], G.grip[2]], [G.grip[0] - 0.1, G.grip[1], G.grip[2]], 0.02, dark),
+    mk(new THREE.SphereGeometry(0.085, 16, 12), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), 0, 0.88, 0.62)); /* headlight */
+  const fender = new THREE.Mesh(new THREE.CylinderGeometry(G.r + 0.03, G.r + 0.03, 0.12, 20, 1, true, 0.5, 1.9), body); fender.rotation.z = Math.PI / 2; fender.position.set(0, G.r, G.front); fender.material.side = THREE.DoubleSide; front.push(fender);
+  return { root: g, wheels: bikeRun(g, G, front, 0.055, false) };
+}
 const BUILD = {
   mark: o => {
     const g = new THREE.Group(), c = document.createElement('canvas'); c.width = c.height = 128;
@@ -1392,16 +1625,17 @@ const BUILD = {
     return { root: g };
   },
   car: o => {
-    const g = new THREE.Group(), body = M(o.color, { r: 0.35, m: 0.3 }), conv = !!o.opts.convertible;
+    const g = new THREE.Group(), body = M(o.color, { r: 0.35, m: 0.3 }), conv = carBody(o) === 'convertible', C = conv ? CAR_CABIN : cabinOf(o), lift = C.lift || 0;
     /* one body for both: bonnet and boot (door line y 0.93) with a cabin between them (doors, a dashboard, two front seats, a steering
        wheel, door mirrors); the convertible is open on top behind a raked windscreen, the closed car has a roof on pillars, glass all
        round, a rear bench and a cabin sealed underneath (a camera inside sees a surface or a window in every direction). A closed car
        is drawn many times in a street, so its parts are merged into one mesh per material */
     const dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), seat = conv ? M('#e6dfcd', { r: 0.8 }) : M('#9b958a', { r: 0.85 });
-    const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : -1.38, top = conv ? 0.7 : CAR_CABIN.seat, wheel = conv ? CAR_WHEEL : CLOSED_WHEEL;
+    const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : C.boot ?? -1.38, top = conv ? 0.7 : C.seat, wheel = conv ? CAR_WHEEL : closedWheel(C);
     const merge = new Map(); /* closed: material -> geometries, baked into one mesh each at the end */
     let glass = null;
     const put = (geo, mat, x, y, z, rx = 0) => { /* rotates and moves the geometry it is given: relies on BOX() returning a new one each call */
+      y += lift;
       if (conv) { const m = mk(geo, mat, x, y, z); m.rotation.x = rx; g.add(m); return; }
       if (rx) geo.rotateX(rx);
       geo.translate(x, y, z); if (!merge.has(mat)) merge.set(mat, []); merge.get(mat).push(geo);
@@ -1418,14 +1652,15 @@ const BUILD = {
       put(BOX(1.52, 0.04, 0.38), dark, 0, 0.9, -0.8); put(BOX(1.6, 0.06, 0.12), body, 0, 0.96, -1.0);
     } else { /* closed: the cabin floor is low (top 0.10) so a driver's feet reach it; its sides, the footwell's front and the rear wheel arches close it off from the road */
       put(BOX(1.52, 0.04, 2.2), dark, 0, 0.08, -0.48); /* floor (z -1.58 to 0.62), under the rear bench too */
+      if (C.load) { put(BOX(1.52, 0.04, -1.58 - back), dark, 0, 0.08, (back - 1.58) / 2); put(BOX(1.3, 0.16, 4.1), dark, 0, 0.24 - lift, 0); } /* the SUV's load floor to the tailgate, and a dark underside the lifted body stands on */
       for (const s of [-1, 1]) { put(BOX(0.14, 0.17, 1.9), body, s * 0.83, 0.225, 0); put(BOX(0.04, 0.1, 1.57), dark, s * 0.75, 0.1, -0.165); } /* the doors' sills (bottom 0.14, between the wheels) and a dark strip under them down to the floor */
       put(BOX(1.52, 0.56, 0.04), dark, 0, 0.34, 0.62); /* the footwell's front wall */
       put(BOX(1.52, 0.34, 0.48), dark, 0, 0.79, 0.54); put(BOX(0.42, 0.07, 0.18), dark, wheel.x, 0.985, 0.4); /* dashboard (top 0.96, z 0.30 to 0.78) and instrument hood */
       for (const s of [-1, 1]) { put(BOX(0.14, 0.47, 0.82), dark, s * 0.69, 0.545, -1.34); put(BOX(0.14, 0.27, 0.02), dark, s * 0.69, 0.195, -0.94); put(BOX(0.02, 0.6, front - back), dark, s * 0.755, 0.62, (front + back) / 2); } /* rear wheel arches (their tops are armrests by the bench; a plate closes them below) and door panels */
-      put(BOX(1.52, 0.02, 0.19), dark, 0, 0.94, -1.475); /* the parcel shelf under the rear window */
-      for (const x of [-0.4, 0.4]) put(BOX(0.26, 0.2, 0.1), seat, x, 1.21, -0.57); /* headrests: inner edges at |x| 0.27, clear of the middle */
+      if (!C.load) put(BOX(1.52, 0.02, 0.19), dark, 0, 0.94, -1.475); /* the parcel shelf under the rear window */
+      for (const x of [-0.4, 0.4]) put(BOX(0.26, 0.2, 0.1), seat, x, top + 0.73, -0.57); /* headrests: inner edges at |x| 0.27, clear of the middle */
       put(BOX(1.24, 0.21, 0.33), dark, 0, 0.205, -1.085); put(BOX(1.24, 0.17, 0.33), seat, 0, 0.395, -1.085); put(BOX(1.52, 0.74, 0.13), seat, 0, 0.68, -1.315); /* the rear bench on a dark base (cushion top 0.48) and its back (top 1.05) */
-      const C = CAR_CABIN, b = [[-C.beltX, C.belt, C.front], [C.beltX, C.belt, C.front], [C.beltX, C.belt, C.back], [-C.beltX, C.belt, C.back]], t = [[-C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofBack], [-C.roofX, C.roof, C.roofBack]];
+      const b = [[-C.beltX, C.belt, C.front], [C.beltX, C.belt, C.front], [C.beltX, C.belt, C.back], [-C.beltX, C.belt, C.back]], t = [[-C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofFront], [C.roofX, C.roof, C.roofBack], [-C.roofX, C.roof, C.roofBack]];
       const pillar = (a, c, w, d) => { /* a bar from a up to c, w wide across the car and d deep; a sloping bar is cut short so its top corner stays inside the roof panel */
         const A = new THREE.Vector3(...a), dir = new THREE.Vector3(...c).sub(A), cos = dir.y / dir.length(), sin = Math.sqrt(1 - cos * cos);
         dir.setLength(dir.length() - Math.max(0, (d / 2 * sin - 0.02) / cos));
@@ -1438,9 +1673,10 @@ const BUILD = {
       for (const s of [-1, 1]) pillar([s * C.beltX, C.belt, -0.55], [s * C.roofX, C.roof, -0.55], 0.06, 0.08); /* B pillars, behind the front seats */
       put(BOX(2 * C.roofX + 0.04, C.roofTop - C.roof - 0.01, C.roofFront - C.roofBack + 0.04), body, 0, (C.roofTop + C.roof + 0.01) / 2, (C.roofFront + C.roofBack) / 2); /* the roof panel */
       put(BOX(2 * C.roofX + 0.01, 0.01, C.roofFront - C.roofBack + 0.02), M('#cfcac0', { r: 0.95 }), 0, C.roof + 0.005, (C.roofFront + C.roofBack) / 2); /* the roof lining: its underside is C.roof */
+      if (C.load) for (const s of [-1, 1]) put(BOX(0.05, 0.05, 1.7), trim, s * 0.68, C.roofTop + 0.035, (C.roofFront + C.roofBack) / 2); /* the SUV's roof rails */
       /* the glass: windscreen, side windows and rear window as one see-through band of four panes from the belt line to the roof */
-      const pos = [], quad = (p0, p1, p2, p3) => pos.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3), lo = v => [v[0], v[1] - 0.005, v[2]];
-      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; quad(lo(b[i]), lo(b[j]), t[j], t[i]); }
+      const pos = [], quad = (p0, p1, p2, p3) => pos.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3), lo = v => [v[0], v[1] - 0.005 + lift, v[2]], up = v => [v[0], v[1] + lift, v[2]];
+      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; quad(lo(b[i]), lo(b[j]), up(t[j]), up(t[i])); }
       const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); gg.computeVertexNormals();
       const gm = M('#a9c0d6', { r: 0.05, m: 0.1 }); gm.transparent = true; gm.opacity = GLASS_OPACITY; gm.depthWrite = false; gm.side = THREE.DoubleSide;
       glass = new THREE.Mesh(gg, gm); glass.userData.noShadow = true; seeThrough(glass); g.add(glass);
@@ -1454,25 +1690,27 @@ const BUILD = {
       g.add(ws);
     }
     for (const [mat, geos] of merge) g.add(new THREE.Mesh(mergeGeometries(geos), mat));
-    const sw = new THREE.Group(); sw.position.set(wheel.x, wheel.y, wheel.z); sw.rotation.x = wheel.tilt; /* the steering wheel faces the driver, its top tipped forward; its column runs down into the instrument hood */
+    const sw = new THREE.Group(); sw.position.set(wheel.x, wheel.y + lift, wheel.z); sw.rotation.x = wheel.tilt; /* the steering wheel faces the driver, its top tipped forward; its column runs down into the instrument hood */
     const steer = mk(new THREE.TorusGeometry(wheel.r, 0.022, 10, 32), dark); sw.add(steer);
     sw.add(mk(BOX(2 * wheel.r, 0.03, 0.015), dark), mk(BOX(0.03, wheel.r, 0.015), dark, 0, -wheel.r / 2, 0));
     const col = mk(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 10), dark, 0, 0, 0.08); col.rotation.x = Math.PI / 2; sw.add(col);
     g.add(sw);
-    const list = addWheels(g, [-0.84, 0.84], [-1.35, 1.35], 0.36);
-    for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78, -2.16)); }
+    const wr = C.wheelR || 0.36, wx = C.wheelX || 0.84, list = addWheels(g, [-wx, wx], [-1.35, 1.35], wr);
+    for (const x of [-0.62, 0.62]) { g.add(mk(BOX(0.38, 0.14, 0.05), M('#ffffff', { e: 0xfff4d0, ei: 0.8 }), x, 0.74 + lift, 2.16)); g.add(mk(BOX(0.38, 0.12, 0.05), M('#550000', { e: 0xff2020, ei: 0.6 }), x, 0.78 + lift, -2.16)); }
     let lights = null;
     if (o.opts.police) { /* a slim roof light bar: a dark base and two lamp halves with a small gap, red on the left and blue on the right */
       const bar = new THREE.Group(), dk = '#15171a', frame = CAR_SCREEN.top();
-      bar.position.set(0, conv ? frame.y + 0.07 : CAR_CABIN.roofTop + 0.02, conv ? frame.z : -0.4); /* closed: the base sits on the roof panel; convertible: on two short posts on the windscreen frame's top edge */
+      bar.position.set(0, conv ? frame.y + 0.07 : C.roofTop + lift + 0.02, conv ? frame.z : -0.4); /* closed: the base sits on the roof panel; convertible: on two short posts on the windscreen frame's top edge */
       if (conv) for (const x of [-0.45, 0.45]) bar.add(mk(BOX(0.04, 0.05, 0.05), M(dk, { r: 0.5, m: 0.3 }), x, -0.045, 0));
       bar.add(mk(BOX(1.15, 0.04, 0.3), M(dk, { r: 0.5, m: 0.4 }), 0, 0, 0)); bar.add(mk(BOX(0.08, 0.13, 0.28), M(dk, { r: 0.5, m: 0.3 }), 0, 0.04, 0)); /* base and a centre block between the lamps */
       lights = [[-1, '#ff1010', '#200404'], [1, '#1040ff', '#04081f']].map(([s, c, d]) => { const lamp = mk(BOX(0.535, 0.11, 0.26), M(d, { r: 0.4, e: c, ei: POLICE_OFF }), s * 0.3075, 0.075, 0); bar.add(lamp); return lamp; }); /* near-black lens, pure glow: it stays saturated after tone mapping */
       g.add(bar);
     }
-    return { root: g, wheels: { list, r: 0.36 }, lights, steer, glass: glass ? [glass] : null };
+    return { root: g, wheels: { list, r: wr }, lights, steer, glass: glass ? [glass] : null };
   },
-  van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights */
+  van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights (the bus and the truck are kinds of van: VEHICLE_KINDS) */
+    if (vehicleKind(o) === 'bus') return buildBus(o);
+    if (vehicleKind(o) === 'truck') return buildTruck(o);
     const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 });
     g.add(mk(BOX(1.8, 0.4, 5.4), dark, 0, 0.45, 0)); /* the dark underside the wheels sit in */
     g.add(mk(BOX(2.0, 1.85, 3.4), body, 0, 1.575, -1.1)); /* cargo box */
@@ -1488,6 +1726,7 @@ const BUILD = {
     g.add(mk(BOX(0.03, 1.7, 0.02), dark, 0, 1.55, -2.805)); /* rear door seam */
     return { root: g, wheels: { list: addWheels(g, [-0.9, 0.9], [-1.7, 1.7], 0.42), r: 0.42 } };
   },
+  bicycle: buildBicycle, scooter: buildScooter, motorbike: buildMotorbike,
   trafficlight: o => { /* pole and a three-lamp head facing +Z; opts.light is the lamp that glows */
     const g = new THREE.Group(), m = M(o.color, { r: 0.5, m: 0.5 }), lit = ['red', 'amber', 'green'].includes(o.opts.light) ? o.opts.light : 'red';
     g.add(mk(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 20), m, 0, 0.04, 0)); g.add(mk(new THREE.CylinderGeometry(0.06, 0.08, 3.65, 14), m, 0, 1.825, 0));
@@ -1795,6 +2034,9 @@ const POSES = {
   look: { label: 'Look around', anim: true, cadence: 0.25, f: ph => ({ neck: [-4, 55 * Math.sin(ph), 0], spine: [2, 14 * Math.sin(ph), 0] }) },
   /* at the wheel: legs as Sit, sitting nearly upright, both hands on the rim at a quarter to three (the convertible's wheel is CAR_WHEEL) */
   drive: { label: 'Drive', seat: true, f: () => ({ spine: [6, 0, 0], neck: [-4, 0, 0], lHip: [88, 4], rHip: [88, 4], lKnee: 88, rKnee: 88, lSh: [35, -6], rSh: [35, -6], lEl: [61], rEl: [61] }) },
+  /* on a bike (seat: true): the legs and arms reach the pedals or footrests and the grips of the bike they sit on (ridePose), the pelvis
+     held on the saddle; off a bike it is a plain seated pose */
+  ride: { label: 'Ride', seat: true, ride: true, f: () => ({ spine: [8, 0, 0], lHip: [80, 4], rHip: [80, 4], lKnee: 80, rKnee: 80, lSh: [40, 8], rSh: [40, 8], lEl: [30], rEl: [30] }) },
   /* a flinch: knees bent, folded forward, forearms over the head */
   duck: { label: 'Duck', f: () => ({ spine: [36, 0, 0], neck: [10, 0, 0], lHip: [52, 6], rHip: [52, 6], lKnee: 62, rKnee: 62, lSh: [136, -5], rSh: [136, -5], lEl: [108, -24], rEl: [108, -24] }) },
   /* filming: the right hand holds a phone up at eye height, an arm's length in front of the face */
@@ -2212,6 +2454,7 @@ const gaitShapeOf = P => P.gaitShape || (P.gaitShape = shapeOf({ H: P.H, hip: P.
    distance walked and the feet planted in the world; standing still (no path), on the spot at the Action speed. Hardly moving, it
    fades into its rest pose (Walk on phone keeps the phone up) */
 function poseValues(def, P, o, t, info) {
+  if (def.ride) { const r = ridePose(P, o, t); if (r) return fullPose(r); }
   if (!def.gait) return fullPose(def.f(t * (def.cadence || 1) * (o.opts.speed || 1) * Math.PI * 2));
   const sh = gaitShapeOf(P), rest = fullPose(def.rest ? def.rest() : {});
   let phase, speed, feet = null;
@@ -2221,6 +2464,42 @@ function poseValues(def, P, o, t, info) {
   const g = gaitPose(kind, phase, speed, sh, { rest, feet });
   P.gaitLast = { phase, stride: g.info.stride, speed, planted: { l: !!g.info.planted.l, r: !!g.info.planted.r } };
   return fullPose(def.f(phase, g.pose, g.info, t * (o.opts.speed || 1) * Math.PI * 2));
+}
+/* two bones in the side plane (z forward, y up) from a joint to a target dz, dy away: lengths a then b, the middle joint bent forward (a
+   knee) or back (an elbow). Gives the first bone's angle from straight down (forward +) and the middle joint's bend, in degrees; a
+   target out of reach is pointed at with the limb straight */
+function reach2(dz, dy, a, b, fwd) {
+  const d = clamp(Math.hypot(dz, dy), 1e-4, (a + b) * 0.9995), al = Math.atan2(dz, -dy);
+  const be = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1)), ga = Math.acos(clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1));
+  return [(fwd ? al + be : al - be) * R2D, (Math.PI - ga) * R2D];
+}
+/* the Ride pose on the bike a person sits on: the pelvis held on the saddle (gait 1 with the body's height: no lowest-sole rule), leaning
+   forward by the bike's lean, the head lifted to look ahead; each foot on its pedal or footrest and each hand on its grip, solved with
+   two bones in the side plane from the rig's own lengths (buildPerson: thigh and shin 0.245 H, upper arm 0.165 H, forearm to the
+   hand's middle 0.18 H). The bicycle's pedals go round with its cranks (crankAngle), so the legs pedal as it rolls and rest when it
+   stops. Riders are placed by sitPerson (the root at the saddle top less 0.21 H), the bike's size and theirs counted. null: not on a bike */
+function ridePose(P, o, t) {
+  const bike = getObj(o.opts.seated); if (!isBike(bike)) return null;
+  const G = BIKE_GEO[bike.type], H = P.H, B = BODY_SHAPE[bodyOf(o)], seat = G.seat;
+  const k = shownObj(bike, t).s[1] / Math.max(1e-3, evalObj(o, t).s[1]); /* bike metres in the rider's own units */
+  const rel = q => [(q[0]) * k, (q[1] - seat.top) * k + 0.21 * H, (q[2] - seat.z) * k]; /* a bike point, from the rider's root */
+  const pel = 0.27 * H, s = G.lean, sr = s * D2R, out = { body: [0, pel, 0], gait: 1, pelvis: [0, 0, 0], spine: [s, 0, 0], neck: [-s * 0.8, 0, 0] };
+  const Lt = 0.245 * H, Ls = 0.245 * H, hipY = pel - 0.01 * H;
+  let feet;
+  if (G.crank) { const c = G.crank, a = crankAngle(bike, t); feet = [1, -1].map(sd => { const th = a + (sd > 0 ? 0 : Math.PI); return [sd * c.px, c.y - c.len * Math.cos(th), c.z - c.len * Math.sin(th)]; }); }
+  else feet = [1, -1].map(sd => [sd * G.feet[0], G.feet[1], G.feet[2]]);
+  feet.forEach((f, i) => { /* the ball of the foot on the pedal: the ankle a little above it and behind */
+    const q = rel(f), dz = q[2] - 0.07 * H, dy = q[1] + 0.03 * H - hipY, side = i ? 'r' : 'l';
+    const [h, kn] = reach2(dz, dy, Lt, Ls, true), abd = Math.atan2(Math.abs(q[0]) - B.hip * H, Math.hypot(dz, dy)) * R2D;
+    out[side + 'Hip'] = [h, abd]; out[side + 'Knee'] = kn;
+  });
+  const Lu = 0.165 * H, Lf = 0.18 * H, shY = pel + 0.03 * H + 0.255 * H * Math.cos(sr), shZ = 0.255 * H * Math.sin(sr);
+  [1, -1].forEach((sd, i) => {
+    const q = rel([sd * G.grip[0], G.grip[1], G.grip[2]]), dz = q[2] - shZ, dy = q[1] - shY, side = i ? 'r' : 'l';
+    const [u, el] = reach2(dz, dy, Lu, Lf, false), abd = Math.atan2(Math.abs(q[0]) - B.sh * H, Math.hypot(dz, dy)) * R2D;
+    out[side + 'Sh'] = [u + s, abd, 0]; out[side + 'El'] = [el];
+  });
+  return out;
 }
 /* ---- eyeline: where a person looks (o.opts.lookAt = 'camera' | another object's id) ---- */
 const _lookV = new THREE.Vector3();
@@ -2312,7 +2591,7 @@ function syncScene(prune = true) {
   for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
   for (const o of state.objects) {
     let v = views.get(o.id);
-    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light, o.type === 'road' ? roadLen(o) : 0, o.type === 'kit' ? kitSig(kitOf(o)) : 0]);
+    const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light, o.opts.kind, o.type === 'road' ? roadLen(o) : 0, o.type === 'kit' ? kitSig(kitOf(o)) : 0]);
     if (!v) { const g = new THREE.Group(); g.userData.objId = o.id; g.rotation.order = 'YXZ'; scene.add(g); v = { group: g, sig: null }; views.set(o.id, v); }
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
@@ -2354,16 +2633,23 @@ function applyAll(t, lean = false) { /* lean: no wheels or lamps (the assistant'
   shotCam.aspect = arOf(state.settings.aspect); shotCam.filmGauge = 36; shotCam.setFocalLength(camState.f);
   skyDome.setTime(t); /* cloud drift follows shot time, so every render of a frame shows the same clouds */
 }
-/* the wheels roll with the distance driven; the front ones steer into a curve (how fast the heading changes per metre) */
+/* the wheels roll with the distance driven; the front ones steer into a curve (how fast the heading changes per metre; base is the
+   wheelbase, a car's 2.7 m, and max the most they turn). A bicycle's cranks turn with the wheels, geared (crankAngle) */
 function updateWheels(v, o, t, info) {
   const w = v.wheels; let steer = 0;
   if (info.moving) {
     const a = travelYaw(o, t - 0.12), l = travelYaw(o, t + 0.12), tc = x => clamp(x, 0, lastT());
     const p1 = evalLocal(o, tc(t - 0.12)).p, p2 = evalLocal(o, tc(t + 0.12)).p, u = Math.hypot(p2[0] - p1[0], p2[2] - p1[2]);
-    if (a != null && l != null && u > 0.02) { let d = l - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; steer = clamp(Math.atan(2.7 * d / u), -0.6, 0.6); }
+    if (a != null && l != null && u > 0.02) { let d = l - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; steer = clamp(Math.atan((w.base || 2.7) * d / u), -(w.max || 0.6), w.max || 0.6); }
   }
   const spin = info.dist != null ? info.dist / w.r : 0;
   for (const x of w.list) { x.spin.rotation.x = spin; if (x.front) x.piv.rotation.y = steer; }
+  if (w.crank) w.crank.rotation.x = spin / w.gear;
+}
+/* a bicycle's crank angle at time t (radians; 0 has the left pedal at the bottom): its wheels' turn, geared down */
+function crankAngle(bike, t) {
+  const m = personMotion(bike, t), G = BIKE_GEO.bicycle;
+  return m.dist != null ? m.dist / G.r / G.crank.gear : 0;
 }
 /* the police bar: which lamp is lit (0 left and red, 1 right and blue), four times a second, read from shot time and never from the clock */
 const POLICE_ON = 1.3, POLICE_OFF = 0.2; /* emissive intensity of the lit and the resting lamp */
@@ -3099,7 +3385,7 @@ function mountHidden(cam) {
   if (c.mountSpot === 'eyes' && v.person) {
     const P = v.person, s = Math.max(Math.abs(v.group.scale.x), Math.abs(v.group.scale.y), Math.abs(v.group.scale.z));
     if (_lens.distanceTo(P.head.getWorldPosition(_headW)) <= HEAD_NEAR * P.H * s) P.neck.traverse(x => { if (x.isMesh) out.push(x); });
-  } else if (c.mountSpot === 'dash' && m.type === 'van') { /* only the van's glass is opaque today: a future vehicle with opaque glass needs the same userData.windscreen tag (and its own cab test) */
+  } else if (c.mountSpot === 'dash' && vehicleKind(m) === 'van') { /* only the van's glass is opaque today: a future vehicle with opaque glass needs the same userData.windscreen tag (and its own cab test) */
     v.group.updateWorldMatrix(true, false);
     if (inVanCab(v.group.worldToLocal(_lens))) v.group.traverse(x => { if (x.isMesh && x.userData.windscreen) out.push(x); });
   }
@@ -4272,8 +4558,8 @@ function buildAddPanel() {
   const fm = findModel();
   if (fm) area.append(h('div', { class: 'addgrid fmOpen' }, h('button', { id: 'bFindModel', class: 'tile big' + (fm.isOpen() ? ' on' : ''), 'aria-expanded': String(fm.isOpen()), 'aria-controls': 'findModel', title: 'Search thousands of free 3D models (from Poly Pizza) and add one to the scene', onclick: () => fm.toggle() },
     h('span', { html: '<svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20"/></svg>' }), 'Find a model')));
-  const cats = { People: [], Shapes: [], Props: [], Import: [], Blocking: [] };
-  for (const [k, c] of Object.entries(CATALOG)) cats[c.cat].push(k);
+  const cats = { People: [], Shapes: [], Props: [], Bikes: [], Import: [], Blocking: [] };
+  for (const [k, c] of Object.entries(CATALOG)) if (!c.noTile) cats[c.cat].push(k);
   area.append(h('div', { class: 'addgrid' },
     ...Object.entries(BODIES).map(([k, b]) => dndTile(h('button', { class: 'tile', 'data-body': k, title: 'Add a ' + b.label.toLowerCase() + ': click, then click where they stand, or drag it onto the view', onclick: () => addPerson(k) }, h('span', { html: svgI(k === 'man' ? 'person' : k) }), b.label), () => addPerson(k))),
     dndTile(h('button', { class: 'tile big', title: 'Floor mark (like tape on set). Not visible in the shot. Click, or drag it onto the view.', onclick: () => addObject('mark', null, true) }, h('span', { html: svgI('mark') }), 'Add floor mark'), () => addObject('mark', null, true))));
@@ -4306,10 +4592,11 @@ function buildAddPanel() {
   projectTilesSig = projectTilesNow();
   if (own.length || pp.length) area.append(h('div', { class: 'addcat' }, 'This project'), h('div', { class: 'addgrid' }, own.map(ownTile), pp.map(pizzaTile)));
   if (lib.length) area.append(h('div', { class: 'addcat' }, 'My models'), h('div', { class: 'addgrid' }, lib.map(k => kitTile(k, true))));
-  for (const cat of ['Props', 'Shapes']) {
+  for (const cat of ['Props', 'Bikes', 'Shapes']) {
     const fewer = cat === 'Shapes' && simple && !getPref('moreShapes', false);
     const list = fewer ? cats[cat].filter(k => SIMPLE_SHAPES.includes(k)) : cats[cat];
-    const grid = h('div', { class: 'addgrid' }, list.map(k => dndTile(h('button', { class: 'tile', title: 'Add ' + CATALOG[k].label.toLowerCase() + ': click, then click where it goes, or drag it onto the view', onclick: () => addObject(k, null, true) }, h('span', { html: svgI(k) }), CATALOG[k].label), () => addObject(k, null, true))));
+    const tip = k => k === 'car' ? 'Add a vehicle (a car, van, bus, truck…: pick its kind in its settings)' : 'Add ' + CATALOG[k].label.toLowerCase();
+    const grid = h('div', { class: 'addgrid' }, list.map(k => dndTile(h('button', { class: 'tile', title: tip(k) + ': click, then click where it goes, or drag it onto the view', onclick: () => addObject(k, null, true) }, h('span', { html: svgI(k) }), CATALOG[k].tile || CATALOG[k].label), () => addObject(k, null, true))));
     if (cat === 'Shapes' && simple) grid.append(h('button', { class: 'tile more', title: fewer ? 'Show every shape' : 'Show fewer shapes', onclick: () => { setPref('moreShapes', fewer); buildAddPanel(); } },
       h('span', { html: fewer ? '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>' }), fewer ? 'More shapes' : 'Fewer'));
     area.append(h('div', { class: 'addcat' }, cat), grid);
@@ -4322,7 +4609,7 @@ function buildAddPanel() {
 }
 /* the Items list sorts objects under these headings, in this order (empty ones are not shown) */
 const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Custom models', 'Floor marks', 'Imported'];
-const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
+const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', bicycle: 'Vehicles', scooter: 'Vehicles', motorbike: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
 const KIT_OL = { Furniture: 'Furniture', Vehicles: 'Vehicles', Nature: 'Nature', Buildings: 'Buildings', Shapes: 'Shapes' };
 const olCat = o => o.type === 'kit' ? KIT_OL[(kitOf(o) || {}).cat] || 'Custom models' : OL_TYPE[o.type] || 'Shapes';
 function iconFor(o) { return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : o.type); }
@@ -4799,10 +5086,10 @@ function propsCamera(p) {
       const spot = rider && c.mountSpot, rs = rider && !spot && mountSpotFor(rider), nm = rider ? rider.name : '';
       const word = !rider ? 'Put the camera on a person for their point of view, or on a car for a dashcam view.'
         : spot === 'eyes' ? `The camera sits at ${nm}'s eyes and sees what they see. You can still turn it to look around.`
-        : spot === 'dash' ? `The camera sits on ${nm}'s dashboard, looking out through the windscreen. You can still turn it to look around.`
+        : spot === 'dash' ? (isBike(rider) ? `The camera sits on ${nm}'s handlebars, looking ahead.` : `The camera sits on ${nm}'s dashboard, looking out through the windscreen.`) + ' You can still turn it to look around.'
         : spot === 'top' ? `The camera sits on top of ${nm}. You can still turn it to look around.`
         : `The camera rides along with ${nm} from where it was placed.`;
-      const move = rs ? h('div', { class: 'btns' }, h('button', { onclick: () => mountCamera(rider.id) }, rs.spot === 'eyes' ? 'Put it at their eyes' : rs.spot === 'dash' ? 'Put it on the dashboard' : 'Put it on top')) : null;
+      const move = rs ? h('div', { class: 'btns' }, h('button', { onclick: () => mountCamera(rider.id) }, rs.spot === 'eyes' ? 'Put it at their eyes' : rs.spot === 'dash' ? 'Put it on the ' + dashName(rider) : 'Put it on top')) : null;
       msec = sec('Mount', mountSel, h('p', { class: rider && !spot ? 'note keep' : 'note' }, word), move); /* an old ride's line stays in view: it says what the camera is doing and goes with the button */
     }
     if (c.mount) msec.dataset.inuse = '1';
@@ -4831,7 +5118,7 @@ function propsCamera(p) {
     lensSec.dataset.role = 'lens'; p.append(lensSec);
     const rider = onSpot() ? mountObj() : null; /* on a spot the rig is the movement: one line in view in place of Natural motion */
     if (!still) p.append(sec('Steadiness',
-      rider ? h('p', { class: 'note keep' }, 'Mounted: the camera moves with ' + (rider.type === 'person' ? 'them' : rider.type === 'car' || rider.type === 'van' ? 'the ' + rider.type : 'it') + '.')
+      rider ? h('p', { class: 'note keep' }, 'Mounted: the camera moves with ' + (rider.type === 'person' ? 'them' : isVehicle(rider) ? 'the ' + vehicleWord(rider) : 'it') + '.')
         : slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
       h('p', { class: 'note' }, rider ? 'Handheld: the slow sway of a camera on the shoulder.' : 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
@@ -4930,7 +5217,7 @@ function propsObject(p, o) {
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
-  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
+  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
     o.locked ? h('div', { class: 'lockline' }, h('span', { html: svgI('lock') }), 'Locked: it will not move when dragged. ', h('button', { onclick: () => lockObjs([o], false) }, 'Unlock')) : null,
     o.grp ? h('div', { class: 'note' }, 'Part of ' + groupName(o.grp) + '. ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(o.id); } }, 'Select the whole group')) : null);
   p.append(head);
@@ -4957,13 +5244,13 @@ function propsObject(p, o) {
       h('div', { class: 'posehead' }, 'Moves'),
       h('div', { class: 'posegrid' }, [[null, 'In place'], ...PERSON_MOVES.map(m => [m, POSES[m].label])].map(([m, label]) => tile(comboKey(m, sp.pose), label, sp.move === m, false))),
       h('div', { class: 'posehead' }, 'Poses'),
-      h('div', { class: 'posegrid' }, POSE_KEYS.map(k => tile(arrived && !moveOk(k) ? k : comboKey(sp.move, k), POSES[k].label, sp.pose === k, !!sp.move && k !== 'stand' && !moveOk(k) && !arrived))));
+      h('div', { class: 'posegrid' }, POSE_KEYS.filter(k => k !== 'ride' || sp.pose === k || isBike(getObj(o.opts.seated))).map(k => tile(arrived && !moveOk(k) ? k : comboKey(sp.move, k), POSES[k].label, sp.pose === k, !!sp.move && k !== 'stand' && !moveOk(k) && !arrived))));
     const def = POSES[cur] || POSES.stand;
     p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
       def.anim && !(def.loco && o.keys.length > 1 && !(def.combo && (POSES[def.combo[1]] || {}).anim)) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
       still ? null : h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
       def.loco && !still ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
-      isSeated(o) ? h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (cur === 'drive' && (getObj(o.opts.seated) || {}).type === 'car' ? 'Driving ' : 'Sitting on ') + ((getObj(o.opts.seated) || {}).name || 'a seat') + '. Drag them away to stand.')) : null));
+      isSeated(o) ? (() => { const st = getObj(o.opts.seated), bk = isBike(st); return h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), bk ? 'Get off' : 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (bk ? 'Riding ' : cur === 'drive' && carriesRiders(st) ? 'Driving ' : 'Sitting on ') + ((st || {}).name || 'a seat') + '. Drag them away to ' + (bk ? 'get off.' : 'stand.'))); })() : null));
     if (o.acts && !still) {
       const rows = o.acts.map(a => {
         const s = h('select', null, Object.entries(POSES).filter(([k, d]) => !d.combo || k === a.pose).map(([k, d]) => h('option', { value: k }, d.label))); /* (a move with a pose: only the one it is) */
@@ -5027,10 +5314,11 @@ function propsObject(p, o) {
     p.append(sec('Custom model', h('p', { class: 'note', style: 'margin:0 0 8px' }, kit ? kit.parts.length + ' parts, ' + kitSizeText(kit) + (kitInLibrary(kit) ? '. In My models.' : '. Only in this project.') : 'Its recipe is missing from this project.'),
       kit && !kitInLibrary(kit) ? h('div', { class: 'btns' }, h('button', { onclick: () => { addKitToLibrary(kit); propsDirty = true; } }, 'Add this to the main objects library')) : null));
   } else if (o.type !== 'model') {
-    p.append(sec('Appearance', colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
+    p.append(sec('Appearance', vehicleKind(o) ? selectRow('Kind', Object.entries(VEHICLE_KINDS).map(([k, v]) => [k, v.label]), () => vehicleKind(o), v => setVehicleKind(o, v)) : null,
+      colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
-      o.type === 'car' ? check('Convertible (open top)', () => !!o.opts.convertible, v => { const was = seatsOf(o); reseatSpot(o, () => { o.opts.convertible = v; o.opts.cockpit = 1; }); reseatRiders(o, was); rebuild(); propsDirty = true; }) : null, /* cockpit: the seats are the low ones (normalizeProject flags every car on load; this keeps it so) */
-      o.type === 'car' ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
+      /* lights on another car body: Advanced (or when a file already has them, a police convertible) */
+      o.type === 'car' && vehicleKind(o) !== 'police' && (!simple || o.opts.police) ? check('Police lights', () => !!o.opts.police, v => { o.opts.police = v; rebuild(); propsDirty = true; }) : null));
   }
   // ---- placement
   const grounded = isGrounded(o);
@@ -5640,7 +5928,7 @@ function mountCamera(id) {
   const o = getObj(id), m = mountOnSpot(o); if (!m) return false;
   const { sp, had } = m;
   changed(true, true);
-  toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s dashboard` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
+  toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s ${dashName(o)}` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
   return true;
 }
 /* the state part of mountCamera (no undo step, no message), shared with the assistant's mount_camera: null when o is not mountable;
@@ -6189,9 +6477,12 @@ const SEATS = {
   bed: [{ x: 0.7, z: 0.3, top: 0.57, yaw: 90 }, { x: -0.7, z: 0.3, top: 0.57, yaw: -90 }],
 };
 /* a car has two front seats: the convertible's, and the closed car's lower ones (under its roof) */
-const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 0.7, yaw: 0 }, { x: -0.4, z: -0.28, top: 0.7, yaw: 0 }]; /* down in the cockpit (they were 1.1 on the old flat deck: COCKPIT_DROP in project.js) */
+const CAR_SEATS = [{ x: 0.4, z: -0.28, top: 0.7, yaw: 0 }, { x: -0.4, z: -0.28, top: 0.7, yaw: 0, drive: true }]; /* down in the cockpit (they were 1.1 on the old flat deck: COCKPIT_DROP in project.js) */
 const CLOSED_SEATS = CAR_SEATS.map(s => ({ ...s, top: CAR_CABIN.seat }));
-const seatsOf = o => o.type === 'car' ? (o.opts.convertible ? CAR_SEATS : CLOSED_SEATS) : SEATS[o.type] || [];
+/* every vehicle kind's seats (drive: the driver's, where the Drive pose holds the wheel; the van has none), and each bike's saddle */
+const VEHICLE_SEATS = { sedan: CLOSED_SEATS, police: CLOSED_SEATS, convertible: CAR_SEATS, coupe: CLOSED_SEATS.map(s => ({ ...s, top: COUPE_CABIN.seat })), suv: CLOSED_SEATS.map(s => ({ ...s, top: s.top + SUV_CABIN.lift })), van: [], bus: BUS_SEATS, truck: TRUCK_SEATS };
+const seatsOf = o => vehicleKind(o) ? VEHICLE_SEATS[vehicleKind(o)] : isBike(o) ? BIKE_SEATS[o.type] : SEATS[o.type] || [];
+const driverSeat = o => seatsOf(o).findIndex(s => s.drive);
 /* a seat in the world at time t, as the seat is drawn (turning with its path, riding on a parent): where a sitter's hips go and which way they face */
 function seatSpot(o, s, t = T) {
   const tr = shownObj(o, t), yaw = tr.r[1] * D2R, sx = s.x * tr.s[0], sz = s.z * tr.s[2];
@@ -6213,23 +6504,25 @@ function freeSeat(item, person) {
   return all.find(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3)) || all[0];
 }
 /* feet stay on the floor unless the seat is high (a bed's edge is still low enough to sit with feet down) */
-const seatHeight = (o, seat, sy) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * sy; return y < 0.25 && seat.o.type !== 'car' ? 0 : y; }; /* a car seat is always sat on: a tall rider does not drop to the car's floor */
+const seatHeight = (o, seat, sy) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * sy; return y < 0.25 && !carriesRiders(seat.o) ? 0 : y; }; /* a car seat (or a bike's) is always sat on: a tall rider does not drop to the car's floor */
 const seatY = (o, seat) => seatHeight(o, seat, evalObj(o, T).s[1]);
 function sitPerson(o, seat) {
   o = getObj(o.id); if (!o || !seat) return;
   const cur = clone(evalObj(o, T));
   cur.p = [r4(seat.w.x), r4(seatY(o, seat)), r4(seat.w.z)]; cur.r[1] = r4(seat.w.yaw);
-  o.opts.pose = 'sit'; o.opts.seated = seat.o.id; o.opts.faceTravel = false;
+  o.opts.pose = isBike(seat.o) ? 'ride' : 'sit'; o.opts.seated = seat.o.id; o.opts.faceTravel = false;
   writeObj(o, cur, false);
-  const rides = seat.o.type === 'car' && o.parent !== seat.o.id && attachTo(o, seat.o.id); /* a seat in a car goes with the car */
-  changed(true, true); toast(o.name + ' sits on ' + seat.o.name + (rides ? ' and rides along' : ''));
+  const rides = carriesRiders(seat.o) && o.parent !== seat.o.id && attachTo(o, seat.o.id); /* a seat in a car or on a bike goes with it */
+  changed(true, true); toast(o.name + (isBike(seat.o) ? ' gets on ' : ' sits on ') + seat.o.name + (rides ? ' and rides along' : ''));
 }
 function standPerson(o) {
   o = getObj(o.id); if (!o) return;
-  if (o.parent && (parentOf(o) || {}).type === 'car') attachTo(o, null); /* out of the car, where they sit */
+  if (o.parent && carriesRiders(parentOf(o))) attachTo(o, null); /* out of the car (or off the bike), where they sit */
   const cur = clone(evalObj(o, T)); cur.p[1] = 0;
+  const bike = isBike(getObj(o.opts.seated)) ? getObj(o.opts.seated) : null;
+  if (bike) { const y = shownObj(bike, T).r[1] * D2R; cur.p[0] += 0.6 * Math.cos(y); cur.p[2] -= 0.6 * Math.sin(y); } /* off a bike: a step to its left side */
   o.opts.pose = 'stand'; o.opts.seated = null;
-  writeObj(o, cur, false); changed(true, true); toast(o.name + ' stands up');
+  writeObj(o, cur, false); changed(true, true); toast(o.name + (bike ? ' gets off' : ' stands up'));
 }
 /* a car's seats changed height (its top was switched; `was` is its old seat list): everyone sitting in it moves up or down with the
    cushion, so they stay on it. People seated in the car move whole (base and keys); a Sit or Drive action later in the shot whose seat
@@ -6246,6 +6539,86 @@ function reseatRiders(car, was) {
       if (was.some(s => { const ws = seatSpot(car, s, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; })) up(a.at.p);
     }
   }
+}
+/* the type and the flags a kind is saved as (the convertible's cockpit flag is set on every car: see COCKPIT_DROP) */
+function kindFields(kind) {
+  const opts = VEHICLE_KINDS[kind].type === 'car' ? { cockpit: 1 } : {};
+  if (kind === 'convertible') opts.convertible = true;
+  if (kind === 'police') opts.police = true;
+  if (['coupe', 'suv', 'bus', 'truck'].includes(kind)) opts.kind = kind;
+  return { type: VEHICLE_KINDS[kind].type, opts };
+}
+/* a vehicle's kind changes (VEHICLE_KINDS): its type and flags, the dashcam on it (reseatSpot), everyone seated in it moved seat to seat
+   (the same seat number when the new kind has it and it is free, else the first free seat; the driver's seat to the driver's seat), and
+   those with no seat left getting out beside it; an automatic name ("Car 2") follows the kind. No undo step or message: the panel and
+   the assistant make those. Returns how many got out, or -1 when nothing changed */
+function switchKind(o, kind) {
+  if (kind === 'sedan' && o.opts && o.opts.police === true && vehicleKind(o) !== 'police') kind = 'police'; /* lights on: the closed car with lights is the Police car */
+  const K = VEHICLE_KINDS[kind]; if (!K || !vehicleKind(o) || vehicleKind(o) === kind) return -1;
+  const was = seatsOf(o), oldLabel = itemLabel(o), auto = o.name.startsWith(oldLabel + ' ') && /^\d+$/.test(o.name.slice(oldLabel.length + 1));
+  /* which seat each rider is in now, by their place on the set at the playhead */
+  const riders = persons().filter(q => q.opts.seated === o.id).map(q => {
+    const w = shownObj(q, T).p;
+    let best = -1, bd = 0.45;
+    was.forEach((st, i) => { const sp = seatSpot(o, st), d = Math.hypot(sp.x - w[0], sp.z - w[2]); if (d < bd) { bd = d; best = i; } });
+    if (best < 0 && q.parent === o.id) for (const lp of [q.base.p, ...q.keys.map(k => k.p)]) was.forEach((st, i) => { const d = Math.hypot(lp[0] - st.x, lp[2] - st.z); if (d < bd) { bd = d; best = i; } }); /* walked off by the playhead: where they sat, in the vehicle's own space */
+    return { q, i: best };
+  }).filter(r => r.i >= 0); /* (someone not on any of its seats is left as they are) */
+  const oldSpots = was.map(st => seatSpot(o, st)), oldTr = clone(shownObj(o, T));
+  /* a Sit or Drive later in the shot whose seat is in this vehicle: which seat (its point is moved with that seat below) */
+  const later = [];
+  for (const q of persons()) for (const a of q.acts || []) {
+    if (!a.at || !sitPose(a.pose)) continue;
+    const w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
+    const i = was.findIndex(st => { const ws = seatSpot(o, st, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; });
+    if (i >= 0) later.push({ q, a, i, from: seatSpot(o, was[i], a.t), local: q.parent === o.id });
+  }
+  /* police lights added to a convertible, coupe or SUV stay on when it becomes another of those (the sedan with lights is the Police car kind) */
+  const lights = o.opts.police === true && vehicleKind(o) !== 'police' && ['convertible', 'coupe', 'suv'].includes(kind);
+  reseatSpot(o, () => { const f = kindFields(kind); o.type = f.type; delete o.opts.kind; delete o.opts.convertible; delete o.opts.police; Object.assign(o.opts, f.opts); if (lights) o.opts.police = true; });
+  const now = seatsOf(o), taken = new Set();
+  const want = r => { /* the seat a rider moves to: the driver stays the driver */
+    if (r.i < 0) return -1;
+    if (was[r.i].drive && driverSeat(o) >= 0 && !taken.has(driverSeat(o))) return driverSeat(o);
+    if (r.i < now.length && !now[r.i].drive && !taken.has(r.i)) return r.i;
+    return now.findIndex((st, j) => !taken.has(j) && !st.drive && !riders.some(x => x !== r && x.i === j && !x.done));
+  };
+  let out = 0;
+  for (const r of riders.sort((a, b) => +!!(was[b.i] || {}).drive - +!!(was[a.i] || {}).drive)) {
+    const j = want(r), q = r.q; r.done = true;
+    if (j >= 0) {
+      taken.add(j);
+      const os = was[r.i], ns = now[j], d = [ns.x - os.x, ns.top - os.top, ns.z - os.z];
+      const move = p => { p[0] = r4(p[0] + d[0]); p[1] = r4(p[1] + d[1]); p[2] = r4(p[2] + d[2]); };
+      if (q.parent === o.id) { move(q.base.p); for (const k of q.keys) move(k.p); }
+      else { const a = oldSpots[r.i], b = seatSpot(o, ns), dw = [b.x - a.x, (b.top - a.top), b.z - a.z]; const mv = p => { p[0] = r4(p[0] + dw[0]); p[1] = r4(p[1] + dw[1]); p[2] = r4(p[2] + dw[2]); }; mv(q.base.p); for (const k of q.keys) mv(k.p); }
+      if (sitPose(q.opts.pose) && !(ns.drive) && q.opts.pose === 'drive') q.opts.pose = 'sit'; /* only the driver drives */
+      continue;
+    }
+    /* no seat for them: out beside the vehicle, on the floor, standing */
+    out++;
+    if (q.parent === o.id) attachTo(q, null);
+    const cur = evalObj(q, T), side = r.i >= 0 && was[r.i].x > 0 ? 1 : -1, y = oldTr.r[1] * D2R, half = 1.6 + 0.45 * out;
+    const tx = oldTr.p[0] + side * half * Math.cos(y), tz = oldTr.p[2] - side * half * Math.sin(y), d = [tx - cur.p[0], -cur.p[1], tz - cur.p[2]];
+    const mv = p => { p[0] = r4(p[0] + d[0]); p[1] = r4(Math.max(0, p[1] + d[1])); p[2] = r4(p[2] + d[2]); };
+    if (!q.parent) { mv(q.base.p); for (const k of q.keys) mv(k.p); }
+    q.opts.seated = null; q.opts.pose = 'stand';
+  }
+  for (const { q, a, i, from, local } of later) {
+    const j = was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive ? i : now.findIndex(st => !st.drive);
+    if (j < 0 || (local && q.parent !== o.id)) { delete a.at; continue; } /* no seat for it now, or its rider got out (its point was in the vehicle's space): they sit where they are */
+    if (q.parent === o.id) { const d = [now[j].x - was[i].x, now[j].top - was[i].top, now[j].z - was[i].z]; a.at.p = a.at.p.map((v, k) => r4(v + d[k])); }
+    else if (!q.parent) { const b = seatSpot(o, now[j], a.t); a.at.p = [r4(a.at.p[0] + b.x - from.x), r4(a.at.p[1] + b.top - from.top), r4(a.at.p[2] + b.z - from.z)]; }
+  }
+  if (auto && K.name !== oldLabel) { o.name = ''; o.name = nextName(K.name); } /* (its own old name does not count) */
+  return out;
+}
+/* the panel's Kind choice: one undo step and one message */
+function setVehicleKind(o, kind) {
+  o = getObj(o.id); if (!o) return;
+  const out = switchKind(o, kind); if (out < 0) return;
+  syncScene(); updateGizmo(); changed(true, true);
+  toast(o.name + ' is now ' + aOr(VEHICLE_KINDS[kind].label.toLowerCase().replace('suv', 'SUV')) + (out ? '. ' + out + (out > 1 ? ' people' : ' person') + ' got out: it has fewer seats.' : ''));
 }
 const isSeated = o => o.type === 'person' && !!o.opts.seated && sitPose(o.opts.pose);
 /* the seat a person would take if asked to sit: nearest free one in the scene */
@@ -6705,13 +7078,13 @@ function duplicateObjs(off, commit) {
   const src = targetObjs(); if (!src.length) return null;
   const gmap = {}, made = [], idMap = new Map(src.map(o => [o.id, uid()]));
   for (const o of src) {
-    const c = clone(o); c.id = idMap.get(o.id); if ('locked' in c) c.locked = false; c.name = nextName(o.type === 'person' ? BODIES[bodyOf(o)].label : catalogOf(o.type).label);
+    const c = clone(o); c.id = idMap.get(o.id); if ('locked' in c) c.locked = false; c.name = nextName(itemLabel(o));
     /* a copy of something that rides on a copied parent rides on the copy, and is not nudged again; a seat on a copied car is the copied car */
     const rides = !!(o.parent && idMap.has(o.parent)); if (rides) c.parent = idMap.get(o.parent);
     if (c.opts.seated && idMap.has(c.opts.seated)) c.opts.seated = idMap.get(c.opts.seated);
     else if (c.opts.seated) { /* the seat stays with the original: the copy stands up beside it, out of the car it sat in, on the floor */
       c.opts.seated = null; if (sitPose(c.opts.pose)) c.opts.pose = 'stand';
-      if (c.parent && !idMap.has(c.parent) && (parentOf(o) || {}).type === 'car') {
+      if (c.parent && !idMap.has(c.parent) && carriesRiders(parentOf(o))) {
         const w = evalObj(o, T); c.parent = null; c.keys = []; c.base = { ...c.base, p: [r4(w.p[0]), 0, r4(w.p[2])], r: [0, r4(w.r[1]), 0] };
       } else { c.base.p[1] = 0; c.keys.forEach(k => { k.p[1] = 0; }); }
       delete c.acts;
@@ -7515,15 +7888,16 @@ function describeObj(o) {
     const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in ${aOr(colorName(o.color))} top`;
     return /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? e : `${o.name} (${e})`;
   }
-  if (o.type === 'car') return o.opts.police ? `a police ${o.opts.convertible ? 'convertible' : 'car'}` : `${aOr(colorName(o.color))} ${o.opts.convertible ? 'convertible' : 'car'}`;
-  if (o.type === 'van') return `${aOr(colorName(o.color))} van`;
+  if (isVehicle(o)) { const w = vehicleWord(o); return o.opts.police && o.type === 'car' ? (w === 'police car' ? 'a police car' : 'a police ' + w) : `${aOr(colorName(o.color))} ${w}`; } /* "a red SUV", "a police convertible" */
   return 'the ' + kindLabel(o);
 }
 const theOf = s => s.replace(/^an? /, 'the ');
+/* a vehicle's word in sentences: its kind's ("SUV", "box truck"), a bike's label */
+const vehicleWord = o => vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].word : (CATALOG[o.type] || {}).label ? CATALOG[o.type].label.toLowerCase() : 'vehicle';
 /* what a person in Carry or Walk carrying holds, for the prompt: the first visible item riding with them (a tray, a box), else "something" */
 const carriedWord = o => { const x = state.objects.find(c => c.parent === o.id && c.visible !== false && c.type !== 'person'); return x ? describeObj(x) : 'something'; };
-const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone', clasp: 'stands with hands joined in front', behind: 'stands with hands behind the back', pockets: 'stands with hands in the pockets', folded: 'stands with arms folded', carry: 'stands carrying something', walkcarry: 'walks carrying something' };
-const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone', clasp: 'joins their hands in front', behind: 'puts their hands behind the back', pockets: 'puts their hands in the pockets', folded: 'folds their arms', carry: 'picks something up to carry', walkcarry: 'starts walking, carrying something' };
+const DOES = { stand: 'stands', walk: 'walks', run: 'runs', sit: 'sits', crouch: 'crouches', wave: 'waves', point: 'points', talk: 'talks, gesturing', cheer: 'cheers with arms raised', phone: 'talks on the phone', arms: 'holds their arms out', look: 'looks around', drive: 'drives', duck: 'ducks, arms over the head', film: 'films with a phone', walkphone: 'walks on the phone', clasp: 'stands with hands joined in front', behind: 'stands with hands behind the back', pockets: 'stands with hands in the pockets', folded: 'stands with arms folded', carry: 'stands carrying something', walkcarry: 'walks carrying something', ride: 'rides a bike' };
+const THEN_DOES = { stand: 'stops and stands', walk: 'starts walking', run: 'breaks into a run', sit: 'sits down', crouch: 'crouches down', wave: 'waves', point: 'points', talk: 'starts talking', cheer: 'cheers', phone: 'answers the phone', arms: 'spreads their arms', look: 'looks around', drive: 'drives', duck: 'ducks', film: 'films with a phone', walkphone: 'starts walking on the phone', clasp: 'joins their hands in front', behind: 'puts their hands behind the back', pockets: 'puts their hands in the pockets', folded: 'folds their arms', carry: 'picks something up to carry', walkcarry: 'starts walking, carrying something', ride: 'gets on a bike' };
 /* a pose done on the move, after "walks" ("walks, waving"): the words for every walk+<pose> and run+<pose> */
 const WHILE_DOES = { wave: 'waving', point: 'pointing', talk: 'talking and gesturing', cheer: 'cheering with arms raised', phone: 'on the phone', arms: 'with their arms out', look: 'looking around', film: 'filming with a phone', clasp: 'with hands joined in front', behind: 'with hands behind the back', pockets: 'with hands in the pockets', folded: 'with arms folded', carry: 'carrying something' };
 for (const [k, d] of Object.entries(POSES)) if (d.combo && !DOES[k]) {
@@ -7595,7 +7969,7 @@ function shotLead(t) {
 function sceneLine(times) {
   const counts = {};
   for (const o of state.objects) {
-    if (o.visible === false || ['person', 'car', 'van', 'mark', 'plane', 'road', 'image', 'model'].includes(o.type) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
+    if (o.visible === false || ['person', 'mark', 'plane', 'road', 'image', 'model'].includes(o.type) || isVehicle(o) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
     const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
   }
   const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
@@ -7642,7 +8016,7 @@ function writePrompt() {
   let line = 'The camera ' + moveWords(secs[0], 0, secs.length > 1 ? secs[0].t1 : end, lead.size).w;
   if (mountObj()) {
     const who = theOf(describeObj(mountObj())), sp = cam.mountSpot;
-    line += sp === 'eyes' ? `, a point-of-view shot through the eyes of ${who}` : sp === 'dash' ? `, a dashcam view from inside ${who}` : sp === 'top' ? `, camera mounted on top of ${who}` : `, mounted on ${who}`;
+    line += sp === 'eyes' ? `, a point-of-view shot through the eyes of ${who}` : sp === 'dash' ? (isBike(mountObj()) ? `, a handlebar camera view from ${who}` : `, a dashcam view from inside ${who}`) : sp === 'top' ? `, camera mounted on top of ${who}` : `, mounted on ${who}`;
   }
   if ((cam.shake || 0) > 0.05) line += ', handheld with a slight shake';
   else if ((cam.natural || 0) > 0.05 && !onSpot()) line += ', with the slight natural float and tremor of a real camera'; /* not applied on a spot */
@@ -7678,12 +8052,12 @@ function writePrompt() {
     const d = describeObj(o), par = parentOf(o);
     let s = d[0].toUpperCase() + d.slice(1), leaves = '';
     const moves = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
-    if (isVehicle(o)) s += moves ? ` drives ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
+    if (isVehicle(o)) s += moves ? ` ${isBike(o) ? 'travels' : 'drives'} ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else {
       const pose = o.opts.pose || 'stand';
       /* someone attached to a car who starts on their feet with a path of their own walks round it first: they are described on foot, and
          a later seated action is them getting in (MCP test, 2026-12-10: "rides in the convertible, then at 1.0 s starts walking") */
-      if (par && !(moves && !sitPose(pose) && !(o.opts && o.opts.seated))) s += pose === 'drive' && par.type === 'car' ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
+      if (par && !(moves && !sitPose(pose) && !(o.opts && o.opts.seated))) s += isBike(par) ? ` ${par.type === 'bicycle' && personMotion(par, 0).moving ? 'pedals' : 'rides'} ${theOf(describeObj(par))}` : pose === 'drive' && isVehicle(par) ? ` drives ${theOf(describeObj(par))}` : ` rides in ${theOf(describeObj(par))}`;
       else if (moves) {
         const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
         const sp = splitPose(poseAt(o, L)), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose]; /* (a pose done on the move from the start: "walks …, waving"; one taken up later is its own "then at …") */
@@ -7701,10 +8075,10 @@ function writePrompt() {
         if (same && now.pose === 'stand') continue; /* (back to a plain walk: nothing new to say) */
         const k = same ? now.pose : act.pose;
         /* on their feet, then seated in what they ride with: "then at 4.6 s gets in and drives the blue car" */
-        if (par && isVehicle(par) && sitPose(k) && !sitPose(before)) { s += `, then at ${act.t.toFixed(1)} s ${k === 'drive' ? 'gets in and drives' : 'gets into'} ${theOf(describeObj(par))}`; continue; }
+        if (par && isVehicle(par) && sitPose(k) && !sitPose(before)) { s += `, then at ${act.t.toFixed(1)} s ${isBike(par) ? 'gets on' : k === 'drive' ? 'gets in and drives' : 'gets into'} ${theOf(describeObj(par))}`; continue; }
         /* sitting down on a seat names it: "then at 3.0 s sits down on the chair" (the seat the action took, found by its place) */
         const at = k === 'sit' && act.at ? (o.parent ? shownObj(o, act.t + 0.6).p : act.at.p) : null, seat = at && nearestSeat(at[0], at[2], o.id, 0.55, act.t);
-        const on = seat ? (isVehicle(seat.o) ? ' in ' : ' on ') + theOf(describeObj(seat.o)) : '';
+        const on = seat ? (isVehicle(seat.o) && !isBike(seat.o) ? ' in ' : ' on ') + theOf(describeObj(seat.o)) : '';
         s += `, then at ${act.t.toFixed(1)} s ${(THEN_DOES[k] || poseLabel(k).toLowerCase()).replace(/something$/, () => carriedWord(o))}${on}`;
       }
       s += faceWords(o, 0, !moves && !par);
@@ -7725,15 +8099,15 @@ function writeStillPrompt(t) {
   out.push(lead.text);
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
   for (const o of state.objects) {
-    if (o.visible === false || (o.type !== 'person' && o.type !== 'car')) continue;
+    if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
     const a = frameOf(bodyPoint(o, t), t);
     if (!a.inFrame && !(o.type === 'person' && [0.08, 0.2, 0.35, 0.7, 0.85, 0.97].some(k => frameOf(bodyPoint(o, t, k), t).inFrame))) continue; /* a still shows only what is in shot: a tight crop of a chest or a face has no middle point in it, but is still the person */
     const d = describeObj(o), par = parentOf(o);
     let s = d[0].toUpperCase() + d.slice(1);
-    if (o.type === 'car') s += (o.keys.length > 1 ? ' is' : ' is parked') + ' in ' + placeWord(a.x);
+    if (isVehicle(o)) s += (o.keys.length > 1 ? ' is' : ' is parked') + ' in ' + placeWord(a.x);
     else {
       const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
-      if (par) s += ` sits in ${theOf(describeObj(par))}`;
+      if (par) s += isBike(par) ? ` rides ${theOf(describeObj(par))}` : ` sits in ${theOf(describeObj(par))}`;
       else {
         const sp = splitPose(pose), on = walking && sp.pose !== 'stand' && WHILE_DOES[sp.pose], k = !walking && sp.move && sp.pose !== 'stand' ? sp.pose : pose; /* (walk+wave: "walks …, waving"; stopped, "waves") */
         s += ' ' + (walking ? (gaitKind(pose) === 'run' ? 'runs' : 'walks') : (DOES[k] || 'stands').replace(/something$/, () => carriedWord(o))) + ' in ' + placeWord(a.x) + (on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : '');
@@ -9936,7 +10310,7 @@ function aiSceneText() {
   L.push('Camera: ' + (c.keys.length ? 'a move with ' + c.keys.length + ' keys (' + c.keys.map(k => { const w = world(k, k.t); return fx(k.t) + ' s at ' + fx3(w.p) + ' aiming ' + fx3(w.tg) + ' ' + fx(k.f) + ' mm' + (k.roll ? ' roll ' + fx(k.roll) : ''); }).join('; ') + '), feel ' + c.feel : 'still at ' + fx3(b.p) + ' aiming at ' + fx3(b.tg) + ', ' + fx(b.f) + ' mm' + (b.roll ? ', roll ' + fx(b.roll) : '')) + '.');
   /* the rig and the layers on the picture, so leftovers are seen (each on its own line: a change re-sends only that line) */
   const m = mountObj(), sp = m ? c.mountSpot : null, nv = v => v ? fx(Math.round(v * 100) / 100) : 'off';
-  L.push('Camera rig: ' + [m ? (sp === 'eyes' ? 'mounted at the eyes of ' + JSON.stringify(m.name) + ' (point of view)' : sp === 'dash' ? 'mounted on the dashboard of ' + JSON.stringify(m.name) : sp === 'top' ? 'mounted on top of ' + JSON.stringify(m.name) : 'rides along with ' + JSON.stringify(m.name) + ' from where it was placed') : 'not mounted',
+  L.push('Camera rig: ' + [m ? (sp === 'eyes' ? 'mounted at the eyes of ' + JSON.stringify(m.name) + ' (point of view)' : sp === 'dash' ? 'mounted on the ' + dashName(m) + ' of ' + JSON.stringify(m.name) : sp === 'top' ? 'mounted on top of ' + JSON.stringify(m.name) : 'rides along with ' + JSON.stringify(m.name) + ' from where it was placed') : 'not mounted',
     subj ? 'keeps aiming at ' + JSON.stringify(subj.name) + (c.follow && !m ? ' and follows them' : '') : 'no subject', 'handheld ' + nv(c.shake),
     'natural motion ' + nv(c.natural) + (sp && c.natural ? ' (not used while mounted on a spot)' : ''), 'operator lag ' + nv(c.lag) + (c.lag && (!subj || sp) ? ' (works only with a subject and no mount spot)' : '')].join(', ') + '.');
   const dof = c.dof || {}, dofS = typeof dof.strength === 'number' && dof.strength > 0 ? clamp(dof.strength, 0.5, 4.5) : 3;
@@ -9972,7 +10346,7 @@ function aiSceneText() {
       if (o.opts.seated && getObj(o.opts.seated)) bits.push('seated on ' + JSON.stringify(getObj(o.opts.seated).name));
       if (o.parent && getObj(o.parent)) bits.push('rides with ' + JSON.stringify(getObj(o.parent).name));
       if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : getObj(o.opts.lookAt) ? JSON.stringify(getObj(o.opts.lookAt).name) : '?'));
-      if (o.type === 'car') { if (o.opts.convertible) bits.push('convertible'); if (o.opts.police) bits.push('police'); }
+      if (vehicleKind(o)) { bits.push('kind ' + vehicleKind(o)); if (o.opts.police && vehicleKind(o) !== 'police') bits.push('police lights'); }
       if (o.type === 'road') bits.push(Math.round(roadLen(o) * (Math.abs(o.base.s[2]) || 1)) + ' m long');
       if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
       if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
@@ -9991,7 +10365,7 @@ function aiSceneText() {
 /* what never changes in this build: item types, their sizes and the poses. It goes at the end of the system prompt (aiSystem), so it is
    cached once for every chat instead of riding along with each scene text */
 function aiCatalogText() {
-  return ['Catalogue types: ' + Object.keys(CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
+  return ['Catalogue types: ' + Object.keys(CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k === 'car' ? 'car (vehicle: set its kind)' : k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
     'Sizes at scale 1 (width x depth x height, metres; the front faces +Z): ' + catalogSizes() + '.',
     'Poses: ' + Object.entries(POSES).filter(([k]) => !k.includes('+')).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '; walk+<pose> or run+<pose> moves doing a pose (not seated, crouch or duck).'].join('\n');
 }
@@ -10005,25 +10379,29 @@ function catalogSizes() {
   for (const k of Object.keys(CATALOG)) {
     if (['person', 'kit', 'model', 'image', 'mark'].includes(k)) continue;
     try {
-      const r = (BUILD[k] || BUILD.box)(makeObject(k, [0, 0, 0])); r.root.updateMatrixWorld(true);
-      const z = new THREE.Box3().setFromObject(r.root).getSize(new THREE.Vector3()); disposeTree(r.root);
-      out.push(k + ' ' + [z.x, z.z, z.y].map(v => fx(Math.round(v * 10) / 10)).join(' x '));
+      for (const [label, o] of k === 'car' ? Object.keys(VEHICLE_KINDS).filter(kind => !['police', 'convertible', 'coupe'].includes(kind)).map(kind => { const f = kindFields(kind), o = makeObject(f.type, [0, 0, 0]); Object.assign(o.opts, f.opts); return [kind, o]; }) : k === 'van' ? [] : [[k, makeObject(k, [0, 0, 0])]]) {
+        const r = (BUILD[o.type] || BUILD.box)(o); r.root.updateMatrixWorld(true);
+        const z = new THREE.Box3().setFromObject(r.root).getSize(new THREE.Vector3()); disposeTree(r.root);
+        out.push(label + ' ' + [z.x, z.z, z.y].map(v => fx(Math.round(v * 10) / 10)).join(' x '));
+      }
     } catch (e) { console.error('ShotRef AI: could not measure ' + k, e); }
   }
   return (catSizes = out.join(', '));
 }
 function aiSeat(p, item, pose) {
   const seats = seatsOf(item);
-  if (!seats.length) return item.name + ' has no seat. Seats: chair, sofa, bed, car.';
+  if (!seats.length) return item.name + ' has no seat. Seats: chair, sofa, bed, the vehicles (not the van) and the bikes.';
+  if (isBike(item)) pose = 'ride'; /* on a bike, sitting is riding */
+  else if (pose === 'ride') pose = 'sit';
   const sitter = w => persons().find(q => q !== p && q.opts.seated === item.id && Math.hypot(shownObj(q, T).p[0] - w.x, shownObj(q, T).p[2] - w.z) < 0.3);
   let seat;
   if (pose === 'drive') { /* the driver's seat (CAR_SEATS x -0.4), never a passenger's */
-    if (item.type !== 'car') return 'Only a car can be driven: use pose "sit" on ' + item.name + '.';
-    const i = seats.findIndex(s => s.x < 0), w = seatSpot(item, seats[i]), by = sitter(w);
+    const i = driverSeat(item); if (i < 0) return item.name + ' has no driver\'s seat: use pose "' + (isBike(item) ? 'ride' : 'sit') + '".';
+    const w = seatSpot(item, seats[i]), by = sitter(w);
     if (by) return 'The driver\'s seat of ' + item.name + ' is taken by ' + by.name + '.';
     seat = { o: item, i, w };
   } else {
-    seat = seats.map((s, i) => ({ o: item, i, w: seatSpot(item, s) })).find(s => !sitter(s.w));
+    seat = seats.map((s, i) => ({ o: item, i, w: seatSpot(item, s) })).sort((a, b) => +!!seats[a.i].drive - +!!seats[b.i].drive).find(s => !sitter(s.w)); /* the driver's seat last */
     if (!seat) return 'Every seat on ' + item.name + ' is taken.';
   }
   if (p.parent && p.parent !== item.id) attachTo(p, null); /* out of whatever they rode on (keeps their place in the world) */
@@ -11211,6 +11589,8 @@ const aiEngineCore = createEngine({
   LENS: [LENS_MIN, LENS_MAX], LAG_MAX, NATURAL_MAX,
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
   reseatSpot, seatsOf, reseatRiders,
+  /* a vehicle's kind (VEHICLE_KINDS): switchKind moves the riders and the dashcam with the seats, no undo step or message */
+  VEHICLE_KINDS, vehicleKind, switchKind,
   /* the camera rig (engine.js checks every input before calling these; none commits or shows a message) */
   rig: {
     isMountable, spotOf: o => { const sp = mountSpotFor(o); return sp ? sp.spot : null; }, mountOn: mountOnSpot, ride: id => setMount(id),
@@ -12324,9 +12704,11 @@ async function boot() {
     blurInfo: () => ({ path: blurLast, live: blurLive }), blurPath: force => { blurForce = force; },
     shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
-    addPerson, sitPerson, standPerson, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
+    addPerson, sitPerson, standPerson, switchKind, setVehicleKind, vehicleKind, seatsOf, seatSpot, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
-    joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
+    joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee), lAnk: w(P.lAnk), rAnk: w(P.rAnk) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
+    /* a bike's grips and the points its rider's feet rest on (the bicycle's pedals at time t), in the world: [left, right] each */
+    rideTargets: (id, t) => { const b = getObj(id), G = b && BIKE_GEO[b.type]; if (!G) return null; const v = views.get(id); applyAll(t); v.group.updateMatrixWorld(true); const W = q => v.group.localToWorld(new THREE.Vector3(...q)).toArray(); const a = G.crank ? crankAngle(b, t) : 0; return { grips: [1, -1].map(sd => W([sd * G.grip[0], G.grip[1], G.grip[2]])), feet: [1, -1].map(sd => G.crank ? W([sd * G.crank.px, G.crank.y - G.crank.len * Math.cos(a + (sd > 0 ? 0 : Math.PI)), G.crank.z - G.crank.len * Math.sin(a + (sd > 0 ? 0 : Math.PI))]) : W([sd * G.feet[0], G.feet[1], G.feet[2]])), crank: v.wheels && v.wheels.crank ? v.wheels.crank.rotation.x : null, angle: a }; },
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
     drawPath: (id, pts, fit = false, mode) => { const o = getObj(id); if (mode === 'new') setTime(0); const c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null, mode: o.type === 'person' ? mode : undefined }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },

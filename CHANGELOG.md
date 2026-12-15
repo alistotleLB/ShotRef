@@ -23,6 +23,14 @@ Developer notes on each milestone, newest first. What users see after an update 
 - The assistant can set a road's `length` (add and change items) and its scene text gives each road's length.
 - 7 new checks.
 
+### One Vehicle item with kinds, and bikes with riders (2026-12-15)
+- What's new (proposed, for Ali to approve at release): "Vehicles: one Vehicle item, then pick sedan, convertible, coupe, SUV, van, bus, police car or truck." and "Bikes: a bicycle, a scooter and a motorbike that people can ride."
+- Why: Ali asked for one Vehicle item with a Kind choice instead of separate Car and Van tiles, new vehicles (coupe, SUV, bus, box truck), and bikes with riders.
+- Kind: the Vehicle panel's first control. Switching keeps riders on their seats where the new kind has them (driver to the driver's seat), stands the rest beside it, moves a dashcam to the new dashboard and is one undo step. Saved on the old types (`car` + `opts.convertible`/`opts.police`, `van`) plus a new `opts.kind` for coupe, SUV, bus and truck, so older builds still open the files (they show a sedan or a van). Old files open unchanged. The Convertible switch is gone (it is a kind); Police lights stays for the other car kinds in Advanced mode.
+- Bikes: a person sat on a bike gets the Ride pose (legs on the pedals or footrests, hands on the grips; a bicycle's pedals go round with the distance ridden) and rides along its path; the camera mounts on the handlebars.
+- Assistant: `kind` on add and change, `seat_person` with pose `ride`; the catalogue lists the bikes and the vehicle kinds' sizes. The system prompt limit in the two checks went from 16,700 to 17,000 characters (now about 16,960).
+- 9 new checks; 6 older checks moved from the Convertible and Police lights switches to the Kind choice, the mountable list now includes the bikes, and the drag-and-drop helper scrolls a tile into view (the Add panel is longer). A fresh-eyes review (Opus helper) found 8 rider and assistant gaps, all fixed: a rider who walked off keeps their seat, later Sit actions follow the seats, the assistant seats passengers before the driver, "ride" on a chair is a sit, "convertible" from the assistant is a kind switch, lights on a car switched to Sedan make it the Police car, bikes sit under Vehicles in the item list.
+
 ### Connector test fixes: what the shot check and the prompt missed (2026-12-10)
 - What's new: covered by "General performance and stability improvements."
 - Why: an MCP test (a woman walks round her convertible, gets in and drives off; a drone follow, then a cut to her point of view) had problems ShotRef did not report or misdescribed.

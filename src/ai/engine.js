@@ -161,12 +161,17 @@ export function createEngine(host) {
         else { const t = find(it.looks_at, 'thing to look at'); if (t.id === o.id) bad('A person cannot look at themselves.'); o.opts.lookAt = t.id; }
       }
     } else for (const k of ['body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + ' is for people only.');
+    if (it.kind != null) { /* the Vehicle's kind: the type and flags, riders seat to seat and the dashcam, as the panel's Kind does */
+      if (!host.vehicleKind || !host.vehicleKind(o)) bad('kind is for vehicles (type car or van).');
+      if (!own(host.VEHICLE_KINDS, it.kind)) bad('kind is one of ' + Object.keys(host.VEHICLE_KINDS).join(', ') + '.');
+      host.switchKind(o, it.kind);
+    }
     if (it.convertible != null || it.police != null) {
       if (o.type !== 'car') bad('convertible and police are for cars only.');
-      if (it.convertible != null) { /* the seats change height: riders and a dashcam move with them, as the panel's switch does */
-        const was = host.seatsOf ? host.seatsOf(o) : [];
-        reseat(o, () => { o.opts.convertible = !!it.convertible; o.opts.cockpit = 1; });
-        if (host.reseatRiders) host.reseatRiders(o, was);
+      if (it.convertible != null) { /* the convertible is a kind: riders and a dashcam move with the seats, as the panel's Kind does */
+        const k = host.vehicleKind(o);
+        if (it.convertible && k !== 'convertible') host.switchKind(o, 'convertible');
+        else if (!it.convertible && k === 'convertible') host.switchKind(o, 'sedan');
       }
       if (it.police != null) o.opts.police = !!it.police;
     }
@@ -740,7 +745,7 @@ export function createEngine(host) {
   /* arrange: the call's items (objs, with the fields each gave: its own turn or facing wins) in a row, a grid, round something or scattered.
      -> [{ x, z, turn }] in list order (world, at 0 s) and the words for the answer */
   const SHAPES = ['row', 'grid', 'around', 'scatter'];
-  const LOOK_KEYS = ['name', 'color', 'scale', 'body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at', 'convertible', 'police', 'light'];
+  const LOOK_KEYS = ['name', 'color', 'scale', 'body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at', 'kind', 'convertible', 'police', 'light'];
   function arrangeAll(objs, its, a) {
     if (!isObj(a)) bad('arrange is { shape, ... }.');
     const shape = a.shape;
@@ -1018,13 +1023,14 @@ export function createEngine(host) {
       const p = find(person, 'person'), item = find(on, 'seat');
       if (p.type !== 'person') bad(p.name + ' is not a person.');
       if (p.locked) bad(p.name + ' is locked by the user.');
-      if (pose != null && pose !== 'sit' && pose !== 'drive') bad('pose is sit or drive.');
+      if (pose != null && pose !== 'sit' && pose !== 'drive' && pose !== 'ride') bad('pose is sit, drive or ride.');
       host.commitViews(); /* seats are read from the drawn items */
       const msg = host.seat(p, item, pose || 'sit');
       if (msg) bad(msg);
       dirty = true;
-      say = p.name + (pose === 'drive' ? ' drives ' : ' sits on ') + item.name;
-      return p.name + ' sits on ' + item.name + (p.parent === item.id ? ' and rides along with it' : '') + '.';
+      const verb = p.opts.pose === 'ride' ? ' rides ' : p.opts.pose === 'drive' ? ' drives ' : ' sits on ';
+      say = p.name + verb + item.name;
+      return p.name + verb + item.name + (p.parent === item.id && p.opts.pose !== 'ride' ? ' and rides along with it' : '') + '.';
     },
 
     /* show me options (docs/superpowers/specs/2026-12-08-ai-options-design.md): one take per idea, copies of the current take, marked as
