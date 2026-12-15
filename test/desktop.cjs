@@ -485,6 +485,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await helpClick(app, 'About ShotRef'); await waitAbout(page, /Update ready/);
     await aboutBtn(page, 'Restart to update');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+    /* the window's close button again while the question is open: the same close, Restart to update stays armed */
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()); await sleep(400);
+    ok((await app.evaluate(() => globalThis.__shotrefUpdater.pending())).installOnClose === true && await page.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden')), 'a second close click disarmed Restart to update');
     await page.keyboard.press('Escape'); await sleep(400);
     ok((await app.evaluate(() => globalThis.__shotrefUpdater.pending())).installOnClose === true, 'Restart to update was not armed');
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
@@ -1859,6 +1862,15 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const recentNames = () => fourth.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.map(i => i.label));
     for (let i = 0; i < 40 && !(await recentNames()).includes('relink-2'); i++) await sleep(200);
     ok((await recentNames()).includes('relink-2'), 'File > Open recent: ' + (await recentNames()).join(' | '));
+    /* the copy with the discarded change is dropped from the list; with the file moved away, Open recent says so and opens nothing */
+    const rowOf = () => fourth.page.evaluate(() => new Promise(res => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('projects').objectStore('projects').getAll(); g.onsuccess = () => res(g.result.filter(r => r.file && /relink-2/.test(r.file.name)).map(r => ({ copy: r.copy, data: typeof r.data, dirty: r.dirty }))); }; }));
+    ok(JSON.stringify(await rowOf()) === '[{"copy":false,"data":"undefined","dirty":false}]', "Don't save: the recent row still has the discarded copy: " + JSON.stringify(await rowOf()));
+    const away = other + '.moved'; fs.renameSync(other, away);
+    await fourth.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.find(i => i.label === 'relink-2').click());
+    await fourth.page.waitForFunction(() => /Can't find relink-2\.shotref/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 }).catch(() => {});
+    const moved = await fourth.page.evaluate(() => ({ toast: document.querySelector('#toast').textContent, n: window.__shotref.state.objects.length }));
+    ok(/Can't find relink-2\.shotref\. It may have been moved or deleted\./.test(moved.toast) && moved.n === m, 'Open recent with the file moved: ' + JSON.stringify(moved));
+    fs.renameSync(away, other);
     await fourth.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.find(i => i.label === 'relink-2').click());
     const onDisk = JSON.parse(fs.readFileSync(other, 'utf8')).state.objects.length;
     await fourth.page.waitForFunction(() => /relink-2\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }).catch(() => {});
@@ -1866,6 +1878,47 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const info = await fourth.page.evaluate(() => ({ n: window.__shotref.state.objects.length, dirty: window.__shotref.docInfo().dirty }));
     ok(info.n === onDisk && !info.dirty, "Don't save: Open recent brought the discarded change back: " + JSON.stringify({ ...info, onDisk }));
     await kill(fourth.app);
+  });
+
+  await check('UX 1.13 Sol fixes: a project too big for a copy stays in File > Open recent and opens its file; videos saved in two folders say so and Show in folder opens both', async () => {
+    const { app, page } = await launch();
+    const target = path.join(tmp, 'big-one.shotref');
+    await stubDialogs(app, [target]);
+    await page.evaluate(() => window.__edit());
+    await fileCmd(app, 'saveas');
+    await page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    ok(await page.evaluate(() => { window.__shotref.recentMaxText(10); return window.__shotref.saveRecentNow(); }), 'a big project linked to its file was not listed');
+    const row = await page.evaluate(() => new Promise(res => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('projects').objectStore('projects').getAll(); g.onsuccess = () => res(g.result.filter(r => r.file && /big-one/.test(r.file.name)).map(r => ({ copy: r.copy, data: typeof r.data }))); }; }));
+    ok(JSON.stringify(row) === '[{"copy":false,"data":"undefined"}]', 'the big row: ' + JSON.stringify(row));
+    const n = await objCount(page);
+    await page.evaluate(() => window.__shotref.newProject()); await sleep(500);
+    const names = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.map(i => i.label));
+    for (let i = 0; i < 30 && !(await names()).includes('big-one'); i++) await sleep(200);
+    ok((await names()).includes('big-one'), 'File > Open recent: ' + (await names()).join(' | '));
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.find(i => i.label === 'big-one').click());
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 }).then(() => page.click('#cfAlt')).catch(() => {}); /* (the new scene: Don't save) */
+    await page.waitForFunction(() => /big-one\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }).catch(() => {});
+    const opened = await page.evaluate(() => ({ path: window.__shotref.docInfo().path, n: window.__shotref.state.objects.length }));
+    ok(/big-one\.shotref$/.test(opened.path || '') && opened.n === n, 'the big row did not open its file: ' + JSON.stringify(opened));
+    /* the Recent projects window: the card opens (not "Can't be opened here") */
+    await fileCmd(app, 'recent'); await page.waitForSelector('#mRecent:not(.hidden) .rcard', { timeout: 8000 });
+    ok(await page.evaluate(() => [...document.querySelectorAll('#recentGrid .rcard')].some(c => /big-one/.test(c.textContent) && !c.classList.contains('bad'))), 'the big card is marked unreadable');
+    await page.evaluate(() => document.querySelector('#mRecent').classList.add('hidden'));
+    /* Every shot, each video into its own folder */
+    const dA = path.join(tmp, 'shots-a'), dB = path.join(tmp, 'shots-b'); fs.mkdirSync(dA, { recursive: true }); fs.mkdirSync(dB, { recursive: true });
+    const one = path.join(dA, 'one.mp4'), two = path.join(dB, 'two.mp4');
+    await stubDialogs(app, [one, two]);
+    await page.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
+    await page.click('#shotBar .shotchip.add'); await sleep(200);
+    await page.click('#shotBar .shotchip:not(.add) >> nth=0'); await sleep(200);
+    await page.click('#bExport'); await sleep(200); await page.click('#xoAll');
+    await page.waitForSelector('#exDone:not([hidden])', { timeout: 90000 });
+    const w = await page.evaluate(() => ({ where: document.querySelector('#exWhere').textContent, tip: document.querySelector('#exWhere').title, show: !!document.querySelector('#exShow').getClientRects().length }));
+    ok(w.where === 'Saved in 2 folders.' && w.tip === dA + '\n' + dB && w.show, 'two folders: ' + JSON.stringify(w));
+    await app.evaluate(({ shell }) => { globalThis.__shown = []; shell.showItemInFolder = f => { globalThis.__shown.push(f); }; });
+    await page.click('#exShow'); await sleep(400);
+    ok((await app.evaluate(() => globalThis.__shown)).join('|') === one + '|' + two, 'Show in folder: ' + JSON.stringify(await app.evaluate(() => globalThis.__shown)));
+    await kill(app);
   });
 
   await check('UX 1.13 batch 1: Save as suggests the scene name, renaming renames the file, File > Open recent lists it, and a crash asks Recover unsaved changes?', async () => {

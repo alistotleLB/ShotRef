@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
   setTitle: t => ipcRenderer.send('shotref:set-title', String(t)),
   onMenu, onOpenFile,
   closeOk: () => ipcRenderer.send('shotref:close-ok'),
+  closeAsked: () => ipcRenderer.send('shotref:close-asked'),
   whatsNew: () => ipcRenderer.send('shotref:whats-new'),
   checkUpdates: () => ipcRenderer.send('shotref:check-updates'),
   /* the update status in About (electron/updater.cjs): every change (queued until the page listens), and About's buttons */

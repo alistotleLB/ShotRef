@@ -141,7 +141,7 @@ function restart() {
   installOnClose = true; restartClose = true;
   const w = ctx.getWin(); if (w && !w.isDestroyed()) w.close(); else install();
 }
-/* main.cjs calls this for every close the page is asked about: the first is Restart to update's own; any later one means the page
+/* main.cjs calls this for every new close the page is asked about (the page leaves out a second click while it is still asking): the first is Restart to update's own; any later one means the page
    cancelled that close (unsaved work) and this is an ordinary close, which installs without opening ShotRef again */
 function closeAsked() { if (restartClose) restartClose = false; else installOnClose = false; }
 

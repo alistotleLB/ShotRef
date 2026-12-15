@@ -35,6 +35,7 @@
  *   event so document.title does not overwrite setTitle.
  *   closeOk()                                the page calls this once closing is allowed. After 'close-request' the main
  *                                            process waits for it (Cancel in the page simply never calls it)
+ *   closeAsked()                             the page calls this for each new close request (not a repeat while its question is open)
  */
 const desk = typeof window !== 'undefined' && window.shotrefDesktop && typeof window.shotrefDesktop === 'object' ? window.shotrefDesktop : null;
 const kind = desk ? 'desktop' : (typeof window !== 'undefined' && window.claude && typeof window.claude.use === 'function') ? 'claude' : 'web';
@@ -243,6 +244,8 @@ export const platform = {
   onMenu(cb) { if (desk && typeof desk.onMenu === 'function') desk.onMenu(cb); },
   onOpenFile(cb) { if (desk && typeof desk.onOpenFile === 'function') desk.onOpenFile(cb); },
   closeOk() { if (desk && typeof desk.closeOk === 'function') desk.closeOk(); },
+  /* a new close request reached the page (not a repeat while it is still asking): Restart to update counts closes with it */
+  closeAsked() { if (desk && typeof desk.closeAsked === 'function') desk.closeAsked(); },
   whatsNew() { if (desk && typeof desk.whatsNew === 'function') desk.whatsNew(); },
   checkUpdates() { if (desk && typeof desk.checkUpdates === 'function') desk.checkUpdates(); },
   updates: desk && desk.updates && typeof desk.updates.act === 'function' ? desk.updates : null,

@@ -17,6 +17,7 @@ Not tested: Find a model in an installed build; the assistant choosing find_mode
 Careful: never start ShotRef with its normal settings folder from inside the Claude app (its terminal, or Claude Code): Windows gives it a private copy of AppData.
 Open:    What's new lines for Find a model, the assistant's models and the other session's round are proposed in CHANGELOG.md ("Next"), not approved.
          README needs Find a model (line + screenshot) at release. From 1.13: two PROVISIONAL messages in src/main.js; About's licence list lacks @anthropic-ai/sdk.
+Merged:  2026-12-15 ux-1.13 (3e79062, the four Sol findings left for Ali, fixed 2026-12-10 but never merged) into main.
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
 Next:    Ali tries Find a model (npm run desktop), then release as 1.14.0 when he says.
 
