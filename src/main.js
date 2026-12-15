@@ -7594,6 +7594,30 @@ function deleteProjectModel(name, mine, forget) {
   if (!items.length) { go(); return; }
   confirmBox('Delete "' + name + '" from this project?', (items.length === 1 ? 'The one in the scene goes too.' : 'All ' + items.length + ' in the scene go too.') + ' Undo brings it back.', go, 'Delete');
 }
+/* where a Poly Pizza model came from, kept on its asset. creator, licence and the attribution line are kept in the file, never shown
+   (Ali, 2026-12-15). height: metres it is shown at (the assistant's, else guessed from its name and category) */
+function pizzaSource(m, height) {
+  const h = typeof height === 'number' && isFinite(height) ? clamp(height, 0.05, 200) : guessHeight(m.title, m.cat);
+  return { site: 'polypizza', id: m.id, title: m.title, creator: m.creator, licence: m.licence, free: !!m.free, credit: m.free ? '' : m.credit, page: m.page, ...(h ? { height: h } : {}) };
+}
+/* the assistant's find_model (src/ai/engine.js): Poly Pizza through the main process, like Find a model's drawer. fetch() puts the
+   model in the project's assets (no item yet: add_items places it) and parses it, so the item it makes has its real size at once.
+   A model the project holds already is never downloaded again. */
+const aiPizza = {
+  available: () => platform.models.available(),
+  search: (q, cat) => platform.models.search(q, { cat: cat || null, page: 0 }),
+  async fetch(pid, height) {
+    const have = pizzaAssets().find(x => x.s.id === pid);
+    if (have) return (await loadModel(have.id)) ? { ok: true, id: have.id, s: have.s, had: true } : { ok: false, error: 'That model could not be read.' };
+    const r = await platform.models.get(pid);
+    if (!r || !r.ok) return { ok: false, code: r && r.code, error: (r && r.error) || 'Couldn\'t download that model.' };
+    const id = uid(), src = pizzaSource(r.model, height);
+    assets[id] = { kind: 'model', name: r.model.title + '.glb', b64: bufToB64(r.bytes), mime: 'model/gltf-binary', source: src };
+    if (!(await loadModel(id).catch(() => null))) { delete assets[id]; return { ok: false, error: 'That model could not be read.' }; }
+    return { ok: true, id, s: src };
+  },
+  asset: pid => { const x = pizzaAssets().find(a => a.s.id === pid); return x ? { id: x.id, title: String(x.s.title || 'Model') } : null; },
+};
 /* This project's tiles follow the scene (a delete, an undo): the Add panel is rebuilt when what it would list changes */
 var projectTilesSig = ''; /* var: changed() may run before this line; '' until the Add panel is first built */
 const projectTilesNow = () => (state.kits || []).filter(k => !kitInLibrary(k)).map(k => k.id).join() + '|' + pizzaAssets(true).map(x => x.id).join();
@@ -7663,10 +7687,7 @@ function findModel() {
       if (practicing) { toast('Leave the practice scene first to add models from Poly Pizza.', 4000); return false; }
       const have = pizzaAssets().find(x => x.s.id === m.id);
       if (have) return !!addModelAsset(have.id, m.title, at);
-      const height = guessHeight(m.title, m.cat);
-      /* creator, licence and the attribution line are kept in the file (never shown: Ali, 2026-12-15) */
-      const src = { site: 'polypizza', id: m.id, title: m.title, creator: m.creator, licence: m.licence, free: !!m.free, credit: m.free ? '' : m.credit, page: m.page, ...(height ? { height } : {}) };
-      const o = addModelBytes(bytes, m.title + '.glb', m.title, src, at);
+      const o = addModelBytes(bytes, m.title + '.glb', m.title, pizzaSource(m), at);
       if (o) buildAddPanel(); /* This project lists it from now on */
       return !!o;
     },
@@ -10336,7 +10357,7 @@ function aiSceneText() {
   else {
     L.push('Items (' + st.objects.length + '):');
     for (const o of st.objects.slice(0, 300)) {
-      const tr = evalObj(o, 0), kit = kitOf(o), bits = [o.type === 'kit' ? 'custom model ' + (kit ? kit.id : '?') : o.type];
+      const tr = evalObj(o, 0), kit = kitOf(o), bits = [o.type === 'kit' ? 'custom model ' + (kit ? kit.id : '?') : modelSource(o) ? 'Poly Pizza model pp:' + modelSource(o).id : o.type];
       if (o.type === 'person') bits.push(bodyOf(o), fx(o.opts.height || 1.75) + ' m', 'pose ' + (o.opts.pose || 'stand'));
       bits.push('at ' + fx3(tr.p), 'turn ' + fx(tr.r[1]));
       if (tr.s.some(v => Math.abs(v - 1) > 1e-3)) bits.push('scale ' + fx3(tr.s));
@@ -11564,7 +11585,7 @@ const aiMemory = {
 const aiEngineCore = createEngine({
   memory: aiMemory,
   get state() { return state; }, CATALOG, BODIES, POSES, SHIRTS, ENVS: Object.keys(ENV), ASPECTS: ASPECTS.map(a => a[0]),
-  makeObject, nextName, uid, clone, sitPose, fps: () => state.settings.fps, duration: () => state.settings.duration,
+  makeObject, nextName, uid, clone, sitPose, pizza: aiPizza, fps: () => state.settings.fps, duration: () => state.settings.duration,
   setEnv: k => setEnv(state.settings, k), setSky: aiSetSky, SKY: { covers: COVER.map(c => c[0]), looks: LOOKS.map(l => l[0]), drifts: DRIFTS.map(d => d[0]), sides: Object.keys(LIGHT_FROM) }, isVehicle,
   /* set_scene's look and output: the Export panel's styles and sizes, the FPS menu's rates, the interpolations a file may hold */
   OUTPUT: { styles: STYLES.map(x => x[0]), interps: SETTING_ENUMS.interp.slice(), fps: [24, 25, 30, 50, 60], sizes: SIZES.map(x => x[0]) },

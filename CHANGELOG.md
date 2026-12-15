@@ -4,6 +4,11 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Next (after 1.13.0, not released)
 
+### The assistant finds models on Poly Pizza (2026-12-15)
+- What's new (proposed): "The assistant can now add real 3D models, like a horse or a helicopter, from Poly Pizza's free library."
+- `find_model` (search, then pick with a real height; desktop only) and `add_items` model_id `pp:<id>`. Falls back to `make_model` on the web page, with no key or no connection. At most 4 searches and 4 downloads an answer.
+- 1 desktop check, 1 web check.
+
 ### Find a model (2026-12-15)
 - What's new (proposed, for Ali to approve at release): "Find a model: search thousands of free 3D models and drag one into your scene (desktop app)."
 - Desktop only: the Add panel opens a drawer that searches Poly Pizza's free models (`src/find-model.js`); every request is made by the main process (`electron/models.cjs`) with ShotRef's own key (git-ignored `electron/polypizza-key.txt`), or the person's own key from Settings (Advanced). The page stays offline.

@@ -61,7 +61,7 @@ const FINISH = {
 };
 
 /* the tools that only ever add (the rest can replace or remove what was there; all of it can be undone in ShotRef) */
-const ADDITIVE = new Set(['add_items', 'add_shot', 'make_model', 'take_picture', 'finish']);
+const ADDITIVE = new Set(['add_items', 'add_shot', 'make_model', 'find_model', 'take_picture', 'finish']);
 /* the tool list for the other app: the assistant's own, less LINK_SKIP, look_at_scene with its guide switch, and finish. readOnly marks
    the tools that never change the scene and destructive the ones that can replace or remove work (the app may use both when it asks
    the person for permission). */

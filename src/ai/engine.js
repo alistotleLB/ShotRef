@@ -2,7 +2,7 @@
  * Design: docs/superpowers/specs/2026-12-05-ai-assistant-design.md.
  *
  *   const eng = createEngine(host)
- *   eng.run(name, input) -> { ok, text, say, changed, content?, pic? } (a Promise for look_through_camera; pic: take_picture's moment)   one tool call; text is what the model reads back, say the chat's build-list
+ *   eng.run(name, input) -> { ok, text, say, changed, content?, pic? } (a Promise for look_through_camera and find_model; pic: take_picture's moment)   one tool call; text is what the model reads back, say the chat's build-list
  *                                                   line in plain words (null for look_at_scene); never put into the page as markup
  *   eng.finish()         -> bool                     after all the calls of one answer: one undo step if anything changed
  *   eng.finish(true)                                 the same at the very end of an answer: also drops recipes this answer made that nothing uses
@@ -856,8 +856,13 @@ export function createEngine(host) {
       const made = [];
       for (const it of items) {
         if (!isObj(it)) bad('Each item must be an object.');
-        let type = it.type, kit = null, kitName = null;
-        if (type === 'custom' || type === 'kit') {
+        let type = it.type, kit = null, kitName = null, pz = null;
+        if ((type === 'custom' || type === 'kit') && typeof it.model_id === 'string' && it.model_id.startsWith('pp:')) {
+          /* a Poly Pizza model find_model downloaded (or one the project holds already) */
+          pz = host.pizza ? host.pizza.asset(it.model_id.slice(3)) : null;
+          if (!pz) bad('No Poly Pizza model "' + it.model_id + '" in this project: find_model with pick downloads it first.');
+          type = 'model';
+        } else if (type === 'custom' || type === 'kit') {
           if (typeof it.model_id === 'string' && it.model_id.startsWith('my:')) ({ kit, name: kitName } = libraryKit(it.model_id));
           else kit = (S().kits || []).find(k => k.id === it.model_id);
           if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id; My models are listed in the scene text as my:....');
@@ -874,6 +879,7 @@ export function createEngine(host) {
           if (it.y == null) o.base.p[1] = 0;
         }
         if (kit) { o.opts.kit = kit.id; o.name = host.nextName(kitName || kit.name); }
+        if (pz) { o.asset = pz.id; o.name = host.nextName(pz.title); }
         if (type === 'mark') { o.opts.letter = String.fromCharCode(65 + (S().objects.filter(q => q.type === 'mark').length % 26)); o.name = 'Mark ' + o.opts.letter; }
         if (it.y != null) o.opts.free = true;
         const { body, ...rest } = it; void body;
@@ -1704,6 +1710,35 @@ export function createEngine(host) {
     return { p, tg, f, roll, fd: r4(Math.hypot(tg[0] - p[0], tg[1] - p[1], tg[2] - p[2])) };
   }
 
+  /* find_model: free models from Poly Pizza (desktop: the main process makes every request, src/main.js aiPizza). A step that waits
+     and changes nothing in the scene: a search lists models, a pick puts one in the project's assets for add_items (pp:<id>).
+     Poly Pizza's terms: no bulk downloads, so a few searches and picks an answer. */
+  const PIZZA_MAX = { search: 4, pick: 4 }, pizzaUse = { search: 0, pick: 0 };
+  async function findModel({ search, category, pick, height }) {
+    const P = host.pizza, no = text => ({ ok: false, text, say: "Couldn't find a model", why: text.split(/(?<=\.)\s/)[0], changed: false });
+    if (!P || !P.available()) return no('Free models can only be searched in the ShotRef desktop app. Make it with make_model instead.');
+    if (pick != null) {
+      if (typeof pick !== 'string' || !/^[\w-]{4,40}$/.test(pick.replace(/^pp:/, ''))) return no('pick is a model id from a find_model search.');
+      const id = pick.replace(/^pp:/, '');
+      if (height != null && (!fin(height) || height < 0.05 || height > 200)) return no('height is metres, 0.05 to 200.');
+      const had = P.asset(id);
+      if (!had && ++pizzaUse.pick > PIZZA_MAX.pick) return no('That is ' + PIZZA_MAX.pick + ' downloads in this answer already. Use the models you have, or make_model.');
+      const r = await P.fetch(id, height);
+      if (!r.ok) return no(r.error + ' Make it with make_model instead.');
+      const h = r.s && typeof r.s.height === 'number' ? r.s.height : null, mid = 'pp:' + id;
+      return { ok: true, text: (r.had ? '"' + r.s.title + '" is in this project already' : 'Downloaded "' + r.s.title + '"') + ' (model_id ' + mid + ')' + (h ? ', shown ' + fmt(h) + ' m tall' : ', at the size its file has') + (r.had && height != null ? ' (its height stays: change it with scale)' : '') + '. Add it with add_items type "custom", model_id "' + mid + '", as many as needed.', say: 'Found a model: ' + r.s.title, changed: false };
+    }
+    if (typeof search !== 'string' || !search.trim()) return no('Give search (what to look for) or pick (a model id from a search).');
+    const cats = ['people', 'vehicles', 'furniture', 'buildings', 'objects', 'nature', 'animals', 'food', 'other'];
+    if (category != null && !cats.includes(category)) return no('category is one of ' + cats.join(', ') + '.');
+    if (++pizzaUse.search > PIZZA_MAX.search) return no('That is ' + PIZZA_MAX.search + ' searches in this answer already. Pick from what you found, or make_model.');
+    const r = await P.search(search.trim().slice(0, 80), category || null);
+    if (!r || !r.ok) return no(((r && r.error) || 'The search did not work.') + ' Make it with make_model instead.');
+    const list = (r.results || []).slice(0, 8);
+    if (!list.length) return { ok: true, text: 'No models found for "' + search.trim() + '". Try another word, or make it with make_model.', say: null, changed: false };
+    return { ok: true, text: 'Found ' + (r.total || list.length) + ' for "' + search.trim() + '", the first ' + list.length + ':\n' + list.map(m => '- ' + m.id + ': "' + m.title + '"' + (m.cat ? ', ' + m.cat : '') + (m.tris != null ? ', ' + m.tris + ' triangles' : '') + (m.animated ? ', animated' : '')).join('\n') + '\nPick the one that fits (find_model pick, with its height).', say: null, changed: false };
+  }
+
   return {
     run(name, input) {
       const why = host.busy();
@@ -1714,6 +1749,7 @@ export function createEngine(host) {
       if (name === 'try_cameras') return tryCameras(isObj(input) ? input : {});
       if (name === 'get_prompt') return getPrompt();
       if (name === 'look_from_above') return plan(isObj(input) ? input : {});
+      if (name === 'find_model') return findModel(isObj(input) ? input : {});
       const fn = own(tools, name);
       if (typeof fn !== 'function') return { ok: false, text: 'There is no tool "' + name + '".', changed: false };
       handsCheck();
@@ -1746,7 +1782,7 @@ export function createEngine(host) {
     handEdited() { for (const m of marks.values()) m.stale = true; },
     finish(last = false) {
       handsCheck();
-      if (last) { routedRound.clear(); marks.clear(); ownAt = null; }
+      if (last) { routedRound.clear(); marks.clear(); ownAt = null; pizzaUse.search = pizzaUse.pick = 0; }
       if (last && madeKits.size) {
         const st = S(), used = new Set(st.objects.filter(o => o.opts && o.opts.kit).map(o => o.opts.kit));
         /* a take's or a picture's copy that has an item of it keeps it too (the copies hold no recipes of their own: they use the project's) */

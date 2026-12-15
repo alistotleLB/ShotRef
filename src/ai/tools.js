@@ -118,7 +118,7 @@ export const AI_TOOLS = [
       properties: {
         items: {
           type: 'array', minItems: 1, maxItems: 60,
-          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned, a custom model\'s in this project, or my:... from My models.' }, ...ITEM_FIELDS, ...PLACE_FIELDS }, required: ['type'] },
+          items: { type: 'object', properties: { type: { type: 'string' }, model_id: { type: 'string', description: 'For type "custom": the id make_model returned (or find_model\'s pp:...), a custom model\'s in this project, or my:... from My models.' }, ...ITEM_FIELDS, ...PLACE_FIELDS }, required: ['type'] },
         },
         arrange: ARRANGE,
       },
@@ -204,6 +204,19 @@ export const AI_TOOLS = [
         },
       },
       required: ['name', 'parts'],
+    },
+  },
+  {
+    name: 'find_model',
+    description: 'Free 3D models from Poly Pizza (desktop app only), for a real thing the catalogue lacks: an animal, a horse, a helicopter, a boat, a statue, a piano. First search (a word or two in English, optional category): you get up to 8 models with their ids. Then pick one by id: ShotRef downloads it into the project (no item yet) and answers with model_id "pp:<id>"; add it with add_items type "custom" and that model_id, as often as needed. Give height (its real height in metres: a horse 1.6, a helicopter 3.5) with pick. Search only for what the scene needs, at most a few searches and picks per answer. If it says it cannot search, or nothing fits, make the model with make_model.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        search: { type: 'string', description: 'What to look for, e.g. "horse" or "police helicopter".' },
+        category: { type: 'string', enum: ['people', 'vehicles', 'furniture', 'buildings', 'objects', 'nature', 'animals', 'food', 'other'] },
+        pick: { type: 'string', description: 'A model id from a search: download it into the project.' },
+        height: { type: 'number', description: 'With pick: its real-world height in metres (0.05 to 200).' },
+      },
     },
   },
   {

@@ -20836,3 +20836,12 @@ check('vehicles: a passenger is not put at the wheel, lights stay on as a police
   ok(r.m.parent && r.m.seated, 'a rider who had walked off by the playhead was put out of the car: ' + JSON.stringify(r.m));
   noErrors(p);
 });
+
+check('assistant: find_model on the web page says to use make_model, and changes nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => { const S = window.__shotref, before = S.ai.sceneText(); const x = await Promise.resolve(S.ai.run('find_model', { search: 'horse' })); return { x, same: before === S.ai.sceneText() }; });
+  ok(!r.x.ok && /desktop app/.test(r.x.text) && /make_model/.test(r.x.text) && r.same, 'it points to make_model: ' + JSON.stringify(r));
+  const t = await p.evaluate(() => { const S = window.__shotref; return S.ai.run('add_items', { items: [{ type: 'custom', model_id: 'pp:abcd1234' }] }); });
+  ok(!t.ok && /find_model/.test(t.text), 'a pp: id it never downloaded is refused: ' + t.text);
+  noErrors(p);
+});

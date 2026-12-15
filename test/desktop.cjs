@@ -2352,6 +2352,37 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     } finally { pz.close(); await kill(app); }
   });
 
+  await check('assistant: find_model searches Poly Pizza, downloads a pick once, and add_items places it; with no key it points to make_model', async () => {
+    const pz = await startPizza();
+    let { app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'builtin-key-0000000001' } });
+    try {
+      const run = (n, i) => page.evaluate(([n, i]) => Promise.resolve(window.__shotref.ai.run(n, i)), [n, i]);
+      const glbs = () => pz.hits.filter(h => /\.glb$/.test(h.path)).length;
+      const s1 = await run('find_model', { search: 'chair', category: 'furniture' });
+      ok(s1.ok && /chairCC0a: "Office chair"/.test(s1.text) && /chairBYb1/.test(s1.text) && !/bad id/.test(s1.text) && s1.changed === false, 'a search lists the models by id: ' + s1.text);
+      ok(pz.hits.some(h => /\/search\/chair/.test(h.path) && /Category=4/.test(h.q)), 'the category goes to Poly Pizza: ' + JSON.stringify(pz.hits.map(h => h.path + h.q)));
+      const p1 = await run('find_model', { pick: 'chairCC0a', height: 0.95 });
+      const after = await page.evaluate(() => ({ items: window.__shotref.state.objects.filter(o => o.type === 'model').length, src: Object.values(window.__shotref.assets).filter(a => a.kind === 'model').map(a => a.source) }));
+      ok(p1.ok && /model_id pp:chairCC0a/.test(p1.text) && /0\.95 m tall/.test(p1.text) && after.items === 0 && after.src.length === 1 && after.src[0].height === 0.95 && after.src[0].id === 'chairCC0a', 'a pick downloads it into the project, at the height given, with no item yet: ' + JSON.stringify([p1.text, after]));
+      const a1 = await run('add_items', { items: [{ type: 'custom', model_id: 'pp:chairCC0a', x: 1, z: 0 }, { type: 'custom', model_id: 'pp:chairCC0a', x: -1, z: 0 }] });
+      await page.evaluate(() => window.__shotref.ai.finish(true));
+      const objs = await page.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'model').map(o => ({ name: o.name, asset: o.asset })));
+      ok(a1.ok && objs.length === 2 && objs[0].asset === objs[1].asset && /^Office chair \d$/.test(objs[0].name), 'add_items places it twice, sharing one file: ' + JSON.stringify([a1.text, objs]));
+      const n = glbs(), p2 = await run('find_model', { pick: 'chairCC0a' });
+      ok(p2.ok && /in this project already/.test(p2.text) && glbs() === n, 'the same model again needs no second download: ' + p2.text);
+      ok(/Poly Pizza model pp:chairCC0a/.test(await page.evaluate(() => window.__shotref.ai.sceneText())), 'the scene text names it, so the assistant can add more');
+      const bad = await run('add_items', { items: [{ type: 'custom', model_id: 'pp:nothing1' }] });
+      ok(!bad.ok && /find_model with pick/.test(bad.text), 'an unknown pp: id says how to get it: ' + bad.text);
+      const tooMany = []; for (let i = 0; i < 5; i++) tooMany.push(await run('find_model', { search: 'lamp' + i }));
+      ok(tooMany.some(r => !r.ok && /searches in this answer already/.test(r.text)), 'a few searches an answer, never a sweep');
+      ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+      await kill(app);
+      ({ app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'none' } }));
+      const nk = await run('find_model', { search: 'horse' });
+      ok(!nk.ok && /make_model/.test(nk.text) && nk.changed === false, 'with no key it says to make the model instead: ' + nk.text);
+    } finally { pz.close(); await kill(app); }
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
   const bad = results.filter(r => !r[1]).length;
