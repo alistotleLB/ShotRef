@@ -319,6 +319,36 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await Promise.race([closed, sleep(8000).then(() => { throw new Error('app did not exit after Don\'t save'); })]);
   });
 
+  await check('closing: a second close click while Save or Don\'t save runs is the same close; an edit made during the save asks again; a recent-list write waiting at Don\'t save writes nothing', async () => {
+    const { app, page } = await launch();
+    try {
+      await app.evaluate(({ ipcMain, dialog }) => {
+        globalThis.__asked = 0; ipcMain.on('shotref:close-asked', () => globalThis.__asked++);
+        ipcMain.removeAllListeners('shotref:close-ok'); globalThis.__closeOk = 0; ipcMain.on('shotref:close-ok', () => globalThis.__closeOk++); /* the window stays, so the page can be asked */
+        globalThis.__saveDlg = null; dialog.showSaveDialog = () => new Promise(r => { globalThis.__saveDlg = r; }); /* Save waits here until the test answers */
+      });
+      const closeWin = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+      const asked = () => app.evaluate(() => [globalThis.__asked, globalThis.__closeOk]);
+      ok(await page.evaluate(() => window.__shotref.saveRecentNow()) === true, 'setup: the recent list is not written here');
+      await page.evaluate(() => window.__edit());
+      await closeWin(); await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+      await page.click('#cfOk'); /* Save */
+      const t0 = Date.now(); while (Date.now() - t0 < 5000 && !(await app.evaluate(() => !!globalThis.__saveDlg))) await sleep(100);
+      await closeWin(); await sleep(400);
+      ok(JSON.stringify(await asked()) === '[1,0]' && await page.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a second close click during the save was a new close: ' + JSON.stringify(await asked()));
+      await page.evaluate(() => window.__edit()); /* an edit lands while the save is still running */
+      await app.evaluate((_, f) => globalThis.__saveDlg({ canceled: false, filePath: f }), path.join(tmp, 'close-during-save.shotref'));
+      await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 }).catch(() => { });
+      ok(await page.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden') && window.__shotref.docInfo().dirty) && (await asked())[1] === 0, 'closed with the last edit unsaved: ' + JSON.stringify(await asked()));
+      /* Don't save while a recent-list write waits: that write is dropped */
+      const r = await page.evaluate(async () => { const S = window.__shotref, w0 = S.recentStats.writes; const pr = S.saveRecentNow(); document.querySelector('#cfAlt').click(); const ok = await pr; return { ok, w: S.recentStats.writes - w0 }; });
+      ok(r.ok === false && r.w === 0, 'a waiting recent-list write was made after Don\'t save: ' + JSON.stringify(r));
+      await closeWin(); await sleep(400); /* again while Don't save is closing */
+      const a = await asked();
+      ok(a[0] === 1 && await page.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a close click while Don\'t save ran was a new close: ' + JSON.stringify(a));
+    } finally { await kill(app); }
+  });
+
   await check('closing with nothing unsaved closes straight away', async () => {
     const { app } = await launch();
     await sleep(500);
@@ -2439,6 +2469,12 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.evaluate(() => window.__shotref.ai.finish(true));
       const objs = await page.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'model').map(o => ({ name: o.name, asset: o.asset })));
       ok(a1.ok && objs.length === 2 && objs[0].asset === objs[1].asset && /^Office chair \d$/.test(objs[0].name), 'add_items places it twice, sharing one file: ' + JSON.stringify([a1.text, objs]));
+      /* a model it downloaded and never placed is let go at the end of the answer */
+      const p3 = await run('find_model', { pick: 'chairBYb1' });
+      const had = await page.evaluate(() => Object.values(window.__shotref.assets).filter(a => a.kind === 'model').length);
+      await page.evaluate(() => window.__shotref.ai.finish(true));
+      const left = await page.evaluate(() => Object.values(window.__shotref.assets).filter(a => a.kind === 'model').map(a => a.source && a.source.id));
+      ok(p3.ok && had === 2 && left.join() === 'chairCC0a', 'an unused download stays after the answer: ' + JSON.stringify([p3.text, had, left]));
       const n = glbs(), p2 = await run('find_model', { pick: 'chairCC0a' });
       ok(p2.ok && /in this project already/.test(p2.text) && glbs() === n, 'the same model again needs no second download: ' + p2.text);
       ok(/Poly Pizza model pp:chairCC0a/.test(await page.evaluate(() => window.__shotref.ai.sceneText())), 'the scene text names it, so the assistant can add more');

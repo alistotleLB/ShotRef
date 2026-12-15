@@ -20966,3 +20966,98 @@ check('roads: the Length slider reaches what a scaled road can build, and the as
   ok(rng[0] === 8 && rng[1] === 800 && rng[2] === 600, 'the slider on a road scaled 2 along runs 8 to 800 m and shows 600: ' + JSON.stringify(rng));
   noErrors(p);
 });
+
+/* ---------------- review fixes C (2026-12-15) ---------------- */
+check('review C 4: the x on a custom model another take still uses takes only the live scene\'s items; the recipe stays for that take, as one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { try { localStorage.removeItem('shotref.kits'); } catch (e) { } });
+  const kid = await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai;
+    const kid = A.run('make_model', B).text.match(/model_id (\S+)\)/)[1];
+    A.run('add_items', { items: [{ type: 'custom', model_id: kid, x: 0, z: 2 }] }); A.finish();
+    S.newTake(true); S.buildAddPanel(); /* the first take keeps its bench; this take is a copy of it */
+    return S.state.kits[0].id;
+  }, BENCH);
+  await settle(p, 200);
+  await p.hover('#addArea .setile:has(.setdel.left)'); await p.click('#addArea .setdel.left');
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 }); await p.click('#cfOk'); await settle(p, 200);
+  const after = await p.evaluate(k => ({ kits: (window.__shotref.state.kits || []).map(x => x.id), items: window.__shotref.state.objects.filter(o => o.type === 'kit').length, tile: !!document.querySelector('#addArea .setdel.left') }), kid);
+  ok(after.kits.join() === kid && after.items === 0 && !after.tile, 'this take\'s bench goes, its recipe stays for the other take, and the tile goes: ' + JSON.stringify(after));
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'kit').length) === 1, 'one undo did not bring the bench back');
+  await p.keyboard.press('Control+y'); await settle(p, 200);
+  const first = await p.evaluate(k => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); const o = S.state.objects.find(x => x.type === 'kit'); return { has: !!o, kit: o && o.opts.kit, kits: (S.state.kits || []).map(x => x.id), saved: JSON.parse(S.projectText()).state.kits.map(x => x.id) }; }, kid);
+  await settle(p, 200);
+  ok(first.has && first.kit === kid && first.kits.includes(kid) && first.saved.includes(kid) && await p.$('#addArea .setdel.left'), 'the other take\'s bench still has its recipe (and its tile): ' + JSON.stringify(first));
+  noErrors(p);
+});
+
+/* a one-triangle GLB, 2 m tall, whose texture is a picture inside the file; ext: 'EXT_texture_webp' or 'EXT_texture_avif' (no fallback) */
+function glbWithImage(img, mime, ext) {
+  const pos = Buffer.alloc(36); [0, 0, 0, 1, 0, 0, 0, 2, 0].forEach((v, i) => pos.writeFloatLE(v, i * 4));
+  const uv = Buffer.alloc(24); [0, 0, 1, 0, 0, 1].forEach((v, i) => uv.writeFloatLE(v, i * 4));
+  const pad = (b, c = 0) => Buffer.concat([b, Buffer.alloc((4 - b.length % 4) % 4, c)]);
+  const bin = pad(Buffer.concat([pos, uv, img]));
+  const json = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 }] }], materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    textures: [ext ? { extensions: { [ext]: { source: 0 } } } : { source: 0 }], images: [{ bufferView: 2, mimeType: mime }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 2, 0] }, { bufferView: 1, componentType: 5126, count: 3, type: 'VEC2' }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 24 }, { buffer: 0, byteOffset: 60, byteLength: img.length }],
+    buffers: [{ byteLength: bin.length }], ...(ext ? { extensionsUsed: [ext], extensionsRequired: [ext] } : {}) };
+  const js = pad(Buffer.from(JSON.stringify(json)), 0x20);
+  const head = Buffer.alloc(12), jh = Buffer.alloc(8), bh = Buffer.alloc(8);
+  head.write('glTF', 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(12 + 8 + js.length + 8 + bin.length, 8);
+  jh.writeUInt32LE(js.length, 0); jh.writeUInt32LE(0x4E4F534A, 4); bh.writeUInt32LE(bin.length, 0); bh.writeUInt32LE(0x004E4942, 4);
+  return Buffer.concat([head, jh, js, bh, bin]);
+}
+
+check('review C 6, 18: a WebP texture inside a model loads under the claude.ai policy (no blob:), and a model parsed already is added at its real size at once', async ({ open }) => {
+  const p = await open('app.html'); await settle(p, 300);
+  const webp = await p.evaluate(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI)); const c = document.createElement('canvas'); c.width = c.height = 4; const g = c.getContext('2d'); g.fillStyle = '#e02020'; g.fillRect(0, 0, 4, 4); return c.toDataURL('image/webp').split(',')[1]; });
+  const glb = glbWithImage(Buffer.from(webp, 'base64'), 'image/webp', 'EXT_texture_webp').toString('base64');
+  const id1 = await p.evaluate(b64 => { const S = window.__shotref; S.assets.wp1 = { kind: 'model', name: 'webp.glb', b64, mime: 'model/gltf-binary' }; const o = S.addObject('model', { asset: 'wp1' }, false); S.changed(true); return o.id; }, glb);
+  await p.waitForFunction(i => { const z = window.__shotref.sizeOf(i); return z && Math.abs(z[1] - 2) < 0.01; }, id1, { timeout: 8000 }).catch(() => { throw new Error('the model never loaded'); });
+  await settle(p, 500);
+  const csp = await p.evaluate(() => window.__csp);
+  ok(!csp.length, 'blocked by the page policy: ' + csp.join(' | '));
+  /* a second item of the same, already parsed model: its real size straight away (the assistant arranges in the same step) */
+  const z2 = await p.evaluate(() => { const S = window.__shotref; const o = S.addObject('model', { asset: 'wp1' }, false); S.syncScene(); return S.sizeOf(o.id); });
+  ok(z2 && Math.abs(z2[1] - 2) < 0.01 && Math.abs(z2[0] - 1) < 0.01, 'the second copy was a placeholder box at first: ' + JSON.stringify(z2));
+  noErrors(p, 'app.html');
+});
+
+check('review C 25: an odd model source in a file is cleaned on open (known fields, plain values only)', async ({ open }) => {
+  const p = await open(); await settle(p, 200);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, b64 = 'AAAA';
+    const raw = { app: 'ShotRef', version: 2, state: { objects: [], camera: {} }, assets: {
+      a1: { kind: 'model', name: 'x.glb', b64, mime: 'model/gltf-binary', source: { site: 'polypizza', id: 'abc', title: { toString: 1 }, height: 1.5, free: true, extra: 'x', credit: ['a'], page: 'https://poly.pizza/m/abc', creator: null, licence: NaN } },
+      a2: { kind: 'model', name: 'y.glb', b64, mime: 'model/gltf-binary', source: 'polypizza' },
+      a3: { kind: 'model', name: 'z.glb', b64, mime: 'model/gltf-binary' } } };
+    const a = S.normalize(raw).assets;
+    return { s1: a.a1.source, has2: 'source' in a.a2, has3: 'source' in a.a3, rawKept: typeof raw.assets.a1.source.title === 'object' };
+  });
+  ok(JSON.stringify(r.s1) === JSON.stringify({ site: 'polypizza', id: 'abc', free: true, page: 'https://poly.pizza/m/abc', height: 1.5 }), 'cleaned source: ' + JSON.stringify(r.s1));
+  ok(!r.has2 && !r.has3 && r.rawKept, 'a source that is not an object goes; none stays none: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('review C 22: My models is read from storage once per change, not on every edit', async ({ open }) => {
+  const p = await open(); await settle(p, 200);
+  const r = await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai;
+    try { localStorage.setItem('shotref.kits', JSON.stringify([{ id: 'kLib1', name: 'Post', cat: 'Props', parts: [{ shape: 'cylinder', size: [0.2, 1.2, 0.2], p: [0, 0.6, 0], color: '#555555' }] }])); } catch (e) { }
+    const a = A.kitLibrary(), b = A.kitLibrary();
+    const same = a.length === 1 && a[0] === b[0] && a !== b; /* one parse, a fresh list each time */
+    const proto = JSON.parse; let parses = 0; JSON.parse = function (t) { if (typeof t === 'string' && t.includes('kLib1')) parses++; return proto.apply(this, arguments); };
+    try { for (let i = 0; i < 5; i++) { S.addObject('box'); S.changed(true); } A.kitLibrary(); } finally { JSON.parse = proto; }
+    const kid = A.run('make_model', B).text.match(/model_id (\S+)\)/)[1];
+    A.addKitToLibrary(kid);
+    const after = A.kitLibrary().map(k => k.name);
+    try { localStorage.setItem('shotref.kits', '[]'); } catch (e) { }
+    return { same, parses, after, cleared: A.kitLibrary().length };
+  }, BENCH);
+  ok(r.same && r.parses === 0, 'My models was parsed again on edits: ' + JSON.stringify(r));
+  ok(r.after.join() === 'Post,Park bench' && r.cleared === 0, 'a write (here or by another tab) is read again: ' + JSON.stringify(r));
+  noErrors(p);
+});

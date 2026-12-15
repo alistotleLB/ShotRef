@@ -39,6 +39,17 @@ const inTime = t => typeof t === 'number' && Number.isFinite(t) && Math.abs(t) <
 const lens = (v, d) => clampN(v, LENS_MIN, LENS_MAX, d);
 /* a saved photo or model: its bytes are a base64 string (anything else can't be decoded and counts as missing) */
 const goodAsset = a => isObj(a) && typeof a.b64 === 'string' && a.b64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(a.b64);
+/* where a downloaded model came from (Find a model): only its known fields, each a plain string, number or true/false; anything else goes,
+   so a hand-edited file with an odd title can't stop the project opening */
+const SOURCE_KEYS = ['site', 'id', 'title', 'creator', 'licence', 'free', 'credit', 'page', 'height'];
+function cleanAsset(a) {
+  if (!('source' in a)) return a;
+  const out = { ...a }, s = a.source;
+  if (!isObj(s)) { delete out.source; return out; }
+  out.source = {};
+  for (const k of SOURCE_KEYS) { const v = s[k]; if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && isFinite(v))) out.source[k] = v; }
+  return out;
+}
 
 /* keys: objects with a usable t, sorted by time; missing fields come from fill(key) */
 function cleanKeys(keys, fill) {
@@ -274,7 +285,7 @@ export function normalizeProject(raw, defaults = {}) {
 
   st.v = FORMAT_VERSION;
   /* photos and models: one whose data can't be decoded is left out, so the app reports it missing instead of failing on it later */
-  const assets = isObj(raw.assets) ? Object.fromEntries(Object.entries(raw.assets).filter(([, a]) => goodAsset(a))) : {};
+  const assets = isObj(raw.assets) ? Object.fromEntries(Object.entries(raw.assets).filter(([, a]) => goodAsset(a)).map(([id, a]) => [id, cleanAsset(a)])) : {};
   return { state: st, assets };
 }
 

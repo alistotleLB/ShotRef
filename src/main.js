@@ -898,6 +898,26 @@ function takeAssetIds(text) {
   }
   return r;
 }
+/* the custom model recipes (state.kits ids) a take's or a picture's copy uses: the copies hold no recipes of their own, so the project
+   keeps those (This project's x only takes the live scene's items then) */
+const takeKitCache = new Map(); /* take copy text -> the recipe ids its items use */
+function takeKitIds(text) {
+  let r = takeKitCache.get(text);
+  if (!r) {
+    r = [];
+    try { const st = JSON.parse(text); r = [...new Set((st.objects || []).filter(o => o && o.type === 'kit' && o.opts && o.opts.kit).map(o => o.opts.kit))]; } catch (e) { }
+    if (takeKitCache.size > 400) takeKitCache.clear();
+    takeKitCache.set(text, r);
+  }
+  return r;
+}
+function kitInCopies(id) {
+  for (const t of state.takes || []) if (t.id !== state.takeId && typeof t.snap === 'string' && takeKitIds(t.snap).includes(id)) return true;
+  for (const f of state.frames || []) if (typeof f.snap === 'string' && takeKitIds(f.snap).includes(id)) return true;
+  return false;
+}
+/* This project's custom models: not in My models, and in the live scene or used by no take or picture (one only those use was deleted here) */
+const ownKits = () => (state.kits || []).filter(k => !kitInLibrary(k) && (state.objects.some(o => o.type === 'kit' && o.opts && o.opts.kit === k.id) || !kitInCopies(k.id)));
 function usedAssetIds(st) {
   const ids = new Set();
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
@@ -1840,7 +1860,7 @@ const BUILD = {
   },
   model: o => {
     const g = new THREE.Group();
-    const ready = picSwap ? picSwap.models.get(o.asset) : null; /* a picture being drawn: the model prepPic parsed, attached at once */
+    const ready = (picSwap && picSwap.models.get(o.asset)) || modelReady.get(o.asset); /* a picture being drawn: the model prepPic parsed; or one parsed already: attached at once, so it has its real size straight away (the assistant arranges it in the same step) */
     if (ready) return { root: g, aimY: fitModel(g, ready, modelHeight(o)) * 0.6 };
     const ph = mk(BOX(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, wireframe: true }), 0, 0.5, 0);
     g.add(ph);
@@ -1888,6 +1908,12 @@ const embeddedTexturePlugin = (parser, onSkip) => {
   for (const t of json.textures || []) {
     if (!t) continue;
     for (const [k, e] of Object.entries(t.extensions || {})) if (e && skip.has(e.source)) delete t.extensions[k];
+    /* a WebP or AVIF picture inside the file: three's own handlers for these would load it through a blob: address (blocked on
+       claude.ai), and they run before this plugin, so the picture becomes the texture's own and loadTexture below decodes it from bytes */
+    for (const k of ['EXT_texture_webp', 'EXT_texture_avif']) {
+      const e = t.extensions && t.extensions[k], im = e && (json.images || [])[e.source];
+      if (im && im.bufferView !== undefined) { t.source = e.source; delete t.extensions[k]; }
+    }
     if (t.source === undefined || skip.has(t.source)) {
       const alt = Object.values(t.extensions || {}).find(e => e && e.source !== undefined);
       if (alt) t.source = alt.source; else if (skip.has(t.source)) t.shotrefSkip = true;
@@ -1928,6 +1954,7 @@ function assetURL(id) {
 }
 /* ---- GLB loading ---- */
 const modelCache = new Map();
+const modelReady = new Map(); /* asset id -> the parsed model, once its modelCache promise has resolved (BUILD.model attaches it at once) */
 /* frees a parsed model's GPU memory (P4): geometry, materials and their textures */
 function disposeModel(root) {
   root.traverse(m => {
@@ -1937,7 +1964,7 @@ function disposeModel(root) {
 }
 function dropModel(id) {
   const pr = modelCache.get(id); if (!pr) return;
-  modelCache.delete(id);
+  modelCache.delete(id); modelReady.delete(id);
   pr.then(src => { if (src) disposeModel(src); }, () => { });
 }
 /* drop parsed models that no object in the scene and no picture on the strip uses (undo parses them again from the stored file) */
@@ -1952,7 +1979,7 @@ function pruneModelCache() {
 function loadModel(id) {
   const a = assets[id]; if (!a) return Promise.resolve(null);
   if (!modelCache.has(id)) {
-    modelCache.set(id, new Promise((res, rej) => {
+    const pr = new Promise((res, rej) => {
       const buf = b64ToBuf(a.b64);
       const saved = window.createImageBitmap;
       try { window.createImageBitmap = undefined; } catch (e) { }
@@ -1960,7 +1987,9 @@ function loadModel(id) {
       try { const ld = new GLTFLoader(); ld.register(p => embeddedTexturePlugin(p, () => { skipped = true; })); ld.parse(buf, '', gl => { if (skipped) toast(TEX_SKIPPED, 5000, 'bad'); res(gl.scene); }, rej); }
       catch (e) { rej(e); }
       finally { try { window.createImageBitmap = saved; } catch (e) { } }
-    }));
+    });
+    modelCache.set(id, pr);
+    pr.then(src => { if (src && modelCache.get(id) === pr) modelReady.set(id, src); }, () => { });
   }
   return modelCache.get(id);
 }
@@ -4603,14 +4632,14 @@ function buildAddPanel() {
   }
   /* custom models: this project's own (until they are added to the main library), then the library's */
   const lib = kitLibrary();
-  const own = (state.kits || []).filter(k => !kitInLibrary(k)); /* the same id with other parts is another model: listed here */
+  const own = ownKits(); /* the same id with other parts is another model: listed here */
   const kitTile = (k, del) => h('div', { class: 'setile' },
     dndTile(h('button', { class: 'tile', title: 'Add "' + k.name + '": click, then click where it goes, or drag it onto the view', onclick: () => addKitItem(k) }, h('span', { html: svgI('kit') }), k.name), () => addKitItem(k)),
     del ? h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + k.name + ' from My models', onclick: e => { e.stopPropagation(); removeKitFromLibrary(k); } }, '\u00d7') : null);
   /* Poly Pizza models this project holds: one tile each, drawn from the model itself (no background), adding another copy */
   /* each This project tile has a × at its top left: the model leaves the project, with its items in the scene (deleteProjectModel) */
   const projDel = (name, del) => h('button', { class: 'setdel left', title: 'Delete from this project', 'aria-label': 'Delete ' + name + ' from this project', onclick: e => { e.stopPropagation(); del(); } }, '×');
-  const ownTile = k => { const t = kitTile(k, false); t.append(projDel(k.name, () => deleteProjectModel(k.name, o => o.type === 'kit' && !!o.opts && o.opts.kit === k.id, () => { state.kits = (state.kits || []).filter(x => x.id !== k.id); }))); return t; };
+  const ownTile = k => { const t = kitTile(k, false); t.append(projDel(k.name, () => deleteProjectModel(k.name, o => o.type === 'kit' && !!o.opts && o.opts.kit === k.id, () => { if (!kitInCopies(k.id)) state.kits = (state.kits || []).filter(x => x.id !== k.id); }))); return t; };
   const pizzaTile = ({ id, s }) => {
     const name = String(s.title || 'Model'), img = h('img', { class: 'tpic', alt: '', draggable: 'false' }), add = () => addModelAsset(id, name);
     modelIcon(id).then(d => { if (d) { img.src = d; img.classList.add('in'); } });
@@ -7240,7 +7269,7 @@ function buildState(fill) {
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = false) { /* fresh: an opened file starts its own undo history (nothing before it can be undone into) */
-  aiInterrupt();
+  aiInterrupt(); aiPizza.tidy(); /* models the assistant downloaded that the project being left doesn't use */
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
   floatQuiet = quiet; demoQueued = demoWatching = false;
   if (startFirst || !$('#mStart').classList.contains('hidden')) { startFirst = false; closeModal($('#mStart')); } /* File > Open, a recent project... over the first-run start screen: no guide, no picker left over it */
@@ -7622,7 +7651,7 @@ function projectModelIds() {
 /* what is open, for a Find a model download that ends later: the project (renewed by replaceProject), the take, and the practice stage */
 const addStamp = () => recentSession + '|' + (state.takeId || '') + (practicing ? '|p' : '');
 /* This project's ×: a custom model or a Poly Pizza model leaves the project with every item of it in the scene, as one undo step
-   (asked first when the scene has any). mine(o): an item of it; forget(): drops the recipe (custom models; state, so undo brings it back) */
+   (asked first when the scene has any). mine(o): an item of it; forget(): drops the recipe (custom models; state, so undo brings it back; kept while a take or a picture uses it) */
 function deleteProjectModel(name, mine, forget) {
   const items = state.objects.filter(mine);
   const go = () => {
@@ -7642,8 +7671,16 @@ function pizzaSource(m, height) {
 }
 /* the assistant's find_model (src/ai/engine.js): Poly Pizza through the main process, like Find a model's drawer. fetch() puts the
    model in the project's assets (no item yet: add_items places it) and parses it, so the item it makes has its real size at once.
-   A model the project holds already is never downloaded again. */
+   A model the project holds already is never downloaded again. fresh: the ones this answer downloaded; tidy() (the end of the answer,
+   or the project being replaced) drops those no item, take or picture uses, so models it tried and dropped don't stay in memory. */
 const aiPizza = {
+  fresh: new Set(),
+  tidy() {
+    if (!this.fresh.size) return;
+    const used = usedAssetIds(state);
+    for (const id of this.fresh) if (!used.has(id) && assets[id]) { delete assets[id]; dropModel(id); modelIcons.delete(id); }
+    this.fresh.clear();
+  },
   available: () => platform.models.available(),
   search: (q, cat) => platform.models.search(q, { cat: cat || null, page: 0 }),
   async fetch(pid, height) {
@@ -7655,13 +7692,14 @@ const aiPizza = {
     assets[id] = { kind: 'model', name: r.model.title + '.glb', b64: bufToB64(r.bytes), mime: 'model/gltf-binary', source: src };
     if (!(await loadModel(id).catch(() => null))) { delete assets[id]; return { ok: false, error: 'That model could not be read.' }; }
     pizzaFresh.set(id, addStamp());
+    aiPizza.fresh.add(id);
     return { ok: true, id, s: src };
   },
   asset: pid => { const x = pizzaAssets('project').find(a => a.s.id === pid); return x ? { id: x.id, title: String(x.s.title || 'Model') } : null; },
 };
 /* This project's tiles follow the scene (a delete, an undo): the Add panel is rebuilt when what it would list changes */
 var projectTilesSig = ''; /* var: changed() may run before this line; '' until the Add panel is first built */
-const projectTilesNow = () => (state.kits || []).filter(k => !kitInLibrary(k)).map(k => k.id).join() + '|' + pizzaAssets(true).map(x => x.id).join();
+const projectTilesNow = () => ownKits().map(k => k.id).join() + '|' + pizzaAssets(true).map(x => x.id).join();
 function syncProjectTiles() { if (projectTilesSig && state && projectTilesNow() !== projectTilesSig) buildAddPanel(); }
 /* a model drawn on its own, with no background, as a small picture (This project's tiles): asset id -> a Promise of a data: URL or null */
 const modelIcons = new Map();
@@ -10032,7 +10070,14 @@ async function openDialog() {
   if (f && typeof f.text === 'string') loadProjectText(f.text, f);
 }
 /* The desktop window asked to close. Nothing unsaved: allow it. Otherwise ask, and only allow it once it is safe. */
-async function closeSave() { const r = await saveProject(false); if (r.ok) platform.closeOk(); }
+/* closeBusy: its Save or "Don't save" is still running (a second close click then is the same close). Save closes only when nothing is
+   unsaved afterwards: an edit that landed during the save (a late model drop) asks again */
+let closeBusy = false;
+async function closeSave() {
+  closeBusy = true; let r = null;
+  try { r = await saveProject(false); } finally { closeBusy = false; }
+  if (r && r.ok && !platform.isDirty()) platform.closeOk(); else if (r && r.ok) closeRequested();
+}
 function closeRequested() {
   if (practicing) return endPracticeFirst(closeRequested); /* so the question below is about the real scene */
   if (exporting) { toast('Wait for the export to finish before closing.', 4000, 'bad'); return; }
@@ -10055,7 +10100,7 @@ async function forgetRecentEdits() {
   } catch (e) { console.error('ShotRef: could not update the recent list', e); }
 }
 async function discardAndClose() {
-  discarding = true; await forgetRecentEdits();
+  discarding = true; closeBusy = true; await forgetRecentEdits();
   try { localStorage.setItem(DISCARD_KEY, String(Date.now())); } catch (e) { } /* if the IndexedDB delete doesn't finish before the window goes, boot still skips that scene */
   clearAutosave();
   try { await Promise.race([idb.queue, new Promise(r => setTimeout(r, 3000))]); } catch (e) { console.error('ShotRef: could not clear the autosave', e); }
@@ -10065,7 +10110,7 @@ async function discardAndClose() {
 function onDesktopMenu(cmd) {
   if (cmd === 'close-request') {
     /* the window's close button again while "Save changes before closing?" is still open: the same close, not a new one (Restart to update stays armed) */
-    if (!$('#mConfirm').classList.contains('hidden') && cfCb === closeSave) return;
+    if ((!$('#mConfirm').classList.contains('hidden') && cfCb === closeSave) || closeBusy) return; /* or while its Save or "Don't save" runs */
     platform.closeAsked(); closeRequested(); return;
   }
   if (cmd === 'about') { openAbout(); return; } /* only a window: a running tour just pauses under it */
@@ -10331,13 +10376,19 @@ function deleteSet(set) {
    to a scene copies the recipe into that project's state.kits, so its file stays self-contained. Blocked storage keeps it for this visit. */
 const KITLIB_KEY = 'shotref.kits';
 let kitLibMem = null;
+/* the stored list, parsed once per stored text (every edit and undo asks): a write here or in another tab changes the text, so it is read again */
+let kitLibCache = null; /* { raw: the stored text, list } */
 function kitLibrary() {
   if (kitLibMem) return kitLibMem;
-  let a = null;
-  try { a = JSON.parse(localStorage.getItem(KITLIB_KEY) || '[]'); } catch (e) { return []; }
-  return (Array.isArray(a) ? a : []).map(k => normalizeKit(k, { ground: false })).filter(k => k && k.id);
+  let raw, a = null;
+  try { raw = localStorage.getItem(KITLIB_KEY) || '[]'; } catch (e) { return []; }
+  if (kitLibCache && kitLibCache.raw === raw) return kitLibCache.list.slice();
+  try { a = JSON.parse(raw); } catch (e) { return []; }
+  kitLibCache = { raw, list: (Array.isArray(a) ? a : []).map(k => normalizeKit(k, { ground: false })).filter(k => k && k.id) };
+  return kitLibCache.list.slice();
 }
 function writeKitLibrary(list) {
+  kitLibCache = null;
   try { localStorage.setItem(KITLIB_KEY, JSON.stringify(list)); kitLibMem = null; return true; }
   catch (e) { kitLibMem = list; return false; }
 }
@@ -11938,6 +11989,7 @@ async function saveRecentNow() {
   /* copy: false, a row with no copy of the project (too big): it opens its file from disk */
   const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
   await idb.queue;
+  if (discarding) return false; /* "Don't save" came while this write waited: its row was just forgotten, and these edits stay thrown away */
   recentStats.writes++;
   let ok = await recentPut(row);
   if (!ok && isQuota(idb.lastErr)) { await recentTrim(); ok = await recentPut(row); } /* out of space: drop the oldest copies, once */

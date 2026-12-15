@@ -1792,6 +1792,7 @@ export function createEngine(host) {
         if (st.kits && keep.length !== st.kits.length) { st.kits = keep; dirty = true; }
         madeKits.clear();
       }
+      if (last && host.pizza && host.pizza.tidy) host.pizza.tidy(); /* and Poly Pizza models it downloaded that no item uses */
       const d = dirty; dirty = false; if (d) host.commit();
       if (marks.size && host.historyAt) ownAt = host.historyAt(); /* the answer's own step: not the person's */
       return d;
