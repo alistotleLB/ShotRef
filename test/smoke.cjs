@@ -6061,7 +6061,7 @@ check('About: version, where it runs, build date, privacy, copyright and licence
 });
 
 /* ---- drag a tile from the Add panel onto the view ---- */
-const tileBox = async (p, sel) => { const b = await p.locator(sel).first().boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+const tileBox = async (p, sel) => { const l = p.locator(sel).first(); await l.scrollIntoViewIfNeeded(); const b = await l.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
 /* press on a tile, move in steps to (x, y), then let go (or not, with up = false) */
 const dragTile = async (p, sel, x, y, up = true) => {
   const t = await tileBox(p, sel);
@@ -20588,5 +20588,36 @@ check('vehicles and bikes: the assistant sets a kind and seats a rider on a bike
   });
   ok(r.suv.type === 'van' && r.suv.opts.kind === 'truck', 'the kinds did not apply: ' + JSON.stringify(r.suv));
   ok(r.rider.opts.pose === 'ride' && r.rider.parent && r.rider.opts.seated === r.rider.parent, 'the rider is not riding the motorbike: ' + JSON.stringify(r.rider.opts) + ' ' + r.a);
+  noErrors(p);
+});
+
+check('vehicles: a passenger is not put at the wheel, lights stay on as a police car, and a rider who walked off keeps their seat', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true);
+    S.ai.run('add_items', { items: [{ type: 'van', kind: 'bus', x: 0, z: 0, name: 'Bus' }, { type: 'person', x: 4, z: 0, name: 'Ann' }, { type: 'person', x: 5, z: 0, name: 'Bob' }, { type: 'chair', x: -4, z: 0, name: 'Stool' }, { type: 'person', x: -5, z: 0, name: 'Cy' },
+      { type: 'car', kind: 'suv', x: 10, z: 0, name: 'Jeep' }] });
+    const a = S.ai.run('seat_person', { person: 'Ann', on: 'Bus' }), b = S.ai.run('seat_person', { person: 'Bob', on: 'Bus', pose: 'drive' }), c = S.ai.run('seat_person', { person: 'Cy', on: 'Stool', pose: 'ride' });
+    const jeep = S.state.objects.find(o => o.name === 'Jeep');
+    S.ai.run('change_items', { items: [{ id: jeep.id, convertible: true }] });
+    S.ai.finish();
+    const kindAfterAi = S.vehicleKind(jeep);
+    const ob = n => S.state.objects.find(o => o.name === n);
+    /* a convertible with police lights switched to Sedan is the police car */
+    const car = S.addObject('car', null, false, [20, 0, 0]); car.opts.convertible = true; car.opts.police = true; S.syncScene();
+    S.switchKind(car, 'sedan');
+    /* a man sits in a sedan at 0 s and walks off; at 4 s the sedan becomes an SUV: he keeps his seat */
+    const sed = S.addObject('car', null, false, [30, 0, 0]), m = S.addObject('person', null, false, [32, 0, 0]); m.keys = []; S.syncScene();
+    S.sitPerson(m, S.freeSeat(sed, m)); S.syncScene();
+    const sat = m.base.p.slice();
+    m.opts.pose = 'stand'; m.opts.seated = sed.id; m.keys = [{ t: 0, p: sat.slice(), r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [sat[0] - 3, sat[1], sat[2]], r: [0, 0, 0], s: [1, 1, 1] }];
+    S.changed(true, true); S.setT(4); S.switchKind(sed, 'suv');
+    return { a: String(a && (a.text || a)), b: String(b && (b.text || b)), c: String(c && (c.text || c)), ann: ob('Ann').opts.pose, bob: ob('Bob').opts.pose, cy: ob('Cy').opts.pose, kindAfterAi, car: S.vehicleKind(car), m: { parent: m.parent === sed.id, seated: m.opts.seated === sed.id } };
+  });
+  ok(r.ann === 'sit' && r.bob === 'drive', 'a passenger took the wheel: ' + JSON.stringify(r));
+  ok(r.cy === 'sit' && !/rides/.test(r.c), 'ride on a chair: ' + JSON.stringify([r.cy, r.c]));
+  ok(r.kindAfterAi === 'convertible', 'the assistant could not make the SUV a convertible: ' + r.kindAfterAi);
+  ok(r.car === 'police', 'a convertible with lights switched to Sedan lost its lights: ' + r.car);
+  ok(r.m.parent && r.m.seated, 'a rider who had walked off by the playhead was put out of the car: ' + JSON.stringify(r.m));
   noErrors(p);
 });

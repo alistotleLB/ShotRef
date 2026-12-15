@@ -4579,7 +4579,7 @@ function buildAddPanel() {
 }
 /* the Items list sorts objects under these headings, in this order (empty ones are not shown) */
 const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Custom models', 'Floor marks', 'Imported'];
-const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
+const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', bicycle: 'Vehicles', scooter: 'Vehicles', motorbike: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
 const KIT_OL = { Furniture: 'Furniture', Vehicles: 'Vehicles', Nature: 'Nature', Buildings: 'Buildings', Shapes: 'Shapes' };
 const olCat = o => o.type === 'kit' ? KIT_OL[(kitOf(o) || {}).cat] || 'Custom models' : OL_TYPE[o.type] || 'Shapes';
 function iconFor(o) { return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : o.type); }
@@ -6499,6 +6499,7 @@ function kindFields(kind) {
    those with no seat left getting out beside it; an automatic name ("Car 2") follows the kind. No undo step or message: the panel and
    the assistant make those. Returns how many got out, or -1 when nothing changed */
 function switchKind(o, kind) {
+  if (kind === 'sedan' && o.opts && o.opts.police === true && vehicleKind(o) !== 'police') kind = 'police'; /* lights on: the closed car with lights is the Police car */
   const K = VEHICLE_KINDS[kind]; if (!K || !vehicleKind(o) || vehicleKind(o) === kind) return -1;
   const was = seatsOf(o), oldLabel = itemLabel(o), auto = o.name.startsWith(oldLabel + ' ') && /^\d+$/.test(o.name.slice(oldLabel.length + 1));
   /* which seat each rider is in now, by their place on the set at the playhead */
@@ -6506,8 +6507,9 @@ function switchKind(o, kind) {
     const w = shownObj(q, T).p;
     let best = -1, bd = 0.45;
     was.forEach((st, i) => { const sp = seatSpot(o, st), d = Math.hypot(sp.x - w[0], sp.z - w[2]); if (d < bd) { bd = d; best = i; } });
+    if (best < 0 && q.parent === o.id) for (const lp of [q.base.p, ...q.keys.map(k => k.p)]) was.forEach((st, i) => { const d = Math.hypot(lp[0] - st.x, lp[2] - st.z); if (d < bd) { bd = d; best = i; } }); /* walked off by the playhead: where they sat, in the vehicle's own space */
     return { q, i: best };
-  });
+  }).filter(r => r.i >= 0); /* (someone not on any of its seats is left as they are) */
   const oldSpots = was.map(st => seatSpot(o, st)), oldTr = clone(shownObj(o, T));
   /* a Sit or Drive later in the shot whose seat is in this vehicle: which seat (its point is moved with that seat below) */
   const later = [];
@@ -6515,7 +6517,7 @@ function switchKind(o, kind) {
     if (!a.at || !sitPose(a.pose)) continue;
     const w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
     const i = was.findIndex(st => { const ws = seatSpot(o, st, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; });
-    if (i >= 0) later.push({ q, a, i, from: seatSpot(o, was[i], a.t) });
+    if (i >= 0) later.push({ q, a, i, from: seatSpot(o, was[i], a.t), local: q.parent === o.id });
   }
   /* police lights added to a convertible, coupe or SUV stay on when it becomes another of those (the sedan with lights is the Police car kind) */
   const lights = o.opts.police === true && vehicleKind(o) !== 'police' && ['convertible', 'coupe', 'suv'].includes(kind);
@@ -6548,8 +6550,9 @@ function switchKind(o, kind) {
     if (!q.parent) { mv(q.base.p); for (const k of q.keys) mv(k.p); }
     q.opts.seated = null; q.opts.pose = 'stand';
   }
-  for (const { q, a, i, from } of later) {
-    const j = was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive ? i : -1; if (j < 0) continue;
+  for (const { q, a, i, from, local } of later) {
+    const j = was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive ? i : now.findIndex(st => !st.drive);
+    if (j < 0 || (local && q.parent !== o.id)) { delete a.at; continue; } /* no seat for it now, or its rider got out (its point was in the vehicle's space): they sit where they are */
     if (q.parent === o.id) { const d = [now[j].x - was[i].x, now[j].top - was[i].top, now[j].z - was[i].z]; a.at.p = a.at.p.map((v, k) => r4(v + d[k])); }
     else if (!q.parent) { const b = seatSpot(o, now[j], a.t); a.at.p = [r4(a.at.p[0] + b.x - from.x), r4(a.at.p[1] + b.top - from.top), r4(a.at.p[2] + b.z - from.z)]; }
   }
@@ -10167,6 +10170,7 @@ function aiSeat(p, item, pose) {
   const seats = seatsOf(item);
   if (!seats.length) return item.name + ' has no seat. Seats: chair, sofa, bed, the vehicles (not the van) and the bikes.';
   if (isBike(item)) pose = 'ride'; /* on a bike, sitting is riding */
+  else if (pose === 'ride') pose = 'sit';
   const sitter = w => persons().find(q => q !== p && q.opts.seated === item.id && Math.hypot(shownObj(q, T).p[0] - w.x, shownObj(q, T).p[2] - w.z) < 0.3);
   let seat;
   if (pose === 'drive') { /* the driver's seat (CAR_SEATS x -0.4), never a passenger's */
@@ -10175,7 +10179,7 @@ function aiSeat(p, item, pose) {
     if (by) return 'The driver\'s seat of ' + item.name + ' is taken by ' + by.name + '.';
     seat = { o: item, i, w };
   } else {
-    seat = seats.map((s, i) => ({ o: item, i, w: seatSpot(item, s) })).find(s => !sitter(s.w));
+    seat = seats.map((s, i) => ({ o: item, i, w: seatSpot(item, s) })).sort((a, b) => +!!seats[a.i].drive - +!!seats[b.i].drive).find(s => !sitter(s.w)); /* the driver's seat last */
     if (!seat) return 'Every seat on ' + item.name + ' is taken.';
   }
   if (p.parent && p.parent !== item.id) attachTo(p, null); /* out of whatever they rode on (keeps their place in the world) */

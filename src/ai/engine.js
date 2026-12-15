@@ -167,10 +167,10 @@ export function createEngine(host) {
     }
     if (it.convertible != null || it.police != null) {
       if (o.type !== 'car') bad('convertible and police are for cars only.');
-      if (it.convertible != null) { /* the seats change height: riders and a dashcam move with them, as the panel's switch does */
-        const was = host.seatsOf ? host.seatsOf(o) : [];
-        reseat(o, () => { o.opts.convertible = !!it.convertible; o.opts.cockpit = 1; });
-        if (host.reseatRiders) host.reseatRiders(o, was);
+      if (it.convertible != null) { /* the convertible is a kind: riders and a dashcam move with the seats, as the panel's Kind does */
+        const k = host.vehicleKind(o);
+        if (it.convertible && k !== 'convertible') host.switchKind(o, 'convertible');
+        else if (!it.convertible && k === 'convertible') host.switchKind(o, 'sedan');
       }
       if (it.police != null) o.opts.police = !!it.police;
     }
