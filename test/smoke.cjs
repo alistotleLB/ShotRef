@@ -1748,7 +1748,7 @@ check('desktop: opening a file starts a fresh undo history; Save writes to the o
   await p.waitForSelector('#mConfirm:not(.hidden)');
   await p.click('#cfAlt'); /* Don't save */
   await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
-  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Undo should have nothing to undo right after Open');
+  ok(await p.waitForFunction(() => document.querySelector('#bUndo').disabled, null, { timeout: 3000 }).then(() => true, () => false), 'Undo should have nothing to undo right after Open'); /* the button follows on the next frame (Don't save waits for the recent list first) */
   await p.keyboard.press('Control+Z');
   await p.waitForTimeout(300);
   ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'Ctrl+Z after Open must not bring the old scene back');
@@ -19180,7 +19180,7 @@ check('UX 1.13: opening a file over a scene with no unsaved changes does not ask
   const asked = await openFile(p, 'one.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} }));
   ok(!asked, 'no "Open this file?" question when nothing is unsaved');
   ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'the file did not open');
-  ok(await p.evaluate(() => document.querySelector('#bUndo').disabled), 'Undo should have nothing to undo right after Open');
+  ok(await p.waitForFunction(() => document.querySelector('#bUndo').disabled, null, { timeout: 3000 }).then(() => true, () => false), 'Undo should have nothing to undo right after Open'); /* the button follows on the next frame (Don't save waits for the recent list first) */
   noErrors(p);
 });
 check('UX 1.13: the editor view cannot orbit or pan below the floor', async ({ open }) => {

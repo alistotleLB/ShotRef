@@ -10129,7 +10129,7 @@ async function discardAndClose() {
   try { localStorage.setItem(DISCARD_KEY, String(Date.now())); } catch (e) { } /* if the IndexedDB delete doesn't finish before the window goes, boot still skips that scene */
   clearAutosave();
   try { await Promise.race([idb.queue, new Promise(r => setTimeout(r, 3000))]); } catch (e) { console.error('ShotRef: could not clear the autosave', e); }
-  platform.closeOk();
+  closeBusy = false; platform.closeOk(); /* handed over: the window goes (if it stays, a later close asks again) */
 }
 /* menu clicks from the desktop app's native menu */
 function onDesktopMenu(cmd) {
