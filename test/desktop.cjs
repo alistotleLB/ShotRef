@@ -340,12 +340,17 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await app.evaluate((_, f) => globalThis.__saveDlg({ canceled: false, filePath: f }), path.join(tmp, 'close-during-save.shotref'));
       await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 }).catch(() => { });
       ok(await page.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden') && window.__shotref.docInfo().dirty) && (await asked())[1] === 0, 'closed with the last edit unsaved: ' + JSON.stringify(await asked()));
-      /* Don't save while a recent-list write waits: that write is dropped */
-      const r = await page.evaluate(async () => { const S = window.__shotref, w0 = S.recentStats.writes; const pr = S.saveRecentNow(); document.querySelector('#cfAlt').click(); const ok = await pr; return { ok, w: S.recentStats.writes - w0 }; });
-      ok(r.ok === false && r.w === 0, 'a waiting recent-list write was made after Don\'t save: ' + JSON.stringify(r));
+      /* Don't save while a recent-list write waits, and held in flight (storage writes wait 1.5 s): that write is dropped, and a close
+         click while Don't save still runs is the same close */
+      await page.evaluate(() => window.__shotref.idbHold(1500));
+      await page.evaluate(() => { const S = window.__shotref; window.__w0 = S.recentStats.writes; window.__pr = S.saveRecentNow(); document.querySelector('#cfAlt').click(); });
       await closeWin(); await sleep(400); /* again while Don't save is closing */
       const a = await asked();
-      ok(a[0] === 1 && await page.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a close click while Don\'t save ran was a new close: ' + JSON.stringify(a));
+      ok(a[0] === 1 && a[1] === 0 && await page.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden')), 'a close click while Don\'t save ran was a new close, or Don\'t save was not held: ' + JSON.stringify(a));
+      const r = await page.evaluate(async () => ({ ok: await window.__pr, w: window.__shotref.recentStats.writes - window.__w0 }));
+      ok(r.ok === false && r.w === 0, 'a waiting recent-list write was made after Don\'t save: ' + JSON.stringify(r));
+      const t1 = Date.now(); while (Date.now() - t1 < 6000 && (await asked())[1] === 0) await sleep(100);
+      ok(JSON.stringify(await asked()) === '[1,1]', 'Don\'t save closes once, when it is done: ' + JSON.stringify(await asked()));
     } finally { await kill(app); }
   });
 
@@ -2350,6 +2355,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const refused = await page.evaluate(() => window.shotrefDesktop.models.search('chair', {}));
       ok(refused.code === 'key' && /your own key/.test(refused.error), 'refused key: ' + JSON.stringify(refused));
       ok((await page.evaluate(() => window.shotrefDesktop.models.status())).refused === true, 'status knows the key was refused');
+      const wrong = await page.evaluate(async () => [await window.shotrefDesktop.models.setKey('wrong-key-000000000000'), await window.shotrefDesktop.models.status()]);
+      ok(!wrong[0].ok && wrong[1].refused === true, 'a wrong own key that was not kept leaves the refused built-in key refused: ' + JSON.stringify(wrong));
       await page.evaluate(() => { window.__shotref.setSimple(true); window.__shotref.ai.openSettings(); });
       await page.waitForSelector('#mSettings input[aria-label="Your Poly Pizza key"]', { timeout: 5000 });
       ok(/isn't accepting ShotRef's key/.test(await page.textContent('#mSettings')), 'Simple mode shows the key box when the key is refused');
@@ -2484,8 +2491,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok(tooMany.some(r => !r.ok && /searches in this answer already/.test(r.text)), 'a few searches an answer, never a sweep');
       /* another project: the copy the last one held (still in memory) is not reused, with its height */
       await page.evaluate(() => window.__shotref.newProject());
-      const n2 = glbs(), p3 = await run('find_model', { pick: 'chairCC0a', height: 1.2 });
-      ok(p3.ok && /^Downloaded/.test(p3.text) && /1\.2 m tall/.test(p3.text) && glbs() === n2 + 1, 'after another project opens, the model is downloaded for it afresh: ' + p3.text);
+      const n2 = glbs(), p4 = await run('find_model', { pick: 'chairCC0a', height: 1.2 });
+      ok(p4.ok && /^Downloaded/.test(p4.text) && /1\.2 m tall/.test(p4.text) && glbs() === n2 + 1, 'after another project opens, the model is downloaded for it afresh: ' + p4.text);
       ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
       await kill(app);
       ({ app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'none' } }));
@@ -2551,6 +2558,90 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const left = await page.evaluate(() => ({ placing: window.__shotref.placing, n: Object.values(window.__shotref.assets).filter(a => a.source && a.source.id === 'brokeGlb1').length }));
       ok((await models()) === 0 && !left.placing && left.n === 0, 'a broken file is neither an item nor an asset: ' + JSON.stringify(left));
       ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { pz.close(); await kill(app); }
+  });
+
+  await check('Don\'t save before opening something else: a waiting recent-list write writes nothing, and a never-saved project\'s row it made goes', async () => {
+    const { app, page } = await launch();
+    try {
+      const rows = () => page.evaluate(() => new Promise(res => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('projects').objectStore('projects').getAll(); g.onsuccess = () => res(g.result.map(r => String(r.id))); }; }));
+      await page.evaluate(() => window.__edit());
+      const id = await page.evaluate(async () => (await window.__shotref.saveRecentNow()) && String(window.__shotref.recentId()));
+      ok(!!id && (await rows()).includes(id), 'setup: the never-saved project is in the recent list');
+      await page.evaluate(() => window.__edit());
+      await page.evaluate(() => { const S = window.__shotref; S.idbHold(1500); window.__w0 = S.recentStats.writes; window.__pr = S.saveRecentNow(); S.openDemo(); });
+      await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
+      ok(/Save changes first/.test(await page.textContent('#cfTitle')), 'opening the demo asks about the unsaved changes');
+      await page.click('#cfAlt'); /* Don't save */
+      const r = await page.evaluate(async () => ({ ok: await window.__pr, w: window.__shotref.recentStats.writes - window.__w0, now: String(window.__shotref.recentId()) }));
+      ok(r.ok === false && r.w === 0 && r.now !== id, 'a recent-list write waiting at Don\'t save wrote the thrown-away edits: ' + JSON.stringify(r));
+      await sleep(300);
+      ok(!(await rows()).includes(id), 'the row only that project\'s own edits made is gone: ' + JSON.stringify(await rows()));
+    } finally { await kill(app); }
+  });
+
+  await check('find a model, review round 2: downloads stay parsed for the answer, an undone placing can be redone, late downloads and unreadable copies are handled, and a drag keeps the stamp it began with', async () => {
+    const pz = await startPizza({ glbDelay: 900 });
+    const { app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'builtin-key-0000000001' } });
+    try {
+      const run = (n, i) => page.evaluate(([n, i]) => Promise.resolve(window.__shotref.ai.run(n, i)), [n, i]);
+      const copies = pid => page.evaluate(p => Object.entries(window.__shotref.assets).filter(([, a]) => a && a.source && a.source.id === p).map(([k]) => k), pid);
+      const models = () => page.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'model').map(o => o.asset));
+      const toastSays = re => page.waitForFunction(s => new RegExp(s).test(document.querySelector('#toast').textContent), re, { timeout: 8000 }).then(() => true, () => false);
+      /* R7: a pick that ends after another project opened adds nothing to it */
+      const late = page.evaluate(() => Promise.resolve(window.__shotref.ai.run('find_model', { pick: 'chairCC0a', height: 1 })));
+      await sleep(250); await page.evaluate(() => window.__shotref.newProject());
+      const l = await late;
+      ok(!l.ok && /Another project was opened/.test(l.text) && !(await copies('chairCC0a')).length, 'a late download landed in the new project: ' + JSON.stringify([l.text, await copies('chairCC0a')]));
+      /* R6: two downloads, then an unrelated edit: both stay parsed until the answer ends */
+      const a1 = await run('find_model', { pick: 'chairCC0a' }), a2 = await run('find_model', { pick: 'chairBYb1' });
+      const ids = [...(await copies('chairCC0a')), ...(await copies('chairBYb1'))];
+      await page.evaluate(() => { const S = window.__shotref; S.addObject('box', null, false); S.changed(true); S.syncScene(); });
+      ok(a1.ok && a2.ok && ids.length === 2 && (await page.evaluate(i => i.every(x => window.__shotref.modelParsed(x)), ids)), 'an edit dropped the parsed downloads before add_items: ' + JSON.stringify(ids));
+      /* R2: placed, undone while the answer runs, redone after it ends: the model is still there */
+      const add = await run('add_items', { items: [{ type: 'custom', model_id: 'pp:chairBYb1', x: 2, z: 0 }] });
+      await page.evaluate(() => window.__shotref.ai.finish(false));
+      await page.evaluate(() => window.__shotref.undo());
+      await page.evaluate(() => window.__shotref.ai.finish(true));
+      await page.evaluate(() => window.__shotref.redo());
+      const back = await models();
+      ok(add.ok && back.length === 1 && back[0] === ids[1] && (await page.evaluate(i => !!window.__shotref.assets[i], ids[1])), 'redo brought back an item with no model: ' + JSON.stringify([back, ids]));
+      ok(!(await page.evaluate(i => !!window.__shotref.assets[i], ids[0])), 'the download no step uses is still let go at the end of the answer');
+      /* R15: a copy the project holds that can't be read (an older file): the assistant downloads it afresh and places the good one */
+      const brk = (id, pid) => page.evaluate(([id, pid]) => { const S = window.__shotref; S.assets[id] = { kind: 'model', name: 'old.glb', b64: btoa('glTF' + 'x'.repeat(40)), mime: 'model/gltf-binary', source: { site: 'polypizza', id: pid, title: 'Old copy', free: true, page: 'https://poly.pizza/m/' + pid } }; S.addObject('model', { asset: id }, false); S.changed(true); }, [id, pid]);
+      await brk('brkA', 'chairCC0a'); await sleep(600);
+      const f1 = await run('find_model', { pick: 'chairCC0a' });
+      await run('add_items', { items: [{ type: 'custom', model_id: 'pp:chairCC0a', x: -2, z: 0 }] }); await page.evaluate(() => window.__shotref.ai.finish(true));
+      const nowA = (await models()).filter(x => x !== 'brkA' && x !== ids[1]);
+      ok(f1.ok && /^Downloaded/.test(f1.text) && nowA.length === 1 && (await page.evaluate(i => !!window.__shotref.assets[i], nowA[0])), 'the unreadable copy was used again: ' + JSON.stringify([f1.text, await models()]));
+      /* the drawer: an unreadable held copy, a drag across a take switch, and a click across an undo back over an Open */
+      await brk('brkB', 'many0001'); await sleep(600);
+      await page.click('#bFindModel'); await page.fill('#fmQ', 'many');
+      await page.waitForSelector('#findModel .fmTile[data-id="many0003"]', { timeout: 8000 });
+      await page.click('#findModel .fmTile[data-id="many0001"]');
+      await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 });
+      const placed = await page.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === S.placing); return o && o.asset; });
+      await page.keyboard.press('Escape');
+      ok(placed && placed !== 'brkB', 'the drawer added the unreadable copy again: ' + placed);
+      /* R3a: the download begins in one take, the take changes while the tile is held, and it is let go before the download ends */
+      const takeA = await page.evaluate(() => { const S = window.__shotref; S.newTake(true); return S.state.takes[0].id; });
+      const has2 = () => page.evaluate(() => { const S = window.__shotref; return S.state.objects.some(o => o.type === 'model' && S.assets[o.asset] && S.assets[o.asset].source && S.assets[o.asset].source.id === 'many0002'); });
+      const t = await page.$eval('#findModel .fmTile[data-id="many0002"]', e => { const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; });
+      const vp = await page.$eval('#vp', e => { const b = e.getBoundingClientRect(); return [b.x + b.width * 0.8, b.y + b.height * 0.6]; });
+      await page.mouse.move(t[0], t[1]); await page.mouse.down();
+      for (let i = 1; i <= 8; i++) { await page.mouse.move(t[0] + (vp[0] - t[0]) * i / 8, t[1] + (vp[1] - t[1]) * i / 8); await sleep(20); }
+      const sw = await page.evaluate(a => window.__shotref.switchTake(a), takeA);
+      await page.mouse.up();
+      const said = await toastSays("wasn't added");
+      ok(sw !== false && said && !(await has2()), 'a drag let go after a take switch added it to the other take: ' + JSON.stringify([sw, said]));
+      /* R3b: a click in a new project, then Undo back across the Open before the download ends */
+      await page.evaluate(() => window.__shotref.newProject());
+      await page.click('#findModel .fmTile[data-id="many0003"]');
+      await sleep(150); await page.evaluate(() => window.__shotref.undo());
+      const said2 = await toastSays("wasn't added");
+      ok(said2 && !(await page.evaluate(() => window.__shotref.placing)), 'a download begun in the project undone away from was added to the one undone back to');
+      const errs = errors.filter(e => !/GLTFLoader/.test(e)); /* the two unreadable copies say so */
+      ok(!errs.length, 'page errors: ' + errs.slice(0, 2).join(' | '));
     } finally { pz.close(); await kill(app); }
   });
 

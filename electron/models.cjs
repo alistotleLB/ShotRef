@@ -103,7 +103,7 @@ async function request(url, key, opts = {}) {
     if (!next || hop >= 3) { stop(); throw new Fail('other', 'Poly Pizza had a problem on its side (' + res.status + '). Try again in a moment.'); }
     try { url = new URL(next, url).href; } catch (e) { stop(); throw new Fail('other', 'Poly Pizza sent ShotRef somewhere it doesn\'t go.'); }
   }
-  if (api) { if (res.status === 401 || res.status === 403) refusedKey = key; else if (res.ok && refusedKey === key) refusedKey = null; }
+  if (api && key === activeKey()) { if (res.status === 401 || res.status === 403) refusedKey = key; else if (res.ok && refusedKey === key) refusedKey = null; } /* only the key in use: checking a new one (setKey) changes nothing */
   if (res.status === 401 || res.status === 403) { stop(); throw new Fail('key', readOwn() ? 'Poly Pizza didn\'t accept your key. Check it in Settings, Find a model.' : 'Poly Pizza didn\'t accept ShotRef\'s key. You can use your own key in Settings, Find a model.'); }
   if (res.status === 429) { stop(); const s = parseFloat(res.headers.get('retry-after')); throw new Fail('busy', 'Poly Pizza is getting too many searches just now. Try again in a minute.', Number.isFinite(s) && s > 0 ? { wait: Math.min(600, Math.ceil(s)) } : {}); }
   if (res.status === 404) { stop(); throw new Fail('notfound', 'That model isn\'t on Poly Pizza any more.'); }

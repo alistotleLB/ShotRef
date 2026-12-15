@@ -57,6 +57,7 @@ export function normalizeKit(raw, { id, ground = true } = {}) {
     name: cleanName(raw.name, 'Custom model'),
     cat: KIT_CATS.includes(raw.cat) ? raw.cat : 'Props',
     parts,
+    ...(raw.deleted === true ? { deleted: true } : {}), /* a project's recipe deleted from This project but kept for a take or picture (main.js ownKits) */
   };
 }
 
