@@ -18,7 +18,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.13.0.exe">⬇ Download ShotRef for Windows</a>
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.14.0.exe">⬇ Download ShotRef for Windows</a>
 </h3>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 **How to install it**
 
-1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.13.0.exe`.
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.14.0.exe`.
 2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
 3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
 4. ShotRef opens on **Start a shot**. Pick a starter set and you're working.
@@ -97,7 +97,8 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 - **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
 - **Start from a set.** Two-person dialogue, walk and talk, living room, café table, street, blocking practice. Or an empty stage.
 - **Video or stills.** Make a moving shot, or switch to **Still** and keep a film strip of still setups, each with its own prompt.
-- **Place people and props.** Men, women and children, tables, chairs, sofas, cars (with police lights if you like), vans, roads, traffic lights, cones and barriers, trees, buildings, and basic shapes. People sit inside the cars. Bring in your own `.glb` models and a location photo.
+- **Place people and props.** Men, women and children, tables, chairs, sofas, vehicles (sedan, convertible, coupe, SUV, van, bus, police car, truck), bicycles, scooters and motorbikes people can ride, roads of any length up to 400 m, traffic lights, cones and barriers, trees, buildings, and basic shapes. People sit inside the cars. Bring in your own `.glb` models and a location photo.
+- **Find a model** (Windows app). Search thousands of free 3D models from Poly Pizza and drag one into your scene, at a real-world size.
 - **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
 - **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points. Mount the camera at a person's eyes or on a car's dashboard.
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.

@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.14.0",
+    "items": [
+      "Find a model: search thousands of free 3D models and drag one into your scene, or ask the assistant.",
+      "Vehicles and bikes: pick a sedan, SUV, bus or truck, and let people ride bikes.",
+      "Move from the camera view: hold Shift and drag an item; Alt-drag copies it.",
+      "Longer roads: set a road's length, up to 400 m.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.13.0",
     "items": [
       "Use your Claude plan: add ShotRef to the Claude desktop app and ask Claude to build your shot. No API key.",

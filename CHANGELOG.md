@@ -2,7 +2,9 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Next (after 1.13.0, not released)
+## 1.14.0 (2026-12-15)
+
+What's new: Find a model; Vehicles and bikes; Move from the camera view; Longer roads; General performance and stability improvements. Plus the 2026-12-15 review: 26 findings and 13 more in the fixes, all fixed (docs/audits/2026-12-15-review-since-1.13.md); desktop checks open visible windows.
 
 ### The assistant finds models on Poly Pizza (2026-12-15)
 - What's new (proposed): "The assistant can now add real 3D models, like a horse or a helicopter, from Poly Pizza's free library."
