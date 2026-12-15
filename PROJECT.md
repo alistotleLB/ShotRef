@@ -6,28 +6,19 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   1.13.0 RELEASED 2026-12-10 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.13.0): the UX round, the Claude connector (the Claude desktop app builds
-         in ShotRef on the person's own plan, no API key; plan docs/plans/2026-12-10-mcp-connector.md), calmer walk and run, cuts inside a shot. mcp-connector merged into main.
-         claude.ai page republished (https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq). Local-only folders (mockups, docs/ux-audit) are in .git/info/exclude.
-Review:  finish is a review of up to four alternating rounds (Ali, 2026-12-10): technical (measured problems + the shot: one frame, or frames over time), then the look
-         (full-size frames; composition, depth, light, lens, move), then both again; a look round with no change ends it. The API-key assistant keeps its one final
-         check. ShotRef cannot force Claude to call finish: Ali's hands-on test shows how reliably it does, and how good its eye is.
-Audit:   docs/audits/2026-12-10-connector-audit.md (Claude + Codex Astra; Gemini out of quota until about 2026-12-14). 18 findings, none critical, ALL FIXED on Ali's
-         "Yes, fix all 18" (table at the top of the report). Open decision V2: names in someone else's scene file could read as instructions to Claude.
-Tests:   2026-12-10 after the fixes: npm test 896/896 (616 s); test:desktop 89/89; 0 Electron left. 14 connector checks (9 page, 5 desktop; one runs the real bridge
-         against the real app, one a fake program on the link). New screens looked at in dist/link-shots/. After the review rounds: the 11 page and 5 desktop
-         connector checks pass (the full suites were not run again: only src/ai/connector.js and one helper in main.js changed).
-Other:   another session committed "Calmer walk and run" (ff7f753, src/gait.js) on this same branch on 2026-12-10; it is in the installer built after it.
-Not tested: clicking through the Claude app itself (needs Ali, with an INSTALLED build), ChatGPT desktop (not on this PC), Claude's Free plan, Anthropic's file validator.
-Careful: never start ShotRef with its normal settings folder from inside the Claude app (its terminal, or Claude Code): Windows gives it a private copy of AppData,
-         and that copy of shotref-connector.json would then hide the real one from the bridge. Tests are safe (their own folders). Use a normal terminal or the installed app.
-Open:    from 1.13: two PROVISIONAL messages in src/main.js need Ali's words; model names cut off in Settings; update offer waits while the chat is open.
-         What's new line for the connector is proposed in CHANGELOG.md ("Next"), not approved. README needs a line and a screenshot for the connector at release.
-         About's licence list lacks @anthropic-ai/sdk (older than this work).
+Works:   1.13.0 RELEASED 2026-12-10 (UX round, Claude connector). claude.ai page at https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq (1.13.0 build).
+On main, not released (838fd48, not pushed): Find a model (39326f6: desktop drawer searching Poly Pizza's free models, click or drag into the
+         view, This project tiles with a drawn picture and a delete x), the assistant's find_model (b9bb401: Poly Pizza when the catalogue lacks
+         something, make_model otherwise), and the other session's building and framing helpers (321fdeb) and Vehicle kinds with bikes (9c3fc86, 838fd48).
+Key:     Poly Pizza key in git-ignored electron/polypizza-key.txt (Ali's account); a release build must have it (release skill checks). Never commit it.
+Tests:   2026-12-15 (other session): npm test 919/919 on 9c3fc86; on 838fd48 the find_model, assistant, connector, prompt, scene text, custom model and
+         add_items checks passed, test:desktop 95/95. Find a model alone (39326f6 checked out on its own): test:desktop 94/94.
+Not tested: Find a model in an installed build; the assistant choosing find_model on its own in a real (paid) answer.
+Careful: never start ShotRef with its normal settings folder from inside the Claude app (its terminal, or Claude Code): Windows gives it a private copy of AppData.
+Open:    What's new lines for Find a model, the assistant's models and the other session's round are proposed in CHANGELOG.md ("Next"), not approved.
+         README needs Find a model (line + screenshot) at release. From 1.13: two PROVISIONAL messages in src/main.js; About's licence list lacks @anthropic-ai/sdk.
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
-Next:    Ali installs release/ShotRef-Setup-1.13.0.exe (built 2026-12-10 from mcp-connector; unsigned; the shipped bridge starts and lists 28 tools) and runs the
-         hands-on test with the Claude app (6 steps, in docs/audits/2026-12-10-connector-audit.md); then release with 1.13.0 or as 1.14.0.
-Go back: main (1.12.0) is untouched; ux-1.13 is untouched; the connector is one commit on mcp-connector.
+Next:    Ali tries Find a model (npm run desktop), then release as 1.14.0 when he says.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -43,6 +34,8 @@ In: blocking, camera moves, people poses/walks, location photo, MP4/PNG export, 
 Out (ideas only, see CLAUDE.md): photo-to-scene on claude.ai (the desktop assistant does it), prompt card, OpenPose styles, shot list, audio.
 
 ## Decisions and why
+- Find a model uses Poly Pizza (2026-12-15). Why: free low-poly models with a simple API key and no sign-in for users; Sketchfab was liked but needs Sketchfab to approve the app and every user to sign in (deferred); Grab3D gave Ali a 403. One built-in key for everyone, plus "Use my key" in Settings (Ali: "add a default key into the app with the option for the user to change it"). The page stays offline: every request is made by the main process.
+- No credits or licences are shown anywhere (Ali, 2026-12-15: "it's confusing"); the file still records creator, licence and attribution on the asset.
 - Design direction (written 2026-12-10 from the existing look, for new screens): dark panels (--panel, --card), one orange for the main action (--acc), the assistant's violet (--ai) only for the assistant, 13 px working text with 12 px notes, plain sentences, line icons at one weight.
 - No-key users reach the assistant through an MCP connector to the Claude desktop app, not a sign-in inside ShotRef (2026-12-10). Why: Anthropic forbids other apps offering claude.ai login; a connector is the allowed way and reuses the same tools.
 - One codebase, three outputs (offline file, Windows app via Electron, web app). Only file handling differs, in src/platform.js. Why: every fix reaches all three.
@@ -61,6 +54,8 @@ Test:  `npm test` (about 760 checks, headless Edge, side by side; `--only <word>
 Sandbox (claude.ai rules): see CLAUDE.md.
 
 ## Machine and tool quirks  (add the moment a trap is found)
+- 2026-12-15 Two sessions shared one working tree: to commit only your hunks, rebuild the staged file from HEAD in a script (old-side line numbers of `git diff -U0 HEAD`), not `git apply --cached --unidiff-zero` with hunks left out (it put one hunk at the wrong place). Check the staged tree alone (`git checkout-index -a --prefix=<dir>/`, node_modules as a junction, build and test) before committing.
+- 2026-12-15 A script that launches the real Electron app while Ali's installed ShotRef runs closes at once (single-instance lock): set SHOTREF_TEST_QUIET=1.
 - Chrome is not installed; Microsoft Edge is at `C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe` -> use it for headless tests.
 - playwright-core 1.49 cannot drive this Edge (v156); 1.65.1 works (installed in scratchpad only).
 - The Claude desktop browser pane blocks the sandbox iframe page (net::ERR_BLOCKED_BY_CLIENT) and runs at ~30 fps -> open `/app.html` directly for CSP checks; use headless Edge for timings.
@@ -202,6 +197,10 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 | N-039 | 2026-12-05 | "I'm planning to eventually put this feature behind a Pro version in the future. Keep that in mind in case you need to organize it in a way that makes it simple in the future" | done: one gate, `hasFeature('assistant')` in src/features.js |
 | N-040 | 2026-12-07 | "I want to be able to use multiple pasted photos for different things, for example : photo 1 is for location, photo 2 is for the character positioning, photo 3 is for the car model, etc .." Then: "Yes lets build that .. and build the "show background photo" feature in the build mode (the main reason is to help block objects and characters while still being able to see the background." | built (not committed): numbered chat photos (paste, up to 5) and one location photo per shot. Build-view photo: he tried three versions and chose A (laid on the set); finished with pinning, curved backdrop, soft edges and a drag handle. Matching helper (5) waits for a talk on automating it. Not built (his "Dont execute this yet"): an image model making new angles of a background. |
 | N-040 | 2026-12-05 | "dont forget to run a technical review, and have astra give you a fresh set of eyes" | done for steps 1 and 2; repeat on each later step |
+| N-041 | 2026-12-15 | "Is there an open database of object models that we can connect shotref to for users to be able to search and add models from within shotref?" / "ok .. let's add a default key into the app with the option for the user to change it ." / "C is good." | done (39326f6) |
+| N-042 | 2026-12-15 | "remove the tag all together, it's confusing. And remove the checkbox at the bottom." / "Remove the mention of credits everywhere. And no popup. Also, enable drag and drop from the poly pizza library. Also, items added from poly pizza to a project should appear in the "This Project" section. Use their thumbnal but without the colored background as a thumbnal." | done (39326f6) |
+| N-043 | 2026-12-15 | "For the models added to "this project" Including custom models generated by the AI assistant, show an X button at the top left corner of the thumbnail that allows the user to delete the model." / "Remove the From Poly Pizza section in the panel." | done (39326f6) |
+| N-044 | 2026-12-15 | (relayed by the other session) "allow the AI assistant to ... use models from external services when available"; then to Claude: "Yes, do both" | done (b9bb401) |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - 2026-11-22 "Approve all": every item in the review checklist, including adding playwright-core as a dev-only test tool.
@@ -261,10 +260,9 @@ Not verified: the real claude.ai frame (downloads, clipboard), a normal non-head
 Proposed order: Step 0 backup + smoke test (needs OK) -> quick wins -> A1, then A2+S2 -> design/measure items -> optional tidy-ups.
 
 ## Handoff                   (replaced each session)
-STATE     main = 1.11.0 released + the AI engine audit round + assistant milestones 1-4 + Adaptive effort + placing + walks round furniture and the plan from above (committed 2026-12-08, not pushed). See Current state.
-OPEN      nothing from this round. Optional: the full 12-request paid test set (about $6-7) to firm up Adaptive's quality.
-NEXT      Ali's 2026-12-08 list done (placing, walks round furniture, plan from above, checkpoints, memory between chats, options as trial
-          takes; the cache and Files API measured and undone). Release 1.12.0 when Ali says.
+STATE     main = 1.13.0 + Find a model + the assistant's find_model + the other session's framing helpers and vehicles (838fd48, not pushed).
+OPEN      What's new lines (CHANGELOG "Next") need Ali's words; README needs Find a model at release.
+NEXT      Ali tries Find a model and the assistant with a horse or a helicopter; release 1.14.0 when he says (the key file must be in the build).
 
 ## Log                       (append only, dated, real numbers; always last)
 - (2026-11-22 to 2026-11-30 entries moved to PROJECT-archive.md)
@@ -334,3 +332,4 @@ NEXT      Ali's 2026-12-08 list done (placing, walks round furniture, plan from 
 - 2026-12-08 the paid check of steps 6 and 7 (Ali: "go ahead with the test"; $1.65 of a $3 cap), then undone (Ali: "undo the problematic changes"). Test-set requests 1 and 4 (dist/bench/cache-after vs after): $0.74 and $0.45, 0 problems left; the 5-minute writes saved about $0.08 (9%) and $0.07 (13%) an answer (output was 50% longer than the old run, so totals don't compare). A three-message chat in a temporary profile: the seal was accepted and the message after a 6.5-minute pause read all 30.3k tokens from the cache, but the seal itself read only the system and tools and wrote the whole chat again at the hour price (Anthropic does not read 5-minute entries for a later hour-long breakpoint), so it costs more than the tail saves. Pictures sent once worked, but after a missing file the inline resend was refused ("Invalid signature in thinking block ... bound to a different conversation") and the chat broke. Codex had warned about the seal's billing in its review; I had wrongly rejected it. Undone: the hour-long tail and inline pictures as in 1.11.0; memory and options kept. Outcome in the spec.
 - 2026-12-08 1.12.0 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.12.0): What's new = options, memory, better placing, faster and cheaper (Adaptive), general line. npm ci, npm test 857/857 (614 s), test:desktop 73/73, 0 Electron left. Setup 123.9 MB, portable 112.5 MB, ShotRef.html 1.67 MB; latest.yml says 1.12.0; README download button answers 200. claude.ai artifact republished from the build (version 17), with a new claude:search description in src/index.html (CSP checks 4/4). Not checked: update from an installed copy.
 - 2026-12-10 1.13.0 released (https://github.com/alistotleLB/ShotRef/releases/tag/v1.13.0): mcp-connector (with that day's connector test fixes, committed 37eb3af) merged into main. What's new = Claude plan, start screen, better walks, Follow a person, general line (Ali approved). npm ci; npm test 901/902 (624 s; groups check failed under load, passed alone), test:desktop 89/89, 0 Electron left. README shots retaken (8). Setup 124.2 MB, portable 112.7 MB, ShotRef.html 1.75 MB; latest.yml says 1.13.0. claude.ai artifact republished (version 18). Not checked: update from an installed copy; the connector through the real Claude app.
+- 2026-12-15 Find a model (Poly Pizza; layout C of three Astra mockups) and the assistant's find_model. Real API checked with Ali's key ("office chair" 286 results; a horse placed 1.6 m tall). Committed 39326f6 (only this session's hunks; the shared tree also held another session's round) and b9bb401 (built in a separate worktree, rebased on the vehicles merge, fast-forwarded). Checks: test:desktop 94/94 on 39326f6 alone; then the other session ran npm test 919/919 on 9c3fc86 and the related checks plus test:desktop 95/95 on 838fd48.
