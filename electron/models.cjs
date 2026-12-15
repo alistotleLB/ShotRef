@@ -9,7 +9,8 @@
  * searches when the person asks, caches results and thumbnails for this session, and downloads a model once per click.
  *
  * IPC (preload.cjs, window.shotrefDesktop.models):
- *   shotref:models-status            -> { ready, own, builtIn, canStore }   ready: some key is there to search with
+ *   shotref:models-status            -> { ready, own, builtIn, canStore, refused }   ready: some key is there to search with; refused:
+ *                                       Poly Pizza turned the key in use down on its last answer (Settings then shows the key box)
  *   shotref:models-search (q, opts)  -> { ok, total, page, results: [model], error?, code? }   opts { cat, free, page }
  *   shotref:models-thumb (url)       -> data: URL or null   (static.poly.pizza images only)
  *   shotref:models-get (id)          -> { ok, bytes: ArrayBuffer, model, error?, code? }   events 'shotref:models-progress' { id, percent }
@@ -18,13 +19,15 @@
  *   shotref:models-open (what, id?)  opens poly.pizza in the system browser: 'site', 'keys' (the API settings page) or 'model' (its page)
  * model: { id, title, creator, tris, licence, free (true: CC0, no credit needed), credit (the line to credit it with), page, thumb, animated, cat }
  * Error codes: 'nokey', 'key' (Poly Pizza refused the key), 'busy' (429), 'offline', 'notfound', 'big', 'other'.
- * Tests: SHOTREF_POLYPIZZA_URL points the API and file requests at a local server (its /static/ path stands for static.poly.pizza).
+ * Tests (unpackaged only, like the updater's switches): SHOTREF_POLYPIZZA_URL points the API and file requests at a local server (its
+ * /static/ path stands for static.poly.pizza); SHOTREF_POLYPIZZA_KEY stands in for the built-in key ('none': as a build without one).
+ * The key goes only to the API (never to static files), and a redirect is followed only to an address the first one could have had.
  */
 const { app, ipcMain, safeStorage, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
-const TEST_URL = (process.env.SHOTREF_POLYPIZZA_URL || '').replace(/\/+$/, '');
+const TEST_URL = !app.isPackaged ? (process.env.SHOTREF_POLYPIZZA_URL || '').replace(/\/+$/, '') : '';
 const API = TEST_URL ? TEST_URL + '/v1.1' : 'https://api.poly.pizza/v1.1';
 const STATIC = TEST_URL ? /^http:\/\/127\.0\.0\.1:\d+\/static\/[\w%.-]+$/ : /^https:\/\/static\.poly\.pizza\/[\w%.-]+$/;
 const PAGES = { site: 'https://poly.pizza/', keys: 'https://poly.pizza/settings/api' };
@@ -33,6 +36,8 @@ const DEFAULT_KEY_FILE = path.join(__dirname, 'polypizza-key.txt');
 const CATS = { food: 0, clutter: 1, weapons: 2, vehicles: 3, furniture: 4, objects: 5, nature: 6, animals: 7, buildings: 8, people: 9, scenes: 10, other: 11 };
 const MAX_GLB = 40 * 1024 * 1024; /* a low-poly model is usually well under 1 MB; anything this big would bloat the project file */
 const MAX_THUMB = 2 * 1024 * 1024;
+const MAX_JSON = 4 * 1024 * 1024; /* a search of 32 results is a few tens of KB */
+const MAX_RESULTS = 32;
 const TIMEOUT = 20 * 1000;
 
 /* ---------- keys ---------- */
@@ -40,7 +45,7 @@ let builtIn; /* undefined: not read yet */
 function builtInKey() {
   if (builtIn !== undefined) return builtIn;
   builtIn = null;
-  const env = (process.env.SHOTREF_POLYPIZZA_KEY || '').trim();
+  const env = !app.isPackaged ? (process.env.SHOTREF_POLYPIZZA_KEY || '').trim() : '';
   if (env === 'none') return builtIn; /* tests: as a build shipped without a key */
   if (env) builtIn = env;
   else { try { builtIn = fs.readFileSync(DEFAULT_KEY_FILE, 'utf8').trim() || null; } catch (e) { /* not shipped in this build */ } }
@@ -71,29 +76,49 @@ function clearOwn() {
   ownKey = null; cache.clear(); return true;
 }
 const activeKey = () => readOwn() || builtInKey();
+let refusedKey = null; /* the key Poly Pizza last refused (401/403), until it accepts it again */
 
 /* ---------- requests ---------- */
 const agent = () => 'ShotRef/' + app.getVersion() + ' (desktop; https://github.com/alistotleLB/ShotRef)';
 class Fail extends Error { constructor(code, error, extra) { super(error); this.code = code; this.error = error; Object.assign(this, extra || {}); } }
 const offline = () => new Fail('offline', 'Couldn\'t reach Poly Pizza. Check the internet connection and try again.');
+/* the key is sent only to the API; a file address (static.poly.pizza) never gets it. Redirects are followed by hand, at most 3, and each
+ * hop must be an address of the same kind as the first, so neither the key nor a download can be steered to another server. */
+const isApi = url => typeof url === 'string' && url.startsWith(API + '/');
+const allowed = url => isApi(url) || (typeof url === 'string' && STATIC.test(url.split('?')[0]));
 async function request(url, key, opts = {}) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), opts.timeout || TIMEOUT);
+  const stop = () => { clearTimeout(timer); ctl.abort(); }; /* every early exit cancels the request, so nothing keeps downloading */
+  const api = isApi(url);
   let res;
-  try { res = await fetch(url, { headers: { 'x-auth-token': key, 'User-Agent': agent(), Accept: opts.accept || 'application/json' }, signal: ctl.signal, redirect: 'follow' }); }
-  catch (e) { clearTimeout(timer); throw offline(); }
-  if (res.status === 401 || res.status === 403) { clearTimeout(timer); throw new Fail('key', readOwn() ? 'Poly Pizza didn\'t accept your key. Check it in Settings, Find a model.' : 'Poly Pizza didn\'t accept ShotRef\'s key. You can use your own key in Settings, Find a model.'); }
-  if (res.status === 429) { clearTimeout(timer); const s = parseFloat(res.headers.get('retry-after')); throw new Fail('busy', 'Poly Pizza is getting too many searches just now. Try again in a minute.', Number.isFinite(s) && s > 0 ? { wait: Math.min(600, Math.ceil(s)) } : {}); }
-  if (res.status === 404) { clearTimeout(timer); throw new Fail('notfound', 'That model isn\'t on Poly Pizza any more.'); }
-  if (!res.ok) { clearTimeout(timer); throw new Fail('other', 'Poly Pizza had a problem on its side (' + res.status + '). Try again in a moment.'); }
+  for (let hop = 0; ; hop++) {
+    if (!allowed(url) || isApi(url) !== api) { stop(); throw new Fail('other', 'Poly Pizza sent ShotRef somewhere it doesn\'t go.'); }
+    const headers = { 'User-Agent': agent(), Accept: opts.accept || 'application/json' };
+    if (api) headers['x-auth-token'] = key;
+    try { res = await fetch(url, { headers, signal: ctl.signal, redirect: 'manual' }); }
+    catch (e) { stop(); throw offline(); }
+    if (res.status < 300 || res.status > 399) break;
+    const next = res.headers.get('location');
+    try { if (res.body) res.body.cancel().catch(() => {}); } catch (e) { /* nothing to cancel */ }
+    if (!next || hop >= 3) { stop(); throw new Fail('other', 'Poly Pizza had a problem on its side (' + res.status + '). Try again in a moment.'); }
+    try { url = new URL(next, url).href; } catch (e) { stop(); throw new Fail('other', 'Poly Pizza sent ShotRef somewhere it doesn\'t go.'); }
+  }
+  if (api) { if (res.status === 401 || res.status === 403) refusedKey = key; else if (res.ok && refusedKey === key) refusedKey = null; }
+  if (res.status === 401 || res.status === 403) { stop(); throw new Fail('key', readOwn() ? 'Poly Pizza didn\'t accept your key. Check it in Settings, Find a model.' : 'Poly Pizza didn\'t accept ShotRef\'s key. You can use your own key in Settings, Find a model.'); }
+  if (res.status === 429) { stop(); const s = parseFloat(res.headers.get('retry-after')); throw new Fail('busy', 'Poly Pizza is getting too many searches just now. Try again in a minute.', Number.isFinite(s) && s > 0 ? { wait: Math.min(600, Math.ceil(s)) } : {}); }
+  if (res.status === 404) { stop(); throw new Fail('notfound', 'That model isn\'t on Poly Pizza any more.'); }
+  if (!res.ok) { stop(); throw new Fail('other', 'Poly Pizza had a problem on its side (' + res.status + '). Try again in a moment.'); }
   return { res, done: () => clearTimeout(timer), ctl };
 }
+/* JSON answers are read with a size cap too */
 async function getJSON(url, key) {
-  const { res, done } = await request(url, key);
-  try { return await res.json(); } catch (e) { throw new Fail('other', 'Poly Pizza sent an answer ShotRef couldn\'t read.'); } finally { done(); }
+  const { buf } = await getBytes(url, key, MAX_JSON, null, 'application/json', TIMEOUT);
+  try { return JSON.parse(buf.toString('utf8')); } catch (e) { throw new Fail('other', 'Poly Pizza sent an answer ShotRef couldn\'t read.'); }
 }
 /* the body, at most max bytes; onPart(received, total) while it arrives */
-async function getBytes(url, key, max, onPart, accept) {
-  const { res, done, ctl } = await request(url, key, { accept: accept || '*/*', timeout: 120 * 1000 });
+async function getBytes(url, key, max, onPart, accept, timeout) {
+  const { res, done, ctl } = await request(url, key, { accept: accept || '*/*', timeout: timeout || 120 * 1000 });
+  let ended = false;
   try {
     const total = parseInt(res.headers.get('content-length'), 10) || 0;
     if (total > max) throw new Fail('big', 'This model is too big to add (' + Math.round(total / 1048576) + ' MB).');
@@ -101,13 +126,13 @@ async function getBytes(url, key, max, onPart, accept) {
     const reader = res.body.getReader();
     for (;;) {
       let r; try { r = await reader.read(); } catch (e) { throw offline(); }
-      if (r.done) break;
+      if (r.done) { ended = true; break; }
       got += r.value.byteLength;
-      if (got > max) { ctl.abort(); throw new Fail('big', 'This model is too big to add.'); }
+      if (got > max) throw new Fail('big', 'This model is too big to add.');
       parts.push(r.value); if (onPart) onPart(got, total);
     }
     return { buf: Buffer.concat(parts, got), type: res.headers.get('content-type') || '' };
-  } finally { done(); }
+  } finally { done(); if (!ended) ctl.abort(); }
 }
 
 /* one model as the page sees it: only plain strings and numbers, every field checked */
@@ -147,7 +172,7 @@ async function search(q, opts) {
   const hit = recall(url); if (hit) return hit;
   try {
     const j = await getJSON(url, key);
-    const results = (Array.isArray(j && j.results) ? j.results : []).map(shape).filter(Boolean);
+    const results = (Array.isArray(j && j.results) ? j.results.slice(0, MAX_RESULTS) : []).map(shape).filter(Boolean);
     return remember(url, { ok: true, total: Number.isFinite(j && j.total) ? j.total : results.length, page, results });
   } catch (e) { return fail(e); }
 }
@@ -193,7 +218,8 @@ async function setKey(key) {
   try { await getJSON(API + '/search/chair?Limit=1', key); }
   catch (e) {
     if (e && e.code === 'key') return { ok: false, error: 'Poly Pizza didn\'t accept this key.' };
-    if (!(e && e.code === 'busy')) return { ok: false, error: e && e.error ? e.error : 'Couldn\'t check the key with Poly Pizza just now.' };
+    if (e && e.code === 'busy') return { ok: false, error: 'Poly Pizza is busy just now, so ShotRef couldn\'t check the key. Try again in a minute.' }; /* never keep a key nobody checked */
+    return { ok: false, error: e && e.error ? e.error : 'Couldn\'t check the key with Poly Pizza just now.' };
   }
   if (gen !== keyGen) return { ok: false, error: 'The key was removed while it was being checked, so it wasn\'t kept.' };
   try { writeOwn(key); cache.clear(); return { ok: true }; }
@@ -220,7 +246,7 @@ async function open(what, id) {
 
 function register() {
   const no = { ok: false, code: 'other', error: 'Not allowed.' };
-  ipcMain.handle('shotref:models-status', e => trusted(e) ? { ready: !!activeKey(), own: !!readOwn(), builtIn: !!builtInKey(), canStore: safeStorage.isEncryptionAvailable() } : null);
+  ipcMain.handle('shotref:models-status', e => trusted(e) ? { ready: !!activeKey(), own: !!readOwn(), builtIn: !!builtInKey(), canStore: safeStorage.isEncryptionAvailable(), refused: !!refusedKey && refusedKey === activeKey() } : null);
   ipcMain.handle('shotref:models-search', (e, q, opts) => trusted(e) ? search(q, opts) : no);
   ipcMain.handle('shotref:models-thumb', (e, url) => trusted(e) ? thumb(url) : null);
   ipcMain.handle('shotref:models-get', (e, id) => trusted(e) ? get(e.sender, id) : no);

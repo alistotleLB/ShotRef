@@ -20848,3 +20848,9 @@ check('assistant: find_model on the web page says to use make_model, and changes
   ok(!t.ok && /find_model/.test(t.text), 'a pp: id it never downloaded is refused: ' + t.text);
   noErrors(p);
 });
+check('connector: only find_model is marked as reaching outside this computer (openWorld)', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => window.__shotref.ai.linkTools().filter(t => t.openWorld).map(t => t.name));
+  ok(r.length === 1 && r[0] === 'find_model', 'openWorld tools: ' + JSON.stringify(r));
+  noErrors(p);
+});

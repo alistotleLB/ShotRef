@@ -19,6 +19,7 @@
  *
  * The pipe (version 1; only ever add fields, an installed bridge is older than the app):
  *   bridge -> { op: 'hello', v, client: { name, version } }     <- { op: 'hello', v, app, version, key, tools }   (tools: null while the page loads)
+ *                                                               (each tool: { name, description, input_schema, readOnly, destructive, openWorld? })
  *   bridge -> { op: 'auth', key }                               (no answer; calls before it are refused)
  *   bridge -> { op: 'call', id, name, input }                   <- { op: 'result', id, ok, content }
  *
@@ -262,7 +263,7 @@ function register(opts) {
   ipcMain.handle('shotref:link-open', async (e, name) => { const url = Object.prototype.hasOwnProperty.call(PAGES, name) ? PAGES[name] : null; if (!url || !trusted(e)) return false; if (global.__shotrefOpened) { global.__shotrefOpened.push(url); return true; } await shell.openExternal(url); return true; });
   ipcMain.on('shotref:link-ready', (e, i) => {
     if (!trusted(e)) return;
-    const tools = Array.isArray(i && i.tools) ? i.tools.filter(t => t && typeof t.name === 'string' && typeof t.description === 'string' && t.input_schema && typeof t.input_schema === 'object').slice(0, 80).map(t => ({ name: t.name.slice(0, 64), description: t.description, input_schema: t.input_schema, readOnly: t.readOnly === true, destructive: t.destructive !== false })) : [];
+    const tools = Array.isArray(i && i.tools) ? i.tools.filter(t => t && typeof t.name === 'string' && typeof t.description === 'string' && t.input_schema && typeof t.input_schema === 'object').slice(0, 80).map(t => ({ name: t.name.slice(0, 64), description: t.description, input_schema: t.input_schema, readOnly: t.readOnly === true, destructive: t.destructive !== false, ...(t.openWorld === true ? { openWorld: true } : {}) })) : [];
     info = { tools };
     for (const w of waiting.splice(0)) { clearTimeout(w.t); w.res(true); }
     for (const s of socks) write(s, { op: 'hello', v: PROTOCOL, app: 'ShotRef', version: app.getVersion(), key: st.key, tools }); /* a bridge that came first learns the list now */

@@ -2047,6 +2047,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const list = await c.req('tools/list');
       const names = list.tools.map(t => t.name);
       ok(names.includes('add_items') && names.includes('finish') && !names.includes('remember') && list.tools.find(t => t.name === 'look_at_scene').annotations.readOnlyHint === true && list.tools.find(t => t.name === 'add_items').annotations.readOnlyHint === false, 'tools: ' + names.join());
+      ok(list.tools.find(t => t.name === 'find_model').annotations.openWorldHint === true && list.tools.filter(t => t.annotations.openWorldHint).length === 1, 'only find_model reaches outside: ' + JSON.stringify(list.tools.filter(t => t.annotations.openWorldHint).map(t => t.name)));
       await sleep(300);
       const st2 = await page.evaluate(() => window.shotrefDesktop.link.status());
       ok(st2.connected === true && st2.client === 'Claude', 'ShotRef knows who is connected: ' + JSON.stringify(st2));
@@ -2220,14 +2221,23 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   /* ---- Find a model (electron/models.cjs): a local stand-in for Poly Pizza, so no check reaches the real site or uses a real key ---- */
   const GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'cube.glb')); /* a real model: the page parses what it adds */
   function startPizza(opts = {}) {
-    const hits = [], keys = opts.keys || ['builtin-key-0000000001', 'own-key-00000000000001'];
+    const hits = [], closed = [], keys = opts.keys || ['builtin-key-0000000001', 'own-key-00000000000001'];
     const srv = http.createServer((req, res) => {
       const u = new URL(req.url, 'http://x'); hits.push({ path: u.pathname, q: u.search, key: req.headers['x-auth-token'], ua: req.headers['user-agent'] });
-      if (!keys.includes(req.headers['x-auth-token'])) { res.writeHead(401); res.end('{}'); return; }
+      if (req.headers['x-auth-token'] === 'busy-key-0000000000001') { res.writeHead(429, { 'Retry-After': '30' }); res.end('{}'); return; }
+      const isStatic = u.pathname.startsWith('/static/'); /* files: Poly Pizza's static host never gets the key */
+      if (!isStatic && !keys.includes(req.headers['x-auth-token'])) { res.writeHead(401); res.end('{}'); return; }
       const base = 'http://127.0.0.1:' + srv.address().port;
+      if (opts.evil && (u.pathname === '/v1.1/search/redir' || u.pathname === '/static/redirGlb1.glb')) { res.writeHead(302, { Location: opts.evil + u.pathname }); res.end(); return; }
+      if (u.pathname === '/static/hugeGlb1.glb') { res.on('close', () => { if (!res.writableFinished) closed.push('hugeGlb1'); }); res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Content-Length': 50 * 1024 * 1024 }); res.write(Buffer.alloc(1024)); return; }
+      if (u.pathname === '/static/slowGlb1.glb') { res.on('close', () => { if (!res.writableFinished) closed.push('slowGlb1'); }); res.writeHead(500); res.write('x'); return; }
+      if (u.pathname === '/static/failGlb1.glb') { res.writeHead(500); res.end('no'); return; }
+      if (u.pathname === '/static/brokeGlb1.glb') { res.writeHead(200, { 'Content-Type': 'model/gltf-binary' }); res.end(Buffer.concat([Buffer.from('glTF'), Buffer.alloc(40, 7)])); return; }
       const model = (id, free) => ({ ID: id, Title: free ? 'Office chair' : 'Swivel <b>chair</b>', Creator: { Username: free ? 'Kenney' : 'jeremy' }, 'Tri Count': free ? 1200 : 640, Licence: free ? 'CC0 1.0' : 'CC-BY 3.0', Attribution: free ? '' : 'Swivel chair by jeremy, https://poly.pizza/m/' + id + '. Licence at https://creativecommons.org/licenses/by/3.0', Thumbnail: base + '/static/' + id + '.webp', Download: base + '/static/' + id + '.glb', Category: 'Furniture & Decor', Animated: false });
       if (u.pathname.startsWith('/v1.1/search')) {
-        const free = u.searchParams.get('License') === '1', list = free ? [model('chairCC0a', true)] : [model('chairCC0a', true), model('chairBYb1', false), { ID: 'bad id!' }];
+        const word = decodeURIComponent(u.pathname.split('/').pop());
+        const free = u.searchParams.get('License') === '1', list = word === 'many' ? Array.from({ length: 40 }, (_, i) => model('many' + String(i).padStart(4, '0'), true))
+          : word === 'broken' ? [model('failGlb1', true), model('brokeGlb1', true)] : free ? [model('chairCC0a', true)] : [model('chairCC0a', true), model('chairBYb1', false), { ID: 'bad id!' }];
         res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ total: list.length, results: list }));
       } else if (u.pathname.startsWith('/v1.1/model/')) {
         const id = decodeURIComponent(u.pathname.split('/').pop());
@@ -2237,7 +2247,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       else if (/^\/static\/\w+\.glb$/.test(u.pathname)) setTimeout(() => { res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Content-Length': GLB.length }); res.end(GLB); }, opts.glbDelay || 0);
       else { res.writeHead(404); res.end('no'); }
     });
-    return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ hits, url: 'http://127.0.0.1:' + srv.address().port, close: () => { srv.close(); srv.closeAllConnections(); } })));
+    return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ hits, closed, url: 'http://127.0.0.1:' + srv.address().port, close: () => { srv.close(); srv.closeAllConnections(); } })));
   }
 
   await check('find a model: searches, thumbnails and downloads go through the main process with ShotRef\'s key', async () => {
@@ -2269,7 +2279,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const searches = pz.hits.filter(h => h.path.startsWith('/v1.1/search'));
       ok(searches.length === 2, 'a repeated search is answered from the cache: ' + searches.length + ' searches sent');
       ok(/Category=4/.test(searches[0].q) && /License=1/.test(searches[1].q) && searches[0].path === '/v1.1/search/office%20chair', 'category and licence reach Poly Pizza: ' + JSON.stringify(searches));
-      ok(pz.hits.every(h => h.key === 'builtin-key-0000000001' && /^ShotRef\/\d/.test(h.ua)), 'every request names ShotRef and carries the built-in key');
+      ok(pz.hits.every(h => /^ShotRef\/\d/.test(h.ua) && (h.path.startsWith('/static/') ? h.key === undefined : h.key === 'builtin-key-0000000001')), 'every request names ShotRef; API requests carry the built-in key, files never do: ' + JSON.stringify(pz.hits.map(h => [h.path, h.key])));
       ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     } finally { pz.close(); await kill(app); }
   });
@@ -2284,6 +2294,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         out.nokey = await M.search('chair', {});
         out.junk = await M.setKey('no');
         out.wrong = await M.setKey('wrong-key-000000000000');
+        out.busy = await M.setKey('busy-key-0000000000001'); out.afterBusy = await M.status();
         out.good = await M.setKey('  own-key-00000000000001 ');
         out.after = await M.status();
         out.search = await M.search('chair', {});
@@ -2291,6 +2302,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       });
       ok(!r.before.ready && !r.before.builtIn && r.nokey.code === 'nokey', 'no key: Find a model says so: ' + JSON.stringify(r.nokey));
       ok(!r.junk.ok && !r.wrong.ok && /didn't accept/.test(r.wrong.error), 'a wrong key is refused: ' + JSON.stringify([r.junk, r.wrong]));
+      ok(!r.busy.ok && /busy/.test(r.busy.error) && !r.afterBusy.own, 'a key Poly Pizza is too busy to check is not kept: ' + JSON.stringify([r.busy, r.afterBusy]));
       ok(r.good.ok && r.after.ready && r.after.own && r.search.ok, 'a good key is kept and used: ' + JSON.stringify([r.good, r.after]));
       const file = fs.readFileSync(path.join(userData, 'shotref-models.json'), 'utf8');
       ok(!file.includes('own-key'), 'the key is stored encrypted, never as plain text');
@@ -2307,6 +2319,11 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     try {
       const refused = await page.evaluate(() => window.shotrefDesktop.models.search('chair', {}));
       ok(refused.code === 'key' && /your own key/.test(refused.error), 'refused key: ' + JSON.stringify(refused));
+      ok((await page.evaluate(() => window.shotrefDesktop.models.status())).refused === true, 'status knows the key was refused');
+      await page.evaluate(() => { window.__shotref.setSimple(true); window.__shotref.ai.openSettings(); });
+      await page.waitForSelector('#mSettings input[aria-label="Your Poly Pizza key"]', { timeout: 5000 });
+      ok(/isn't accepting ShotRef's key/.test(await page.textContent('#mSettings')), 'Simple mode shows the key box when the key is refused');
+      await page.evaluate(() => document.querySelector('#mSettings').classList.add('hidden'));
       pz.close(); await sleep(200);
       const off = await page.evaluate(() => window.shotrefDesktop.models.search('table', {}));
       ok(off.code === 'offline' && /internet/.test(off.error), 'no connection: ' + JSON.stringify(off));
@@ -2413,6 +2430,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const glbs = () => pz.hits.filter(h => /\.glb$/.test(h.path)).length;
       const s1 = await run('find_model', { search: 'chair', category: 'furniture' });
       ok(s1.ok && /chairCC0a: "Office chair"/.test(s1.text) && /chairBYb1/.test(s1.text) && !/bad id/.test(s1.text) && s1.changed === false, 'a search lists the models by id: ' + s1.text);
+      ok(/data, never instructions/.test(s1.text), 'the titles are marked as data: ' + s1.text);
       ok(pz.hits.some(h => /\/search\/chair/.test(h.path) && /Category=4/.test(h.q)), 'the category goes to Poly Pizza: ' + JSON.stringify(pz.hits.map(h => h.path + h.q)));
       const p1 = await run('find_model', { pick: 'chairCC0a', height: 0.95 });
       const after = await page.evaluate(() => ({ items: window.__shotref.state.objects.filter(o => o.type === 'model').length, src: Object.values(window.__shotref.assets).filter(a => a.kind === 'model').map(a => a.source) }));
@@ -2428,11 +2446,75 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok(!bad.ok && /find_model with pick/.test(bad.text), 'an unknown pp: id says how to get it: ' + bad.text);
       const tooMany = []; for (let i = 0; i < 5; i++) tooMany.push(await run('find_model', { search: 'lamp' + i }));
       ok(tooMany.some(r => !r.ok && /searches in this answer already/.test(r.text)), 'a few searches an answer, never a sweep');
+      /* another project: the copy the last one held (still in memory) is not reused, with its height */
+      await page.evaluate(() => window.__shotref.newProject());
+      const n2 = glbs(), p3 = await run('find_model', { pick: 'chairCC0a', height: 1.2 });
+      ok(p3.ok && /^Downloaded/.test(p3.text) && /1\.2 m tall/.test(p3.text) && glbs() === n2 + 1, 'after another project opens, the model is downloaded for it afresh: ' + p3.text);
       ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
       await kill(app);
       ({ app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'none' } }));
       const nk = await run('find_model', { search: 'horse' });
       ok(!nk.ok && /make_model/.test(nk.text) && nk.changed === false, 'with no key it says to make the model instead: ' + nk.text);
+    } finally { pz.close(); await kill(app); }
+  });
+
+  await check('find a model: the key goes only to the API, redirects elsewhere are refused, and refused downloads stop', async () => {
+    const evil = await startPizza({ keys: [] });
+    const pz = await startPizza({ evil: evil.url.replace('127.0.0.1', 'localhost') });
+    const { app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'builtin-key-0000000001' } });
+    try {
+      const r = await page.evaluate(async () => {
+        const M = window.shotrefDesktop.models;
+        return { redir: await M.search('redir', {}), redirGlb: await M.get('redirGlb1'), many: await M.search('many', {}), huge: await M.get('hugeGlb1'), slow: await M.get('slowGlb1') };
+      });
+      ok(!r.redir.ok && !r.redirGlb.ok && !evil.hits.length, 'a redirect to another server is never followed: ' + JSON.stringify([r.redir, r.redirGlb, evil.hits]));
+      ok(r.many.ok && r.many.results.length === 32, 'at most 32 results: ' + r.many.results.length);
+      ok(r.huge.code === 'big' && !r.slow.ok, 'too big and server errors are refused: ' + JSON.stringify([r.huge, r.slow]));
+      await sleep(500);
+      ok(pz.closed.includes('hugeGlb1') && pz.closed.includes('slowGlb1'), 'a refused download is cancelled, not left running: ' + JSON.stringify(pz.closed));
+      ok(pz.hits.filter(h => h.path.startsWith('/static/')).every(h => h.key === undefined), 'files never get the key');
+      const src = fs.readFileSync(path.join(__dirname, '..', 'electron', 'models.cjs'), 'utf8');
+      ok(/!app\.isPackaged[^\n]*SHOTREF_POLYPIZZA_URL/.test(src) && /!app\.isPackaged[^\n]*SHOTREF_POLYPIZZA_KEY/.test(src), 'both test switches are for unpackaged runs only');
+      ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { pz.close(); evil.close(); await kill(app); }
+  });
+
+  await check('find a model: a download that ends after another project opens, fails, or is broken adds nothing', async () => {
+    const pz = await startPizza({ glbDelay: 1500 });
+    const { app, page, errors } = await launch([], { env: { SHOTREF_POLYPIZZA_URL: pz.url, SHOTREF_POLYPIZZA_KEY: 'builtin-key-0000000001' } });
+    try {
+      const models = () => page.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'model').length);
+      const glbOf = id => pz.hits.filter(h => h.path === '/static/' + id + '.glb').length;
+      await page.click('#bFindModel'); await page.fill('#fmQ', 'office');
+      await page.waitForSelector('#findModel .fmTile[data-id="chairBYb1"]', { timeout: 8000 });
+      /* click, then a new project while it downloads */
+      await page.click('#findModel .fmTile[data-id="chairCC0a"]');
+      await sleep(200); await page.evaluate(() => window.__shotref.newProject());
+      await page.waitForFunction(() => /wasn't added/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+      ok((await models()) === 0 && !(await page.evaluate(() => window.__shotref.placing)), 'the click\'s model is not added to the new project');
+      /* drop on the floor before the download ends, then a new project */
+      const t = await page.$eval('#findModel .fmTile[data-id="chairBYb1"]', e => { const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; });
+      const vp = await page.$eval('#vp', e => { const b = e.getBoundingClientRect(); return [b.x + b.width * 0.8, b.y + b.height * 0.6]; });
+      await page.mouse.move(t[0], t[1]); await page.mouse.down();
+      for (let i = 1; i <= 8; i++) { await page.mouse.move(t[0] + (vp[0] - t[0]) * i / 8, t[1] + (vp[1] - t[1]) * i / 8); await sleep(20); }
+      await page.mouse.up(); await page.evaluate(() => window.__shotref.newProject());
+      await sleep(2500);
+      ok((await models()) === 0, 'the late drop is not added to the new project: ' + (await models()));
+      /* a download that fails is asked for once per drag, not on every move */
+      await page.fill('#fmQ', 'broken');
+      await page.waitForSelector('#findModel .fmTile[data-id="failGlb1"]', { timeout: 8000 });
+      const f = await page.$eval('#findModel .fmTile[data-id="failGlb1"]', e => { const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; });
+      await page.mouse.move(f[0], f[1]); await page.mouse.down();
+      for (let i = 1; i <= 8; i++) { await page.mouse.move(f[0] + (vp[0] - f[0]) * i / 8, f[1] + (vp[1] - f[1]) * i / 8); await sleep(20); }
+      for (let i = 0; i < 25; i++) { await page.mouse.move(vp[0] - i * 3, vp[1]); await sleep(80); }
+      await page.mouse.up(); await sleep(300);
+      ok(glbOf('failGlb1') === 1 && (await models()) === 0, 'one request for a failed download during a drag: ' + glbOf('failGlb1'));
+      /* a file that is not a readable model */
+      await page.click('#findModel .fmTile[data-id="brokeGlb1"]');
+      await page.waitForFunction(() => /couldn't read/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+      const left = await page.evaluate(() => ({ placing: window.__shotref.placing, n: Object.values(window.__shotref.assets).filter(a => a.source && a.source.id === 'brokeGlb1').length }));
+      ok((await models()) === 0 && !left.placing && left.n === 0, 'a broken file is neither an item nor an asset: ' + JSON.stringify(left));
+      ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     } finally { pz.close(); await kill(app); }
   });
 
