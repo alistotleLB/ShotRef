@@ -158,22 +158,22 @@ export function createFindModel(host) {
   /* dragged onto the view: placed as soon as the model is here ('wait' until then); let go on the floor before that, and it lands there.
    * One download per drag: if it fails, the drag ends (false) rather than asking again on every move. */
   function dragAct(m) {
-    let told = false, mine = null, failed = false;
+    let told = false, mine = null, failed = false, stamp = null; /* stamp: what was open when this drag's download began */
     const act = () => {
-      const v = got.get(m.id); if (v) return host.add(v.bytes, v.model);
+      const v = got.get(m.id); if (v) return host.add(v.bytes, v.model, undefined, stamp);
       if (failed) return false;
       if (!mine) {
-        mine = fetchModel(m);
+        stamp = host.stamp(); mine = fetchModel(m);
         if (mine) mine.then(v => { if (!v) failed = true; });
         else if (!told) { told = true; oneAtATime(); }
       }
       return 'wait';
     };
-    act.reset = () => { told = false; mine = null; failed = false; };
+    act.reset = () => { told = false; mine = null; failed = false; stamp = null; };
     act.late = at => {
       if (failed) return;
-      const stamp = host.stamp(), p = mine || fetchModel(m);
-      if (p) p.then(v => { if (v) host.add(v.bytes, v.model, at, stamp); });
+      const st = mine ? stamp : host.stamp(), p = mine || fetchModel(m);
+      if (p) p.then(v => { if (v) host.add(v.bytes, v.model, at, st); });
     };
     return act;
   }

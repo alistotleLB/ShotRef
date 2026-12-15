@@ -20992,18 +20992,19 @@ check('review C 4: the x on a custom model another take still uses takes only th
   noErrors(p);
 });
 
-/* a one-triangle GLB, 2 m tall, whose texture is a picture inside the file; ext: 'EXT_texture_webp' or 'EXT_texture_avif' (no fallback) */
-function glbWithImage(img, mime, ext) {
+/* a one-triangle GLB, 2 m tall, whose texture is a picture inside the file; ext: 'EXT_texture_webp' or 'EXT_texture_avif' (no fallback
+   unless fb { img, mime }: a core picture the texture also names, for viewers without the extension) */
+function glbWithImage(img, mime, ext, fb) {
   const pos = Buffer.alloc(36); [0, 0, 0, 1, 0, 0, 0, 2, 0].forEach((v, i) => pos.writeFloatLE(v, i * 4));
   const uv = Buffer.alloc(24); [0, 0, 1, 0, 0, 1].forEach((v, i) => uv.writeFloatLE(v, i * 4));
   const pad = (b, c = 0) => Buffer.concat([b, Buffer.alloc((4 - b.length % 4) % 4, c)]);
-  const bin = pad(Buffer.concat([pos, uv, img]));
+  const im1 = pad(img), bin = pad(Buffer.concat([pos, uv, im1, ...(fb ? [fb.img] : [])]));
   const json = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 }] }], materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
-    textures: [ext ? { extensions: { [ext]: { source: 0 } } } : { source: 0 }], images: [{ bufferView: 2, mimeType: mime }],
+    textures: [ext ? { ...(fb ? { source: 1 } : {}), extensions: { [ext]: { source: 0 } } } : { source: 0 }], images: [{ bufferView: 2, mimeType: mime }, ...(fb ? [{ bufferView: 3, mimeType: fb.mime }] : [])],
     accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 2, 0] }, { bufferView: 1, componentType: 5126, count: 3, type: 'VEC2' }],
-    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 24 }, { buffer: 0, byteOffset: 60, byteLength: img.length }],
-    buffers: [{ byteLength: bin.length }], ...(ext ? { extensionsUsed: [ext], extensionsRequired: [ext] } : {}) };
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 24 }, { buffer: 0, byteOffset: 60, byteLength: img.length }, ...(fb ? [{ buffer: 0, byteOffset: 60 + im1.length, byteLength: fb.img.length }] : [])],
+    buffers: [{ byteLength: bin.length }], ...(ext ? { extensionsUsed: [ext], ...(fb ? {} : { extensionsRequired: [ext] }) } : {}) };
   const js = pad(Buffer.from(JSON.stringify(json)), 0x20);
   const head = Buffer.alloc(12), jh = Buffer.alloc(8), bh = Buffer.alloc(8);
   head.write('glTF', 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(12 + 8 + js.length + 8 + bin.length, 8);
@@ -21020,6 +21021,7 @@ check('review C 6, 18: a WebP texture inside a model loads under the claude.ai p
   await settle(p, 500);
   const csp = await p.evaluate(() => window.__csp);
   ok(!csp.length, 'blocked by the page policy: ' + csp.join(' | '));
+  ok(await p.evaluate(i => { let w = 0; window.__shotref.follow.group(i).traverse(m => { if (m.isMesh && m.material && m.material.map && m.material.map.image) w = m.material.map.image.width; }); return w; }, id1) === 4, 'the WebP picture is on the model');
   /* a second item of the same, already parsed model: its real size straight away (the assistant arranges in the same step) */
   const z2 = await p.evaluate(() => { const S = window.__shotref; const o = S.addObject('model', { asset: 'wp1' }, false); S.syncScene(); return S.sizeOf(o.id); });
   ok(z2 && Math.abs(z2[1] - 2) < 0.01 && Math.abs(z2[0] - 1) < 0.01, 'the second copy was a placeholder box at first: ' + JSON.stringify(z2));
@@ -21059,5 +21061,80 @@ check('review C 22: My models is read from storage once per change, not on every
   }, BENCH);
   ok(r.same && r.parses === 0, 'My models was parsed again on edits: ' + JSON.stringify(r));
   ok(r.after.join() === 'Post,Park bench' && r.cleared === 0, 'a write (here or by another tab) is read again: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+/* ---------------- review fixes, round 2 (2026-12-15) ---------------- */
+check('review 2 R12: a WebP texture that can\'t be decoded uses the file\'s own fallback picture, or leaves that texture out, and the model still loads', async ({ open }) => {
+  const p = await open('app.html'); await settle(p, 300);
+  const png = await p.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 4; const g = c.getContext('2d'); g.fillStyle = '#20e020'; g.fillRect(0, 0, 4, 4); return c.toDataURL('image/png').split(',')[1]; });
+  const bad = Buffer.from('RIFF\x10\x00\x00\x00WEBPnot a picture', 'latin1');
+  const withFb = glbWithImage(bad, 'image/webp', 'EXT_texture_webp', { img: Buffer.from(png, 'base64'), mime: 'image/png' }).toString('base64');
+  const noFb = glbWithImage(bad, 'image/webp', 'EXT_texture_webp').toString('base64');
+  const ids = await p.evaluate(([a, b]) => { const S = window.__shotref; S.assets.fb1 = { kind: 'model', name: 'fb.glb', b64: a, mime: 'model/gltf-binary' }; S.assets.nf1 = { kind: 'model', name: 'nf.glb', b64: b, mime: 'model/gltf-binary' };
+    const o1 = S.addObject('model', { asset: 'fb1' }, false, [-2, 0, 0]), o2 = S.addObject('model', { asset: 'nf1' }, false, [2, 0, 0]); S.changed(true); return [o1.id, o2.id]; }, [withFb, noFb]);
+  const loaded = await p.waitForFunction(i => i.every(x => { const z = window.__shotref.sizeOf(x); return z && Math.abs(z[1] - 2) < 0.01; }), ids, { timeout: 8000 }).then(() => true, () => false);
+  ok(loaded, 'a model with a texture that can\'t be decoded did not load');
+  const maps = await p.evaluate(i => i.map(x => { let w = -1; window.__shotref.follow.group(x).traverse(m => { if (m.isMesh && m.material && w < 0) w = m.material.map && m.material.map.image ? m.material.map.image.width : 0; }); return w; }), ids);
+  ok(maps[0] === 4 && maps[1] === 0, 'the fallback picture is used, else no texture: ' + JSON.stringify(maps));
+  noPageErrors(p, 'app.html');
+});
+
+check('review 2 R16: a custom model only another take uses stays in This project until its x is clicked, and that is kept in the file and undone with Undo', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { try { localStorage.removeItem('shotref.kits'); } catch (e) { } });
+  const kid = await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai;
+    const kid = A.run('make_model', B).text.match(/model_id (\S+)\)/)[1];
+    A.run('add_items', { items: [{ type: 'custom', model_id: kid, x: 0, z: 2 }] }); A.finish();
+    S.newTake(true); /* the first take keeps its bench */
+    S.state.objects = S.state.objects.filter(o => o.type !== 'kit'); S.changed(true, true); S.buildAddPanel(); /* deleted the usual way in this take */
+    return S.state.kits[0].id;
+  }, BENCH);
+  await settle(p, 200);
+  ok(!!(await p.$('#addArea .setdel.left')), 'a recipe only the other take uses vanished from This project with no x clicked');
+  await p.hover('#addArea .setile:has(.setdel.left)'); await p.click('#addArea .setdel.left'); await settle(p, 200);
+  const r = await p.evaluate(k => { const S = window.__shotref, f = JSON.parse(S.projectText()).state.kits; return { tile: !!document.querySelector('#addArea .setdel.left'), kept: (S.state.kits || []).map(x => x.id).join(), file: f.find(x => x.id === k) }; }, kid);
+  ok(!r.tile && r.kept === kid && r.file && r.file.deleted === true, 'the x hides it, keeps the recipe for the other take, and the file keeps that: ' + JSON.stringify(r));
+  const re = await p.evaluate(() => { const S = window.__shotref; return S.normalize(JSON.parse(S.projectText())).state.kits.map(x => !!x.deleted); });
+  ok(re[0] === true, 'the loader drops the mark: ' + JSON.stringify(re));
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(!!(await p.$('#addArea .setdel.left')) && !(await p.evaluate(() => window.__shotref.state.kits[0].deleted)), 'Undo brings the tile back');
+  noErrors(p);
+});
+
+check('review 2 R9: a bicycle stretched along, steered hard, keeps both hands on the grips, and a rider looking at something keeps them there too', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  const bike = await mkObj(p, 'bicycle', [0, 0, 0], { base: { s: [1, 1, 1.1] } }), man = await mkObj(p, 'person', [1, 0, 0]), box = await mkObj(p, 'box', [-4, 0, 2]);
+  await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); m.keys = []; S.sitPerson(m, S.freeSeat(b, m));
+    b.opts.faceTravel = true; b.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1.1] }, { t: 1.5, p: [2, 0, 5], r: [0, 0, 0], s: [1, 1, 1.1] }, { t: 3, p: [8, 0, 7], r: [0, 0, 0], s: [1, 1, 1.1] }]; S.changed(true, true); }, [bike, man]);
+  await settle(p, 300);
+  const d3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  for (const look of [false, true]) {
+    if (look) { await p.evaluate(a => { const S = window.__shotref; S.state.objects.find(x => x.id === a[0]).opts.lookAt = a[1]; S.changed(true, true); }, [man, box]); await settle(p, 200); }
+    let worst = 0, most = 0;
+    for (const t of [0.8, 1.2, 1.5, 1.9, 2.3]) {
+      const j = await jointsOf(p, man, t), tg = await p.evaluate(a => window.__shotref.rideTargets(a[0], a[1]), [bike, t]);
+      most = Math.max(most, Math.abs(tg.steer));
+      worst = Math.max(worst, d3(j.lHand, tg.grips[0]), d3(j.rHand, tg.grips[1])); /* (at the sharpest turn the far grip is about 2 cm past a 1.75 m rider's reach) */
+    }
+    ok(most > 0.15 && worst < 0.025, (look ? 'looking at a box: ' : '') + 'a hand is ' + worst.toFixed(3) + ' m off its grip (most steer ' + (most * 180 / Math.PI).toFixed(1) + ' deg)');
+  }
+  noErrors(p);
+});
+
+check('review 2 R13: the assistant\'s road length counts the scale the road is drawn with at 0 s (a key there), and the scene text says that length', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true);
+    S.ai.run('add_items', { items: [{ type: 'road', name: 'Keyed road', x: 0, z: 0 }] }); S.ai.finish();
+    const o = S.state.objects.find(x => x.name === 'Keyed road');
+    o.keys = [{ t: 0, p: o.base.p.slice(), r: o.base.r.slice(), s: [1, 1, 2] }, { t: 2, p: o.base.p.slice(), r: o.base.r.slice(), s: [1, 1, 2] }]; S.changed(true, true);
+    S.ai.run('change_items', { items: [{ id: 'Keyed road', length: 300 }] }); S.ai.finish(); S.setT(0); S.syncScene();
+    return { len: o.opts.length, drawn: S.sizeOf(o.id)[2], text: /Keyed road[^\n]*?(\d+) m long/.exec(S.ai.sceneText()) };
+  });
+  ok(r.len === 150 && Math.abs(r.drawn - 300) < 0.5, 'length 300 on a road keyed to scale 2 along at 0 s: ' + JSON.stringify(r));
+  ok(r.text && r.text[1] === '300', 'the scene text gives its length as drawn: ' + JSON.stringify(r.text));
   noErrors(p);
 });

@@ -102,6 +102,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * libraryMem, libraryBad           My sets kept for this visit when storage is blocked, and unreadable stored text: writeLibrary
  * placeRest, placeSetName          the rest of a set being placed and its name: placeSet, commitPlacing, cancelPlacing
  * recentSession, recentTimer       id of a project without meta.id (renewed by replaceProject), recent-list save timer: markRecentDirty / recentTick
+ * recentForgot, recentBefore     "Don't save" count (a waiting recent write then writes nothing) and a never-saved project's row before it first wrote it: forgetRecentEdits, saveRecentNow
  * focusPick, lastWorkView        picking focus in the view: start/finishFocusPick; last non-camera view: setView
  * exRenderer                     offscreen export renderer: getExportRenderer (dropped on context loss)
  * copyBlob, copyName               last copied frame or picture, and the file name Save as PNG gives it (null: a frame's own): copyImage
@@ -822,6 +823,11 @@ function pushHistory() {
   platform.setDirty(true);
   autosave();
 }
+/* an asset an undo or redo step still uses (an item, or a take or picture copy the step refers to) */
+function histUses(id) {
+  const q = '"' + id + '"';
+  return hist.some(s => s.includes(q)) || snapById.some(x => typeof x === 'string' && x.includes(q));
+}
 /* the Undo button in a message (UX 1.13: "Woman 1 deleted [Undo]"): it undoes that step only while it is still the latest one */
 function undoAct() { const id = histId[hi]; return { label: 'Undo', fn: () => { if (hi >= 0 && histId[hi] === id) undo(); } }; }
 function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
@@ -916,8 +922,9 @@ function kitInCopies(id) {
   for (const f of state.frames || []) if (typeof f.snap === 'string' && takeKitIds(f.snap).includes(id)) return true;
   return false;
 }
-/* This project's custom models: not in My models, and in the live scene or used by no take or picture (one only those use was deleted here) */
-const ownKits = () => (state.kits || []).filter(k => !kitInLibrary(k) && (state.objects.some(o => o.type === 'kit' && o.opts && o.opts.kit === k.id) || !kitInCopies(k.id)));
+/* This project's custom models: not in My models, and not deleted here (deleted: its x was clicked while a take or picture still uses it,
+   so the recipe stays for them; an item of it in the live scene shows it again) */
+const ownKits = () => (state.kits || []).filter(k => !kitInLibrary(k) && (!k.deleted || state.objects.some(o => o.type === 'kit' && o.opts && o.opts.kit === k.id)));
 function usedAssetIds(st) {
   const ids = new Set();
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
@@ -1912,7 +1919,7 @@ const embeddedTexturePlugin = (parser, onSkip) => {
        claude.ai), and they run before this plugin, so the picture becomes the texture's own and loadTexture below decodes it from bytes */
     for (const k of ['EXT_texture_webp', 'EXT_texture_avif']) {
       const e = t.extensions && t.extensions[k], im = e && (json.images || [])[e.source];
-      if (im && im.bufferView !== undefined) { t.source = e.source; delete t.extensions[k]; }
+      if (im && im.bufferView !== undefined) { if (t.source !== undefined && !skip.has(t.source)) t.shotrefFallback = t.source; t.source = e.source; delete t.extensions[k]; } /* the core picture stays as the fallback */
     }
     if (t.source === undefined || skip.has(t.source)) {
       const alt = Object.values(t.extensions || {}).find(e => e && e.source !== undefined);
@@ -1930,8 +1937,10 @@ const embeddedTexturePlugin = (parser, onSkip) => {
     if (!tdef || tdef.source === undefined || typeof createImageBitmap !== 'function') return null;
     const idef = json.images[tdef.source];
     if (!idef || idef.bufferView === undefined) return null;
-    return parser.getDependency('bufferView', idef.bufferView)
-      .then(buf => createImageBitmap(new Blob([buf], { type: idef.mimeType || 'image/png' })))
+    const decode = im => parser.getDependency('bufferView', im.bufferView).then(buf => createImageBitmap(new Blob([buf], { type: im.mimeType || 'image/png' })));
+    const fb = (json.images || [])[tdef.shotrefFallback];
+    /* a picture that can't be decoded: the file's fallback picture if it has one inside, else the model loads without that texture */
+    return decode(idef).catch(e => (fb && fb.bufferView !== undefined ? decode(fb) : Promise.reject(e)))
       .then(bmp => {
         const t = new THREE.Texture(bmp); t.flipY = false; t.needsUpdate = true;
         const smp = (json.samplers || [])[tdef.sampler] || {};
@@ -1940,7 +1949,7 @@ const embeddedTexturePlugin = (parser, onSkip) => {
         t.wrapS = GL_WRAP[smp.wrapS] || THREE.RepeatWrapping; t.wrapT = GL_WRAP[smp.wrapT] || THREE.RepeatWrapping;
         parser.associations.set(t, { textures: textureIndex });
         return t;
-      });
+      }, e => { console.warn('ShotRef: a texture in this model could not be decoded, so it was left out', e); return null; });
   },
   };
 };
@@ -1955,6 +1964,8 @@ function assetURL(id) {
 /* ---- GLB loading ---- */
 const modelCache = new Map();
 const modelReady = new Map(); /* asset id -> the parsed model, once its modelCache promise has resolved (BUILD.model attaches it at once) */
+const modelFailed = new Set(); /* asset ids whose file could not be parsed (Find a model then uses a fresh download, not that copy) */
+const aiFresh = new Set(); /* Poly Pizza models the assistant's answer under way downloaded (aiPizza.fresh): kept parsed until it ends */
 /* frees a parsed model's GPU memory (P4): geometry, materials and their textures */
 function disposeModel(root) {
   root.traverse(m => {
@@ -1974,6 +1985,7 @@ function pruneModelCache() {
   const used = new Set();
   for (const o of state.objects) if (o.type === 'model') { const id = o.asset || (o.opts && o.opts.asset); if (id) used.add(id); }
   for (const f of state.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) used.add(id); /* a picture's models stay parsed for its small picture (prepPic) */
+  for (const id of aiFresh) used.add(id); /* the assistant's downloads stay parsed until its answer ends, so add_items measures their real size */
   for (const id of [...modelCache.keys()]) if (!used.has(id)) dropModel(id);
 }
 function loadModel(id) {
@@ -1989,7 +2001,7 @@ function loadModel(id) {
       finally { try { window.createImageBitmap = saved; } catch (e) { } }
     });
     modelCache.set(id, pr);
-    pr.then(src => { if (src && modelCache.get(id) === pr) modelReady.set(id, src); }, () => { });
+    pr.then(src => { if (src && modelCache.get(id) === pr) { modelReady.set(id, src); modelFailed.delete(id); } }, () => { if (modelCache.get(id) === pr) modelFailed.add(id); });
   }
   return modelCache.get(id);
 }
@@ -2524,8 +2536,8 @@ function armReach(d, a, b) {
 function ridePose(P, o, t) {
   const bike = getObj(o.opts.seated); if (!isBike(bike)) return null;
   const G = BIKE_GEO[bike.type], H = P.H, B = BODY_SHAPE[bodyOf(o)], seat = G.seat;
-  const k = shownObj(bike, t).s[1] / Math.max(1e-3, evalObj(o, t).s[1]); /* bike metres in the rider's own units */
-  const rel = q => [(q[0]) * k, (q[1] - seat.top) * k + 0.21 * H, (q[2] - seat.z) * k]; /* a bike point, from the rider's root */
+  const bs = shownObj(bike, t).s, rs = evalObj(o, t).s, k = [0, 1, 2].map(i => bs[i] / Math.max(1e-3, rs[i])); /* bike metres in the rider's own units, per axis (a bike stretched along) */
+  const rel = q => [q[0] * k[0], (q[1] - seat.top) * k[1] + 0.21 * H, (q[2] - seat.z) * k[2]]; /* a bike point, from the rider's root */
   const pel = 0.27 * H, s = G.lean, sr = s * D2R, out = { body: [0, pel, 0], gait: 1, pelvis: [0, 0, 0], spine: [s, 0, 0], neck: [-s * 0.8, 0, 0] };
   const Lt = 0.245 * H, Ls = 0.245 * H, hipY = pel - 0.01 * H;
   let feet;
@@ -2614,7 +2626,8 @@ function posePerson(P, o, t, info, camPos) {
     const gy = clamp(yaw, -85, 85) * away, gp = clamp(pitch, -38, 32) * away;
     P.neck.rotation.y = lerp(P.neck.rotation.y, gy * 0.62 * D2R, away);
     P.neck.rotation.x = lerp(P.neck.rotation.x, -gp * 0.8 * D2R, away);
-    P.spine.rotation.y += gy * 0.3 * D2R; P.head.rotation.x = -gp * 0.2 * D2R;
+    if (!isBike(getObj(o.opts.seated))) P.spine.rotation.y += gy * 0.3 * D2R; /* a rider's chest stays turned with the bars (ridePose), so the hands keep the grips */
+    P.head.rotation.x = -gp * 0.2 * D2R;
   } else P.head.rotation.x = 0;
 }
 
@@ -4639,7 +4652,7 @@ function buildAddPanel() {
   /* Poly Pizza models this project holds: one tile each, drawn from the model itself (no background), adding another copy */
   /* each This project tile has a × at its top left: the model leaves the project, with its items in the scene (deleteProjectModel) */
   const projDel = (name, del) => h('button', { class: 'setdel left', title: 'Delete from this project', 'aria-label': 'Delete ' + name + ' from this project', onclick: e => { e.stopPropagation(); del(); } }, '×');
-  const ownTile = k => { const t = kitTile(k, false); t.append(projDel(k.name, () => deleteProjectModel(k.name, o => o.type === 'kit' && !!o.opts && o.opts.kit === k.id, () => { if (!kitInCopies(k.id)) state.kits = (state.kits || []).filter(x => x.id !== k.id); }))); return t; };
+  const ownTile = k => { const t = kitTile(k, false); t.append(projDel(k.name, () => deleteProjectModel(k.name, o => o.type === 'kit' && !!o.opts && o.opts.kit === k.id, () => { if (!kitInCopies(k.id)) state.kits = (state.kits || []).filter(x => x.id !== k.id); else { const kk = state.kits.find(x => x.id === k.id); if (kk) kk.deleted = true; } }))); return t; };
   const pizzaTile = ({ id, s }) => {
     const name = String(s.title || 'Model'), img = h('img', { class: 'tpic', alt: '', draggable: 'false' }), add = () => addModelAsset(id, name);
     modelIcon(id).then(d => { if (d) { img.src = d; img.classList.add('in'); } });
@@ -7284,7 +7297,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentSession = uid(); ownRecent = false; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
+    recentSession = uid(); ownRecent = false; recentBefore = null; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* the step is this document's, even when an identical scene was on screen (pushHistory skipped it) */
@@ -7631,14 +7644,17 @@ function addModelAsset(id, name, at) {
   if (o) autosave();
   return o;
 }
-/* the Poly Pizza models this project holds, one per model (the first copy of each): [{ id: asset id, s: its source }]. used: only those
+/* the Poly Pizza models this project holds, one per model (the first copy of each that can be read): [{ id: asset id, s: its source }]. used: only those
    an item in the scene uses (This project lists those, so a delete or an undo shows at once; an unused file is not saved anyway).
    used 'project': only those this project uses anywhere (its items, other takes, pictures) or that were downloaded for it this session; assets stay in memory across Open, so a model from the project before is never reused (with its height) by mistake */
 function pizzaAssets(used = false) {
-  const seen = new Set(), out = [], inScene = used === 'project' ? projectModelIds() : used ? new Set(state.objects.filter(o => o.type === 'model').map(o => o.asset)) : null;
+  const seen = new Map(), out = [], inScene = used === 'project' ? projectModelIds() : used ? new Set(state.objects.filter(o => o.type === 'model').map(o => o.asset)) : null;
   for (const [id, a] of Object.entries(assets)) {
     const s = a && a.kind === 'model' && a.source;
-    if (s && typeof s === 'object' && s.site === 'polypizza' && typeof s.id === 'string' && !seen.has(s.id) && (!inScene || inScene.has(id))) { seen.add(s.id); out.push({ id, s }); }
+    if (!(s && typeof s === 'object' && s.site === 'polypizza' && typeof s.id === 'string' && (!inScene || inScene.has(id)))) continue;
+    const i = seen.get(s.id);
+    if (i === undefined) { seen.set(s.id, out.length); out.push({ id, s }); }
+    else if (modelFailed.has(out[i].id) && !modelFailed.has(id)) out[i] = { id, s }; /* a copy that reads beats one that doesn't (an older file's) */
   }
   return out;
 }
@@ -7649,7 +7665,8 @@ function projectModelIds() {
   return ids;
 }
 /* what is open, for a Find a model download that ends later: the project (renewed by replaceProject), the take, and the practice stage */
-const addStamp = () => recentSession + '|' + (state.takeId || '') + (practicing ? '|p' : '');
+const projStamp = () => recentSession + '|' + platform.getDoc(); /* the document too: an undo back across an Open changes it */
+const addStamp = () => projStamp() + '|' + (state.takeId || '') + (practicing ? '|p' : '');
 /* This project's ×: a custom model or a Poly Pizza model leaves the project with every item of it in the scene, as one undo step
    (asked first when the scene has any). mine(o): an item of it; forget(): drops the recipe (custom models; state, so undo brings it back; kept while a take or a picture uses it) */
 function deleteProjectModel(name, mine, forget) {
@@ -7674,23 +7691,26 @@ function pizzaSource(m, height) {
    A model the project holds already is never downloaded again. fresh: the ones this answer downloaded; tidy() (the end of the answer,
    or the project being replaced) drops those no item, take or picture uses, so models it tried and dropped don't stay in memory. */
 const aiPizza = {
-  fresh: new Set(),
+  fresh: aiFresh, /* (kept parsed while the answer runs: pruneModelCache) */
   tidy() {
     if (!this.fresh.size) return;
     const used = usedAssetIds(state);
-    for (const id of this.fresh) if (!used.has(id) && assets[id]) { delete assets[id]; dropModel(id); modelIcons.delete(id); }
+    for (const id of this.fresh) if (!used.has(id) && assets[id] && !histUses(id)) { delete assets[id]; dropModel(id); modelIcons.delete(id); } /* an undone placing can be redone */
     this.fresh.clear();
   },
   available: () => platform.models.available(),
   search: (q, cat) => platform.models.search(q, { cat: cat || null, page: 0 }),
   async fetch(pid, height) {
     const have = pizzaAssets('project').find(x => x.s.id === pid);
-    if (have) return (await loadModel(have.id)) ? { ok: true, id: have.id, s: have.s, had: true } : { ok: false, error: 'That model could not be read.' };
-    const r = await platform.models.get(pid);
+    if (have && (await loadModel(have.id).catch(() => null))) return { ok: true, id: have.id, s: have.s, had: true }; /* one the project holds but can't read (an older file): downloaded afresh */
+    const proj = projStamp(), moved = () => proj !== projStamp() || !!practicing, r = await platform.models.get(pid);
+    const late = { ok: false, error: 'Another project was opened while the model downloaded, so it wasn\'t added.' }; /* a slow download ends after the answer or the project moved on */
+    if (moved()) return late;
     if (!r || !r.ok) return { ok: false, code: r && r.code, error: (r && r.error) || 'Couldn\'t download that model.' };
     const id = uid(), src = pizzaSource(r.model, height);
     assets[id] = { kind: 'model', name: r.model.title + '.glb', b64: bufToB64(r.bytes), mime: 'model/gltf-binary', source: src };
-    if (!(await loadModel(id).catch(() => null))) { delete assets[id]; return { ok: false, error: 'That model could not be read.' }; }
+    const ok = await loadModel(id).catch(() => null);
+    if (!ok || moved()) { delete assets[id]; dropModel(id); return ok ? late : { ok: false, error: 'That model could not be read.' }; }
     pizzaFresh.set(id, addStamp());
     aiPizza.fresh.add(id);
     return { ok: true, id, s: src };
@@ -7767,7 +7787,7 @@ function findModel() {
       if (practicing) { toast('Leave the practice scene first to add models from Poly Pizza.', 4000); return false; }
       if (exporting || (stamp && stamp !== addStamp())) { toast('"' + m.title + '" wasn\'t added: ' + (exporting ? 'a video is being exported.' : 'a different scene is open now.'), 4000); return false; }
       const have = pizzaAssets('project').find(x => x.s.id === m.id);
-      if (have) return !!addModelAsset(have.id, m.title, at);
+      if (have && !modelFailed.has(have.id)) return !!addModelAsset(have.id, m.title, at); /* one held but unreadable (an older file): the fresh download instead */
       const o = addModelBytes(bytes, m.title + '.glb', m.title, pizzaSource(m), at);
       if (o) { pizzaFresh.set(o.asset, addStamp()); buildAddPanel(); } /* This project lists it from now on (and reuses it, even after an Esc) */
       return !!o;
@@ -10091,9 +10111,14 @@ function closeRequested() {
 /* "Don't save": the edits thrown away are not written to the recent list, and a project linked to its file has its row marked
    unchanged, so Open recent reads the file from disk again instead of the copy with those edits */
 async function forgetRecentEdits() {
-  clearTimeout(recentTimer); recentTimer = null; recentDirty = false;
-  const path = platform.kind === 'desktop' && platform.currentPath(); if (!path) return;
-  const id = recentId();
+  clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentForgot++; /* a recent-list write still waiting writes nothing (saveRecentNow) */
+  const path = platform.kind === 'desktop' && platform.currentPath(), id = recentId();
+  if (!path) { /* never saved to a file: its row, if this project wrote it, holds the edits thrown away; it goes back to what it was (none: removed) */
+    const was = recentBefore; if (!was || was.id !== id) return;
+    try { await recentTx('readwrite', st => { if (was.row) st.put(was.row); else st.delete(id); return true; }); recentBefore = null; syncRecentMenu((await recentRows()) || []); }
+    catch (e) { console.error('ShotRef: could not update the recent list', e); }
+    return;
+  }
   try {
     /* its copy holds the edits thrown away: it is dropped (copy: false), so the row only ever opens the file from disk */
     await recentTx('readwrite', st => { const g = st.get(id); g.onsuccess = () => { const r = g.result; if (r && r.file && r.file.path === path && r.dirty !== false) { const { data, ...rest } = r; st.put({ ...rest, dirty: false, copy: false }); } }; return true; });
@@ -10413,8 +10438,8 @@ function removeKitFromLibrary(kit) {
 function projectKit(kit) {
   state.kits = state.kits || [];
   const have = state.kits.find(k => k.id === kit.id);
-  if (have && kitSig(have) === kitSig(kit)) return have;
-  const copy = clone(kit); if (have) copy.id = 'k' + uid();
+  if (have && kitSig(have) === kitSig(kit)) { delete have.deleted; return have; } /* added again: listed again */
+  const copy = clone(kit); delete copy.deleted; if (have) copy.id = 'k' + uid();
   state.kits.push(copy); return copy;
 }
 /* an item of a recipe: placed by the pointer (Add panel) or put at a point (`at`, no placing) */
@@ -10477,7 +10502,7 @@ function aiSceneText() {
       if (o.parent && getObj(o.parent)) bits.push('rides with ' + JSON.stringify(getObj(o.parent).name));
       if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : getObj(o.opts.lookAt) ? JSON.stringify(getObj(o.opts.lookAt).name) : '?'));
       if (vehicleKind(o)) { bits.push('kind ' + vehicleKind(o)); if (o.opts.police && vehicleKind(o) !== 'police') bits.push('police lights'); }
-      if (o.type === 'road') bits.push(Math.round(roadLen(o) * (Math.abs(o.base.s[2]) || 1)) + ' m long');
+      if (o.type === 'road') bits.push(Math.round(roadLen(o) * (Math.abs(evalObj(o, 0).s[2]) || 1)) + ' m long');
       if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
       if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
       if (o.type === 'person' && typeof o.opts.speed === 'number' && Math.abs(o.opts.speed - 1) > 1e-3) bits.push('action speed ' + fx(o.opts.speed) + 'x');
@@ -11965,6 +11990,7 @@ function recentThumb() {
    when the page is hidden or closed, and at most once every 3 minutes while there are unsaved edits (never while dragging,
    playing, recording or exporting). Nothing happens at all where IndexedDB is unavailable. */
 let recentTimer = null, recentDirty = false;
+let recentForgot = 0, recentBefore = null; /* "Don't save" count (forgetRecentEdits); { id, row }: the open never-saved project's row before it first wrote it (row null: none) */
 const recentStats = { writes: 0, thumbs: 0 }; /* for the smoke test */
 const RECENT_EVERY_MS = 180000; let RECENT_MAX_TEXT = 40e6; /* (tests lower it: recentMaxText) */
 const recentOn = () => pref('recentOn') && idb.ok !== false;
@@ -11988,11 +12014,15 @@ async function saveRecentNow() {
   if (big && !(platform.kind === 'desktop' && file && file.path)) return false; /* (no copy and no file to open: nothing to list) */
   /* copy: false, a row with no copy of the project (too big): it opens its file from disk */
   const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
+  const forgot = recentForgot, dropped = () => discarding || forgot !== recentForgot; /* "Don't save" (closing or opening something else) came while this write waited: these edits stay thrown away */
   await idb.queue;
-  if (discarding) return false; /* "Don't save" came while this write waited: its row was just forgotten, and these edits stay thrown away */
+  if (dropped()) return false;
+  if (platform.kind === 'desktop' && (!file || !file.path)) { /* a project never saved to a file: its row as it was before this project first wrote it, for "Don't save" (desktop only) */
+    if (!recentBefore || recentBefore.id !== row.id) { const g = await recentTx('readonly', st => st.get(row.id)); if (dropped()) return false; recentBefore = { id: row.id, row: (g && g.result) || null }; }
+  }
   recentStats.writes++;
   let ok = await recentPut(row);
-  if (!ok && isQuota(idb.lastErr)) { await recentTrim(); ok = await recentPut(row); } /* out of space: drop the oldest copies, once */
+  if (!ok && isQuota(idb.lastErr)) { await recentTrim(); if (dropped()) return false; ok = await recentPut(row); } /* out of space: drop the oldest copies, once */
   if (ok) syncRecentMenu(null, row);
   return !!ok;
 }
@@ -12791,7 +12821,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+  window.__shotref = { newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
     marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
       const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },

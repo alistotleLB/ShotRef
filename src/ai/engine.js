@@ -179,7 +179,7 @@ export function createEngine(host) {
     if (it.length != null) { /* metres as it stands, as the panel's Length slider: its own length times its scale along the road */
       if (o.type !== 'road') bad('length is for roads only.');
       if (!fin(it.length)) bad('length must be metres.');
-      const along = Math.abs((o.base && o.base.s && o.base.s[2]) || 1) || 1;
+      const along = Math.abs(host.worldPose(o, 0).s[2]) || 1; /* as it is drawn at 0 s (a scale key there wins over the base) */
       o.opts.length = r4(clamp(it.length / along, ROAD_MIN, ROAD_MAX)); /* the limits are on its own length (roadLen), so the scale comes off first */
     }
   }
