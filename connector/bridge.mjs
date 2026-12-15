@@ -48,8 +48,9 @@ const server = new Server({ name: 'shotref', title: 'ShotRef', version: VERSION 
 const title = n => { const s = String(n).replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: tools.map(t => ({ name: t.name, title: title(t.name), description: t.description, inputSchema: t.input_schema && t.input_schema.type === 'object' ? t.input_schema : { type: 'object', properties: {} },
-    /* ShotRef marks its own tools: read-only ones, and the ones that only ever add (the rest can replace or remove work; all of it can be undone there) */
-    annotations: { title: title(t.name), readOnlyHint: !!t.readOnly, destructiveHint: !t.readOnly && t.destructive !== false, idempotentHint: false, openWorldHint: false } })),
+    /* ShotRef marks its own tools: read-only ones, the ones that only ever add (the rest can replace or remove work; all of it can be
+       undone there), and the ones that reach outside this computer (openWorld: find_model; a ShotRef older than that field sends none) */
+    annotations: { title: title(t.name), readOnlyHint: !!t.readOnly, destructiveHint: !t.readOnly && t.destructive !== false, idempotentHint: false, openWorldHint: t.openWorld === true } })),
 }));
 server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const name = req.params && req.params.name, input = (req.params && req.params.arguments) || {};

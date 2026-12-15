@@ -4,9 +4,11 @@
  *   const fm = createFindModel(host)  ->  { el, open(), close(), toggle(), isOpen() }
  *   host: models (platform.models: status, search, thumb, get, open, onProgress), h, toast(msg, ms, kind), getPref(k, d), setPref(k, v),
  *         advanced() (Advanced mode is on), placing() (an item is following the pointer, waiting for its click),
- *         add(bytes, model, at?) -> true once the model is in the scene (being placed; or put down at at = [x, 0, z]), dragTile(el, act)
+ *         add(bytes, model, at?, stamp?) -> true once the model is in the scene (being placed; or put down at at = [x, 0, z]; stamp: what
+ *         was open when the download began (stamp()), so a download that ends after another project or take was opened adds nothing), dragTile(el, act)
  *         (a tile that can be dragged onto the view: act() places it or answers 'wait', act.late(at) a drop that came first),
- *         openSettings(), onToggle(open) (the Add panel's button shows the state)
+ *         openSettings(), onToggle(open) (the Add panel's button shows the state), stamp() (what is open now, for add), check(bytes) -> a
+ *         Promise of true when the file parses as a model (a download that doesn't is never offered)
  *
  * Words from Poly Pizza (titles, names) go in as text only. A search runs as the person types (after a pause) or on Enter, and never
  * on its own: Poly Pizza's terms ask apps not to bulk-download, so nothing is fetched until someone asks.
@@ -114,7 +116,9 @@ export function createFindModel(host) {
       h('span', { class: 'fmName' }, name),
       host.advanced() && m.tris != null ? h('span', { class: 'fmMeta' }, tris(m.tris)) : null);
     if (m.thumb) models.thumb(m.thumb).then(d => { if (d) { img.src = d; img.classList.add('in'); } });
-    host.dragTile(btn, dragAct(m));
+    const act = dragAct(m);
+    btn.addEventListener('pointerdown', act.reset); /* each drag starts afresh */
+    host.dragTile(btn, act);
     return btn;
   }
   function tileOf(id) { return grid.querySelector('.fmTile[data-id="' + CSS.escape(id) + '"]'); }
@@ -133,9 +137,11 @@ export function createFindModel(host) {
     if (got.has(m.id)) return Promise.resolve(got.get(m.id));
     if (fetching) return fetching.id === m.id ? fetching.p : null;
     busyId = m.id; setBusy(m.id, 0);
-    const p = models.get(m.id).catch(() => null).then(r => {
+    const p = models.get(m.id).catch(() => null).then(async r => {
+      const fine = !!(r && r.ok) && await host.check(r.bytes).catch(() => false); /* a file that doesn't parse is never offered */
       fetching = null; busyId = null; setBusy(m.id, null);
       if (!r || !r.ok) { host.toast((r && r.error) || 'Couldn\'t add that model.', 5000, 'bad'); return null; }
+      if (!fine) { host.toast('ShotRef couldn\'t read the file Poly Pizza sent for this model, so it wasn\'t added. Try another one.', 5000, 'bad'); return null; }
       const v = { bytes: r.bytes, model: r.model };
       got.set(m.id, v); while (got.size > 3) got.delete(got.keys().next().value);
       return v;
@@ -145,18 +151,30 @@ export function createFindModel(host) {
   }
   const oneAtATime = () => host.toast('One model at a time: ' + ((shown.find(s => s.id === busyId) || {}).title || 'another one') + ' is still being added.');
   async function pick(m) {
+    const stamp = host.stamp(); /* a download that ends after another project or take was opened adds nothing */
     const p = fetchModel(m); if (!p) { oneAtATime(); return; }
-    const v = await p; if (v) host.add(v.bytes, v.model);
+    const v = await p; if (v) host.add(v.bytes, v.model, null, stamp);
   }
-  /* dragged onto the view: placed as soon as the model is here ('wait' until then); let go on the floor before that, and it lands there */
+  /* dragged onto the view: placed as soon as the model is here ('wait' until then); let go on the floor before that, and it lands there.
+   * One download per drag: if it fails, the drag ends (false) rather than asking again on every move. */
   function dragAct(m) {
-    let told = false;
+    let told = false, mine = null, failed = false;
     const act = () => {
       const v = got.get(m.id); if (v) return host.add(v.bytes, v.model);
-      if (!fetchModel(m) && !told) { told = true; oneAtATime(); }
+      if (failed) return false;
+      if (!mine) {
+        mine = fetchModel(m);
+        if (mine) mine.then(v => { if (!v) failed = true; });
+        else if (!told) { told = true; oneAtATime(); }
+      }
       return 'wait';
     };
-    act.late = at => { const p = fetchModel(m); if (p) p.then(v => { if (v) host.add(v.bytes, v.model, at); }); };
+    act.reset = () => { told = false; mine = null; failed = false; };
+    act.late = at => {
+      if (failed) return;
+      const stamp = host.stamp(), p = mine || fetchModel(m);
+      if (p) p.then(v => { if (v) host.add(v.bytes, v.model, at, stamp); });
+    };
     return act;
   }
 

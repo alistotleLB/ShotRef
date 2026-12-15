@@ -7573,15 +7573,24 @@ function addModelAsset(id, name, at) {
   return o;
 }
 /* the Poly Pizza models this project holds, one per model (the first copy of each): [{ id: asset id, s: its source }]. used: only those
-   an item in the scene uses (This project lists those, so a delete or an undo shows at once; an unused file is not saved anyway) */
+   an item in the scene uses (This project lists those, so a delete or an undo shows at once; an unused file is not saved anyway).
+   used 'project': only those this project uses anywhere (its items, other takes, pictures) or that were downloaded for it this session; assets stay in memory across Open, so a model from the project before is never reused (with its height) by mistake */
 function pizzaAssets(used = false) {
-  const seen = new Set(), out = [], inScene = used ? new Set(state.objects.filter(o => o.type === 'model').map(o => o.asset)) : null;
+  const seen = new Set(), out = [], inScene = used === 'project' ? projectModelIds() : used ? new Set(state.objects.filter(o => o.type === 'model').map(o => o.asset)) : null;
   for (const [id, a] of Object.entries(assets)) {
     const s = a && a.kind === 'model' && a.source;
     if (s && typeof s === 'object' && s.site === 'polypizza' && typeof s.id === 'string' && !seen.has(s.id) && (!inScene || inScene.has(id))) { seen.add(s.id); out.push({ id, s }); }
   }
   return out;
 }
+const pizzaFresh = new Map(); /* asset id -> addStamp(): Poly Pizza models downloaded for the scene open then (Find a model, the assistant), placed or not */
+function projectModelIds() {
+  const ids = usedAssetIds(state), now = addStamp();
+  for (const [id, st] of pizzaFresh) if (st === now && assets[id]) ids.add(id); else if (st !== now || !assets[id]) pizzaFresh.delete(id);
+  return ids;
+}
+/* what is open, for a Find a model download that ends later: the project (renewed by replaceProject), the take, and the practice stage */
+const addStamp = () => recentSession + '|' + (state.takeId || '') + (practicing ? '|p' : '');
 /* This project's ×: a custom model or a Poly Pizza model leaves the project with every item of it in the scene, as one undo step
    (asked first when the scene has any). mine(o): an item of it; forget(): drops the recipe (custom models; state, so undo brings it back) */
 function deleteProjectModel(name, mine, forget) {
@@ -7608,16 +7617,17 @@ const aiPizza = {
   available: () => platform.models.available(),
   search: (q, cat) => platform.models.search(q, { cat: cat || null, page: 0 }),
   async fetch(pid, height) {
-    const have = pizzaAssets().find(x => x.s.id === pid);
+    const have = pizzaAssets('project').find(x => x.s.id === pid);
     if (have) return (await loadModel(have.id)) ? { ok: true, id: have.id, s: have.s, had: true } : { ok: false, error: 'That model could not be read.' };
     const r = await platform.models.get(pid);
     if (!r || !r.ok) return { ok: false, code: r && r.code, error: (r && r.error) || 'Couldn\'t download that model.' };
     const id = uid(), src = pizzaSource(r.model, height);
     assets[id] = { kind: 'model', name: r.model.title + '.glb', b64: bufToB64(r.bytes), mime: 'model/gltf-binary', source: src };
     if (!(await loadModel(id).catch(() => null))) { delete assets[id]; return { ok: false, error: 'That model could not be read.' }; }
+    pizzaFresh.set(id, addStamp());
     return { ok: true, id, s: src };
   },
-  asset: pid => { const x = pizzaAssets().find(a => a.s.id === pid); return x ? { id: x.id, title: String(x.s.title || 'Model') } : null; },
+  asset: pid => { const x = pizzaAssets('project').find(a => a.s.id === pid); return x ? { id: x.id, title: String(x.s.title || 'Model') } : null; },
 };
 /* This project's tiles follow the scene (a delete, an undo): the Add panel is rebuilt when what it would list changes */
 var projectTilesSig = ''; /* var: changed() may run before this line; '' until the Add panel is first built */
@@ -7683,16 +7693,24 @@ function findModel() {
   findModelUI = createFindModel({
     models: platform.models, h, toast, getPref, setPref, advanced: () => !simple, placing: () => !!placing, openSettings,
     onToggle: on => { const b = $('#bFindModel'); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-expanded', String(on)); } },
-    /* sync: a drag needs the item at once. The same model again reuses the copy the project holds. */
-    add: (bytes, m, at) => {
+    /* sync: a drag needs the item at once. The same model again reuses the copy the project holds. stamp: what was open when the
+       download began; a download that ends after another project or take was opened, or during an export, adds nothing */
+    add: (bytes, m, at, stamp) => {
       if (practicing) { toast('Leave the practice scene first to add models from Poly Pizza.', 4000); return false; }
-      const have = pizzaAssets().find(x => x.s.id === m.id);
+      if (exporting || (stamp && stamp !== addStamp())) { toast('"' + m.title + '" wasn\'t added: ' + (exporting ? 'a video is being exported.' : 'a different scene is open now.'), 4000); return false; }
+      const have = pizzaAssets('project').find(x => x.s.id === m.id);
       if (have) return !!addModelAsset(have.id, m.title, at);
       const o = addModelBytes(bytes, m.title + '.glb', m.title, pizzaSource(m), at);
-      if (o) buildAddPanel(); /* This project lists it from now on */
+      if (o) { pizzaFresh.set(o.asset, addStamp()); buildAddPanel(); } /* This project lists it from now on (and reuses it, even after an Esc) */
       return !!o;
     },
     dragTile: (el, act) => dndTile(el, act),
+    stamp: addStamp,
+    /* a download is parsed once before it is offered, so a broken file never becomes an item or a saved asset */
+    check: async bytes => {
+      const id = uid(); assets[id] = { kind: 'model', name: 'check.glb', b64: bufToB64(bytes), mime: 'model/gltf-binary' };
+      try { return !!(await loadModel(id).catch(() => null)); } finally { dropModel(id); delete assets[id]; }
+    },
   });
   $('#vp').append(findModelUI.el);
   findModelUI.el.addEventListener('pointerdown', tileDown);
@@ -10159,14 +10177,15 @@ function aiKeySection() {
   return sec('AI assistant', h('div', null, box, platform.connector.available() ? aiLinkBox() : null, ...(simple ? [] : [model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
 }
 /* Settings, Find a model (desktop): ShotRef's own Poly Pizza key works for everyone; Advanced mode lets a person use their own key
-   instead (kept encrypted by the main process, never handed back to the page). Shown in Simple mode too when no key works. */
+   instead (kept encrypted by the main process, never handed back to the page). Shown in Simple mode too when no key works or Poly Pizza refused it. */
 function findModelSection() {
   const box = h('div', null, h('p', { class: 'note' }, 'Checking\u2026'));
   const fill = async () => {
     const st = await platform.models.status(); box.innerHTML = '';
-    const now = st.own ? 'Using your own Poly Pizza key, saved on this computer, encrypted.' : st.builtIn ? 'Ready. Uses ShotRef\'s Poly Pizza key.' : 'Needs a Poly Pizza key: this copy of ShotRef has none built in.';
-    box.append(h('p', { class: 'note', role: 'status', style: 'margin:0 0 8px' }, now));
-    if (simple && st.ready) return;
+    const now = st.refused ? (st.own ? 'Poly Pizza didn\'t accept your key. Remove it, then paste a new one.' : 'Poly Pizza isn\'t accepting ShotRef\'s key just now. You can use your own key instead.')
+      : st.own ? 'Using your own Poly Pizza key, saved on this computer, encrypted.' : st.builtIn ? 'Ready. Uses ShotRef\'s Poly Pizza key.' : 'Needs a Poly Pizza key: this copy of ShotRef has none built in.';
+    box.append(h('p', { class: 'note', role: 'status', style: 'margin:0 0 8px' + (st.refused ? ';color:var(--red)' : '') }, now));
+    if (simple && st.ready && !st.refused) return; /* a key Poly Pizza refuses: the key box shows in Simple mode too */
     if (st.own) {
       box.append(h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove your Poly Pizza key?', st.builtIn ? 'Find a model goes back to ShotRef\'s own key.' : 'Find a model stops working until you add a key again.', async () => { const r = await platform.models.clearKey(); if (!r || !r.ok) { toast((r && r.error) || 'Couldn\'t remove the key.', 6000, 'bad'); return; } toast('Your Poly Pizza key was removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove my key')));
       return;

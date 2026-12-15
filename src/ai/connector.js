@@ -62,6 +62,8 @@ const FINISH = {
 
 /* the tools that only ever add (the rest can replace or remove what was there; all of it can be undone in ShotRef) */
 const ADDITIVE = new Set(['add_items', 'add_shot', 'make_model', 'find_model', 'take_picture', 'finish']);
+/* the tools that reach outside this computer (find_model: Poly Pizza's library, through ShotRef); every other one works only in ShotRef */
+const OPEN_WORLD = new Set(['find_model']);
 /* the tool list for the other app: the assistant's own, less LINK_SKIP, look_at_scene with its guide switch, and finish. readOnly marks
    the tools that never change the scene and destructive the ones that can replace or remove work (the app may use both when it asks
    the person for permission). */
@@ -75,7 +77,7 @@ export function linkTools(tools) {
         input_schema: { ...t.input_schema, properties: { ...(t.input_schema && t.input_schema.properties), have_guide: { type: 'boolean', description: 'true only when ShotRef\'s working guide (it starts "' + GUIDE_HEAD + '") is already earlier in this conversation: the answer then leaves it out. Otherwise leave this out.' } } } });
       continue;
     }
-    out.push({ name: t.name, description: t.description, input_schema: t.input_schema, readOnly: READ_ONLY.has(t.name), destructive: !READ_ONLY.has(t.name) && !ADDITIVE.has(t.name) });
+    out.push({ name: t.name, description: t.description, input_schema: t.input_schema, readOnly: READ_ONLY.has(t.name), destructive: !READ_ONLY.has(t.name) && !ADDITIVE.has(t.name), ...(OPEN_WORLD.has(t.name) ? { openWorld: true } : {}) });
   }
   out.push({ ...FINISH, readOnly: false, destructive: false });
   return out;
