@@ -45,3 +45,15 @@ Nothing has been changed yet. Each item says who found it.
 ## Checked and rejected
 
 - "The installer contains the shared Poly Pizza key" (Sol): true, and by design (decision of 2026-12-15: one built-in key for everyone). Any key shipped in an app can be read out; the risk is quota, and "Use my key" exists. Not a bug.
+
+## Fixed (2026-12-15)
+
+All 26 fixed on Ali's go-ahead ("Fix them all"), in three branches merged into main: Find a model and its key (1, 2, 3, 14, 16, 17, 19, 20, 21, 23, 24), vehicles, riders and drags (5, 10, 11, 12, 13, 15), saving, closing and models (4, 6, 7, 8, 9, 18, 22, 25, 26). Each fix has a check.
+Notes: on bikes the rider's chest now turns with the bars, so bicycle and scooter hands sit on the grips at any steer; the motorbike's grips are 3-6 cm beyond a 1.75 m rider's reach (as before), left alone because closing it would change the motorbike's lean. Fix 24 reaches only new connector installs.
+
+## Round 2: Sol (high) reviewed the fixes
+
+19 findings. Fixed: the desktop test file didn't parse after the merge; an undone assistant placing lost its model on redo; a drag's add stamp taken late; Don't save before Open (and on a full disk) could still restore discarded edits; parsed models evicted before the assistant arranged them; a slow assistant pick landing in the next project; a WebP texture that won't decode lost the whole model; a wrong own key re-hid the Simple-mode key box; a broken held copy reused over a good download; a custom model only another take uses vanished from This project; a close test that didn't hold the race; scaled-bike reach; road length with a keyed scale.
+Known limits, not fixed: a drag still held while Save before closing runs; a saved variant with the same ids but a different model file keeps the old geometry; a kind change on a vehicle whose scale is keyed; seating someone on a pitched or banked bike; one storage read per edit for My models; connector bridges already installed keep calling every tool local.
+
+Tests on the final main: npm test 931/934 (one flaky check passed alone; two failed checks fixed: a close after Don't save, an Undo check one frame early), test:desktop 101/101 with visible windows.
