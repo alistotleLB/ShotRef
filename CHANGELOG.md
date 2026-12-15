@@ -4,6 +4,14 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Next (after 1.13.0, not released)
 
+### Find a model (2026-12-15)
+- What's new (proposed, for Ali to approve at release): "Find a model: search thousands of free 3D models and drag one into your scene (desktop app)."
+- Desktop only: the Add panel opens a drawer that searches Poly Pizza's free models (`src/find-model.js`); every request is made by the main process (`electron/models.cjs`) with ShotRef's own key (git-ignored `electron/polypizza-key.txt`), or the person's own key from Settings (Advanced). The page stays offline.
+- Click a result to place it, or drag it onto the view (a drop before the download ends lands where it was dropped). Models come in at a real-world size guessed from their name and category.
+- This project lists the Poly Pizza models in the scene with a picture drawn from the model itself; its tiles and custom models' tiles have a delete button (the model and its items, one undo step).
+- No credits or licences are shown (Ali: confusing); the asset keeps `source` (site, id, title, creator, licence, page, height) in the file. New field only, older builds open these files.
+- 5 desktop checks, 1 web check.
+
 ### Connector test fixes: what the shot check and the prompt missed (2026-12-10)
 - What's new: covered by "General performance and stability improvements."
 - Why: an MCP test (a woman walks round her convertible, gets in and drives off; a drone follow, then a cut to her point of view) had problems ShotRef did not report or misdescribed.

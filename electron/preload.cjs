@@ -19,6 +19,9 @@ let linkCall = null, linkState = null, linkDrop = null;
 ipcRenderer.on('shotref:link-call', (e, v) => { if (linkCall) linkCall(v); });
 ipcRenderer.on('shotref:link-state', (e, v) => { if (linkState) linkState(v); });
 ipcRenderer.on('shotref:link-drop', (e, v) => { if (linkDrop) linkDrop(v); });
+/* download progress of Find a model (electron/models.cjs): one listener, the page's */
+let modelsCb = null;
+ipcRenderer.on('shotref:models-progress', (e, v) => { if (modelsCb) modelsCb(v); });
 const aiEvents = fn => { if (typeof fn === 'function') aiCb = fn; };
 
 contextBridge.exposeInMainWorld('shotrefDesktop', {
@@ -58,6 +61,21 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     setMemory: m => ipcRenderer.invoke('shotref:ai-memory-set', m),
     open: name => ipcRenderer.invoke('shotref:ai-open', String(name)),
     onEvent: aiEvents,
+  },
+  /* Find a model (electron/models.cjs): Poly Pizza searches and downloads run in the main process, which keeps the key */
+  models: {
+    status: () => ipcRenderer.invoke('shotref:models-status'),
+    search: (q, opts) => ipcRenderer.invoke('shotref:models-search', String(q || ''), {
+      cat: opts && typeof opts.cat === 'string' ? opts.cat : null,
+      free: !!(opts && opts.free),
+      page: opts && Number.isInteger(opts.page) ? opts.page : 0,
+    }),
+    thumb: url => ipcRenderer.invoke('shotref:models-thumb', String(url)),
+    get: id => ipcRenderer.invoke('shotref:models-get', String(id)),
+    setKey: key => ipcRenderer.invoke('shotref:models-set-key', String(key)),
+    clearKey: () => ipcRenderer.invoke('shotref:models-clear-key'),
+    open: (what, id) => ipcRenderer.invoke('shotref:models-open', String(what), id == null ? null : String(id)),
+    onProgress: fn => { if (typeof fn === 'function') modelsCb = fn; },
   },
   /* the connector (electron/connector.cjs): another AI app on this computer uses the building tools through the main process */
   link: {

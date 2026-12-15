@@ -563,6 +563,7 @@ body.tiledrag #c{cursor:copy!important}
 .setile .tile{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .setile .setdel{background:transparent;border:0;border-radius:4px;line-height:1.2}
 .setile .setdel{position:absolute;top:2px;right:4px;font-style:normal;color:var(--mute);opacity:0;padding:0 3px;cursor:pointer}
+.setile .setdel.left{right:auto;left:4px;z-index:1}
 .setile:hover .setdel,.setile:focus-within .setdel{opacity:1}
 .setile .setdel:hover{color:#ff9c9c}
 #splitLine{top:0;bottom:0;width:2px;background:#2c2f35;display:none;pointer-events:none}
@@ -793,6 +794,55 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiDrop{position:absolute;inset:6px;border:2px dashed var(--ink2);border-radius:8px;background:rgba(22,24,28,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:15px;font-weight:600;pointer-events:none}
 .aiDrop small{font-weight:400;font-size:13px;color:var(--ink2)}
 #assistant .aiDrop svg.big{width:32px;height:32px;margin-bottom:6px}
+/* Find a model (desktop, src/find-model.js): a drawer over the left of the view, beside the Add panel */
+.fmOpen{padding:4px}
+#findModel{position:absolute;left:0;top:0;bottom:0;width:min(420px,62%);z-index:9;display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line);box-shadow:12px 0 32px rgba(0,0,0,.35)}
+#findModel[hidden]{display:none}
+.fmHead{display:flex;align-items:center;justify-content:space-between;padding:12px 12px 8px 16px}
+.fmHead h2{margin:0;font-size:15px;font-weight:600}
+.fmClose svg,.fmClear svg,.fmGlass svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round}
+.fmClose{background:transparent;color:var(--ink2);padding:5px}
+.fmSearch{position:relative;margin:0 12px 8px}
+.fmGlass{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--mute);display:flex}
+#fmQ{width:100%;box-sizing:border-box;padding:8px 34px;background:var(--field);border:1px solid var(--line2);border-radius:8px;font-size:13px}
+#fmQ::-webkit-search-cancel-button{display:none}
+.fmClear{position:absolute;right:4px;top:50%;transform:translateY(-50%);background:transparent;color:var(--mute);padding:4px;display:flex}
+.fmClear[hidden]{display:none}
+.fmCats{margin:0 12px 8px}
+.chips button[aria-pressed="true"],.chips button[aria-pressed="true"]:hover{background:var(--sel);box-shadow:var(--ring-on);color:var(--ink)}
+.fmBody{flex:1;min-height:0;overflow:auto;padding:0 12px 12px}
+.fmGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.fmTile{display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:4px 4px 6px;background:var(--card);border:1px solid transparent;border-radius:8px;text-align:left;min-width:0;white-space:normal}
+.fmTile:hover{border-color:var(--line2);background:var(--panel2)}
+.fmTile.busy{cursor:progress}
+.fmTile.ghost{aspect-ratio:1/1.2;background:var(--card);opacity:.55}
+.fmPic{position:relative;display:block;aspect-ratio:1;border-radius:6px;overflow:hidden;background:#cfd2d8}
+.fmPic img{width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .15s}
+.fmPic img.in{opacity:1}
+.fmBar{position:absolute;left:6px;right:6px;bottom:6px;padding:4px 6px 6px;border-radius:6px;background:rgba(14,15,18,.86);font-size:12px;color:var(--ink)}
+.fmBar[hidden]{display:none}
+.fmBarTxt{display:block;margin-bottom:4px}
+.fmBarFill{display:block;height:3px;width:0;border-radius:2px;background:var(--acc);transition:width .15s}
+.fmName{font-size:13px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 2px 0}
+.fmMeta{font-size:12px;color:var(--mute);padding:0 2px}
+.fmStatus p{margin:4px 2px 10px;font-size:13px;color:var(--ink2);line-height:1.45}
+.fmStatus.bad p{color:var(--danger)}
+.fmStatus.loading p{color:var(--mute)}
+.fmActs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.fmIdeas{display:flex;flex-wrap:wrap;gap:6px}
+.fmIdeas button{font-size:13px;color:var(--ink2);background:var(--card);border:1px solid var(--line)}
+.fmIdeas button:hover{color:var(--ink);border-color:var(--line2)}
+.fmMore{display:block;margin:10px auto 0}
+.fmMore[hidden]{display:none}
+.fmFoot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 12px;border-top:1px solid var(--line);flex:none}
+.fmBy{background:transparent;color:var(--mute);font-size:12px;padding:4px 6px}
+.fmBy:hover{color:var(--ink)}
+/* This project: a Poly Pizza model's tile shows the model itself (drawModelIcon), no background */
+.tile.pic{min-width:0}
+.tile .tpic{width:36px;height:36px;object-fit:contain;opacity:0;transition:opacity .15s}
+.tile .tpic.in{opacity:1}
+.tile .tname{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 3px}
+#dragChip img{width:28px;height:28px;object-fit:contain}
 </style>
 </head>
 <body>

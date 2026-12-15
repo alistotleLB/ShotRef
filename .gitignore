@@ -11,3 +11,5 @@ reference/
 .claude/settings.local.json
 .claude/worktrees/
 test/.last-failed.json
+# Poly Pizza key shipped with the desktop app: never in git (electron/models.cjs)
+electron/polypizza-key.txt

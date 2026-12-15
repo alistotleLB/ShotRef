@@ -7,6 +7,7 @@ const quiet = require('./quiet.cjs'); /* test runs only: windows never come in f
 const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
 const connector = require('./connector.cjs'); /* another AI app's way in to the building tools (off until the person turns it on) */
+const models = require('./models.cjs'); /* Find a model: Poly Pizza searches and downloads, with the key kept here (the page stays offline) */
 const ai = require('./ai.cjs'); /* the AI assistant's key and its requests to Anthropic (the page itself stays offline) */
 
 const PAGE = path.join(__dirname, '..', 'dist', 'ShotRef.html');
@@ -263,6 +264,7 @@ ipcMain.on('shotref:check-updates', () => updater.act('check'));
 /* the update status and buttons in About (electron/updater.cjs); See what's new is here, beside the other What's new box */
 ipcMain.on('shotref:update-act', (e, name) => { if (name === 'news') showUpdateNews().catch(err => console.error("ShotRef: What's new", err)); else updater.act(String(name)); });
 ai.register();
+models.register();
 connector.register({ getWin: () => win });
 
 /* ---------- What's new ----------

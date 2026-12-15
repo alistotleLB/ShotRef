@@ -26,6 +26,8 @@
  *                                            ai.onEvent(cb): cb({ id, type: 'text', text }) while a request streams (electron/ai.cjs)
  *   link.status() / set(on) / install() / showFile() / open(name) / ready({ tools }) / result(id, answer) /
  *                                            onCall(cb) / onDrop(cb) / onState(cb): the connector, another AI app's way in (electron/connector.cjs)
+ *   models.status() / search(q, opts) / thumb(url) / get(id) / setKey(key) / clearKey() / open(what, id) / onProgress(cb):
+ *                                            Find a model, Poly Pizza searches and downloads (electron/models.cjs)
  *   onOpenFile(cb)                           cb({ text, name, path }): a file passed on launch, double-clicked or picked from Recent
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
@@ -161,6 +163,22 @@ const ai = {
   idleLimit: 4 * 60 * 1000, /* longer than the main process's own watchdog (3 min), which normally answers first */
 };
 
+/* Find a model (desktop only: the main process searches Poly Pizza and keeps the key; see electron/models.cjs). Every call answers,
+   never throws: a failure comes back as { ok: false, code, error } (search, get), null (thumb) or a "not ready" status. */
+const pizza = desk && desk.models && typeof desk.models.search === 'function' ? desk.models : null;
+const NO_MODELS = { ready: false, own: false, builtIn: false, canStore: false };
+const models = {
+  available: () => !!pizza,
+  async status() { if (!pizza) return NO_MODELS; try { return (await pizza.status()) || NO_MODELS; } catch (e) { return NO_MODELS; } },
+  async search(q, opts) { if (!pizza) return { ok: false, code: 'other', error: 'Only the desktop app can search for models.' }; try { return (await pizza.search(q, opts)) || { ok: false, code: 'other', error: 'No answer.' }; } catch (e) { return { ok: false, code: 'other', error: errText(e) }; } },
+  async thumb(url) { if (!pizza) return null; try { return await pizza.thumb(url); } catch (e) { return null; } },
+  async get(id) { if (!pizza) return { ok: false, code: 'other', error: 'Only the desktop app can add models from Poly Pizza.' }; try { return (await pizza.get(id)) || { ok: false, code: 'other', error: 'No answer.' }; } catch (e) { return { ok: false, code: 'other', error: errText(e) }; } },
+  async setKey(k) { if (!pizza) return { ok: false, error: 'Only the desktop app has Find a model.' }; try { return await pizza.setKey(k); } catch (e) { return { ok: false, error: errText(e) }; } },
+  async clearKey() { if (!pizza) return { ok: false }; try { return await pizza.clearKey(); } catch (e) { return { ok: false, error: errText(e) }; } },
+  open(what, id) { if (pizza) pizza.open(what, id).catch(() => {}); },
+  onProgress(fn) { if (pizza) try { pizza.onProgress(fn); } catch (e) { console.error('ShotRef: model progress', e); } },
+};
+
 /* the connector's link (desktop only: another AI app on this computer uses the building tools through the main process; see
    electron/connector.cjs). serve({ tools }, run): the page is ready; run({ name, input, client, from, gone() }) -> a Promise of the call's
    answer (from: which connection sent it; gone(): the main process no longer waits for this answer). */
@@ -194,6 +212,7 @@ const connector = {
 export const platform = {
   connector,
   ai,
+  models,
   kind, version: desk ? desk.version : null,
   saveBlob, saveProject, openProject, pickFile, renameProject,
   /* desktop: open a file from the recent list again (the crash box's Discard); resolves false when it can't */

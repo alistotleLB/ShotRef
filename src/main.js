@@ -22,11 +22,13 @@ import { AI_SYSTEM } from './ai/prompt.js';
 import { AI_MODELS, AI_DEFAULT_MODEL } from './ai/models.js';
 import { hasFeature } from './features.js';
 import { createAssistantUI } from './assistant-ui.js';
+import { createFindModel } from './find-model.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
  * state, assets                  the project and its photos/models: restore, buildState, replaceProject, boot
+ * findModelUI (var)              Find a model's drawer (desktop): made by findModel() the first time the Add panel is built
  * T, playing, view, selected,  playhead: setTime; playing: setPlaying; view: setView; selected ('camera', 'target', 'sun' or an object id), selIds: select, sanitizeSel; pipOn: #bPip;
  *   pipOn, editRev, ...Dirty     editRev counts edits: changed, quietChange; uiDirty/propsDirty ask frame() to rebuild lists/panel
  * hist, hi                       undo snapshots and position: pushHistory, undo, redo, replaceProject, enterPractice/leavePractice
@@ -780,7 +782,7 @@ function pushHistory() {
 }
 /* the Undo button in a message (UX 1.13: "Woman 1 deleted [Undo]"): it undoes that step only while it is still the latest one */
 function undoAct() { const id = histId[hi]; return { label: 'Undo', fn: () => { if (hi >= 0 && histId[hi] === id) undo(); } }; }
-function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); } } /* a real edit: things settle once it is over */
+function changed(commit, props = false) { editRev++; uiDirty = true; if (props) propsDirty = true; if (commit) { groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
 /* the mode the screen shows is kept (undo never changes it); in Still mode the step's playhead comes back too */
 function restore(s, notes) { /* notes: another project's notes (an undo or redo across an Open, see docNotes); undefined keeps the current ones */
   const still = !!state && state.still === true;
@@ -806,7 +808,7 @@ function stampStepTime() {
 /* show the scene in `state` (the scene helpers read it) */
 function showState() {
   sanitizeSel(); clearKeySel(); /* undo, redo, a take or picture switch, an Open: the picked keys were of the scene that was on screen */
-  syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI(); spotSeen = spotSig();
+  syncScene(); applyEnv(); editRev++; uiDirty = true; propsDirty = true; updateGizmo(); syncTopUI(); spotSeen = spotSig(); syncProjectTiles();
 }
 /* undo/redo autosave too, so an undone delete puts its photo or model back in the autosave */
 const changeLabel = (word, before, after, otherDoc = false) => { const d = describeChange(before, after, otherDoc); return d ? word + ': ' + d : word; }; /* otherDoc: the two steps are two documents (an Open or a starter set between them), so the strips' pictures are not compared */
@@ -1595,7 +1597,7 @@ const BUILD = {
   model: o => {
     const g = new THREE.Group();
     const ready = picSwap ? picSwap.models.get(o.asset) : null; /* a picture being drawn: the model prepPic parsed, attached at once */
-    if (ready) return { root: g, aimY: fitModel(g, ready) * 0.6 };
+    if (ready) return { root: g, aimY: fitModel(g, ready, modelHeight(o)) * 0.6 };
     const ph = mk(BOX(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, wireframe: true }), 0, 0.5, 0);
     g.add(ph);
     if (picSwap) return { root: g }; /* nothing loads or speaks up while a picture is drawn */
@@ -1603,21 +1605,22 @@ const BUILD = {
     loadModel(o.asset).then(src => {
       if (!src) return;
       g.remove(ph); ph.geometry.dispose();
-      const hgt = fitModel(g, src);
+      const hgt = fitModel(g, src, modelHeight(o));
       const v = views.get(o.id); if (v) { v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; } /* real bounds now: rest it (a new import) */
       editRev++; requestRender();
     }).catch(err => { console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
     return res;
   },
 };
-/* a parsed model put in g: scaled to a sensible size if it is tiny or huge, centred and standing on the floor. Its meshes share the
-   parsed geometry and materials (never disposed with the view). Returns its height. */
-function fitModel(g, src) {
+/* a parsed model put in g: scaled to a sensible size if it is tiny or huge (or to want metres tall: a Find a model download, whose
+   creator's units are anyone's guess), centred and standing on the floor. Its meshes share the parsed geometry and materials (never
+   disposed with the view). Returns its height. */
+function fitModel(g, src, want) {
   const inner = src.clone(true);
   const wrap = new THREE.Group(); wrap.add(inner);
   const bb = new THREE.Box3().setFromObject(inner); const size = bb.getSize(new THREE.Vector3());
   const mx = Math.max(size.x, size.y, size.z) || 1;
-  const k = (mx > 60 || mx < 0.02) ? 2 / mx : 1;
+  const k = want && size.y > 1e-6 ? want / size.y : (mx > 60 || mx < 0.02) ? 2 / mx : 1;
   inner.scale.multiplyScalar(k);
   const bb2 = new THREE.Box3().setFromObject(inner); const ctr = bb2.getCenter(new THREE.Vector3());
   inner.position.sub(new THREE.Vector3(ctr.x, bb2.min.y, ctr.z));
@@ -4256,6 +4259,9 @@ function openLeft(tab) { leftFold = false; if (tab) setLeftTab(tab); syncFold();
 function foldLeft() { leftFold = true; syncFold(); }
 function buildAddPanel() {
   const area = $('#addArea'); area.innerHTML = '';
+  const fm = findModel();
+  if (fm) area.append(h('div', { class: 'addgrid fmOpen' }, h('button', { id: 'bFindModel', class: 'tile big' + (fm.isOpen() ? ' on' : ''), 'aria-expanded': String(fm.isOpen()), 'aria-controls': 'findModel', title: 'Search thousands of free 3D models (from Poly Pizza) and add one to the scene', onclick: () => fm.toggle() },
+    h('span', { html: '<svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20"/></svg>' }), 'Find a model')));
   const cats = { People: [], Shapes: [], Props: [], Import: [], Blocking: [] };
   for (const [k, c] of Object.entries(CATALOG)) cats[c.cat].push(k);
   area.append(h('div', { class: 'addgrid' },
@@ -4274,7 +4280,21 @@ function buildAddPanel() {
   const kitTile = (k, del) => h('div', { class: 'setile' },
     dndTile(h('button', { class: 'tile', title: 'Add "' + k.name + '": click, then click where it goes, or drag it onto the view', onclick: () => addKitItem(k) }, h('span', { html: svgI('kit') }), k.name), () => addKitItem(k)),
     del ? h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + k.name + ' from My models', onclick: e => { e.stopPropagation(); removeKitFromLibrary(k); } }, '\u00d7') : null);
-  if (own.length) area.append(h('div', { class: 'addcat' }, 'This project'), h('div', { class: 'addgrid' }, own.map(k => kitTile(k, false))));
+  /* Poly Pizza models this project holds: one tile each, drawn from the model itself (no background), adding another copy */
+  /* each This project tile has a × at its top left: the model leaves the project, with its items in the scene (deleteProjectModel) */
+  const projDel = (name, del) => h('button', { class: 'setdel left', title: 'Delete from this project', 'aria-label': 'Delete ' + name + ' from this project', onclick: e => { e.stopPropagation(); del(); } }, '×');
+  const ownTile = k => { const t = kitTile(k, false); t.append(projDel(k.name, () => deleteProjectModel(k.name, o => o.type === 'kit' && !!o.opts && o.opts.kit === k.id, () => { state.kits = (state.kits || []).filter(x => x.id !== k.id); }))); return t; };
+  const pizzaTile = ({ id, s }) => {
+    const name = String(s.title || 'Model'), img = h('img', { class: 'tpic', alt: '', draggable: 'false' }), add = () => addModelAsset(id, name);
+    modelIcon(id).then(d => { if (d) { img.src = d; img.classList.add('in'); } });
+    const mine = o => { const a = o.type === 'model' && assets[o.asset]; return !!(a && a.source && a.source.site === 'polypizza' && a.source.id === s.id); };
+    return h('div', { class: 'setile' },
+      dndTile(h('button', { class: 'tile pic', title: 'Add another "' + name + '": click, then click where it goes, or drag it onto the view', onclick: add }, img, h('span', { class: 'tname' }, name)), add),
+      projDel(name, () => deleteProjectModel(name, mine)));
+  };
+  const pp = pizzaAssets(true);
+  projectTilesSig = projectTilesNow();
+  if (own.length || pp.length) area.append(h('div', { class: 'addcat' }, 'This project'), h('div', { class: 'addgrid' }, own.map(ownTile), pp.map(pizzaTile)));
   if (lib.length) area.append(h('div', { class: 'addcat' }, 'My models'), h('div', { class: 'addgrid' }, lib.map(k => kitTile(k, true))));
   for (const cat of ['Props', 'Shapes']) {
     const fewer = cat === 'Shapes' && simple && !getPref('moreShapes', false);
@@ -5840,6 +5860,8 @@ let tileDrag = null, tileClickBlock = 0, tileSwallowUp = false; /* {el, act, x0,
 function tileFloor(e) {
   const r = canvas.getBoundingClientRect();
   if (e.clientX < r.left || e.clientY < r.top || e.clientX > r.right || e.clientY > r.bottom) return null;
+  const fm = findModelUI && findModelUI.isOpen() ? findModelUI.el.getBoundingClientRect() : null; /* the Find a model drawer covers the view's left */
+  if (fm && e.clientX >= fm.left && e.clientX <= fm.right && e.clientY >= fm.top && e.clientY <= fm.bottom) return null;
   const was = pane; setPane(paneOf(e)); /* the half under the pointer takes the drop */
   const rc = rayFromEvent(e), g = rc && planeHit(rc, 0);
   if (!g) setPane(was);
@@ -5848,7 +5870,11 @@ function tileFloor(e) {
 function tileChip(d, show, e) {
   let c = $('#dragChip');
   if (!c) { c = h('div', { id: 'dragChip', 'aria-hidden': 'true' }); document.body.append(c); }
-  if (show && !c.dataset.for) { c.innerHTML = d.el.innerHTML; c.dataset.for = '1'; }
+  if (show && !c.dataset.for) {
+    const pic = d.el.querySelector('img'), nm = d.el.querySelector('.fmName, .tname'); /* a picture tile (Find a model, This project): its picture and name */
+    if (pic && nm) { c.innerHTML = ''; c.append(h('img', { src: pic.src, alt: '' }), h('span', null, nm.textContent)); } else c.innerHTML = d.el.innerHTML;
+    c.dataset.for = '1';
+  }
   c.style.display = show ? 'flex' : 'none';
   if (show && e) { c.style.left = e.clientX + 14 + 'px'; c.style.top = e.clientY + 10 + 'px'; }
 }
@@ -5858,6 +5884,8 @@ function endTileDrag(drop, e) {
     if (d.made && placing && placing === d.id) {
       const g = drop && e ? tileFloor(e) : null;
       if (g) { movePlacing(e); commitPlacing(); } else cancelPlacing();
+    } else if (!d.made && drop && e && d.act.late) { /* let go on the floor before its item was ready (a download): it lands there when it is */
+      const g = tileFloor(e); if (g) d.act.late([snapV(g.x), 0, snapV(g.z)]);
     }
     document.body.classList.remove('tiledrag'); tileChip(d, false);
     const c = $('#dragChip'); if (c) delete c.dataset.for;
@@ -5865,14 +5893,17 @@ function endTileDrag(drop, e) {
     requestRender();
   }
 }
+/* a press on a tile that can be dragged (the Add panel's, or Find a model's). act() adds the item and starts placing it; an act that
+   needs a moment (a download) answers 'wait' until it can, and act.late(at) takes a drop that came first */
+function tileDown(e) {
+  if (e.button !== 0 || e.pointerType === 'touch' || tileDrag || rec || openModals().length) return; /* rec: nothing is dropped in while a move is recorded */
+  if (menuOpen()) hideMenu();
+  const el = e.target.closest('.tile, .fmTile'), act = el && tileAct.get(el);
+  if (act) tileDrag = { el, act, x0: e.clientX, y0: e.clientY, on: false, made: false, id: null };
+}
 function wireTileDrag() {
   window.addEventListener('pointerdown', () => { tileClickBlock = 0; tileSwallowUp = false; }, true);
-  $('#addArea').addEventListener('pointerdown', e => {
-    if (e.button !== 0 || e.pointerType === 'touch' || tileDrag || rec || openModals().length) return; /* rec: nothing is dropped in while a move is recorded */
-    if (menuOpen()) hideMenu();
-    const el = e.target.closest('.tile'), act = el && tileAct.get(el);
-    if (act) tileDrag = { el, act, x0: e.clientX, y0: e.clientY, on: false, made: false, id: null };
-  });
+  $('#addArea').addEventListener('pointerdown', tileDown);
   window.addEventListener('pointermove', e => {
     const d = tileDrag; if (!d) return;
     if (!d.on) {
@@ -5886,8 +5917,9 @@ function wireTileDrag() {
     if (!e.buttons) { endTileDrag(false); return; } /* the release was missed (outside the window) */
     if (d.made && placing !== d.id) { endTileDrag(false); return; } /* something else ended the placing */
     const g = tileFloor(e);
+    if (g && !d.made && d.act() === 'wait') { tileChip(d, true, e); requestRender(); return; } /* still downloading: the chip waits with the pointer */
     if (g && !d.made) {
-      d.act(); d.made = true; d.id = placing;
+      d.made = true; d.id = placing;
       if (!placing) { endTileDrag(false); return; }
       showModeBar('Let go on the floor to place ' + (placeSetName ? '"' + placeSetName + '"' : getObj(placing).name) + ' · Esc cancels', []);
     }
@@ -6616,19 +6648,23 @@ function keepCamerasPut(gone) {
   } finally { state.camera = live; }
   freeCamera(gone);
 }
-function deleteSel() {
-  const all = targetObjs(); if (!all.length) return;
-  /* locked items are never deleted by accident: unlock them first */
-  const list = all.filter(o => !o.locked), kept = all.length - list.length;
-  if (!list.length) { toast((all.length === 1 ? all[0].name + ' is locked' : 'Those are locked') + '. Unlock ' + (all.length === 1 ? 'it' : 'them') + ' first (Ctrl+L).', 3500, 'bad'); return; }
-  const gone = new Set(list.map(o => o.id));
+/* takes the items in gone (a Set of ids) out of the scene, leaving everything else where it was (no undo step of its own) */
+function removeObjs(gone) {
   /* every shot's camera that rides on or looks at a deleted item keeps its place in the world (the live one and the saved copies of the other shots) */
   keepCamerasPut(gone);
   releaseRiders(gone); /* what rode on a deleted item stays where it stood */
   state.objects = state.objects.filter(x => !gone.has(x.id));
   for (const q of state.objects) { if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
   selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null;
-  pruneGroups(); syncScene(); updateGizmo(); changed(true, true);
+  pruneGroups();
+}
+function deleteSel() {
+  const all = targetObjs(); if (!all.length) return;
+  /* locked items are never deleted by accident: unlock them first */
+  const list = all.filter(o => !o.locked), kept = all.length - list.length;
+  if (!list.length) { toast((all.length === 1 ? all[0].name + ' is locked' : 'Those are locked') + '. Unlock ' + (all.length === 1 ? 'it' : 'them') + ' first (Ctrl+L).', 3500, 'bad'); return; }
+  removeObjs(new Set(list.map(o => o.id)));
+  syncScene(); updateGizmo(); changed(true, true);
   toast((list.length === 1 ? list[0].name : list.length + ' items') + ' deleted' + (kept ? ' (' + kept + ' locked ' + (kept === 1 ? 'item' : 'items') + ' kept)' : ''), null, 'info', undoAct());
 }
 function duplicateSel() {
@@ -7110,10 +7146,127 @@ async function pickImport(sel, handler, filters) {
 async function importModel(file) {
   const buf = await readFile(file, 'buf');
   if (/\.gltf$/i.test(file.name)) { const txt = new TextDecoder().decode(buf); if (/"uri"\s*:\s*"(?!data:)/.test(txt)) { toast('This .gltf uses separate files. Please export it as a single .glb.', 4000, 'bad'); return; } }
-  const id = uid(); assets[id] = { kind: 'model', name: file.name, b64: bufToB64(buf), mime: 'model/gltf-binary' };
-  const o = addObject('model', { asset: id }, true);
-  if (!o) { delete assets[id]; return; } /* a move is being recorded */
-  o.name = nextName(file.name.replace(/\.(glb|gltf)$/i, '')); changed(false, true); autosave(); if (placing === o.id) startPlacing(o.id);
+  addModelBytes(buf, file.name, file.name.replace(/\.(glb|gltf)$/i, ''));
+}
+/* a model's bytes into the project and the scene, ready to place (a picked file, or Find a model's download; src: where it came from,
+   kept on the asset: { site: 'polypizza', id, title, creator, licence, free, credit, page }). Returns the new object, or null. */
+function addModelBytes(buf, fileName, name, src, at) {
+  const id = uid(); assets[id] = { kind: 'model', name: fileName, b64: bufToB64(buf), mime: 'model/gltf-binary', ...(src ? { source: src } : {}) };
+  const o = addModelAsset(id, name, at);
+  if (!o) delete assets[id]; /* a move is being recorded */
+  return o;
+}
+/* one more item of a model the project already holds (This project's tiles, or Find a model picking the same model again): placed
+   like any new item, or put straight down at `at` ([x, 0, z], a drop that came before the download finished) */
+function addModelAsset(id, name, at) {
+  const o = addObject('model', { asset: id }, !at, at || null, x => { x.name = nextName(name || 'Model'); });
+  if (o) autosave();
+  return o;
+}
+/* the Poly Pizza models this project holds, one per model (the first copy of each): [{ id: asset id, s: its source }]. used: only those
+   an item in the scene uses (This project lists those, so a delete or an undo shows at once; an unused file is not saved anyway) */
+function pizzaAssets(used = false) {
+  const seen = new Set(), out = [], inScene = used ? new Set(state.objects.filter(o => o.type === 'model').map(o => o.asset)) : null;
+  for (const [id, a] of Object.entries(assets)) {
+    const s = a && a.kind === 'model' && a.source;
+    if (s && typeof s === 'object' && s.site === 'polypizza' && typeof s.id === 'string' && !seen.has(s.id) && (!inScene || inScene.has(id))) { seen.add(s.id); out.push({ id, s }); }
+  }
+  return out;
+}
+/* This project's ×: a custom model or a Poly Pizza model leaves the project with every item of it in the scene, as one undo step
+   (asked first when the scene has any). mine(o): an item of it; forget(): drops the recipe (custom models; state, so undo brings it back) */
+function deleteProjectModel(name, mine, forget) {
+  const items = state.objects.filter(mine);
+  const go = () => {
+    if (items.length) removeObjs(new Set(items.map(o => o.id)));
+    if (forget) forget();
+    syncScene(); updateGizmo(); changed(true, true); buildAddPanel();
+    toast('"' + name + '" deleted from this project', null, 'info', undoAct());
+  };
+  if (!items.length) { go(); return; }
+  confirmBox('Delete "' + name + '" from this project?', (items.length === 1 ? 'The one in the scene goes too.' : 'All ' + items.length + ' in the scene go too.') + ' Undo brings it back.', go, 'Delete');
+}
+/* This project's tiles follow the scene (a delete, an undo): the Add panel is rebuilt when what it would list changes */
+var projectTilesSig = ''; /* var: changed() may run before this line; '' until the Add panel is first built */
+const projectTilesNow = () => (state.kits || []).filter(k => !kitInLibrary(k)).map(k => k.id).join() + '|' + pizzaAssets(true).map(x => x.id).join();
+function syncProjectTiles() { if (projectTilesSig && state && projectTilesNow() !== projectTilesSig) buildAddPanel(); }
+/* a model drawn on its own, with no background, as a small picture (This project's tiles): asset id -> a Promise of a data: URL or null */
+const modelIcons = new Map();
+function modelIcon(id) {
+  if (!modelIcons.has(id)) modelIcons.set(id, loadModel(id).then(src => (src ? drawModelIcon(src) : null)).catch(() => null));
+  return modelIcons.get(id);
+}
+function drawModelIcon(src) {
+  const S = 112, rd = renderer, scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x7d828c, 2.4));
+  const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(3, 5, 4); scene.add(sun);
+  const g = new THREE.Group(); fitModel(g, src, 1); scene.add(g);
+  const sph = new THREE.Box3().setFromObject(g).getBoundingSphere(new THREE.Sphere());
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.01, 100);
+  cam.position.copy(sph.center).addScaledVector(new THREE.Vector3(0.7, 0.5, 1).normalize(), (sph.radius || 1) / Math.sin(THREE.MathUtils.degToRad(15)));
+  cam.lookAt(sph.center);
+  /* tone-mapped and sRGB-encoded like the main view, as the hover previews do (peekDraw) */
+  const rt = new THREE.WebGLRenderTarget(S, S, { samples: 4 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace; rt.texture.internalFormat = 'RGBA8'; rt.isXRRenderTarget = true;
+  const was = rd.getClearColor(new THREE.Color()), wasA = rd.getClearAlpha(), buf = new Uint8Array(S * S * 4);
+  try { rd.setRenderTarget(rt); rd.setClearColor(0x000000, 0); rd.clear(); rd.render(scene, cam); rd.readRenderTargetPixels(rt, 0, 0, S, S, buf); }
+  finally { rd.setRenderTarget(null); rd.setClearColor(was, wasA); rt.dispose(); requestRender(); }
+  const cv = document.createElement('canvas'); cv.width = cv.height = S;
+  const img = new ImageData(S, S), row = S * 4; /* WebGL rows run bottom-up */
+  for (let y = 0; y < S; y++) img.data.set(buf.subarray((S - 1 - y) * row, (S - y) * row), y * row);
+  cv.getContext('2d').putImageData(img, 0, 0);
+  return cv.toDataURL('image/png');
+}
+/* the height a Find a model download is shown at, in metres (null: as the file has it). Kept on the asset when it is added. */
+function modelHeight(o) {
+  const s = modelSource(o), v = s && s.height;
+  return typeof v === 'number' && isFinite(v) && v >= 0.05 && v <= 200 ? v : null;
+}
+/* a first guess at a downloaded model's real height from its name, else its Poly Pizza category (its own units are anyone's guess:
+   an office chair came in 30 m tall). The Size slider fixes a wrong guess. More specific words come first. */
+const SIZE_WORDS = [['police car', 1.5], ['fire truck', 3.2], ['street lamp', 5], ['streetlight', 5], ['street light', 5], ['traffic light', 3.5], ['traffic cone', 0.7], ['skyscraper', 80], ['armchair', 0.95],
+  ['office chair', 1.15], ['chair', 1], ['stool', 0.75], ['sofa', 0.85], ['couch', 0.85], ['bench', 0.85], ['table', 0.75], ['desk', 0.75], ['bed', 0.6], ['wardrobe', 2], ['bookcase', 1.9], ['shelf', 1.8], ['fridge', 1.8],
+  ['door', 2.1], ['window', 1.3], ['television', 0.6], ['tv', 0.6], ['laptop', 0.25], ['phone', 0.15], ['bottle', 0.3], ['mug', 0.1], ['cup', 0.1], ['plant', 0.8], ['bush', 1], ['tree', 6], ['palm', 7], ['rock', 0.8],
+  ['taxi', 1.5], ['car', 1.5], ['van', 2.1], ['bus', 3.2], ['truck', 3.2], ['lorry', 3.5], ['tractor', 2.8], ['motorcycle', 1.1], ['motorbike', 1.1], ['scooter', 1.1], ['bicycle', 1.05], ['bike', 1.05], ['boat', 2.5], ['helicopter', 3.5], ['airplane', 4], ['plane', 4], ['train', 4],
+  ['child', 1.2], ['kid', 1.2], ['baby', 0.6], ['man', 1.8], ['woman', 1.7], ['person', 1.75], ['character', 1.75], ['zombie', 1.8], ['soldier', 1.8], ['astronaut', 1.85], ['robot', 1.8],
+  ['horse', 1.6], ['cow', 1.4], ['deer', 1.3], ['dog', 0.6], ['cat', 0.3], ['bird', 0.25], ['chicken', 0.4], ['sheep', 0.9], ['pig', 0.8], ['fish', 0.3],
+  ['house', 7], ['building', 15], ['tower', 30], ['barrel', 0.9], ['crate', 0.6], ['box', 0.5], ['lamp', 1.6], ['fence', 1.2], ['wall', 2.5]];
+const SIZE_CATS = { 'Food & Drink': 0.15, Clutter: 0.4, Weapons: 0.8, Transport: 1.6, 'Furniture & Decor': 0.9, Objects: 0.5, Nature: 3, Animals: 0.7, 'People & Characters': 1.75 };
+function guessHeight(title, cat) {
+  const t = ' ' + String(title || '').toLowerCase().replace(/[^a-z]+/g, ' ') + ' ';
+  for (const [w, m] of SIZE_WORDS) if (t.includes(' ' + w + ' ') || t.includes(' ' + w + 's ')) return m;
+  for (const [c, m] of Object.entries(SIZE_CATS)) if (String(cat || '').startsWith(c.split(' ')[0])) return m;
+  return /^Build/i.test(String(cat || '')) ? 8 : null;
+}
+/* where a model came from, when it came from Find a model (old or hand-edited files: null) */
+function modelSource(o) {
+  const a = o && o.type === 'model' && assets[o.asset], s = a && a.source;
+  return s && typeof s === 'object' && s.site === 'polypizza' && typeof s.id === 'string' ? s : null;
+}
+/* Find a model (desktop: src/find-model.js), made the first time the Add panel is built (var: no temporal dead zone at boot) */
+var findModelUI = null;
+function findModel() {
+  if (findModelUI || !platform.models.available()) return findModelUI;
+  findModelUI = createFindModel({
+    models: platform.models, h, toast, getPref, setPref, advanced: () => !simple, placing: () => !!placing, openSettings,
+    onToggle: on => { const b = $('#bFindModel'); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-expanded', String(on)); } },
+    /* sync: a drag needs the item at once. The same model again reuses the copy the project holds. */
+    add: (bytes, m, at) => {
+      if (practicing) { toast('Leave the practice scene first to add models from Poly Pizza.', 4000); return false; }
+      const have = pizzaAssets().find(x => x.s.id === m.id);
+      if (have) return !!addModelAsset(have.id, m.title, at);
+      const height = guessHeight(m.title, m.cat);
+      /* creator, licence and the attribution line are kept in the file (never shown: Ali, 2026-12-15) */
+      const src = { site: 'polypizza', id: m.id, title: m.title, creator: m.creator, licence: m.licence, free: !!m.free, credit: m.free ? '' : m.credit, page: m.page, ...(height ? { height } : {}) };
+      const o = addModelBytes(bytes, m.title + '.glb', m.title, src, at);
+      if (o) buildAddPanel(); /* This project lists it from now on */
+      return !!o;
+    },
+    dragTile: (el, act) => dndTile(el, act),
+  });
+  $('#vp').append(findModelUI.el);
+  findModelUI.el.addEventListener('pointerdown', tileDown);
+  return findModelUI;
 }
 async function importPlate(file) {
   if (file.type && !/^image\//.test(file.type)) { toast('Please pick an image file (JPG, PNG or WebP)', null, 'bad'); return; }
@@ -9497,6 +9650,7 @@ function buildSettings() {
         prefCheck('ground', 'Keep things on the ground', groundOn, v => setGround(v)),
         h('p', { class: 'note' }, 'Things rest on the floor or the surface under them. For a drone or a hanging lamp, tick "Can float" on that object.')),
       hasFeature('assistant') ? aiKeySection() : null,
+      platform.models.available() ? findModelSection() : null,
       sec('Export',
         prefSelect('videoQuality', 'Video quality', [['standard', 'Standard (smaller files)'], ['high', 'High'], ['max', 'Maximum (large files)']], undefined, String),
         !simple || pref('dateStamp') ? prefCheck('dateStamp', 'Add the date and time to file names', undefined, v => { changePref('dateStamp', v); showEx(); }) : null, /* Advanced, or shown while it is on */
@@ -9563,6 +9717,37 @@ function aiKeySection() {
   const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['adaptive', 'Adaptive (recommended)'], ['high', 'High: most careful'], ['xhigh', 'Extra high: slowest, costs most']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
   /* Model and Effort are Advanced mode only (the default model and Adaptive suit almost everyone) */
   return sec('AI assistant', h('div', null, box, platform.connector.available() ? aiLinkBox() : null, ...(simple ? [] : [model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
+}
+/* Settings, Find a model (desktop): ShotRef's own Poly Pizza key works for everyone; Advanced mode lets a person use their own key
+   instead (kept encrypted by the main process, never handed back to the page). Shown in Simple mode too when no key works. */
+function findModelSection() {
+  const box = h('div', null, h('p', { class: 'note' }, 'Checking\u2026'));
+  const fill = async () => {
+    const st = await platform.models.status(); box.innerHTML = '';
+    const now = st.own ? 'Using your own Poly Pizza key, saved on this computer, encrypted.' : st.builtIn ? 'Ready. Uses ShotRef\'s Poly Pizza key.' : 'Needs a Poly Pizza key: this copy of ShotRef has none built in.';
+    box.append(h('p', { class: 'note', role: 'status', style: 'margin:0 0 8px' }, now));
+    if (simple && st.ready) return;
+    if (st.own) {
+      box.append(h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove your Poly Pizza key?', st.builtIn ? 'Find a model goes back to ShotRef\'s own key.' : 'Find a model stops working until you add a key again.', async () => { const r = await platform.models.clearKey(); if (!r || !r.ok) { toast((r && r.error) || 'Couldn\'t remove the key.', 6000, 'bad'); return; } toast('Your Poly Pizza key was removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove my key')));
+      return;
+    }
+    const inp = h('input', { type: 'password', class: 'grow', autocomplete: 'off', spellcheck: 'false', placeholder: 'Your Poly Pizza key', 'aria-label': 'Your Poly Pizza key' });
+    const msg = h('p', { class: 'note', role: 'status' }, '');
+    const save = h('button', { onclick: async () => {
+      if (!inp.value.trim()) { msg.textContent = 'Paste your key first.'; inp.focus(); return; }
+      save.disabled = true; msg.textContent = 'Checking the key\u2026';
+      const r = await platform.models.setKey(inp.value); save.disabled = false;
+      if (r && r.ok) { inp.value = ''; toast('Your Poly Pizza key is saved', 3500, 'ok'); fill(); }
+      else msg.textContent = (r && r.error) || 'Couldn\'t save the key.';
+    } }, 'Use my key');
+    inp.addEventListener('keydown', e => { if (e.key !== 'Tab') e.stopPropagation(); if (e.key === 'Enter') save.click(); });
+    box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'To use your own key: sign up at poly.pizza, create an app on its API page, then paste the key here.'),
+      h('div', { class: 'row' }, inp, save), msg,
+      h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: () => platform.models.open('keys') }, 'Open the Poly Pizza API page')));
+    if (!st.canStore) msg.textContent = 'This computer can\'t store the key safely, so ShotRef won\'t keep it.';
+  };
+  fill();
+  return sec('Find a model', box);
 }
 /* Settings, AI assistant: the connector's switch (another AI app builds here on the person's own plan), its status and its setup */
 function aiLinkBox() {

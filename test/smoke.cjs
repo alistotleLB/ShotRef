@@ -20427,3 +20427,28 @@ check('cuts inside a shot: two camera keys one frame apart cut cleanly (each sid
   ok(!r.noCut.some(x => /cuts to a new angle/.test(x)), 'a key one frame on at the same speed is no cut: ' + JSON.stringify(r.noCut));
   ok(/At 8\.0 s it cuts to an? [a-z]/.test(r.prompt) && !/^The camera[^.]*cut/m.test(r.prompt), 'the prompt: ' + r.prompt);
 });
+
+check('this project: the x on a custom model asks, then takes the recipe and its items out as one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { try { localStorage.removeItem('shotref.kits'); } catch (e) { } });
+  await p.evaluate(B => {
+    const S = window.__shotref, A = S.ai;
+    const kid = A.run('make_model', B).text.match(/model_id (\S+)\)/)[1];
+    A.run('add_items', { items: [{ type: 'custom', model_id: kid, x: 0, z: 2 }, { type: 'custom', model_id: kid, x: 2, z: 2 }] }); A.finish();
+    S.buildAddPanel();
+  }, BENCH);
+  const x = await p.$('#addArea .setdel.left');
+  ok(!!x && (await x.getAttribute('aria-label')) === 'Delete Park bench from this project', 'the tile has its x: ' + (x && await x.getAttribute('aria-label')));
+  const pos = await p.$eval('#addArea .setdel.left', e => { const b = e.getBoundingClientRect(), t = e.parentElement.getBoundingClientRect(); return [b.left - t.left, b.top - t.top]; });
+  ok(pos[0] < 12 && pos[1] < 12, 'at the top left corner: ' + pos);
+  await p.hover('#addArea .setile:has(.setdel.left)'); await x.click();
+  await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 3000 });
+  ok(/All 2 in the scene go too/.test(await p.textContent('#mConfirm')), 'it says the two benches go too');
+  await p.click('#cfOk'); await settle(p, 200);
+  const after = await p.evaluate(() => ({ kits: (window.__shotref.state.kits || []).length, items: window.__shotref.state.objects.filter(o => o.type === 'kit').length, cats: [...document.querySelectorAll('#addArea .addcat')].map(e => e.textContent) }));
+  ok(after.kits === 0 && after.items === 0 && !after.cats.includes('This project'), 'recipe, items and tile are gone: ' + JSON.stringify(after));
+  await p.keyboard.press('Control+z'); await settle(p, 300);
+  const back = await p.evaluate(() => ({ kits: (window.__shotref.state.kits || []).length, items: window.__shotref.state.objects.filter(o => o.type === 'kit').length, tile: !!document.querySelector('#addArea .setdel.left') }));
+  ok(back.kits === 1 && back.items === 2 && back.tile, 'one undo brings it all back, tile too: ' + JSON.stringify(back));
+  noErrors(p);
+});
