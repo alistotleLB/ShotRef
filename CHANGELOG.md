@@ -2,7 +2,12 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased
+## 1.15.0 (2026-12-16)
+
+What’s new: Part colours; Real lens blur; Pull focus; General performance and stability improvements.
+
+### Desktop test windows open behind (2026-12-16)
+- `test/desktop.cjs` sets `SHOTREF_TEST_BEHIND=1`: real, visible windows open behind Ali's without taking focus (`electron/quiet.cjs`, test runs only). 1 desktop check.
 
 ### Part colours for imported models (2026-12-16)
 - What's new (proposed): "Change the colours of an imported model: its body, its glass, its wheels. Point at a colour to see the part, or click the part on the model."

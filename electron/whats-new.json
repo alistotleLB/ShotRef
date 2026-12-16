@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.15.0",
+    "items": [
+      "Part colours: change each part of an imported model, like a car’s body or wheels.",
+      "Real lens blur: depth of field looks like a real lens, in the view and in exports.",
+      "Pull focus: middle-click anything to focus on it.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.14.0",
     "items": [
       "Find a model: search thousands of free 3D models and drag one into your scene, or ask the assistant.",
