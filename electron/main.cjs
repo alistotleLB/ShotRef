@@ -3,7 +3,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, screen, nativeTheme, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const quiet = require('./quiet.cjs'); /* test runs only: windows never come in front or take focus (see quiet.cjs) */
+const quiet = require('./quiet.cjs'); /* test runs only: windows open behind the owner's and never take focus (see quiet.cjs) */
 const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
 const connector = require('./connector.cjs'); /* another AI app's way in to the building tools (off until the person turns it on) */
@@ -441,7 +441,7 @@ function createWindow(startFile) {
   const start = startBounds();
   win = new BrowserWindow({
     ...start.opts, minWidth: MIN_W, minHeight: MIN_H, backgroundColor: '#0e0f12', icon: ICON, title: 'ShotRef', show: false, ...quiet.opts(),
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, ...quiet.web() },
   });
   const wc = win.webContents;
   for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) win.on(ev, rememberWindowSoon);

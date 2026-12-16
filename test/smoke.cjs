@@ -13318,7 +13318,7 @@ check('motion blur: stills stay sharp', async ({ open, downloads }) => {
   const on = await grab();
   ok(on.cp === off.cp, 'Copy frame is blurred');
   ok(on.png === off.png, 'the PNG frame is blurred');
-  ok(on.zip === off.zip, 'the frame pack is blurred');
+  ok(on.zip === off.zip, 'the frame pack is blurred (files that differ: ' + on.zip.split('|').map((x, i) => x === off.zip.split('|')[i] ? '' : i).filter(String).join(', ') + ')');
   ok(await p.evaluate(() => { const S = window.__shotref; return window.__bl.worst(S.shotPixels(1, 160), S.shotPixels(1, 160, { blur: true })) > 20; }), 'set-up: blur would not show at this time');
   noErrors(p);
 }, { serial: true, timeout: 120000 });

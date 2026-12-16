@@ -16,7 +16,7 @@ const apps = [];
 
 async function launch(args = [], opts = {}) {
   const userData = opts.userData || path.join(tmp, 'profile' + (++launches));
-  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { ...process.env, ...(opts.env || {}) } }); /* real, visible windows (Ali, 2026-12-15); SHOTREF_TEST_QUIET=1 in the environment hides them (electron/quiet.cjs), optional */
+  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { SHOTREF_TEST_BEHIND: '1', ...process.env, ...(opts.env || {}) } }); /* real, visible windows that open behind the owner's without taking focus (Ali, 2026-12-16; electron/quiet.cjs); SHOTREF_TEST_QUIET=1 in the environment hides them instead, optional */
   apps.push(app);
   const page = await app.firstWindow();
   const errors = [];
@@ -1014,6 +1014,21 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const w = await app.evaluate(({ BrowserWindow }) => ({ focused: !!BrowserWindow.getFocusedWindow(),
       all: BrowserWindow.getAllWindows().map(x => [x.isVisible(), x.getOpacity(), x.isFocusable(), x.isFocused()]) }));
     ok(w.all.length === 2 && !w.focused && w.all.every(x => x[0] && x[1] === 0 && !x[2] && !x[3]), JSON.stringify(w));
+    await kill(app);
+  });
+
+  await check('test windows open behind (SHOTREF_TEST_BEHIND=1, the default here): the app and a message box are shown, opaque, and never focused', async () => {
+    const { app } = await launch();
+    await helpClick(app, 'What\'s new');
+    ok(await popupPage(app), 'no box opened');
+    let w;
+    for (let i = 0; i < 40; i++) {
+      w = await app.evaluate(({ BrowserWindow }) => ({ focused: !!BrowserWindow.getFocusedWindow(),
+        all: BrowserWindow.getAllWindows().map(x => [x.isVisible(), x.getOpacity(), x.isFocused()]) }));
+      if (w.all.length === 2 && w.all.every(x => x[1] === 1)) break;
+      await sleep(250);
+    }
+    ok(w.all.length === 2 && !w.focused && w.all.every(x => x[0] && x[1] === 1 && !x[2]), JSON.stringify(w));
     await kill(app);
   });
 
