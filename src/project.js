@@ -65,6 +65,7 @@ function cleanDof(v, d) {
   /* blur strength: a new scene gets 3. A file with depth of field settings but no strength: if blur was on, it was made before strength existed and keeps its old look (1 = the old blur); if blur was off, nothing shows yet, so it gets 3 like the web app. */
   if (isObj(v)) out.strength = num(x.strength, 0) > 0 ? x.strength : (x.on === true ? 1 : 3);
   else if ('strength' in out) out.strength = num(out.strength, 0) > 0 ? out.strength : 3;
+  if ('anamorphic' in out) out.anamorphic = out.anamorphic === true; /* the oval blur (Advanced mode); only true counts */
   return out;
 }
 

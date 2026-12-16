@@ -161,7 +161,7 @@ export const TOUR_COPY = {
     },
     'h-focus': {
       title: 'Pull focus',
-      text: 'The tour framed the person for you. Double-click them to pull focus onto them.',
+      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel) to pull focus onto them. On a trackpad, right-click them and choose Pull focus here.',
       done: 'Focused',
     },
     'h-play': {

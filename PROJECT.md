@@ -19,7 +19,10 @@ Merged:  2026-12-15 ux-1.13 (3e79062, the four Sol findings left for Ali) into m
 Review:  2026-12-15 Astra high + Sol high + Fable medium of everything since 1.13.0: 26 findings, all fixed (three helpers, merged), then Sol high
          reviewed the fixes: 19 more, 13 fixed in round 2, 6 left as known limits. docs/audits/2026-12-15-review-since-1.13.md.
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
-Next:    Ali installs 1.14.0 from his 1.13.0 (Help > Check for updates) and tries Find a model.
+Since:   2026-12-16 (unreleased, branch dof-rebuild): depth of field rebuilt (src/dof.js: real lens size, two-layer live blur, exact lens for
+         exports, 9-blade iris, Anamorphic in Advanced; Astra high review, 12 findings fixed); middle-click pulls focus (double-click no longer);
+         timeline ends with room under the last row. npm test 938/940, the 2 fixed and passed alone; test:desktop not run (nothing desktop-side).
+Next:    Ali tries the new blur and middle-click; What's new lines proposed in CHANGELOG.md (Unreleased). Ali installs 1.14.0 and tries Find a model.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22

@@ -1078,16 +1078,16 @@ check('quick start fits a 720 px window', async ({ freshContext }) => {
   ok(r.sh <= 720, 'page scrolls (' + r.sh + ' px)');
 });
 
-check('timeline fits its tracks', async ({ open }) => {
+check('timeline fits its tracks (with 12 px under the last row)', async ({ open }) => {
   const p = await open();
   await p.click('#bTracks'); /* tracks start closed while nothing is keyed (batch B) */
   await p.waitForTimeout(200);
   const h1 = await p.evaluate(() => document.querySelector('#tl').getBoundingClientRect().height);
-  ok(h1 >= 90 && h1 < 150, 'timeline is ' + h1 + ' px tall with 1 track');
+  ok(h1 >= 90 && h1 < 162, 'timeline is ' + h1 + ' px tall with 1 track');
   await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 8; i++) { const o = S.addObject('box'); S.setKey(o.keys, 0, { p: [i, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); } S.changed(true, true); });
   await p.waitForTimeout(300);
   const h2 = await p.evaluate(() => document.querySelector('#tl').getBoundingClientRect().height);
-  ok(h2 <= 217 && h2 > h1, 'timeline is ' + h2 + ' px tall with 9 tracks');
+  ok(h2 <= 233 && h2 > h1, 'timeline is ' + h2 + ' px tall with 9 tracks');
 });
 
 check('outliner and timeline rows work from the keyboard', async ({ open }) => {
@@ -1948,30 +1948,43 @@ check('camera menu: look through, set start, make static', async ({ open }) => {
   ok(await p.evaluate(() => window.__shotref.view) === 'camera', 'should be in camera view');
 });
 
-check('double-click focuses the lens on what you clicked (DOF on)', async ({ open }) => {
+check('middle-click focuses the lens on what you clicked (DOF on)', async ({ open }) => {
   const p = await open();
   await p.waitForTimeout(500);
   await p.evaluate(() => window.__shotref.setView('camera')); await p.waitForTimeout(300);
   const o = await personXY(p);
   ok(!(await p.evaluate(() => window.__shotref.state.camera.dof && window.__shotref.state.camera.dof.on)), 'setup: DOF should start off');
   const fd0 = await p.evaluate(() => window.__shotref.state.camera.base.fd);
-  await p.mouse.dblclick(o.xy[0], o.xy[1]); await p.waitForTimeout(300);
+  await p.mouse.click(o.xy[0], o.xy[1], { button: 'middle' }); await p.waitForTimeout(300);
   const c = await p.evaluate(() => window.__shotref.state.camera);
-  ok(c.dof.on === true && c.dof.auto === false && c.base.fd !== fd0 && c.base.fd > 0.3, 'dof/fd after double-click: ' + JSON.stringify([c.dof, c.base.fd, fd0]));
+  ok(c.dof.on === true && c.dof.auto === false && c.base.fd !== fd0 && c.base.fd > 0.3, 'dof/fd after middle-click: ' + JSON.stringify([c.dof, c.base.fd, fd0]));
   ok(/Focus on/i.test(await p.textContent('#toast')), 'toast: ' + await p.textContent('#toast'));
-  /* keyed camera: double-click keys the focus at the playhead */
+  /* keyed camera: middle-click keys the focus at the playhead */
   await p.evaluate(() => { window.__shotref.applyMove('dollyIn'); });
   await p.waitForTimeout(300);
   const o2 = await personXY(p);
-  await p.mouse.dblclick(o2.xy[0], o2.xy[1]); await p.waitForTimeout(300);
+  await p.mouse.click(o2.xy[0], o2.xy[1], { button: 'middle' }); await p.waitForTimeout(300);
   ok(await p.evaluate(() => window.__shotref.state.camera.keys.length > 0 && window.__shotref.state.camera.keys.every(k => typeof k.fd === 'number')), 'keyed camera: fd should be keyed');
+  /* it selects nothing (the camera's panel stays), a double-click no longer focuses, and a middle drag still dollies */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.state.camera.base.fd = 9; S.changed(true, true); S.select('camera'); }); await settle(p, 300);
+  const o3 = await personXY(p);
+  await p.mouse.click(o3.xy[0], o3.xy[1], { button: 'middle' }); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.selected) === 'camera', 'a middle-click changed the selection: ' + await p.evaluate(() => window.__shotref.selected));
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.fd = 9; S.changed(true, true); }); await settle(p, 200);
+  await p.mouse.dblclick(o3.xy[0], o3.xy[1]); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.camera.base.fd) === 9, 'a double-click still focused');
+  const z0 = await p.evaluate(() => window.__shotref.state.camera.base.p.slice());
+  await p.mouse.move(o3.xy[0], o3.xy[1]); await p.mouse.down({ button: 'middle' }); await p.mouse.move(o3.xy[0], o3.xy[1] - 80, { steps: 6 }); await p.mouse.up({ button: 'middle' }); await settle(p, 300);
+  const z1 = await p.evaluate(() => ({ p: window.__shotref.state.camera.base.p, fd: window.__shotref.state.camera.base.fd }));
+  ok(Math.hypot(z1.p[0] - z0[0], z1.p[1] - z0[1], z1.p[2] - z0[2]) > 0.05 && z1.fd === 9, 'a middle drag did not dolly, or it focused: ' + JSON.stringify([z0, z1]));
+  noErrors(p);
 });
 
-check('quick start and hint talk about right-click and double-click lens focus', async ({ open }) => {
+check('quick start and hint talk about right-click and middle-click lens focus', async ({ open }) => {
   const p = await open();
   await p.waitForTimeout(600);
   const t = await p.evaluate(() => document.querySelector('#mHelp').textContent);
-  ok(/right-click/i.test(t) && /double-click/i.test(t) && /focus the lens/i.test(t), 'help text lacks right-click / double-click focus');
+  ok(/right-click/i.test(t) && /middle-click/i.test(t) && /focus the lens/i.test(t), 'help text lacks right-click / middle-click focus');
   /* the idle hint is three navigation tips; the hint for a selected item points to right-click */
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await p.waitForTimeout(300);
   ok(/right-click/i.test(await p.evaluate(() => document.querySelector('#hint').textContent)), 'the hint for a selected item should mention right-click');
@@ -2003,7 +2016,7 @@ check('floor menu "Walk X here" makes the walk at once: keys, no path mode, no v
   noErrors(p);
 });
 
-check('menu "Pull focus here" aims at the body like double-click does', async ({ open }) => {
+check('menu "Pull focus here" aims at the body like middle-click does', async ({ open }) => {
   const p = await open();
   await p.waitForTimeout(500);
   await p.evaluate(() => window.__shotref.setView('camera')); await p.waitForTimeout(300);
@@ -5745,7 +5758,7 @@ check('hands-on tour: each try-stop advances only after its action, through the 
     const [x, y] = await personPt(p);
     const vp = await p.evaluate(() => { const b = document.querySelector('#c').getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; });
     ok(x > vp[0] && x < vp[2] && y > vp[1] && y < vp[3], 'h-focus: the person is not in the picture after the tour framed them');
-    await p.mouse.dblclick(x, y);
+    await p.mouse.click(x, y, { button: 'middle' });
   });
   ok(await p.evaluate(() => { const d = window.__shotref.state.camera.dof; return !!d && d.on && !d.auto; }), 'h-focus: depth of field is not on with a pick');
   await handsTry(p, 'h-play', async () => { await bubbleClear(p, '#bPlay', 'h-play'); await p.keyboard.press('Space'); });
@@ -7149,7 +7162,7 @@ check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start ste
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
-  for (const r of ['Space', 'Right-click', 'Double-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
+  for (const r of ['Space', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
   /* it opens on How do I… every time */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('?'); await settle(p, 200);
@@ -8746,7 +8759,7 @@ check('still: while looking, nothing edits the hidden live set', async ({ open }
   for (const k of ['Delete', 'Backspace', 'ArrowUp', 'ArrowDown', 'w', 'e', 'r', 'k', 'f', 'g', 't', 'c', 'p', 'Control+d', 'Control+v', 'Control+a', 'Control+g', 'Control+l', ' ']) { await p.keyboard.press(k); await settle(p, 60); }
   const vp = await p.locator('#vp').boundingBox(), pos = await p.evaluate(i => { const S = window.__shotref, v = S.viewOf(i); return S.project(v.p[0], v.p[1] + 0.8, v.p[2]); }, ids.o);
   for (const [x, y] of [[vp.x + vp.width / 2, vp.y + vp.height / 2], pos, [vp.x + vp.width - 30, vp.y + 20], [vp.x + 40, vp.y + vp.height - 20]]) {
-    await p.mouse.click(x, y); await p.mouse.dblclick(x, y); await p.mouse.click(x, y, { button: 'right' }); await settle(p, 80);
+    await p.mouse.click(x, y); await p.mouse.dblclick(x, y); await p.mouse.click(x, y, { button: 'middle' }); await p.mouse.click(x, y, { button: 'right' }); await settle(p, 80);
     ok(!(await p.evaluate(() => document.querySelector('#ctxMenu').style.display === 'block')), 'a right-click on the 3D view opened its menu');
     await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 60, y + 30, { steps: 4 }); await p.mouse.up(); await p.mouse.wheel(0, 200); await settle(p, 60);
   }
@@ -9673,7 +9686,7 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
     await p.evaluate(s => { const S = window.__shotref; S.still.set(s); S.setT(1.5); S.setView('camera'); S.select(null); window.__toasts.length = 0; }, still);
     await settle(p, 500);
     const out = {};
-    const [x, y] = await personPt(p); await p.mouse.dblclick(x, y); await settle(p, 400);
+    const [x, y] = await personPt(p); await p.mouse.click(x, y, { button: 'middle' }); await settle(p, 400);
     out.focus = await p.evaluate(() => window.__toasts.filter(t => /^Focus on/.test(t)).pop() || null);
     await camTab(p, 'Shot');
     await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300);
@@ -12270,7 +12283,7 @@ check('convertible: clicking and focusing through the windscreen reach the rider
   const j = await jointsOf(p, man, 0), xy = await p.evaluate(h => window.__shotref.project(h[0], h[1], h[2]), j.head);
   ok(await p.evaluate(a => window.__shotref.pickAtScreen(a[0], a[1]), xy) === man, 'a click on the face through the windscreen does not pick the driver');
   const want = await p.evaluate(h => { const c = window.__shotref.evalCam(0), f = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], n = Math.hypot(...f); return ((h[0] - c.p[0]) * f[0] + (h[1] - c.p[1]) * f[1] + (h[2] - c.p[2]) * f[2]) / n; }, j.head);
-  await p.mouse.dblclick(xy[0], xy[1]); await settle(p, 300);
+  await p.mouse.click(xy[0], xy[1], { button: 'middle' }); await settle(p, 300);
   const fd = await p.evaluate(() => window.__shotref.state.camera.base.fd);
   ok(Math.abs(fd - want) < 0.15, 'focus through the windscreen landed at ' + fd.toFixed(2) + ' m, the face is at ' + want.toFixed(2) + ' m');
   /* a small box dropped over the windscreen rests on the dashboard (top 0.93), not on the glass */
@@ -14246,7 +14259,7 @@ check('real mount: Look at and back to None returns the view to where it was', a
   noErrors(p);
 });
 
-check('real mount: on a van\'s dashboard a click or double-click in the picture does not land on the left-out windscreen', async ({ open }) => {
+check('real mount: on a van\'s dashboard a click or middle-click in the picture does not land on the left-out windscreen', async ({ open }) => {
   const p = await open(); await settle(p, 300); await rmKit(p);
   const ids = await p.evaluate(() => { const S = window.__shotref, W = window.__rm; W.clear(4); const van = W.add('van', [0, 0, 0]), man = W.add('man', [0, 0, 9]); S.mountCamera(van); S.select(null); S.setView('camera'); return { van, man }; });
   await settle(p, 500);
@@ -14257,9 +14270,9 @@ check('real mount: on a van\'s dashboard a click or double-click in the picture 
   ok(hit === ids.man, 'a click through the windscreen picks ' + hit + ', not the man behind it');
   await p.mouse.click(xy[0], xy[1]); await settle(p, 300);
   ok(await p.evaluate(() => window.__shotref.selected) === ids.man, 'a click selects ' + await p.evaluate(() => window.__shotref.selected));
-  await p.mouse.dblclick(xy[0], xy[1]); await settle(p, 300);
+  await p.mouse.click(xy[0], xy[1], { button: 'middle' }); await settle(p, 300);
   const fd = await p.evaluate(() => ({ fd: window.__shotref.state.camera.base.fd, spot: window.__shotref.state.camera.mountSpot }));
-  ok(fd.fd > 6.5 && fd.fd < 9 && fd.spot === 'dash', 'a double-click focuses at ' + JSON.stringify(fd) + ', not on the man about 7.7 m away');
+  ok(fd.fd > 6.5 && fd.fd < 9 && fd.spot === 'dash', 'a middle-click focuses at ' + JSON.stringify(fd) + ', not on the man about 7.7 m away');
   noErrors(p);
 });
 
@@ -21136,5 +21149,143 @@ check('review 2 R13: the assistant\'s road length counts the scale the road is d
   });
   ok(r.len === 150 && Math.abs(r.drawn - 300) < 0.5, 'length 300 on a road keyed to scale 2 along at 0 s: ' + JSON.stringify(r));
   ok(r.text && r.text[1] === '300', 'the scene text gives its length as drawn: ' + JSON.stringify(r.text));
+  noErrors(p);
+});
+
+/* ---- depth of field 2 (2026-12-16): src/dof.js. The probe draws the shot at 480 px with an item shown and hidden, sharp and blurred,
+   and compares the blurred pictures in a ring 2 to 6 px outside the item's sharp outline: a sharp subject must not change the blur
+   beside it (no glow); a blurred foreground must (it spreads past its outline). */
+const dofProbe = (p, fg) => p.evaluate(fgPos => {
+  const S = window.__shotref, st = S.state;
+  st.objects.length = 0; st.settings.style = 'shaded'; S.changed(true, true);
+  S.addPerson('man', false, [0, 0, 0]); if (fgPos) S.addObject('box', null, false, fgPos);
+  const item = st.objects[fgPos ? 1 : 0];
+  Object.assign(st.camera, { base: { p: [0, 1.4, 3], tg: [0, 1.2, 0], f: 50, roll: 0, fd: 3 }, keys: [], lookAtId: null, follow: false, shake: 0, natural: 0, lag: 0, dof: { on: true, fstop: 1.4, auto: false, strength: 4.5 } });
+  S.changed(true, true);
+  const W = 480, px = o => Array.from(S.shotPixels(0, W, o || {})), vis = v => { item.visible = v; S.syncScene(); S.changed(true, true); };
+  st.camera.dof.on = false; S.changed(true, true); const s1 = px(); vis(false); const s0 = px(); vis(true);
+  st.camera.dof.on = true; S.changed(true, true); const a1 = px(), e1 = px({ lens: 'still' }); vis(false); const a0 = px(), e0 = px({ lens: 'still' }); vis(true);
+  const H = s1.length / 4 / W, mask = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) { const q = i * 4; mask[i] = Math.abs(s1[q] - s0[q]) + Math.abs(s1[q + 1] - s0[q + 1]) + Math.abs(s1[q + 2] - s0[q + 2]) > 30 ? 1 : 0; }
+  const ring = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (mask[y * W + x]) continue; let d = 99;
+    for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && mask[yy * W + xx]) d = Math.min(d, Math.hypot(dx, dy)); }
+    if (d >= 2 && d <= 6) ring.push(y * W + x);
+  }
+  const mean = (a, b, idx) => { let s = 0; for (const i of idx) { const q = i * 4; s += (Math.abs(a[q] - b[q]) + Math.abs(a[q + 1] - b[q + 1]) + Math.abs(a[q + 2] - b[q + 2])) / 3; } return s / Math.max(1, idx.length); };
+  const all = Array.from({ length: W * H }, (_, i) => i);
+  return { ringN: ring.length, live: mean(a1, a0, ring), exact: mean(e1, e0, ring), liveVsExact: mean(a1, e1, all), blurred: mean(a1, s1, all) };
+}, fg || null);
+
+check('depth of field 2: Real lens blurs as much as a real lens (thin lens radius on a 36 mm sensor); auto focus is the aim point', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, c = S.state.camera;
+    Object.assign(c, { base: { p: [0, 1.5, 5], tg: [0, 1.5, 0], f: 50, roll: 0, fd: 5 }, keys: [], lookAtId: null, follow: false, shake: 0, natural: 0, lag: 0, dof: { on: true, fstop: 1.4, auto: false, strength: 1 } });
+    S.changed(true, true); const man = S.dofLens.now(1920, 1080);
+    c.dof.strength = 3; S.changed(true, true); const three = S.dofLens.now(1920, 1080);
+    c.base.fd = 2; c.dof.auto = true; c.dof.strength = 1; S.changed(true, true); const auto = S.dofLens.now(1920, 1080);
+    return { man, three, auto };
+  });
+  /* 50 mm f/1.4 focused at 5 m: a point at infinity blurs into a disc 0.36 mm across on the sensor, so a radius of 9.62 px at 1920 */
+  ok(Math.abs(r.man.k - 9.62) < 0.05, 'Real lens radius at infinity: ' + r.man.k);
+  ok(Math.abs(r.three.k - 3 * r.man.k) < 0.01, 'strength 3 is three times a real lens: ' + r.three.k);
+  ok(Math.abs(r.auto.S - 5) < 0.01, 'auto focus on the aim point 5 m ahead (a manual distance of 2 m is ignored): ' + r.auto.S);
+  ok(Math.abs(r.man.aperture * 1000 - 50 / 2.8 * 5000 / 4950) < 0.01, 'the exact lens\'s opening: f/(2N) with the close-focus factor S/(S-f): ' + r.man.aperture);
+  noErrors(p);
+});
+
+check('depth of field 2: a sharp subject does not glow into the blur behind it (live and exact lens)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await dofProbe(p, null);
+  ok(r.ringN > 500 && r.blurred > 2, 'setup: an outline to measure round and a blurred background: ' + JSON.stringify(r));
+  ok(r.live < 3 && r.exact < 3, 'beside the sharp man the blur is the background\'s own: ' + JSON.stringify(r));
+  ok(r.liveVsExact < 3, 'the live pass and the exact lens agree: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('depth of field 2: a blurred foreground spreads past its own outline (live and exact lens)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await dofProbe(p, [0.6, 0, 1.9]);
+  ok(r.ringN > 300, 'setup: an outline to measure round: ' + JSON.stringify(r));
+  ok(r.live > 15 && r.exact > 15, 'outside the box\'s sharp outline its blur still shows: ' + JSON.stringify(r));
+  ok(r.liveVsExact < 4, 'the live pass and the exact lens agree: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('depth of field 2: exports and pictures use the exact lens (more views for a still), motion blur goes with it, and only when depth of field shows', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await personShot(p, { dof: { on: true, fstop: 1.4, auto: true, strength: 3 } });
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, st = S.state, out = {};
+    S.shotPixels(0, 240, { lens: 'still' }); out.still = S.dofLens.last();
+    S.shotPixels(0, 240, { lens: 'video' }); out.video = S.dofLens.last();
+    S.shotPixels(0, 240); out.thumb = S.dofLens.last();
+    st.camera.keys = [{ t: 0, p: [-1, 1.4, 3], tg: [0, 1.2, 0], f: 50, roll: 0, fd: 3 }, { t: 1, p: [1, 1.4, 3], tg: [0, 1.2, 0], f: 50, roll: 0, fd: 3 }]; S.changed(true, true);
+    S.shotPixels(0.5, 240, { blur: true }); out.blurPath = S.blurInfo().path; out.blurViews = S.dofLens.last();
+    st.settings.style = 'depth'; S.changed(true, true); S.shotPixels(0, 240, { lens: 'still' }); out.depth = S.dofLens.last();
+    st.settings.style = 'shaded'; st.camera.dof.on = false; S.changed(true, true); S.shotPixels(0, 240, { lens: 'still' }); out.off = S.dofLens.last();
+    st.camera.dof.on = true; S.dofLens.force(true); S.changed(true, true); S.shotPixels(0, 240, { lens: 'still' }); out.forced = S.dofLens.last(); S.dofLens.force(false);
+    return out;
+  });
+  ok(r.still >= 32 && r.video >= 16 && r.still > r.video, 'views: still ' + r.still + ', video ' + r.video);
+  ok(r.thumb === 0, 'thumbnails and the live view keep the live pass: ' + r.thumb);
+  ok(r.blurPath === 'lens' && r.blurViews >= 16, 'motion blur with depth of field takes the exact lens: ' + JSON.stringify(r));
+  ok(r.depth === 0 && r.off === 0 && r.forced === 0, 'no exact lens in the Depth style, with depth of field off, or when forced off: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('depth of field 2: Anamorphic look is in Advanced mode only, saved in camera.dof.anamorphic, cleaned on open, and named in the prompt', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await personShot(p, { dof: { on: true, fstop: 1.8, auto: true, strength: 3 } });
+  await camTab(p, 'Lens');
+  ok(!/Anamorphic/.test(await p.textContent('#props')), 'not in simple mode');
+  await goAdvanced(p); await p.evaluate(() => { window.__shotref.select(null); window.__shotref.select('camera'); }); await settle(p, 300);
+  await p.click('#props label:has-text("Anamorphic look")'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.camera.dof.anamorphic) === true, 'the tick saves camera.dof.anamorphic');
+  ok(/anamorphic oval bokeh\./.test(await p.evaluate(() => window.__shotref.promptText())), 'the prompt names it');
+  const live = await p.evaluate(() => Array.from(window.__shotref.shotPixels(0, 240)).length);
+  ok(live > 0, 'it draws');
+  const mk = dof => JSON.stringify({ app: 'ShotRef', version: 2, state: { v: 1, settings: { duration: 5, fps: 24 }, camera: { base: { p: [0, 1.4, 3], tg: [0, 1.2, 0], f: 50, roll: 0, fd: 3 }, keys: [], dof }, objects: [] }, assets: {} });
+  await openFile(p, 'a.shotref', mk({ on: true, fstop: 2, auto: true, strength: 2, anamorphic: 'yes' }));
+  ok(await p.evaluate(() => window.__shotref.state.camera.dof.anamorphic) === false, 'anything but true opens as false');
+  noErrors(p);
+});
+
+check('depth of field 2: the drawn blur matches the lens (live and exact lens), odd sizes draw, and motion-blur moments are not tied to the iris', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    /* a dark wall 20 m away (its left edge at x 273 of 480) over the bright sky, focus at 1.5 m: its edge's 10 to 90% rise is 1.374 x the disc's radius */
+    const S = window.__shotref, st = S.state; st.objects.length = 0; st.settings.style = 'shaded'; st.settings.shadows = false; S.changed(true, true);
+    S.addObject('wall', null, false, [3, 0, -17]); const wall = st.objects[0]; wall.color = '#151515';
+    Object.assign(st.camera, { base: { p: [0, 1.4, 3], tg: [0, 1.4, -17], f: 50, roll: 0, fd: 1.5 }, keys: [], lookAtId: null, follow: false, shake: 0, natural: 0, lag: 0, dof: { on: false, fstop: 1.4, auto: false, strength: 1 } });
+    S.changed(true, true);
+    const W = 480, row = 135, px = o => Array.from(S.shotPixels(0, W, o || {})), vis = v => { wall.visible = v; S.syncScene(); S.changed(true, true); };
+    const dif = (a, b, x) => { const q = (row * W + x) * 4; return Math.abs(a[q] - b[q]) + Math.abs(a[q + 1] - b[q + 1]) + Math.abs(a[q + 2] - b[q + 2]); };
+    const width = (a, b) => { const top = dif(a, b, 340) || 1; let lo = -1, hi = -1; for (let x = 150; x <= 340; x++) { const f = dif(a, b, x) / top; if (lo < 0 && f >= 0.1) lo = x; if (hi < 0 && f >= 0.9) hi = x; } return hi - lo; };
+    const s1 = px(); vis(false); const s0 = px(); vis(true);
+    const out = { sharp: width(s1, s0) }; st.camera.dof.on = true;
+    for (const sg of [1, 3]) {
+      st.camera.dof.strength = sg; S.changed(true, true); const a1 = px(), e1 = px({ lens: 'still' }); vis(false); const a0 = px(), e0 = px({ lens: 'still' }); vis(true);
+      out['live' + sg] = width(a1, a0); out['exact' + sg] = width(e1, e0); out['expect' + sg] = 1.374 * S.dofLens.now(W, 270).k * (20 - 1.5) / 20;
+    }
+    const odd = Array.from(S.shotPixels(0, 481)), oddE = Array.from(S.shotPixels(0, 481, { lens: 'still' }));
+    out.oddOk = odd.length > 0 && odd.every(Number.isFinite) && oddE.length === odd.length;
+    let d = 0; for (let i = 0; i < odd.length; i += 4) d += Math.abs(odd[i] - oddE[i]) + Math.abs(odd[i + 1] - oddE[i + 1]) + Math.abs(odd[i + 2] - oddE[i + 2]); out.oddDiff = d / (odd.length / 4) / 3;
+    return out;
+  });
+  ok(r.sharp <= 2, 'sharp edge: ' + JSON.stringify(r));
+  for (const sg of [1, 3]) {
+    ok(Math.abs(r['exact' + sg] - r['expect' + sg]) <= Math.max(2, r['expect' + sg] * 0.2), 'the exact lens draws a disc of the lens radius (strength ' + sg + '): ' + JSON.stringify(r));
+    ok(Math.abs(r['live' + sg] - r['exact' + sg]) <= Math.max(2, r['exact' + sg] * 0.15), 'the live view blurs as much as the exact lens (strength ' + sg + '): ' + JSON.stringify(r));
+  }
+  ok(r.oddOk && r.oddDiff < 4, 'an odd width draws, live close to exact: ' + JSON.stringify(r));
+  const D = await import('data:text/javascript,' + encodeURIComponent(fs.readFileSync(path.join(__dirname, '..', 'src', 'dof.js'), 'utf8'))); /* import-free module; a data URL avoids Node's module-type warning */
+  let worst = 0;
+  for (let n = 16; n <= 160; n++) for (const round of [1, 0.25]) {
+    const P = D.lensPoints(n, round), mt = (n - 1) / 2;
+    for (const ax of [0, 1]) { const m = P.reduce((s, q) => s + q[ax], 0) / n; let c = 0, va = 0, vb = 0; P.forEach((q, i) => { c += (q[ax] - m) * (i - mt); va += (q[ax] - m) ** 2; vb += (i - mt) ** 2; }); worst = Math.max(worst, Math.abs(c / Math.sqrt(va * vb))); }
+  }
+  ok(worst < 0.12, 'a moment is not tied to a side of the iris (worst correlation ' + worst.toFixed(3) + ')');
   noErrors(p);
 });

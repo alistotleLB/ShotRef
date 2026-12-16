@@ -24,6 +24,7 @@ import { hasFeature } from './features.js';
 import { createAssistantUI } from './assistant-ui.js';
 import { createFindModel } from './find-model.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
+import { createDofKit, lensBlur, lensSamples, lensPoints, fillScale, ANAMORPHIC } from './dof.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
@@ -81,6 +82,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * vw, vh                         canvas size last drawn at: draw
  * depthCache                     depth range for the depth style, per editRev: depthRange
  * plateTex...exportingRender     location photo texture cache: ensurePlate; export frame in progress: renderExportFrame
+ * lensForce, lensLast            tests: exports use the live depth of field pass; views the last exact-lens frame took (lensFrame)
  * drawCount...rebuilds           render stats for tests: draw, requestRender, frame
  * lastNow                        time of the previous animation frame: frame
  * follow                         the editor and top views following the shot camera in play: its speeds, grip, pull ramp, settle clock, the playhead it last saw, the starting distance (depth0), the fetch-back latch (behind), the view's pose and the edit counter as following last left it (pose), the half sizes the speeds are in (half), the climb (climbTo, aimTo, tiltVel, tiltEase, the sight check's job and clock), the jump debt (pay), the camera's place at the last step (lastCam) and the lap's starting framing (v0, v0Pending): followTick, followPlayStart, followStep, followSlide, followClimb, followWork, followJump, followTakeV0, followReset, followDrop, climbReset; depth0, v0 and pay also focusSel, resetEditorCam, frameEditorView, the wheel listener (and frame() for depth0)
@@ -592,7 +594,14 @@ function evalCamRaw(t) {
 function ensureDof() { const c = state.camera; if (!c.dof) c.dof = { on: false, fstop: 2.8, auto: true, strength: 3 }; return c.dof; }
 /* how strong the blur is (1 = a real lens and the look before this setting, 3 = cinematic, 4.5 = dreamy); project.js gives older files 1 */
 const dofStrength = () => { const v = ensureDof().strength; return typeof v === 'number' && v > 0 ? clamp(v, 0.5, 4.5) : 3; };
-function focusDist(cs) { const d = ensureDof(); return d.auto ? Math.max(0.05, dist3(cs.p, cs.tg)) : cs.fd; }
+/* the focus distance as the blur uses it. Auto: for the shot camera, the aim point's depth along renderCam's own axis (as lensNow;
+   renderCam must be prepared for this moment, as every draw does), so the panel, the frustum and Auto-to-Manual agree with the
+   picture under operator lag or Handheld; for any other camera state, the straight distance */
+function focusDist(cs) {
+  const d = ensureDof(); if (!d.auto) return cs.fd;
+  if (cs === camState && !aiPreview) { renderCam.getWorldDirection(_fwd); return Math.max(0.05, _tg.fromArray(cs.tg).sub(renderCam.position).dot(_fwd)); }
+  return Math.max(0.05, dist3(cs.p, cs.tg));
+}
 const subject = () => state.camera.lookAtId ? getObj(state.camera.lookAtId) : null;
 function aimPoint(o, t) {
   const tr = shownObj(o, t), v = views.get(o.id);
@@ -1273,80 +1282,65 @@ const normalMat = new THREE.ShaderMaterial({
 });
 const black = new THREE.Color(0, 0, 0), normalBg = new THREE.Color().setRGB(0.5, 0.5, 1.0, THREE.SRGBColorSpace);
 
-/* ---- depth of field (physical: focal length, f-stop, focus distance, 36 mm sensor) ---- */
-const dofMat = new THREE.ShaderMaterial({
-  uniforms: { tColor: { value: null }, tDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uNear: { value: 0.05 }, uFar: { value: 2000 }, uFocus: { value: 5 }, uK: { value: 0 }, uMax: { value: 30 }, uBgRaw: { value: 0 } },
-  depthTest: false, depthWrite: false,
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-  fragmentShader: `
-    #include <packing>
-    uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uRes;
-    uniform float uNear; uniform float uFar; uniform float uFocus; uniform float uK; uniform float uMax; uniform float uBgRaw;
-    varying vec2 vUv;
-    float vdist(vec2 uv){ float z = texture2D(tDepth, uv).x; return -perspectiveDepthToViewZ(z, uNear, uFar); }
-    float coc(float d){ return min(uMax, uK * abs(d - uFocus) / max(d, 0.001)); }
-    void main(){
-      vec4 c0 = texture2D(tColor, vUv);
-      bool bg = texture2D(tDepth, vUv).x >= 0.99999 && uBgRaw > 0.5;
-      float d0 = vdist(vUv), r0 = bg ? 0.0 : coc(d0);
-      vec3 acc = c0.rgb; float ws = 1.0;
-      if (r0 > 0.6) {
-        /* big blurs read the colour from a smaller (mipmapped) copy, so 80 samples still cover the disc smoothly */
-        float lod = clamp(log2(max(1.0, r0 * 0.11)), 0.0, 3.5);
-        float rot = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        for (int i = 0; i < 80; i++) {
-          float fi = float(i) + 0.5;
-          float r = sqrt(fi / 80.0) * r0;
-          float a = fi * 2.39996323 + rot;
-          vec2 uv = vUv + vec2(cos(a), sin(a)) * r / uRes;
-          vec3 c = texture2D(tColor, uv, lod).rgb;
-          float d = vdist(uv), rs = coc(d);
-          /* nearer samples only count if they are blurry themselves (keeps a sharp subject from smearing, without halos round blurred shapes) */
-          float w = d < d0 ? clamp(max(rs - r + 1.0, rs / max(r, 1.0) * 1.6 - 0.2), 0.0, 1.0) : 1.0;
-          if (d < d0 - 0.25 && rs < 1.5) w = 0.0;
-          acc += c * w; ws += w;
-        }
-      }
-      gl_FragColor = vec4(acc / ws, 1.0);
-      vec3 pre = gl_FragColor.rgb;
-      #include <tonemapping_fragment>
-      if (bg) gl_FragColor.rgb = pre;
-      #include <colorspace_fragment>
-    }`,
-});
-const dofQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), dofMat); dofQuad.frustumCulled = false;
-const dofScene = new THREE.Scene(); dofScene.add(dofQuad);
-const dofCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-const dofTargets = new WeakMap();
-function dofTarget(rd, w, hh) {
-  let rt = dofTargets.get(rd);
-  if (!rt) {
-    rt = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
-    rt.depthTexture = new THREE.DepthTexture(w, hh); rt.depthTexture.type = THREE.UnsignedIntType;
-    dofTargets.set(rd, rt);
-  }
-  if (rt.width !== w || rt.height !== hh) rt.setSize(w, hh);
-  return rt;
-}
+/* ---- depth of field (src/dof.js: a thin lens on a 36 mm sensor; the live two-layer pass and the exact lens for exports) ---- */
+const dofKit = createDofKit(THREE);
+const dofCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); /* the full-frame quads' camera (motion blur) */
 function dofActive() { const d = ensureDof(); return d.on && (state.settings.style === 'shaded' || state.settings.style === 'clay'); }
+/* the lens as drawn now, for a picture pxW x pxH: renderCam must be prepared (prepRenderCam). Auto focus is the aim point's depth
+   along the lens's own axis (as the blur measures it), so operator lag, Handheld or a previewed angle never push it behind the subject */
+const _fwd = new THREE.Vector3(), _tg = new THREE.Vector3();
+function lensNow(pxW, pxH) {
+  const d = ensureDof(), cs = aiPreview ? { ...camState, p: aiPreview.p, tg: aiPreview.tg, f: aiPreview.f, fd: dist3(aiPreview.p, aiPreview.tg) } : camState;
+  let S = cs.fd;
+  if (d.auto) { renderCam.getWorldDirection(_fwd); S = Math.max(0.05, _tg.fromArray(cs.tg).sub(renderCam.position).dot(_fwd)); }
+  return lensBlur({ f: cs.f, N: d.fstop, S, longPx: Math.max(pxW, pxH), strength: dofStrength() });
+}
+const dofOval = () => (ensureDof().anamorphic === true ? ANAMORPHIC : null);
+const dofPassOpts = (style, extra) => ({ near: renderCam.near, far: renderCam.far, bg: plateActive(style), oval: dofOval(), ...extra });
 // renders the shot into the renderer's current viewport (pxW x pxH device pixels)
 function shotPass(rd, pxW, pxH) {
   const style = state.settings.style;
   if (!dofActive()) { withShotStyle(style, () => rd.render(scene, renderCam)); return; }
   pxW = Math.max(2, Math.round(pxW)); pxH = Math.max(2, Math.round(pxH));
-  const rt = dofTarget(rd, pxW, pxH);
+  const rt = dofKit.target(rd, pxW, pxH);
   /* the sky dome is part of this pass and tone-mapped by the post shader like the old gradient background was (the same parity, on purpose) */
   withShotStyle(style, () => { rd.setRenderTarget(rt); rd.clear(); rd.render(scene, renderCam); rd.setRenderTarget(null); });
-  const cs = aiPreview ? { ...camState, p: aiPreview.p, tg: aiPreview.tg, f: aiPreview.f, fd: dist3(aiPreview.p, aiPreview.tg) } : camState; /* a previewed angle focuses on its own aim */
-  const d = ensureDof(), f = cs.f, N = Math.max(0.7, d.fstop), S = focusDist(cs), Smm = Math.max(S * 1000, f * 1.05);
-  const longPx = Math.max(pxW, pxH);
-  const u = dofMat.uniforms;
-  u.tColor.value = rt.texture; u.tDepth.value = rt.depthTexture; u.uRes.value.set(pxW, pxH);
-  u.uNear.value = renderCam.near; u.uFar.value = renderCam.far; u.uFocus.value = S;
-  const sg = dofStrength(); /* blur strength: scales how big the blur discs get (and how far they may grow) */
-  u.uK.value = (f * f) / (N * (Smm - f)) / 36 * longPx * sg; u.uMax.value = Math.min(0.075, 0.025 * Math.max(1, sg * 0.8)) * longPx; u.uBgRaw.value = plateActive(style) ? 1 : 0;
-  rd.render(dofScene, dofCam);
+  dofKit.post(rd, pxW, pxH, lensNow(pxW, pxH), dofPassOpts(style));
 }
+/* the exact lens (exports and pictures, depth of field on, no location photo): the shot drawn from n points across the iris, each a
+   pinhole view moved across the lens and sheared so the focus plane stays where it is, then added in linear light and tone-mapped once.
+   Each view also gets the live pass at fillScale(n) of the blur (the piece of the iris it stands for), which closes the gaps between
+   the views. times: one moment per view (motion blur pairs each moment with its own point on the iris), else the frame's own.
+   renderCam and the scene are at times[0] when this is called; they are left at the last view's moment. */
+function lensReady(r) { /* asked as an export would (a location photo left out of exports does not count) */
+  const k = exportingRender; exportingRender = true;
+  try { ensurePlate(); return dofActive() && !plateActive(state.settings.style) && !lensForce && blurForce !== 'incomplete' && dofKit.canSum(r); } finally { exportingRender = k; }
+}
+let lensForce = false; /* tests: true draws exports with the live pass, to compare */
+function lensFrame(r, t, w, hh, still, fps) {
+  const style = state.settings.style;
+  let L = lensNow(w, hh);
+  const n = Math.max(lensSamples(L.k, still), fps ? BLUR_N : 0), pts = lensPoints(n, L.round, dofOval());
+  const times = fps ? blurTimes(t, fps, n) : null, keepAuto = r.shadowMap.autoUpdate, rt = dofKit.target(r, w, hh), P = new THREE.Vector3();
+  let cur = t;
+  dofKit.accBegin(r, w, hh);
+  try {
+    for (let k = 0; k < n; k++) {
+      const tk = times ? times[k] : t;
+      if (tk !== cur) { applyAll(tk); prepRenderCam(tk); placeSun(); L = lensNow(w, hh); cur = tk; r.shadowMap.needsUpdate = true; }
+      r.shadowMap.autoUpdate = k === 0 || r.shadowMap.needsUpdate; /* the same moment: the sun's shadows are already drawn */
+      const ox = pts[k][0] * L.aperture, oy = pts[k][1] * L.aperture, pm = renderCam.projectionMatrix.elements;
+      P.copy(renderCam.position); renderCam.translateX(ox); renderCam.translateY(oy); renderCam.updateMatrixWorld(true);
+      pm[8] -= pm[0] * ox / L.S; pm[9] -= pm[5] * oy / L.S; renderCam.projectionMatrixInverse.copy(renderCam.projectionMatrix).invert();
+      try { withShotStyle(style, () => { r.setRenderTarget(rt); r.clear(); r.render(scene, renderCam); r.setRenderTarget(null); }); }
+      finally { renderCam.position.copy(P); renderCam.updateMatrixWorld(true); renderCam.updateProjectionMatrix(); }
+      dofKit.post(r, w, hh, L, dofPassOpts(style, { scale: fillScale(n), weight: 1 / n }));
+    }
+  } finally { r.shadowMap.autoUpdate = keepAuto; r.setRenderTarget(null); }
+  dofKit.accEnd(r, w, hh);
+  lensLast = n;
+}
+let lensLast = 0; /* tests: how many views the last export frame took (0: the live pass) */
 
 /* ============================== object builders ============================== */
 function M(color, o = {}) { return new THREE.MeshStandardMaterial({ color, roughness: o.r ?? 0.72, metalness: o.m ?? 0, flatShading: !!o.flat, emissive: o.e || 0x000000, emissiveIntensity: o.ei ?? 1 }); }
@@ -3370,7 +3364,7 @@ function depthRange() {
 }
 /* ---- location photo (background plate) ---- */
 let plateTex = null, plateKey = null, plateURL = null, plateBusy = null, exportingRender = false;
-const shadowMat = new THREE.ShadowMaterial({ opacity: 0.38 });
+const shadowMat = new THREE.ShadowMaterial({ opacity: 0.38, depthWrite: false }); /* no depth: the location photo under it stays the photo for depth of field (never blurred or tone-mapped) */
 function plateAsset() { const pl = state.plate; return pl && assets[pl.asset] ? assets[pl.asset] : null; }
 // Decodes an image without object URLs (they can be blocked inside sandboxed viewers) and scales it down.
 async function decodeToCanvas(blob, maxSide = 2560) {
@@ -5203,8 +5197,9 @@ function propsCamera(p) {
         h('div', { class: 'chips' }, fstops.map(n => h('button', { class: Math.abs(dof.fstop - n) < 0.05 ? 'on' : '', onclick: () => { dof.fstop = n; changed(true, true); } }, 'f/' + n))),
         slider('Strength', dofStrength, (v, cm) => { dof.strength = v; changed(cm); }, { min: 1, max: 4.5, step: 0.1, fmt: v => v.toFixed(1) + '×' }),
         h('div', { class: 'chips' }, [[1, 'Real lens'], [2, 'Soft'], [3, 'Cinematic'], [4.5, 'Dreamy']].map(([n, l]) => h('button', { class: Math.abs(dofStrength() - n) < 0.05 ? 'on' : '', title: 'Blur strength ' + n + '×', onclick: () => { dof.strength = n; changed(true, true); } }, l))),
+        simple ? null : check('Anamorphic look (oval blur)', () => dof.anamorphic === true, v => { dof.anamorphic = v; changed(true, true); }),
         selectRow('Focus', [['auto', 'Auto: on the subject / aim point'], ['manual', still ? 'Manual distance' : 'Manual distance (for focus pulls)']], () => dof.auto ? 'auto' : 'manual', v => {
-          const cur = focusDist(camState); dof.auto = v === 'auto';
+          prepRenderCam(T); const cur = focusDist(camState); dof.auto = v === 'auto';
           if (!dof.auto) writeCam({ fd: cur }, true); else changed(true, true);
         }),
         dof.auto ? (() => { const sp = h('span', { class: 'note', style: 'margin:0' }); live.push(() => { sp.textContent = focusDist(camState).toFixed(2) + ' m (auto)'; }); return h('div', { class: 'row' }, h('label', null, 'Distance'), sp); })() : slider('Distance', () => camState.fd, (v, cm) => writeCam({ fd: v }, cm), { min: 0.2, max: 60, step: 0.05, fmt: v => v.toFixed(2) + ' m' }),
@@ -5481,7 +5476,10 @@ function renderTimeline() {
   for (const o of state.objects) if (o.keys.length || o.acts || selected === o.id) rows.append(mk(o.id, o.name, o.keys, false));
   $$('#tlRows .lab svg').forEach(s => { s.style.width = '14px'; s.style.stroke = 'currentColor'; s.style.fill = 'none'; s.style.strokeWidth = '1.6'; });
   refocusRow(rows, fid);
+  syncTlFade();
 }
+/* the fade at the bottom of the tracks shows only while rows are hidden below (the 12 px under the last row is not a row) */
+function syncTlFade() { const b = $('#tlBody'), tl = $('#tl'); tl.classList.toggle('more', !tl.classList.contains('closed') && b.scrollHeight - b.scrollTop - b.clientHeight > 13); }
 function timeFromX(clientX, laneEl) { const r = laneEl.getBoundingClientRect(); return clamp((clientX - r.left) / r.width, 0, 1) * lastT(); }
 function scrubOn(laneEl, ruler = false) {
   laneEl.addEventListener('pointerdown', e => {
@@ -5781,7 +5779,7 @@ function tickUI() {
     putStyle($('#pipFrame'), 'pointerEvents', rec ? 'none' : ''); } /* while recording a press there steers the camera, never switches the view */
   if (steersCam()) {
     putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop and keep · <kbd>Esc</kbd>: discard' : 'Get ready…')
-      : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + (getObj(selected) ? ' · Shift-drag: move it' : ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly')); /* an item picked in the picture: how to move it */ /* on a mount spot a drag turns the camera in place (see camControls 'start') */
+      : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + (getObj(selected) ? ' · Shift-drag: move it' : ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly' + (vpEl.clientWidth * (splitOn() ? 0.5 : 1) >= 680 ? ' · Middle-click: focus' : ''))); /* the focus tip only where the line has room (Help and the menu say it too) */ /* an item picked in the picture: how to move it */ /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || pathMode ? pathMode ? 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
@@ -5823,7 +5821,7 @@ let tracksMode = null, tracksAuto = false;
 let keySel = [];
 const anyKeys = () => state.camera.keys.length > 0 || state.objects.some(o => o.keys.length > 0 || actList(o));
 const tracksOpen = () => tracksMode ? tracksMode === 'open' : tracksAuto;
-function syncTracks() { const open = tracksOpen(); if (!open) clearKeySel(); /* keys that can't be seen are not picked */ $('#tl').classList.toggle('closed', !open); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
+function syncTracks() { const open = tracksOpen(); if (!open) clearKeySel(); /* keys that can't be seen are not picked */ $('#tl').classList.toggle('closed', !open); syncTlFade(); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
 /* the undo and redo buttons say which step they would undo or redo (worked out only when the history changes) */
 let ttKey = null;
 function undoTitles() {
@@ -5982,7 +5980,7 @@ function addCamPoint(t) {
 function makeCameraStatic() {
   const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared', null, 'info', undoAct());
 }
-/* focus the lens on a world point (double-click, or the menu): depth of field on, auto off, keyed if the camera already has keys */
+/* focus the lens on a world point (middle-click, or the menu): depth of field on, auto off, keyed if the camera already has keys */
 function focusLensAt(pt, name) {
   prepRenderCam(T);
   const fwd = new THREE.Vector3(); renderCam.getWorldDirection(fwd);
@@ -5991,7 +5989,7 @@ function focusLensAt(pt, name) {
   const dof = ensureDof(), wasOff = !dof.on, keyed = state.camera.keys.length > 0;
   dof.on = true; dof.auto = false;
   writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
-  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: double-click something else later in the shot to pull focus` : ''), 4200);
+  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: middle-click something else later in the shot to pull focus` : ''), 4200);
 }
 /* the user's way to mount (the panel and the right-click menu), one undo step: the camera goes onto the item's spot (mountSpotFor,
    scaled with the item at the playhead), level and looking straight ahead, on that spot's lens; its own move, subject and follow are
@@ -6088,7 +6086,7 @@ function ctxItems(hit, floor) {
       if (par) items.push({ label: 'Detach from ' + par.name, fn: () => attachObj(o, null) });
       else if (under) items.push({ label: 'Attach to ' + under.name + ' (rides with it)', fn: () => attachObj(o, under.id) });
     }
-    items.push({ label: 'Pull focus here', key: 'double-click', fn: () => focusLensAt(new THREE.Vector3().fromArray(aimPoint(o, T)), o.name) }, '-');
+    items.push({ label: 'Pull focus here', key: 'middle-click', fn: () => focusLensAt(new THREE.Vector3().fromArray(aimPoint(o, T)), o.name) }, '-');
     const kit = kitOf(o);
     if (kit && !kitInLibrary(kit)) items.push({ label: 'Add this to the main objects library', fn: () => addKitToLibrary(kit) }, '-');
     if (o.grp) items.push({ label: 'Ungroup', fn: ungroupSel, key: 'Ctrl Shift G' });
@@ -7045,7 +7043,7 @@ function setSimple(v) {
 
 /* ============================== commands ============================== */
 let focusPick = false;
-let focusPicks = 0; /* how many times the lens was focused on something (double-click, the menu, a pick): the hands-on tour waits for a new one */
+let focusPicks = 0; /* how many times the lens was focused on something (middle-click, the menu, a pick): the hands-on tour waits for a new one */
 function startFocusPick() {
   ensureDof().on = true;
   if (view !== 'camera' && !splitOn()) setView('camera');
@@ -8154,7 +8152,7 @@ function writePrompt() {
     const what = ld.text.replace(/\.$/, '').replace(/^Shot(?= of|,)/, 'a new angle').replace(/^[A-Z]/, m => (/^[AEIOU]/.test(m) ? 'an ' : 'a ') + m.toLowerCase());
     out.push(`At ${sc.t0.toFixed(1)} s it cuts to ${what}` + (mw.still ? ', held still.' : `; the camera ${mw.w}.`));
   });
-  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
+  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur' : '') + (ensureDof().anamorphic === true ? ', anamorphic oval bokeh.' : '.'));
   /* two people standing in the same third are one sentence that says who is on the left (UX 1.13):
      "A man in a blue top and a woman in a red top stand near the centre of frame, the man on the left." */
   const standers = new Map(), paired = new Map();
@@ -8225,7 +8223,7 @@ function writePrompt() {
 function writeStillPrompt(t) {
   const st = state.settings, out = [], lead = shotLead(t);
   out.push(lead.text);
-  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur.' : '.'));
+  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur' : '') + (ensureDof().anamorphic === true ? ', anamorphic oval bokeh.' : '.'));
   for (const o of state.objects) {
     if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
     const a = frameOf(bodyPoint(o, t), t);
@@ -8368,7 +8366,7 @@ async function buildFramePack() {
   try {
     const r = getExportRenderer(w, hh);
     for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
-      renderExportFrame(r, t, w, hh);
+      renderExportFrame(r, t, w, hh, { lens: 'still' });
       if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
       const blob = await canvasBlob(r.domElement);
       if (!blob) throw new Error('no frame');
@@ -9310,7 +9308,7 @@ function propsExportStill(p) {
 /* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
 async function picRender(f) {
   if (!(await prepPic(f))) return null;
-  const r = withPic(f, () => { const { w, h: hh } = exportSize(), rr = getExportRenderer(w, hh); renderExportFrame(rr, f.t, w, hh); return { w, h: hh, blobP: canvasBlob(rr.domElement) }; });
+  const r = withPic(f, () => { const { w, h: hh } = exportSize(), rr = getExportRenderer(w, hh); renderExportFrame(rr, f.t, w, hh, { lens: 'still' }); return { w, h: hh, blobP: exLost(rr) ? Promise.resolve(null) : canvasBlob(rr.domElement) }; });
   if (!r) return null;
   const blob = await r.blobP;
   return blob ? { blob, w: r.w, h: r.h } : null;
@@ -9425,7 +9423,7 @@ function releaseExportMemory() {
   exReleaseTimer = null;
   if (!exRenderer) return;
   if (exporting) { exReleaseTimer = setTimeout(releaseExportMemory, 3000); return; }
-  const rt = dofTargets.get(exRenderer); if (rt) { rt.dispose(); dofTargets.delete(exRenderer); }
+  dofKit.release(exRenderer);
   exRenderer.setSize(2, 2, false);
 }
 /* true once the export renderer's graphics context was lost, even if the browser has already restored it: three.js lost everything it had
@@ -9444,13 +9442,14 @@ function getExportRenderer(w, hh) {
   exRenderer.setSize(w, hh, false);
   return exRenderer;
 }
-function renderExportFrame(r, t, w, hh) {
+/* o.lens: 'still' or 'video' draws depth of field with the exact lens (lensFrame) where it can; o.fps adds motion blur to it */
+function renderExportFrame(r, t, w, hh, o = {}) {
   const pv = aiPreview; if (!aiAngleDraw) aiPreview = null; /* a pointed-at angle is never in an export, a picture or a copied frame */
   try {
     applyAll(t); prepRenderCam(t); placeSun();
     r.setViewport(0, 0, w, hh); r.setScissorTest(false);
     exportingRender = true;
-    try { shotPass(r, w, hh); } finally { exportingRender = false; }
+    try { if (o.lens && lensReady(r)) lensFrame(r, t, w, hh, o.lens === 'still', o.fps); else { shotPass(r, w, hh); lensLast = 0; } } finally { exportingRender = false; }
   } finally { aiPreview = pv; }
 }
 /* ---- motion blur (settings.motionBlur; the offline MP4 and Every shot only): a frame is the average of BLUR_N full draws spread evenly over
@@ -9462,7 +9461,7 @@ function renderExportFrame(r, t, w, hh) {
    context. Stills, the frame pack, the contact sheet and the real-time WebM fallback never use it. */
 const BLUR_N = 16, BLUR_SHUTTER = 0.5;
 /* (a moment never reaches across a cut inside the shot: the frame right after a cut is that angle only, sharp where the shutter would open before it) */
-const blurTimes = (t, fps) => { const end = lastT(), cuts = cutTimes(); return Array.from({ length: BLUR_N }, (_, k) => { let u = clamp(t + ((k + 0.5) / BLUR_N - 0.5) * BLUR_SHUTTER / fps, 0, end); for (const ct of cuts) { if (t >= ct - 1e-9 && u < ct) u = ct; else if (t < ct - 1e-9 && u >= ct) u = ct - 1e-6; } return u; }); };
+const blurTimes = (t, fps, n = BLUR_N) => { const end = lastT(), cuts = cutTimes(); return Array.from({ length: n }, (_, k) => { let u = clamp(t + ((k + 0.5) / n - 0.5) * BLUR_SHUTTER / fps, 0, end); for (const ct of cuts) { if (t >= ct - 1e-9 && u < ct) u = ct; else if (t < ct - 1e-9 && u >= ct) u = ct - 1e-6; } return u; }); };
 const SRGB_GLSL = `
   vec3 toLin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
   vec3 toSrgb(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }`;
@@ -9481,17 +9480,20 @@ function makeBlur(r, w, hh) {
   const ext = r.extensions;
   let gpu = blurForce !== 'cpu' && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'));
   const nearest = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
-  let acc = null, fb = null, sum = null, px = null, out = null, tex = null, live = true;
-  if (gpu) {
-    acc = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, depthBuffer: false, ...nearest });
-    /* the extension alone is not trusted: a driver may still refuse a half-float target, which would give black frames. Bind it once and
-       ask; if it is not complete, take the CPU path. blurForce 'incomplete' (tests) acts as such a driver. */
-    const gl = r.getContext(), keep = r.getRenderTarget(); let whole = false;
-    try { r.setRenderTarget(acc); whole = blurForce !== 'incomplete' && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; } catch (e) { whole = false; } finally { r.setRenderTarget(keep); }
-    if (whole) fb = new THREE.FramebufferTexture(w, hh);
-    else { try { acc.dispose(); } catch (e) { } acc = null; gpu = false; }
-  }
-  if (!gpu) { sum = new Float32Array(w * hh * 3); px = new Uint8Array(w * hh * 4); out = new Uint8Array(w * hh * 4); tex = new THREE.DataTexture(out, w, hh); Object.assign(tex, nearest); }
+  let acc = null, fb = null, sum = null, px = null, out = null, tex = null, live = true, made = false;
+  /* the buffers are made at the first frame that needs them (a frame the exact lens draws needs none) */
+  const make = () => { if (made) return; made = true;
+    if (gpu) {
+      acc = new THREE.WebGLRenderTarget(w, hh, { type: THREE.HalfFloatType, depthBuffer: false, ...nearest });
+      /* the extension alone is not trusted: a driver may still refuse a half-float target, which would give black frames. Bind it once and
+         ask; if it is not complete, take the CPU path. blurForce 'incomplete' (tests) acts as such a driver. */
+      const gl = r.getContext(), keep = r.getRenderTarget(); let whole = false;
+      try { r.setRenderTarget(acc); whole = blurForce !== 'incomplete' && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; } catch (e) { whole = false; } finally { r.setRenderTarget(keep); }
+      if (whole) fb = new THREE.FramebufferTexture(w, hh);
+      else { try { acc.dispose(); } catch (e) { } acc = null; gpu = false; }
+    }
+    if (!gpu) { sum = new Float32Array(w * hh * 3); px = new Uint8Array(w * hh * 4); out = new Uint8Array(w * hh * 4); tex = new THREE.DataTexture(out, w, hh); Object.assign(tex, nearest); }
+  };
   blurLive++;
   const show = (t, raw) => {
     try { blurOutMat.uniforms.tAcc.value = t; blurOutMat.uniforms.uRaw.value = raw; blurQuad.material = blurOutMat; r.setRenderTarget(null); r.setViewport(0, 0, w, hh); r.render(blurScene, dofCam); }
@@ -9499,6 +9501,10 @@ function makeBlur(r, w, hh) {
   };
   return {
     frame(t, fps) {
+      /* depth of field on: the exact lens takes the moments too (each view its own moment and its own point on the iris), added in
+         linear light before tone mapping, so highlights keep their strength */
+      if (lensReady(r)) { renderExportFrame(r, t, w, hh, { lens: 'video', fps }); blurLast = 'lens'; return; }
+      make();
       const times = blurTimes(t, fps);
       if (gpu) {
         const keepC = r.getClearColor(new THREE.Color()), keepA = r.getClearAlpha(), keepAuto = r.autoClear;
@@ -9551,7 +9557,7 @@ async function exportPNG(t, label) {
   let blob = null;
   try {
     const r = getExportRenderer(w, hh);
-    renderExportFrame(r, t, w, hh);
+    renderExportFrame(r, t, w, hh, { lens: 'still' });
     if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
     blob = await canvasBlob(r.domElement);
   } catch (e) { console.error(e); }
@@ -9563,8 +9569,8 @@ async function exportPNG(t, label) {
 /* ---- copy the current camera frame to the clipboard ---- */
 function renderFrameBlob(t) {
   const { w, h: hh } = exportSize(), r = getExportRenderer(w, hh);
-  renderExportFrame(r, t, w, hh);
-  const p = canvasBlob(r.domElement);
+  renderExportFrame(r, t, w, hh, { lens: 'still' });
+  const p = exLost(r) ? Promise.resolve(null) : canvasBlob(r.domElement); /* a graphics reset would give a black frame */
   applyAll(T);
   return p;
 }
@@ -9689,7 +9695,7 @@ async function exportVideo(opts = {}) {
       for (let i = 0; i < N; i++) {
         if (exCancel) break; if (encErr) { encErr.mp4 = true; throw encErr; }
         lostCheck(r);
-        if (blur) blur.frame(i / fps, fps); else renderExportFrame(r, i / fps, w, hh);
+        if (blur) blur.frame(i / fps, fps); else renderExportFrame(r, i / fps, w, hh, { lens: 'video' });
         lostCheck(r); /* a reset during this frame's draw: never encode a black frame */
         vf = new VideoFrame(r.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
         enc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); vf = null;
@@ -12551,11 +12557,20 @@ function wire() {
   });
   canvas.addEventListener('dblclick', e => {
     setPane(paneOf(e));
-    if (pathMode) { finishPath(); return; }
-    if (placing || rec || focusPick) return;
+    if (pathMode) finishPath();
+  });
+  /* a middle click (press and release in place; a middle drag still dollies) focuses the lens on what is under it. It selects
+     nothing, so the panel stays where it is (Ali, 2026-12-16: a double-click's first click opened the item's panel) */
+  let mdown = null;
+  canvas.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }); /* no browser auto-scroll cursor */
+  canvas.addEventListener('pointerdown', e => { mdown = e.button === 1 ? { x: e.clientX, y: e.clientY } : null; });
+  canvas.addEventListener('pointerup', e => {
+    if (e.button !== 1 || !mdown) return;
+    const moved = Math.hypot(e.clientX - mdown.x, e.clientY - mdown.y) > 4; mdown = null;
+    if (moved || placing || pathMode || rec || focusPick) return;
     const rc = rayFromEvent(e); if (!rc) return;
     const hit = pickAt(rc), o = hit && getObj(hit.id);
-    if (o && o.type !== 'mark') focusLensAt(hit.point.clone(), o.name); /* F still zooms the view to the selection */
+    if (o && o.type !== 'mark') focusLensAt(hit.point.clone(), o.name);
   });
   /* right-click opens the page's own menu (never the native one); a right-drag is a pan and opens nothing */
   canvas.addEventListener('contextmenu', e => {
@@ -12683,7 +12698,8 @@ function wire() {
     if (flyKeys.delete(k) && ![...flyKeys].some(x => x !== 'shift')) { flyKeys.clear(); if (!rec) { pilotActive = false; changed(true); } }
   });
   window.addEventListener('blur', () => { if (flyKeys.size) { flyKeys.clear(); if (!rec) { pilotActive = false; changed(true); } } });
-  new ResizeObserver(() => { uiDirty = true; }).observe($('#tlBody'));
+  new ResizeObserver(() => { uiDirty = true; syncTlFade(); }).observe($('#tlBody'));
+  $('#tlBody').addEventListener('scroll', syncTlFade, { passive: true });
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup']) window.addEventListener(ev, pokeRender, { capture: true, passive: true });
 }
 
@@ -12821,7 +12837,7 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+  window.__shotref = { dofLens: { force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
     marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
       const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },
@@ -12829,7 +12845,7 @@ async function boot() {
     /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
-    takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, !!dofTargets.get(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
+    takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, dofKit.has(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
@@ -12869,7 +12885,7 @@ async function boot() {
     },
     sunInfo: () => ({ castShadow: sun.castShadow, radius: sun.shadow.radius, intensity: sun.intensity, color: '#' + sun.color.getHexString(), gizmo: { visible: sunGrp.visible, pos: sunGrp.position.toArray() } }),
     blurInfo: () => ({ path: blurLast, live: blurLive }), blurPath: force => { blurForce = force; },
-    shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
+    shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh, { lens: o.lens }); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
     addPerson, sitPerson, standPerson, switchKind, setVehicleKind, vehicleKind, seatsOf, seatSpot, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },

@@ -190,7 +190,20 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); o.base.p = [-3, 0, 6]; S.changed(true, true); S.mountCamera(o.id); S.select('camera', 'single'); S.setView('camera'); const c = S.evalCam(S.T); S.writeCam({ p: [c.p[0] + 1.2, c.p[1] + 0.3, c.p[2] + 1.8] }, true); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await p.waitForTimeout(300);
   } },
+  /* the bottom of the timeline, cut to the footer (crop): every row shown ends with room under the last; more rows than fit fade out */
+  { name: '37-tracks-end', note: 'two keyed people, tracks open: the list ends with room under the last row, no fade', crop: '#tl', run: async p => { await tracksWith(p, 2); } },
+  { name: '38-tracks-more', note: 'nine keyed people, tracks open: rows hidden below fade out (scroll for more)', crop: '#tl', run: async p => { await tracksWith(p, 9); } },
 ];
+async function tracksWith(p, n) {
+  await p.evaluate(n => {
+    const S = window.__shotref, st = S.state; st.objects.length = 0; S.changed(true, true);
+    for (let i = 0; i < n; i++) S.addPerson(i % 2 ? 'woman' : 'man', false, [i * 1.2 - n * 0.6, 0, 0]);
+    for (const o of st.objects) o.keys = [{ t: 0, p: o.base.p.slice(), r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [o.base.p[0], 0, 2], r: [0, 0, 0], s: [1, 1, 1] }];
+    S.changed(true, true); S.goStep('frame'); S.setT(2); S.select('camera', 'single');
+  }, n);
+  await p.waitForTimeout(300);
+  if (!(await p.textContent('#bTracks')).includes('▾')) await p.click('#bTracks');
+}
 
 async function main() {
   if (!fs.existsSync(HTML)) { console.error('dist/ShotRef.html is missing. Run: npm run build'); process.exit(2); }
@@ -219,7 +232,7 @@ async function main() {
       await s.run(p);
       await p.waitForTimeout(700); /* panels rebuild and the scene redraws on the next frames */
       const file = path.join(OUT, s.name + '.png');
-      await p.screenshot({ path: file });
+      await p.screenshot({ path: file, ...(s.crop ? { clip: await p.locator(s.crop).boundingBox() } : {}) });
       console.log((errors.length ? 'ERRORS ' : 'OK     ') + s.name + '  (' + s.note + ')');
       for (const e of errors) console.log('         ' + e.split('\n')[0]);
       if (errors.length) bad++;

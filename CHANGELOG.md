@@ -2,6 +2,18 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased
+
+### Depth of field, rebuilt (2026-12-16)
+- What's new (proposed): "Depth of field looks like a real lens: no glow round sharp subjects, blurred foregrounds melt away, and exports draw the blur through the lens itself."
+- `src/dof.js`: the blur size is a real lens's (the old shader used the diameter as the radius, so every strength blurred twice as much; old projects open with the new look, Ali's choice). The live view is a two-layer pass (background and foreground), so a sharp subject no longer glows into the blur behind it and a blurred foreground spreads past its outline. Pictures, Copy frame, the frame pack and video exports draw the shot from many points across the lens and add them (the exact lens), together with motion blur when it is on. 9-blade iris; Advanced mode adds "Anamorphic look (oval blur)" (`camera.dof.anamorphic`, a new field: older builds ignore it). Auto focus measures along the lens's axis.
+- Reviewed by Astra 6.3 (high) before and after building (Ali's request); its 12 findings fixed (a dilate that could stall the graphics card, a real check that half-float colour can be added, the location photo under the shadow catcher, thin foreground railings, the far layer's upsample, odd sizes, the moment/iris link, the focus readout, graphics-reset checks, motion blur's buffers made only when needed, and the checks now measure the drawn blur). 6 new web checks.
+
+### Middle-click pulls focus; the timeline ends cleanly (2026-12-16)
+- What's new (proposed): "Middle-click anything to pull focus onto it: the panel stays where it is."
+- A middle-click (press and release in place) focuses the lens and selects nothing; a middle drag still dollies; double-click no longer focuses (its first click opened the item's panel). Menu, Help, hint, tour and toast say middle-click; trackpads use right-click, Pull focus here.
+- The tracks end with 12 px of room under the last row (the list looked cut off at the window's edge); with more rows than fit, half of the next row shows under a soft fade (`#tl.more`, `syncTlFade`). Visual screens 37 and 38.
+
 ## 1.14.0 (2026-12-15)
 
 What's new: Find a model; Vehicles and bikes; Move from the camera view; Longer roads; General performance and stability improvements. Plus the 2026-12-15 review: 26 findings and 13 more in the fixes, all fixed (docs/audits/2026-12-15-review-since-1.13.md); desktop checks open visible windows.

@@ -19,7 +19,7 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 
 ## Testing
 
-- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: about 760 checks. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
+- `npm test` runs `test/smoke.cjs`: headless Edge or Chrome (playwright-core) against the built `dist/ShotRef.html`: about 940 checks. It also serves the page as `app.html` under a strict claude.ai-like content security policy.
 - Checks run side by side, each in its own browser context (`--workers <n>` or `SHOTREF_WORKERS`; default half the processor cores, at most 4; `--workers 1` runs them one at a time, as before, about 28 minutes). Checks marked `{ serial: true }` run after the rest, one at a time. Mark a check serial when it measures speed, frame counts or timing, or fails only when the machine is busy; never loosen it to make it pass side by side.
 - Every run writes the names of the checks that failed to `test/.last-failed.json` (not committed). `node test/smoke.cjs --failed` runs only those (a name that no longer matches a check, after a rename, is listed and the run is not a pass).
 - **When to run what** (a full run costs Ali's PC about half an hour):
@@ -61,7 +61,7 @@ Files:
 - `src/project.js`: pure. `normalizeProject(raw, defaults)` is the **only loader** for project files and autosaves (checks, repairs, fills in). `describeChange()` names an undo step. `FORMAT_VERSION` is 2.
 - `src/platform.js`: where the app runs (`web`, `claude`, `desktop`) and the file and unsaved state: `platform.kind`, `setCurrent`, `setDirty`, `saveBlob`, `pickFile`.
 - `src/kits.js` (custom model recipes), `src/features.js` (`hasFeature`: the one gate for the AI assistant, later Pro), `src/ai/` (the assistant: `tools.js`, `engine.js`, `agent.js`, `prompt.js`, `models.js` the model list; its API key and requests live only in `electron/ai.cjs`, the page never touches the network), `src/assistant-ui.js` (its chat popup, desktop only).
-- `src/keys.js` (keyframe maths), `src/gait.js` (walk and run), `src/motion.js` (Natural motion, operator lag, dashcam ride), `src/follow.js` (build views following the camera in play), `src/sky.js` (clouds and sky dome), `src/tour.js` (tour engine), `src/tour-copy.js` (every tour word; change wording there only). All but `tour-copy.js` are pure or import-free.
+- `src/keys.js` (keyframe maths), `src/gait.js` (walk and run), `src/motion.js` (Natural motion, operator lag, dashcam ride), `src/follow.js` (build views following the camera in play), `src/sky.js` (clouds and sky dome), `src/dof.js` (depth of field: lens maths, the live two-layer pass, the exact lens for exports), `src/tour.js` (tour engine), `src/tour-copy.js` (every tour word; change wording there only). All but `tour-copy.js` are pure or import-free.
 
 State and files:
 
@@ -75,7 +75,7 @@ Rules:
 - **Playhead:** `setTime(t)` (or `setTime(t, false)` many times a second), never assign `T`.
 - **Transforms:** `writeObj()` and `writeCam()` auto-key (a key at the playhead if the item has keys, else the base pose) and convert world space to the parent's or the mount's.
 - **Selection:** always `select(id, mode)` and `sanitizeSel()`.
-- **Shot renders** always go through `withShotStyle()`; `shotPass()` adds depth of field.
+- **Shot renders** always go through `withShotStyle()`; `shotPass()` adds depth of field (live). Exports and pictures pass `{ lens }` to `renderExportFrame` for the exact lens; thumbnails and AI pictures don't.
 - **Panels:** build with `numField`, `slider`, `selectRow`, `check`, `sec`; notes go in `p.note`. One home per control.
 - **Names are text, never markup:** anything from a project file (item, shot, take, group or project names) goes into the page with `textContent` or `h()`; inside `putHTML` or an `html:` field wrap it in `esc()`. A name once ran as page code in the camera info line.
 - **Messages:** `toast(msg, ms, kind)` with `'info'`, `'ok'` or `'bad'`. Buttons take `data-tip` or `title`, never both.
