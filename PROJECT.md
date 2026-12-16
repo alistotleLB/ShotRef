@@ -6,24 +6,17 @@ Read this before doing anything. Claude updates it at the end of every session.
 A "very dumbed-down Blender" in one offline HTML file: block people and props, move the camera, export reference clips and frames for AI video models.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   1.14.0 RELEASED 2026-12-15 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.14.0): Find a model, the assistant's find_model,
-         Vehicle kinds and bikes, building and framing helpers, ux-1.13 fixes, the 2026-12-15 review fixes. claude.ai page republished (1.14.0 build).
+Works:   1.15.0 RELEASED 2026-12-16 (https://github.com/alistotleLB/ShotRef/releases/tag/v1.15.0): part colours for imported models, depth of field
+         rebuilt (real lens blur, exact lens in exports, Anamorphic in Advanced), middle-click pulls focus, timeline ends cleanly. claude.ai page republished (1.15.0).
 Key:     Poly Pizza key in git-ignored electron/polypizza-key.txt (Ali's account); a release build must have it (release skill checks). Never commit it.
-Tests:   2026-12-15 on e9adf40 (all review fixes): npm test 931/934, then the 3 fixed or passed alone (one flaky groups check, two checks fixed in e9adf40);
-         test:desktop 101/101 with VISIBLE windows (the quiet switch is off by default now; the two window-position checks that failed hidden pass).
-Not tested: an installed 1.13.0 offering 1.14.0 (feed checked: latest.yml says 1.14.0); Find a model in an installed build; the assistant choosing find_model on its own in a real (paid) answer.
+Tests:   2026-12-16 on 819f951: npm test 944/945 ('motion blur: stills stay sharp' frame pack, flaky: 2 fails in ~30 runs, 25 passes in a row after;
+         the check now names the frame that differs); test:desktop 102/102 with windows opening BEHIND Ali's (SHOTREF_TEST_BEHIND=1, 5458dc1).
+Not tested: an installed 1.14.0 offering 1.15.0 (feed checked: latest.yml says 1.15.0); part colours on Ali's own models.
 Careful: never start ShotRef with its normal settings folder from inside the Claude app (its terminal, or Claude Code): Windows gives it a private copy of AppData.
-Open:    What's new lines for Find a model, the assistant's models and the other session's round are proposed in CHANGELOG.md ("Next"), not approved.
-         README needs Find a model (line + screenshot) at release. From 1.13: two PROVISIONAL messages in src/main.js; About's licence list lacks @anthropic-ai/sdk.
-Merged:  2026-12-15 ux-1.13 (3e79062, the four Sol findings left for Ali) into main (548c1aa); desktop 96/96, recent/export/close/save smoke 148/148.
-Review:  2026-12-15 Astra high + Sol high + Fable medium of everything since 1.13.0: 26 findings, all fixed (three helpers, merged), then Sol high
-         reviewed the fixes: 19 more, 13 fixed in round 2, 6 left as known limits. docs/audits/2026-12-15-review-since-1.13.md.
+         Close any `npm run desktop` window before `npm ci` (it locks electron/dist). npm now blocks install scripts: run node node_modules/electron/install.js after npm ci.
+Open:    From 1.13: two PROVISIONAL messages in src/main.js; About's licence list lacks @anthropic-ai/sdk. The flaky frame-pack check: find which frame differs.
 Known:   Walking feet slide slightly at heel strike. Phantom "the person changed the scene" notes after a look (agent.js watch(s0)), not fixed.
-Since:   2026-12-16 (unreleased, on main as 3dfae3b): depth of field rebuilt (src/dof.js: real lens size, two-layer live blur, exact lens for
-         exports, 9-blade iris, Anamorphic in Advanced; Astra high review, 12 findings fixed); middle-click pulls focus (double-click no longer);
-         timeline ends with room under the last row. npm test 938/940, the 2 fixed and passed alone; test:desktop not run (nothing desktop-side).
-Since+:  2026-12-16 part colours for imported models (src/paint.js, opts.paint, Colours section, Pick on model); 5 web checks.
-Next:    Ali tries part colours on his own Poly Pizza models; Ali tries the new blur and middle-click; What's new lines proposed in CHANGELOG.md (Unreleased). Ali installs 1.14.0 and tries Find a model.
+Next:    Ali installs 1.15.0 from the update offer, checks What's new, tries part colours on his own Poly Pizza models and the new blur and middle-click.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -345,3 +338,4 @@ NEXT      Ali tries Find a model and the assistant with a horse or a helicopter;
 - 2026-12-15 Find a model (Poly Pizza; layout C of three Astra mockups) and the assistant's find_model. Real API checked with Ali's key ("office chair" 286 results; a horse placed 1.6 m tall). Committed 39326f6 (only this session's hunks; the shared tree also held another session's round) and b9bb401 (built in a separate worktree, rebased on the vehicles merge, fast-forwarded). Checks: test:desktop 94/94 on 39326f6 alone; then the other session ran npm test 919/919 on 9c3fc86 and the related checks plus test:desktop 95/95 on 838fd48.
 - 2026-12-15 Building and framing helpers (321fdeb: preview resize to a quarter of the view, preview right-click aspect, Shift-drag in the camera view, Placement/Transform first, Alt-drag copies with the Alt release kept so Ctrl+Z works, road length 4-400 m also for the assistant, Look from the shot camera) and vehicles and bikes from their own session (merged 9c3fc86; bikes stood 7-9 cm off the floor, fixed c040d77, merged 838fd48). npm test 919/919 (653 s) at 9c3fc86; at 838fd48 the bike, assistant, connector, prompt, find_model checks and test:desktop 95/95, 0 Electron left. Not checked by a person: Alt release in the Windows app, preview resize by mouse, the new vehicles and bikes.
 - 2026-12-15 1.14.0 released: npm ci, npm test 934/934, test:desktop 101/101 (visible windows); installer 124 MB, portable 113 MB, key packed in app.asar; 5 release files, latest.yml 1.14.0; claude.ai page republished. Not checked: an installed 1.13.0 offering the update.
+- 2026-12-16 1.15.0 released: npm ci; npm test 944/945 (frame-pack motion-blur check flaky, passed on rerun and 25 times after), test:desktop 102/102 (windows open behind, new launcher 5458dc1); installer 124 MB, portable 113 MB, key and SDK packed in app.asar; 5 release files, latest.yml 1.15.0, download link 200; claude.ai page republished (1797441690-16cb). Not checked: an installed 1.14.0 offering the update.
