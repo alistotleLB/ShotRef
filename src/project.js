@@ -179,6 +179,11 @@ export function normalizeProject(raw, defaults = {}) {
     for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
     if ('kind' in op && (typeof op.kind !== 'string' || !op.kind)) delete op.kind; /* a vehicle's kind (coupe, suv, bus, truck): one this build doesn't know is kept, and drawn as its type's plain kind */
     if ('evenPace' in op && op.evenPace !== true) delete op.evenPace; /* a steady pace on a drawn walk path: kept only when exactly true */
+    if ('paint' in op) { /* an imported model's part colours: { part key ('m:' or 't:' + material name + ':' + its own colour): '#rrggbb' } (src/paint.js) */
+      const out = {};
+      if (o.type === 'model' && isObj(op.paint)) for (const [k, v] of Object.entries(op.paint).slice(0, 256)) if (k.length <= 160 && /^[mt]:.*:#[0-9a-f]{6}$/i.test(k) && typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) out[k] = v.toLowerCase();
+      if (Object.keys(out).length) op.paint = out; else delete op.paint;
+    }
   }
   /* a ride-with parent chain must not loop: cut the link that closes a loop */
   const byId = new Map(st.objects.map(o => [o.id, o]));

@@ -22,7 +22,8 @@ Known:   Walking feet slide slightly at heel strike. Phantom "the person changed
 Since:   2026-12-16 (unreleased, on main as 3dfae3b): depth of field rebuilt (src/dof.js: real lens size, two-layer live blur, exact lens for
          exports, 9-blade iris, Anamorphic in Advanced; Astra high review, 12 findings fixed); middle-click pulls focus (double-click no longer);
          timeline ends with room under the last row. npm test 938/940, the 2 fixed and passed alone; test:desktop not run (nothing desktop-side).
-Next:    Ali tries the new blur and middle-click; What's new lines proposed in CHANGELOG.md (Unreleased). Ali installs 1.14.0 and tries Find a model.
+Since+:  2026-12-16 part colours for imported models (src/paint.js, opts.paint, Colours section, Pick on model); 5 web checks.
+Next:    Ali tries part colours on his own Poly Pizza models; Ali tries the new blur and middle-click; What's new lines proposed in CHANGELOG.md (Unreleased). Ali installs 1.14.0 and tries Find a model.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Act as a principal software engineer leading a review of my application. Inspect the actual code, run the app and safe checks where possible, and give me a prioritized plan covering architecture, bugs and reliability, performance, and UI/UX." - Ali, 2026-11-22
@@ -209,6 +210,7 @@ Archive: closed notes and old log lines live in `PROJECT-archive.md`, word for w
 | N-046 | 2026-12-15 | "allow the user to change the size of the camera preview in the Build section by dragging the top left corner of the preview. Limit it at quarter of the window." / "Right click on camera preview gives me the option to change aspect ratio." / "In the build mode, give me a button to move the build view so it copies the current camera view." | done (321fdeb) |
 | N-047 | 2026-12-15 | "1 - the Transform section should always be the top section in panels where its applicable. 2 - Alt + drag duplicates and object. 3 - roads should be adjustable by length. so the user wouldnt have to place multiple road objects to build one long road." / "when I alt + move to duplicate, I can't undo unless I click somewhere" / "allow the AI assistant to set the road size" | done (321fdeb) |
 | N-048 | 2026-12-15 | "4 - Combine all 4 wheeled vehicles into one object (vehicle) .. in the objects settinngs: sedan, convirtable, coupe, van, SUB, Bus, police car, truck.. 5 - Create a Bikes category .. inside it (bicycle, scooter, motorbike, )" (chose: truck = box lorry, bikes with riders, its own session) | done (9c3fc86, bike floor fix 838fd48) |
+| N-049 | 2026-12-16 | "what color adjustment settings can we add to models imported from external sources?" / "We dont really need the Hue Saturation sliders, right ?" / "would it be possible to dismiss very small areas?" / "ok .. based on all our learnings, let's implement this feature." | Built 2026-12-16 (part colours, uncommitted); waits for Ali to try |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - 2026-11-22 "Approve all": every item in the review checklist, including adding playwright-core as a dev-only test tool.

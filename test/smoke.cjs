@@ -21289,3 +21289,115 @@ check('depth of field 2: the drawn blur matches the lens (live and exact lens), 
   ok(worst < 0.12, 'a moment is not tied to a side of the iris (worst correlation ' + worst.toFixed(3) + ')');
   noErrors(p);
 });
+
+/* ---- part colours of imported models (src/paint.js; fixtures chair.glb by Kenney and hatchback.glb by Kay Lousberg, both CC0 from Poly Pizza) ---- */
+function paintFile(fixtures, extra = {}) {
+  const chair = fs.readFileSync(path.join(fixtures, 'chair.glb')).toString('base64'), car = fs.readFileSync(path.join(fixtures, 'hatchback.glb')).toString('base64');
+  const it = (id, name, asset, x, opts = {}) => ({ id, type: 'model', name, color: '#ffffff', asset, base: { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts, visible: true });
+  return JSON.stringify({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: { p: [0, 2.5, 7], tg: [0, 0.6, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [
+    it('ch1', 'Desk chair', 'a1', 3, extra.ch1), it('h1', 'Hatchback', 'a2', 0, extra.h1), it('h2', 'Hatchback 2', 'a2', -4, extra.h2)] },
+    assets: { a1: { kind: 'model', name: 'chair.glb', b64: chair, mime: 'model/gltf-binary' }, a2: { kind: 'model', name: 'hatchback.glb', b64: car, mime: 'model/gltf-binary' } } });
+}
+async function openPaint(p, fixtures, extra) {
+  await openFile(p, 'paint.shotref', paintFile(fixtures, extra));
+  await p.waitForFunction(() => ['ch1', 'h1', 'h2'].every(id => window.__shotref.paint.parts(id)), null, { timeout: 15000 });
+}
+const setSwatch = (p, sel, hex) => p.evaluate(([s, v]) => { const i = document.querySelector(s); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, hex]);
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+
+check('part colours: a plain-coloured model lists its named materials, recolours one in place, and undo puts it back', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await openPaint(p, fixtures);
+  const parts = await p.evaluate(() => window.__shotref.paint.parts('ch1'));
+  ok(parts.length === 2 && parts[0].name === 'Carpet' && parts[1].name === 'Metal medium', 'the chair has its two named parts: ' + JSON.stringify(parts));
+  await p.evaluate(() => window.__shotref.select('ch1')); await settle(p, 400);
+  const labels = await p.$$eval('.paintrow > label', ls => ls.map(l => l.textContent));
+  ok(JSON.stringify(labels) === '["Carpet","Metal medium"]', 'the Colours section lists them: ' + labels);
+  await setSwatch(p, '.paintrow input[aria-label="Carpet"]', '#2050c0'); await settle(p, 300);
+  const o = await objOf(p, 'ch1'), view = await p.evaluate(() => window.__shotref.paint.view('ch1'));
+  ok(o.opts.paint && o.opts.paint['m:carpet:#f15d55'] === '#2050c0', 'the choice is saved with the part\u2019s own colour: ' + JSON.stringify(o.opts.paint));
+  ok(view.some(m => !m.own && m.hex === '#2050c0') && view.some(m => m.own && m.hex === '#5d7979'), 'the carpet is drawn blue with its own copy, the metal untouched: ' + JSON.stringify(view));
+  ok(await p.$('.paintrow button.quiet') && await p.$('text=Reset colours'), 'a changed part shows Reset, and the section Reset colours');
+  await p.keyboard.press('Control+z'); await settle(p, 400);
+  const back = await p.evaluate(() => window.__shotref.paint.view('ch1'));
+  ok(!(await objOf(p, 'ch1')).opts.paint && back.every(m => m.own), 'undo gives the chair its own colours back: ' + JSON.stringify(back));
+  noErrors(p);
+});
+
+check('part colours: a textured model splits into its painted parts, and repainting one copy leaves the other copy as it was', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await openPaint(p, fixtures);
+  const parts = await p.evaluate(() => window.__shotref.paint.parts('h1'));
+  ok(parts.length >= 6 && parts.length <= 9 && parts.every(q => q.kind === 't'), 'the hatchback\u2019s painted image gives about 7 parts: ' + parts.map(q => q.hex + ' ' + q.share).join(', '));
+  const body = parts.find(q => { const [r, g, b] = rgbOf(q.hex); return r > 150 && g < 80 && b < 80; });
+  ok(body && body.share > 0.2, 'one big red part is the body: ' + JSON.stringify(body));
+  await p.evaluate(() => window.__shotref.select('h1')); await settle(p, 400);
+  const n = await p.$$eval('.paintrow', rs => rs.length);
+  ok(n === parts.filter(q => q.share >= 0.01).length, 'the list leaves out parts under 1% of the model: ' + n);
+  const label = await p.$$eval('.paintrow', (rs, hex) => { const r = rs.find(x => x.querySelector('input').value === hex); return r && r.querySelector('label').textContent; }, body.hex);
+  await setSwatch(p, `.paintrow input[aria-label="${label}"]`, '#2050d0'); await settle(p, 300);
+  const [mine, other, orig] = await p.evaluate(k => [window.__shotref.paint.px('h1', k), window.__shotref.paint.px('h2', k), window.__shotref.paint.original('h1', k)], body.key);
+  const [r1, , b1] = rgbOf(mine), [r2, , b2] = rgbOf(other);
+  ok(b1 > r1 + 60, 'the repainted body is blue: ' + mine);
+  ok(r2 > b2 + 60 && Math.abs(r2 - orig) < 3, 'the other copy keeps its red body and the shared image is unchanged: ' + other + ' / ' + orig);
+  ok((await p.evaluate(() => window.__shotref.paint.view('h2'))).every(m => m.own && !m.painted), 'the other copy draws with the model\u2019s own material');
+  noErrors(p);
+});
+
+check('part colours: saved colours come back on open, a key whose colour shifted a little still finds its part, and a damaged entry is dropped', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await openPaint(p, fixtures);
+  const body = (await p.evaluate(() => window.__shotref.paint.parts('h1'))).find(q => { const [r, g, b] = rgbOf(q.hex); return r > 150 && g < 80 && b < 80; });
+  const shifted = 't:citybits_texture:#' + rgbOf(body.hex).map(v => Math.min(255, v + 2).toString(16).padStart(2, '0')).join('');
+  await openPaint(p, fixtures, { ch1: { paint: { 'm:carpet:#f15d55': '#2050C0', 'm:carpet:#00ff00': '#ff0000', bogus: '#123456', 'm:metalMedium:#5d7979': 'red' } }, h1: { paint: { [shifted]: '#20a040' } } });
+  const o = await objOf(p, 'ch1');
+  ok(JSON.stringify(o.opts.paint) === JSON.stringify({ 'm:carpet:#f15d55': '#2050c0', 'm:carpet:#00ff00': '#ff0000' }), 'the loader keeps well-formed entries only: ' + JSON.stringify(o.opts.paint));
+  const view = await p.evaluate(() => window.__shotref.paint.view('ch1'));
+  ok(view.some(m => m.hex === '#2050c0') && !view.some(m => m.hex === '#ff0000'), 'the carpet comes back blue; a key whose colour matches no part paints nothing: ' + JSON.stringify(view));
+  const [r, g] = rgbOf(await p.evaluate(k => window.__shotref.paint.px('h1', k), body.key));
+  ok(g > r + 40, 'a key whose colour moved slightly still finds the body: green');
+  noErrors(p);
+});
+
+check('part colours: pointing at a colour lights its part, and Pick on model picks the part under the pointer and opens its colour', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await openPaint(p, fixtures);
+  await p.evaluate(() => window.__shotref.select('h1')); await settle(p, 400);
+  const parts = await p.evaluate(() => window.__shotref.paint.parts('h1'));
+  const body = parts.find(q => { const [r, g, b] = rgbOf(q.hex); return r > 150 && g < 80 && b < 80; });
+  const row = await p.$$('.paintrow'); await row[1].hover(); await settle(p, 200);
+  const hi = await p.evaluate(() => window.__shotref.paint.hi());
+  ok(hi && hi.id === 'h1' && hi.key === parts[1].key, 'pointing at the second row lights its part: ' + JSON.stringify(hi));
+  const [hr, hg, hb] = rgbOf(await p.evaluate(k => window.__shotref.paint.px('h1', k), parts[1].key));
+  ok(hr > 200 && hg > 120 && hb < 120, 'the part is drawn orange while pointed at');
+  await p.mouse.move(5, 5); await settle(p, 200);
+  ok(!(await p.evaluate(() => window.__shotref.paint.hi())), 'leaving the row puts it back');
+  await p.click('text=Pick on model'); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.paint.picking()) === 'h1', 'Pick on model waits for a click on the model');
+  const box = await p.locator('#c').boundingBox();
+  const spot = await p.evaluate(([w, hh, k]) => { for (let y = 0.2; y < 0.9; y += 0.02) for (let x = 0.2; x < 0.8; x += 0.01) if (window.__shotref.paint.partAt('h1', x * w, y * hh) === k) return [x * w, y * hh]; return null; }, [box.width, box.height, body.key]);
+  ok(spot, 'the body can be found on screen');
+  await p.mouse.move(box.x + spot[0], box.y + spot[1]); await settle(p, 200);
+  ok((await p.evaluate(() => window.__shotref.paint.hi()) || {}).key === body.key, 'the part under the pointer lights up while picking');
+  await p.mouse.click(box.x + spot[0], box.y + spot[1]); await settle(p, 500);
+  const st = await p.evaluate(() => [window.__shotref.paint.picking(), window.__shotref.paint.open(), window.__shotref.selected]);
+  ok(!st[0] && st[1] && st[1].key === body.key && st[2] === 'h1', 'the click picks the body, ends picking and keeps the car selected: ' + JSON.stringify(st));
+  ok(await p.$eval('.paintrow.picked > label', l => !!l), 'the picked part\u2019s row is marked');
+  ok(!(await p.evaluate(() => { const t = document.querySelector('#toast'); return t.classList.contains('show') && t.textContent.startsWith('Click a part'); })), 'the how-to message goes when picking ends');
+  await p.click('text=Pick on model'); await settle(p, 150); await p.keyboard.press('Escape'); await settle(p, 150);
+  ok(!(await p.evaluate(() => window.__shotref.paint.picking())) && (await p.evaluate(() => window.__shotref.selected)) === 'h1', 'Esc stops picking and keeps the selection');
+  noErrors(p);
+});
+
+check('part colours: a small textured model gets its answer in the Colours section, never an endless Finding its parts', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  const b64 = fs.readFileSync(path.join(fixtures, 'texcube.glb')).toString('base64');
+  const file = { app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [
+    { id: 'tc', type: 'model', name: 'Cube', color: '#ffffff', asset: 'a1', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }] }, assets: { a1: { kind: 'model', name: 'texcube.glb', b64, mime: 'model/gltf-binary' } } };
+  await openFile(p, 'tc.shotref', JSON.stringify(file));
+  await p.waitForFunction(() => window.__shotref.modelParsed && window.__shotref.state.objects[0] && window.__shotref.paint.parts('tc'), null, { timeout: 10000 });
+  await p.evaluate(() => window.__shotref.select('tc')); await settle(p, 500);
+  const txt = await p.$$eval('.sec', ss => { const s = ss.find(x => x.querySelector('h3') && x.querySelector('h3').textContent.startsWith('Colours')); return s && s.textContent; });
+  ok(txt && !/Finding/.test(txt), 'the Colours section has its answer: ' + txt);
+  noErrors(p);
+});

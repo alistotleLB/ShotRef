@@ -147,6 +147,9 @@ body:has(#tour) #emptyHint{display:none!important}
 .row>label,.lbl{width:78px;flex:none;color:var(--ink2)}
 .row.wide>label{width:98px}
 .row .grow{flex:1}
+.paintrow>label{width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.paintrow>button{padding-top:0;padding-bottom:0;align-self:stretch}
+.paintrow>input[type=color]{margin-right:auto}
+.paintrow.picked>label{color:var(--ink);font-weight:600}
 .vec{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;flex:1}
 .nf{display:flex;align-items:stretch;background:var(--field);border:1px solid var(--line2);border-radius:5px;overflow:hidden}
 .nf-l{padding:3px 5px;color:var(--mute);cursor:ew-resize;user-select:none;background:var(--card);font-size:12px;display:flex;align-items:center}

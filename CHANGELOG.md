@@ -4,6 +4,12 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### Part colours for imported models (2026-12-16)
+- What's new (proposed): "Change the colours of an imported model: its body, its glass, its wheels. Point at a colour to see the part, or click the part on the model."
+- A Colours section for models (`opts.paint`, a new field: older builds ignore it). Works on models with plain materials and on models painted from one image (the usual free low-poly models), which `src/paint.js` splits into parts. Parts under 1% of the surface keep their colour and stay out of the list, but Pick on model reaches them. Each copy keeps its own colours; exports and pictures use them.
+- Tried on seven Poly Pizza models first (a throwaway test page): a sports car, a desk chair, a hatchback, two plants, a man and a woman. Hue and saturation sliders were dropped (Ali); a Clay look was left for later.
+- 5 web checks; fixtures `chair.glb` (Kenney) and `hatchback.glb` (Kay Lousberg), both CC0 (test/fixtures/README.md).
+
 ### Depth of field, rebuilt (2026-12-16)
 - What's new (proposed): "Depth of field looks like a real lens: no glow round sharp subjects, blurred foregrounds melt away, and exports draw the blur through the lens itself."
 - `src/dof.js`: the blur size is a real lens's (the old shader used the diameter as the radius, so every strength blurred twice as much; old projects open with the new look, Ali's choice). The live view is a two-layer pass (background and foreground), so a sharp subject no longer glows into the blur behind it and a blurred foreground spreads past its outline. Pictures, Copy frame, the frame pack and video exports draw the shot from many points across the lens and add them (the exact lens), together with motion blur when it is on. 9-blade iris; Advanced mode adds "Anamorphic look (oval blur)" (`camera.dof.anamorphic`, a new field: older builds ignore it). Auto focus measures along the lens's axis.

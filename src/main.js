@@ -25,6 +25,7 @@ import { createAssistantUI } from './assistant-ui.js';
 import { createFindModel } from './find-model.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { createDofKit, lensBlur, lensSamples, lensPoints, fillScale, ANAMORPHIC } from './dof.js';
+import { analyzeTexture, paintTexture, partName, hexDist, PAINT_SIZE, PAINT_SMALL } from './paint.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
@@ -106,6 +107,8 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * recentSession, recentTimer       id of a project without meta.id (renewed by replaceProject), recent-list save timer: markRecentDirty / recentTick
  * recentForgot, recentBefore     "Don't save" count (a waiting recent write then writes nothing) and a never-saved project's row before it first wrote it: forgetRecentEdits, saveRecentNow
  * focusPick, lastWorkView        picking focus in the view: start/finishFocusPick; last non-camera view: setView
+ * paintHi, paintPick, paintOpen   an imported model's part colours: the part lit orange (setPaintHi), the model a click picks a part on
+ *                                (startPaintPick / endPaintPick, select ends it), the part just picked whose colour the panel opens
  * exRenderer                     offscreen export renderer: getExportRenderer (dropped on context loss)
  * copyBlob, copyName               last copied frame or picture, and the file name Save as PNG gives it (null: a frame's own): copyImage
  * exCancel, exporting            export cancel request and export running: exportVideo, #exCancel
@@ -1871,7 +1874,7 @@ const BUILD = {
       if (!src) return;
       g.remove(ph); ph.geometry.dispose();
       const hgt = fitModel(g, src, modelHeight(o));
-      const v = views.get(o.id); if (v) { v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; } /* real bounds now: rest it (a new import) */
+      const v = views.get(o.id); if (v) { v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; applyPaint(v, getObj(o.id) || o); } /* real bounds now: rest it (a new import) */
       editRev++; requestRender();
     }).catch(err => { console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
     return res;
@@ -1893,6 +1896,145 @@ function fitModel(g, src, want) {
   g.add(wrap);
   return bb2.max.y - bb2.min.y;
 }
+
+/* ---- part colours of an imported model (o.opts.paint; the analysis is src/paint.js) ----
+   paintInfo(src) lists a parsed model's parts once (cached on the parsed scene): a plain material is one part (key 'm:name:#colour');
+   a material with a painted image has its parts found by analyzeTexture on a copy of the image at most PAINT_SIZE across
+   (key 't:name:#colour', the part's own mean colour). A key carries the part's original colour, so a saved choice finds its part
+   again by colour (paintTarget) if a later build finds the parts a little differently, and is dropped rather than put on another
+   part. applyPaint(v, o) gives the view its own copies of the materials it recolours (and of a painted image: its own Source, so
+   other copies of the model keep theirs); disposeTree frees them. paintHi lights one part orange while it is pointed at. */
+const paintCache = new WeakMap();
+let paintHi = null; /* { id, key }: the part pointed at in the Colours section or while picking on the model */
+let paintPick = null; /* the model being picked on: the next click on it picks a part */
+let paintOpen = null; /* { id, key }: the part just picked; the panel opens its colour */
+const HI_COLOUR = '#ff9a3c';
+function uvPx(tex, u, v, W, H) {
+  const p = new THREE.Vector2(u, v); if (tex.matrixAutoUpdate) tex.updateMatrix(); p.applyMatrix3(tex.matrix);
+  return [p.x * W, (tex.flipY ? 1 - p.y : p.y) * H];
+}
+function paintInfo(src) {
+  let info = paintCache.get(src); if (info) return info;
+  info = { parts: [], tex: new Map(), total: 0, shape: false, detailed: false };
+  src.updateMatrixWorld(true);
+  const area = new Map(), texTris = new Map(), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+  src.traverse(m => {
+    if (!m.isMesh || !m.geometry || !m.geometry.attributes.position) return;
+    const geo = m.geometry, pos = geo.attributes.position, idx = geo.index, mats = arr(m.material), n = idx ? idx.count : pos.count;
+    const ranges = Array.isArray(m.material) && geo.groups.length ? geo.groups : [{ start: 0, count: n, materialIndex: 0 }];
+    for (const gr of ranges) {
+      const mat = mats[gr.materialIndex] || mats[0]; if (!mat || !mat.color) continue;
+      if (mat.vertexColors && geo.attributes.color) { info.shape = true; continue; } /* colours stored on its corners: not ours to change */
+      const tex = mat.map && mat.map.image ? mat.map : null, uv = tex ? geo.attributes[tex.channel ? 'uv' + tex.channel : 'uv'] : null;
+      let list = null; if (tex && uv) { list = texTris.get(mat); if (!list) texTris.set(mat, list = []); }
+      for (let t = gr.start, end = Math.min(n, gr.start + gr.count); t + 2 < end; t += 3) {
+        const a = idx ? idx.getX(t) : t, b = idx ? idx.getX(t + 1) : t + 1, c = idx ? idx.getX(t + 2) : t + 2;
+        A.fromBufferAttribute(pos, a).applyMatrix4(m.matrixWorld); B.fromBufferAttribute(pos, b).applyMatrix4(m.matrixWorld); C.fromBufferAttribute(pos, c).applyMatrix4(m.matrixWorld);
+        const s = B.sub(A).cross(C.sub(A)).length() / 2;
+        if (!(s >= 0)) continue;
+        info.total += s; area.set(mat, (area.get(mat) || 0) + s);
+        if (list) list.push(uv.getX(a), uv.getY(a), uv.getX(b), uv.getY(b), uv.getX(c), uv.getY(c), s);
+      }
+    }
+  });
+  const byKey = new Map(), add = p => { const q = byKey.get(p.key); if (q) { q.weight += p.weight; for (const mt of p.mats) if (!q.mats.includes(mt)) q.mats.push(mt); } else { byKey.set(p.key, p); info.parts.push(p); } };
+  for (const [mat, w] of area) {
+    const list = texTris.get(mat), nm = String(mat.name || '').slice(0, 60);
+    if (!list) { add({ key: 'm:' + nm + ':#' + mat.color.getHexString(), kind: 'm', mats: [mat], name: partName(mat.name), hex: '#' + mat.color.getHexString(), weight: w }); continue; }
+    try {
+      const im = mat.map.image, iw = im.width || im.videoWidth, ih = im.height || im.videoHeight, k = Math.min(1, PAINT_SIZE / Math.max(iw, ih));
+      const W = Math.max(1, Math.round(iw * k)), H = Math.max(1, Math.round(ih * k));
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0, W, H);
+      const img = cx.getImageData(0, 0, W, H), tris = new Float64Array(list.length);
+      for (let i = 0; i < list.length; i += 7) {
+        const us = [list[i], list[i + 2], list[i + 4]], vs = [list[i + 1], list[i + 3], list[i + 5]];
+        const su = mat.map.wrapS === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...us)), sv = mat.map.wrapT === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...vs)); /* a face across the image's edge keeps its shape */
+        for (let q = 0; q < 3; q++) { const [x, y] = uvPx(mat.map, us[q] - su, vs[q] - sv, W, H); tris[i + q * 2] = x; tris[i + q * 2 + 1] = y; }
+        tris[i + 6] = list[i + 6];
+      }
+      const an = analyzeTexture(img, tris);
+      if (an.detailed) { info.detailed = true; continue; }
+      info.tex.set(mat, { img, an, W, H });
+      an.parts.forEach((p, k2) => add({ key: 't:' + nm + ':' + p.hex, kind: 't', mats: [mat], k: k2, name: null, hex: p.hex, weight: p.weight }));
+    } catch (e) { console.error('ShotRef: could not read a model image for its colours', e); info.detailed = true; }
+  }
+  info.parts.sort((a, b) => b.weight - a.weight);
+  for (const p of info.parts) p.share = info.total > 0 ? p.weight / info.total : 0;
+  paintCache.set(src, info);
+  return info;
+}
+/* the part a saved key means: the same key, or the same material's part nearest its saved colour (never a far one) */
+function paintPart(info, key) {
+  const exact = info.parts.find(p => p.key === key); if (exact) return exact;
+  const kind = key[0], from = key.slice(-7), nm = key.slice(2, -8);
+  let best = null, bd = 0.03;
+  for (const p of info.parts) if (p.kind === kind && p.key.slice(2, -8) === nm) { const dd = hexDist(from, p.hex); if (dd < bd) { bd = dd; best = p; } }
+  return best;
+}
+const paintSrc = o => o && o.type === 'model' ? (picSwap && picSwap.models.get(o.asset)) || modelReady.get(o.asset) || null : null;
+function applyPaint(v, o) {
+  const src = paintSrc(o); if (!v || !src || v.pending) return;
+  const paint = o.opts.paint || null, hi = paintHi && paintHi.id === o.id && !picSwap ? paintHi.key : null;
+  const sig = (paint ? JSON.stringify(paint) : '') + '|' + (hi || '');
+  if (v.paintSig === sig) return;
+  v.paintSig = sig;
+  const info = paintInfo(src), want = new Map(); /* part -> colour */
+  if (paint) for (const [k, hex] of Object.entries(paint)) { const p = paintPart(info, k); if (p) want.set(p, hex); }
+  if (hi) { const p = info.parts.find(q => q.key === hi); if (p) want.set(p, HI_COLOUR); }
+  const own = v.paintOwn || (v.paintOwn = new Map()); /* source material -> { mat, tex, cv, cx, out } this view owns */
+  const need = new Map();
+  for (const [p, hex] of want) for (const mt of p.mats) { let e = need.get(mt); if (!e) need.set(mt, e = { colour: null, targets: {} }); if (p.kind === 'm') e.colour = hex; else e.targets[p.k] = hex; }
+  for (const [mt, e] of own) if (!need.has(mt)) { e.mat.dispose(); if (e.tex) e.tex.dispose(); own.delete(mt); }
+  for (const [mt, nd] of need) {
+    let e = own.get(mt);
+    if (!e) { e = { mat: mt.clone() }; e.mat.userData.paintClone = true; own.set(mt, e); }
+    e.mat.color.copy(mt.color); if (nd.colour) e.mat.color.set(nd.colour);
+    const ti = info.tex.get(mt);
+    if (ti && Object.keys(nd.targets).length) {
+      if (!e.tex) {
+        e.cv = document.createElement('canvas'); e.cv.width = ti.W; e.cv.height = ti.H; e.cx = e.cv.getContext('2d');
+        e.tex = mt.map.clone(); e.tex.source = new THREE.Source(e.cv); e.tex.userData.painted = true; /* its own image: other copies keep theirs */
+        e.out = new ImageData(ti.W, ti.H);
+      }
+      paintTexture(ti.img, ti.an, nd.targets, e.out.data); e.cx.putImageData(e.out, 0, 0); e.tex.needsUpdate = true; e.mat.map = e.tex;
+    } else { if (e.tex) { e.tex.dispose(); e.tex = null; } e.mat.map = mt.map; }
+    e.mat.needsUpdate = true;
+  }
+  v.group.traverse(m => {
+    if (!m.isMesh) return;
+    if (!m.userData.srcMat) m.userData.srcMat = m.material;
+    const swap = mt => (own.get(mt) || {}).mat || mt;
+    m.material = Array.isArray(m.userData.srcMat) ? m.userData.srcMat.map(swap) : swap(m.userData.srcMat);
+  });
+  requestRender();
+}
+/* the part of model o under a ray, or null */
+function paintPartAt(o, rc) {
+  const v = views.get(o.id), src = paintSrc(o); if (!v || !src) return null;
+  const hit = rc.intersectObject(v.group, true).find(x => x.object.isMesh && x.face); if (!hit) return null;
+  const info = paintInfo(src), m = hit.object, srcs = arr(m.userData.srcMat || m.material), mt = srcs[hit.face.materialIndex] || srcs[0];
+  const ti = info.tex.get(mt);
+  if (!ti) return info.parts.find(p => p.kind === 'm' && p.mats.includes(mt)) || null;
+  const uv = mt.map.channel ? hit['uv' + mt.map.channel] : hit.uv; if (!uv) return null;
+  let [x, y] = uvPx(mt.map, uv.x - Math.floor(uv.x), uv.y - Math.floor(uv.y), ti.W, ti.H); x = Math.floor(x); y = Math.floor(y);
+  for (let r = 0; r <= 3; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { /* the nearest labelled pixel (a face's very edge) */
+    const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= ti.W || yy >= ti.H) continue;
+    const k = ti.an.label[yy * ti.W + xx]; if (k >= 0) return info.parts.find(p => p.kind === 't' && p.k === k && p.mats.includes(mt)) || null;
+  }
+  return null;
+}
+function setPaintHi(id, key) {
+  const was = paintHi; paintHi = id && key ? { id, key } : null;
+  if ((was && was.id) === (paintHi && paintHi.id) && (was && was.key) === (paintHi && paintHi.key)) return;
+  for (const oid of new Set([was && was.id, paintHi && paintHi.id])) { const o = oid && getObj(oid); if (o) applyPaint(views.get(oid), o); }
+}
+function dropPaint(v) { if (v.paintOwn) for (const e of v.paintOwn.values()) { e.mat.dispose(); if (e.tex) e.tex.dispose(); } v.paintOwn = null; v.paintSig = null; }
+function endPaintPick() {
+  if (!paintPick) return; const id = paintPick; paintPick = null; canvas.style.cursor = ''; if (paintHi && paintHi.id === id) setPaintHi(null); propsDirty = true;
+  const t = $('#toast'); if (t.classList.contains('show') && t.textContent.startsWith(PICK_TIP)) { clearTimeout(toastTimer); t.classList.remove('show'); } /* its how-to goes with it */
+}
+const PICK_TIP = 'Click a part of ';
 
 /* ---- GLB loading: embedded textures are decoded straight from bytes (no blob: URLs, which sandboxes can block) ---- */
 const GL_FILTER = { 9728: THREE.NearestFilter, 9729: THREE.LinearFilter, 9984: THREE.NearestMipmapNearestFilter, 9985: THREE.LinearMipmapNearestFilter, 9986: THREE.NearestMipmapLinearFilter, 9987: THREE.LinearMipmapLinearFilter };
@@ -2644,17 +2786,19 @@ function buildVisual(o) {
 function syncScene(prune = true) {
   headCacheRev = -1; /* the point-of-view head is worked out again (tests set opts directly, then call this) */
   const ids = new Set(state.objects.map(o => o.id));
-  for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); views.delete(id); }
+  for (const [id, v] of views) if (!ids.has(id)) { scene.remove(v.group); disposeTree(v.group); dropPaint(v); views.delete(id); }
   for (const o of state.objects) {
     let v = views.get(o.id);
     const sig = JSON.stringify([o.type, o.color, o.opts.height, o.opts.skin, o.opts.pants, o.opts.hair, o.opts.unlit, o.opts.aspect, o.asset, !!(o.asset && assets[o.asset]), o.opts.letter, o.opts.body, o.opts.convertible, o.opts.police, o.opts.light, o.opts.kind, o.type === 'road' ? roadLen(o) : 0, o.type === 'kit' ? kitSig(kitOf(o)) : 0]);
     if (!v) { const g = new THREE.Group(); g.userData.objId = o.id; g.rotation.order = 'YXZ'; scene.add(g); v = { group: g, sig: null }; views.set(o.id, v); }
     if (v.sig !== sig) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
+      dropPaint(v);
       const b = buildVisual(o);
       v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
     }
     v.group.visible = o.visible !== false;
+    if (o.type === 'model') applyPaint(v, o); /* part colours: changed in place, no rebuild (undo, a colour being dragged) */
   }
   if (prune) pruneModelCache();
 }
@@ -4743,6 +4887,9 @@ function select(id, mode) {
     } else selIds = set.slice();
   } else if (mode === 'toggle') return;
   else selIds = [];
+  if (paintPick && paintPick !== id) endPaintPick();
+  if (paintOpen && paintOpen.id !== id) paintOpen = null;
+  if (paintHi && paintHi.id !== id) setPaintHi(null);
   selected = id; updateGizmo(); uiDirty = true; propsDirty = true; pathRev = -1;
 }
 /* after undo, delete, open: forget ids that are gone and keep `selected` and `selIds` in step */
@@ -4833,6 +4980,55 @@ function colorRow(label, get, set) {
   c.addEventListener('input', () => set(c.value, false));
   c.addEventListener('change', () => set(c.value, true));
   return h('div', { class: 'row' }, h('label', null, label), c, h('span', { class: 'note', style: 'margin:0' }, ''));
+}
+/* an imported model's part colours: one swatch per part big enough to matter, Pick on model, Reset colours */
+function paintSection(o) {
+  const src = modelReady.get(o.asset), box = (...k) => sec('Colours', ...k), line = t => h('p', { class: 'note', style: 'margin:0' }, t);
+  if (!src) return box(line(modelFailed.has(o.asset) ? 'This model could not be read, so its colours can\u2019t be changed.' : 'Its colours can be changed once the model has loaded.'));
+  if (!paintCache.has(src)) {
+    setTimeout(() => { try { paintInfo(src); } catch (e) { console.error('ShotRef: could not find the model\u2019s parts', e); paintCache.set(src, { parts: [], tex: new Map(), total: 0, shape: false, detailed: true }); } propsDirty = true; requestRender(); }, 30);
+    return box(line('Finding its parts\u2026'));
+  }
+  const info = paintCache.get(src);
+  if (!info.parts.length) return box(line(info.shape ? 'This model\u2019s colours are stored in its shape, so they can\u2019t be changed.' : 'This model\u2019s colours can\u2019t be changed: they\u2019re painted in too much detail.'));
+  const painted = new Map(); for (const [k, hex] of Object.entries(o.opts.paint || {})) { const pt = paintPart(info, k); if (pt) painted.set(pt, hex); }
+  const pk = paintOpen && paintOpen.id === o.id ? paintOpen.key : null;
+  let list = info.parts.filter(pt => pt.share >= PAINT_SMALL || painted.has(pt) || pt.key === pk);
+  if (list.length > 16) list = list.filter((pt, i) => i < 16 || painted.has(pt) || pt.key === pk);
+  let n = 0; const seen = new Map();
+  const rows = list.map(pt => {
+    let name = pt.name || 'Colour ' + (++n); const c = seen.get(name) || 0; seen.set(name, c + 1); if (c) name += ' ' + (c + 1);
+    const cur = painted.get(pt), inp = h('input', { type: 'color', value: cur || pt.hex, 'aria-label': name });
+    inp.addEventListener('pointerdown', () => setPaintHi(null)); /* the real colour shows while it is chosen */
+    inp.addEventListener('input', () => setPaint(o, pt, inp.value, false));
+    inp.addEventListener('change', () => setPaint(o, pt, inp.value, true));
+    const row = h('div', { class: 'row paintrow' + (pt.key === pk ? ' picked' : '') }, h('label', { title: name }, name), inp,
+      cur ? h('button', { class: 'quiet', title: 'Back to its own colour', onclick: () => setPaint(o, pt, null, true) }, 'Reset') : null);
+    row.addEventListener('pointerenter', e => { if (!e.buttons) setPaintHi(o.id, pt.key); });
+    row.addEventListener('pointerleave', () => { if (paintHi && paintHi.id === o.id && paintHi.key === pt.key) setPaintHi(null); });
+    if (pt.key === pk && paintOpen.open) { paintOpen.open = false; requestAnimationFrame(() => { inp.focus(); try { inp.showPicker && inp.showPicker(); } catch (e) { /* no gesture left: the row is marked and focused */ } }); }
+    return row;
+  });
+  const picking = paintPick === o.id;
+  return box(...rows,
+    info.detailed || info.shape ? line('Some of its colours can\u2019t be changed.') : null,
+    h('div', { class: 'btns', style: 'margin-top:8px' },
+      h('button', { class: picking ? 'on' : '', 'aria-pressed': String(picking), onclick: () => picking ? endPaintPick() : startPaintPick(o) }, picking ? 'Stop picking' : 'Pick on model'),
+      painted.size ? h('button', { class: 'quiet', onclick: () => { delete o.opts.paint; setPaintHi(null); applyPaint(views.get(o.id), o); changed(true, true); } }, 'Reset colours') : null),
+    h('p', { class: 'note' }, 'Point at a colour to see its part on the model, or use Pick on model and click a part. Small details keep their own colours; pick one on the model to change it.'));
+}
+function setPaint(o, pt, hex, commit) {
+  const info = paintInfo(paintSrc(o)), paint = { ...(o.opts.paint || {}) };
+  for (const k of Object.keys(paint)) if (k === pt.key || paintPart(info, k) === pt) delete paint[k];
+  if (hex && hexDist(hex, pt.hex) > 0.002) paint[pt.key] = hex.toLowerCase();
+  if (Object.keys(paint).length) o.opts.paint = paint; else delete o.opts.paint;
+  if (paintHi && paintHi.id === o.id) paintHi = null;
+  applyPaint(views.get(o.id), o); changed(commit, commit);
+}
+function startPaintPick(o) {
+  if (placing) cancelPlacing(); if (pathMode) cancelPath(); focusPick = false;
+  paintPick = o.id; canvas.style.cursor = 'crosshair'; propsDirty = true;
+  toast(PICK_TIP + o.name + ' to change its colour. Esc stops.');
 }
 function selectRow(label, options, get, set) {
   const s = h('select', { class: 'grow' }, options.map(([v, l]) => h('option', { value: v }, l)));
@@ -5381,7 +5577,9 @@ function propsObject(p, o) {
     const kit = kitOf(o);
     p.append(sec('Custom model', h('p', { class: 'note', style: 'margin:0 0 8px' }, kit ? kit.parts.length + ' parts, ' + kitSizeText(kit) + (kitInLibrary(kit) ? '. In My models.' : '. Only in this project.') : 'Its recipe is missing from this project.'),
       kit && !kitInLibrary(kit) ? h('div', { class: 'btns' }, h('button', { onclick: () => { addKitToLibrary(kit); propsDirty = true; } }, 'Add this to the main objects library')) : null));
-  } else if (o.type !== 'model') {
+  } else if (o.type === 'model') {
+    p.append(paintSection(o));
+  } else {
     p.append(sec('Appearance', vehicleKind(o) ? selectRow('Kind', Object.entries(VEHICLE_KINDS).map(([k, v]) => [k, v.label]), () => vehicleKind(o), v => setVehicleKind(o, v)) : null,
       colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
@@ -7220,7 +7418,7 @@ function renderStarterPic(kind) {
     url = r.domElement.toDataURL('image/jpeg', 0.8);
   } catch (e) { console.error('ShotRef: could not make the starter picture', e); url = null; }
   finally {
-    for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); }
+    for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); dropPaint(v); }
     views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
     state = keep.state; swapping = false;
     applyAll(keep.T); applyEnv(); requestRender();
@@ -9055,7 +9253,7 @@ function withPic(f, fn) {
     out = fn();
   } catch (e) { console.error('ShotRef: could not draw the picture', e); out = null; }
   finally {
-    for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); }
+    for (const v of views.values()) { scene.remove(v.group); disposeTree(v.group); dropPaint(v); }
     views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
     picSwap = null; state = keep.state; T = keep.T; plateTex = keep.plateTex; plateKey = keep.plateKey; depthCache = keep.depthCache; swapping = false;
     applyAll(T); prepRenderCam(T); applyEnv();
@@ -9770,7 +9968,7 @@ function enterPractice(force) {
   flushAutosave(); /* the real scene's pending autosave goes out now: a reload during practice reopens it */
   if (menuOpen()) hideMenu();
   stopLooking();
-  focusPick = false; canvas.style.cursor = ''; setPlaying(false); clearKeySel();
+  focusPick = false; paintPick = null; paintOpen = null; paintHi = null; canvas.style.cursor = ''; setPlaying(false); clearKeySel();
   const lt = $('#leftTabs .on');
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
@@ -9797,7 +9995,7 @@ function leavePractice() {
   if (!p) return false;
   /* whatever the practice stage had under way points at its own objects */
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
-  focusPick = false; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
+  focusPick = false; paintPick = null; paintOpen = null; paintHi = null; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
   state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T); followReset();
   hist = p.hist; histDoc = p.histDoc; histId = p.histId; hi = p.hi; snapHold = p.snapHold;
@@ -9837,7 +10035,7 @@ function runStops(stops, opts = {}) {
   if (openModals().length) { toast('Close the open window first.', null, 'bad'); return null; }
   const { onEnd, canKey, ui, interactive, light } = opts;
   /* Esc goes to the app first when it has something to cancel */
-  const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || !!looking || (canKey ? canKey(e) : false));
+  const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || !!paintPick || !!looking || (canKey ? canKey(e) : false));
   tourHandle = runTour({ stops, ui: ui || TOUR_COPY.ui, interactive: !!interactive, light: !!light, canKey: appCanEsc, paused: () => openModals().length > 0, onEnd: reason => { tourHandle = null; requestRender(); if (onEnd) onEnd(reason); } });
   requestRender();
   return tourHandle;
@@ -12287,6 +12485,7 @@ function wire() {
       rdown = null;
       pdown = null; return;
     }
+    if (paintPick) { rdown = null; e.stopImmediatePropagation(); const o = getObj(paintPick), rc = rayFromEvent(e), pt = o && e.button === 0 && rc ? paintPartAt(o, rc) : null; endPaintPick(); if (pt) { paintOpen = { id: o.id, key: pt.key, open: true }; propsDirty = true; } pdown = null; return; }
     if (focusPick && camPane()) { rdown = null; e.stopImmediatePropagation(); const rc = rayFromEvent(e); if (e.button === 0 && rc) finishFocusPick(rc); pdown = null; return; }
     if (rec || e.button !== 0 || gizmo.axis) return;
     /* in the camera picture a drag steers the shot camera; Shift-drag on an item moves the item instead (Shift-drag on empty picture
@@ -12489,6 +12688,10 @@ function wire() {
     }
     if (placing) { movePlacing(e); return; }
     if (pathMode) { const rc = rayFromEvent(e), g = rc && planeHit(rc, pathMode.y); pathMode.cursor = g ? [g.x, g.z] : null; return; }
+    if (paintPick) { /* the part under the pointer lights up: what a click would pick */
+      if (!e.buttons && performance.now() - hoverT > 30) { hoverT = performance.now(); const o = getObj(paintPick), rc = rayFromEvent(e), pt = o && rc ? paintPartAt(o, rc) : null; setPaintHi(pt ? o.id : null, pt && pt.key); }
+      return;
+    }
     if (!e.buttons && !focusPick && !camPane() && performance.now() - hoverT > 50) {
       hoverT = performance.now();
       const rc = rayFromEvent(e), hit = rc && !gizmo.axis && pickAt(rc);
@@ -12679,7 +12882,7 @@ function wire() {
     else if (k === 'f') focusSel();
     else if (k === 'p') { if (isStill()) savePicture(picOnScreen()); else exportPNG(T); }
     else if (k === 'delete' || k === 'backspace') { if (keySel.length) { e.preventDefault(); removeSelectedKeys(); } else deleteSel(); } /* picked keys go; the selected item is only deleted when no key is picked */
-    else if (k === 'escape') { if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else if (keySel.length) clearKeySel(); else select(null); }
+    else if (k === 'escape') { if (paintPick) endPaintPick(); else if (focusPick) { focusPick = false; canvas.style.cursor = ''; } else if (keySel.length) clearKeySel(); else select(null); }
     else if (k === 'home') resetView(); /* the view toolbar's Reset view (the ⏮ button goes to the start) */
     else if (k === 'end') setTime(lastT());
     else if (k === 'arrowright' || k === '.') { e.preventDefault(); setTime(clamp(snapT(T + (e.shiftKey ? 10 : 1) / state.settings.fps), 0, lastT())); }
@@ -12837,7 +13040,20 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { dofLens: { force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+  window.__shotref = { dofLens: { force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
+    parts: id => { const o = getObj(id), src = paintSrc(o); return src ? paintInfo(src).parts.map(p => ({ key: p.key, kind: p.kind, name: p.name, hex: p.hex, share: Math.round(p.share * 1e4) / 1e4 })) : null; },
+    info: id => { const src = paintSrc(getObj(id)), i = src && paintInfo(src); return i && { n: i.parts.length, detailed: i.detailed, shape: i.shape }; },
+    /* what the view draws: per mesh slot, its colour, whether it is the model's own material and whether its image is a repainted copy;
+       px: the mean colour of a part's pixels in the image the view draws (its own copy, or the shared original) */
+    view: id => { const v = views.get(id), out = []; if (!v) return null; v.group.traverse(m => { if (m.isMesh) for (const [i, mt] of arr(m.material).entries()) out.push({ hex: '#' + mt.color.getHexString(), own: mt === arr(m.userData.srcMat || m.material)[i], painted: !!(mt.map && mt.map.userData.painted) }); }); return out; },
+    px: (id, key) => { const o = getObj(id), src = paintSrc(o), info = src && paintInfo(src), p = info && info.parts.find(q => q.key === key); if (!p || p.kind !== 't') return null;
+      const ti = info.tex.get(p.mats[0]), v = views.get(id), e = v && v.paintOwn && v.paintOwn.get(p.mats[0]), d = e && e.tex && e.mat.map === e.tex ? e.out.data : ti.img.data; let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < ti.an.label.length; i++) if (ti.an.label[i] === p.k) { r += d[i * 4]; g += d[i * 4 + 1]; b += d[i * 4 + 2]; n++; }
+      return '#' + [r, g, b].map(x => Math.round(x / n).toString(16).padStart(2, '0')).join(''); },
+    original: (id, key) => { const src = paintSrc(getObj(id)), info = src && paintInfo(src), p = info && info.parts.find(q => q.key === key); if (!p || p.kind !== 't') return null; const ti = info.tex.get(p.mats[0]), d = ti.img.data; let r = 0, n = 0; for (let i = 0; i < ti.an.label.length; i++) if (ti.an.label[i] === p.k) { r += d[i * 4]; n++; } return Math.round(r / n); },
+    hi: () => paintHi && { ...paintHi }, picking: () => paintPick, open: () => paintOpen && { ...paintOpen },
+    partAt: (id, x, y) => { const o = getObj(id), rect = canvas.getBoundingClientRect(), rc = rayFromEvent({ clientX: rect.left + x, clientY: rect.top + y }); const p = o && rc ? paintPartAt(o, rc) : null; return p ? p.key : null; },
+  }, idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
     marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
       const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },
