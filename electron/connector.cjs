@@ -146,7 +146,7 @@ function drop(rids) {
 async function onCall(sock, m) {
   const id = m.id;
   if (typeof id !== 'string' && typeof id !== 'number') return;
-  if (!sock.authed) return refuse(sock, id, 'ShotRef did not accept this connection. Install ShotRef\'s connector again from ShotRef (Settings, AI assistant, Set up with Claude).');
+  if (!sock.authed) return refuse(sock, id, 'ShotRef did not accept this connection. Install ShotRef\'s connector again from ShotRef (Settings, Assistant and models, Set up with Claude).');
   if (typeof m.name !== 'string' || m.name.length > 64) return refuse(sock, id, 'That is not a ShotRef tool.');
   if ((sock.waiting || 0) >= MAX_WAITING) return refuse(sock, id, 'Too many steps are waiting in ShotRef. Wait for their answers, then carry on.');
   sock.waiting = (sock.waiting || 0) + 1; /* counted from here: a page that is still loading holds calls too */

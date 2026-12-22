@@ -106,13 +106,13 @@ function waitOf(e) {
 function plain(e) {
   const A = SDK || {}, st = e && e.status, ty = errType(e), wait = waitOf(e);
   const busy = msg => ({ code: 'busy', error: msg, ...(wait ? { wait } : {}) });
-  if ((A.AuthenticationError && e instanceof A.AuthenticationError) || st === 401 || ty === 'authentication_error') return { code: 'key', error: 'Anthropic did not accept the API key. Check it in Settings, AI assistant.' };
+  if ((A.AuthenticationError && e instanceof A.AuthenticationError) || st === 401 || ty === 'authentication_error') return { code: 'key', error: 'Anthropic did not accept the API key. Check it in Settings, Assistant and models.' };
   if ((A.PermissionDeniedError && e instanceof A.PermissionDeniedError) || st === 403 || ty === 'permission_error') return { code: 'key', error: 'This API key is not allowed to use the assistant\'s model.' };
   if ((A.RateLimitError && e instanceof A.RateLimitError) || st === 429 || ty === 'rate_limit_error') return busy('Too many requests for this API key just now.');
   if (st === 402 || ty === 'billing_error' || /credit balance/i.test(String(e && e.message))) return { code: 'credit', error: 'The API account is out of credit. Add credit at platform.claude.com.' };
   if (st === 529 || st === 503 || ty === 'overloaded_error') return busy('Anthropic is very busy right now.');
   if (st === 500 || st === 502 || st === 504 || ty === 'api_error') return busy('Anthropic had a problem on its side.');
-  if ((A.NotFoundError && e instanceof A.NotFoundError) || st === 404 || ty === 'not_found_error') return { code: 'model', error: 'This model isn\'t available to your API key, or Anthropic has retired it. Choose another model in Settings, AI assistant.' };
+  if ((A.NotFoundError && e instanceof A.NotFoundError) || st === 404 || ty === 'not_found_error') return { code: 'model', error: 'This model isn\'t available to your API key, or Anthropic has retired it. Choose another model in Settings, Assistant and models.' };
   /* a building step whose input the SDK could not read (tools stream their input as it is written) */
   if (/Unable to parse tool parameter JSON/i.test(String(e && e.message))) return { code: 'other', error: 'The assistant wrote a building step ShotRef couldn\'t read.', retryable: true };
   if ((A.APIUserAbortError && e instanceof A.APIUserAbortError) || (e && e.name === 'AbortError')) return { code: 'cancelled', error: 'Stopped.' };
@@ -155,7 +155,7 @@ function cleanRequest(req) {
     .map(t => ({ name: t.name, description: String(t.description || ''), input_schema: t.input_schema, eager_input_streaming: true }));
   if (JSON.stringify({ system, messages, tools }).length > LIMITS.json) throw new Error('the conversation is too long');
   const model = Object.prototype.hasOwnProperty.call(MODELS, req.model) ? req.model : MODEL;
-  const effort = EFFORTS.includes(req.effort) ? req.effort : 'high'; /* high unless asked (Settings, AI assistant, Effort; scripts/ai-effort.cjs compares) */
+  const effort = EFFORTS.includes(req.effort) ? req.effort : 'high'; /* high unless asked (Settings, Assistant and models, Effort; scripts/ai-effort.cjs compares) */
   let level = null; for (const m of messages) if (m && m.output_config) level = m.output_config.effort; /* the conversation's latest per-message effort, for the log */
   return { system, messages, tools, model, effort, level, timing: timingOf(req.timing, new Set(tools.map(t => t.name).concat('final_look'))) };
 }
@@ -204,7 +204,7 @@ async function send(sender, id, req) {
   if (running.has(id)) return { ok: false, code: 'inflight', error: 'That request is already running.' };
   if ([...running.values()].some(r => r.sender === sender)) return { ok: false, code: 'inflight', error: 'The assistant is still answering the last message.' }; /* one at a time per window */
   const key = readKey();
-  if (!key && !global.__shotrefAiClient) return { ok: false, code: 'nokey', error: 'Add your Anthropic API key in Settings, AI assistant.' };
+  if (!key && !global.__shotrefAiClient) return { ok: false, code: 'nokey', error: 'Add your Anthropic API key in Settings, Assistant and models.' };
   let body;
   try { body = cleanRequest(req); } catch (e) { return /too long/.test(e.message) ? { ok: false, code: 'long', error: 'This chat is too long for the assistant now. Start a new chat.' } : { ok: false, code: 'request', error: 'The request was not valid (' + e.message + ').' }; }
   const params = {

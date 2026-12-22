@@ -28,6 +28,9 @@ export const TOUR_COPY = {
     'g-add': 'Add people and props: click one on the left, then click the floor.',
     'g-move': 'Click 2 Frame, then pick a camera move.',
     'g-export': 'Click 3 Export, then Export video.',
+    // after a template: the shot is finished, so nothing here asks for a change
+    'g-play': 'This shot is ready. Press Play to watch it.',
+    'g-box': 'Want to change something? Say what here. You see it play before you click Do it.',
     // a message once the third step is done
     done: "That's your first reference clip. The full tour is in Help.",
   },
@@ -37,6 +40,12 @@ export const TOUR_COPY = {
     tab: 'How do I…',
     show: 'Show me',
     note: 'Show me points at the control on screen.',
+    // the line under the title where the answer is in the "What do you want to do?" box
+    inBox: {
+      walk: 'Pick Walk…, then where they should go.',
+      follow: 'Pick Follow…, then who.',
+      move: 'Pick Move…, then one of the moves.',
+    },
     rows: [
       ['walk', 'Make someone walk'],
       ['follow', 'Make the camera follow a person'],

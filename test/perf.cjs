@@ -10,10 +10,9 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright-core');
+const { launchBrowser } = require('./edge.cjs'); /* the one browser launcher: offline switches */
 
 const arg = process.argv[2] || path.join(__dirname, '..', 'dist', 'ShotRef.html');
-const browserPath = [process.env.SHOTREF_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean).find(p => fs.existsSync(p));
 
 function serve(file) {
   const srv = http.createServer((req, res) => {
@@ -68,7 +67,7 @@ async function exportMs(page) {
 async function main() {
   let server = null, url = arg;
   if (!/^https?:/.test(arg)) { server = await serve(path.resolve(arg)); url = 'http://127.0.0.1:' + server.address().port + '/app.html'; }
-  const browser = await chromium.launch({ executablePath: browserPath, headless: true, args: ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript(INIT);
   const page = await ctx.newPage();
@@ -95,7 +94,7 @@ async function main() {
   await p2.waitForFunction(() => window.__shotref && window.__shotref.state);
   await sleep(800);
   const count = () => p2.evaluate(() => document.getElementsByTagName('*').length);
-  const kinds = ['Empty stage', 'Two-person dialogue', 'Walk and talk', 'Living room', 'Café table', 'Street', 'Blocking practice'];
+  const kinds = ['Empty stage', 'Conversation', 'Walk and talk', 'Enter and sit', 'Café table', 'Street', 'Blocking practice'];
   out.elements = { after0: await count() };
   for (let i = 0; i < 30; i++) {
     await p2.click('#bFile'); await p2.click('#ctxMenu [data-cmd="new"]');

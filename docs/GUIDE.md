@@ -37,9 +37,11 @@ The small **split view** button next to them shows the editor on the left and th
 
 ## 1. Build the scene
 
-**Start from a set.** On an empty scene (first launch, or after **File, New**), the **Scene** panel offers **Starter sets…** with these: Two-person dialogue, Walk and talk, Living room, Café table, Street, Blocking practice, or an empty stage. Everything in a set can be moved, changed or deleted.
+**Say what should happen.** The box under the picture asks **What do you want to do?** Click who, what and where, for example **Man 1**, **Walk**, **Towards the camera**. The result is acted out in orange before anything changes. Press **Do it** to keep it or `Esc` to cancel; it is one step to undo. The strip shows when it happens: drag it, or type the times. The **Words** tab on the right lists the whole shot in plain words, and a click on a dotted word changes it. To hide the box, open **Settings** (gear menu), **View**.
 
-**Add things.** Click an item on the **Add** tab on the left, then click the floor to place it. The **Items** tab lists everything in the scene. There are people (man, woman, child), floor marks, furniture and props, street pieces (a road, a van, traffic lights, cones and barriers), and basic shapes. A car can have **police lights** that flash during the shot. People sit inside cars: drag them onto the car. **Import** lets you bring in a location **Image** or a **Model .glb** of your own.
+**Start from a template.** **File, New** opens the **Templates** window: 11 finished shots (Walk to camera, Follow behind, Side by side, Slow push in, Orbit, Conversation, Enter and sit, Car drive, Product, Rise and reveal, Get out of the car), simple sets (Walk and talk, Café table, Street, Blocking practice) and an empty stage. Rest the pointer on one to watch it play. Everything in it can be moved, changed or deleted. To keep a project of your own, use **File, Save as template…**; it shows under **My templates**.
+
+**Add things.** Click an item on the **Add** tab on the left, then click the floor to place it. The **Items** tab lists everything in the scene. There are people (man, woman, child), floor marks, furniture and props, street pieces (a road, a van, traffic lights, cones and barriers), and basic shapes. A car can have **police lights** that flash during the shot. People sit inside cars: drag them onto the car, or choose **Get in** in the box and they walk to the door, open it and get in. **Import** lets you bring in a location **Image** or a **Model .glb** of your own.
 
 **Move things.** What you select gets a soft orange outline on the floor. Drag it across the floor. Drag the orange **ring** to turn someone, and the white arrow to raise something that can float. Let go over another person or the camera and they turn to face it. Hold `Shift` and click to select several, or drag a box on empty space. `Ctrl G` groups the selection. `Ctrl L` locks it so it can't be dragged by accident.
 
@@ -82,7 +84,7 @@ Press **Play the move** or `Space` to watch it. Drag the points on the camera pa
 While the shot plays, the editor view follows the camera so it stays in sight (it backs away, catches up and rises over walls). The mouse wheel zooms towards whatever is under the pointer.
 
 **Camera tabs.** The panel on the right has **Shot**, **Move** and **Lens**.
-- **Lens:** focal length in mm, **Steadiness**, depth of field, and focus. Under Steadiness, **Natural motion** adds the faint float and weight of a real camera rig: it banks into turns, nods when it brakes and overshoots a pan, more as the camera moves faster. **Handheld** adds the slow sway of a shoulder camera. Double-click anything in the picture to focus on it. Double-click something else later, or right-click it and choose **Pull focus here**, to pull focus.
+- **Lens:** focal length in mm, **Steadiness**, depth of field, and focus. Under Steadiness, **Natural motion** adds the faint float and weight of a real camera rig: it banks into turns, nods when it brakes and overshoots a pan, more as the camera moves faster. **Handheld** adds the slow sway of a shoulder camera. Middle-click anything in the picture to focus on it. Middle-click something else later, or right-click it and choose **Pull focus here**, to pull focus.
 - **Move:** the ready-made camera moves, **Record**, and motion feel (**Constant**, **Gentle**, **Strong**).
 - **Above the picture:** the small **16:9** chip changes the aspect ratio, and the grid button beside it shows framing guides.
 - In **Frame** and **Export** the left panel folds to a thin strip so the picture gets more room. Click the strip, or go back to **Build**, to open it.
@@ -149,7 +151,7 @@ Switching between Video and Still only hides and shows things. Nothing in your s
 
 ## Saving and opening
 
-Your work is **autosaved in the app**, but a file is safer. Use **File, Save** (`Ctrl S`) to write a `.shotref` project file. Open one with **File, Open** (`Ctrl O`). In the Windows app you can also double-click a `.shotref` file. **Recent projects** lists what you worked on lately.
+Your work is **autosaved in the app**, but a file is safer. Use **File, Save** (`Ctrl S`) to write a `.shotref` project file. Open one with **File, Open** (`Ctrl O`). In the Windows app you can also double-click a `.shotref` file. **Recent projects** lists what you worked on lately; the **⋯** on a card renames it, takes it off the list or deletes it.
 
 Project files hold your photos and models, so they can be moved to another computer.
 
@@ -184,7 +186,7 @@ The installed Windows app looks for a new version a few seconds after it starts.
 | `Ctrl S` · `Ctrl O` | Save · open |
 | `P` · `Ctrl C` | Save the current frame as PNG · copy it |
 | Right-click | A menu for what is under the pointer |
-| Double-click (camera view) | Focus the lens on it (**Pull focus here** in the right-click menu) |
+| Middle-click | Focus the lens on it (**Pull focus here** in the right-click menu) |
 
 ## Advanced mode
 

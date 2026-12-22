@@ -22,6 +22,8 @@ ipcRenderer.on('shotref:link-drop', (e, v) => { if (linkDrop) linkDrop(v); });
 /* download progress of Find a model (electron/models.cjs): one listener, the page's */
 let modelsCb = null;
 ipcRenderer.on('shotref:models-progress', (e, v) => { if (modelsCb) modelsCb(v); });
+let skfbCb = null;
+ipcRenderer.on('shotref:skfb-progress', (e, v) => { if (skfbCb) skfbCb(v); });
 const aiEvents = fn => { if (typeof fn === 'function') aiCb = fn; };
 
 contextBridge.exposeInMainWorld('shotrefDesktop', {
@@ -36,6 +38,8 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
   openProject: () => ipcRenderer.invoke('shotref:open-project'),
   renameProject: (file, name, mtime) => ipcRenderer.invoke('shotref:rename-project', String(file), String(name), typeof mtime === 'number' ? mtime : null),
   openPath: file => ipcRenderer.invoke('shotref:open-path', String(file)),
+  projectFile: (file, withText) => ipcRenderer.invoke('shotref:project-file', String(file), withText === true),
+  deleteProject: (file, mtime) => ipcRenderer.invoke('shotref:delete-project', String(file), typeof mtime === 'number' ? mtime : null),
   showInFolder: file => ipcRenderer.invoke('shotref:show-in-folder', String(file)),
   setRecentMenu: list => ipcRenderer.send('shotref:recent-menu', Array.isArray(list) ? list.map(r => ({ id: String(r && r.id), name: String(r && r.name) })) : []),
   fileMenu: () => ipcRenderer.send('shotref:file-menu'),
@@ -77,6 +81,21 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
     clearKey: () => ipcRenderer.invoke('shotref:models-clear-key'),
     open: (what, id) => ipcRenderer.invoke('shotref:models-open', String(what), id == null ? null : String(id)),
     onProgress: fn => { if (typeof fn === 'function') modelsCb = fn; },
+  },
+  /* Find a model, Sketchfab (electron/sketchfab.cjs): the sign-in stays in the main process; the page only learns the name */
+  sketchfab: {
+    status: () => ipcRenderer.invoke('shotref:skfb-status'),
+    signIn: () => ipcRenderer.invoke('shotref:skfb-sign-in'),
+    cancel: () => ipcRenderer.send('shotref:skfb-cancel'),
+    signOut: () => ipcRenderer.invoke('shotref:skfb-sign-out'),
+    search: (q, opts) => ipcRenderer.invoke('shotref:skfb-search', String(q || ''), {
+      cat: opts && typeof opts.cat === 'string' ? opts.cat : null,
+      next: opts && typeof opts.next === 'string' ? opts.next : null,
+    }),
+    thumb: url => ipcRenderer.invoke('shotref:skfb-thumb', String(url)),
+    get: id => ipcRenderer.invoke('shotref:skfb-get', String(id)),
+    open: (what, id) => ipcRenderer.invoke('shotref:skfb-open', String(what), id == null ? null : String(id)),
+    onProgress: fn => { if (typeof fn === 'function') skfbCb = fn; },
   },
   /* the connector (electron/connector.cjs): another AI app on this computer uses the building tools through the main process */
   link: {

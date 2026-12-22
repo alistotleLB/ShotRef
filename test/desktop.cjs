@@ -13,6 +13,7 @@ let launches = 0;
 /* a Linux test box (cloud): software WebGL is blocklisted and root needs no sandbox; Windows runs as it ships */
 const LINUX_ARGS = process.platform === 'linux' ? ['--ignore-gpu-blocklist', '--no-sandbox'] : [];
 const apps = [];
+let thrown = []; /* uncaught page errors of the check that is running: any fails it (check()) */
 
 async function launch(args = [], opts = {}) {
   const userData = opts.userData || path.join(tmp, 'profile' + (++launches));
@@ -21,7 +22,7 @@ async function launch(args = [], opts = {}) {
   const page = await app.firstWindow();
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('pageerror', e => errors.push(String(e)));
+  page.on('pageerror', e => { errors.push(String(e)); thrown.push(String(e)); });
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 });
   page.setDefaultTimeout(8000);
   if (!opts.raw) { /* first launch opens the start screen: hide it (no guide follows) so clicks reach the page */
@@ -32,7 +33,7 @@ async function launch(args = [], opts = {}) {
   return { app, page, errors, userData };
 }
 /* a File menu item as a Windows user uses it: the application menu's item (the page has no File button on the desktop) */
-const FILE_LABELS = { new: 'New', open: 'Open…', save: 'Save', saveas: 'Save as…', recent: ['Open recent', 'More…'], export: 'Export…' };
+const FILE_LABELS = { new: 'New', open: 'Open…', save: 'Save', saveas: 'Save as…', savetpl: 'Save as template…', recent: ['Open recent', 'More…'], export: 'Export…' };
 /* a label, or [submenu, item] for one inside a submenu */
 const fileCmd = (app, cmd) => app.evaluate(({ Menu }, l) => { let m = Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu; for (const x of [].concat(l).slice(0, -1)) m = m.items.find(i => i.label === x).submenu; m.items.find(i => i.label === [].concat(l).pop()).click(); }, FILE_LABELS[cmd]);
 /* stub the native dialogs: each call takes the next answer from the queue and counts calls */
@@ -90,8 +91,8 @@ const results = [];
 const ONLY = (i => i >= 0 ? process.argv[i + 1] : null)(process.argv.indexOf('--only')); /* node test/desktop.cjs --only <part of a name> */
 async function check(name, fn) {
   if (ONLY && !name.includes(ONLY)) return;
-  const t = Date.now();
-  try { await fn(); results.push([name, true]); console.log('  ok   ' + name + ' (' + (Date.now() - t) + ' ms)'); }
+  const t = Date.now(); thrown = [];
+  try { await fn(); if (thrown.length) throw new Error('the page threw ' + thrown.length + ' uncaught error(s): ' + thrown[0].slice(0, 200)); results.push([name, true]); console.log('  ok   ' + name + ' (' + (Date.now() - t) + ' ms)'); }
   catch (e) { results.push([name, false]); console.log('  FAIL ' + name + '\n       ' + (e && e.stack || e)); }
 }
 const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
@@ -104,8 +105,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   await check('starts with no console errors, window title contains ShotRef, no stray network', async () => {
     const { app, page, errors } = await launch();
     await sleep(800);
-    ok(/ShotRef/.test(await page.title().catch(() => '')) || /ShotRef/.test(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())), 'title');
-    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    ok(/ShotRef/.test(await page.title().catch(() => '')) || /ShotRef/.test(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle())), 'title');
+    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/ShotRef/.test(t), 'window title: ' + t);
     ok(await page.evaluate(() => !!window.shotrefDesktop && typeof window.shotrefDesktop.version === 'string'), 'bridge missing');
     ok(await page.evaluate(() => typeof require === 'undefined' && typeof process === 'undefined'), 'node leaked into the page');
@@ -124,7 +125,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const j = JSON.parse(fs.readFileSync(file1, 'utf8'));
     ok(j.app === 'ShotRef' && j.version === 2 && j.state, 'not a ShotRef project');
     ok((await dlgCounts(app)).save === 1, 'dialog count after first save');
-    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/one\.shotref/.test(t) && !t.startsWith('•'), 'title after save: ' + t);
     fs.unlinkSync(file1);
     await page.evaluate(() => window.__edit());
@@ -145,7 +146,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await stubDialogs(app, [missing]);
     await page.evaluate(() => window.__edit());
     await fileCmd(app, 'save'); await sleep(700);
-    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(t.startsWith('•'), 'dirty mark lost: ' + t);
     ok(!fs.existsSync(missing), 'file should not exist');
     await kill(app);
@@ -155,7 +156,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(fs.existsSync(file1), 'needs file from earlier check');
     const { app, page } = await launch([file1], { raw: true }); /* fresh profile, nothing hidden by the test */
     await page.waitForFunction(n => window.__shotref.state.objects.length === n, savedObjects, { timeout: 15000 });
-    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/one\.shotref/.test(t), 'title: ' + t);
     await sleep(1500); /* longer than the 400 ms starter timer */
     const open = await page.evaluate(() => [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id));
@@ -187,7 +188,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page } = await launch([file1], { userData, raw: true });
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 10000 });
     ok(/Save changes first/.test(await page.textContent('#cfTitle')), 'expected the save-first prompt, got: ' + await page.textContent('#cfTitle'));
-    ok((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).startsWith('•'), 'restored session lost its unsaved mark');
+    ok((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle())).startsWith('•'), 'restored session lost its unsaved mark');
     await kill(app);
   });
 
@@ -201,7 +202,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     fs.chmodSync(target, 0o444); /* the final rename over a read-only file fails on Windows */
     await page.evaluate(() => window.__edit());
     await fileCmd(app, 'save'); await sleep(1200);
-    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    const t = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(t.startsWith('•'), 'dirty mark lost: ' + t);
     ok(fs.readFileSync(target, 'utf8') === before, 'previous file was changed');
     ok(!fs.readdirSync(dir).some(n => n.includes('.tmp-')), 'temp file left behind: ' + fs.readdirSync(dir));
@@ -266,7 +267,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.evaluate(() => window.__shotref.practice.enter());
     await page.evaluate(() => { const S = window.__shotref; S.tour.run([{ id: 'a', target: null, title: 'T', text: 't' }, { id: 'b', target: null, title: 'U', text: 'u' }], { interactive: true, onEnd: () => S.practice.leave() }); });
     ok(await page.evaluate(() => window.__shotref.practicing() && window.__shotref.state.objects.length === 0), 'the practice stage did not start');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     ok(/Save changes before closing/.test(await page.textContent('#cfTitle')), 'prompt text: ' + await page.textContent('#cfTitle'));
     ok(/real-project\.shotref/.test(await page.textContent('#cfText')), 'the question does not name the real project: ' + await page.textContent('#cfText'));
@@ -305,14 +306,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   await check('closing with unsaved changes shows the page prompt instead of closing; Don\'t save then closes', async () => {
     const { app, page } = await launch();
     await page.evaluate(() => window.__edit());
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     ok(/Save changes before closing/.test(await page.textContent('#cfTitle')), 'prompt text');
     ok((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, 'window closed');
     /* Cancel keeps it open, and a second close attempt asks again */
     await page.click('#mConfirm [data-close]'); await sleep(300);
     ok((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, 'window closed after cancel');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     const closed = new Promise(r => app.process().once('exit', r));
     await page.click('#cfAlt');
@@ -327,7 +328,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         ipcMain.removeAllListeners('shotref:close-ok'); globalThis.__closeOk = 0; ipcMain.on('shotref:close-ok', () => globalThis.__closeOk++); /* the window stays, so the page can be asked */
         globalThis.__saveDlg = null; dialog.showSaveDialog = () => new Promise(r => { globalThis.__saveDlg = r; }); /* Save waits here until the test answers */
       });
-      const closeWin = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+      const closeWin = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
       const asked = () => app.evaluate(() => [globalThis.__asked, globalThis.__closeOk]);
       ok(await page.evaluate(() => window.__shotref.saveRecentNow()) === true, 'setup: the recent list is not written here');
       await page.evaluate(() => window.__edit());
@@ -358,7 +359,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app } = await launch();
     await sleep(500);
     const closed = new Promise(r => app.process().once('exit', r));
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
     await Promise.race([closed, sleep(8000).then(() => { throw new Error('did not close'); })]);
   });
 
@@ -490,7 +491,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await app.evaluate(({ BrowserWindow }, rs) => {
         globalThis.__installs = [];
         globalThis.__shotrefUpdater.autoUpdater.quitAndInstall = (...a) => globalThis.__installs.push(a);
-        if (!rs) BrowserWindow.getAllWindows()[0].close();
+        if (!rs) BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close();
       }, restart);
       if (restart) await aboutBtn(page, 'Restart to update');
       const t0 = Date.now(); let calls = [];
@@ -521,11 +522,11 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await aboutBtn(page, 'Restart to update');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     /* the window's close button again while the question is open: the same close, Restart to update stays armed */
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()); await sleep(400);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close()); await sleep(400);
     ok((await app.evaluate(() => globalThis.__shotrefUpdater.pending())).installOnClose === true && await page.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden')), 'a second close click disarmed Restart to update');
     await page.keyboard.press('Escape'); await sleep(400);
     ok((await app.evaluate(() => globalThis.__shotrefUpdater.pending())).installOnClose === true, 'Restart to update was not armed');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     await page.click('#cfAlt'); /* Don't save */
     const t0 = Date.now(); let calls = [];
@@ -550,7 +551,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('updates: an automatic offer that comes while a window is open waits, then focuses the close button, not Update now', async () => {
     const feed = await startFeed('99.0.0');
-    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '600' } });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, SHOTREF_UPDATE_DELAY_MS: '2500' } });
     await stubMsg(app, []);
     await page.evaluate(() => window.__shotref.ai.openSettings());
     await sleep(4000);
@@ -797,7 +798,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  const winInfo = app => app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; return { min: w.getMinimumSize(), bounds: w.getBounds(), normal: w.getNormalBounds(), max: w.isMaximized() }; });
+  /* the main window, here and everywhere below: the newest window comes first in Electron's list, so [0] can be a message box (What's new opens by itself a moment after an update) */
+  const winInfo = app => app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find(x => !x.getParentWindow()); return { min: w.getMinimumSize(), bounds: w.getBounds(), normal: w.getNormalBounds(), max: w.isMaximized() }; });
   const seedWindow = (name, win) => { const dir = path.join(tmp, name); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'shotref-settings.json'), JSON.stringify({ folders: {}, recent: [], window: win })); return dir; };
 
   await check('the window cannot shrink below 1100 x 600, and the title bar and menu are always dark', async () => {
@@ -834,7 +836,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('moving or resizing the window is remembered (debounced) in the settings file', async () => {
     const { app, userData } = await launch();
-    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; if (w.isMaximized()) w.unmaximize(); w.setBounds({ x: 30, y: 40, width: 1150, height: 650 }); });
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find(x => !x.getParentWindow()); if (w.isMaximized()) w.unmaximize(); w.setBounds({ x: 30, y: 40, width: 1150, height: 650 }); });
     await sleep(1200);
     const w = readSettingsFile(userData).window;
     ok(w && w.x === 30 && w.y === 40 && w.width === 1150 && w.height === 650 && w.maximized === false, 'saved: ' + JSON.stringify(w));
@@ -926,7 +928,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await stubDialogs(app, [before]);
     await page.evaluate(() => window.__edit());
     await fileCmd(app, 'save'); await page.waitForFunction(() => /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
-    const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/before-demo/.test(await title()), 'test set-up: title ' + await title());
     await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
@@ -1057,11 +1059,11 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const n = await objCount(page);
     await page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).state.objects.length > 0; } catch (e) { return false; } }, null, { timeout: 8000 });
     await sleep(600);
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).webContents.forcefullyCrashRenderer());
     const m = await waitMsgs(app, 1);
     ok(/stopped unexpectedly/.test(m[0][0]) && m[0][2] === 'Reopen/Close', 'box: ' + JSON.stringify(m));
     /* the Playwright page stays marked as crashed, so ask the reloaded window itself */
-    const count = () => app.evaluate(({ BrowserWindow }) => { const wc = BrowserWindow.getAllWindows()[0].webContents; return wc.isCrashed() ? -1 : wc.executeJavaScript('window.__shotref && window.__shotref.state ? window.__shotref.state.objects.length : -1'); });
+    const count = () => app.evaluate(({ BrowserWindow }) => { const wc = BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).webContents; return wc.isCrashed() ? -1 : wc.executeJavaScript('window.__shotref && window.__shotref.state ? window.__shotref.state.objects.length : -1'); });
     let got = -1; for (const t0 = Date.now(); Date.now() - t0 < 15000; await sleep(300)) { got = await count().catch(() => -1); if (got >= 0) break; }
     ok(got === n, 'the autosaved work did not come back: ' + got + ' items, want ' + n);
     await kill(app);
@@ -1071,7 +1073,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const userData = path.join(tmp, 'settings-profile');
     const { app } = await launch([], { userData });
     await sleep(800);
-    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; const b = w.getBounds(); w.setBounds({ ...b, width: b.width - 20 }); });
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find(x => !x.getParentWindow()); const b = w.getBounds(); w.setBounds({ ...b, width: b.width - 20 }); });
     await sleep(1500);
     const left = fs.readdirSync(userData).filter(f => /shotref-settings.json.tmp/.test(f));
     ok(readSettingsFile(userData).window && !left.length, 'settings: ' + JSON.stringify({ left }));
@@ -1876,7 +1878,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const second = await launch([], { userData });
     await second.page.waitForFunction(n => window.__shotref.state.objects.length === n, n, { timeout: 10000 });
     await second.page.waitForFunction(() => /relink\.shotref$/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }).catch(() => {});
-    const title = await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+    const title = await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/relink\.shotref/.test(title) && title.startsWith('•'), 'title after restart: ' + title);
     await stubDialogs(second.app, []);
     await fileCmd(second.app, 'save');
@@ -1901,7 +1903,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await third.page.waitForFunction(async k => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).state.objects.length === k; } catch (e) { return false; } }, n + 2, { timeout: 8000 });
     ok(await third.page.evaluate(() => window.__shotref.saveRecentNow()), 'the recent list did not take the edited copy'); /* (as a minimise or the 3-minute tick does) */
     const gone = new Promise(r => third.app.process().once('exit', r));
-    await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).close());
     await third.page.waitForSelector('#mConfirm:not(.hidden)'); await third.page.click('#cfAlt');
     await Promise.race([gone, sleep(8000).then(() => { throw new Error("Don't save did not close the app"); })]);
     const fourth = await launch([], { userData });
@@ -2376,6 +2378,11 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.waitForSelector('#mSettings input[aria-label="Your Poly Pizza key"]', { timeout: 5000 });
       ok(/isn't accepting ShotRef's key/.test(await page.textContent('#mSettings')), 'Simple mode shows the key box when the key is refused');
       await page.evaluate(() => document.querySelector('#mSettings').classList.add('hidden'));
+      /* the drawer's own Open Settings brings that section into sight, below the assistant's (Advanced: the longest page) */
+      await page.evaluate(() => { window.__shotref.setSimple(false); document.querySelector('#setTab-scene').click(); });
+      await page.click('#bFindModel'); await page.fill('#fmQ', 'chair'); await page.locator('button:visible', { hasText: /^Open Settings$/ }).first().click(); await sleep(500);
+      ok(await page.evaluate(() => { const i = document.querySelector('#mSettings input[aria-label="Your Poly Pizza key"]').getBoundingClientRect(), g = document.querySelector('#setPages').getBoundingClientRect(); return i.height > 0 && i.top >= g.top && i.bottom <= g.bottom; }), 'Open Settings from Find a model does not show the key box');
+      await page.evaluate(() => document.querySelector('#mSettings').classList.add('hidden'));
       pz.close(); await sleep(200);
       const off = await page.evaluate(() => window.shotrefDesktop.models.search('table', {}));
       ok(off.code === 'offline' && /internet/.test(off.error), 'no connection: ' + JSON.stringify(off));
@@ -2472,6 +2479,143 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok(!r.placing && Math.hypot(at[0] - vp[0], at[1] - vp[1]) < 40, 'it is put down where it was dropped, not left following the pointer: ' + JSON.stringify([r, at, vp, want]));
       ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     } finally { pz.close(); await kill(app); }
+  });
+
+  /* ---- Find a model, Sketchfab (electron/sketchfab.cjs): a local stand-in for the site, its API, its pictures and its downloads, so no check reaches
+     the real one or anyone's account ---- */
+  function startSketchfab(opts = {}) {
+    const hits = [], st = { access: 'tok-first', n: 0, challenge: null, refuseRefresh: false };
+    const uid = n => String(n).padStart(32, 'a');
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x'), base = 'http://127.0.0.1:' + srv.address().port, auth = req.headers.authorization || null;
+      let body = ''; req.on('data', d => { body += d; }); req.on('end', () => {
+        const form = new URLSearchParams(body); hits.push({ path: u.pathname, q: u.searchParams, auth, form });
+        const json = (j, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(j)); };
+        const m = (n, name, licence, more = {}) => ({ uid: uid(n), name, isDownloadable: true, isAgeRestricted: false, tags: [], faceCount: 1200, license: { label: licence }, categories: [{ name: 'furniture-home' }],
+          user: { username: 'mara', displayName: 'Mara <i>Lindqvist</i>' }, thumbnails: { images: [{ width: 64, url: base + '/media/s.jpeg' }, { width: 256, url: base + '/media/' + n + '.jpeg' }] }, archives: { glb: { size: GLB.length } }, ...more });
+        const all = [m(1, 'Office <b>chair</b>', 'CC Attribution'), m(2, 'Locked chair', 'CC Attribution-NonCommercial-NoDerivs'), m(3, 'No AI chair', 'CC Attribution', { tags: [{ name: 'NoAI', slug: 'noai' }] }),
+          m(4, 'Huge chair', 'CC Attribution', { archives: { glb: { size: 90e6 } } }), m(5, 'Adult chair', 'CC Attribution', { isAgeRestricted: true }), m(6, 'Paid chair', 'Standard'), m(7, 'Free chair', 'CC0 Public Domain')];
+        if (u.pathname === '/v3/search') { const second = u.searchParams.get('cursor') === 'c2'; return json({ results: second ? [m(8, 'Second page chair', 'CC Attribution')] : all, cursors: { next: second ? null : 'c2' } }); }
+        if (u.pathname === '/oauth2/token/') {
+          if (form.get('grant_type') === 'refresh_token' && st.refuseRefresh) return json({ error: 'invalid_grant' }, 401);
+          if (form.get('grant_type') === 'authorization_code') {
+            const ok = form.get('code') === 'good-code' && require('crypto').createHash('sha256').update(form.get('code_verifier') || '').digest('base64url') === st.challenge;
+            if (!ok) return json({ error: 'invalid_grant' }, 401);
+          }
+          st.access = 'tok-' + (++st.n); return json({ access_token: st.access, refresh_token: 'ref-' + st.n, expires_in: opts.expires || 2592000 });
+        }
+        if (u.pathname.startsWith('/media/')) { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); res.end('jpegbytes'); return; }
+        if (u.pathname.startsWith('/files/')) { res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Content-Length': GLB.length }); setTimeout(() => res.end(GLB), st.slow || 0); return; }
+        if (u.pathname.endsWith('/download') || u.pathname === '/v3/me') {
+          if (auth !== 'Bearer ' + st.access) return json({ detail: 'no' }, 401);
+          return json(u.pathname === '/v3/me' ? { username: 'mara.films' } : { glb: { url: base + '/files/' + u.pathname.split('/')[3] + '.glb?sig=1', size: GLB.length, expires: 300 } });
+        }
+        const one = all.find(x => u.pathname === '/v3/models/' + x.uid); return one ? json(one) : json({}, 404);
+      });
+    });
+    /* what the person does in the browser: reads the page ShotRef opened, and comes back with a code (or another answer) */
+    const visit = async (app, back = {}) => {
+      let url; for (let i = 0; i < 60 && !url; i++) { url = await app.evaluate(() => globalThis.__shotrefOpened.filter(x => x.includes('/oauth2/authorize/')).pop()); if (!url) await sleep(50); }
+      await app.evaluate(() => { globalThis.__shotrefOpened.length = 0; });
+      const q = new URL(url).searchParams; st.challenge = q.get('code_challenge');
+      const to = new URL(q.get('redirect_uri')); to.search = new URLSearchParams(back.denied ? { error: 'access_denied', state: q.get('state') } : { code: back.code || 'good-code', state: back.state || q.get('state') });
+      const r = await fetch(to); return { q, status: r.status, text: await r.text() };
+    };
+    return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ hits, st, uid, visit, url: 'http://127.0.0.1:' + srv.address().port, close: () => { srv.close(); srv.closeAllConnections(); } })));
+  }
+  const skfbLaunch = async (sk, more = {}) => { const a = await launch([], { ...more, env: { SHOTREF_SKETCHFAB_URL: sk.url, SHOTREF_POLYPIZZA_KEY: 'none', SHOTREF_POLYPIZZA_URL: sk.url } }); await a.app.evaluate(() => { globalThis.__shotrefOpened = []; }); return a; };
+
+  await check('sketchfab: searches without an account leave out NoAI, paid, adult and too big models, and the sign-in never leaves the main process', async () => {
+    const sk = await startSketchfab(); const { app, page, errors, userData } = await skfbLaunch(sk);
+    try {
+      const S = (fn, ...a) => page.evaluate(([fn, a]) => window.shotrefDesktop.sketchfab[fn](...a), [fn, a]);
+      const r = await S('search', 'chair', { cat: 'people' });
+      ok(r.ok && r.results.map(m => m.title).join() === 'Office <b>chair</b>,Locked chair,Free chair,Second page chair' && r.next === null, 'what is offered, going on to the second page for more: ' + JSON.stringify(r));
+      const q = sk.hits[0].q; ok(q.get('downloadable') === 'true' && q.get('categories') === 'people,characters-creatures' && q.get('available_archive_type') === 'glb', 'the filters reach Sketchfab: ' + q);
+      ok(r.results[1].licence === 'CC BY-NC-ND 4.0' && r.results[2].free && !r.results[2].credit && /licenses\/by\/4\.0/.test(r.results[0].credit), 'licences in short: ' + JSON.stringify(r.results.map(m => [m.licence, m.credit])));
+      ok(/^data:image\/jpeg/.test(await S('thumb', r.results[0].thumb)) && (await S('thumb', 'https://example.com/a.jpeg')) === null, 'pictures come as data: URLs, only from Sketchfab');
+      ok(sk.hits.every(h => !h.auth), 'no sign-in is sent with a search or a picture');
+      ok((await S('get', sk.uid(1))).code === 'signin' && !sk.hits.some(h => /\/models\//.test(h.path)), 'signed out: a download is refused before anything is asked');
+      /* signing in: a stranger's answer is ignored, the code is swapped with PKCE and no secret */
+      const p = S('signIn');
+      const bad = await sk.visit(app, { state: 'someone-else' }); ok(bad.status === 404, 'an answer with another state is ignored: ' + bad.status);
+      const back = await fetch(bad.q.get('redirect_uri') + '?' + new URLSearchParams({ code: 'good-code', state: bad.q.get('state') })); ok(back.status === 200 && /go back to ShotRef/.test(await back.text()), 'the browser says to go back');
+      const inn = await p; ok(inn.ok && inn.name === 'mara.films', 'signed in: ' + JSON.stringify(inn));
+      ok(/^http:\/\/127\.0\.0\.1:4761[56]\/callback$/.test(bad.q.get('redirect_uri')) && bad.q.get('code_challenge_method') === 'S256', 'the registered address: ' + bad.q);
+      const swap = sk.hits.find(h => h.path === '/oauth2/token/'); ok(!swap.form.has('client_secret') && swap.form.get('code_verifier').length >= 43, 'no secret is sent: ' + swap.form);
+      ok(await fetch(bad.q.get('redirect_uri')).then(() => false, () => true), 'ShotRef stops listening once signed in');
+      const file = fs.readFileSync(path.join(userData, 'shotref-sketchfab.json'), 'utf8'); ok(!/tok-|ref-|mara/.test(file), 'kept encrypted');
+      ok(JSON.stringify(await S('status')) === '{"signedIn":true,"name":"mara.films"}', 'the page learns only the name');
+      /* downloads: the sign-in goes to the API only; a refused one is renewed once; NoAI is refused even by its id */
+      ok((await S('get', sk.uid(1))).ok, 'signed in, the download goes through');
+      ok(sk.hits.filter(h => /^\/files\//.test(h.path)).length === 1 && sk.hits.filter(h => /^\/files\/|^\/media\//.test(h.path)).every(h => !h.auth), 'the download address never gets the sign-in');
+      sk.st.access = 'ended'; const again = await page.evaluate(id => window.shotrefDesktop.sketchfab.get(id).then(r => [r.ok, r.bytes && r.bytes.byteLength]), sk.uid(1));
+      ok(again[0] && again[1] === GLB.length && sk.hits.some(h => h.form.get('grant_type') === 'refresh_token' && !h.form.has('client_secret')), 'a refused sign-in is renewed and the model arrives whole: ' + again);
+      const no = await S('get', sk.uid(3)); ok(no.code === 'noai' && !/client|token/i.test(no.error), 'a NoAI model is refused: ' + JSON.stringify(no));
+      sk.st.access = 'ended2'; sk.st.refuseRefresh = true; const gone = await S('get', sk.uid(1)); ok(gone.code === 'signin' && /has ended/.test(gone.error) && !(await S('status')).signedIn, 'a sign-in Sketchfab ended signs out: ' + JSON.stringify(gone));
+      sk.st.refuseRefresh = false; const p2 = S('signIn'); await sk.visit(app); ok((await p2).ok, 'signed in again');
+      /* two downloads refused together renew the sign-in once; an address the listener can't read doesn't stop ShotRef */
+      sk.st.access = 'ended3'; const before = sk.hits.filter(h => h.form.get('grant_type') === 'refresh_token').length;
+      const both = await Promise.all([S('get', sk.uid(1)), S('get', sk.uid(2))]); ok(both.every(x => x.ok) && sk.hits.filter(h => h.form.get('grant_type') === 'refresh_token').length === before + 1, 'one renewal for two downloads: ' + JSON.stringify(both.map(x => x.error)));
+      const p3 = S('signIn'); let a3; for (let i = 0; i < 60 && !a3; i++) { a3 = await app.evaluate(() => globalThis.__shotrefOpened.slice(-1)[0]); if (!a3) await sleep(50); }
+      const port3 = new URL(new URL(a3).searchParams.get('redirect_uri')).port;
+      const odd = await new Promise((res, rej) => { const c = require('net').connect(port3, '127.0.0.1', () => c.write('GET // HTTP/1.1\r\nHost: x\r\n\r\n')); let t = ''; c.on('data', d => { t += d; }); c.on('end', () => res(t)); c.on('error', rej); });
+      await page.evaluate(() => window.shotrefDesktop.sketchfab.cancel()); ok(/^HTTP\/1\.1 400/.test(odd) && (await p3).code === 'cancelled' && (await S('status')).signedIn, 'a broken address is turned away, and cancelling keeps the sign-in there was: ' + odd.slice(0, 20));
+      /* signing out while a model is on its way: it isn't added */
+      const slow = S('get', sk.uid(7)); const out = S('signOut'); const late = await slow; await out; ok(!late.ok && !(await S('status')).signedIn, 'signed out meanwhile: ' + JSON.stringify(late.error));
+      await app.evaluate(() => { globalThis.__shotrefOpened.length = 0; }); const p4 = S('signIn'); await sk.visit(app); ok((await p4).ok, 'and in again');
+      ok((await S('signOut')).ok && !fs.existsSync(path.join(userData, 'shotref-sketchfab.json')) && !(await S('status')).signedIn, 'signing out deletes it');
+      ok(/!app\.isPackaged[^\n]*SHOTREF_SKETCHFAB_URL/.test(fs.readFileSync(path.join(ROOT, 'electron', 'sketchfab.cjs'), 'utf8')), 'the test switch is for unpackaged runs only');
+      ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { sk.close(); await kill(app); }
+  });
+
+  await check('sketchfab: the drawer switches libraries, asks for the sign-in, then adds the model with its fine print and locked colours', async () => {
+    const sk = await startSketchfab(); let { app, page, errors, userData } = await skfbLaunch(sk);
+    try {
+      const foot = () => page.textContent('#findModel .fmFoot'), tile = n => '#findModel .fmTile[data-id="' + sk.uid(n) + '"]';
+      await page.click('#bFindModel'); ok(/Powered by Poly Pizza/.test(await foot()), 'Poly Pizza comes first');
+      await page.click('#findModel [data-lib="sketchfab"]');
+      ok(/detailed, realistic/.test(await page.textContent('#findModel .fmStatus')) && !sk.hits.length && /Models from Sketchfab.*Sign in/.test(await foot()), 'the empty state explains itself, before any request: ' + (await foot()));
+      await page.fill('#fmQ', 'chair'); await page.waitForSelector(tile(2));
+      ok((await page.$eval(tile(1) + ' .fmName', e => e.innerHTML)) === 'Office &lt;b&gt;chair&lt;/b&gt;', 'a name is text, never markup');
+      const tipOf = n => page.$eval(tile(n), e => e.dataset.tip || e.title); ok(/Not for commercial projects\. Its colours can't be changed\./.test(await tipOf(2)) && !/commercial|colours/.test(await tipOf(1)), 'a licence\'s limits show before the model is added: ' + (await tipOf(2)) + ' | ' + (await tipOf(1)));
+      await page.click(tile(2)); await page.waitForSelector('#mConfirm:not(.hidden)');
+      ok(/free Sketchfab account/.test(await page.textContent('#mConfirm')), 'it asks before the browser opens'); await page.click('#cfOk');
+      await page.waitForFunction(() => /Finish signing in/.test(document.querySelector('#findModel .fmFoot').textContent));
+      /* cancelled, then refused in the browser, then done: the model picked goes on by itself */
+      await page.click('#findModel .fmFoot button'); await page.waitForFunction(() => /Sign in$/.test(document.querySelector('#findModel .fmFoot').textContent));
+      await app.evaluate(() => { globalThis.__shotrefOpened.length = 0; });
+      await page.click(tile(2)); await page.click('#cfOk'); await sk.visit(app, { denied: true }); await page.waitForFunction(() => /wasn't allowed/.test(document.querySelector('#toast').textContent));
+      await page.click(tile(2)); await page.click('#cfOk'); await sk.visit(app);
+      await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 }); ok(/Signed in to Sketchfab as mara\.films.*Sign out/.test(await foot()), 'the foot names the account: ' + (await foot()));
+      const vp = await page.$eval('#vp', e => { const b = e.getBoundingClientRect(); return [b.x + b.width * 0.8, b.y + b.height * 0.6]; });
+      await page.mouse.move(...vp); await page.mouse.click(...vp); await page.waitForSelector('#props .fine');
+      await page.evaluate(() => { window.__copied = null; navigator.clipboard.writeText = async t => { window.__copied = t; }; }); /* never the real clipboard */
+      const fine = await page.textContent('#props .fine'), props = await page.textContent('#props');
+      ok(/Locked chair by Mara <i>Lindqvist<\/i>/.test(fine) && /From Sketchfab, CC BY-NC-ND 4\.0/.test(fine) && /Not for commercial projects/.test(fine) && /colours are locked/.test(fine), 'the fine print: ' + fine);
+      ok(/Locked: its licence allows no changes/.test(props) && !(await page.$('#props .paintrow')) && !/Pick on model/.test(props), 'its colours are locked');
+      ok(await page.evaluate(() => document.querySelector('#props').lastElementChild.className === 'fine'), 'the fine print is the last thing in the panel');
+      /* something else picked while a model downloads isn't put down by it; the model waits for another click */
+      sk.st.slow = 1200; const before = await page.evaluate(() => window.__shotref.state.objects.length); await page.click(tile(7)); await page.waitForSelector(tile(7) + '.busy');
+      await page.evaluate(() => { window.__placingWas = window.__shotref.addObject('box', null, true).id; }); await page.waitForFunction(() => /is ready\. Click it again/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+      ok(await page.evaluate(() => window.__shotref.placing === window.__placingWas) && await page.evaluate(() => window.__shotref.state.objects.length) === before + 1, 'the box is still being placed, and nothing else came in');
+      await page.keyboard.press('Escape'); sk.st.slow = 0; await page.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'model'); S.select(o.id); }); await page.waitForSelector('#props .fine');
+      await page.click('#props .fine button'); await page.waitForFunction(() => window.__copied); ok(/"Locked chair" \(https:\/\/sketchfab\.com\/3d-models\/a+2\) by Mara/.test(await page.evaluate(() => window.__copied)), 'Copy credit: ' + (await page.evaluate(() => window.__copied)));
+      await page.click('#props .fine a'); await sleep(200); ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).join() === 'https://sketchfab.com/3d-models/' + sk.uid(2), 'the author opens the model\'s page');
+      /* one whose licence allows changes keeps its colour rows; a free one asks for no credit */
+      await page.click(tile(1)); await page.waitForFunction(() => window.__shotref.placing); await page.mouse.move(vp[0] - 90, vp[1]); await page.mouse.click(vp[0] - 90, vp[1]);
+      await page.waitForFunction(() => /CC BY 4\.0/.test((document.querySelector('#props .fine') || {}).textContent || '')); ok(!/Locked:|Not for commercial/.test(await page.textContent('#props')), 'an ordinary licence locks nothing');
+      const src = await page.evaluate(() => { const S = window.__shotref; return S.state.objects.filter(o => o.type === 'model').map(o => S.assets[o.asset].source); });
+      ok(src.every(s => s.site === 'sketchfab' && s.height === 1), 'kept with the file, at a chair\'s height: ' + JSON.stringify(src));
+      ok(/Sketchfab model pp:/.test(await page.evaluate(() => window.__shotref.ai.sceneText())), 'the assistant is told where it is from');
+      ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+      { const gone = new Promise(r => app.process().once('exit', r)); await page.evaluate(() => window.shotrefDesktop.closeOk()).catch(() => {}); await Promise.race([gone, sleep(8000)]); } /* closed as a person does: a killed app may not have written its settings or its encryption key yet */
+      /* the next start: still signed in, on the same library */
+      ({ app, page, errors } = await skfbLaunch(sk, { userData })); await page.waitForSelector('#bFindModel'); await page.evaluate(() => document.querySelector('#mConfirm').classList.add('hidden')); /* the killed app's unsaved scene */ if (await page.$eval('#findModel', e => e.hidden)) await page.click('#bFindModel');
+      await page.waitForFunction(() => /Signed in to Sketchfab as mara/.test(document.querySelector('#findModel .fmFoot').textContent));
+      await page.click('#findModel .fmFoot button'); await page.waitForFunction(() => /Sign in$/.test(document.querySelector('#findModel .fmFoot').textContent)); ok(true, 'signed out from the foot');
+    } finally { sk.close(); await kill(app); }
   });
 
   await check('assistant: find_model searches Poly Pizza, downloads a pick once, and add_items places it; with no key it points to make_model', async () => {
@@ -2660,8 +2804,120 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     } finally { pz.close(); await kill(app); }
   });
 
+  await check('File > Save as template… in the Windows menu keeps the project; it is still there after a reload, and can be saved as a file', async () => {
+    const one = await launch([]); const { app, page, errors } = one;
+    await fileCmd(app, 'savetpl'); await page.waitForSelector('#mTpl:not(.hidden)', { timeout: 8000 });
+    await page.fill('#tsName', 'Desk scene'); await page.click('#tsSave'); await page.waitForSelector('#mTpl', { state: 'hidden', timeout: 8000 });
+    await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
+    ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it is not first in the Templates window');
+    const out = path.join(tmp, 'Desk scene.shotref'); await stubDialogs(app, [out]);
+    await page.click('#tplFile'); for (let i = 0; i < 40 && !fs.existsSync(out); i++) await sleep(100);
+    ok(fs.existsSync(out) && JSON.parse(fs.readFileSync(out, 'utf8')).template.name === 'Desk scene', 'its file was not written');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await sleep(500); await page.reload(); await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 }); await sleep(600);
+    await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
+    ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it was gone after a reload');
+    await kill(app);
+  });
+
+  await check('Recent projects: Rename renames the file of a project that is not open, and Delete moves it to the Recycle Bin; the page can do neither to a file ShotRef never opened', async () => {
+    const dir = path.join(tmp, 'recent-del'); fs.mkdirSync(dir, { recursive: true });
+    const a = path.join(dir, 'Pier.shotref'), b = path.join(dir, 'Alley.shotref'), other = path.join(dir, 'Not mine.shotref'); fs.writeFileSync(other, '{}');
+    const { app, page, errors } = await launch([]); await stubDialogs(app, [a, b]);
+    /* the bin is a folder of the test's own, so a run leaves nothing in Ali's */
+    await app.evaluate(({ shell }) => { globalThis.__bin = []; shell.trashItem = async f => { if (globalThis.__binFull) throw new Error('no'); globalThis.__bin.push(f); process.getBuiltinModule('fs').unlinkSync(f); }; });
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'saveas'); await page.waitForFunction(() => /Pier/.test(window.__shotref.docInfo().path || '')); await sleep(500);
+    await page.evaluate(() => window.__shotref.loadStarter('cafe')); await fileCmd(app, 'saveas'); await page.waitForFunction(() => /Alley/.test(window.__shotref.docInfo().path || '')); await sleep(500);
+    await fileCmd(app, 'recent'); const card = n => '#recentGrid .rcard:has-text("' + n + '")', menu = async (n, c) => { await page.click(card(n) + ' .more'); await page.click('#ctxMenu [data-cmd=' + c + ']'); };
+    await page.waitForSelector(card('Pier')); await menu('Pier', 'rename'); await page.fill('#recentGrid .rname', 'Jetty'); await page.keyboard.press('Enter'); await page.waitForSelector(card('Jetty'));
+    const jetty = path.join(dir, 'Jetty.shotref'); ok(fs.existsSync(jetty) && !fs.existsSync(a), 'not renamed: ' + fs.readdirSync(dir)); ok(readSettingsFile((await app.evaluate(({ app }) => app.getPath('userData')))).recent.includes(jetty), 'the recent files have the old path');
+    await menu('Jetty', 'rename'); await page.fill('#recentGrid .rname', 'Alley'); await page.keyboard.press('Enter'); await page.waitForFunction(() => /already a file called Alley/.test(document.querySelector('#toast').textContent)); ok(fs.existsSync(jetty) && fs.existsSync(b), 'a rename replaced another file');
+    await app.evaluate(() => { globalThis.__binFull = true; }); await page.waitForSelector(card('Jetty')); await menu('Jetty', 'delete'); await page.waitForSelector('#dpGo:not(:disabled)'); await page.click('#dpGo');
+    await page.waitForFunction(() => /Couldn't move Jetty.shotref to the Recycle Bin/.test(document.querySelector('#toast').textContent)); ok(fs.existsSync(jetty) && await page.isVisible('#mDelProj'), 'it went although the bin refused it');
+    await app.evaluate(() => { globalThis.__binFull = false; }); await page.click('#dpGo'); await page.waitForSelector(card('Jetty'), { state: 'detached' });
+    ok(!fs.existsSync(jetty) && fs.existsSync(b) && JSON.stringify(await app.evaluate(() => globalThis.__bin)) === JSON.stringify([jetty]), 'the bin got: ' + JSON.stringify(await app.evaluate(() => globalThis.__bin)));
+    const no = await page.evaluate(async f => [await window.shotrefDesktop.deleteProject(f), await window.shotrefDesktop.projectFile(f, true), await window.shotrefDesktop.renameProject(f, 'x')].map(r => r.ok), other); ok(no.every(x => x === false) && fs.existsSync(other), 'a file ShotRef never opened: ' + no);
+    /* the open one: its file goes and the new scene is linked to nothing */
+    await menu('Alley', 'delete'); await page.waitForSelector('#dpGo:not(:disabled)'); await page.click('#dpGo'); await page.waitForSelector(card('Alley'), { state: 'detached' }); await sleep(600);
+    ok(!fs.existsSync(b) && await page.evaluate(() => { const d = window.__shotref.docInfo(); return !d.path && !d.dirty; }), 'the open one: ' + JSON.stringify(await page.evaluate(() => window.__shotref.docInfo())));
+    ok(errors.every(e => /could not delete the project file/.test(e)), 'page errors: ' + errors.slice(0, 2).join(' | ')); await kill(app);
+  });
+
+  /* ---- the test review's gaps (2026-12-22) ---- */
+  await check('a file another program changed since the last save is not overwritten by Ctrl+S: the Save dialog asks, and suggests a new name', async () => {
+    const f = path.join(tmp, 'outside.shotref'), copy = path.join(tmp, 'outside (2).shotref');
+    const { app, page } = await launch(); await stubDialogs(app, [f, null, copy]);
+    const clean = () => page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'saveas'); await clean();
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'save'); await clean();
+    ok((await dlgCounts(app)).save === 1, 'a file nobody changed asked where to save');
+    const theirs = '{"theirs":true}'; fs.writeFileSync(f, theirs); const later = new Date(Date.now() + 60000); fs.utimesSync(f, later, later);
+    await app.evaluate(({ dialog }) => { const o = dialog.showSaveDialog; dialog.showSaveDialog = (w, x) => { globalThis.__dlgOpts = x; return o(w, x); }; });
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'save'); await sleep(800);
+    const o = await app.evaluate(() => globalThis.__dlgOpts);
+    ok((await dlgCounts(app)).save === 2 && /changed "outside\.shotref"/.test(o.title) && o.defaultPath === copy, 'the dialog: ' + JSON.stringify(o));
+    ok(fs.readFileSync(f, 'utf8') === theirs && await page.evaluate(() => window.__shotref.docInfo().dirty), 'cancelled, and the other program\'s file was overwritten or the work counts as saved');
+    await fileCmd(app, 'save'); await clean();
+    ok(fs.readFileSync(f, 'utf8') === theirs && JSON.parse(fs.readFileSync(copy, 'utf8')).app === 'ShotRef', 'the copy was not written, or the file was');
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'save'); await clean(); ok((await dlgCounts(app)).save === 3, 'the new file asks again');
+    /* an Open that is then cancelled has read the changed file: that must not let the project on screen write over it */
+    const touch = (x, text, s) => { fs.writeFileSync(x, text); const at = new Date(Date.now() + s * 1000); fs.utimesSync(x, at, at); };
+    const scene = JSON.parse(fs.readFileSync(copy, 'utf8')); scene.state.objects = []; const theirs2 = JSON.stringify(scene); touch(copy, theirs2, 120);
+    await stubDialogs(app, [null], [copy]); await page.evaluate(() => window.__edit()); await fileCmd(app, 'open');
+    await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 }); await page.keyboard.press('Escape'); await page.waitForSelector('#mConfirm', { state: 'hidden' });
+    await fileCmd(app, 'save'); await sleep(800);
+    ok((await dlgCounts(app)).save === 1 && fs.readFileSync(copy, 'utf8') === theirs2, 'a cancelled Open let Save write over the changed file');
+    /* the change lands while ShotRef is writing */
+    const third = path.join(tmp, 'outside-3.shotref'); await stubDialogs(app, [third, null]); await fileCmd(app, 'saveas'); await clean(); await page.evaluate(() => window.__edit());
+    await app.evaluate((_, x) => { const F = process.getBuiltinModule('fs'), w = F.promises.writeFile; F.promises.writeFile = async function (to) { await w.apply(this, arguments); if (String(to).startsWith(x + '.tmp-')) { F.promises.writeFile = w; F.writeFileSync(x, 'late'); const at = new Date(Date.now() + 60000); F.utimesSync(x, at, at); } }; }, third);
+    await fileCmd(app, 'save'); await sleep(1000);
+    ok((await dlgCounts(app)).save === 2 && fs.readFileSync(third, 'utf8') === 'late' && !fs.readdirSync(tmp).some(n => n.startsWith('outside-3.shotref.tmp-')), 'a change made during the save was written over, or a temp file was left');
+    await kill(app);
+  });
+
+  await check('a project restored without one of its photos is not linked to its file, so Save cannot write over the complete one', async () => {
+    const userData = path.join(tmp, 'lost-photo'), f = path.join(tmp, 'with-photo.shotref');
+    const jpg = fs.readFileSync(path.join(__dirname, 'fixtures', 'location.jpg')).toString('base64');
+    const first = await launch([], { userData }); await stubDialogs(first.app, [f]);
+    await first.page.setInputFiles('#fPlate', { name: 'location.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpg, 'base64') });
+    await first.page.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset, null, { timeout: 8000 });
+    await fileCmd(first.app, 'saveas'); await first.page.waitForFunction(() => window.__shotref.docInfo().path && !window.__shotref.docInfo().dirty, null, { timeout: 8000 });
+    await first.page.waitForFunction(async () => { try { return !!JSON.parse((await window.__shotref.readAutosave()).raw).file; } catch (e) { return false; } }, null, { timeout: 8000 });
+    const id = await first.page.evaluate(() => window.__shotref.state.plate.asset), whole = fs.readFileSync(f);
+    ok(JSON.parse(whole).assets[id], 'set-up: the file has no photo');
+    await first.page.evaluate(i => new Promise(res => { const rq = indexedDB.open('shotref'); rq.onsuccess = () => { const tx = rq.result.transaction('assets', 'readwrite'); tx.objectStore('assets').delete(i); tx.oncomplete = () => { rq.result.close(); res(); }; }; }), id);
+    await sleep(300); await kill(first.app);
+    const second = await launch([], { userData }); await stubDialogs(second.app, []);
+    await second.page.waitForFunction(() => /couldn't be restored/.test(document.querySelector('#toast').textContent), null, { timeout: 10000 });
+    ok(!(await second.page.evaluate(() => window.__shotref.docInfo().path)), 'still linked to the complete file');
+    await fileCmd(second.app, 'save'); await sleep(800);
+    ok((await dlgCounts(second.app)).save === 1 && fs.readFileSync(f).equals(whole), 'Save did not ask, or the complete file was written over');
+    await kill(second.app);
+  });
+
+  await check('Recent projects: a file changed while the Delete window is open is not deleted', async () => {
+    const f = path.join(tmp, 'late-change.shotref');
+    const { app, page } = await launch(); await stubDialogs(app, [f]);
+    await app.evaluate(({ shell }) => { globalThis.__bin = []; shell.trashItem = async x => { globalThis.__bin.push(x); process.getBuiltinModule('fs').unlinkSync(x); }; });
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'saveas'); await page.waitForFunction(() => /late-change/.test(window.__shotref.docInfo().path || ''), null, { timeout: 8000 }); await sleep(500);
+    await page.evaluate(() => window.__shotref.loadStarter('cafe')); await fileCmd(app, 'recent'); const card = '#recentGrid .rcard:has-text("late-change")';
+    await page.waitForSelector(card); await page.click(card + ' .more'); await page.click('#ctxMenu [data-cmd=delete]'); await page.waitForSelector('#dpGo:not(:disabled)');
+    const newer = fs.readFileSync(f, 'utf8') + ' '; fs.writeFileSync(f, newer); const later = new Date(Date.now() + 60000); fs.utimesSync(f, later, later);
+    await page.click('#dpGo'); await page.waitForFunction(() => /was changed by another program/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+    ok((await app.evaluate(() => globalThis.__bin.length)) === 0 && fs.readFileSync(f, 'utf8') === newer && await page.locator(card).count() === 1, 'the newer file or its card went');
+    await kill(app);
+  });
+
+  await check('runner: an uncaught page error is counted, so a check that never looks for one fails', async () => {
+    const { app, page } = await launch();
+    await page.evaluate(() => { setTimeout(() => { throw new Error('thrown on purpose'); }, 0); }); await sleep(400);
+    ok(thrown.length === 1 && /thrown on purpose/.test(thrown[0]), 'counted: ' + JSON.stringify(thrown)); thrown = [];
+    await kill(app);
+  });
+
   for (const a of apps) await kill(a);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* leftover temp folder is harmless */ }
+  if (ONLY && !results.length) { console.error('No check has "' + ONLY + '" in its name, so nothing was run.'); process.exit(2); }
   const bad = results.filter(r => !r[1]).length;
   console.log('\n' + (results.length - bad) + '/' + results.length + ' desktop checks passed');
   process.exit(bad ? 1 : 0);

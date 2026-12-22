@@ -99,6 +99,7 @@ button.icon svg,.ib svg,.tp svg{width:17px;height:17px;stroke:currentColor;fill:
 #tip{position:fixed;left:0;top:0;z-index:65;max-width:calc(100vw - 12px);width:max-content;background:var(--bg);color:#e7e9ec;border:1px solid var(--line2);font-size:12px;font-weight:400;line-height:1.35;padding:4px 8px;border-radius:6px;pointer-events:none;visibility:hidden}
 #tip.show{visibility:visible}
 #pipFrame{border:1.5px solid var(--acc);border-radius:3px;pointer-events:auto;cursor:pointer;box-shadow:0 4px 22px rgba(0,0,0,.5)}
+#pipFrame::before{content:'';position:absolute;inset:0;background:#0e0f11;opacity:var(--dip,0);pointer-events:none}
 #pipFrame span{position:absolute;left:6px;top:4px;max-width:calc(100% - 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:700;color:var(--acc2);text-shadow:0 1px 2px #000;letter-spacing:.5px}
 #camFrame{border:1px solid rgba(255,255,255,.25)}
 #pipFrame.rec::after,#camFrame.rec::after{content:'';position:absolute;top:8px;right:8px;width:12px;height:12px;border-radius:50%;background:var(--red);box-shadow:0 0 0 2px rgba(0,0,0,.45);z-index:2}
@@ -108,7 +109,7 @@ button.icon svg,.ib svg,.tp svg{width:17px;height:17px;stroke:currentColor;fill:
 #pipGrip{position:absolute;left:-8px;top:-8px;width:22px;height:22px;cursor:nwse-resize;z-index:3;opacity:0;transition:opacity .12s}
 #pipGrip::before{content:'';position:absolute;left:6px;top:6px;width:10px;height:10px;border-left:3px solid var(--acc2);border-top:3px solid var(--acc2);border-top-left-radius:3px;filter:drop-shadow(0 1px 1px rgba(0,0,0,.6))}
 #pipFrame:hover #pipGrip,#pipGrip.on{opacity:1}
-#pipFrame.rec #pipGrip{display:none}
+#pipFrame.rec #pipGrip,#pipFrame.big #pipGrip{display:none}
 #hud{left:50%;top:46px;transform:translateX(-50%);display:flex;justify-content:center;gap:14px;font-size:12px;color:#d9dce0;background:rgba(15,16,19,.7);padding:3px 9px;border-radius:6px;width:max-content;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden}
 #hud:empty{display:none!important}
 #hud b{color:var(--acc2);font-weight:600}
@@ -156,6 +157,8 @@ body:has(#tour) #emptyHint{display:none!important}
 .nf-l.x{color:#ff7b7b}.nf-l.y{color:#7ddc7d}.nf-l.z{color:#76a8ff}
 .nf input{border:0;background:transparent;width:100%;padding:3px 4px;text-align:right;font-variant-numeric:tabular-nums}
 .nf input:focus{outline:none;background:var(--field)}
+.nfSize{width:78px;flex:none}
+.nfSize:focus-within{border-color:var(--ink2)}
 .nf:focus-within{border-color:var(--acc)}
 .chips{display:flex;flex-wrap:wrap;gap:2px;background:var(--field);border-radius:8px;padding:2px}
 .chips button{padding:4px 7px;font-size:13px;background:transparent;color:var(--ink2)}
@@ -185,14 +188,18 @@ body:has(#tour) #emptyHint{display:none!important}
 hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .posegrid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
 .posegrid button{padding:6px 2px;font-size:13px;min-height:34px}
+.posehead + .posegrid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.posehead + .posegrid button{height:40px;padding:2px 4px;line-height:1.2;white-space:normal;text-wrap:balance}
 .posehead{font-size:12px;color:var(--mute);margin:10px 0 4px}
-.movegrid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
-.movegrid button{grid-column:span 3;text-align:left;padding:5px 7px;font-size:13px;display:flex;gap:6px;align-items:center}
-.movegrid button:first-child{grid-column:span 6}
-.movegrid button:nth-last-child(-n+3){grid-column:span 2;padding:5px 4px;gap:3px;letter-spacing:-.2px}
-.movegrid button:nth-last-child(-n+3) b{width:12px}
+.movegrid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px}
+.movegrid button{grid-column:span 6;text-align:left;padding:5px 7px;font-size:13px;display:flex;gap:6px;align-items:center}
+.movegrid button:first-child{grid-column:span 12}
+.movegrid button:nth-last-child(-n+3){grid-column:span 4;padding:5px 4px;gap:3px;letter-spacing:-.2px}
+.movegrid button:nth-last-child(3){grid-column:span 5}
+.movegrid button:nth-last-child(1){grid-column:span 3}
+.movegrid button:nth-last-child(-n+3) b{width:12px;flex:none}
 .movegrid button b{color:var(--acc2);font-weight:600;width:14px;text-align:center}
-.movegrid .followrow{grid-column:span 6;display:flex;gap:4px}
+.movegrid .followrow{grid-column:span 12;display:flex;gap:4px}
 .movegrid .followrow button{flex:1;grid-column:auto;padding:5px 7px;gap:6px;letter-spacing:normal}
 .movegrid .followrow button b{width:14px}
 .movegrid .followrow select{flex:none;max-width:45%}
@@ -384,6 +391,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #toast{position:fixed;left:50%;top:56px;transform:translateX(-50%);background:#2a2d33;border:1px solid var(--line2);padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:60;box-shadow:0 8px 30px rgba(0,0,0,.4)}
 #toast.show{opacity:1}
 #toast.ok::before{content:'\2713';color:var(--ok);font-weight:700;margin-right:8px}
+#toast.warn::before{content:'';display:inline-block;vertical-align:-3px;width:18px;height:16px;margin-right:8px;background:var(--acc);clip-path:path('M9 0.5 L17.7 16 L0.3 16 Z M8.1 5.6 L8.3 10.9 L9.7 10.9 L9.9 5.6 Z M8.1 12.2 L8.1 14 L9.9 14 L9.9 12.2 Z')}
 #toast.show.bad{pointer-events:auto;cursor:pointer}
 #toast.bad{border-left:3px solid var(--danger)}
 #toast.show.act{pointer-events:auto}
@@ -391,6 +399,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #toast .tact{margin:0 0 0 14px;padding:0 2px;border:0;background:transparent;color:var(--acc);font-weight:600}
 #toast .tact:hover{color:var(--acc2)}
 #toast .tact+.tact{margin-left:12px}
+#toast .tact.main{padding:5px 11px;border-radius:6px;background:var(--acc);color:#17181b}
+#toast .tact.main:hover{background:var(--acc2);color:#17181b}
 #ctxMenu{position:fixed;display:none;z-index:70;min-width:220px;background:#1f2125;border:1px solid var(--line2);border-radius:9px;padding:5px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
 #ctxMenu:focus{outline:none}
 /* tour: dimmed screen, viewfinder corners and a bubble (src/tour.js). Layers: #movePeek 45, .modal 50, #tour 55, #toast 60, #ctxMenu 70 */
@@ -465,6 +475,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #modeBar button{padding:4px 10px;flex:none}
 #countdown{left:0;right:0;top:40%;text-align:center;font:700 120px/1 system-ui,sans-serif;color:rgba(255,255,255,.9);text-shadow:0 4px 30px rgba(0,0,0,.6)}
 #labels{inset:0;overflow:hidden}
+#labels .lbl3d.hot{background:var(--ink);color:#17181b}
 .lbl3d{position:absolute;left:0;top:0;font-size:12px;background:rgba(15,16,19,.72);color:#dfe3e8;padding:1px 6px;border-radius:4px;white-space:nowrap;will-change:transform;max-width:180px;overflow:hidden;text-overflow:ellipsis}
 .lbl3d.sel{background:var(--acc);color:#1b1206;font-weight:600}
 .lenset{display:flex;align-items:center;gap:2px;color:var(--mute)}
@@ -490,13 +501,48 @@ button.link:hover{background:none;color:var(--ink)}
 .howrow{display:flex;align-items:center;gap:12px;padding:9px 2px;border-bottom:1px solid var(--line)}
 .howrow span{flex:1;color:var(--ink)}
 .howrow button{flex:none}
-.startgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px;margin-top:12px}
-.startgrid .card{display:flex;flex-direction:column;justify-content:flex-start;gap:4px;text-align:left;padding:7px 7px 10px;white-space:normal;min-height:84px}
-.startgrid .card b{font-size:15px;padding:0 4px}
-.startgrid .card small{color:var(--mute);font-size:12px;line-height:1.35;padding:0 4px}
+.startgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:7px;margin-top:6px}
+.startgrid .card{display:flex;flex-direction:column;justify-content:flex-start;gap:4px;text-align:left;padding:6px 6px 7px;white-space:normal}
+.startgrid .card b{font-size:14px;padding:0 3px}
 /* the set's picture, or until it is ready a plain block of the same shape (Empty stage keeps the block, with a "+") */
 .startgrid .pic{width:100%;aspect-ratio:16/9;border-radius:6px;background:var(--bg);overflow:hidden;display:flex;align-items:center;justify-content:center;margin-bottom:3px;flex:none}
 .startgrid .pic img{width:100%;height:100%;object-fit:cover;display:block}
+.startgrid .pic{position:relative}
+/* the Templates window: a list on the left, the cards (they scroll), a strip about the picked one. On the first run only the cards show */
+#mStart .dlg{width:min(1120px,94vw)}
+.tplside,.tplstrip{display:none}
+#mStart.pick .dlg{display:flex;flex-direction:column;overflow:hidden;max-height:94vh}
+#mStart.pick .tplbody{display:grid;grid-template-columns:128px minmax(0,1fr);gap:12px;margin-top:10px;flex:0 1 432px;min-height:120px}
+#mStart.pick .startgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));align-content:start;overflow:auto;scrollbar-gutter:stable;margin:0 -8px 0 0;padding:3px 8px 3px 3px}
+#mStart.pick .startgrid .card b{padding:0 1px}
+#mStart.pick .tplside{display:flex;flex-direction:column;gap:2px;padding-right:10px;border-right:1px solid var(--line)}
+.tplside button{background:none;text-align:left;color:var(--ink2);padding:7px 8px}
+.tplside button:hover{background:var(--panel2);color:var(--ink)}
+.tplside hr{width:100%;border:0;border-top:1px solid var(--line);margin:8px 0}
+.tplside #stHelp{margin-top:auto}
+.startgrid .mine{position:absolute;left:5px;top:5px;z-index:1;padding:1px 7px;border-radius:9px;background:rgba(14,15,18,.86);color:var(--ink);font-size:12px;line-height:17px}
+.startgrid .none{grid-column:1/-1;max-width:430px;margin:56px auto 0;text-align:center;color:var(--ink2);line-height:1.5}
+.startgrid .none b{display:block;font-size:14px;color:var(--ink);margin-bottom:4px}
+.startgrid .card b{overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#mStart.pick .tplstrip{display:flex;align-items:center;gap:10px;flex:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);min-height:70px}
+.tplstrip>*{flex:none}
+.tplstrip .pic{width:100px;height:56px;border-radius:6px;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center}
+.tplstrip .pic img{width:100%;height:100%;object-fit:cover;display:block}
+.tplstrip .what{flex:1 1 0}
+.tplstrip .what b{display:block;font-size:14px}
+.tplstrip .what input{width:min(320px,100%);font-size:14px;font-weight:600}
+.tplstrip .what p{margin:4px 0 0;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mStart.pick .tplstrip.empty{border-color:transparent}
+.tplstrip.empty>*{visibility:hidden}
+#tplGo{margin-left:8px}
+.tplstrip [hidden]{display:none!important}
+.tplshot{height:200px;margin:10px 0 0;border-radius:8px;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center}
+.tplshot img{max-width:100%;max-height:100%;display:block}
+.tplfield{display:block;margin-top:12px;color:var(--ink2)}
+.tplfield small{font-size:inherit;color:var(--mute)}
+.tplfield input{display:block;width:100%;margin-top:4px;padding:7px 9px;color:var(--ink)}
+.tplline{margin:12px 0 0;color:var(--ink2);min-height:37px}
+.startgrid .pic canvas.clip{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block} /* the shot playing on hover, over its picture */
 .startgrid .pic svg{width:26px;height:26px;stroke:var(--mute);fill:none;stroke-width:1.7;stroke-linecap:round}
 .startgrid .card:hover .pic svg{stroke:var(--ink2)}
 body:not(.precise) #vpRight [data-g],body:not(.precise) #vpRight [data-g2]{display:none} /* the W / E / R buttons show only while Precise move is on (Advanced mode) */
@@ -539,6 +585,7 @@ button.icon{padding:5px 8px;min-width:32px;display:inline-flex;align-items:cente
 .mthumb img,.mthumb .noimg{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:5px;display:block;background:var(--bg)}
 .mthumb.ok span{color:var(--ink)}
 #hud .shotdesc{color:#fff}
+#hud .how{color:#fff}
 #addArea,#outliner{flex:1;overflow:auto;min-height:0}
 #addArea{padding-bottom:12px}
 #dragChip{position:fixed;z-index:60;pointer-events:none;display:none;align-items:center;gap:6px;padding:5px 9px;font-size:13px;color:#ffe3c6;background:rgba(20,22,26,.94);border:1px solid var(--acc);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
@@ -560,13 +607,56 @@ body.tiledrag #c{cursor:copy!important}
 .rcard img,.rcard .noimg{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:var(--bg);display:block}
 .rcard b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rcard small{color:var(--mute);font-size:12px}
-.rcard .del{position:absolute;top:10px;right:10px;padding:0 7px;background:rgba(15,16,19,.8);border-radius:6px;opacity:0;cursor:pointer}
-.rcard:hover .del,.rcard:focus-within .del{opacity:1}
-#setBody{display:grid;grid-template-columns:1fr 1fr;gap:0 14px;margin-top:6px}
-#setBody .setcol .sec,.dlg .sec{background:var(--card);border:0;border-radius:10px;padding:12px;margin-bottom:8px}
-#setBody > .btns{grid-column:span 2}
-#setBody .row>label:not(.row){width:118px}
-@media (max-width:760px){#setBody{grid-template-columns:1fr}#setBody > .btns{grid-column:auto}}
+.rcard .rfoot{display:flex;align-items:center;gap:4px;min-height:28px}
+.rcard .rfoot b{flex:1;min-width:0}
+.rcard .more{flex:none;width:28px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--mute)}
+.rcard .more:hover,.rcard .more:focus-visible{background:var(--line2);color:var(--ink)}
+.rcard .more svg{width:16px;height:16px;fill:currentColor;stroke:none}
+.rcard .rname{flex:1;min-width:0;box-sizing:border-box;margin-left:-4px;padding:2px 5px;outline-offset:-1px;font-size:13px;font-weight:600}
+/* deleting a project: its custom models, each with a tick to keep it */
+#dpModels{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+#dpModels[hidden]{display:none}
+#dpModels .dphead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+#dpModels .dphead b{font-size:13px}
+#dpList{max-height:min(280px,38vh);overflow:auto;margin:8px -8px 0}
+.dprow{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:7px;cursor:pointer}
+.dprow:hover{background:var(--ctlh)}
+.dprow input{flex:none;margin:0;width:16px;height:16px}
+.dprow .dppic{flex:none;width:40px;height:40px;display:flex;align-items:center;justify-content:center;color:var(--mute)}
+.dprow .dppic img{width:100%;height:100%;object-fit:contain}
+.dprow .dppic svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round}
+.dprow span{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dprow small{flex:none;font-size:12px;color:var(--mute)}
+.dprow.keep small{color:var(--ink2)}
+.dprow:not(.keep) .dppic,.dprow:not(.keep) span{opacity:.6}
+.dlg .sec{background:var(--card);border:0;border-radius:10px;padding:12px;margin-bottom:8px}
+/* the Settings window: its groups in a list on the left, the picked group's page on the right. One size for every group, so nothing jumps */
+#mSettings .dlg{width:min(780px,96vw);height:min(600px,92vh);display:flex;flex-direction:column;overflow:hidden;padding:20px 0 0 10px}
+#mSettings h2{padding-left:12px}
+#setBody{flex:1;min-height:0;display:grid;grid-template-columns:190px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;margin-top:8px}
+#setTabs{display:flex;flex-direction:column;gap:2px;padding:4px 12px 4px 4px;overflow:auto}
+#setTabs button{display:flex;align-items:center;gap:10px;padding:8px;background:none;text-align:left;color:var(--ink2)}
+#setTabs button:hover{background:var(--panel2);color:var(--ink)}
+#setTabs button.on{background:var(--sel);color:var(--ink);box-shadow:none}
+#setTabs svg{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#setTabs button.on svg{color:var(--acc)}
+.setfoot{grid-area:2/1;display:flex;flex-direction:column;padding:4px 12px 14px 4px} /* after the page for Tab, under the list for the eye */
+.setfoot .note{margin:0 0 2px;padding:0 8px}
+#setReset{text-align:left;padding:7px}
+#setPages{grid-area:1/2/3/3;border-left:1px solid var(--line);overflow:auto;padding:4px 24px 20px 22px}
+.setpage[hidden]{display:none}
+.setpage .sec{background:none;border-radius:0;margin:0;padding:16px 0;border-bottom:1px solid var(--line)}
+.setpage .sec:first-child{padding-top:4px}
+.setpage .sec:last-child{border-bottom:0;padding-bottom:0}
+.setpage .row>label:not(.row){width:170px}
+.setpage input[type=password]{background:var(--field);border:1px solid var(--line2);border-radius:5px;padding:5px 8px}
+.setticks{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:9px 14px;margin:10px 0 0}
+.setticks .row{margin:0}
+.setticks .wide{grid-column:1/-1}
+.setpage input[type=checkbox]{margin:0;flex:none}
+.setpage .btns button{flex:none}
+.sec h3 + .setticks{margin-top:0}
+@media (max-width:640px){#setBody{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr) auto}#setTabs{flex-direction:row;flex-wrap:wrap;padding-bottom:10px}#setPages{grid-area:2/1;border-left:0;border-top:1px solid var(--line);padding:12px 16px 16px 12px}.setfoot{grid-area:3/1;border-top:1px solid var(--line);padding:6px 4px}.setfoot .note{display:none}.setpage .row>label:not(.row){width:118px}}
 .setile{position:relative;display:flex}
 .setile .tile{flex:1;min-width:0}
 .setile .tile{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -613,6 +703,129 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #leftStrip button:hover{background:var(--panel2);color:var(--ink)}
 @media (max-width:900px){#app.lfold{grid-template-columns:44px minmax(0,1fr) 250px}}
 #props .sec{scroll-margin-top:48px}
+/* "What do you want to do?" (src/ask-ui.js): the box under the picture and the Words tab. Approved mockup: docs/mockups/ask-box/merge-2.png */
+#askBox{left:50%;bottom:12px;transform:translateX(-50%);width:min(770px,calc(100% - 24px));box-sizing:border-box;pointer-events:auto;z-index:5;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+#askBox[hidden],#askBox [hidden],#rightTabs[hidden],#words[hidden],#props[hidden]{display:none}
+#askBox svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;display:block}
+#askBox svg .fl{fill:currentColor;stroke:none}
+#askBox .ic svg{width:18px;height:18px}
+#askRow{display:flex;align-items:center;gap:8px;min-height:34px}
+#askBack{flex:none;width:32px;height:32px;min-width:0;padding:0;display:grid;place-items:center;background:transparent;border:0;color:var(--ink2)}
+#askBack:hover{color:var(--ink);background:var(--card)}
+#askPlay{flex:none;display:flex;align-items:center;gap:4px;height:28px;padding:0 8px;background:transparent;border:0;color:var(--acc);font-size:15px;font-weight:600;opacity:1}
+#askPlay:not(:disabled):hover{background:var(--card)}
+#askSaid{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;padding:2px 4px;font-size:15px;line-height:24px;color:var(--ink)}
+#askSaid .tok{height:auto;min-width:0;max-width:min(260px,100%);padding:0 1px;border:0;border-radius:3px;background:none;font:inherit;font-size:15px;line-height:24px;color:var(--ink);text-decoration:underline dotted var(--mute);text-underline-offset:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#askSaid .tok:hover{color:var(--acc2);text-decoration-color:var(--acc2)}
+#askSay{color:var(--ink2);overflow-wrap:anywhere}
+@media (max-width:1250px){#askSaid .tok{max-width:min(170px,100%)}#askFoot .num input{width:46px}#askFoot .pre{padding:0 7px}#askFoot .left{gap:4px}}
+#askSay.strong{color:var(--ink)}
+#askFind{flex:none;position:relative;display:block;width:190px;align-self:flex-start}
+#askBox.typing #askFind{flex:1 1 300px;max-width:420px} /* what is typed is read while it is typed */
+#askFind .key{position:absolute;right:8px;top:8px;min-width:18px;height:18px;box-sizing:border-box;border:1px solid var(--line2);border-radius:4px;font:inherit;font-size:13px;line-height:16px;text-align:center;color:var(--ink2);pointer-events:none}
+#askFind:focus-within .key,#askBox.typing .key,#askBox.slim .key{display:none}
+#askFind .ic{position:absolute;left:9px;top:8px;color:var(--ink2);pointer-events:none}
+#askIn{width:100%;height:34px;box-sizing:border-box;padding:0 8px 0 33px;font-size:13px;color:var(--ink);background:var(--field);border:1px solid var(--line2);border-radius:8px}
+#askIn::placeholder{color:var(--ink2);opacity:1}
+#askIn:focus{outline:0;border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+#askOpts{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:6px;margin-top:8px}
+#askOpts.two{display:flex;gap:0}
+#askOpts .things{flex:1;min-width:0;align-content:start;display:grid;grid-template-columns:repeat(auto-fill,minmax(73px,1fr));gap:6px} /* (six fit beside the tools, with a scrollbar too) */
+#askOpts .tools:not([hidden]){flex:none;display:grid;grid-template-columns:repeat(4,76px);gap:6px;align-content:start;margin-left:6px;padding-left:6px;border-left:1px solid var(--line2)}
+#askQuick{flex:none;display:flex;gap:2px;align-self:flex-start}
+#askQuick button{width:32px;height:34px;min-width:0;padding:0;display:grid;place-items:center;background:transparent;border:0;color:var(--ink)}
+#askQuick button:hover{background:var(--card)}
+#askBox.slim #askFind{width:120px}
+#askBox:has(#askOpts.all){display:flex;flex-direction:column;max-height:var(--askmax,276px)} /* ASK_LIST in main.js: the camera picture ends above it */
+@media (min-height:760px){#askBox:has(#askOpts.all){max-height:var(--askmax,312px)}}
+#askOpts.all{min-height:84px;max-height:256px;overflow-y:auto;scrollbar-gutter:stable}
+#askOpts.two.all{overflow:hidden;scrollbar-gutter:auto}
+#askOpts.all .things{overflow-y:auto;scrollbar-gutter:stable}
+#askOpts button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;height:auto;min-height:80px;min-width:0;padding:8px 2px 4px;font-size:13px;line-height:17px;color:var(--ink);background:var(--card);border:1px solid transparent;border-radius:8px;white-space:normal}
+#askOpts .pic{color:var(--ink);opacity:.92}
+#askOpts .pic svg{width:30px;height:30px;stroke-width:1.35}
+#askOpts .pic.own{margin:-5px 0;opacity:1}
+#askOpts .pic.own img{display:block;width:61px;height:40px}
+#askOpts .cap{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;text-align:center;overflow-wrap:break-word;text-wrap:balance;max-width:100%;flex:none}
+#askOpts.found{grid-template-columns:repeat(auto-fill,minmax(116px,1fr))} /* a found choice is a whole sentence */
+#askOpts.scenes{grid-template-columns:repeat(auto-fill,minmax(98px,1fr));grid-auto-rows:max-content}
+#askOpts.scenes button{height:auto;padding:4px 4px 6px;gap:5px}
+#askOpts.scenes .cap{-webkit-line-clamp:2;overflow-wrap:anywhere}
+#askOpts.scenes .pic{display:grid;grid-template:100%/100%;flex:none;place-items:center;width:100%;aspect-ratio:16/9;margin:0;border-radius:5px;overflow:hidden;background:var(--field)}
+#askOpts .opt .pic.own img{object-fit:cover}
+#askOpts.scenes .pic.own img{width:100%;height:100%}
+#askOpts .dot{width:26px;height:26px;margin:2px;border-radius:50%;border:1px solid rgba(255,255,255,.55);box-sizing:border-box}
+#askOpts .big{height:30px;font-size:22px;line-height:30px;font-weight:500}
+#askOpts .opt:not(.off):hover,#askOpts .more:hover{background:var(--ctlh)}
+#askOpts .opt.sel{border-color:var(--ink);background:var(--panel2)}
+#askOpts .opt.off .cap{-webkit-line-clamp:1}
+#askOpts .why{margin-top:-4px;color:var(--ink2)}
+#askOpts .opt.at{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+#askOpts .opt.off{background:transparent;border:1px solid var(--line);color:var(--ink2);cursor:default}
+#askOpts .opt.off .pic{opacity:.5}
+#askOpts .opt.del:hover{border-color:var(--danger);color:var(--danger)}
+#askOpts .more{background:transparent;color:var(--ink2)}
+#askBox button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+#askStrip{position:relative;padding:22px 8px 2px;touch-action:none;user-select:none}
+#askStrip .lim{position:absolute;left:8px;top:3px;font-size:13px;line-height:16px;color:var(--ink2)}
+#askStrip .lim.end{left:auto;right:8px}
+#askStrip .askbar{position:relative;height:32px;background:var(--field);border-radius:6px}
+#askStrip .blk{position:absolute;top:0;bottom:0;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:0 8px;background:var(--line2);color:var(--ink);font-size:13px;border-radius:4px;overflow:hidden}
+#askStrip .blk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#askStrip .blk.new{background:var(--acc);color:#17181b;font-weight:600}
+#askStrip .now{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1.5px #17181b;opacity:0;pointer-events:none} /* the dark edge keeps it clear on the orange part */
+#askStrip .now.on{opacity:1}
+#askStrip .now::before{content:'';position:absolute;left:-4px;top:0;border:5px solid transparent;border-top:6px solid #fff;border-bottom:0;filter:drop-shadow(0 0 1px #17181b) drop-shadow(0 0 1px #17181b)}
+#askBox #askStrip .grip{position:absolute;top:-3px;bottom:-3px;height:auto;width:20px;min-width:0;margin-left:-10px;padding:0;background:none;border:0;cursor:ew-resize;touch-action:none}
+#askStrip .grip::before{content:'';position:absolute;left:7px;top:0;bottom:0;width:6px;border-radius:3px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.55)}
+#askStrip .grip span{position:absolute;left:50%;bottom:100%;transform:translateX(-50%);padding:0 4px;font-size:13px;line-height:17px;color:var(--ink);background:var(--panel);white-space:nowrap}
+#askStrip .both{position:absolute;bottom:calc(100% + 3px);transform:translateX(-50%);padding:0 4px;font-size:13px;line-height:17px;color:var(--ink);background:var(--panel);white-space:nowrap}
+#askStrip .grip.mute span{display:none}
+#askBox #askStrip .grip.lt{width:16px;margin-left:-16px}
+#askBox #askStrip .grip.rt{width:16px;margin-left:0}
+#askStrip .grip.lt::before{left:auto;right:1px}
+#askStrip .grip.rt::before{left:1px}
+#askBox.drag,#askBox.drag *{cursor:ew-resize}
+#askFoot{display:flex;align-items:center;gap:8px;margin-top:8px;min-height:34px}
+#askFoot .left{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#askFoot button{height:34px;font-size:13px}
+#askFoot .primary{flex:none;padding:0 18px;font-size:15px;font-weight:600}
+#askFoot .ghost{flex:none;background:transparent;border-color:transparent;color:var(--ink)}
+#askFoot .ghost:hover{background:var(--card)}
+#askFoot .pre{height:30px;padding:0 10px;min-width:0}
+#askFoot .pre.sel{border-color:var(--ink);color:var(--ink)}
+#askFoot .pre.longer{border-color:var(--acc);color:var(--acc)}
+#askFoot .still{font-size:13px;color:var(--ink2);padding-left:4px}
+#askFoot .span{display:flex;gap:6px}
+#askFoot .num{display:flex;align-items:center;gap:5px;font-size:13px;color:var(--ink2)}
+#askFoot .num input{width:56px;height:30px;box-sizing:border-box;font-size:13px}
+#app.askup #hint{bottom:auto;top:10px;max-width:calc(100% - 264px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#app.askroom #pipGrip{top:auto;bottom:-8px;cursor:nesw-resize}
+#app.askroom #pipGrip::before{top:auto;bottom:6px;border-top:0;border-top-left-radius:0;border-bottom:3px solid var(--acc2);border-bottom-left-radius:3px}
+#rightTabs{position:sticky;top:0;z-index:4}
+#app.asktabs #props .tabs{top:39px}
+#words{padding:8px}
+.wl{position:relative;display:grid;grid-template-columns:72px minmax(0,1fr) 24px;gap:4px;align-items:baseline;padding:8px 4px 8px 10px;border-radius:8px;font-size:13px;line-height:1.5;color:var(--ink);cursor:pointer}
+.wl:hover{background:var(--card)}
+.wl.on{background:var(--panel2)}
+.wl.on+.wl.on{border-top-left-radius:0;border-top-right-radius:0}
+.wl.on:has(+.wl.on){border-bottom-left-radius:0;border-bottom-right-radius:0}
+.wl b{font-weight:600}
+.wl .wt{font-variant-numeric:tabular-nums;color:var(--ink2);text-align:left;white-space:nowrap}
+.wl .ws{overflow-wrap:anywhere}
+.wl button.ed{display:inline;padding:0;border:0;border-radius:0;background:none;font:inherit;color:inherit;text-align:left;white-space:normal;text-decoration:underline dotted var(--mute);text-underline-offset:4px;cursor:pointer}
+.wl button.ed:hover{color:var(--acc2);text-decoration-color:var(--acc2)}
+.wl button.wt.ed{color:var(--ink2);white-space:nowrap}
+.wl .wt.in{grid-column:1/-1;display:flex;align-items:center;gap:4px}
+.wl .wt.in input{width:56px}
+.wl .wt.in~.ws{grid-column:1/3}
+.wl .wx{width:24px;height:24px;margin:-3px 0;min-width:0;padding:0;border:0;border-radius:6px;background:none;color:var(--ink2);font-size:20px;line-height:22px;opacity:0}
+.wl:hover .wx,.wl.on .wx,.wl .wx:focus-visible{opacity:1}
+.wl .wx:hover{color:var(--danger);background:var(--panel2)}
+.wl.new{border-radius:8px!important;background:color-mix(in srgb,var(--acc) 14%,transparent);outline:1px dashed var(--acc);outline-offset:-2px;cursor:default}
+.wl.gone{opacity:.55;text-decoration:line-through;cursor:default}
+#words .hint{margin:8px;font-size:13px;line-height:1.5;color:var(--ink2)}
+#words .note{margin:10px 10px 0;font-size:12px;color:var(--mute)}
 /* camera view: the frame shape chip and the guides button in their own cluster (#camTools), top right */
 #camTools{top:10px;right:10px;display:none;flex-direction:row;gap:3px;pointer-events:auto;background:rgba(22,24,28,.78);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.08);border-radius:9px;padding:3px}
 #camTools .ib{position:relative;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;border-radius:6px;padding:5px 6px;color:var(--ink2)}
@@ -811,6 +1024,8 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .fmHead h2{margin:0;font-size:15px;font-weight:600}
 .fmClose svg,.fmClear svg,.fmGlass svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round}
 .fmClose{background:transparent;color:var(--ink2);padding:5px}
+.fmLibs{margin:0 12px 8px}
+.fmLibs button{flex:1;min-width:0;padding:6px 8px;font-size:13px}
 .fmSearch{position:relative;margin:0 12px 8px}
 .fmGlass{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--mute);display:flex}
 #fmQ{width:100%;box-sizing:border-box;padding:8px 34px;background:var(--field);border:1px solid var(--line2);border-radius:8px;font-size:13px}
@@ -846,6 +1061,20 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .fmFoot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 12px;border-top:1px solid var(--line);flex:none}
 .fmBy{background:transparent;color:var(--mute);font-size:12px;padding:4px 6px}
 .fmBy:hover{color:var(--ink)}
+/* Sketchfab's pictures are wide and have their own backgrounds: they fill the tile. Its foot has two ends: whose account, and what to do */
+#findModel[data-lib="sketchfab"] .fmPic{aspect-ratio:4/3;background:var(--field)}
+#findModel[data-lib="sketchfab"] .fmPic img{object-fit:cover}
+#findModel[data-lib="sketchfab"] .fmFoot{justify-content:space-between}
+.fmWho{font-size:12px;color:var(--mute);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 2px}
+.fmBy{flex:none}
+/* a Sketchfab model's credit: the last thing in its panel, at the bottom when there is room */
+#props:has(>.fine){display:flex;flex-direction:column;min-height:100%;box-sizing:border-box}
+#props:has(>.fine)>.sec{flex:none}
+.fine{margin:auto 4px 0;padding:10px 8px 0;border-top:1px solid var(--line);font-size:12px;line-height:1.5;color:var(--mute);overflow-wrap:anywhere}
+.fine p{margin:0}
+.fine a{color:inherit}
+.fine a:hover,.fine button:hover{color:var(--ink)}
+.fine button{background:transparent;border:0;padding:0;margin-left:8px;font-size:12px;color:inherit;text-decoration:underline}
 /* This project: a Poly Pizza model's tile shows the model itself (drawModelIcon), no background */
 .tile.pic{min-width:0}
 .tile .tpic{width:36px;height:36px;object-fit:contain;opacity:0;transition:opacity .15s}
@@ -1006,6 +1235,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 </div>
 
 <input type="file" id="fOpen" accept=".shotref,.json,application/json" hidden>
+<input type="file" id="fTpl" accept=".shotref,.json,application/json" hidden>
 <input type="file" id="fModel" accept=".glb,.gltf" hidden>
 <input type="file" id="fImage" accept="image/*" hidden>
 <input type="file" id="fPlate" accept="image/jpeg,image/png,image/webp" hidden>
@@ -1071,12 +1301,12 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div id="helpQuick" role="tabpanel" aria-labelledby="htTour" hidden>
   <div class="btns" id="helpTour" style="margin:10px 0 4px;justify-content:flex-start;align-items:center;flex-wrap:wrap"><span class="note" id="helpTourLead" style="margin:0 4px 0 0"></span><button id="helpTourQuick"></button><button id="helpTourHands"></button></div>
   <ol class="steps">
-    <li><b>Start.</b> Pick a starter set (File, then New), or add people and props from the Add tab: click a tile, then click the floor.</li>
+    <li><b>Start.</b> Pick a template (File, then New), or add people and props from the Add tab: click a tile, then click the floor.</li>
     <li><b>Block it.</b> Drag people and props across the floor. Drag the orange ring to turn them.</li>
-    <li><b>Move people.</b> Select a person, press Draw walk path, then click points on the floor.</li>
+    <li><b>Move people.</b> Select a person, pick Walk… in the box under the picture, then say where to.</li>
     <li><b>Right-click anything</b> to see what you can do with it.</li>
     <li><b>Frame the shot.</b> Go to step 2 Frame. Drag to look around, scroll to move in or out.</li>
-    <li><b>Make the move.</b> Press Set start, reframe, press Set end. Or pick a ready-made camera move.</li>
+    <li><b>Make the move.</b> Pick Camera…, then Move… in the box under the picture. Or press Set start, reframe, press Set end.</li>
     <li><b>Export.</b> Go to step 3 Export for a video, frames and a prompt for the AI model.</li>
   </ol>
   <p class="note">Autosaved <span data-where>in this browser</span>. Use <b>Save</b> for a file you can reopen anywhere.</p>
@@ -1115,31 +1345,63 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   </div>
 </div></div>
 
-<div id="mStart" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mStartT"><div class="dlg" style="width:min(820px,94vw)">
+<div id="mStart" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mStartT"><div class="dlg">
   <button class="x" data-close aria-label="Close">×</button>
   <div class="starthead" id="startHead" style="display:none"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><div><b>Shot<span>Ref</span></b></div></div>
-  <h2 id="mStartT">Starter sets</h2>
-  <p class="note" style="font-size:13px" id="mStartP">Pick a ready-made layout.</p>
+  <h2 id="mStartT">Templates</h2>
+  <p class="note" style="font-size:13px" id="mStartP">Pick a shot to start from. You can change everything in it.</p>
   <div class="startsteps" id="startSteps" hidden></div>
   <p class="startpick" id="startPick" hidden></p>
-  <div class="startgrid" id="startGrid"></div>
-  <div class="btns" id="stLater" style="margin-top:12px;justify-content:space-between;align-items:center"><span class="note" style="margin:0">New here?</span><button id="stHelp" style="flex:none">Quick start</button></div>
+  <div class="tplbody">
+    <div class="tplside" id="tplSide" role="group" aria-label="Which templates"><button data-tv="all">All</button><button data-tv="built">Built-in</button><button data-tv="mine">My templates</button><hr><button id="tplAdd">Add from a file…</button><button id="stHelp">Quick start</button></div>
+    <div class="startgrid" id="startGrid"></div>
+  </div>
+  <div class="tplstrip" id="tplStrip"><div class="pic" id="tplPic" aria-hidden="true"></div>
+    <div class="what"><b id="tplTitle"></b><input type="text" id="tplName" aria-label="Template name" maxlength="60" spellcheck="false"><p id="tplNote"></p></div>
+    <button id="tplFile">Save as file…</button><button id="tplDel" class="danger">Delete</button><button id="tplGo" class="primary">Start from this</button></div>
   <div class="startlinks" id="stFirst" style="display:none"><button type="button" class="link" id="stDemo"></button><span aria-hidden="true">·</span><button type="button" class="link" id="stOpen"></button></div>
 </div></div>
 
-<div id="mSettings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSettingsT"><div class="dlg" style="width:min(860px,96vw);max-height:92vh;overflow:auto">
+<!-- File > Save as template… -->
+<div id="mTpl" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mTplT"><div class="dlg" style="width:min(400px,94vw)">
+  <button class="x" data-close aria-label="Close">×</button>
+  <h2 id="mTplT">Save as template</h2>
+  <div class="tplshot" id="tsPic" aria-hidden="true"></div>
+  <label class="tplfield" for="tsName">Name<input type="text" id="tsName" maxlength="60" spellcheck="false" autocomplete="off"></label>
+  <label class="tplfield" for="tsAbout"><span>What happens in it <small>(optional)</small></span><input type="text" id="tsAbout" maxlength="120" autocomplete="off"></label>
+  <p class="tplline" id="tsNote" role="status"></p>
+  <div class="btns" style="margin-top:14px;justify-content:flex-end"><button data-close style="flex:none">Cancel</button><button id="tsSave" class="primary" style="flex:none">Save template</button></div>
+</div></div>
+
+<div id="mSettings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSettingsT"><div class="dlg">
   <button class="x" data-close aria-label="Close">×</button>
   <h2 id="mSettingsT">Settings</h2>
-  <p class="note" style="margin-top:2px">Saved <span data-where>in this browser</span>.</p>
-  <div id="setBody"></div>
+  <div id="setBody">
+    <div id="setTabs" role="tablist" aria-orientation="vertical" aria-labelledby="mSettingsT"></div>
+    <div id="setPages"></div>
+    <div class="setfoot"><p class="note">Saved <span data-where>in this browser</span>.</p><button type="button" class="quiet" id="setReset">Reset all settings</button></div>
+  </div>
 </div></div>
 
 <div id="mRecent" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mRecentT"><div class="dlg" style="width:min(820px,95vw);max-height:92vh;overflow:auto">
   <button class="x" data-close aria-label="Close">×</button>
   <h2 id="mRecentT">Open a project</h2>
-  <div class="btns" style="margin:10px 0 4px;max-width:420px"><button id="recFile">Open a file…</button><button id="recNew">New scene from a starter set…</button></div>
+  <div class="btns" style="margin:10px 0 4px;max-width:420px"><button id="recFile">Open a file…</button><button id="recNew">New scene from a template…</button></div>
   <p class="note" id="recNote">Recent projects are saved automatically <span data-where>in this browser</span>.</p>
   <div class="recgrid" id="recentGrid"></div>
+</div></div>
+
+<!-- Recent projects: a card's Delete… -->
+<div id="mDelProj" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dpT" aria-describedby="dpWhat"><div class="dlg" style="width:min(460px,94vw)">
+  <button class="x" data-close aria-label="Close">×</button>
+  <h2 id="dpT" style="padding-right:24px;overflow-wrap:anywhere"></h2>
+  <p class="note" id="dpWhat" style="font-size:13px;overflow-wrap:anywhere" role="status"></p>
+  <div id="dpModels" hidden>
+    <div class="dphead"><b>Custom models in this project</b><button type="button" class="link" id="dpAll"></button></div>
+    <p class="note" style="font-size:13px;margin:2px 0 0">Tick the ones to keep. They stay in My models, ready for any project.</p>
+    <div id="dpList"></div>
+  </div>
+  <div class="btns" style="margin-top:16px;justify-content:flex-end"><button data-close style="flex:none">Cancel</button><button id="dpGo" class="primary" style="flex:none">Delete project</button></div>
 </div></div>
 
 <div id="mAbout" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mAboutT"><div class="dlg" style="width:min(460px,94vw)">

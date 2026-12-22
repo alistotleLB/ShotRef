@@ -13,13 +13,14 @@
  *     const p = await open();            // new page, window.__shotref ready, errors in p.__errors
  *     ... throw new Error('reason') to fail ...
  *   });
+ * An uncaught error in the page fails the check, whatever it asserts (opts { throws: 'why' } allows it).
  * Known bugs: check('name', fn, { known: 'A2' }) reports KNOWN-FAIL (does not fail the run);
  * when it starts passing it reports UNEXPECTED-PASS (which fails the run: delete the flag).
  */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright-core');
+const { launchBrowser } = require('./edge.cjs'); /* the one browser launcher: offline switches */
 
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
@@ -45,16 +46,10 @@ function startServer() {
   return new Promise(r => srv.listen(0, '127.0.0.1', () => r(srv)));
 }
 
-function browserPath() {
-  const list = [process.env.SHOTREF_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
-  const found = list.find(p => fs.existsSync(p));
-  if (!found) throw new Error('No browser found. Set SHOTREF_BROWSER to msedge.exe or chrome.exe');
-  return found;
-}
 
 /* ---------------- registry ---------------- */
 const CHECKS = [];
-function check(name, fn, opts = {}) { CHECKS.push({ name, fn, known: opts.known || null, timeout: opts.timeout || 60000, serial: !!opts.serial }); }
+function check(name, fn, opts = {}) { CHECKS.push({ name, fn, known: opts.known || null, timeout: opts.timeout || 60000, serial: !!opts.serial, throws: opts.throws || null }); }
 
 /* ---------------- in-page helpers (init scripts) ---------------- */
 const DL_SCRIPT = `(() => {
@@ -80,10 +75,12 @@ async function main() {
   }
   if (!fs.existsSync(path.join(DIST, 'ShotRef.html'))) { console.error('dist/ShotRef.html is missing. Run: npm run build'); process.exit(2); }
   const server = await startServer();
-  const base = 'http://127.0.0.1:' + server.address().port + '/';
-  const browser = await chromium.launch({ executablePath: browserPath(), headless: true, args: ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
-
+  /* after the first await: main() is called in the middle of this file, before the checks below it are registered */
   const todo = CHECKS.filter(c => (!only || c.name.includes(only)) && (!lastFailed || lastFailed.has(c.name)));
+  if (only && !todo.length) { console.error('No check has "' + only + '" in its name, so nothing was run.'); process.exit(2); }
+  const base = 'http://127.0.0.1:' + server.address().port + '/';
+  const browser = await launchBrowser();
+
   /* a check that failed last time and has since been renamed or removed can't be re-run: say so, and never report the run as a pass */
   const lost = lastFailed ? [...lastFailed].filter(n => !CHECKS.some(c => c.name === n)) : [];
   if (lost.length) console.log(`${lost.length} check(s) that failed last time no longer exist by that name (renamed or removed), so they were not run:\n` + lost.map(n => '  ' + n).join('\n') + '\nRun them with --only <part of the new name>, or run the full suite.');
@@ -92,13 +89,13 @@ async function main() {
   const t0 = Date.now();
 
   const runOne = async c => {
-    const contexts = [];
+    const contexts = [], pages = [];
     const newContext = async (viewport, firstLaunch, keepFolds) => {
       const ctx = await browser.newContext({ viewport: viewport || { width: 1440, height: 900 }, acceptDownloads: false });
       await ctx.addInitScript(DL_SCRIPT);
       if (!firstLaunch) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
       /* the rare panel sections start folded; most checks work inside them, so they start open here unless a check asks for the real default */
-      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
+      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('rightTab' in p)) p.rightTab = 'settings'; /* the settings panel in front: the Words tab is there on a first start */ if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
       contexts.push(ctx);
       return ctx;
     };
@@ -106,8 +103,8 @@ async function main() {
     const pageOf = async (cx, p, firstLaunch) => {
       const page = await cx.newPage();
       page.setDefaultTimeout(15000);
-      page.__errors = [];
-      page.on('pageerror', e => page.__errors.push('pageerror: ' + e.message));
+      page.__errors = []; page.__thrown = []; pages.push(page);
+      page.on('pageerror', e => { page.__errors.push('pageerror: ' + e.message); page.__thrown.push(e.message); });
       page.on('console', m => { if (m.type() === 'error') page.__errors.push('console: ' + m.text()); });
       await page.goto(base + (p || 'ShotRef.html'));
       await page.waitForFunction(() => window.__shotref && window.__shotref.state);
@@ -136,6 +133,8 @@ async function main() {
     let err = null, timer;
     try {
       await Promise.race([c.fn(env), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timed out after ' + c.timeout / 1000 + ' s')), c.timeout); })]);
+      const thrown = c.throws ? [] : pages.flatMap(p => p.__thrown);
+      if (thrown.length) throw new Error('the page threw ' + thrown.length + ' uncaught error(s): ' + thrown[0].slice(0, 200));
     } catch (e) { err = e; }
     clearTimeout(timer);
     for (const cx of contexts) { try { await cx.close(); } catch (e) { } }
@@ -157,7 +156,7 @@ async function main() {
   /* a run limited by --only or --failed adds to the record instead of replacing it: checks it skipped keep their last result */
   let record = failedNames;
   if (only || lastFailed) { let prev = []; try { prev = JSON.parse(fs.readFileSync(LAST_FAILED, 'utf8')); } catch (e) { } const ran = new Set(todo.map(c => c.name)); record = prev.filter(n => !ran.has(n)).concat(failedNames); }
-  try { fs.writeFileSync(LAST_FAILED, JSON.stringify(record, null, 1) + '\n'); } catch (e) { }
+  if (!process.env.SHOTREF_SELFTEST) try { fs.writeFileSync(LAST_FAILED, JSON.stringify(record, null, 1) + '\n'); } catch (e) { }
   if (failLines.length > 1 && todo.length > 20) console.log('\nFailed:\n' + failLines.join('\n'));
   console.log(`${passed} passed, ${failed} failed` + (knownFail ? `, ${knownFail} known-fail` : '') + ` (${((Date.now() - t0) / 1000).toFixed(0)} s, ${workers} side by side` + (alone.length ? `, ${alone.length} alone` : '') + ')' + (record.length ? '\nRe-run only the failures: node test/smoke.cjs --failed' : ''));
   if (lost.length) console.log(`Not a pass: ${lost.length} failed check(s) from last time could not be found.`);
@@ -176,7 +175,7 @@ const stateOf = page => page.evaluate(() => JSON.parse(JSON.stringify(window.__s
 /* menu helpers: open a dropdown button, then pick an item by its data-cmd (File menu #bFile, gear menu #bMenu) */
 const menuCmd = async (p, opener, cmd) => { await p.click(opener); await p.click('#ctxMenu [data-cmd="' + cmd + '"]'); };
 /* on the desktop (fake bridge) the page has no File button: send the menu command the Windows menu would */
-const fileCmd = async (p, cmd) => { if (await p.evaluate(() => !!window.__dsk)) return p.evaluate(c => window.__dsk.menu(c === 'saveas' ? 'save-as' : c), cmd); return menuCmd(p, '#bFile', cmd); };
+const fileCmd = async (p, cmd) => { if (await p.evaluate(() => !!window.__dsk)) return p.evaluate(c => window.__dsk.menu({ saveas: 'save-as', savetpl: 'save-template' }[c] || c), cmd); return menuCmd(p, '#bFile', cmd); };
 const gearCmd = (p, cmd) => menuCmd(p, '#bMenu', cmd);
 /* Advanced mode on (the gear menu checkbox) */
 const goAdvanced = async p => { if (await p.evaluate(() => document.body.classList.contains('simple'))) await gearCmd(p, 'advanced'); };
@@ -331,7 +330,7 @@ check('starter set can be undone', async ({ open }) => {
   const p = await open();
   const ids = await p.evaluate(() => window.__shotref.state.objects.map(o => o.id).join());
   await fileCmd(p, 'new');
-  await p.click('#startGrid .card:has-text("Street")');
+  await p.dblclick('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3);
@@ -988,7 +987,7 @@ check('dialogs trap focus', async ({ open }) => {
 check('confirm accepts Enter', async ({ open }) => {
   const p = await open();
   await fileCmd(p, 'new');
-  await p.click('#startGrid .card:has-text("Street")');
+  await p.dblclick('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('Enter did not accept the confirm box'); });
@@ -1033,7 +1032,7 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   const p = await fc.open();
   await skipTour(p);
   await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('starter sets did not open on first launch'); });
-  await p.click('#startGrid .card:has-text("Street")');
+  await p.dblclick('#startGrid .card:has-text("Street")');
   await p.waitForTimeout(200);
   ok(!(await isOpen(p, 'mConfirm')), 'asked to replace the scene on first launch');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('starter set did not load'); });
@@ -1141,7 +1140,7 @@ check('shortcut letters do not change a focused dropdown', async ({ open }) => {
 const stats = p => p.evaluate(() => window.__shotref.renderStats());
 const loadEmptyStarter = async p => {
   await fileCmd(p, 'new');
-  await p.click('#startGrid .card:has-text("Empty stage")');
+  await p.dblclick('#startGrid .card:has-text("Empty stage")');
   const asked = await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 1500 }).then(() => true, () => false);
   if (asked) await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
@@ -1560,8 +1559,10 @@ const FAKE_DESKTOP = `(() => {
       return { ok: true, name: path.split('/').pop(), path };
     },
     openProject: async () => d.nextOpen, setTitle: t => d.titles.push(t),
-    renameProject: async (path, name) => { d.calls.push({ k: 'rename', path, name }); if (d.renameExists) return { ok: false, exists: true, name: name + '.shotref' }; const np = path.replace(/[^/]*$/, name + '.shotref'); return { ok: true, name: np.split('/').pop(), path: np, mtime: 1 }; },
+    renameProject: async (path, name) => { d.calls.push({ k: 'rename', path, name }); if (d.renameExists) return { ok: false, exists: true, name: name + '.shotref' }; const np = path.replace(/[^/]*$/, name + '.shotref'); if (d.files && d.files[path]) { d.files[np] = d.files[path]; delete d.files[path]; } return { ok: true, name: np.split('/').pop(), path: np, mtime: 1 }; },
     openPath: async p => { d.calls.push({ k: 'openPath', p }); const text = d.readable !== false && d.files && d.files[p]; if (!text || !d.openCb) return false; setTimeout(() => d.openCb({ name: p.split('/').pop(), path: p, text, mtime: 1 })); return true; }, setRecentMenu: l => { d.recentMenu = l; },
+    projectFile: async (p, withText) => { d.calls.push({ k: 'look', p, withText }); const t = d.files && d.files[p]; return t ? { ok: true, mtime: d.mtime || 1, ...(withText ? { text: t } : {}) } : { ok: false, gone: true }; },
+    deleteProject: async (p, mtime) => { d.calls.push({ k: 'trash', p }); if (mtime !== (d.mtime || 1)) return { ok: false, changed: true }; if (d.trashFails) return { ok: false, error: 'locked' }; delete (d.files || {})[p]; return { ok: true }; },
     onMenu: cb => { d.menu = cb; }, onOpenFile: cb => { d.openCb = cb; }, closeOk: () => { d.closed++; } };
 })();`;
 const desktopPage = async (freshContext) => {
@@ -1731,7 +1732,7 @@ check('desktop: opening a file or starter over unsaved changes offers to save fi
   await dirtyEdit(p);
   await p.evaluate(() => window.__dsk.menu('new'));
   await p.waitForSelector('#mStart:not(.hidden)');
-  await p.click('#mStart .card');
+  await p.dblclick('#mStart .card');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   l = await labels();
   ok(/save changes/i.test(l.t) && l.b.includes("Don't save"), 'starter dialog ' + JSON.stringify(l));
@@ -3309,11 +3310,11 @@ check('settings: "Keep things on the ground" switches the rule; switching on mov
   const p = await open(); await settle(p, 300);
   await openSettings(p);
   ok(await p.isChecked('#setBody [data-pref="ground"]'), 'on by default, with a tick');
-  await p.click('#setBody [data-pref="ground"]'); await p.keyboard.press('Escape'); await settle(p, 200);
+  await setPrefUI(p, 'ground', false); await p.keyboard.press('Escape'); await settle(p, 200);
   ok(await p.evaluate(() => window.__shotref.getPref('ground', true)) === false, 'switched off');
   const id = await mkObj(p, 'box', [3, 0, 3], { base: { p: [3, 2, 3], r: [0, 0, 0], s: [1, 1, 1] } }); await settle(p, 400);
   ok(Math.abs((await objOf(p, id)).base.p[1] - 2) < 0.001, 'off: nothing is dropped');
-  await openSettings(p); await p.click('#setBody [data-pref="ground"]'); await p.keyboard.press('Escape'); await settle(p, 700);
+  await openSettings(p); await setPrefUI(p, 'ground', true); await p.keyboard.press('Escape'); await settle(p, 700);
   const o = await objOf(p, id);
   ok(Math.abs(o.base.p[1] - 2) < 0.001 && o.opts.free === true, 'switching on leaves the raised box where it is, as Can float: ' + JSON.stringify([o.base.p, o.opts]));
   noErrors(p);
@@ -4520,7 +4521,7 @@ check('compare takes: Cancel stops the render, puts the scene back and unlocks t
   ok(canon(await stateOf(p)) === canon(before), 'scene changed');
   ok(await p.evaluate(() => document.querySelector('#cmpView').hidden), 'a half result is shown');
   noErrors(p);
-});
+}, { serial: true });
 check('compare takes: an autosave that is due is written before the scenes are swapped, and none is written while they are', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await takeCmd(p, 'newtake'); await settle(p, 700);
@@ -4538,26 +4539,31 @@ check('compare takes: an autosave that is due is written before the scenes are s
 /* ======================= batch I: Settings, split view, My sets, Recent projects, embed ======================= */
 const prefsOf = p => p.evaluate(() => { try { return JSON.parse(localStorage.getItem('shotref.prefs') || '{}'); } catch (e) { return null; } });
 const openSettings = async p => { await gearCmd(p, 'settings'); await p.waitForSelector('#mSettings:not(.hidden)'); };
+/* the group a Settings control is in, brought on show (only one group shows at a time) */
+const showSetting = (p, sel) => p.evaluate(s => { const e = document.querySelector(s); if (e) document.querySelector('#setTab-' + e.closest('.setpage').dataset.group).click(); }, sel);
 /* set one Settings control by its data-pref name (select, checkbox, range or text) */
 const setPrefUI = async (p, key, val) => {
   const sel = '#setBody [data-pref="' + key + '"]';
   const kind = await p.evaluate(s => { const e = document.querySelector(s); return e ? (e.tagName === 'SELECT' ? 'select' : e.type) : null; }, sel);
   if (!kind) throw new Error('no Settings control for ' + key);
+  await showSetting(p, sel);
   if (kind === 'select') await p.selectOption(sel, String(val));
   else if (kind === 'checkbox') { if ((await p.isChecked(sel)) !== !!val) await p.click(sel); }
   else if (kind === 'range') await p.evaluate(([s, v]) => { const e = document.querySelector(s); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, val]);
   else { await p.fill(sel, String(val)); await p.dispatchEvent(sel, 'change'); }
 };
-const PREF_KEYS = ['experimental', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
+const PREF_KEYS = ['experimental', 'askBox', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
 
 check('settings: every preference has a control, and the old placeholder text is gone', async ({ open }) => {
   const p = await open(); await p.evaluate(() => window.__shotref.setSimple(false)); await openSettings(p); /* the date stamp is an Advanced setting */
   const have = await p.evaluate(() => [...document.querySelectorAll('#setBody [data-pref]')].map(e => e.dataset.pref));
   const miss = PREF_KEYS.filter(k => !have.includes(k));
   ok(!miss.length, 'no control for: ' + miss.join(', '));
+  ok(new Set(have).size === have.length, 'a setting shows in two places: ' + have.filter((k, i) => have.indexOf(k) !== i).join(', '));
   const heads = await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].map(e => e.textContent.trim()));
-  for (const h of ['New scenes', 'Blocking', 'Export', 'Viewport', 'Mouse & keys', 'Saving']) ok(heads.includes(h), 'missing section ' + h + ': ' + heads.join('|'));
+  for (const h of ['New scenes', 'Blocking', 'Experimental', 'Picture', 'In the scene', 'On the screen', 'Playing', 'Speed', 'Snap', 'Export', 'Saving', 'Recent projects']) ok(heads.includes(h), 'missing section ' + h + ': ' + heads.join('|'));
   ok(!/nothing to set yet/i.test(await p.textContent('#mSettings')), 'placeholder text still shown');
+  await showSetting(p, '#setBody [data-pref="keepRecent"]');
   ok(await p.isVisible('#setBody button:has-text("Reset all settings")') && await p.isVisible('#setBody button:has-text("Clear recent projects")') , 'buttons missing');
   ok(await p.locator('#setBody button:has-text("Open quick start")').count() === 0, 'Open quick start is still in Settings (it is in Help)');
   noErrors(p);
@@ -4565,7 +4571,7 @@ check('settings: every preference has a control, and the old placeholder text is
 check('settings: "Keep things on the ground" lives in Settings only, not in the gear menu', async ({ open }) => {
   const p = await open(); await openSettings(p);
   ok(await p.isChecked('#setBody [data-pref="ground"]'), 'should start on');
-  await p.click('#setBody [data-pref="ground"]');
+  await setPrefUI(p, 'ground', false);
   ok((await prefsOf(p)).ground === false, 'pref not saved: ' + JSON.stringify(await prefsOf(p)));
   await p.keyboard.press('Escape');
   await p.click('#bMenu');
@@ -4650,6 +4656,8 @@ check('settings: Reset all settings brings back every default, and a blocked loc
   await setPrefUI(p, 'newDuration', 15); await setPrefUI(p, 'orbitSpeed', 2); await setPrefUI(p, 'showHints', false);
   ok((await prefsOf(p)).newDuration === 15, 'not saved');
   await p.click('#setBody button:has-text("Reset all settings")');
+  ok(await isOpen(p, 'mConfirm') && (await prefsOf(p)).newDuration !== undefined, 'Reset did not ask first');
+  await p.click('#mConfirm button:has-text("Reset")');
   await settle(p, 200);
   const pr = await prefsOf(p);
   ok(!['newDuration', 'orbitSpeed', 'showHints'].some(k => k in pr), 'prefs not cleared: ' + JSON.stringify(pr));
@@ -4708,7 +4716,7 @@ check('split view: dragging in each half steers only that half, and Settings agr
   /* Settings agrees */
   await openSettings(p);
   ok(await p.inputValue('#setBody [data-pref="layout"]') === 'split', 'Settings layout should say split');
-  await p.selectOption('#setBody [data-pref="layout"]', 'single'); await p.keyboard.press('Escape'); await settle(p, 200);
+  await setPrefUI(p, 'layout', 'single'); ok((await prefsOf(p)).layout === 'single', 'the layout picked in Settings is not kept for the next start: ' + (await prefsOf(p)).layout); await p.keyboard.press('Escape'); await settle(p, 200);
   ok(await p.evaluate(() => !document.querySelector('#bSplit').classList.contains('on') && window.__shotref.layout() === 'single'), 'Settings did not switch to one view');
   noErrors(p);
 }, { serial: true });
@@ -4867,6 +4875,7 @@ const idbRows = p => p.evaluate(() => new Promise(res => {
 const recentNow = p => p.evaluate(() => window.__shotref.saveRecentNow());
 const waitRecent = async (p, n = 1, ms = 9000) => { if (n >= 1) await recentNow(p); const end = Date.now() + ms; for (;;) { const r = await idbRows(p); if (r && r.rows.length >= n) return r; if (Date.now() > end) throw new Error('no recent project saved: ' + JSON.stringify(r && { v: r.version, s: r.stores, n: r.rows.length })); await settle(p, 250); } };
 const renameProject = async (p, name) => { await p.fill('#projName', name); await p.dispatchEvent('#projName', 'change'); };
+const recMenu = async (p, name, cmd) => { await p.click('#recentGrid .rcard:has-text("' + name + '") .more'); await p.click('#ctxMenu [data-cmd=' + cmd + ']'); };
 check('recent projects: an old database (version 1, assets only) is upgraded to version 2 and keeps its photos', async ({ freshContext, base }) => {
   const fc = await freshContext();
   const raw = await fc.ctx.newPage();
@@ -4942,7 +4951,9 @@ check('recent projects: open another recent project exactly as it was saved, del
   ok((await stateOf(p)).meta.name === 'Beta', 'undo should bring the previous scene back');
   /* delete one */
   await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
-  await p.hover('#recentGrid .rcard:has-text("Alpha")'); await p.click('#recentGrid .rcard:has-text("Alpha") .del'); await settle(p, 400);
+  await recMenu(p, 'Alpha', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
+  ok(!(await p.isVisible('#dpModels')) && await p.textContent('#dpGo') === 'Delete project', 'a project without custom models should only ask about itself');
+  await p.click('#dpGo'); await settle(p, 400);
   ok(!(await p.isVisible('#recentGrid .rcard:has-text("Alpha")')), 'card still shown');
   ok(!(await idbRows(p)).rows.some(x => x.name === 'Alpha'), 'row still stored');
   noErrors(p);
@@ -4974,7 +4985,8 @@ check('recent projects: older entries are pruned to the number to keep, and an e
   await p.click('#recentGrid .rcard:has-text("From the artifact")'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 1 && window.__shotref.state.objects[0].id === 'q1');
   await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
-  await p.hover('#recentGrid .rcard:has-text("Damaged one")'); await p.click('#recentGrid .rcard:has-text("Damaged one") .del'); await settle(p, 400);
+  await p.click('#recentGrid .rcard:has-text("Damaged one") .more'); ok(!(await p.isVisible('#ctxMenu [data-cmd=rename]')), 'a damaged one offers Rename'); await p.keyboard.press('Escape');
+  await recMenu(p, 'Damaged one', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)'); ok(/can't read this project/.test(await p.textContent('#dpWhat')), 'it should say it can\'t list the models'); await p.click('#dpGo'); await settle(p, 400);
   ok(!(await idbRows(p)).rows.some(r => r.id === 'bad1'), 'damaged entry not removable');
   noErrors(p);
 });
@@ -4983,7 +4995,7 @@ check('recent projects: autosave off writes nothing; Clear recent projects empti
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await waitRecent(p);
   await openSettings(p);
-  await p.click('#setBody button:has-text("Clear recent projects")');
+  await showSetting(p, '#setBody [data-pref="keepRecent"]'); await p.click('#setBody button:has-text("Clear recent projects")');
   await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); await settle(p, 400);
   ok((await idbRows(p)).rows.length === 0, 'not cleared');
   await openSettings(p); await setPrefUI(p, 'autosave', false); await p.keyboard.press('Escape');
@@ -5616,7 +5628,7 @@ check('practice: a Save-changes box over the tour is clickable and nothing is le
   const before = await practiceSnap(p);
   ok(await practiceStart(p), 'the practice tour did not start');
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
-  await p.click('#startGrid .card:has-text("Street")');
+  await p.dblclick('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   ok(await noTour(p), 'the tour is still on screen over the question');
   const hit = await p.evaluate(() => { const b = document.querySelector('#cfOk').getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest('#mConfirm'); });
@@ -5983,21 +5995,23 @@ check('tours: a dialog opened during the basic tour is clickable, Esc closes onl
 
 const idbKeys = p => p.evaluate(() => new Promise(res => { const r = indexedDB.open('shotref'); r.onsuccess = () => { const q = r.result.transaction('assets').objectStore('assets').getAllKeys(); q.onsuccess = () => { r.result.close(); res(q.result.map(String)); }; }; r.onerror = () => res(null); }));
 /* a session with a stored photo, reloaded with the IndexedDB open held back for 1.1 s (idbOpen gives up at 1.5 s) */
-const slowRestore = async (freshContext, fixtures) => {
-  const fc = await freshContext();
+/* o.hold: the photo waits until the page calls __release(); o.desktop: with the fake desktop bridge; o.dirty: an unsaved change before the reload */
+const slowRestore = async (freshContext, fixtures, o = {}) => {
+  const fc = await freshContext(); if (o.desktop) await fc.ctx.addInitScript(FAKE_DESKTOP);
   await fc.ctx.addInitScript(`(() => { let d = 0; try { d = Number(sessionStorage.getItem('idbDelay') || 0); } catch (e) { }
     if (!d) return; const o = IDBDatabase.prototype.transaction; let n = 0;
     /* boot reads the stored scene first (left alone); the photo read after it finishes late */
     IDBDatabase.prototype.transaction = function (...a) { const tx = o.apply(this, a); if (a[1] === 'readwrite' || n++ < 1) return tx; let cb = null;
       Object.defineProperty(tx, 'oncomplete', { configurable: true, set(f) { cb = f; }, get() { return cb; } });
-      tx.addEventListener('complete', ev => setTimeout(() => cb && cb.call(tx, ev), d)); return tx; }; })();`);
+      tx.addEventListener('complete', ev => { const go = () => cb && cb.call(tx, ev); if (d < 0) window.__release = go; else setTimeout(go, d); }); return tx; }; })();`);
   const p = await fc.open(); await settle(p, 300);
   await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
   await p.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset);
   const id = await p.evaluate(() => window.__shotref.state.plate.asset);
   await settle(p, 1500);
   ok((await idbKeys(p)).includes(id), 'set-up: the photo is not stored');
-  await p.evaluate(() => sessionStorage.setItem('idbDelay', '1100'));
+  if (o.dirty) { await dirtyEdit(p); await settle(p, 1200); }
+  await p.evaluate(d => sessionStorage.setItem('idbDelay', d), o.hold ? '-1' : '1100');
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
   return { p, id };
 };
@@ -6463,7 +6477,7 @@ check('declutter: the hint bar shows for the first 5 launches, then is off unles
 check('declutter: Animation starts folded, opening it is remembered', async ({ freshContext }) => {
   const fc = await freshContext({ keepFolds: true });
   const p = await fc.open(); await settle(p, 300);
-  await p.evaluate(() => { const S = __shotref; S.select(S.state.objects[0].id); }); await settle(p, 300);
+  await p.evaluate(() => { const S = __shotref; S.setPref('rightTab', 'settings'); S.select(S.state.objects[0].id); }); await settle(p, 300);
   const closed = () => p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => /^Animation/.test(x.querySelector('h3').textContent)); return !!s && s.classList.contains('closed'); });
   ok(await closed(), 'Animation is not folded by default');
   await p.click('#props .sec:has(> h3:text-matches("^Animation")) > h3'); await settle(p, 200);
@@ -6936,8 +6950,8 @@ check('the info line is a backed pill clear of the buttons, the toast is at the 
   ok(!hit.length, 'in the camera view the toast covers: ' + hit.join(', '));
   await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300);
   await p.evaluate(() => window.__shotref.addObject('box')); await settle(p, 400);
-  const top = await p.evaluate(() => document.querySelector('#toast').getBoundingClientRect().top);
-  ok(Math.abs(top - 56) < 1.5, 'the toast top is at ' + top + ' in the editor view');
+  const over = await p.evaluate(() => { const t = document.querySelector('#toast').getBoundingClientRect(); return [t.top, ...['#vpRight', '#pipFrame'].filter(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.width && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; })]; });
+  ok(over.length === 1 && over[0] > 54 && over[0] < 110, 'in the editor view the toast top and what it covers: ' + over);
   noErrors(p);
 });
 
@@ -6950,7 +6964,7 @@ check('camera moves sit in pairs: Static alone, Follow a person, seven pairs, th
     return { rows: out.map(x => x.names), firstW: out[0].w, gw: document.querySelector('#props .movegrid').getBoundingClientRect().width };
   });
   ok(res.firstW > res.gw - 4, 'Static is not full width: ' + JSON.stringify(res));
-  const want = [['Static'], ['Follow a person'], ['Dolly in', 'Dolly out'], ['Orbit left', 'Orbit right'], ['Truck left', 'Truck right'], ['Crane up', 'Crane down'], ['Pan left', 'Pan right'], ['Tilt up', 'Tilt down'], ['Zoom in', 'Dolly zoom'], ['Arc + push', 'Drone rise', 'Reveal']];
+  const want = [['Static'], ['Follow a person'], ['Dolly in', 'Dolly out'], ['Orbit left', 'Orbit right'], ['Truck left', 'Truck right'], ['Crane up', 'Crane down'], ['Pan left', 'Pan right'], ['Tilt up', 'Tilt down'], ['Zoom in', 'Dolly zoom'], ['Arc and push in', 'Drone rise', 'Reveal']];
   ok(JSON.stringify(res.rows) === JSON.stringify(want), 'move rows: ' + JSON.stringify(res.rows));
   noErrors(p);
 });
@@ -7048,8 +7062,8 @@ check('colour: a locked lock and the menu tick are not orange', async ({ open })
 });
 
 /* ---- UI audit task 3: guidance for a first-time user ---- */
-const STARTER_ORDER = ['Two-person dialogue', 'Walk and talk', 'Living room', 'Café table', 'Street', 'Blocking practice', 'Empty stage'];
-const STARTER_KINDS = ['dialogue', 'walktalk', 'room', 'cafe', 'street', 'marks', 'empty'];
+const STARTER_ORDER = ['Walk to camera', 'Follow behind', 'Side by side', 'Slow push in', 'Orbit', 'Conversation', 'Enter and sit', 'Car drive', 'Product', 'Rise and reveal', 'Get out of the car', 'Walk and talk', 'Café table', 'Street', 'Blocking practice', 'Empty stage'];
+const STARTER_KINDS = ['t-walk', 't-behind', 't-side', 't-push', 't-orbit', 't-talk', 't-sit', 't-car', 't-product', 't-reveal', 't-out', 'dialogue', 'walktalk', 'room', 'cafe', 'street', 'marks', 'empty'];
 /* each person's middle on screen, whether it is inside the 3D view, and what a click there picks */
 const personPicks = p => p.evaluate(() => {
   const S = window.__shotref, r = document.querySelector('#vp').getBoundingClientRect();
@@ -7066,7 +7080,7 @@ for (const [W, H] of [[1440, 900], [1100, 700]]) {
       ok(await p.evaluate(() => window.__shotref.view) === 'editor', k + ': not in the editor view');
       if (k === 'empty') { const e = await p.evaluate(() => window.__shotref.editCamPos()); ok(e.map(v => v.toFixed(3)).join() === '7.000,5.000,10.000', 'the empty stage lost the default view: ' + e); continue; }
       const ps = await personPicks(p);
-      ok(ps.length > 0, k + ': no people');
+      ok(ps.length > 0 || k === 't-product', k + ': no people');
       for (const x of ps) {
         ok(x.inside, k + ': a person is outside the view at ' + x.xy.map(Math.round));
         ok(x.picked === x.id, k + ': a click on a person picks ' + x.picked);
@@ -7120,7 +7134,7 @@ check('guidance: an empty stage leads with Nothing selected, Scene look and Gett
   ok(!(await p.innerText('#props')).includes('Getting started'), 'Getting started is still there with an item in the scene');
   noErrors(p);
 });
-check('guidance: the Start window lists seven sets in order, each with its picture within 3 s', async ({ open }) => {
+check('guidance: the Start window lists the templates, then the plain layouts, then Empty stage, each with its picture within 3 s', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   const names = await p.evaluate(() => [...document.querySelectorAll('#startGrid .card b')].map(b => b.textContent));
@@ -7130,11 +7144,11 @@ check('guidance: the Start window lists seven sets in order, each with its pictu
   const em = await p.evaluate(() => { const x = document.querySelector('#startGrid .pic[data-kind=empty]'); return { img: !!x.querySelector('img'), svg: !!x.querySelector('svg'), bg: getComputedStyle(x).backgroundColor }; });
   ok(!em.img && em.svg && em.bg === 'rgb(14, 15, 18)', 'Empty stage should show the plain block with a +: ' + JSON.stringify(em));
   const urls = await p.evaluate(() => Object.values(window.__shotref.starterPics()));
-  ok(urls.length === 6 && new Set(urls).size === 6, 'expected six different pictures, got ' + urls.length);
+  ok(urls.length === 15 && new Set(urls).size === 15, 'expected 15 different pictures, got ' + urls.length);
   /* the second time the window opens the pictures are there at once */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
-  ok(await p.evaluate(() => document.querySelectorAll('#startGrid .pic img').length) === 6, 'the pictures were not kept for the session');
+  ok(await p.evaluate(() => document.querySelectorAll('#startGrid .pic img').length) === 15, 'the pictures were not kept for the session');
   noErrors(p);
 }, { serial: true });
 check('guidance: opening and closing the Start window leaves the scene, undo, autosave and Recent projects alone', async ({ open }) => {
@@ -7143,7 +7157,7 @@ check('guidance: opening and closing the Start window leaves the scene, undo, au
   const snap = () => p.evaluate(async () => { const S = window.__shotref; const a = (await S.readAutosave()).raw; return { lights: JSON.stringify(S.lights()), sky: JSON.stringify(S.sky()), sun: JSON.stringify(S.sunInfo()), st: JSON.stringify(S.stateForSave()), hist: S.history.length, at: S.history.at, auto: a, writes: S.recentStats.writes, views: S.state.objects.map(o => S.viewOf(o.id).p.join() + ':' + S.viewOf(o.id).size.join()).join('|'), ed: S.editCamPos().join() }; });
   const a = await snap();
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
-  await p.waitForFunction(() => document.querySelectorAll('#startGrid .pic img').length === 6, null, { timeout: 3000 });
+  await p.waitForFunction(() => document.querySelectorAll('#startGrid .pic img').length === 15, null, { timeout: 3000 });
   await p.click('#mStart .x'); await settle(p, 1500);
   const b = await snap();
   for (const k of Object.keys(a)) ok(a[k] === b[k], 'the Start window changed ' + k);
@@ -7158,7 +7172,7 @@ check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start ste
   const q2 = await p.evaluate(() => ({ steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, tour: !!document.querySelector('#helpQuick #helpTourQuick'), note: !!document.querySelector('#helpQuick p.note') }));
   ok(q2.steps === 7 && q2.quick && q2.tour && q2.note, 'Tour tab: ' + JSON.stringify(q2));
   const first = await p.evaluate(() => document.querySelector('#helpQuick ol.steps > li').textContent);
-  ok(first === 'Start. Pick a starter set (File, then New), or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
+  ok(first === 'Start. Pick a template (File, then New), or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
@@ -7944,7 +7958,7 @@ check('still: the mode is saved with the project and is never an undo step', asy
   await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.loadStarter('dialogue'); }); await settle(p, 400);
   m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'a starter set opened in Still mode: ' + JSON.stringify(m));
   await p.evaluate(() => window.__shotref.still.set(true));
-  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind="empty"]');
+  await fileCmd(p, 'new'); await p.dblclick('#startGrid .card[data-kind="empty"]');
   await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length === 0), 'setup: File > New did not open the empty stage');
   m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'File > New opened in Still mode: ' + JSON.stringify(m));
@@ -9473,7 +9487,7 @@ check('still: the P key saves the picture on screen in Still mode and the frame 
   ok(f.name === 'Untitled scene - Shot 2 - 0.00s.png', 'Video mode: ' + f.name);
   noErrors(p);
 });
-check('still: a person in a car "sits in" it in the still prompt, and "rides in" it in the Video prompt', async ({ open }) => {
+check('still: a person in a parked car "sits in" it in the still prompt and in the Video prompt', async ({ open }) => {
   const p = await open(); await settle(p, 600);
   const r = await p.evaluate(() => {
     const S = window.__shotref; S.loadStarter('empty');
@@ -9483,7 +9497,7 @@ check('still: a person in a car "sits in" it in the still prompt, and "rides in"
     const v = S.promptText(); S.still.set(true);
     return { v, s: S.still.prompt(null) };
   });
-  ok(/rides in the .*car/.test(r.v), 'Video prompt: ' + r.v);
+  ok(/sits in the .*car/.test(r.v) && !/rides/.test(r.v), 'Video prompt: ' + r.v);
   ok(/sits in the .*car/.test(r.s) && !/rides/.test(r.s), 'still prompt: ' + r.s);
   noErrors(p);
 });
@@ -12024,6 +12038,7 @@ check('drive pose: a seated rider stays seated and keeps riding in the car', asy
   ok(o.opts.pose === 'sit' && o.acts && o.acts.length === 1 && o.acts[0].pose === 'drive', 'no Drive action at 2 s: ' + JSON.stringify(o.acts));
   ok(o.opts.seated === car && o.parent === car && o.acts[0].at, 'the action at 2 s lost the seat: ' + JSON.stringify([o.opts.seated, o.parent, o.acts[0].at]));
   const later = await jointsOf(p, man, 3);
+  ok(await p.evaluate(i => { const d = window.__shotref.doorsOpen(i); return d[1] === 0 && d[-1] === 0; }, car), 'he is in the car already: no door opens');
   ok(Math.abs(later.pelvis[1] - sat.pelvis[1]) < 0.03 && Math.hypot(later.pelvis[0] - sat.pelvis[0], later.pelvis[2] - sat.pelvis[2]) < 0.03, 'at 3 s the driver left the seat: ' + later.pelvis);
   /* the note under Stand up follows the pose at the playhead: Sitting at 0 s, Driving from 2 s */
   const note = async t => { await p.evaluate(a => { const S = window.__shotref; S.setT(a[0]); S.select(a[1]); }, [t, man]); await settle(p, 300); /* select: the panel is rebuilt at the new playhead */ return p.locator('#props .btns:has(button:has-text("Stand up")) .note').innerText(); };
@@ -12050,14 +12065,14 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.state.camera.keys = []; S.changed(true, true); });
   const man = await mkObj(p, 'person', [0, 0, 0]);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  for (const l of ['Drive', 'Duck', 'Film', 'On phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
+  for (const l of ['Drive', 'Duck', 'Film with a phone', 'Talk on the phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
   const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
-  for (const [label, key] of [['Duck', 'duck'], ['Film', 'film']]) {
+  for (const [label, key] of [['Duck', 'duck'], ['Film with a phone', 'film']]) {
     await poseBtnL(p, label).click(); await settle(p, 300);
     ok((await objOf(p, man)).opts.pose === key, label + ' did not set the pose');
     ok(Math.abs(await lowest()) < 0.02, label + ': the feet are off the floor: ' + await lowest());
   }
-  await poseBtnL(p, 'Film').click(); await settle(p, 300);
+  await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
   const j = await jointsOf(p, man, 0);
   ok(j.rHand[1] > j.head[1] - 0.1 && j.rHand[1] < j.head[1] + 0.2 && j.rHand[2] > j.head[2] + 0.25 && j.rHand[2] < j.head[2] + 0.5, 'Film: the phone hand is not in front of the face: hand ' + j.rHand + ' head ' + j.head);
   await poseBtnL(p, 'Duck').click(); await settle(p, 300);
@@ -12070,7 +12085,7 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   ok((await objOf(p, id)).opts.pose === 'duck', 'the Duck pose did not survive reopening');
   ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id)))) < 0.02, 'after reopening the feet are off the floor');
   await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
-  await poseBtnL(p, 'Film').click(); await settle(p, 300);
+  await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
   const text2 = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
   await openFile(p, 'film.shotref.json', text2); await settle(p, 400);
@@ -12100,7 +12115,7 @@ check('walk on phone pose: walks like Walk with the phone held at the ear', asyn
   ok(Math.abs(still.r.rEl[0] * 180 / Math.PI) > 100, 'standing still the phone dropped: elbow ' + (still.r.rEl[0] * 180 / Math.PI).toFixed(0));
   await p.evaluate(i => window.__shotref.select(i), b); await settle(p, 300);
   const lit = await p.$$eval('#props .posegrid button.on', l => l.map(b => b.textContent));
-  ok(JSON.stringify(lit) === '["Walk","On phone"]', 'Walk on phone shows as Walk with On phone: ' + JSON.stringify(lit));
+  ok(JSON.stringify(lit) === '["Walk","Talk on the phone"]', 'Walk on phone shows as Walk with Talk on the phone: ' + JSON.stringify(lit));
   noErrors(p);
 });
 
@@ -12263,7 +12278,7 @@ check('prompt: the new poses read as plain words, never as ids', async ({ open }
   await settle(p, 300);
   const t = await p.evaluate(() => window.__shotref.promptText());
   ok(!/walkphone|then at [\d.]+ s (duck|film|drive)\b/.test(t), 'the prompt prints a pose id: ' + t);
-  ok(/drives the red convertible/.test(t), 'the driver does not drive the convertible: ' + t);
+  ok(/sits at the wheel of the red convertible/.test(t), 'the driver is not at the wheel of the (parked) convertible: ' + t);
   ok(/walks [^.]*, on the phone/.test(t), 'the walker is not on the phone: ' + t);
   ok(/then at 2\.0 s ducks/.test(t) && /then at 2\.0 s films with a phone/.test(t), 'the pose changes have no words: ' + t);
   ok(/films with a phone in /.test(t), 'a person standing still in Film reads as something else: ' + t);
@@ -12433,7 +12448,7 @@ check('cars: switching the top with people seated keeps them on their seats, and
   }, [woman, kid]);
   await settle(p, 300);
   ok(await p.evaluate(i => { const k = window.__shotref.state.objects.find(o => o.id === i); return !!(k.acts && k.acts[0] && k.acts[0].at && !k.opts.seated); }, kid), 'test setup: the child has no Sit action with a seat');
-  const hips = async () => ({ man: (await jointsOf(p, man, 0)).pelvis[1], woman: (await jointsOf(p, woman, 0)).pelvis[1], kid: (await jointsOf(p, kid, 3)).pelvis[1] });
+  const hips = async () => ({ man: (await jointsOf(p, man, 0)).pelvis[1], woman: (await jointsOf(p, woman, 0)).pelvis[1], kid: (await jointsOf(p, kid, 4.5)).pelvis[1] }); /* (the child gets in from 2 s) */
   const people = () => p.evaluate(ids => JSON.stringify(ids.map(i => { const o = window.__shotref.state.objects.find(x => x.id === i); return [o.base.p, o.keys.map(k => k.p), (o.acts || []).map(a => a.at)]; })), [man, woman, kid, by]);
   const h0 = await hips(), before = await people(), b0 = JSON.parse(before);
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
@@ -12476,7 +12491,7 @@ check('cars: switching the top with people seated keeps them on their seats, and
   const jb = await jointsOf(p, man, 0), top = jb.head[1] + 0.08 * jb.H;
   ok(top <= CLOSED.lining - 0.03 && Math.abs(jb.pelvis[1] - h0.man) < 0.005, 'back in the closed car the driver is not on his seat: head top ' + top.toFixed(3) + ', hips ' + jb.pelvis[1].toFixed(3));
   noErrors(p);
-});
+}, { serial: true });
 
 /* ======================= natural motion: a camera layer of micro-jitter and drift that grows with speed ======================= */
 check('natural motion: a file without it opens at 0, a saved value survives save and load, out of range is clamped', async ({ open }) => {
@@ -13316,9 +13331,14 @@ check('motion blur: stills stay sharp', async ({ open, downloads }) => {
   const off = await grab();
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); }); await settle(p, 200);
   const on = await grab();
+  /* what differs, for the message: how many pixels, by how much at most, and where */
+  const apart = (a, b) => p.evaluate(async ([a, b]) => { const px = async s => { const m = await createImageBitmap(new Blob([Uint8Array.from(atob(s), c => c.charCodeAt(0))])), c = new OffscreenCanvas(m.width, m.height).getContext('2d'); c.drawImage(m, 0, 0); return c.getImageData(0, 0, m.width, m.height); };
+    const A = await px(a), B = await px(b); let n = 0, most = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (let i = 0; i < A.data.length; i += 4) { const d = Math.max(Math.abs(A.data[i] - B.data[i]), Math.abs(A.data[i + 1] - B.data[i + 1]), Math.abs(A.data[i + 2] - B.data[i + 2])); if (d) { n++; most = Math.max(most, d); const x = i / 4 % A.width, y = Math.floor(i / 4 / A.width); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } }
+    return n + ' of ' + A.width * A.height + ' pixels, by up to ' + most + ' of 255, in x ' + x0 + '-' + x1 + ', y ' + y0 + '-' + y1; }, [a, b]);
   ok(on.cp === off.cp, 'Copy frame is blurred');
-  ok(on.png === off.png, 'the PNG frame is blurred');
-  ok(on.zip === off.zip, 'the frame pack is blurred (files that differ: ' + on.zip.split('|').map((x, i) => x === off.zip.split('|')[i] ? '' : i).filter(String).join(', ') + ')');
+  ok(on.png === off.png, 'the PNG frame is blurred' + (on.png === off.png ? '' : ': ' + await apart(on.png, off.png)));
+  const za = on.zip.split('|'), zb = off.zip.split('|'), odd = za.findIndex((x, i) => x !== zb[i]);
+  ok(on.zip === off.zip, 'the frame pack is blurred (files that differ: ' + za.map((x, i) => x === zb[i] ? '' : i).filter(String).join(', ') + (odd < 0 ? '' : '; the first: ' + await apart(za[odd], zb[odd]).catch(() => 'not a picture')) + ')');
   ok(await p.evaluate(() => { const S = window.__shotref; return window.__bl.worst(S.shotPixels(1, 160), S.shotPixels(1, 160, { blur: true })) > 20; }), 'set-up: blur would not show at this time');
   noErrors(p);
 }, { serial: true, timeout: 120000 });
@@ -15060,7 +15080,7 @@ check('pace: a project without the flag keeps everybody exactly where they were'
     return { name, worst, n, flagged, back, walker: !!wk };
   }, name);
   const out = [];
-  for (const k of STARTER_KINDS) { await p.evaluate(k => window.__shotref.loadStarter(k), k); await settle(p, 350); out.push(await measure(k)); }
+  for (const k of STARTER_KINDS.filter(k => !k.startsWith('t-'))) { /* (the templates walk at an even pace on purpose) */ await p.evaluate(k => window.__shotref.loadStarter(k), k); await settle(p, 350); out.push(await measure(k)); }
   await openFile(p, 'street-chase.shotref', fs.readFileSync(path.join(ROOT, 'samples', 'street-chase.shotref'), 'utf8')); await settle(p, 1500);
   out.push(await measure('street chase sample'));
   console.log('    ' + JSON.stringify(out.map(o => [o.name, o.n, o.worst, o.back])));
@@ -18315,7 +18335,9 @@ check('experimental features: off by default, the location photo stays flat behi
   const b1 = await p.evaluate(() => window.__shotref.photoSet());
   ok(b1.floor && b1.back && b1.handle, 'with experimental features on the Build view has no photo on the set: ' + JSON.stringify(b1));
   /* a "?" shows its words on keyboard focus */
-  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 300);
+  /* (with the Words tab in front, the Location photo button brings the settings it opens forward) */
+  await p.evaluate(() => { window.__shotref.setView('camera'); }); await p.click('#rightTabs [data-rt=words]'); await settle(p, 300); ok(!(await p.isVisible('#props')), 'the Words tab is not in front');
+  await p.click('#cbPlate'); await settle(p, 400); ok(await p.isVisible('#props'), 'the Location photo button opened its settings behind the Words tab');
   const q = await p.evaluate(() => { const t = document.querySelector('#props .qtip.inl'); t.focus(); const a = getComputedStyle(t, '::after'); return { c: a.content, d: a.display }; });
   ok(q.c && q.c !== 'none' && q.c.length > 10, 'a "?" shows nothing on focus: ' + JSON.stringify(q));
   noErrors(p);
@@ -19245,7 +19267,7 @@ check('UX 1.13: File > New opens in step 1 Build, and Ctrl+N runs New', async ({
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+n');
   await p.waitForSelector('#mStart:not(.hidden)', { timeout: 3000 }).catch(() => { throw new Error('Ctrl+N did not open New'); });
-  await p.click('#startGrid .card[data-kind="empty"]');
+  await p.dblclick('#startGrid .card[data-kind="empty"]');
   if (await p.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden'))) await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
   await settle(p, 200);
@@ -19258,7 +19280,7 @@ check('UX 1.13 desktop: Ctrl+N over unsaved changes asks to save first', async (
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+n');
   await p.waitForSelector('#mStart:not(.hidden)');
-  await p.click('#startGrid .card[data-kind="empty"]');
+  await p.dblclick('#startGrid .card[data-kind="empty"]');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   ok(/save changes/i.test(await p.textContent('#cfTitle')), 'expected the Save changes question');
 });
@@ -19295,6 +19317,7 @@ check('UX 1.13 desktop: Save as suggests the scene name; renaming a saved projec
   await p.fill('#projName', 'Taken'); await p.press('#projName', 'Enter');
   await p.waitForFunction(() => document.querySelector('#toast').classList.contains('bad'));
   ok(await p.inputValue('#projName') === 'Rooftop' && await p.evaluate(() => window.__shotref.docInfo().path) === 'C:/shots/Rooftop.shotref', 'a refused rename changed the name');
+  ok(/There is already a file called .+ in that folder\. Choose another name\./.test(await p.textContent('#toast')), 'message for a taken name: ' + await p.textContent('#toast'));
   noErrors(p);
 });
 check('UX 1.13 desktop: after a crash ShotRef asks Recover unsaved changes? (Keep changes / Discard); a clean restart says "Opened <name>."', async ({ freshContext }) => {
@@ -19331,6 +19354,7 @@ check('UX 1.13 desktop: after a crash ShotRef asks Recover unsaved changes? (Kee
   await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
   await p.click('#cfAlt'); await settle(p, 600);
   ok(await p.evaluate(n => window.__shotref.state.objects.length === n + 1 && window.__shotref.docInfo().dirty, n), 'Discard with the file gone lost the recovered changes');
+  ok(await p.textContent('#toast') === "Couldn't open the saved Cafe meeting, so nothing was discarded. Your changes are still here.", 'message: ' + await p.textContent('#toast'));
   noErrors(p);
 });
 check('UX 1.13: one recent list: cards say "Saved file" or "Not saved to a file"; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
@@ -19482,7 +19506,7 @@ check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a mo
   const panel = () => p.evaluate(() => ({ heads: [...document.querySelectorAll('#props .posehead')].map(x => x.textContent), grids: [...document.querySelectorAll('#props .posehead + .posegrid')].map(g => [...g.querySelectorAll('button')].map(b => b.textContent)), on: [...document.querySelectorAll('#props .posegrid button.on')].map(b => b.textContent), off: [...document.querySelectorAll('#props .posegrid button:disabled')].map(b => b.textContent), tags: document.querySelectorAll('#props .posegrid i').length, heights: [...new Set([...document.querySelectorAll('#props .posehead + .posegrid button')].map(b => Math.round(b.getBoundingClientRect().height)))] }));
   let s = await panel();
   ok(JSON.stringify(s.heads) === '["Moves","Poses"]' && JSON.stringify(s.grids[0]) === '["In place","Walk","Run"]', 'sections: ' + JSON.stringify(s));
-  ok(!s.grids[1].some(t => /^(Walk|Run)/.test(t)) && s.grids[1][0] === 'Relaxed' && s.grids[1].includes('Carry') && s.tags === 0 && s.heights.length === 1, 'poses: ' + JSON.stringify(s));
+  ok(!s.grids[1].some(t => /^(Walk|Run)/.test(t)) && s.grids[1][0] === 'Relaxed' && s.grids[1].includes('Carry something') && s.tags === 0 && s.heights.length === 1, 'poses: ' + JSON.stringify(s));
   ok(JSON.stringify(s.on) === '["In place","Relaxed"]' && !s.off.length, 'in place: ' + JSON.stringify(s));
   const pose = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).opts.pose, id);
   const click = t => p.evaluate(t => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === t).click(), t);
@@ -19497,10 +19521,10 @@ check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a mo
   await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); o.opts.pose = 'walk+wave'; o.keys = []; S.changed(true, true); }, id); await settle(p, 200);
   await click('Run'); await settle(p, 200);
   ok(await pose() === 'run+wave', 'Run keeps the pose: ' + await pose());
-  await click('Carry'); await settle(p, 200); await click('Walk'); await settle(p, 200);
+  await click('Carry something'); await settle(p, 200); await click('Walk'); await settle(p, 200);
   ok(await pose() === 'walkcarry', 'Walk and Carry is the old Walk carrying: ' + await pose());
   await click('In place'); await settle(p, 200);
-  ok(await pose() === 'carry' && JSON.stringify((await panel()).on) === '["In place","Carry"]', 'In place keeps the pose: ' + await pose());
+  ok(await pose() === 'carry' && JSON.stringify((await panel()).on) === '["In place","Carry something"]', 'In place keeps the pose: ' + await pose());
   /* the prompt says what they do on the move */
   await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.evalObj(o, 0).p; o.opts.pose = 'phone'; S.drawPath(id, [[c[0], c[2] + 3]], false, 'new'); }, id);
   ok(await pose() === 'walkphone', 'a walk drawn for someone on the phone: ' + await pose());
@@ -19508,7 +19532,7 @@ check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a mo
   const t = await p.evaluate(() => window.__shotref.promptText());
   ok(/walks [^.]*, pointing/.test(t) && !/walk\+point/.test(t), 'the prompt words: ' + t);
   noErrors(p);
-});
+}, { serial: true }); /* its short waits run out when the PC is busy (once, 2026-12-22) */
 
 
 /* ======================= UX 1.13 batch 2: first run, the guide, Follow a person, the Scene panel, Help, the still timeline ======================= */
@@ -19531,7 +19555,7 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
   const t = await p.evaluate(() => ({
     open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), tourBox: !!document.querySelector('#mTour'),
     h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').textContent, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
-    links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stLater').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
+    links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stHelp').offsetWidth + document.querySelector('#tplStrip').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
     cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
   ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
   ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
@@ -19539,7 +19563,7 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
   await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
   const g = await tourBits(p);
   ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
-  ok(g.end && g.endText === 'Skip' && !g.next && !g.back && !g.title, 'the guide shows only Skip: ' + JSON.stringify(g));
+  ok(g.end && g.endText === 'Skip' && g.next && !g.back && !g.title, 'the guide shows Skip and Next: ' + JSON.stringify(g));
   /* Esc ends it; a reload shows nothing again */
   await p.keyboard.press('Escape'); await settle(p, 200);
   ok(await p.evaluate(() => !window.__shotref.tour.active()), 'Esc did not end the guide');
@@ -19714,6 +19738,13 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
     ok(t.id === 'show-' + k && !t.next && !t.end && !t.back, k + ': not a pointer: ' + JSON.stringify(t));
     ok(await framed(p, sel), k + ': does not point at ' + (what || sel));
   };
+  const tile = async (k, l) => { await p.evaluate(x => { document.querySelectorAll('.__t').forEach(e => e.classList.remove('__t')); }, 0); await p.evaluate(() => window.__shotref.tour.openHelp()); await waitOpen(p, 'mHelp'); await p.click('#howList [data-how=' + k + ']'); await settle(p, 500); const t = await tourBits(p); ok(t.id === 'show-' + k && !t.next && !t.end && !t.back && /^Pick /.test(t.text), k + ': ' + JSON.stringify(t)); await p.evaluate(x => { const b = [...document.querySelectorAll('#askOpts .opt')].find(e => e.textContent === x); if (b) b.classList.add('__t'); }, l); ok(await framed(p, '#askOpts .__t'), k + ': does not point at ' + l + ' in the box'); };
+  /* the answers that are in the "What do you want to do?" box are shown there */
+  await tile('follow', 'Follow\u2026'); ok(await p.evaluate(() => window.__shotref.selected === 'camera'), 'follow: not on the camera'); await p.keyboard.press('Escape'); await settle(p, 150);
+  await tile('move', 'Move\u2026'); ok(await p.evaluate(() => !window.__shotref.tour.peekOff()), 'a Show me pointer turned the move previews off'); await p.keyboard.press('Escape'); await settle(p, 150);
+  await p.evaluate(() => { const S = window.__shotref; S.goStep('build'); S.select(null); }); await tile('walk', 'Walk\u2026'); await p.click('#askOpts .__t'); await settle(p, 250); ok(/walk/i.test(await p.textContent('#askSaid')) && await p.evaluate(() => !window.__shotref.tour.active()), 'the click on Walk did not reach it'); await p.keyboard.press('Escape'); await settle(p, 150);
+  /* with the box switched off they point at the panel */
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(false, true); S.goStep('build'); }); await settle(p, 250);
   await show('follow', '#right [data-role=follow-row]');
   ok(await p.evaluate(() => window.__shotref.selected === 'camera'), 'follow: not on the camera');
   /* the click that ends the pointer keeps its focus (the person list stays the focused control) */
@@ -20086,7 +20117,7 @@ check('UX 1.13 Sol review fixes: Continue from here after sitting sets off again
   const sm = await p.evaluate(id => {
     const S = window.__shotref, o = S.state.objects.find(x => x.id === id), ch = S.state.objects.find(x => x.type === 'chair');
     o.grp = 'g1'; ch.grp = 'g1'; S.state.groups = { g1: { name: 'Group' } }; S.changed(true, true); S.select(ch.id);
-    S.tour.openHelp(); return true;
+    S.setPref('askBox', false); S.tour.openHelp(); return true; /* (with the box on it points at the box) */
   }, id);
   await waitOpen(p, 'mHelp'); await p.click('#howList [data-how=walk]'); await settle(p, 500);
   ok(sm && await framed(p, '#right [data-role=walk-draw]'), 'Show me for a grouped person: no Draw walk path button');
@@ -20441,7 +20472,8 @@ check('cuts inside a shot: two camera keys one frame apart cut cleanly (each sid
   ok(/At 8\.0 s it cuts to an? [a-z]/.test(r.prompt) && !/^The camera[^.]*cut/m.test(r.prompt), 'the prompt: ' + r.prompt);
 });
 check('the corner preview resizes from its top left corner: no bigger than a quarter of the view, not too small, the bottom right stays, it never opens the camera view, it is remembered and a double-click gives the usual size', async ({ open }) => {
-  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 }); await settle(p, 600);
+  const p = await open(); await p.setViewportSize({ width: 1400, height: 860 });
+  await p.evaluate(() => { window.__shotref.setPref('askBox', false); window.__shotref.select(null); }); await settle(p, 600); /* (with the box on it sits at the top right: the next check) */
   const rect = () => p.evaluate(() => { const f = document.querySelector('#pipFrame'), r = f.getBoundingClientRect(), v = document.querySelector('#vp').getBoundingClientRect(); return { shown: f.style.display === 'block', l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height, vw: v.width, vh: v.height, view: window.__shotref.view }; });
   const pull = async (dx, dy) => { const g = await p.evaluate(() => { const r = document.querySelector('#pipGrip').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }); await p.mouse.move(g[0], g[1]); await p.mouse.down(); await p.mouse.move(g[0] + dx / 2, g[1] + dy / 2); await p.mouse.move(g[0] + dx, g[1] + dy); await p.mouse.up(); await settle(p, 200); return rect(); };
   const a = await rect();
@@ -20750,7 +20782,7 @@ check('vehicles: the coupe, SUV, bus and truck have seats, see-through glass, a 
     ok(w, kind + ' has no steering wheel');
     for (const h of [j.lHand, j.rHand]) ok(rimGap(h, w) < 0.05, kind + ': a hand is off the rim by ' + rimGap(h, w).toFixed(3) + ' m');
     const word = { coupe: 'coupe', suv: 'SUV', bus: 'bus', truck: 'box truck' }[kind];
-    ok(new RegExp('drives the [a-z ]*' + word).test(r.prompt), kind + ': the prompt does not say who drives the ' + word + ': ' + r.prompt);
+    ok(new RegExp('sits at the wheel of the [a-z ]*' + word).test(r.prompt), kind + ': the prompt does not say who drives the ' + word + ': ' + r.prompt);
   }
   noErrors(p);
 });
@@ -21290,6 +21322,144 @@ check('depth of field 2: the drawn blur matches the lens (live and exact lens), 
   noErrors(p);
 });
 
+/* ---- a Sketchfab model's fine print and locked colours (src/main.js creditFine, paintLocked); its older "specular" materials ---- */
+check('a Sketchfab model from a file: its credit is text with a safe link, a no-changes licence locks its colours, and specular materials keep their colour', async ({ open }) => {
+  const page = await open(), glb = fs.readFileSync(path.join(__dirname, 'fixtures', 'cube.glb'));
+  /* the fixture cube with a KHR_materials_pbrSpecularGlossiness material, as many Sketchfab files have */
+  const n = glb.readUInt32LE(12), j = JSON.parse(glb.toString('utf8', 20, 20 + n)), rest = glb.subarray(20 + n);
+  j.materials = [{ name: 'Paint', extensions: { KHR_materials_pbrSpecularGlossiness: { diffuseFactor: [1, 0, 0, 1], glossinessFactor: 0.2 } } }]; j.extensionsUsed = ['KHR_materials_pbrSpecularGlossiness'];
+  for (const m of j.meshes) for (const p of m.primitives) p.material = 0;
+  let t = Buffer.from(JSON.stringify(j)); t = Buffer.concat([t, Buffer.alloc((4 - t.length % 4) % 4, 32)]);
+  const head = Buffer.alloc(20); head.write('glTF', 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(20 + t.length + rest.length, 8); head.writeUInt32LE(t.length, 12); head.write('JSON', 16);
+  const b64 = Buffer.concat([head, t, rest]).toString('base64');
+  const r = await page.evaluate(async b64 => {
+    const S = window.__shotref, wait = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(r => setTimeout(r, 50)); return f(); };
+    const src = licence => ({ site: 'sketchfab', id: 'a'.repeat(32), title: '<img src=x onerror="window.__bad=1">', creator: '<b>Eve</b>', licence, free: false, credit: 'c', page: 'javascript:window.__bad=1', height: 1 });
+    S.assets.by = { kind: 'model', name: 'a.glb', b64, mime: 'model/gltf-binary', source: src('CC BY 4.0') }; S.assets.nd = { kind: 'model', name: 'b.glb', b64, mime: 'model/gltf-binary', source: src('CC BY-ND 4.0') };
+    const add = id => { const o = S.addObject('model', { asset: id }); S.select(o.id); return o; }, colour = o => (S.paint.view(o.id)[0] || {}).hex;
+    const a = add('by'); await wait(() => document.querySelector('#props .paintrow')); const key = document.querySelector('#props .paintrow label').textContent, plain = colour(a);
+    const inp = document.querySelector('#props .paintrow input'); inp.value = '#00ff00'; inp.dispatchEvent(new Event('change')); const paint = a.opts.paint, painted = colour(a);
+    a.opts.paint = { 'm:Paint:#ffffff': '#0000ff' }; S.syncScene(); S.changed(true, true); await new Promise(r => setTimeout(r, 150)); const old = colour(a); /* chosen in 1.15.0, which drew it white */
+    const b = add('nd'); b.opts.paint = { ...paint }; S.syncScene(); S.changed(true, true); await wait(() => colour(b) && /Locked/.test(document.querySelector('#props').textContent)); await new Promise(r => setTimeout(r, 200));
+    const fine = document.querySelector('#props .fine');
+    return { old, key, plain, paint, painted, locked: colour(b), rows: document.querySelectorAll('#props .paintrow').length, fine: fine.textContent, href: fine.querySelector('a').href, imgs: fine.querySelectorAll('img,b').length, bad: window.__bad };
+  }, b64);
+  ok(r.plain === '#ff0000' && r.key === 'Paint', 'the specular material is red, not grey: ' + JSON.stringify(r));
+  ok(r.paint && r.painted === '#00ff00', 'a licence that allows changes: recoloured: ' + JSON.stringify(r));
+  ok(r.old === '#0000ff', 'a colour saved when it was drawn white still applies: ' + JSON.stringify(r));
+  ok(r.locked === '#ff0000' && r.rows === 0, 'no changes allowed: a colour from a hand-edited file is not drawn: ' + JSON.stringify(r));
+  ok(/<img src=x/.test(r.fine) && !r.imgs && !r.bad && r.href === 'https://sketchfab.com/3d-models/' + 'a'.repeat(32), 'names are text and the link is ShotRef\'s own: ' + JSON.stringify(r));
+});
+
+/* the fixture cube beside the same cube hung on a bone 3 m up, as a .glb (base64). tweak(j, { joints, weights, count }) changes it first */
+function rigGlb(tweak) {
+  const glb = fs.readFileSync(path.join(__dirname, 'fixtures', 'cube.glb'));
+  const n = glb.readUInt32LE(12), j = JSON.parse(glb.toString('utf8', 20, 20 + n)), bin = glb.subarray(28 + n, 28 + n + glb.readUInt32LE(20 + n));
+  const prim = j.meshes[0].primitives[0], count = j.accessors[prim.attributes.POSITION].count, pad = Buffer.alloc((4 - bin.length % 4) % 4), at = bin.length + pad.length;
+  const joints = Buffer.alloc(count * 4), weights = Buffer.alloc(count * 16); for (let i = 0; i < count; i++) weights.writeFloatLE(1, i * 16);
+  j.bufferViews.push({ buffer: 0, byteOffset: at, byteLength: joints.length }, { buffer: 0, byteOffset: at + joints.length, byteLength: weights.length });
+  j.accessors.push({ bufferView: j.bufferViews.length - 2, componentType: 5121, count, type: 'VEC4' }, { bufferView: j.bufferViews.length - 1, componentType: 5126, count, type: 'VEC4' });
+  j.meshes = [j.meshes[0], { primitives: [{ ...prim, attributes: { ...prim.attributes, JOINTS_0: j.accessors.length - 2, WEIGHTS_0: j.accessors.length - 1 } }] }];
+  j.nodes = [{ mesh: 0 }, { mesh: 1, skin: 0 }, { translation: [0, 3, 0] }]; j.skins = [{ joints: [2] }]; j.scenes = [{ nodes: [0, 1, 2] }]; j.scene = 0;
+  if (tweak) tweak(j, { joints, weights, count });
+  const body = Buffer.concat([bin, pad, joints, weights]); j.buffers[0].byteLength = body.length;
+  let t = Buffer.from(JSON.stringify(j)); t = Buffer.concat([t, Buffer.alloc((4 - t.length % 4) % 4, 32)]);
+  const head = Buffer.alloc(20), bh = Buffer.alloc(8); head.write('glTF', 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(28 + t.length + body.length, 8); head.writeUInt32LE(t.length, 12); head.write('JSON', 16); bh.writeUInt32LE(body.length, 0); bh.write('BIN\0', 4);
+  return Buffer.concat([head, t, bh, body]).toString('base64');
+}
+/* a model with a skeleton (2026-12-18, "Meowniverse - Ghost Rider"): its body stayed in the middle of the scene while its loose parts went where it was put */
+check('a model with a skeleton stays in one piece: placed, turned, sized and copied, every part is drawn where the item is', async ({ open }) => {
+  const page = await open();
+  const b64 = rigGlb();
+  const r = await page.evaluate(async b64 => {
+    const S = window.__shotref, wait = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(r => setTimeout(r, 50)); return f(); };
+    S.state.objects.length = 0; S.assets.rig = { kind: 'model', name: 'rig.glb', b64, mime: 'model/gltf-binary' };
+    const o = S.addObject('model', { asset: 'rig' }); await wait(() => S.modelParsed('rig')); await new Promise(r => setTimeout(r, 200));
+    const meshes = id => S.drawnParts(id), look = () => meshes(o.id).map(b => b.map(v => +v.toFixed(2)));
+    o.base.p = [6, 0, 4]; S.syncScene(); S.changed(true, true); const put = look();
+    o.base.s = [2, 2, 2]; o.base.r = [0, 90, 0]; S.syncScene(); S.changed(true, true); const big = look();
+    const c = S.addObject('model', { asset: 'rig' }); c.base.p = [-5, 0, 0]; S.syncScene(); S.changed(true, true);
+    return { put, big, copy: meshes(c.id).map(b => b.map(v => +v.toFixed(2))), first: look() };
+  }, b64);
+  const near = (b, x, z) => Math.abs((b[0] + b[3]) / 2 - x) < 0.05 && Math.abs((b[2] + b[5]) / 2 - z) < 0.05, gap = l => Math.abs((l[1][1] + l[1][4]) - (l[0][1] + l[0][4])) / 2;
+  ok(r.put.length === 2 && r.put.every(b => near(b, 6, 4)), 'both parts are drawn where the model was put: ' + JSON.stringify(r));
+  ok(Math.abs(gap(r.put) - 3) < 0.05 && Math.abs(gap(r.big) - 6) < 0.1 && r.big.every(b => near(b, 6, 4)), 'the bone still lifts its part, and size applies to both: ' + JSON.stringify(r));
+  ok(r.copy.every(b => near(b, -5, 0)) && JSON.stringify(r.first) === JSON.stringify(r.big), 'a copy stands on its own: ' + JSON.stringify(r));
+});
+
+check('broken or hostile model files: a damaged skeleton still shows the model, and a file that asks for too much is refused in plain words', async ({ open }) => {
+  const page = await open();
+  const files = {
+    badJoints: rigGlb((j, b) => { for (let i = 0; i < b.count * 4; i++) b.joints[i] = 99; }),
+    noWeights: rigGlb((j, b) => b.weights.fill(0)), badWeights: rigGlb((j, b) => { for (let i = 0; i < b.count * 4; i++) b.weights.writeFloatLE(NaN, i * 4); }),
+    noSkin: rigGlb(j => { j.nodes.push({ mesh: 1, translation: [4, 0, 0] }); j.scenes[0].nodes.push(3); }),
+    claim: rigGlb(j => { j.accessors.push({ componentType: 5126, count: 4e8, type: 'VEC3' }); j.meshes[0].primitives[0] = { ...j.meshes[0].primitives[0], attributes: { POSITION: j.accessors.length - 1 } }; }),
+  };
+  const r = await page.evaluate(async files => {
+    const S = window.__shotref, out = {}; S.state.objects.length = 0;
+    for (const [k, b64] of Object.entries(files)) {
+      S.assets[k] = { kind: 'model', name: k + '.glb', b64, mime: 'model/gltf-binary' }; const o = S.addObject('model', { asset: k });
+      for (let i = 0; i < 60 && !S.modelParsed(k) && !/too detailed/.test(document.querySelector('#toast').textContent); i++) await new Promise(r => setTimeout(r, 50)); await new Promise(r => setTimeout(r, 100));
+      out[k] = { parsed: S.modelParsed(k), parts: S.drawnParts(o.id), toast: document.querySelector('#toast').textContent };
+    }
+    return out;
+  }, files);
+  for (const k of ['badJoints', 'noWeights', 'badWeights', 'noSkin']) ok(r[k].parsed && r[k].parts.length === (k === 'noSkin' ? 3 : 2) && r[k].parts.flat().every(Number.isFinite) && r[k].parts.every(b => b[4] - b[1] > 0.2), k + ' is drawn whole: ' + JSON.stringify(r[k]));
+  ok(!r.claim.parsed && /too detailed for ShotRef/.test(r.claim.toast), 'a small file that claims billions of numbers is refused: ' + JSON.stringify(r.claim));
+});
+
+check('models stay quick: a picture over 2048 pixels is drawn smaller, colours are worked out only when asked for, and too many pieces stop at once', async ({ open }) => {
+  const page = await open();
+  const r = await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = 4096; c.height = 1024; c.getContext('2d').fillRect(0, 0, 9, 9); const out = {};
+    for (const type of ['image/png', 'image/jpeg', 'image/webp']) { const b = await (await new Promise(r => c.toBlob(r, type))).arrayBuffer(), m = await window.__shotref.decodeTexture(b, type); out[type] = [...window.__shotref.pictureSize(b), m.width, m.height]; }
+    return out;
+  });
+  const lazy = await page.evaluate(async b64 => {
+    const S = window.__shotref, wait = async f => { for (let i = 0; i < 80 && !f(); i++) await new Promise(r => setTimeout(r, 50)); return !!f(); }; S.assets.lazy = { kind: 'model', name: 'l.glb', b64, mime: 'model/gltf-binary' };
+    const o = S.addObject('model', { asset: 'lazy' }); S.select(null); await wait(() => S.modelParsed('lazy')); await new Promise(r => setTimeout(r, 400)); const early = S.paintKnown('lazy'); S.select(o.id); return { early, asked: await wait(() => S.paintKnown('lazy')) };
+  }, rigGlb());
+  ok(!lazy.early && lazy.asked, 'its colours are worked out when its panel opens, not when it loads: ' + JSON.stringify(lazy));
+  ok(Object.values(r).every(v => v.join() === '4096,1024,2048,512'), 'sizes read from the file, and drawn at 2048: ' + JSON.stringify(r));
+  const P = await import('data:text/javascript,' + encodeURIComponent(fs.readFileSync(path.join(__dirname, '..', 'src', 'paint.js'), 'utf8'))), W = 1024, img = { width: W, height: W, data: new Uint8ClampedArray(W * W * 4).fill(120) };
+  const pieces = N => { const t = new Float64Array(N * 7), side = Math.ceil(Math.sqrt(N)); for (let i = 0; i < N; i++) { const x = (i % side) * W / side, y = Math.floor(i / side) * W / side; t.set([x, y, x + 1, y, x, y + 1, 1], i * 7); } return P.analyzeTexture(img, t); };
+  ok(pieces(20000).detailed && !pieces(20000).parts.length && pieces(200).parts.length === 1, 'thousands of separate pieces count as too detailed (they held the app for half a minute)');
+  const K = await import('data:text/javascript,' + encodeURIComponent(fs.readFileSync(path.join(__dirname, '..', 'src', 'keys.js'), 'utf8'))), ks = [20, 1, 1].map((v, i) => ({ t: i, s: [v, v, v] }));
+  let low = 9; for (let t = 0; t <= 2; t += 0.05) low = Math.min(low, ...K.sampleSize(ks, t, 'smooth')); ok(low >= 1 && K.sampleField(ks, 1.5, 's', 'smooth')[0] < 0, 'a keyed size never dips through zero: ' + low);
+  const mild = [2, 1, 1].map((v, i) => ({ t: i, s: [v, v, v] })); ok(Math.abs(K.sampleSize(mild, 1.5, 'smooth')[0] - 0.9375) < 1e-9, 'a curve that stays above zero plays as it always did');
+  const pile = new Float64Array(70 * 7); for (let i = 0; i < 70; i++) pile.set([0, 0, W, 0, 0, W, 1], i * 7); const lim = P.analyzeTexture(img, pile), all = P.analyzeTexture(img, pile, Infinity); ok(lim.limited && !lim.parts.length && all.parts.length === 1 && !all.limited, 'an item with saved colours is worked out in full, so it keeps them');
+});
+
+check('trying models out leaves nothing behind: opening a project frees the ones it does not use, and an undo still has its own', async ({ open }) => {
+  const page = await open(), b64 = rigGlb();
+  const r = await page.evaluate(async b64 => {
+    const S = window.__shotref, add = id => { S.assets[id] = { kind: 'model', name: id, b64, mime: 'model/gltf-binary' }; }, models = () => Object.keys(S.assets).filter(k => S.assets[k].kind === 'model').sort().join();
+    for (const id of ['t1', 't2', 't3', 't4', 't5']) add(id); const o = S.addObject('model', { asset: 't1' }); S.changed(true, true); S.state.objects = S.state.objects.filter(x => x.id !== o.id); S.syncScene(); S.changed(true, true);
+    S.pruneModels(2); const kept = models(); S.pruneModels(0); return { kept, undo: models() };
+  }, b64);
+  ok(r.kept === 't1,t4,t5' && r.undo === 't1', 'the deleted one can still be undone, the newest two wait, then all unused ones go: ' + JSON.stringify(r));
+});
+
+check('Size goes from a twentieth to twenty times on the slider, with normal size in the middle, and any size from 0.01 up to 250 m can be typed', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, rest = () => new Promise(r => setTimeout(r, 80)), o = S.addObject('box', {}); o.base.s = [1, 2, 1]; S.select(o.id); S.changed(true, true); await rest();
+    const row = () => document.querySelector('#props [data-role=size]'), range = () => row().querySelector('input[type=range]'), box = () => row().querySelector('input[type=text]');
+    const drag = async f => { const e = range(); e.value = f(+e.min, +e.max); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); await rest(); return S.state.objects.find(x => x.id === o.id).base.s.slice(); };
+    const type = async v => { const e = box(); e.focus(); e.value = v; e.dispatchEvent(new Event('change')); e.blur(); await rest(); return S.state.objects.find(x => x.id === o.id).base.s.slice(); };
+    const out = { start: box().value, mid: Math.abs(+range().value - (+range().min + +range().max) / 2) < 0.02 };
+    out.big = await drag((a, b) => b); out.small = await drag((a, b) => a); out.one = await drag((a, b) => (a + b) / 2);
+    out.typed = await type('37.5'); out.shown = box().value; out.pinned = +range().value === +range().max; out.tiny = await type('0.001'); out.huge = await type('99999'); out.told = document.querySelector('#toast').textContent; o.base.s = [1, 0.01, 1]; S.syncScene(); S.changed(true, true); await rest(); await type('0.05'); out.thin = await type('1'); await type('99999'); out.bad = await type('abc'); out.back = box().value;
+    return out;
+  });
+  const is = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < b[i] * 0.011 + 1e-6);
+  ok(r.start === '1.00' && r.mid, 'normal size sits in the middle: ' + JSON.stringify(r));
+  ok(is(r.big, [20, 40, 20]) && is(r.small, [0.05, 0.1, 0.05]) && is(r.one, [1, 2, 1]), 'the slider\'s ends and middle, the shape kept: ' + JSON.stringify(r));
+  ok(is(r.typed, [37.5, 75, 37.5]) && r.shown === '37.50' && r.pinned, 'a typed size goes past the slider: ' + JSON.stringify(r));
+  ok(r.tiny[0] === 0.01 && Math.abs(r.huge[1] - 250) < 1 && /as big as it goes: 250 m/.test(r.told) && Math.abs(r.thin[1] - 0.01) < 1e-6 && r.bad[0] === 250 && r.back === '250.00', 'an item stops at 250 m, a thin one keeps its shape, nonsense is ignored: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300); ok(await p.evaluate(() => !!document.querySelector('#props [data-role=size] input[type=range]')), 'Advanced has the same control');
+});
+
 /* ---- part colours of imported models (src/paint.js; fixtures chair.glb by Kenney and hatchback.glb by Kay Lousberg, both CC0 from Poly Pizza) ---- */
 function paintFile(fixtures, extra = {}) {
   const chair = fs.readFileSync(path.join(fixtures, 'chair.glb')).toString('base64'), car = fs.readFileSync(path.join(fixtures, 'hatchback.glb')).toString('base64');
@@ -21399,5 +21569,1357 @@ check('part colours: a small textured model gets its answer in the Colours secti
   await p.evaluate(() => window.__shotref.select('tc')); await settle(p, 500);
   const txt = await p.$$eval('.sec', ss => { const s = ss.find(x => x.querySelector('h3') && x.querySelector('h3').textContent.startsWith('Colours')); return s && s.textContent; });
   ok(txt && !/Finding/.test(txt), 'the Colours section has its answer: ' + txt);
+  noErrors(p);
+});
+
+/* ---- "What do you want to do?": the box under the picture and the Words tab (src/ask.js, src/ask-ui.js) ---- */
+const askScene = () => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 6, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [
+  { id: 'm', type: 'person', name: 'Man 1', color: '#3d6fd8', base: { p: [-1.5, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true },
+  { id: 'w', type: 'person', name: 'Woman 1', color: '#c0392b', base: { p: [3, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'woman', pose: 'stand' }, visible: true },
+  { id: 't', type: 'table', name: 'Table 1', color: '#8a5a3a', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true },
+  { id: 'c', type: 'chair', name: 'Chair 1', color: '#8a5a3a', base: { p: [0, 0, -2.2], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }] }, assets: {} });
+const askOpen = async (open, opts) => { const p = await open(opts); await settle(p, 300); await openFile(p, 'ask.shotref', JSON.stringify(askScene())); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'words'); S.setView('editor'); S.select('w', 'single'); }); await p.waitForSelector('#askIn', { state: 'visible' }); await settle(p, 200); return p; };
+const askType = async (p, s) => { await p.fill('#askIn', s); await settle(p, 350); };
+/* clicks the choices with these labels, one after another: a tile (opening More when one waits there) or, once it has a time, one of the times under the strip */
+const askPick = async (p, ...labels) => { for (const l of labels) { const re = new RegExp('^' + l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'), when = p.locator('#askFoot .pre').filter({ hasText: re }); if (await when.count()) { await when.first().click(); await settle(p, 250); continue; } const b = p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: re }) }).first(); if (!(await b.isVisible()) && await p.$('#askOpts .more')) await p.click('#askOpts .more'); await b.click(); await settle(p, 250); } };
+const askDoIt = async p => { await p.click('[data-role=ask-do]'); await settle(p, 350); };
+const askMake = async (p, ...labels) => { await askPick(p, ...labels); await askDoIt(p); };
+/* back to the start: Cancel when a sentence is ready, else Esc in the search */
+const askEsc = async p => { if (await p.isVisible('[data-role=ask-cancel]')) await p.click('[data-role=ask-cancel]'); else await p.press('#askIn', 'Escape'); await settle(p, 250); };
+/* a sentence found by typing, picked with Enter */
+const askSearch = async (p, s) => { if (!(await p.isVisible('#askIn'))) await askEsc(p); await askType(p, s); await p.press('#askIn', 'Enter'); await settle(p, 250); };
+/* the time fields under the strip: askTime(p, 2) or, for a walk, askTime(p, 1, 3); one time for a seat they walk to is when they sit (the second field) */
+const askTime = async (p, ...t) => { const f = p.locator('#askFoot .num input'), set = async (i, v) => { await f.nth(i).fill(String(v)); await f.nth(i).press('Enter'); await settle(p, 250); }; if (t.length > 1) await set(1, t[1]); await set(t.length < 2 && await p.locator('#askFoot [aria-label^="Sits at"]').count() ? 1 : 0, t[0]); };
+const askLabels = p => p.$$eval('#askOpts .opt .cap, #askFoot .pre', l => l.filter(x => !x.closest('#askOpts[hidden]')).map(x => x.textContent));
+const askWords = p => p.$$eval('.wl', ls => ls.map(l => (l.className.replace('wl', '').replace(' on', '').trim() + ' ' + l.querySelector('.wt').textContent + ' ' + l.querySelector('.ws').textContent).trim()));
+
+check('ask box: there on a first start, without experimental features; its switch in Settings turns it off; hidden in Export and Still mode', async ({ freshContext }) => {
+  const p = await (await freshContext({ keepFolds: true })).open(); await settle(p, 300);
+  const vis = () => p.evaluate(() => ['#askBox', '#rightTabs', '#words', '#props'].map(s => !!document.querySelector(s).offsetParent));
+  ok((await vis()).join() === 'true,true,true,false', 'on by default, with Words first: ' + await vis());
+  await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); ok((await vis()).join() === 'true,true,false,true', 'the Settings tab shows the panel as it was: ' + await vis());
+  await p.click('#stepbar [data-step=export], [data-step=export]'); await settle(p, 400); ok((await vis()).join() === 'false,false,false,true', 'Export shows only its own panel: ' + await vis());
+  await p.click('[data-step=build]'); await settle(p, 300); ok((await vis())[0], 'back in Build the box is there');
+  await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400); ok((await vis()).slice(0, 3).join() === 'false,false,false', 'Still mode hides it: ' + await vis());
+  await p.evaluate(() => { window.__shotref.still.set(false); }); await settle(p, 300);
+  await openSettings(p); await setPrefUI(p, 'askBox', false); await p.keyboard.press('Escape'); await settle(p, 400); ok((await vis()).join() === 'false,false,false,true', 'its own switch turns it off: ' + await vis());
+  noErrors(p);
+});
+
+check('ask box: the camera picture keeps its place at the top right: pulled by its lower left corner, and while a path is drawn or a thing is placed', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await settle(p, 300);
+  const rect = s => p.evaluate(s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); }, s);
+  const a = await rect('#pipFrame'), g = await rect('#pipGrip'), x = (g[0] + g[2]) / 2, y = (g[1] + g[3]) / 2;
+  await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 60, y - 30, { steps: 4 }); await p.mouse.up(); await settle(p, 300);
+  const b = await rect('#pipFrame'); ok(b[1] === a[1] && b[2] === a[2] && b[2] - b[0] < a[2] - a[0] - 20, 'pulled smaller, its top right corner stays: ' + JSON.stringify([a, b]));
+  await p.locator('#props').getByRole('button', { name: /Draw .*path/ }).click(); await settle(p, 300);
+  ok(!(await p.isVisible('#askBox')) && String(await rect('#pipFrame')) === String(b), 'drawing a path moved it: ' + JSON.stringify([b, await rect('#pipFrame')]));
+  await p.keyboard.press('Escape'); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 400);
+  if (await p.evaluate(() => document.querySelector('#app').classList.contains('lfold'))) { await p.click('#stripAdd'); await settle(p, 300); }
+  const f = await rect('#camFrame'); await p.click('#addArea .tile:has-text("Table")'); await settle(p, 300);
+  ok(String(await rect('#camFrame')) === String(f), 'placing a thing changed the size of the camera view: ' + JSON.stringify([f, await rect('#camFrame')]));
+  await p.keyboard.press('Escape'); noErrors(p);
+});
+
+check('follow: with the box on, the corner kept free is the one the camera picture is in (top right)', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await followScene(p, [[0, [0, 1.6, 0]]]); await settle(p, 300);
+  const at = (x, y) => p.evaluate(([x, y]) => { const S = window.__shotref, c = S.state.camera.base, e = S.editCamPos(), t = S.editCamTarget();
+    /* the camera put at that place in the picture (half-pictures), 10 m in front of the view */
+    const n = v => { const l = Math.hypot(...v); return v.map(q => q / l); }, X = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const f = n(t.map((q, i) => q - e[i])), r = n(X(f, [0, 1, 0])), u = X(r, f), i0 = S.follow.info(), vp = document.querySelector('#vp'), h = 10 * window.__tf, w = h * vp.clientWidth / vp.clientHeight;
+    c.p = e.map((q, i) => q + f[i] * 10 + r[i] * x * w + u[i] * y * h); c.tg = [c.p[0], c.p[1], c.p[2] - 5]; S.changed(true, true); S.follow.reset(); S.setT(0);
+    const n0 = S.follow.info().n; for (let i = 0; i < 40; i++) S.follow.step(1 / 60); const out = { n0, moved: Math.hypot(...S.editCamPos().map((q, i) => q - e[i])) }; S.setEditCam(e, t); return out; }, [x, y]);
+  await p.evaluate(() => { window.__tf = 1; }); const k = (await at(0, 0.2)).n0[1]; await p.evaluate(v => { window.__tf = 0.2 / v; }, k); /* the view's half height at 1 m, measured */
+  const low = await at(0.5, -0.4), high = await at(0.5, 0.5);
+  ok(Math.abs(low.n0[0] - 0.5) < 0.05 && Math.abs(low.n0[1] + 0.4) < 0.05 && Math.abs(high.n0[1] - 0.5) < 0.05, 'setup: ' + JSON.stringify([low, high]));
+  ok(low.moved < 1e-6, 'at the lower right, where nothing covers it, the view moved ' + low.moved + ' m');
+  ok(high.moved > 0.05, 'by the camera picture at the top right the view stayed: ' + high.moved + ' m');
+  noErrors(p);
+});
+
+check('ask box: every sentence it offers can be done: each path of the choices ends in one, in a fresh scene and in a busy one', async ({ open }) => {
+  const p = await askOpen(open);
+  const walk = () => p.evaluate(() => {
+    const S = window.__shotref, bad = [], seen = { n: 0, ops: {} }; const go = (picks, d) => {
+      const a = S.ask.at(picks); if (a.picks.length !== picks.length) return bad.push('lost: ' + picks); if (!a.options.length && !a.done) bad.push('dead end: ' + picks);
+      if (a.done) { seen.n++; if (/undefined|null|NaN/.test(a.done.say)) bad.push('unfinished: ' + picks + ' = ' + a.done.say);
+        const op = a.done.steps[0].op; if (op !== 'app' && op !== 'path') { const k = picks.join('>'); if (seen.n % 7 === 0 || !seen.ops[op]) { const why = S.ask.why(a.done); if (why) bad.push(k + ' (' + a.done.say + '): ' + why); } seen.ops[op] = 1; } }
+      if (d < 5 && !a.options.some(o => o.sel)) for (const o of a.options) if (!o.off) go(o.picks, d + 1);
+    }; go([], 0); return { bad, n: seen.n, ops: Object.keys(seen.ops).length };
+  });
+  const a = await walk(); ok(!a.bad.length && a.n > 400 && a.ops >= 18, a.n + ' sentences, ' + a.ops + ' kinds: ' + a.bad.slice(0, 6).join(' ; '));
+  await askMake(p, 'Walk\u2026', 'Table 1'); await askMake(p, 'Sit\u2026', 'Chair 1'); await p.evaluate(() => window.__shotref.select('m', 'single')); await settle(p, 250); await askMake(p, 'Walk\u2026', 'Woman 1', 'From the start');
+  const b = await walk(); ok(!b.bad.length && b.n > 300, 'with walks and a taken seat, ' + b.n + ': ' + b.bad.slice(0, 6).join(' ; '));
+  await p.evaluate(() => window.__shotref.select('m', 'single')); await settle(p, 250); await askPick(p, 'Sit\u2026'); ok(await p.textContent('#askOpts .opt.off') === 'Chair 1taken' && (await askLabels(p)).length === 1, 'a taken seat is shown as taken: ' + await askLabels(p)); await p.click('#askOpts .opt.off', { force: true }); await settle(p, 200); ok(await p.textContent('#askSaid .tok:nth-child(2)') === 'sits' && !(await p.isVisible('[data-role=ask-do]')), 'and cannot be picked');
+  noErrors(p);
+});
+
+check('ask box: typing searches the same choices: any order, other words, a slip of the finger, a time; what it does not have it says, and offers nothing made up', async ({ open }) => {
+  const p = await askOpen(open);
+  const want = [['sit', /^Sit/], ['chair sit', /^Sit on Chair 1$/], ['she sits down on the chair at 3 seconds', /^Sit on Chair 1 at 3 s$/], ['chiar', /Chair 1$/], ['the man waves at 2s', /^Man 1: Wave at 2 s$/], ['run to the man', /^Run to Man 1$/], ['walk to the table from 1 to 3 seconds', /^Walk to Table 1, 1 to 3 s$/],
+    ['hello', /^Wave$/], ['slow push in', /^Camera: dollies in slowly$/], ['follow the woman', /^Camera: follows Woman 1$/], ['close up of the man', /^Close-up of Man 1$/], ['two chairs', /^Add 2 chairs$/], ['tree behind table', /^Add a tree behind Table 1$/], ['golden hour', /^Sunset light$/], ['8 seconds', /^Make the shot 8 seconds long$/],
+    ['delete the table', /^Delete Table 1$/], ['make the table white', /^Table 1 is white$/], ['look at camera', /^Look at the camera$/], ['undo', /^Undo$/], ['wav', /^Wave$/]];
+  const bad = await p.evaluate(list => list.map(([s, src]) => { const f = window.__shotref.ask.find(['#w'], s), l = f.options.slice(0, 4).map(o => o.label); return f.exact && l.some(x => new RegExp(src).test(x)) ? null : s + ' -> ' + f.exact + ' ' + l.join(' / '); }).filter(Boolean), want.map(([s, r]) => [s, r.source]));
+  ok(!bad.length, 'not found: ' + bad.join(' ; '));
+  /* what is not there is never swapped for something that deletes or changes another thing */
+  const not = await p.evaluate(() => ['delete the lamp', 'delete chair 2', 'delete the dog', 'dance', 'kiss', 'zzz qqq', 'delete everything'].map(s => { const f = window.__shotref.ask.find(['#w'], s); return f.exact || f.options.some(o => /^Delete|: Delete/.test(o.label)) ? s + ' -> ' + f.options.map(o => o.label) : null; }).filter(Boolean));
+  ok(!not.length, not.join(' ; '));
+  await askType(p, 'make them dance'); ok(/Nothing here matches .dance./.test(await p.textContent('#askSay')) && (await askLabels(p))[0] === 'Walk\u2026', 'it says what it does not have: ' + await p.textContent('#askSay'));
+  ok(!(await p.isVisible('[data-role=ask-do]')), 'nothing to do yet'); ok(!/Show me/.test(await p.textContent('#askBox')), 'the box offers to point at controls'); await askSearch(p, 'sit chair');
+  ok((await p.$$eval('#askSaid .tok', t => t.map(x => x.textContent).join(' '))) === 'Woman 1 sits on Chair 1' && await p.isVisible('[data-role=ask-do]') && (await p.evaluate(() => window.__shotref.history.length)) < 3, 'Enter picks it, and does not do it yet');
+  noErrors(p);
+});
+
+check('ask box: the preview acts the sentence out and changes nothing; Do it is one undo step and does just what was shown', async ({ open }) => {
+  const p = await askOpen(open);
+  const snap = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state, S.history.length, S.history.at]); });
+  const a = await snap(); await askPick(p, 'Sit\u2026', 'Chair 1'); await askTime(p, 4); const ghost = () => p.evaluate(() => window.__shotref.ask.ghost());
+  const g = await ghost(); ok(g.figures === 1 && g.hidden && g.play && g.play.on, 'one orange figure, playing, hidden from every other render: ' + JSON.stringify(g));
+  let far = 0, last = g; for (let i = 0; i < 40 && far < 0.5; i++) { await settle(p, 100); const q = await ghost(); far = Math.max(far, Math.hypot(q.play.at[0][0] - g.play.at[0][0], q.play.at[0][2] - g.play.at[0][2])); last = q; } ok(far > 0.5, 'it walks to the chair: ' + far);
+  await p.click('#askPlay'); await settle(p, 200); const held = await ghost(); await settle(p, 400); ok(!held.play.on && (await ghost()).play.t === held.play.t && await p.getAttribute('#askPlay', 'aria-label') === 'Play the preview', 'the Preview button stops it');
+  const w = await askWords(p); ok(w.some(l => /^new 4 to 6 s Woman 1 sits on Chair 1$/.test(l)), 'the new line shows dashed: ' + w.join(' | '));
+  ok(await snap() === a, 'the preview changed the project or its history');
+  for (const s of ['orbit left', 'three men', 'delete man 1', '12 seconds', 'walk to table']) { await askSearch(p, s); ok(await p.isVisible('[data-role=ask-do]'), s + ' is ready to do'); ok(JSON.parse(await snap()).slice(0, 2).join() === JSON.parse(a).slice(0, 2).join() && JSON.stringify(JSON.parse(await snap())[0]) === JSON.stringify(JSON.parse(a)[0]), 'previewing "' + s + '" changed the project'); await askEsc(p); }
+  ok((await p.evaluate(() => window.__shotref.ask.ghost())).figures === 0, 'clearing the box clears the figure');
+  await askPick(p, 'Sit\u2026', 'Chair 1'); await askTime(p, 4); await p.press('[data-role=ask-do]', 'Enter'); await settle(p, 350);
+  const real = await p.evaluate(t => window.__shotref.shownObj('w', t).p, held.play.t); ok(Math.hypot(...real.map((v, i) => v - held.play.at[0][i])) < 0.06, 'what she does is what was shown at ' + held.play.t + ' s: ' + real + ' / ' + held.play.at[0]);
+  const b = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'), q = S.shownObj('w', 5).p; return { len: S.history.length, q, acts: (o.acts || []).map(x => x.pose + '@' + x.t), box: [...document.querySelectorAll('#askSaid .tok')].map(x => x.textContent).join() }; });
+  ok(b.len === JSON.parse(a)[1] + 1 && b.acts.join() === 'sit@4' && b.box === 'Woman 1', 'one undo step, the action, and a box ready for the next one: ' + JSON.stringify(b));
+  ok(Math.hypot(b.q[0], b.q[2] + 2.2) < 0.6, 'she is on Chair 1: ' + b.q);
+  await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Control+z'); await settle(p, 300);
+  ok(JSON.stringify(JSON.parse(await snap())[0].objects) === JSON.stringify(JSON.parse(a)[0].objects), 'one Undo takes all of it back');
+  noErrors(p);
+});
+
+check('ask box: a walk she already has is kept when she sits afterwards, and the line names where she was sent, also after saving', async ({ open }) => {
+  const p = await askOpen(open);
+  await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 0, 2); await askDoIt(p);
+  const start = await p.evaluate(() => window.__shotref.evalObj(window.__shotref.state.objects.find(x => x.id === 'w'), 0).p);
+  ok((await askWords(p)).some(l => l === '0 to 2 s Woman 1 walks to Table 1'), 'named after the table: ' + (await askWords(p)).join(' | '));
+  await askMake(p, 'Sit\u2026', 'Chair 1');
+  const r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'); return { a: S.evalObj(o, 0).p, t: o.acts[0].t, keys: o.keys.map(k => k.t), goals: (o.opts.goals || []).map(g => g.on).join() }; });
+  ok(Math.hypot(r.a[0] - start[0], r.a[2] - start[2]) < 0.01, 'she still starts where she did: ' + r.a); ok(r.t > 2.2, 'she sits after the second walk: ' + r.t);
+  const before = await askWords(p); ok(r.goals === 't,c' && before.some(l => /^0 to 2 s Woman 1 walks to Table 1$/.test(l)) && before.some(l => /walks to Chair 1$/.test(l)) && before.some(l => /sits on Chair 1$/.test(l)), before.join(' | '));
+  const file = await p.evaluate(() => window.__shotref.projectText()); await openFile(p, 'again.shotref', file); await settle(p, 500);
+  ok((await askWords(p)).join() === before.join(), 'the words are the same after saving and opening: ' + (await askWords(p)).join(' | '));
+  noErrors(p);
+});
+
+check('ask box: the dotted words change the shot: time, pose, camera and the remove button', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p);
+  const act = () => p.evaluate(() => (window.__shotref.state.objects.find(x => x.id === 'w').acts || []).map(a => a.pose + '@' + a.t).join());
+  await p.click('.wl[data-line^="w:act"] .wt.ed'); await p.fill('.wt.in input', '3.5'); await p.keyboard.press('Enter'); await settle(p, 300);
+  ok(await act() === 'wave@3.5', 'the time: ' + await act());
+  await p.click('.wl[data-line^="w:act"] .ws .ed'); await settle(p, 150); await p.click('#menu >> text="Cheer"').catch(async () => p.locator('[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio]').filter({ hasText: /^Cheer/ }).first().click()); await settle(p, 300);
+  ok(await act() === 'cheer@3.5', 'the pose: ' + await act());
+  await p.hover('.wl[data-line^="w:act"]'); await p.click('.wl[data-line^="w:act"] .wx'); await settle(p, 300); ok(await act() === '', 'removed: ' + await act());
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askMake(p, 'Camera\u2026', 'Move\u2026', 'Orbit left'); ok((await askWords(p)).some(l => /Camera: .*orbit/.test(l)), 'the camera line: ' + (await askWords(p)).join(' | '));
+  await p.hover('.wl[data-line^="camera"]'); await p.click('.wl[data-line^="camera"] .wx'); await settle(p, 300); ok((await p.evaluate(() => window.__shotref.state.camera.keys.length)) < 2, 'the camera stays still again');
+  await p.click('.wl[data-line^="m:start"] b'); await settle(p, 200); ok((await p.evaluate(() => window.__shotref.selected)) === 'm', 'a click on a line selects its person');
+  noErrors(p);
+});
+
+check('ask box: keys typed in it stay in it; Backspace and Esc step back, the keyboard alone can build and do a sentence, and a locked person says so', async ({ open }) => {
+  const p = await askOpen(open); const n = () => p.evaluate(() => [window.__shotref.state.objects.length, window.__shotref.history.length].join()), toks = () => p.$$eval('#askSaid .tok', t => t.map(x => x.textContent).join(' '));
+  const a = await n(); await p.click('#askIn'); await p.keyboard.type('kp d.delete'); await p.keyboard.press('Backspace'); await settle(p, 200); ok(await n() === a, 'typing set off a shortcut');
+  await p.keyboard.press('Escape'); ok(await p.inputValue('#askIn') === '' && await toks() === 'Woman 1', 'Esc clears'); await p.keyboard.press('Escape'); ok(!(await p.evaluate(() => document.activeElement.id === 'askIn')), 'Esc again leaves the box');
+  await p.keyboard.press('/'); ok(await p.evaluate(() => document.activeElement.id === 'askIn' && document.activeElement.value === ''), '/ goes to the box');
+  await askPick(p, 'Walk\u2026', 'Table 1'); ok(await toks() === 'Woman 1 walks to Table 1', await toks()); await p.press('[data-role=ask-do]', 'Backspace'); await settle(p, 150); ok(await toks() === 'Woman 1 walks', 'Backspace takes the last part off: ' + await toks());
+  await askPick(p, 'Man 1'); await p.click('#askSaid .tok:nth-child(2)'); await settle(p, 150); ok(await toks() === 'Woman 1' && (await askLabels(p)).includes('Sit\u2026'), 'a click on a part changes it: ' + await toks());
+  await p.focus('#askIn'); await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowRight'); ok(await p.evaluate(() => document.activeElement.textContent === 'Sit\u2026'), 'the arrows walk through the choices'); await p.keyboard.press('Enter'); await settle(p, 200); await p.keyboard.type('chair 1'); await settle(p, 200); await p.keyboard.press('Enter'); await settle(p, 200); await p.keyboard.press('Enter'); await settle(p, 400);
+  ok((await askWords(p)).some(l => /Woman 1 sits on Chair 1/.test(l)), 'done with the keyboard alone: ' + (await askWords(p)).join(' | '));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').locked = true; S.changed(true, true); S.select('m', 'single'); }); await settle(p, 300); const b = await n();
+  ok(/Man 1 is locked/.test(await p.textContent('#askSay')) && !(await p.isVisible('[data-role=ask-do]')), 'a locked man says so: ' + await p.textContent('#askSay')); await p.press('#askIn', 'Enter'); await settle(p, 200); ok(await n() === b, 'nothing happened to the locked man');
+  noErrors(p);
+});
+
+check('ask box: the box, the camera picture and the hint never cover each other, in small windows and tall pictures too; a name is text, never markup', async ({ open }) => {
+  const p = await askOpen(open); const bad = [];
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'w').name = '<img src=x onerror=window.__pwn=1> a very long name for a woman who walks a long way'; S.changed(true, true); });
+  for (const [w, h] of [[1600, 950], [1280, 720], [1100, 640]]) for (const ar of ['16:9', '9:16']) for (const v of ['editor', 'camera']) {
+    await p.setViewportSize({ width: w, height: h }); await p.evaluate(([ar, v]) => { const S = window.__shotref; S.state.settings.aspect = ar; S.changed(true, true); S.setView(v); }, [ar, v]); await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 200);
+    const look = () => p.evaluate(() => { const q = s => { const e = document.querySelector(s); if (!e || !e.offsetParent && getComputedStyle(e).position !== 'fixed') return null; const b = e.getBoundingClientRect(); return b.width ? b : null; }, hit = (a, b) => a && b && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1; const box = q('#askBox'), vp = q('#vp'), pip = q('#pipFrame'), hint = q('#hint'); return { box: !!box, inside: box && box.left >= vp.left && box.right <= vp.right && box.top >= vp.top, pip: hit(box, pip), hint: hit(box, hint), hp: hit(hint, pip) || hit(hint, q('#vpRight')), wide: document.querySelector('#words').scrollWidth > document.querySelector('#right').clientWidth, cut: [...document.querySelectorAll('#askBox .cap')].filter(x => x.offsetParent && x.scrollHeight > x.clientHeight + 1 && !/very long/.test(x.textContent)).map(x => x.textContent).join() }; });
+    const see = async s => { const r = await look(); if (!r.box || !r.inside || r.pip || r.hint || r.hp || r.wide || r.cut) bad.push(w + 'x' + h + ' ' + ar + ' ' + v + ' ' + s + ' ' + JSON.stringify(r)); };
+    await see('tiles'); await p.click('#askOpts .more'); await settle(p, 200); await see('all tiles'); await askSearch(p, 'walk to table'); await settle(p, 250); await see('strip'); await askEsc(p);
+  }
+  ok(!bad.length, bad.join(' ; ')); ok(!(await p.evaluate(() => window.__pwn)), 'a name ran as markup'); noErrors(p);
+});
+
+check('ask box: a preview never swaps out the real scene: the same items, keys and selection, for a refused one too', async ({ open }) => {
+  const p = await askOpen(open);
+  await p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.id === 'w'); S.state.objects.find(o => o.id === 'm').locked = true; S.changed(true, true); window.__hold = [S.state, w, S.state.camera]; });
+  for (const s of ['delete woman 1', 'dolly in', 'add a car', 'sit on chair 1']) {
+    await askSearch(p, s); const r = await p.evaluate(() => { const S = window.__shotref, h = window.__hold; return [S.state === h[0], S.state.objects.find(o => o.id === 'w') === h[1], S.state.camera === h[2], S.selected]; });
+    ok(r.join() === 'true,true,true,w', s + ': ' + r);
+  }
+  await askEsc(p); ok((await p.evaluate(() => window.__shotref.selected)) === 'w', 'still selected after Cancel'); noErrors(p);
+});
+
+check('ask box: a sentence waiting in the box is read again when the shot or the project changes, never done on the wrong one', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askSearch(p, 'woman 1 delete'); ok(await p.isVisible('[data-role=ask-do]'), 'ready to do');
+  await openFile(p, 'other.shotref', JSON.stringify({ ...askScene(), state: { ...askScene().state, objects: askScene().state.objects.filter(o => o.id !== 'w').map(o => (o.id === 'm' ? { ...o, id: 'w' } : o)) } })); await settle(p, 600);
+  const rows = await p.textContent('#askBox'); ok(!/Woman 1/.test(rows), 'the old project is gone from the box: ' + rows);
+  ok(!(await p.isVisible('[data-role=ask-do]')) && (await p.$$('#askSaid .tok')).length === 0, 'the sentence stays behind with its project'); await p.keyboard.press('Enter'); await settle(p, 300);
+  ok(await p.evaluate(() => window.__shotref.state.objects.some(o => o.name === 'Man 1')), 'the man with her id was not deleted in her place'); noErrors(p);
+});
+
+check('ask box: adding a walk keeps what came before it: hand-set turns and heights, the pose, and the order of actions; a seat is left by walking', async ({ open }) => {
+  const p = await askOpen(open); const w = () => p.evaluate(() => { const o = window.__shotref.state.objects.find(x => x.id === 'w'); return { pose: o.opts.pose, acts: (o.acts || []).map(a => a.pose + '@' + +a.t.toFixed(2)).join(), keys: o.keys.map(k => +k.t.toFixed(2)) }; });
+  await p.evaluate(() => { const S = window.__shotref, t = S.state.objects.find(o => o.id === 't'); t.opts.free = true; t.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 2, p: [0, 1, 1], r: [0, 135, 0], s: [2, 2, 2] }]; S.changed(true, true); });
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state.objects.find(o => o.id === 't').keys[0]));
+  await p.evaluate(() => window.__shotref.ask.walk({ op: 'walk', id: 't', dir: 'left', m: 2, t0: 3, t1: 5 }));
+  const t = await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 't').keys); ok(JSON.stringify(t[0]) === before && t[1].t === 2 && t[1].r[1] === 135 && t[1].p[1] === 1 && t[1].s[0] === 2, 'the hand-set keys are as they were: ' + JSON.stringify(t));
+  await p.evaluate(() => { window.__shotref.undo(); window.__shotref.undo(); window.__shotref.select('w', 'single'); }); await settle(p, 300);
+  await askMake(p, 'Talk to\u2026', 'Nobody in the scene'); await askPick(p, 'Sit\u2026', 'Chair 1'); await askTime(p, 2); await askDoIt(p); await askPick(p, 'Walk\u2026', 'To the left'); await askTime(p, 4, 5); await askDoIt(p); let a = await w();
+  ok(/sit@2/.test(a.acts) && /walk@4$/.test(a.acts) && a.keys[a.keys.length - 1] === 5, 'she gets up to walk: ' + JSON.stringify(a));
+  const at = await p.evaluate(() => { const S = window.__shotref; return [S.shownObj('w', 3).p, S.shownObj('w', 5).p]; }); ok(Math.hypot(at[0][0] - at[1][0], at[0][2] - at[1][2]) > 1, 'she leaves the chair: ' + JSON.stringify(at));
+  ok((await askWords(p)).some(l => /^4 to 5 s Woman 1 walks to the left$/.test(l)), (await askWords(p)).join(' | '));
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'); o.keys = []; o.acts = []; delete o.acts; o.opts.pose = 'stand'; S.changed(true, true); }); await settle(p, 200);
+  await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 0, 2); await askDoIt(p); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p); await askPick(p, 'Crouch'); await askTime(p, 4); await askDoIt(p);
+  await p.click('.wl[data-line^="w:path"] .wt.ed'); await p.locator('.wt.in input').nth(1).fill('5'); await p.keyboard.press('Enter'); await settle(p, 300); a = await w(); ok(a.acts === 'crouch@4,wave@5', 'actions stay in time order: ' + a.acts);
+  await askPick(p, 'Stop and stand'); await askTime(p, 1); await askDoIt(p); a = await w(); ok(a.keys[a.keys.length - 1] === 1, 'stopping ends the walk there: ' + JSON.stringify(a)); noErrors(p);
+});
+
+check('ask box: what a review found: keys in the choices never reach the scene, a near miss is not done by Enter, picking does not move the selection, the playhead is followed', async ({ open }) => {
+  const p = await askOpen(open); const n = () => p.evaluate(() => [window.__shotref.state.objects.length, window.__shotref.history.length, window.__shotref.selected].join()), a = await n();
+  await p.click('#askIn'); await p.keyboard.press('ArrowDown'); for (const k of ['Delete', 'Backspace', 'd', 'k']) { await p.keyboard.press(k); await settle(p, 120); } ok(await n() === a, 'a key in the choices changed the scene: ' + await n());
+  await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 200); await askEsc(p); await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 't').color = '#123456'; S.changed(true, true); }); await settle(p, 250); const b = await n();
+  for (const s of ['do not undo', 'do not make a new shot', 'do not delete woman 1']) { await askSearch(p, s); ok(await n() === b && await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 't').color) === '#123456', s + ': ' + await n()); await p.fill('#askIn', ''); }
+  await askSearch(p, 'man 1 wave'); ok(await n() === b, 'building a sentence about Man 1 moved the selection: ' + await n()); await askEsc(p);
+  await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 250); await askPick(p, 'Wave'); ok((await askLabels(p)).includes('At the playhead, 1 s'), (await askLabels(p)).join()); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 300); ok((await askLabels(p)).includes('At the playhead, 4 s'), 'after moving the playhead: ' + (await askLabels(p)).join());
+  const f = await p.evaluate(() => { const S = window.__shotref, l = s => S.ask.find(['#w'], s).options.map(o => o.label); return { two: l('two balls on top of table'), span: l('wave from 1 to 4 s'), walk: l('walk to table from 1 to 4 s') }; });
+  ok(!f.two.some(x => /on top of/.test(x)) && /starting at 1 s$/.test(f.span[0]) && /1 to 4 s$/.test(f.walk[0]), JSON.stringify(f));
+  noErrors(p);
+});
+
+check('ask box: ids with spaces and tiny movements: the thing that is named is the thing that goes, and the Words tab never breaks', async ({ open }) => {
+  const p = await askOpen(open), f = askScene(); f.state.objects.push({ ...f.state.objects[2], id: 'x', name: 'Oak' }, { ...f.state.objects[2], id: ' x ', name: 'Pine' });
+  const w = f.state.objects[1]; w.opts.lookAt = 'camera'; w.keys = Array.from({ length: 10 }, (_, i) => ({ t: i / 24, p: [3 + i * 0.04, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }));
+  await openFile(p, 'odd.shotref', JSON.stringify(f)); await settle(p, 500); ok((await askWords(p)).some(l => /Woman 1 stands, looking at the camera/.test(l)), (await askWords(p)).join(' | '));
+  await askSearch(p, 'delete pine'); await askDoIt(p); const names = await p.evaluate(() => window.__shotref.state.objects.map(o => o.name).join()); ok(/Oak/.test(names) && !/Pine/.test(names), names); noErrors(p);
+});
+
+check('ask box: the time strip: the new part is dragged or moved with the arrows, what she did already stays grey, and the time in use is marked', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 0, 3); await askDoIt(p); await askPick(p, 'Wave');
+  const blk = () => p.$$eval('#askStrip .blk', l => l.map(x => (x.classList.contains('new') ? 'new ' : '') + x.textContent).join()), v = () => p.$$eval('#askFoot .num input', l => l.map(x => x.value).join()), len = () => p.evaluate(() => window.__shotref.history.length), n = await len();
+  ok(await blk() === 'Walks to Table 1,new Waves' && await v() === '3', await blk() + ' at ' + await v()); ok((await p.$$eval('#askFoot .pre.sel', l => l.map(x => x.textContent).join())).startsWith('After the walk'), 'the time in use is marked');
+  const bar = await (await p.$('#askStrip .askbar')).boundingBox(), g = await (await p.$('#askStrip .grip')).boundingBox(), y = bar.y + bar.height / 2;
+  await p.mouse.move(g.x + g.width / 2, y); await p.mouse.down(); await p.mouse.move(bar.x + bar.width * 0.7, y, { steps: 4 }); await p.mouse.move(bar.x + bar.width * 0.75, y, { steps: 2 }); await p.mouse.up(); await settle(p, 300);
+  ok(await v() === '4.5' && await p.textContent('#askStrip .grip') === '4.5 s', 'dragged to: ' + await v()); await p.focus('#askStrip .grip'); await p.keyboard.press('ArrowRight'); await p.keyboard.press('Shift+ArrowLeft'); await settle(p, 300); ok(await v() === '3.6' && await p.evaluate(() => document.activeElement.classList.contains('grip')), 'the arrows move it and keep it: ' + await v());
+  ok(await len() === n, 'dragging changed the project'); await askPick(p, 'From the start'); ok(await v() === '0', await v()); await askTime(p, 3.6); await askDoIt(p); ok((await askWords(p)).some(l => /^3\.6 to 6 s Woman 1 waves/.test(l)), (await askWords(p)).join(' | '));
+  await askPick(p, 'Walk\u2026', 'Chair 1'); await askTime(p, 4, 5); await p.focus('#askStrip .grip[data-g=b]'); for (let i = 0; i < 12; i++) await p.keyboard.press('Shift+ArrowLeft'); await settle(p, 300); const [a, b] = (await v()).split(',').map(Number); ok(a === 4 && b > a, 'the end cannot pass the start: ' + a + ' to ' + b); ok(/too fast for a walk/.test(await p.textContent('#askSay')), 'a hurried walk says so'); await askTime(p, 0, 6); ok(!(await p.textContent('#askSay')), 'and an easy one does not: ' + await p.textContent('#askSay')); noErrors(p);
+});
+
+check('ask box: a camera move is previewed in the camera picture, and with less motion asked for it waits for Play', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); const cam = () => p.evaluate(() => JSON.stringify([window.__shotref.state.camera, window.__shotref.history.length])), a = await cam(), play = () => p.evaluate(() => window.__shotref.ask.ghost().play);
+  await askPick(p, 'Camera\u2026', 'Move\u2026', 'Dolly in'); const t1 = await play(); await settle(p, 500); const t2 = await play(); ok(!t1.at.length && t1.t1 > 5.5 && t1.on && t2.t !== t1.t && Math.hypot(...t1.eye.map((v, i) => v - t2.eye[i])) > 0.02, 'the picture itself moves: ' + JSON.stringify([t1, t2])); ok(await p.textContent('#pipFrame span') === 'PREVIEW', 'and says it is a preview'); ok(await p.$eval('#askOpts .opt.sel .cap', x => x.textContent) === 'Normal', 'the speed in use is marked');
+  ok(await cam() === a, 'the shot camera moved'); await askEsc(p); ok(!(await play()) && await cam() === a, 'Cancel ends it');
+  await p.emulateMedia({ reducedMotion: 'reduce' }); await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 200); await askPick(p, 'Walk\u2026', 'Table 1'); ok((await play()).on === false, 'no motion by itself'); await p.click('#askPlay'); await settle(p, 300); ok((await play()).on === true, 'Play plays it'); noErrors(p);
+});
+
+check('ask box: colour, delete, light and focus are shown before they are done; the camera picture shows the result once; things on offer carry their name', async ({ open }) => {
+  const p = await askOpen(open); const ghost = () => p.evaluate(() => window.__shotref.ask.ghost()), snap = () => p.evaluate(() => JSON.stringify([window.__shotref.state, window.__shotref.history.length])), a = await snap();
+  const tags = () => p.$$eval('#labels .lbl3d', l => l.filter(x => x.style.display !== 'none').map(x => x.textContent).sort().join()); ok(await tags() === 'Man 1,Woman 1', await tags());
+  await askPick(p, 'Walk\u2026'); await settle(p, 200); ok(/Chair 1/.test(await tags()) && /Table 1/.test(await tags()), 'the things she can walk to are named: ' + await tags());
+  await askPick(p, 'Table 1'); ok((await ghost()).mine.join() === 'w' && await tags() === 'Man 1,Woman 1', 'acted out in orange, not there twice: ' + JSON.stringify(await ghost())); await askEsc(p);
+  for (const [s, f] of [['delete table 1', g => g.gone.join() === 't'], ['make the table white', g => g.figures === 1 && !g.mine.length], ['night', g => g.look], ['blur background', g => g.look]]) { await askSearch(p, s); const g = await ghost(); ok(f(g) && await p.textContent('#pipFrame span') === 'PREVIEW', s + ': ' + JSON.stringify(g)); ok(await snap() === a, s + ' changed the project'); await askEsc(p); }
+  const g = await ghost(); ok(!g.look && !g.gone.length && !g.figures && await p.textContent('#pipFrame span') === 'CAMERA', 'all of it cleared: ' + JSON.stringify(g));
+  /* a time dragged while the sentence is cancelled, and a preview still waiting when the box goes away */
+  await askPick(p, 'Wave'); const b = await (await p.$('#askStrip .grip')).boundingBox(); await p.mouse.move(b.x + b.width / 2, b.y + 20); await p.mouse.down(); await p.mouse.move(b.x + 80, b.y + 20, { steps: 3 }); await p.evaluate(() => window.__shotref.select('m', 'single')); await settle(p, 200); await p.mouse.move(b.x + 200, b.y + 20, { steps: 3 }); await p.mouse.up(); await settle(p, 200); ok(await p.textContent('#askSaid') === 'Man 1What should he do?', await p.textContent('#askSaid'));
+  await askPick(p, 'Wave'); await p.evaluate(() => { window.__shotref.setT(1); requestAnimationFrame(() => requestAnimationFrame(() => window.__shotref.still.set(true))); }); await settle(p, 500); const q = await ghost(); ok(!q.figures && !q.play, 'nothing is drawn once the box is gone: ' + JSON.stringify(q)); noErrors(p);
+});
+
+check('ask box: a big scene: search among 160 people and chairs is quick and finds the ones named', async ({ open }) => {
+  const p = await askOpen(open), f = askScene(), [m, , , c] = f.state.objects; f.state.objects = []; for (let i = 1; i <= 80; i++) f.state.objects.push({ ...m, id: 'm' + i, name: 'Man ' + i, base: { ...m.base, p: [i % 10 * 3, 0, Math.floor(i / 10) * 4] } }, { ...c, id: 'c' + i, name: 'Chair ' + i, base: { ...c.base, p: [i % 10 * 3 + 1.5, 0, Math.floor(i / 10) * 4 + 2] } });
+  await openFile(p, 'big.shotref', JSON.stringify(f)); await settle(p, 1500); const r = await p.evaluate(() => { const S = window.__shotref, t = performance.now(), f = S.ask.find([], 'man 8 walk to chair 9'); return { ms: performance.now() - t, l: f.options.slice(0, 3).map(o => o.label) }; });
+  ok(/^Man 8: Walk to Chair 9$/.test(r.l[0]) && r.ms < 1500, JSON.stringify(r)); noErrors(p);
+});
+
+/* what the preview's audit found (2026-12-19, "it is glitchy") */
+const askGhost = p => p.evaluate(() => window.__shotref.ask.ghost());
+const askPic = async p => { await p.evaluate(() => { document.querySelector('#pipFrame span').style.visibility = 'hidden'; document.querySelector('#toast').classList.remove('show'); document.querySelector('#selBar').style.visibility = 'hidden'; }); await settle(p, 300); const b = await (await p.$('#pipFrame')).boundingBox(), shot = await p.screenshot({ clip: { x: b.x + 4, y: b.y + 4, width: b.width - 8, height: b.height - 8 } }); return shot.toString('base64'); };
+const askDiff = (p, a, b) => p.evaluate(async ([a, b]) => { const px = async s => { const i = await createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob()), c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data; }; const A = await px(a), B = await px(b); let n = 0; for (let i = 0; i < A.length; i += 4) if (Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]) > 40) n++; return n / (A.length / 4); }, [a, b]);
+const askHeldAt = async (p, t) => { await p.waitForFunction(t => { const P = window.__shotref.ask.ghost().play; if (P && P.on && P.t >= t) { document.querySelector('#askPlay').click(); return true; } return false; }, t, { polling: 'raf', timeout: 15000 }); await settle(p, 250); return (await askGhost(p)).play.t; };
+const askLoad = async (p, edit, sel) => { const f = askScene(); edit(f.state, (id, type, name, x, z, more = {}) => ({ id, type, name, color: '#b03030', base: { p: [x, 0, z], r: [0, 90, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true, ...more })); await openFile(p, 'audit.shotref', JSON.stringify(f)); await settle(p, 500); await p.evaluate(s => { window.__shotref.setView('editor'); window.__shotref.select(s, 'single'); }, sel); await settle(p, 300); };
+const askKey = (t, x, z, ry = 0) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [1, 1, 1] });
+
+check('ask box: the preview picture is what Do it gives: a moving camera, one that follows, people who move by themselves and a driver in the car', async ({ open }) => {
+  const p = await askOpen(open);
+  const same = async (what, at, ...pick) => { await askPick(p, ...pick); const t = await askHeldAt(p, at), a = await askPic(p); await askDoIt(p); await p.evaluate(t => window.__shotref.setT(t), t); const d = await askDiff(p, a, await askPic(p)); ok(d < 0.004, what + ': ' + (d * 100).toFixed(2) + '% of the picture differs at ' + t); await p.evaluate(() => { document.querySelector('#pipFrame span').style.visibility = ''; document.querySelector('#selBar').style.visibility = ''; }); };
+  await askLoad(p, s => { s.objects.find(o => o.id === 'm').keys = [askKey(0, -2, 1), askKey(5, 2, 2)]; s.camera = { base: { p: [0, 1.7, 7], tg: [0, 0.9, 0], f: 30, roll: 0, fd: 6 }, keys: [{ t: 0, p: [0, 1.7, 7], tg: [0, 0.9, 0], f: 30, roll: 0, fd: 6 }, { t: 6, p: [-5, 1.7, 4], tg: [0, 0.9, 0], f: 40, roll: 0, fd: 6 }] }; }, 'w'); await same('a moving camera and man', 1.2, 'Walk\u2026', 'Table 1');
+  await askLoad(p, s => { s.camera = { base: { p: [0, 1.7, 7], tg: [0, 0.9, 0], f: 30, roll: 0, fd: 6 }, keys: [], follow: true, lookAtId: 'w' }; }, 'w'); await same('a camera that follows her', 1, 'Walk\u2026', 'Table 1');
+  await askLoad(p, (s, O) => { s.objects.push(O('k', 'car', 'Car 1', -6, 4), O('d', 'person', 'Driver 1', 0, 0, { parent: 'k', base: { p: [-0.4, 0.35, 0.05], r: [0, 0, 0], s: [1, 1, 1] }, opts: { body: 'man', pose: 'drive' } })); }, 'k');
+  await askPick(p, 'Drive\u2026', 'To the left'); const g = await askGhost(p); ok(g.figures === 2 && g.mine.join() === 'k,d', 'the driver is in the orange car: ' + JSON.stringify(g)); await askEsc(p); await same('a car and its driver', 0.6, 'Drive\u2026', 'To the left'); noErrors(p);
+});
+
+check('ask box: a preview never starts over or goes missing: pointed at and then picked, paused and resumed, Play, the playhead, a dragged time, a press in the view', async ({ open }) => {
+  const p = await askOpen(open), g = () => askGhost(p), watch = () => p.evaluate(() => { const r = window.__seen = []; const f = () => { if (window.__seen !== r) return; const q = window.__shotref.ask.ghost(); r.push([q.figures, q.play ? q.play.t : -1]); requestAnimationFrame(f); }; f(); }), seen = () => p.evaluate(() => { const r = window.__seen; window.__seen = null; return r; });
+  const over = async t => { const b = await p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: new RegExp('^' + t + '$') }) }).first().boundingBox(); await p.mouse.move(b.x + 8, b.y + 8); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 3 }); await settle(p, 450); };
+  await askPick(p, 'Walk\u2026'); await over('Table 1'); await settle(p, 400); const n = (await g()).trials, t0 = (await g()).play.t; await p.mouse.down(); await p.mouse.up(); await settle(p, 100); const a = await g(); ok(a.trials === n && a.play.t > t0, 'picking what is pointed at carries on: ' + t0 + ' to ' + JSON.stringify(a.play));
+  const held = await askHeldAt(p, 0.9); await p.click('#askPlay'); await settle(p, 120); ok((await g()).play.t >= held, 'Play goes on from ' + held + ': ' + (await g()).play.t);
+  await p.evaluate(() => document.activeElement.blur()); await watch(); await p.keyboard.press('Space'); await settle(p, 400); await p.keyboard.press('Space'); await settle(p, 300); for (let i = 0; i < 8; i++) { await p.evaluate(t => window.__shotref.setT(t), i * 0.2); await settle(p, 30); } let r = await seen(); ok(r.length > 5 && r.every(x => x[0] === 1), 'there all through Play, Pause and a moved playhead: ' + JSON.stringify(r.filter(x => x[0] !== 1).length) + ' of ' + r.length);
+  const b = await (await p.$('#askStrip .grip[data-g=b]')).boundingBox(); await p.mouse.move(b.x + b.width / 2, b.y + 20); await p.mouse.down(); await watch(); await p.mouse.move(b.x + 60, b.y + 20, { steps: 4 }); await settle(p, 500); const d = await g(), w = await p.evaluate(() => +document.querySelector('#askStrip .grip[data-g=b]').getAttribute('aria-valuenow')); r = await seen(); ok(r.every(x => x[0] === 1) && Math.abs(d.play.t - w) < 0.06, 'shown at the dragged time ' + w + ': ' + JSON.stringify(d.play)); await p.mouse.up(); await settle(p, 250); ok((await g()).play.on, 'and plays when let go');
+  await askTime(p, 0, 4); const c = await (await p.$('#c')).boundingBox(); await p.locator('#askFoot .num input').nth(1).fill('5'); await p.locator('#askFoot .num input').nth(1).press('Enter'); await p.mouse.move(c.x + 250, c.y + 200); await p.mouse.down({ button: 'right' }); await settle(p, 300); await p.mouse.move(c.x + 280, c.y + 200); await p.mouse.up({ button: 'right' }); await settle(p, 500); ok((await g()).figures === 1 && (await g()).play.t1 > 5, 'a press in the view does not cancel it: ' + JSON.stringify(await g())); noErrors(p);
+});
+
+check('ask box: what is on the screen is what gets done: a choice with no preview never leaves the last one playing, and Enter never does what is not shown', async ({ open }) => {
+  const p = await askOpen(open), g = () => askGhost(p), tile = t => p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: new RegExp('^' + t + '$') }) }).first(), over = async t => { const b = await tile(t).boundingBox(); await p.mouse.move(b.x + 8, b.y + 8); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 3 }); await settle(p, 450); };
+  await over('Wave'); ok((await g()).figures === 1, 'Wave is shown'); await over('Point\u2026'); ok((await g()).figures === 0, 'and gone on the next choice: ' + JSON.stringify(await g()));
+  await p.evaluate(() => window.__shotref.setView('camera')); await askPick(p, 'Wave'); const cv = await (await p.$('#c')).boundingBox(), was = await p.evaluate(() => JSON.stringify(window.__shotref.state)); await p.mouse.move(cv.x + cv.width / 2, cv.y + 160); await p.mouse.down(); await p.mouse.move(cv.x + cv.width / 2 + 80, cv.y + 170, { steps: 4 }); await p.mouse.up(); await p.mouse.wheel(0, 200); await settle(p, 250); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === was && /This is a preview/.test(await p.textContent('#toast')), 'the camera view moved the real scene behind the preview'); await askEsc(p); await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 250);
+  await askPick(p, 'Delete Woman 1'); await p.focus('[data-role=ask-do]'); await over('Wave'); ok((await g()).figures === 1 && !(await g()).gone.length, 'pointing at Wave shows a wave'); await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => !!window.__shotref.state.objects.find(o => o.id === 'w')), 'Enter deleted her while a wave was on the screen'); ok((await g()).gone.join() === 'w', 'it shows the delete instead'); await p.keyboard.press('Enter'); await settle(p, 350); ok(await p.evaluate(() => !window.__shotref.state.objects.find(o => o.id === 'w')), 'and the next Enter does it');
+  /* a chair somebody sits on */
+  await askLoad(p, () => {}, 'w'); await askPick(p, 'Sit\u2026', 'Chair 1', 'For the whole shot'); await askDoIt(p); const low = await p.evaluate(() => window.__shotref.midOf('w')[1]); await p.evaluate(() => window.__shotref.select('c', 'single')); await settle(p, 250); await askPick(p, 'Delete Chair 1'); const q = await g(); ok(q.gone.join() === 'c' && q.mine.join() === 'w', 'she is shown standing up: ' + JSON.stringify(q)); await askDoIt(p); ok(await p.evaluate(() => window.__shotref.midOf('w')[1]) > low, 'and she is'); noErrors(p);
+});
+
+check('ask box: after Do it the playhead is where the action ends, so the next preview starts from where she stands', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 0, 2); await askDoIt(p); const at = () => p.evaluate(() => window.__shotref.midOf('w')); const a = await at();
+  const end = await p.evaluate(() => window.__shotref.shownObj('w', 2).p); ok(Math.hypot(a[0] - end[0], a[2] - end[2]) < 0.1, 'she is drawn at the end of the walk: ' + a + ' / ' + end);
+  await askPick(p, 'Walk\u2026', 'Towards the camera'); const g = await p.waitForFunction(() => { const q = window.__shotref.ask.ghost(); return q.play && q.play.t >= 1.97 && q.play.t < 2.06 ? q.play.at[0] : null; }, null, { polling: 'raf', timeout: 9000 }).then(h => h.jsonValue()); ok(Math.hypot(g[0] - a[0], g[2] - a[2]) < 0.15, 'the next walk starts there: ' + g + ' / ' + a); noErrors(p);
+});
+
+check('ask box: a seat taken part way through in a moving car goes along with it, in the preview, for real and after saving', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects.push(O('k', 'car', 'Car 1', -6, 5, { keys: [askKey(0, -6, 5, 90), askKey(6, 12, 5, 90)] })); const w = s.objects.find(o => o.id === 'w'); w.base.p = [-2, 0, 3.4]; }, 'w');
+  await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 2); await askDoIt(p); const gap = t => p.evaluate(t => { const S = window.__shotref, a = S.shownObj('w', t).p, b = S.shownObj('k', t).p; return [a[0] - b[0], a[2] - b[2], b[0]]; }, t);
+  const a = await gap(3.4), b = await gap(5.5); /* (getting in takes her a second) */ ok(b[2] - a[2] > 5 && Math.hypot(a[0], a[1]) < 1.2 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05, 'still in her seat: ' + a + ' then ' + b);
+  const again = await p.evaluate(() => { const S = window.__shotref; return S.normalize(JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.state, assets: {} }))).state.objects.find(o => o.id === 'w').acts[0].at; }); ok(again.on === 'k' && again.seat.length === 4, 'kept in the file: ' + JSON.stringify(again));
+  await askPick(p, 'Wave'); await askTime(p, 4); await askDoIt(p); const out = await gap(4.2), r = await p.evaluate(() => [4, 5.5, 5.9].map(t => window.__shotref.shownObj('w', t).p)); ok(Math.hypot(r[1][0] - r[0][0], r[1][2] - r[0][2]) < 3.5 && r[1][1] < 0.02 && Math.hypot(r[2][0] - r[1][0], r[2][2] - r[1][2]) < 0.01, /* (the car goes on while she gets out) */ 'she gets out beside it, where it is by then: ' + JSON.stringify([out, r])); noErrors(p);
+});
+
+check('ask box: a seat in a moving car holds when the car is sent another way, when they get out and walk later, when both are copied, and when two seats hang on each other', async ({ open }) => {
+  const p = await askOpen(open), car = (s, O) => { s.objects.push(O('k', 'car', 'Car 1', -6, 5, { keys: [askKey(0, -6, 5, 90), askKey(6, 12, 5, 90)] })); s.objects.find(o => o.id === 'w').base.p = [-2, 0, 3.4]; };
+  await askLoad(p, car, 'w'); await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 2); await askDoIt(p); const at = (t, id = 'w') => p.evaluate(([t, id]) => window.__shotref.shownObj(id, t).p, [t, id]), gap = async t => { const a = await at(t), b = await at(t, 'k'); return [a[0] - b[0], a[2] - b[2]]; };
+  const g0 = await gap(3); await p.evaluate(() => { const S = window.__shotref, k = S.state.objects.find(o => o.id === 'k'); k.keys.forEach(q => { q.p[2] += 5; }); S.changed(true, true); }); const g1 = await gap(3); ok(Math.hypot(g0[0] - g1[0], g0[1] - g1[1]) < 0.02, 'in her seat on the new way: ' + [g0, g1]);
+  await askPick(p, 'Wave'); await askTime(p, 3.5); await askDoIt(p); const out = await at(4.4); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 5, 6); await askDoIt(p);
+  const was = await at(4.4), l = await at(4.94), f = await at(5), e = await at(5.06); ok(Math.hypot(out[0] - was[0], out[2] - was[2]) < 0.02, 'a later walk leaves her where she got out: ' + [out, was]); ok(Math.hypot(l[0] - f[0], l[2] - f[2]) < 0.1 && Math.hypot(e[0] - f[0], e[2] - f[2]) < 1.5, 'and starts there: ' + JSON.stringify([l, f, e]));
+  const two = await p.evaluate(() => { const S = window.__shotref; S.select('w', 'single'); S.select('k', 'toggle'); const n = S.state.objects.length; document.activeElement.blur(); return n; }); await p.keyboard.press('Control+d'); await settle(p, 300); const c = await p.evaluate(n => { const l = window.__shotref.state.objects.slice(n), w = l.find(o => o.type === 'person'), k = l.find(o => o.type === 'car'); return [l.length, w && w.acts[0].at.on === (k && k.id)]; }, two); ok(c[0] === 2 && c[1], 'the copy sits in the copied car: ' + c);
+  await askLoad(p, car, 'w'); await askPick(p, 'Get in\u2026', 'Car 1', 'For the whole shot'); await askDoIt(p); const w0 = await gap(0); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 3, 5); await askDoIt(p); const r0 = await gap(0), r2 = await gap(2.9), o3 = await at(3.5), o5 = await at(5);
+  ok(Math.hypot(w0[0] - r0[0], w0[1] - r0[1]) < 0.05 && Math.hypot(w0[0] - r2[0], w0[1] - r2[1]) < 0.05 && Math.hypot(o5[0], o5[2]) < 2 && o3[1] < 0.02, 'in the car from the start, she rides until she gets out: ' + JSON.stringify([w0, r0, r2, o3, o5]));
+  await p.evaluate(() => { const S = window.__shotref, k = S.state.objects.find(o => o.id === 'k'); k.keys.forEach(q => { q.p[2] += 2; }); S.state.settings.fps = 60; S.changed(true, true); }); const z = []; for (const t of [0, 1.5, 2.95, 2.99, 3.01, 3.05]) z.push(await at(t)); const r6 = await gap(0), hop = Math.max(...z.slice(3).map((q, i) => Math.hypot(q[0] - z[i + 2][0], q[2] - z[i + 2][2]))); ok(Math.hypot(w0[0] - r6[0], w0[1] - r6[1]) < 0.05 && hop < 0.6, 'another way for the car and another frame rate: no jump when she gets out: ' + hop + ' ' + JSON.stringify(z));
+  await askLoad(p, (s, O) => { s.objects.push(O('k', 'bicycle', 'Bike 1', -6, 5, { keys: [askKey(0, -6, 5, 90), askKey(6, 6, 5, 90)] })); }, 'w'); await askPick(p, 'Get on\u2026', 'Bike 1', 'For the whole shot'); await askDoIt(p); const hips = async () => { await p.evaluate(() => window.__shotref.setT(1.5)); await settle(p, 200); return p.evaluate(() => window.__shotref.midOf('w')); }, h0 = await hips(), b0 = await p.evaluate(() => document.querySelector('#toast').textContent); await askPick(p, 'Wave'); await askTime(p, 4); await askDoIt(p); const h1 = await hips(), bk = await p.evaluate(() => { const w = window.__shotref.state.objects.find(o => o.id === 'w'); return (w.acts || []).map(a => a.pose + (a.start ? '*' : '')).join(); }); ok(Math.hypot(...h0.map((v, i) => v - h1[i])) < 0.04 && bk === 'ride*,wave', 'she still rides her bike until then: ' + JSON.stringify([h0, h1, bk, b0]));
+  await askLoad(p, (s, O) => { const M = s.objects.find(o => o.id === 'm'), W = s.objects.find(o => o.id === 'w'), seat = on => [{ t: 1, pose: 'sit', at: { p: [0, 0, 0], yaw: 0, on, seat: [0, 0, 0, 0] } }]; s.objects.push(O('x1', 'chair', 'Chair A', 0, 1, { parent: 'm', keys: [askKey(0, 0, 1), askKey(5, 0, 2)] }), O('x2', 'chair', 'Chair B', 0, 1, { parent: 'w', keys: [askKey(0, 0, 1), askKey(5, 0, 2)] })); M.acts = seat('x2'); W.acts = seat('x1'); }, 'w'); ok((await at(3)).every(Number.isFinite), 'two seats that hang on each other'); noErrors(p);
+});
+
+check('ask box: Enter pressed twice on a time first shows that time; a camera move worked out while the shot plays is the one that was shown', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); const n = await p.evaluate(() => window.__shotref.history.length), f = p.locator('#askFoot .num input').first(); await f.fill('2'); await p.evaluate(() => { const i = document.querySelector('#askFoot .num input'); i.focus(); const k = el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(i); document.querySelector('[data-role=ask-do]').click(); });
+  ok(await p.evaluate(() => window.__shotref.history.length) === n && (await askGhost(p)).play.t0 > 1.5, 'not done unseen: ' + JSON.stringify(await askGhost(p))); await settle(p, 200); await askEsc(p);
+  await askLoad(p, s => { const k = (t, x) => ({ t, p: [x, 1.7, 7], tg: [x, 0.9, 0], f: 30, roll: 0, fd: 6 }); s.camera = { base: k(0, 0), keys: [k(0, -3), k(6, 3)] }; }, null); await askPick(p, 'Camera\u2026', 'Move\u2026', 'Dolly in'); const trials = (await askGhost(p)).trials; await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Space'); await settle(p, 900); ok((await askGhost(p)).trials === trials, 'playing does not plan it again');
+  const shown = await askGhost(p); await p.keyboard.press('Space'); await settle(p, 350); ok((await askGhost(p)).trials === trials, 'nor does stopping'); await askDoIt(p); const a = await p.evaluate(t => window.__shotref.evalCam(t).p, shown.play.t); ok(Math.hypot(...a.map((v, i) => v - shown.play.eye[i])) < 0.12, 'the camera goes the way it was shown: ' + a + " / " + shown.play.eye); noErrors(p);
+});
+
+/* ---- getting into and out of vehicles (src/board.js) ---- */
+/* one person and one vehicle: she sits in it at `at` s and stands up again at `off` s. Follows her joints in the vehicle's own frame, 48 times a second */
+const askBoard = (p, { type = 'car', opts = {}, side = 1, H = 1.7, body = 'woman', moves = false, at = 3.5, off = 7, from = [4, 3], end = 11 } = {}) => p.evaluate(a => {
+  const S = window.__shotref, K = (t, x, z, ry) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [1, 1, 1] }), it = (id, type, x, z, opts, keys = []) => ({ id, type, name: id, base: { p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }, keys, opts, visible: true });
+  const N = S.normalize({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 12, fps: 24 }, camera: { base: { p: [3, 2, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [it('w', 'person', a.side * a.from[0], a.moves ? a.side * -3 : a.from[1], { body: a.body, pose: 'stand', height: a.H }), it('k', a.type, 0, 0, { cockpit: 1, ...a.opts }, a.moves ? [K(0, -6, 0, 90), K(8, 10, 0, 90)] : [])] }, assets: {} });
+  S.state.objects = N.state.objects; Object.assign(S.state.settings, N.state.settings); S.syncScene(); S.changed(true, true); S.setT(0);
+  const did = [S.ask.step({ op: 'sit', id: 'w', on: 'k', t: a.at }), a.off ? S.ask.step({ op: 'pose', id: 'w', pose: 'stand', t: a.off }) : true], out = [];
+  for (let t = a.at - 0.2; t < a.end; t += 1 / 48) {
+    S.applyAll(t); const j = S.joints('w'), c = S.shownObj('k', t), y = c.r[1] * Math.PI / 180, d = S.doorsOpen('k'), J = {};
+    for (const n in j) if (n !== 'H') { const x = j[n][0] - c.p[0], z = j[n][2] - c.p[2]; J[n] = [x * Math.cos(y) - z * Math.sin(y), j[n][1], x * Math.sin(y) + z * Math.cos(y)]; }
+    out.push({ t, J, open: d ? [d[1], d[-1]] : [0, 0] });
+  }
+  return { did, out, acts: S.state.objects.find(o => o.id === 'w').acts };
+}, { type, opts, side, H, body, moves, at, off, from, end });
+const boardAt = (r, t) => r.out.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+const boardJump = (r, from) => { let m = [0]; r.out.forEach((f, i) => { if (!i || f.t < from) return; for (const n in f.J) { const d = Math.hypot(...f.J[n].map((v, k) => v - r.out[i - 1].J[n][k])) * 48; if (d > m[0]) m = [d, n, f.t]; } }); return m; };
+
+check('ask box: getting into a car: to the door on her own side, the door opens, the head goes in under the roof, and she is in her seat with the door shut; getting out is the same backwards', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const [name, o, roof] of [['sedan', {}, 1.51], ['coupe', { opts: { kind: 'coupe' } }, 1.4], ['SUV', { opts: { kind: 'suv' } }, 1.73], ['convertible', { opts: { convertible: true } }, null]]) for (const side of [1, -1]) {
+    const r = await askBoard(p, { ...o, side }), w = name + (side > 0 ? ', left: ' : ', right: ');
+    ok(r.did.every(x => x === true) && r.acts[0].at.on === 'k', w + JSON.stringify(r.did));
+    const b = boardAt(r, 3.5).J.pelvis, m = boardAt(r, 4.3), s = boardAt(r, 6).J, e = boardAt(r, 9.5).J.pelvis;
+    ok(side * b[0] > 1.1 && side * b[0] < 1.6 && b[2] > -1.2 && b[2] < 0.2, w + 'she starts beside the door: ' + b); ok(Math.abs(s.pelvis[0] - side * 0.4) < 0.03 && s.pelvis[1] < 1, w + 'and ends in the seat on that side: ' + s.pelvis);
+    ok(m.open[side > 0 ? 0 : 1] > 0.9 && m.open[side > 0 ? 1 : 0] === 0 && r.out.every(f => (f.t > 3.55 && f.t < 5.5) || (f.t > 7 && f.t < 8.7) || f.open.every(x => x === 0)), w + 'only her door opens, and it shuts: ' + m.open);
+    ok(side * e[0] > 1.1 && e[1] > 0.8, w + 'out again, standing beside it: ' + e);
+    if (roof) for (const f of r.out) { const h = f.J.head, near = Math.hypot(Math.max(0, Math.abs(h[0]) - 0.74), Math.max(0, roof - h[1] < 0 ? h[1] - roof - 0.03 : roof - h[1]), Math.max(0, h[2] - 0.05)); ok(near > 0.078 * 1.7 - 0.02 || f.t < 3.5, w + 'her head is in the roof at ' + f.t.toFixed(2) + ': ' + h); }
+    const j = boardJump(r, 3.5); ok(j[0] < 9, w + 'something jumps: ' + j);
+  }
+  noErrors(p);
+});
+
+check('ask box: getting in and out works for a truck, a bus, bikes, a moving car, a child and somebody tall, and nothing jumps; a short time still ends in the seat', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const [name, o, max] of [['truck', { type: 'van', opts: { kind: 'truck' } }, 12], ['bus', { type: 'van', opts: { kind: 'bus' }, off: 8, end: 12 }, 10], ['bicycle', { type: 'bicycle' }, 9], ['motorbike', { type: 'motorbike' }, 9], ['moving car', { moves: true }, 15], ['child', { H: 1.1, body: 'child' }, 9], ['tall man', { H: 1.95, body: 'man' }, 9]]) {
+    const r = await askBoard(p, o), j = boardJump(r, 3.5), s = boardAt(r, o.off ? 7.9 : 6.9).J.pelvis, seat = r.acts[0].at.seat; ok(r.did.every(x => x === true), name + ': ' + r.did); ok(j[0] < max, name + ': something jumps: ' + j); ok(Math.hypot(s[0] - seat[0], s[2] - seat[2]) < 0.1, name + ': not in the seat: ' + s + ' / ' + seat);
+    if (o.type === 'bicycle' || o.type === 'motorbike') ok(r.acts[0].pose === 'ride', name + ': on a bike, sitting is riding: ' + r.acts[0].pose);
+  }
+  const q = await askBoard(p, { at: 11, off: null, from: [2, 0], end: 11.95 }); ok(Math.abs(boardAt(q, 11.94).J.pelvis[0] - 0.4) < 0.1, 'late in the shot: seated before it ends: ' + boardAt(q, 11.94).J.pelvis);
+  /* another thing to do before she is in, or out, is never a jump: it only goes faster. A tiny person and a long bus finish too */
+  for (const [off, way] of [[4.2, 'cut short going in'], [3.8, 'cut very short']]) { const r = await askBoard(p, { off, end: 7 }); let m = [0]; r.out.forEach((f, i) => { if (!i) return; const d = Math.hypot(...f.J.pelvis.map((v, k) => v - r.out[i - 1].J.pelvis[k])); if (d > m[0]) m = [d, f.t]; }); ok(m[0] < 0.3, way + ': she jumps: ' + m); ok(boardAt(r, 6.9).J.pelvis[0] > 1.1, way + ': she is out again: ' + boardAt(r, 6.9).J.pelvis); }
+  ok(await p.evaluate(() => { const S = window.__shotref, w = S.state.objects[0]; w.base.s = [1, 0, 1]; S.state.objects[1].type = 'van'; S.state.objects[1].opts.kind = 'bus'; S.syncScene(); S.changed(true, true); S.applyAll(4); return true; }), 'somebody flattened to nothing does not stop the page');
+  /* two who go for the same side at the same moment get a seat each */
+  const two = await p.evaluate(() => { const S = window.__shotref, k = S.state.objects[1]; k.type = 'car'; k.opts = { cockpit: 1 }; S.state.objects = [...['a', 'b'].map((id, i) => ({ id, type: 'person', name: id, base: { p: [4 + i, 0, 2], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand', height: 1.78 }, visible: true })), k]; S.syncScene(); S.changed(true, true); return ['a', 'b'].map(id => [S.ask.step({ op: 'sit', id, on: 'k', t: 4 }), S.state.objects.find(o => o.id === id).acts[0].at.seat[0]]); }); ok(two[0][0] === true && two[1][0] === true && two[0][1] * two[1][1] < 0, 'a seat each: ' + JSON.stringify(two));
+  noErrors(p);
+});
+
+check('ask box: the preview of getting into a car is what Do it, playing and the export show, door and all; walking off later starts beside the door, and an older file keeps its old blend', async ({ open }) => {
+  const p = await askOpen(open); const car = (s, O) => { s.objects.push(O('k', 'car', 'Car 1', -4, 3, { opts: { cockpit: 1 } })); s.camera = { base: { p: [-4, 1.7, 9], tg: [-4, 0.9, 3], f: 35, roll: 0, fd: 6 }, keys: [] }; };
+  await askLoad(p, car, 'w'); await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 3); const t = await askHeldAt(p, 3.8), a = await askPic(p);
+  ok(await p.evaluate(() => Object.values(window.__shotref.doorsOpen('k')).every(x => x === 0)), 'after each frame of the preview the real car is as it was'); await askDoIt(p);
+  await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 300); const d = await askDiff(p, a, await askPic(p)); ok(d < 0.004, (d * 100).toFixed(2) + '% of the picture differs at ' + t); ok(await p.evaluate(() => Object.values(window.__shotref.doorsOpen('k')).some(x => x > 0.9)), 'the door stands open');
+  const px = await p.evaluate(() => { const S = window.__shotref, A = S.shotPixels(3.8, 160); S.shotPixels(1, 160); S.shotPixels(5.5, 160); const B = S.shotPixels(3.8, 160); let n = 0; for (let i = 0; i < A.length; i++) if (A[i] !== B[i]) n++; return n; }); ok(px === 0, 'a frame depends on its time alone: ' + px);
+  await askEsc(p).catch(() => {}); await p.evaluate(() => window.__shotref.setT(0)); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 4.9, 6); await askDoIt(p);
+  const w = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'), i = o.keys.findIndex(k => k.out); return { a: o.keys[i], b: o.keys[i + 1], k: S.shownObj('k', 0).p }; }); ok(w.a && w.b && w.b.t - w.a.t > 0.3 && Math.hypot(w.a.p[0] - w.b.p[0], w.a.p[2] - w.b.p[2]) < 0.002, 'she gets out before she walks: ' + JSON.stringify(w)); const off = Math.hypot(w.a.p[0] - w.k[0], w.a.p[2] - w.k[2]); ok(off > 1 && off < 1.9, 'and starts beside the door: ' + off);
+  /* a file from before: a seat with no vehicle named in it */
+  const old = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'), at = o.acts.find(a => a.at).at; o.keys = []; o.base.p = [1, 0, 3]; o.acts = [{ t: 2, pose: 'sit', at: { p: at.p.slice(), yaw: at.yaw } }]; S.syncScene(); S.changed(true, true); const u = [2.2, 2.46, 4].map(t => { S.applyAll(t); return [...S.shownObj('w', t).p, Math.max(...Object.values(S.doorsOpen('k')))]; }); return { u, at: at.p }; });
+  ok(old.u.every(x => x[3] === 0) && Math.hypot(old.u[1][0] - old.at[0], old.u[1][2] - old.at[2]) < 0.01, 'older files open and move as they did: ' + JSON.stringify(old)); noErrors(p);
+});
+
+/* ---- the tiles' pictures ---- */
+const askTilePic = (p, label) => p.evaluate(async l => { const b = [...document.querySelectorAll('#askOpts .opt')].find(x => x.querySelector('.cap').textContent === l), i = b && b.querySelector('img'); if (!b) return null; if (!i) return { img: false, svg: !!b.querySelector('.pic svg') }; await i.decode(); const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const g = c.getContext('2d'); g.drawImage(i, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0, R = 0, G = 0, B = 0; for (let k = 0; k < d.length; k += 4) if (d[k + 3] > 200) { n++; R += d[k]; G += d[k + 1]; B += d[k + 2]; } return { img: true, src: i.src, full: n / (d.length / 4), rgb: [R / n, G / n, B / n].map(Math.round) }; }, label);
+
+check('ask box: a tile that stands for something in the scene shows that very thing, in its own shape and colours, and what is done to it shows at once; nothing else changes', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects.push(O('k', 'car', 'Car 1', -4, 3, { color: '#2255dd' }), O('c2', 'chair', 'Chair 2', 1, -2.2, { color: '#22aa44' }), O('k3', 'car', 'Car 2', -8, 3, { color: '#2255dd' }), O('v', 'van', 'Bus 1', -12, 3, { color: '#2255dd', opts: { kind: 'bus' } })); }, 'w');
+  const snap = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state, S.history.length, S.history.index, S.T]) + [...document.querySelectorAll('.sel')].length; });
+  const s0 = await snap(); await askPick(p, 'Walk\u2026'); await p.click('#askOpts .more').catch(() => {}); await settle(p, 900);
+  const man = await askTilePic(p, 'Man 1'), car = await askTilePic(p, 'Car 1'), car2 = await askTilePic(p, 'Car 2'), bus = await askTilePic(p, 'Bus 1'), ch = await askTilePic(p, 'Chair 2'), spot = await askTilePic(p, 'A spot I click');
+  ok([man, car, car2, bus, ch].every(x => x && x.img && x.src.startsWith('data:image/png') && x.full > 0.12), 'a picture each: ' + JSON.stringify([man, car, car2, bus, ch].map(x => x && [x.img, x.full]))); ok(spot && !spot.img && spot.svg, 'what is not a thing keeps its drawing: ' + JSON.stringify(spot));
+  ok(car.rgb[2] > car.rgb[0] + 25 && ch.rgb[1] > ch.rgb[0] + 25 && ch.rgb[1] > ch.rgb[2] + 15, 'in their own colours: ' + JSON.stringify([car.rgb, ch.rgb])); ok(car.src === car2.src && car.src !== bus.src, 'two that look the same share a picture, a bus has its own shape');
+  ok(await snap() === s0, 'drawing them changes nothing'); await askEsc(p); await askEsc(p);
+  await p.evaluate(() => { const S = window.__shotref, k = S.state.objects.find(o => o.id === 'k'), m = S.state.objects.find(o => o.id === 'm'); k.color = '#cc2222'; m.opts.body = 'child'; S.syncScene(); S.changed(true, true); }); await settle(p, 400);
+  await askPick(p, 'Walk\u2026'); await p.click('#askOpts .more').catch(() => {}); await settle(p, 900); const red = await askTilePic(p, 'Car 1'), still = await askTilePic(p, 'Car 2'), man2 = await askTilePic(p, 'Man 1'); ok(red.rgb[0] > red.rgb[2] + 25 && still.src === car.src, 'painted red: ' + JSON.stringify(red.rgb)); ok(man2.src !== man.src, 'another build, another picture'); noErrors(p);
+});
+
+check('ask box: the first row keeps what is in the scene (people, vehicles, the rest) apart from Camera, Add, Templates and Shot settings, which never move; a narrow box has them by the search', async ({ open }) => {
+  const p = await askOpen(open), row = () => p.evaluate(() => { const t = l => [...document.querySelectorAll(l)].filter(b => b.offsetParent), x = b => Math.round(b.getBoundingClientRect().x), txt = b => b.querySelector('.cap').textContent; return { things: t('#askOpts .things button').map(txt), tools: t('#askOpts .tools button').map(b => [txt(b), x(b)]), quick: t('#askQuick button').map(b => b.getAttribute('aria-label')), wide: document.querySelector('#askBox').scrollWidth <= document.querySelector('#askBox').clientWidth }; });
+  const fill = (...l) => askLoad(p, (s, o) => { s.objects = l.map(([type, name], i) => o('i' + i, type, name, i * 2 - 6, 0)); }, null), TOOLS = ['Camera\u2026', 'Add\u2026', 'Templates\u2026', 'Shot settings\u2026'];
+  await fill(['chair', 'Chair 1'], ['person', 'Ann'], ['car', 'Car 1'], ['person', 'Bob']); const few = await row();
+  ok(few.things.join() === 'Ann,Bob,Car 1,Chair 1', 'people, vehicles, the rest: ' + few.things); ok(few.tools.map(t => t[0]).join() === TOOLS.join() && !few.quick.length, 'then the tools: ' + JSON.stringify(few));
+  await fill(...Array.from({ length: 14 }, (_, i) => ['box', 'Box ' + i])); const many = await row(); ok(/more$/.test(many.things[many.things.length - 1]) && JSON.stringify(many.tools) === JSON.stringify(few.tools), 'a full scene: More ends the scene items, the tools stay where they were: ' + JSON.stringify(many));
+  await p.click('#askOpts .more'); await settle(p, 200); const open2 = await row(); ok(open2.things.length === 14 && JSON.stringify(open2.tools) === JSON.stringify(few.tools), 'opened: ' + JSON.stringify(open2));
+  await p.focus('#askOpts .things .opt'); await p.keyboard.press('ArrowDown'); ok(await p.evaluate(() => { const b = [...document.querySelectorAll('#askOpts .things .opt')], i = b.indexOf(document.activeElement); return i > 1 && b[i].getBoundingClientRect().x === b[0].getBoundingClientRect().x; }), 'the arrows go down a row'); await askEsc(p);
+  await p.setViewportSize({ width: 1100, height: 640 }); await settle(p, 500); const low = await row(); ok(!low.tools.length && low.quick.join() === TOOLS.join() && low.things.length >= 5 && low.wide, 'a narrow box: ' + JSON.stringify(low));
+  await p.click('#askQuick button >> nth=1'); await settle(p, 250); ok((await askLabels(p)).includes('Man') && !(await row()).quick.length, 'its Add button does what the tile does: ' + (await askLabels(p))); await askEsc(p);
+  await p.setViewportSize({ width: 1440, height: 900 }); await settle(p, 500); ok((await row()).tools.length === 4 && !(await row()).quick.length, 'wide again: tiles again');
+  await fill(); const none = await askLabels(p); ok(none.join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Shot settings\u2026'].join(), 'an empty stage starts with Templates or Add: ' + none); noErrors(p);
+});
+
+check('ask box: a new thing can be dragged to its place before Do it: in the editor, the top view and the camera picture, onto a table, several at once; Escape puts it back', async ({ open }) => {
+  const p = await askOpen(open), made = () => p.evaluate(() => window.__shotref.ask.made()), said = async () => (await p.$$eval('#askSaid .tok', l => l.map(x => x.textContent))).join(' '), snap = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.objects, S.state.camera, S.history && S.history.length]); });
+  const near = (a, b, d = 0.02) => Math.hypot(a[0] - b[0], a[2] - b[2]) < d;
+  const drag = async (dx, dy, end = 'up') => { const a = (await made())[0]; await p.mouse.move(a.x, a.y, { steps: 3 }); await settle(p, 200); const tip = await p.evaluate(() => [document.querySelector('#vp canvas, canvas').style.cursor, document.querySelector('#tip').textContent]); await p.mouse.down(); await p.mouse.move(a.x + dx / 2, a.y + dy / 2, { steps: 3 }); await p.mouse.move(a.x + dx, a.y + dy, { steps: 3 }); await settle(p, 120); const mid = await made(); if (end === 'esc') await p.keyboard.press('Escape'); await p.mouse.up(); await settle(p, 300); return { tip, from: a, mid, to: await made() }; };
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); const s0 = await snap();
+  await askPick(p, 'Add\u2026', 'Chair'); const e = await drag(130, 40); ok(/grab/.test(e.tip[0]) && e.tip[1] === 'Drag it into place', 'the hand and a tip: ' + e.tip);
+  ok(!near(e.from.p, e.mid[0].p, 0.3) && near(e.mid[0].p, e.to[0].p) && Math.abs(e.mid[0].x - e.from.x - 130) < 6 && Math.abs(e.mid[0].y - e.from.y - 40) < 6, 'it stays under the pointer and where it was let go: ' + JSON.stringify(e)); ok(await said() === 'Add a chair here', 'the sentence: ' + await said()); ok(await snap() === s0, 'the project is untouched until Do it');
+  const esc = await drag(-90, 20, 'esc'); ok(near(esc.to[0].p, e.to[0].p) && !near(esc.mid[0].p, e.to[0].p, 0.2) && await said() === 'Add a chair here', 'Escape puts it back: ' + JSON.stringify(esc));
+  await askDoIt(p); const c = await p.evaluate(() => { const o = window.__shotref.state.objects.slice(-1)[0]; return [o.type, o.base.p, window.__shotref.state.objects.length]; }); ok(c[0] === 'chair' && near(c[1], e.to[0].p) && c[2] === 5, 'Do it puts it there: ' + JSON.stringify(c)); await p.keyboard.press('Control+z'); await settle(p, 300); ok(JSON.parse(await snap())[0].length === 4, 'one undo');
+  for (const v of ['top', 'camera']) { await p.evaluate(v => { window.__shotref.setView(v); window.__shotref.select(null); }, v); await settle(p, 400); await askEsc(p).catch(() => {}); await p.evaluate(() => window.__shotref.ask.made()); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Add\u2026', 'Man'); const r = await drag(70, 15); ok(near(r.mid[0].p, r.to[0].p) && !near(r.from.p, r.to[0].p, 0.1) && await said() === 'Add a man here', v + ': ' + JSON.stringify(r)); const cam = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)); ok(cam === JSON.stringify(JSON.parse(s0)[1]), v + ': the camera stays'); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } }
+  await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select(null); }); await settle(p, 400);
+  await askSearch(p, 'add 3 men'); const t0 = await made(); ok(t0.length === 3, 'three: ' + t0.length); const m3 = await drag(60, 30), gap = l => Math.hypot(l[0].p[0] - l[1].p[0], l[0].p[2] - l[1].p[2]); ok(m3.to.length === 3 && m3.to.every((q, i) => near(q.p, m3.mid[i].p) && Math.abs(q.r[1] - t0[i].r[1]) < 0.1) && Math.abs(gap(m3.to) - gap(t0)) < 0.01, 'they move together: ' + JSON.stringify([t0, m3.mid, m3.to]));
+  while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); }
+  const k = await p.evaluate(() => { const S = window.__shotref, L = S.ask.at(['add', 'chair', 'at:0,0,0.75']).done.steps; S.ask.step({ ...L[0], type: 'ball' }); return S.state.objects.slice(-1)[0].base.p; }); ok(k[1] > 0.6, 'what was dropped on the table stays on it: ' + k); noErrors(p);
+});
+
+check('ask box: an empty stage offers templates, each with its own picture; one is seen as it will open, before Do it, and Cancel leaves everything as it was; later they keep their own tile and Undo brings the scene back', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, s => { s.objects = []; }, null);
+  const cam = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.objects.length, S.state.settings, S.state.camera]); }), hint = () => p.evaluate(() => getComputedStyle(document.querySelector('#emptyHint')).display);
+  const ed = () => p.evaluate(() => { return window.__shotref.edView().p.map(v => +v.toFixed(2)).join(); });
+  ok((await askLabels(p)).join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Shot settings\u2026'].join(), 'the first row: ' + await askLabels(p)); const s0 = await cam(), e0 = await ed(); ok(await hint() === 'block', 'the empty stage says what to do');
+  await askPick(p, 'Templates\u2026'); await p.waitForFunction(() => { const l = [...document.querySelectorAll('#askOpts .opt')]; return l.length > 4 && l.every(b => b.querySelector('img')); }, null, { timeout: 15000 });
+  const pics = await p.$$eval('#askOpts .opt img', l => l.map(i => i.src)); ok(pics.every(s => s.startsWith('data:image/')) && new Set(pics).size === pics.length, 'every template has a picture of its own'); ok(await p.evaluate(() => { const l = document.querySelector('#askOpts'); return l.scrollWidth <= l.clientWidth; }), 'the pictures fit the box'); ok(await cam() === s0, 'making them changes nothing');
+  await askPick(p, 'Conversation'); const g = await askGhost(p); ok(g.play && g.play.on && g.play.t1 > 4, 'the template plays: ' + JSON.stringify(g.play)); ok(await cam() === s0 && await hint() === 'none', 'only a preview, and no word about an empty stage');
+  await p.mouse.move(5, 5); await askHeldAt(p, 2.4); const a = await askPic(p), e1 = await ed(); await askEsc(p); ok(await cam() === s0 && await ed() === e0 && await hint() === 'block', 'Cancel: all as it was, the view too: ' + await ed() + ' / ' + e0);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Templates\u2026', 'Conversation'); await askDoIt(p); await settle(p, 500); const made = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').length); ok(made === 2, 'Do it opens it: ' + made + ' people');
+  ok(await ed() === e1 && e1 !== e0, 'seen from where it opens: ' + await ed() + ' / ' + e1); await p.evaluate(() => window.__shotref.setT(2.4)); const d = await askDiff(p, a, await askPic(p)); ok(d < 0.01, 'the preview picture is what opened: ' + (d * 100).toFixed(2) + '%');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300); const was = await cam(); await askPick(p, 'Templates\u2026', 'Enter and sit'); ok((await p.textContent('#askSaid')).startsWith('Replace this scene with'), 'it says that it replaces the scene'); await askDoIt(p); ok(!(await p.isVisible('#mConfirm')) && await cam() !== was, 'no second question'); await p.click('#toast .tact'); await settle(p, 400); ok(await cam() === was, 'Undo brings the scene back');
+  noErrors(p);
+});
+
+/* each template, through each of its shots: is the person or thing it is about in the picture, with nothing in the way? */
+const templateLook = (p, kind, swap) => p.evaluate(async ([kind, swap]) => {
+  const S = window.__shotref, sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = a => { const l = Math.hypot(...a); return a.map(v => v / l); };
+  S.loadStarter(kind); const st = S.state, seen = JSON.stringify(st.objects), people = st.objects.filter(o => o.type === 'person' && !(o.opts.pose === 'drive')), main = kind === 't-car' ? st.objects.find(o => o.type === 'car') : kind === 't-product' ? st.objects.find(o => o.name === 'Bottle') : people[people.length > 1 ? 1 : 0] || people[0];
+  if (swap && main.type === 'person') { main.opts.body = swap.body; main.opts.height = swap.height; S.changed(true, true); }
+  await new Promise(r => setTimeout(r, 60)); const out = [], shots = st.shots ? st.shots.map(s => s.id) : [null];
+  for (const id of shots) { if (id) S.switchShot(id); const who = id && id === shots[2] ? people[0] : main, end = st.settings.duration - 0.05;
+    for (let i = 0; i <= 8; i++) { const t = end * i / 8; S.setT(t); S.applyAll(t); const c = S.evalCam(t), m = S.midOf(who.id).map((v, j) => j === 1 && kind === 't-push' ? v + 0.35 : v) /* (a close-up: the face) */, f = unit(sub(c.tg, c.p)), r = unit(cross(f, [0, 1, 0])), u = cross(r, f), d = sub(m, c.p), z = dot(d, f), k = c.f / 18;
+      const hit = S.clearLine(c.p, m, st.objects.filter(o => o.id !== who.id && o.parent !== who.id && !(kind === 't-out' && o.type === 'car') && !o.grp).map(o => o.id)); out.push({ shot: shots.indexOf(id), t: +t.toFixed(1), x: dot(d, r) / z * k, y: dot(d, u) / z * k * 16 / 9, z, low: c.p[1], hit: hit ? S.state.objects.find(o => o.id === hit.id).name : null }); } }
+  const back = S.normalize(JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} })));
+  return { out, n: st.objects.length, dur: st.settings.duration, shots: shots.length, same: !!back && JSON.stringify((back.state || back).objects || []).length > 0, seen: seen.length };
+}, [kind, swap]);
+const TEMPLATE_KINDS = ['t-walk', 't-behind', 't-side', 't-push', 't-orbit', 't-talk', 't-sit', 't-car', 't-product', 't-reveal', 't-out'];
+check('templates: the box offers all eleven, then the plain layouts; each opens as a finished shot, with who or what it is about in the picture from start to end and nothing in the way', async ({ open }) => {
+  const p = await open(); const kinds = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); return S.ask.at(['sets']).options.map(o => o.picks[1]); });
+  ok(kinds.join() === [...TEMPLATE_KINDS, 'walktalk', 'cafe', 'street'].map(k => 'set:' + k).join(), 'the templates: ' + kinds);
+  for (const k of TEMPLATE_KINDS) { const r = await templateLook(p, k); ok(r.shots === (k === 't-talk' ? 3 : 1) && r.dur >= 5 && r.dur <= 8 && r.same, k + ': its shots and length: ' + JSON.stringify([r.shots, r.dur]));
+    const bad = r.out.filter(q => q.z < 0.3 || Math.abs(q.x) > 0.95 || Math.abs(q.y) > 1 || q.low < 0.2 || q.hit); ok(!bad.length, k + ' loses its subject: ' + JSON.stringify(bad.slice(0, 3))); }
+  noErrors(p);
+});
+check('templates: at the Café table both people sit, each on their own chair, facing each other; nobody stands up through it', async ({ open }) => {
+  const p = await open(); const r = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setT(1); S.applyAll(1); const chairs = S.state.objects.filter(o => o.type === 'chair'); return S.state.objects.filter(o => o.type === 'person').map(o => { const c = chairs.find(c => c.id === o.opts.seated), m = S.midOf(o.id); return { pose: S.poseAt(o, 1), chair: c && c.id, off: c && Math.hypot(m[0] - c.base.p[0], m[2] - c.base.p[2]), y: m[1], free: !!o.opts.free, looks: o.opts.lookAt, id: o.id }; }); });
+  ok(r.length === 2 && r.every(q => q.pose === 'sit' && q.chair && q.off < 0.3 && q.y < 1.1 && !q.free) && r[0].chair !== r[1].chair && r[0].looks === r[1].id && r[1].looks === r[0].id, 'the two at the table: ' + JSON.stringify(r)); noErrors(p);
+});
+check('templates: the Start window shows every card without scrolling, down to a 1100 x 700 window, first run too', async ({ freshContext }) => {
+  for (const firstLaunch of [true, false]) { const fc = await freshContext({ viewport: { width: 1100, height: 700 }, firstLaunch }), p = await fc.open(); if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
+    const r = await p.evaluate(() => { const d = document.querySelector('#mStart .dlg'), g = document.querySelector('#startGrid'); return { over: Math.max(d.scrollHeight - d.clientHeight, g.scrollHeight - g.clientHeight), cut: [...document.querySelectorAll('#startGrid .card b')].filter(b => b.offsetHeight > 24 || b.scrollWidth > b.clientWidth).map(b => b.textContent), n: document.querySelectorAll('#startGrid .card').length }; }); ok(r.over <= 0 && !r.cut.length && r.n === 16, (firstLaunch ? 'first run' : 'File > New') + ': ' + JSON.stringify(r)); noErrors(p); }
+});
+check('templates: another person keeps the framing (a tall man, a child), and the undo takes the template away again', async ({ open }) => {
+  const p = await open(); for (const k of ['t-walk', 't-behind', 't-side', 't-orbit', 't-sit', 't-out']) for (const b of [{ body: 'man', height: 1.95 }, { body: 'child', height: 1.2 }]) { const r = await templateLook(p, k, b), bad = r.out.filter(q => Math.abs(q.x) > 0.95 || Math.abs(q.y) > 1.02); ok(!bad.length, k + ' with a ' + b.body + ': ' + JSON.stringify(bad.slice(0, 2))); }
+  const before = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('marks'); const a = JSON.stringify(S.state.objects.map(o => o.id)); S.loadStarter('t-product'); return a; }); await p.keyboard.press('Control+z'); await settle(p, 300); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state.objects.map(o => o.id))) === before, 'undo brings the old scene back');
+  noErrors(p);
+});
+check('templates: getting out of the car opens the door, they end up on the pavement, and the one who sits ends up on the sofa', async ({ open }) => {
+  const p = await open(); const r = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-out'); const q = S.state.objects.find(o => o.type === 'person' && o.acts), car = S.state.objects.find(o => o.opts.kind === 'suv'), door = t => { S.setT(t); S.applyAll(t); return S.doorsOpen(car.id)['1']; }, d0 = door(0.5), d1 = door(1.9), p0 = S.midOf(q.id); S.setT(7.5); S.applyAll(7.5); const p1 = S.midOf(q.id), pose = S.poseAt(q, 7.5);
+    S.loadStarter('t-sit'); const w = S.state.objects.find(o => o.type === 'person'), sofa = S.state.objects.find(o => o.type === 'sofa'); S.setT(7.5); S.applyAll(7.5); const m = S.midOf(w.id); return { d0, d1, p0, p1, pose, sit: S.poseAt(w, 7.5), off: Math.hypot(m[0] - sofa.base.p[0], m[2] - sofa.base.p[2]), y: m[1] }; });
+  ok(!r.d0 && r.d1 > 0.2, 'the door opens: ' + JSON.stringify([r.d0, r.d1])); ok(r.p1[0] > 3 && r.p1[2] > 3, 'they walk off along the pavement: ' + r.p1); ok(r.sit === 'sit' && r.off < 0.4 && r.y < 1.1, 'on the sofa: ' + JSON.stringify([r.sit, r.off, r.y])); noErrors(p);
+});
+
+check('ask box: an imported model has its own picture, the drawing stays while it is being read, and a big scene gets its pictures a few at a time', async ({ open }) => {
+  const p = await askOpen(open); await p.setInputFiles('#fModel', path.join(__dirname, 'fixtures', 'chair.glb')); await settle(p, 900); const bx = await p.locator('#viewport, #vp').first().boundingBox(); await p.mouse.click(bx.x + bx.width * 0.55, bx.y + bx.height * 0.5); await settle(p, 500); if (await p.evaluate(() => window.__shotref.state.objects.some(o => o.type === 'model') ? 0 : 1)) ok(false, 'test setup: no model placed');
+  const id = await p.evaluate(() => window.__shotref.state.objects.find(o => o.type === 'model').id), a = await p.evaluate(i => { const r = window.__shotref.ask.pics.for([i], 500); return [r.wait, (r.got.get(i) || '').slice(0, 15)]; }, id); ok(a[0] === 0 && a[1] === 'data:image/png;', 'the model has a picture: ' + a);
+  const b = await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i); S.assets.again = { ...S.assets[o.asset] }; S.state.objects.push({ ...JSON.parse(JSON.stringify(o)), id: 'two', asset: 'again' }); S.syncScene(); const r = S.ask.pics.for(['two'], 500); return [r.wait, r.got.has('two')]; }, id); ok(b[0] > 0 && !b[1], 'while it is being read there is none yet, and it is asked for again: ' + b); await settle(p, 600); ok(await p.evaluate(() => window.__shotref.ask.pics.for(['two'], 500).got.has('two')), 'and once it is read it has one');
+  const big = await p.evaluate(async () => { const S = window.__shotref, n = 80; for (let i = 0; i < n; i++) S.state.objects.push({ id: 'x' + i, type: 'box', name: 'B' + i, color: '#' + (0x202020 + i * 0x010203).toString(16), base: { p: [i, 0, -9], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }); S.syncScene(); const ids = S.state.objects.map(o => o.id), f = S.ask.pics.for(ids, 4), first = f.got.size; let k = 1, r = f; while (r.wait && k < 400) { await new Promise(q => setTimeout(q, 5)); r = S.ask.pics.for(ids, 4); k++; } const t = performance.now(); S.ask.pics.for(ids, 4); return { first, all: r.got.size, n: ids.length, k, warm: performance.now() - t }; });
+  ok(big.first < big.n / 2 && big.all >= big.n - 1 && big.k > 3 && big.warm < 60, 'a few at a time, then from memory: ' + JSON.stringify(big)); noErrors(p);
+});
+
+/* ---- the camera, the picture and the box (the fixes of 2026-12-20) ---- */
+const askToast = p => p.evaluate(() => { const t = document.querySelector('#toast'), b = [...t.querySelectorAll('.tact')]; return { on: t.classList.contains('show'), kind: ['warn', 'ok', 'bad'].find(k => t.classList.contains(k)) || '', text: [...t.childNodes].filter(n => !b.includes(n) && !(n.querySelector && n.querySelector('.tact'))).map(n => n.textContent).join(''), acts: b.map(x => x.textContent) }; });
+const askAct = async (p, label) => { await p.locator('#toast .tact', { hasText: label }).click(); await settle(p, 350); };
+const canvasAt = async (p, x, y, z) => { const r = await p.evaluate(([x, y, z]) => window.__shotref.project(x, y, z), [x, y, z]); return Array.isArray(r) ? r : [r.x, r.y]; };
+const walksOut = p => p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.id === 'w'); S.setKey(w.keys, 1, { p: [1, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }); S.setKey(w.keys, 5, { p: [14, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }); S.changed(true, true); S.setT(0); });
+
+check('ask box: a camera move that loses the person says when, before and after Do it, and keeps them in view with one click', async ({ open }) => {
+  const p = await askOpen(open); await walksOut(p); await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 250);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await askPick(p, 'Camera\u2026', 'Move\u2026', 'Dolly in'); await settle(p, 300);
+  const said = await p.textContent('#askSay'); ok(/(Woman|Man) 1 leaves the picture at [\d.]+ s/.test(said), 'the preview says it: ' + said); await askDoIt(p);
+  const t = await askToast(p), who = /(\w+ 1) leaves the picture/.exec(t.text); ok(who && t.kind === 'warn' && t.acts.join() === 'Keep ' + who[1] + ' in view,Undo', JSON.stringify(t));
+  const n = await p.evaluate(() => window.__shotref.history.at); await askAct(p, 'Keep'); const o = await p.evaluate(() => [window.__shotref.state.camera.follow, window.__shotref.history.at]); ok(o[1] === n + 1, 'keeping them in view is one undo step: ' + JSON.stringify(o)); ok(!/leaves/.test((await askToast(p)).text), (await askToast(p)).text);
+  /* nobody in the picture to begin with: nothing to say */
+  const q = await askOpen(open); await q.evaluate(() => { const S = window.__shotref; S.state.camera.base.tg = [0, 1, 60]; S.changed(true, true); S.select(null); }); await settle(q, 250); await askPick(q, 'Camera\u2026', 'Move\u2026', 'Dolly in'); ok(!/leaves/.test(await q.textContent('#askSay')), await q.textContent('#askSay')); noErrors(p); noErrors(q);
+});
+
+check('ask box: A spot I click ends in the same preview as every walk, changes nothing before Do it, and starts after what she does already', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 0, 2); await askDoIt(p);
+  const snap = () => p.evaluate(() => JSON.stringify([window.__shotref.state, window.__shotref.history.at])), a = await snap();
+  await askPick(p, 'Run\u2026', 'A spot I click'); ok(await p.evaluate(() => window.__shotref.tour.pathMode()), 'it waits for the click'); ok(/where Woman 1 should run to/.test(await p.textContent('#modeBar').catch(() => p.textContent('body'))), 'and says for what');
+  await p.keyboard.press('Escape'); await settle(p, 250); ok(await snap() === a && !(await p.evaluate(() => window.__shotref.tour.pathMode())), 'Esc calls it off'); ok(/Run/i.test(await p.textContent('#askSaid')), 'and the sentence stands where it was: ' + await p.textContent('#askSaid'));
+  await askPick(p, 'A spot I click'); const c = await canvasAt(p, 4, 0, 3); await p.mouse.dblclick(c[0], c[1]); await settle(p, 500);
+  ok(await snap() === a, 'the click changed the project'); ok(await p.isVisible('[data-role=ask-do]') && await p.isVisible('#askStrip'), 'no preview with the time strip'); const t = await p.$$eval('#askFoot .num input', l => l.map(x => +x.value)); ok(t[0] >= 2, 'it starts after the first walk: ' + t);
+  await askDoIt(p); const w = await askWords(p); ok(w.some(l => /walks to Table 1/.test(l)) && w.some(l => /runs/.test(l)), 'both are there: ' + w.join(' | '));
+  const e = await p.evaluate(() => window.__shotref.evalObj(window.__shotref.state.objects.find(o => o.id === 'w'), 6).p); ok(Math.hypot(e[0] - 4, e[2] - 3) < 0.8, 'she ends where the click was: ' + e);
+  const r = await p.evaluate(() => { const S = window.__shotref, n = S.normalize(JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.state, assets: {} }))); return JSON.stringify((n.state || n).objects.find(o => o.id === 'w').opts.goals); }); ok(/"spot"/.test(r), 'the clicked spot survives saving: ' + r); noErrors(p);
+});
+
+check('camera view: a plain drag that begins on the selected item says the camera moved, offers Undo and how to move the item', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); S.select('t', 'single'); }); await settle(p, 400);
+  ok(/Shift-drag: move it/.test(await p.textContent('#hud')), 'the hint shows with the box open: ' + await p.textContent('#hud'));
+  const a = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)), c = await canvasAt(p, 0, 0.72, 0); await p.mouse.move(c[0], c[1]); await p.mouse.down(); await p.mouse.move(c[0] + 60, c[1] + 10, { steps: 4 }); await p.mouse.up(); await settle(p, 350);
+  const t = await askToast(p); ok(/^Camera moved\. To move Table 1 instead, hold Shift and drag\.$/.test(t.text.trim()) && t.acts.join() === 'Undo', JSON.stringify(t)); await askAct(p, 'Undo'); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)) === a, 'Undo puts the camera back');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await p.mouse.move(c[0], c[1]); await p.mouse.down(); await p.mouse.move(c[0] + 60, c[1], { steps: 4 }); await p.mouse.up(); await settle(p, 300); ok(!/hold Shift/.test((await askToast(p)).text) || !(await askToast(p)).on, 'nothing is said when nothing was selected'); noErrors(p);
+});
+
+check('placing: a new item clicked on a table top lands on it, a person on a chair sits down, and the floor is still the floor', async ({ open }) => {
+  const p = await askOpen(open); const last = () => p.evaluate(() => { const o = window.__shotref.state.objects.slice(-1)[0]; return { type: o.type, p: o.base.p, pose: o.opts.pose }; });
+  const put = async (type, at) => { await p.evaluate(t => { const S = window.__shotref; S.goStep('build'); if (t !== 'person') S.addObject(t, null, true); }, type); if (type === 'person') await p.click('#addArea .tile[data-body=man]'); await settle(p, 150); const c = await canvasAt(p, ...at); await p.mouse.move(c[0] + 3, c[1]); await p.mouse.move(c[0], c[1]); await settle(p, 100); await p.mouse.click(c[0], c[1]); await settle(p, 400); return last(); };
+  const b = await put('box', [0, 0.75, 0]); ok(b.type === 'box' && b.p[1] > 0.5 && Math.hypot(b.p[0], b.p[2]) < 0.5, 'on the table top: ' + JSON.stringify(b));
+  const f = await put('box', [2, 0, 3]); ok(f.p[1] < 0.6 && Math.hypot(f.p[0] - 2, f.p[2] - 3) < 0.6, 'on the floor: ' + JSON.stringify(f));
+  const s = await put('person', [0, 0.46, -2.1]); ok(s.type === 'person' && /^sit/.test(s.pose) && Math.hypot(s.p[0], s.p[2] + 2.2) < 0.6, 'on the chair: ' + JSON.stringify(s));
+  const u = await put('person', [0.6, 0.75, 0.15]); ok(u.p[1] > 0.5, 'a person put on the table stands on it: ' + JSON.stringify(u)); noErrors(p);
+});
+
+check('ask box: in the camera view the picture always ends above the box, More open and in a small window too; from the editor it grows while a camera move plays and goes back', async ({ open }) => {
+  for (const viewport of [{ width: 1100, height: 700 }, { width: 1440, height: 900 }]) {
+    const p = await askOpen(open); await p.setViewportSize(viewport); await settle(p, 300);
+    const geo = () => p.evaluate(() => { const r = s => { const b = document.querySelector(s).getBoundingClientRect(); return { t: b.top, b: b.bottom, w: b.width, h: b.height }; }; return { cam: r('#camFrame'), pip: r('#pipFrame'), box: r('#askBox') }; });
+    const pip0 = (await geo()).pip; await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askSearch(p, 'dolly in'); await settle(p, 350);
+    const g = await geo(); ok(g.pip.w > pip0.w * 1.2 && g.pip.b <= g.box.t + 1, 'enlarged and clear of the box: ' + JSON.stringify([pip0, g])); await askEsc(p); await settle(p, 500); const back = (await geo()).pip; ok(Math.abs(back.w - pip0.w) < 1 && Math.abs(back.t - pip0.t) < 1, 'back to its own size: ' + JSON.stringify([pip0, back]));
+    await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300);
+    for (const path of [[], ['Move\u2026']]) { await askPick(p, ...path); if (await p.isVisible('#askOpts .more')) await p.click('#askOpts .more'); await settle(p, 300); const q = await geo(); ok(q.cam.b <= q.box.t + 1 && q.cam.h > 160, viewport.width + ' ' + path + ': ' + JSON.stringify(q)); }
+    noErrors(p);
+  }
+});
+
+check('selecting something never moves the play buttons, with the tracks open', async ({ open }) => {
+  const p = await askOpen(open); if (!(await p.evaluate(() => window.__shotref.tour.tracksOpen()))) await p.click('#bTracks'); await walksOut(p); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
+  const y = () => p.evaluate(() => document.querySelector('#bPlay').getBoundingClientRect().top), a = await y(), all = []; for (const id of ['t', 'w', 'm', 'camera', null]) { await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 200); all.push(await y()); }
+  ok(all.every(v => Math.abs(v - a) < 0.5), 'they moved: ' + a + ' / ' + all); noErrors(p);
+});
+
+check('ask box: a choice that is already so says that, without an Undo that would take back something else', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select(null)); await askSearch(p, 'handheld'); await askDoIt(p); const t = await askToast(p); ok(t.acts.join() === 'Undo', JSON.stringify(t)); const n = await p.evaluate(() => window.__shotref.history.at);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await askSearch(p, 'handheld'); await askDoIt(p); const u = await askToast(p); ok(u.text.trim() === 'The camera is already handheld.' && !u.acts.length, JSON.stringify(u)); ok(await p.evaluate(() => window.__shotref.history.at) === n, 'no step was made'); noErrors(p);
+});
+
+check('templates: while one is previewed the wheel, Alt and the wheel, a drag and the keys leave the shot as it was', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await openFile(p, 'ask.shotref', JSON.stringify(askScene())); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); S.select('t', 'single'); }); await settle(p, 250);
+  const snap = () => p.evaluate(() => JSON.stringify([window.__shotref.state, window.__shotref.history.at])), a = await snap();
+  await askSearch(p, 'walk to camera'); await settle(p, 400);
+  ok(await p.isVisible('[data-role=ask-do]'), 'no template preview'); const b = await p.evaluate(() => { const r = document.querySelector('#camFrame').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  const s0 = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera));
+  await p.mouse.move(b[0], b[1]); await p.mouse.wheel(0, 240); await settle(p, 250); await p.keyboard.down('Alt'); await p.mouse.wheel(0, 240); await p.keyboard.up('Alt'); await settle(p, 250); await p.mouse.down(); await p.mouse.move(b[0] + 90, b[1] + 20, { steps: 4 }); await p.mouse.up(); await settle(p, 250);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur()); await p.keyboard.down('w'); await settle(p, 250); await p.keyboard.up('w'); await settle(p, 250);
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)) === s0, 'the camera of the shot changed'); await askEsc(p); await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 200); const z = JSON.parse(await snap()), o = JSON.parse(a); ok(JSON.stringify(z) === JSON.stringify(o), 'the project changed'); noErrors(p);
+});
+
+check('ask box: two handles close together stay apart, with one label for both, and the marker line has a dark edge', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 60; S.changed(true, true); }); await settle(p, 200); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 30, 31); await settle(p, 200);
+  const g = await p.$$eval('#askStrip .grip', l => l.map(x => { const b = x.getBoundingClientRect(); return [b.left, b.right, b.top + b.height / 2, getComputedStyle(x.querySelector('span')).display, x.dataset.g]; }).sort((x, y) => x[0] - y[0])); ok(g.length === 2 && g[0][1] <= g[1][0] + 1 && g.every(x => x[1] - x[0] >= 14), 'they overlap: ' + JSON.stringify(g));
+  ok(g.every(x => x[3] === 'none') && await p.textContent('#askStrip .both') === '30 to 31 s', 'one label'); const boxes = await p.$$eval('#askStrip .both, #askStrip .end', l => l.filter(x => x.offsetWidth && x.textContent).map(x => { const b = x.getBoundingClientRect(); return [b.left, b.right]; }).sort((a, b) => a[0] - b[0])); ok(boxes.every((b, i) => !i || b[0] >= boxes[i - 1][1]), 'labels overlap: ' + JSON.stringify(boxes));
+  for (const [i, j] of [[0, 'a'], [1, 'b']]) ok(await p.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('.grip').dataset.g, [(g[i][0] + g[i][1]) / 2, g[i][2]]) === j, 'the press on ' + j + ' takes the other');
+  ok(/rgb/.test(await p.$eval('#askStrip .now', x => getComputedStyle(x).boxShadow)), 'no edge on the marker line'); noErrors(p);
+});
+
+check('night: people on the street can be read while it stays night, the street lamps light the pavement, and the other looks keep their light', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('street'); }); await settle(p, 500);
+  const light = env => p.evaluate(async e => { const S = window.__shotref; S.pickEnv(e); await new Promise(r => setTimeout(r, 300)); const s = S.state.settings, l = S.lights(); return { set: [s.sunInt, s.ambInt], l: [l.sun, l.amb], lamps: l.lamps }; }, env);
+  const lum = () => p.evaluate(() => { const S = window.__shotref, a = S.shotPixels(0, 320), d = a.data || a; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * 0.21 + d[i + 1] * 0.72 + d[i + 2] * 0.07; return s / (d.length / 4); });
+  const d = await light('day'); ok(d.lamps === 0 && Math.abs(d.l[0] - 2.5168) < 1e-6 && Math.abs(d.l[1] - 0.924) < 1e-6, 'day changed (the numbers of 1.16.0): ' + JSON.stringify(d));
+  const n = await light('night'), lit = await lum(); ok(n.lamps > 0 && n.lamps <= 6 && n.l[1] > n.set[1] + 0.5, 'night: ' + JSON.stringify(n)); ok(lit > 30, 'the lit street: ' + lit.toFixed(1));
+  await p.evaluate(() => window.__shotref.loadStarter('cafe')); await settle(p, 500); await light('day'); const ld = await lum(); const c = await light('night'), ln = await lum(); ok(c.lamps === 0 && ln > 12 && ln < ld * 0.5, 'away from lamps it reads and is still night: ' + ln.toFixed(1) + ' against day ' + ld.toFixed(1)); noErrors(p);
+});
+
+check('templates: the first guide after a template is watch it, change it in the box, export it: each has Next, and it ends on the Words tab', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await settle(p, 500); await p.locator('#startGrid .card', { hasText: 'Walk to camera' }).click(); await settle(p, 900);
+  let g = await tourBits(p); const a = await p.evaluate(() => JSON.stringify(window.__shotref.state)); ok(g.id === 'g-play' && g.next && g.count === '1 of 3', JSON.stringify(g)); ok(await framed(p, '#bPlay'), 'not at Play');
+  await p.click('#tourNext'); await settle(p, 600); g = await tourBits(p); ok(g.id === 'g-box' && g.next && await p.isVisible('#askBox') && await framed(p, '#askBox'), 'not at the box: ' + JSON.stringify(g));
+  await p.click('#tourNext'); await settle(p, 600); g = await tourBits(p); ok(g.id === 'g-export' && g.next && await p.textContent('#tourNext') === 'Finish' && await framed(p, '#bExport'), JSON.stringify(g)); await p.click('#tourNext'); await settle(p, 400);
+  ok(await p.evaluate(() => !window.__shotref.tour.active() && window.__shotref.getPref('rightTab') === 'words') && await p.isVisible('#askWords, #words, .wl'), 'it ends on Words'); ok(!/first reference clip/.test((await askToast(p)).on ? (await askToast(p)).text : ''), 'it says a clip was made'); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === a, 'the guide changed the shot');
+  const q = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(q, 'mStart'); await settle(q, 500); await q.locator('#startGrid .card', { hasText: 'Orbit' }).click(); await settle(q, 900); await q.click('#tourEnd'); await settle(q, 300); ok(await q.evaluate(() => window.__shotref.getPref('rightTab')) === 'words', 'Skip ends on Words too'); noPageErrors(p); noPageErrors(q);
+});
+
+/* ---- UX audit 2026-12-20: where somebody is, what they are doing, and until when (getting in and out, seats, times) ---- */
+/* one person and one vehicle: she sits in it (at 1 s, or for the whole shot), then walks `far` metres off between t0 and t1. Every frame at 48 a second:
+   low: the lowest her hips come (in her heights) once her feet are on the ground; jump: the furthest she moves in one frame */
+const askLeaves = (p, a) => p.evaluate(a => {
+  const S = window.__shotref, it = (id, type, x, z, opts, keys = []) => ({ id, type, name: id, base: { p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }, keys, opts, visible: true }), K = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1] });
+  const N = S.normalize({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 12, fps: 24 }, camera: { base: { p: [3, 2, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [it('w', 'person', 4, 3, { body: 'woman', pose: 'stand', height: 1.7 }), it('k', a.type, 0, 0, { cockpit: 1, ...a.opts }, a.moves ? [K(0, -6), K(4, 6)] : [])] }, assets: {} });
+  const fresh = () => { S.state.objects = JSON.parse(JSON.stringify(N.state.objects)); Object.assign(S.state.settings, N.state.settings); S.syncScene(); S.changed(true, true); S.setT(0); }, W = () => S.state.objects.find(o => o.id === 'w');
+  const go = spot => [S.ask.step({ op: 'sit', id: 'w', on: 'k', t: a.whole ? null : 1 }), S.ask.step({ op: 'walk', id: 'w', spot, t0: a.t0, t1: a.t1 })];
+  fresh(); go([9, 9]); const e = W().keys.find(k => k.out).p, sd = e[0] < 0 ? -1 : 1; fresh(); const did = go([e[0] + sd * a.far, e[2] + a.far]);
+  let low = [9], jump = [0], prev = null, down = false;
+  for (let f = Math.round((a.t0 - 0.2) * 48); f <= Math.round((a.t1 + 1) * 48); f++) {
+    const t = f / 48; S.applyAll(t); const y = S.joints('w').pelvis[1], q = S.shownObj('w', t).p; if (t > a.t0 && q[1] < 0.005) down = true;
+    if (down && y / 1.7 < low[0]) low = [y / 1.7, t]; if (prev) { const d = Math.hypot(q[0] - prev[0], q[2] - prev[2], y - prev[1]); if (d > jump[0]) jump = [d, t]; } prev = [q[0], y, q[2]];
+  }
+  return { did, low, jump, wait: W().keys.filter(k => Math.hypot(k.p[0] - e[0], k.p[2] - e[2]) < 0.002).map(k => k.t) };
+}, { far: 0.9, opts: {}, ...a });
+
+check('getting out: once her feet are on the ground her hips never drop and nothing jumps, out of a car, an SUV, a truck, a bus and off bikes, with a short time and a long one; the Get out of the car template too', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const tpl = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-out'); const w = S.state.objects.find(o => o.type === 'person' && o.acts), H = w.opts.height || 1.75; let low = [9], jump = [0], prev = null; for (let f = 40; f <= 200; f++) { const t = f / 48; S.applyAll(t); const y = S.joints(w.id).pelvis[1], q = S.shownObj(w.id, t).p; if (t > 2.2 && y / H < low[0]) low = [y / H, t]; if (prev) { const d = Math.hypot(q[0] - prev[0], q[2] - prev[2], y - prev[1]); if (d > jump[0]) jump = [d, t]; } prev = [q[0], y, q[2]]; } return { low, jump }; });
+  ok(tpl.low[0] > 0.45 && tpl.jump[0] < 0.08, 'the template: she sinks or jumps: ' + JSON.stringify(tpl));
+  for (const [name, o] of [['car', { type: 'car' }], ['SUV', { type: 'car', opts: { kind: 'suv' } }], ['truck', { type: 'van', opts: { kind: 'truck' } }], ['bus', { type: 'van', opts: { kind: 'bus' } }], ['bicycle', { type: 'bicycle' }], ['motorbike', { type: 'motorbike' }], ['moving car', { type: 'car', moves: true }]]) {
+    for (const [way, t] of [['short', { t0: 5, t1: 6.2 }], ['long', { t0: 5, t1: 10 }], ['in it all shot, short', { whole: true, t0: 5, t1: 6.2 }], ['in it all shot, long', { whole: true, t0: 5, t1: 10, far: 2.5 }]]) {
+      const r = await askLeaves(p, { ...o, ...t }), w = name + ', ' + way + ': ';
+      ok(r.did.every(x => x === true), w + r.did); ok(r.low[0] > 0.44, w + 'her hips drop to ' + r.low[0].toFixed(2) + ' of her height at ' + r.low[1].toFixed(2) + ' s');
+      ok(r.jump[0] < (name === 'bus' ? 0.45 : 0.2), w + 'she jumps ' + r.jump[0].toFixed(2) + ' m in a frame at ' + r.jump[1].toFixed(2) + ' s');
+    }
+  }
+  noErrors(p);
+});
+
+check('getting out: a wave part way through does not cut it short: she finishes getting out, then waves, and the door shuts when she is out', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('t-out'); const w = S.state.objects.find(o => o.type === 'person' && o.acts), car = w.acts[0].at.on, did = S.ask.step({ op: 'pose', id: w.id, pose: 'wave', t: 1.5 }); let jump = [0], prev = null; const at = {};
+    for (let f = 24; f <= 72; f++) { const t = f / 24; S.applyAll(t); const q = S.shownObj(w.id, t).p, d = Math.max(...Object.values(S.doorsOpen(car))); if (prev) { const x = Math.hypot(q[0] - prev[0], q[1] - prev[1], q[2] - prev[2]); if (x > jump[0]) jump = [x, f]; } prev = q; at[f] = { p: q, door: d, hand: S.joints(w.id).rHand[1] }; }
+    return { did, jump, a: at[36], b: at[44], c: at[72], acts: S.state.objects.find(o => o.id === w.id).acts.map(a => a.pose) };
+  });
+  ok(r.did === true && r.acts.join() === 'sit,walk,walk+wave', 'the wave is added: ' + JSON.stringify([r.did, r.acts])); ok(r.jump[0] < 0.15, 'she jumps ' + r.jump[0].toFixed(2) + ' m at frame ' + r.jump[1]);
+  ok(r.a.door > 0.9 && r.b.door > 0.9 && r.a.p[1] > 0.15 && r.b.p[1] < r.a.p[1], 'at 1.5 s she is still getting out, the door open: ' + JSON.stringify([r.a, r.b])); ok(r.c.door === 0 && r.c.hand > 1.3, 'out, the door shut, waving: ' + JSON.stringify(r.c)); noErrors(p);
+});
+
+const askSay = p => p.$eval('#askSay', e => e.textContent), askLonger = p => p.$eval('[data-role=ask-longer]', e => (e.isConnected && e.offsetParent ? e.textContent : null)).catch(() => null);
+/* the furthest somebody moves in one frame (48 a second) over the whole shot, and their lines in Words as [t0, t1, text] */
+const askHop = (p, id) => p.evaluate(id => { const S = window.__shotref; let m = [0], prev = null; for (let f = 0; f <= (S.state.settings.duration - 0.1) * 48; f++) { const t = f / 48; S.applyAll(t); const q = S.shownObj(id, t).p; if (prev) { const d = Math.hypot(q[0] - prev[0], q[1] - prev[1], q[2] - prev[2]); if (d > m[0]) m = [d, t]; } prev = q; } S.applyAll(S.T); return m; }, id);
+const askOf = (p, id) => p.evaluate(id => window.__shotref.ask.lines().filter(l => l.id === id).map(l => [l.t0, l.t1, l.parts.map(x => x.text || x).join('')]), id);
+
+check('seats: a seat is taken for as long as somebody uses it: two people never get the same one, whoever is first and whenever they sit; a full car is not offered, and a seat somebody left is free again', async ({ open }) => {
+  const p = await askOpen(open);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, it = (id, x) => ({ id, type: 'person', name: id, base: { p: [x, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true }), out = {};
+    const N = S.normalize({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 10, fps: 24 }, camera: { base: { p: [3, 2, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [it('a', 4), it('b', 5), it('c', 6), { id: 'k', type: 'car', name: 'Car 1', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }] }, assets: {} });
+    const x = id => { S.applyAll(9.5); return S.shownObj(id, 9.5).p[0]; };
+    for (const [name, steps] of [['timed, then the whole shot', [['a', 2], ['b', null], ['c', 5]]], ['the whole shot, then timed', [['b', null], ['a', 2], ['c', null]]], ['both timed', [['a', 2], ['b', 6], ['c', 7]]], ['one leaves first', [['a', 1], ['a', 'off'], ['b', 6], ['c', 7]]]]) {
+      S.state.objects = JSON.parse(JSON.stringify(N.state.objects)); Object.assign(S.state.settings, N.state.settings); S.syncScene(); S.changed(true, true); S.setT(0);
+      out[name] = { did: steps.map(([id, t]) => (t === 'off' ? S.ask.step({ op: 'walk', id, spot: [6, 6], t0: 3.5, t1: 5.5 }) : S.ask.step({ op: 'sit', id, on: 'k', t }))), x: ['a', 'b', 'c'].map(x), off: S.ask.at(['#c', 'getin']).options.map(o => o.off || '') };
+    }
+    return out;
+  });
+  for (const k of ['timed, then the whole shot', 'the whole shot, then timed', 'both timed']) { const q = r[k]; ok(q.did[0] === true && q.did[1] === true && Math.abs(q.x[0]) < 0.6 && Math.abs(q.x[1]) < 0.6 && q.x[0] * q.x[1] < 0, k + ': a seat each: ' + JSON.stringify(q)); ok(/Every seat on Car 1 is taken/.test(q.did[2]) && q.x[2] > 5 && q.off[0] === 'taken', k + ': the third is not let in, and the car shows as taken: ' + JSON.stringify(q)); }
+  const l = r['one leaves first']; ok(l.did.every(x => x === true) && l.x[0] > 3 && Math.abs(l.x[1]) < 0.6 && Math.abs(l.x[2]) < 0.6 && l.x[1] * l.x[2] < 0, 'the seat she left is free again: ' + JSON.stringify(l)); noErrors(p);
+});
+
+check('getting in: the walk ends at the door wherever the car is by then: a drive added later moves the end of the walk, nobody is dragged along the road, and the box says when they can no longer make it', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 0, { base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } })]; s.objects[0].base.p = [4, 0, 1]; }, 'm');
+  await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 2); await askDoIt(p); const end = () => p.evaluate(() => { const S = window.__shotref, m = S.state.objects.find(o => o.id === 'm'), k = m.keys[m.keys.length - 1], c = S.shownObj('k', k.t).p; return { t: k.t, in: k.in === true, dx: k.p[0] - c[0], dz: k.p[2] - c[2], goal: (m.opts.goals || []).some(g => Math.hypot(g.p[0] - k.p[0], g.p[1] - k.p[2]) < 0.05) }; }), e0 = await end();
+  ok(e0.in && Math.abs(e0.t - 2) < 0.03 && Math.abs(e0.dx) > 1 && Math.abs(e0.dx) < 1.6, 'the walk ends beside the door: ' + JSON.stringify(e0));
+  await p.evaluate(() => window.__shotref.select('k', 'single')); await settle(p, 300); await askPick(p, 'Drive\u2026', 'Straight ahead'); const def = await p.evaluate(() => window.__shotref.ask.at(['#k', 'walk', 'ahead']).done.steps[0].t0); ok(def > 3.5, 'left alone, the car sets off once he is in: ' + def);
+  await askTime(p, 0, 2); await settle(p, 400); ok(/Man 1 can.t get to Car 1 in time/.test(await askSay(p)), 'the preview says he cannot make it: ' + await askSay(p)); await askDoIt(p); await settle(p, 200);
+  const e1 = await end(), hop = await askHop(p, 'm'), said = await p.$eval('#toast', e => e.textContent), w = await askOf(p, 'm');
+  ok(e1.in && Math.abs(e1.dx - e0.dx) < 0.02 && Math.abs(e1.dz - e0.dz) < 0.02 && e1.goal, 'the end of the walk went with the car: ' + JSON.stringify([e0, e1])); ok(hop[0] < 0.3, 'he is thrown ' + hop[0].toFixed(2) + ' m in one frame at ' + hop[1].toFixed(2) + ' s');
+  ok(/can.t get to Car 1 in time/.test(said) && /Undo/.test(said), 'and Do it says so, with Undo: ' + said); ok(/walks to Car 1/.test(w[0][2]), 'Words still says where he walks: ' + JSON.stringify(w)); noErrors(p);
+});
+
+check('getting in: somebody on a motorbike who is sent to a car gets off, walks over and gets in, one after the other; with no time for it the box says so and offers a longer shot, which leaves what is there at its times', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 5; s.objects = [s.objects[0], O('b', 'motorbike', 'Motorbike 1', 2, 0), O('k', 'car', 'Car 1', -3, 0)]; s.objects[0].base.p = [3, 0, 2]; }, 'm');
+  await askPick(p, 'Get on\u2026', 'Motorbike 1'); await settle(p, 500); const b0 = await p.$$eval('#askStrip .blk', l => l.map(b => b.textContent)); ok(b0.some(x => /^Gets on/.test(x)) && b0.findIndex(x => /^Gets on/.test(x)) === b0.findIndex(x => /^Rides/.test(x)) - 1, 'getting on has its own block on the strip, before riding: ' + b0); await askDoIt(p);
+  const ride = await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 'm').acts[0].t);
+  await askPick(p, 'Get in\u2026', 'Car 1'); await settle(p, 500); const say = await askSay(p), more = await askLonger(p);
+  ok(say === 'The shot is full. Make it longer, or pick a time.' && await p.$eval('[data-role=ask-do]', e => e.disabled), 'no time: said, and not done: ' + say);
+  const early = await p.evaluate(() => window.__shotref.ask.why(window.__shotref.ask.at(['#m', 'getin', '#k', 't:4.6']).done)); ok(/^Not enough time: Man 1 can get from Motorbike 1 to Car 1 by [\d.]+ s at the earliest\.$/.test(early), 'a time he cannot make says when he can: ' + early); ok(/^Make the shot \d+ s$/.test(more || ''), 'a longer shot is offered: ' + more);
+  const n0 = await p.evaluate(() => window.__shotref.history.length); await p.click('[data-role=ask-longer]'); await settle(p, 700);
+  const st = await p.evaluate(() => { const S = window.__shotref; return { d: S.state.settings.duration, n: S.history.length, ride: S.state.objects.find(o => o.id === 'm').acts[0].t, off: document.querySelector('[data-role=ask-do]').disabled }; });
+  ok(st.d === +more.replace(/\D/g, '') && st.n === n0 + 1 && st.ride === ride && !st.off && !(await askLonger(p)), 'the shot is longer by one undo step, the ride where it was, and now it can be done: ' + JSON.stringify(st));
+  const b1 = await p.$$eval('#askStrip .blk', l => l.map(b => b.textContent)); ok(['Gets off Motorbike 1', 'Walks to Car 1', 'Gets in Car 1'].every((x, i, l) => b1.indexOf(x) >= 0 && (!i || b1.indexOf(x) > b1.indexOf(l[i - 1]))), 'the strip shows him get off, walk and get in: ' + b1); await askDoIt(p);
+  const m = await p.evaluate(() => { const o = window.__shotref.state.objects.find(x => x.id === 'm'); return { acts: o.acts.map(a => [a.pose, a.t, a.at ? a.at.on : '']), out: o.keys.find(k => k.out).t, last: o.keys[o.keys.length - 1] }; }), w = await askOf(p, 'm'), hop = await askHop(p, 'm');
+  ok(m.acts.map(a => a[0]).join() === 'ride,walk,sit' && m.acts[2][2] === 'k' && m.acts[1][1] > ride + 1.4 && m.acts[2][1] > m.acts[1][1] + 2 && Math.abs(m.out - m.acts[1][1]) < 0.03 && m.last.in, 'on the bike, off it, over, in the car: ' + JSON.stringify(m));
+  ok(w.every((l, i) => !i || l[0] >= w[i - 1][1] - 0.05), 'never two things at once in Words: ' + JSON.stringify(w)); ok(hop[0] < 0.2, 'he jumps ' + hop[0].toFixed(2) + ' m at ' + hop[1].toFixed(2) + ' s');
+  /* in it for the whole shot: he is seen in it first, then gets out */
+  await askLoad(p, (s, O) => { s.settings.duration = 10; s.objects = [s.objects[0], O('b', 'motorbike', 'Motorbike 1', 2, 0), O('k', 'car', 'Car 1', -3, 0)]; s.objects[0].base.p = [3, 0, 2]; }, 'm'); await askPick(p, 'Get on\u2026', 'Motorbike 1', 'For the whole shot'); await askDoIt(p); await askPick(p, 'Get in\u2026', 'Car 1'); await askDoIt(p);
+  const a2 = await p.evaluate(() => window.__shotref.state.objects.find(x => x.id === 'm').acts.map(a => a.pose + (a.start ? '*' : ''))), h2 = await askHop(p, 'm'); ok(a2.join() === 'ride*,walk,sit' && h2[0] < 0.2, 'from a bike he sat on all shot: ' + a2 + ' ' + h2); noErrors(p);
+});
+
+check('times: after somebody sits down in a car the next thing waits until they are in; a walk too fast for the time offers a longer shot beside the message; a full shot says so instead of starting over the walk', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 3)]; s.objects[0].base.p = [3, 0, 3]; }, 'm');
+  await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 1); await askDoIt(p); const next = await p.evaluate(() => { const S = window.__shotref; return [S.ask.at(['#m', 'walk', 'camera']).done.steps[0].t0, S.T]; }); ok(next[0] > 2.8 && next[1] > 2.8, 'getting out is not offered before he is in (1.9 s): ' + next);
+  /* a walk there is no time for */
+  await askLoad(p, (s, O) => { s.settings.duration = 3; s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 14)]; s.objects[0].acts = [{ t: 1, pose: 'wave' }]; }, 'm'); await askPick(p, 'Walk\u2026', 'Car 1'); await settle(p, 500);
+  const say = await askSay(p), more = await askLonger(p); ok(say === 'That is too fast for a walk.' && /^Make the shot \d+ s$/.test(more || '') && +more.replace(/\D/g, '') >= 9, 'too fast, and a longer shot beside it: ' + say + ' / ' + more);
+  await p.click('[data-role=ask-longer]'); await settle(p, 700); const st = await p.evaluate(() => { const S = window.__shotref; return [S.state.settings.duration, S.state.objects.find(o => o.id === 'm').acts[0].t, document.querySelector('#toast').textContent]; });
+  ok(st[0] === +more.replace(/\D/g, '') && st[1] === 1 && /The shot is now \d+ s long.*Undo/.test(st[2]) && (await askSay(p)) !== 'That is too fast for a walk.' && !(await askLonger(p)), 'longer at its end, the wave still at 1 s, and the walk now fits: ' + JSON.stringify(st) + ' ' + await askSay(p)); await askEsc(p);
+  /* a walk that fills the shot, then another */
+  await askLoad(p, s => { s.settings.duration = 5; s.objects = [s.objects[0]]; }, 'm'); await askPick(p, 'Walk\u2026', 'To the left'); await askTime(p, 0, 5); await askDoIt(p); const keys = await p.evaluate(() => JSON.stringify(window.__shotref.state.objects[0].keys));
+  await askPick(p, 'Walk\u2026', 'To the right'); await settle(p, 500); const full = [await askSay(p), await askLonger(p), await askLabels(p), await p.$eval('[data-role=ask-do]', e => e.disabled), await p.$$eval('#askFoot .pre.sel', l => l.length)];
+  ok(full[0] === 'The shot is full. Make it longer, or replace the walk.' && /^Make the shot \d+ s$/.test(full[1] || '') && full[2].includes('Replace the walk') && full[3] && full[4] === 0, 'full: said, nothing done or chosen yet: ' + JSON.stringify(full));
+  await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state.objects[0].keys)) === keys, 'Enter does not do it either');
+  await askPick(p, 'Replace the walk'); await settle(p, 400); ok(!(await p.$eval('[data-role=ask-do]', e => e.disabled)) && /^0 to/.test((await askWords(p)).find(l => /^new/.test(l)).replace(/^new /, '')), 'Replace the walk is the old way, by choice: ' + await askWords(p)); await askEsc(p); await askEsc(p);
+  await askPick(p, 'Walk\u2026', 'Towards the camera'); await p.click('[data-role=ask-longer]'); await settle(p, 700); await askDoIt(p); const two = await askOf(p, 'm'); ok(two.length === 2 && two[0][1] <= two[1][0] + 0.05 && /left/.test(two[0][2]) && /camera/.test(two[1][2]) && Math.abs(two[0][1] - 5) < 0.1, 'a longer shot: the second walk comes after the first, which keeps its time: ' + JSON.stringify(two)); noErrors(p);
+});
+
+check('ask box: a new length fits what is in the shot into it, as the timeline\'s Length field does, and the preview reads with the new times', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-sit'); S.setPref('rightTab', 'words'); S.setView('editor'); }); await settle(p, 600);
+  const at = () => p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.acts); return [S.state.settings.duration, w.acts[0].t, w.keys[w.keys.length - 1].t, ...S.state.camera.keys.map(k => k.t)]; }), a = await at();
+  await askSearch(p, '3 seconds'); await settle(p, 600); const pre = await askWords(p); ok(pre.some(l => /1\.6 to 3 s Woman 1 sits on Sofa 1$/.test(l)) && !pre.some(l => /^gone/.test(l)) && JSON.stringify(await at()) === JSON.stringify(a), 'the preview has the new times and changes nothing: ' + JSON.stringify(pre));
+  await askDoIt(p); const b = await at(), w = await askWords(p); ok(b[0] === 3 && Math.abs(b[1] - 1.5833) < 0.01 && b[1] < 2.96, 'she sits inside the shot: ' + b); ok(w.every(l => { const m = /^([\d.]+) to ([\d.]+) s/.exec(l); return m && +m[1] < +m[2]; }), 'no line runs backwards: ' + JSON.stringify(w));
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(a), 'one undo step'); await p.fill('#inDur', '3'); await p.press('#inDur', 'Enter'); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(b), 'the same as the timeline\'s Length: ' + JSON.stringify([b, await at()])); noErrors(p);
+});
+check('talk to: each conversation keeps who they look at: a second one leaves the first alone, removing it gives the first eyeline back, an older file plays as before', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const per = (id, name, x) => ({ id, type: 'person', name, color: '#3d6fd8', base: { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true });
+  const file = { app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 8, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [] }, objects: [per('a', 'Man 1', 0), per('b', 'Man 2', 2), per('c', 'Man 3', -2)] }, assets: {} };
+  const start = async f => { await openFile(p, 'talk.shotref', JSON.stringify(f)); await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'words'); S.setView('editor'); S.select('a', 'single'); }); await settle(p, 300); };
+  const q = t => p.evaluate(t => { const d = window.__shotref.headDelta('a', t); return d.q.map(v => Math.round(v * 1000) / 1000); }, t), far = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  await start(file); await askPick(p, 'Talk to…', 'Man 2'); await askTime(p, 1); await askDoIt(p); const one = await q(3);
+  await askPick(p, 'Talk to…', 'Man 3'); await askTime(p, 5); await askDoIt(p); const first = await q(3), second = await q(7);
+  ok(far(one, first) < 0.02, 'the first conversation changed: ' + JSON.stringify([one, first])); ok(far(first, second) > 0.2, 'the second looks the same way: ' + JSON.stringify([first, second]));
+  await p.locator('.wl', { hasText: /^5 to 8 s/ }).first().locator('.wx').click(); await settle(p, 400); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 'a').acts.length) === 1, 'the second is still there: ' + await askWords(p)); ok(far(await q(7), one) < 0.02, 'without the second they do not look back: ' + JSON.stringify([one, await q(3), await q(7), second, await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 'a').acts)]));
+  const old = JSON.parse(JSON.stringify(file)); old.state.objects[0].opts.lookAt = 'c'; old.state.objects[0].acts = [{ t: 1, pose: 'talk' }, { t: 5, pose: 'talk' }]; await start(old); ok(far(await q(3), second) < 0.05 && far(await q(7), second) < 0.05, 'an older file: ' + JSON.stringify([await q(3), await q(7), second])); noErrors(p);
+});
+
+/* ---- the box's words and choices after the audit of 2026-12-20 ---- */
+const askCars = (p, sel = 'w', dur = 12) => askLoad(p, (s, O) => { s.settings.duration = dur; s.objects.push(O('k', 'car', 'SUV 1', 1.5, 4, { color: '#45484e', opts: { kind: 'suv' } }), O('r', 'car', 'Car 1', -5, 5, { color: '#c0392b' }), O('b', 'bicycle', 'Bike 1', 5, 6)); }, sel);
+const askFinds = (p, from, q) => p.evaluate(([from, q]) => { const f = window.__shotref.ask.find(from, q); return { l: f.options.map(o => o.label), exact: f.exact, rest: f.rest || '', miss: f.miss }; }, [from, q]);
+const askSaid = p => p.$$eval('#askSaid .tok', l => l.map(x => x.textContent).join(' '));
+
+check('ask box: Get in and Get on are choices of their own where a vehicle has a seat, Get out or Get off comes first once inside, and Sit keeps to chairs', async ({ open }) => {
+  const p = await askOpen(open); ok(!(await askLabels(p)).some(l => /^Get/.test(l)), 'no vehicle, no Get in'); await askCars(p);
+  const a = await askLabels(p); ok(a.slice(0, 4).join() === 'Walk\u2026,Get in\u2026,Get on\u2026,Sit\u2026', 'the first tiles: ' + a.slice(0, 5));
+  await askPick(p, 'Sit\u2026'); ok((await askLabels(p)).join() === 'Chair 1', 'Sit offers ' + await askLabels(p)); await askEsc(p); await askPick(p, 'Get in\u2026'); ok((await askLabels(p)).sort().join() === 'Car 1,SUV 1', 'Get in offers ' + await askLabels(p));
+  await askPick(p, 'SUV 1', 'For the whole shot'); await askDoIt(p); ok((await askLabels(p))[0] === 'Get out', 'inside: ' + (await askLabels(p))[0]);
+  await askPick(p, 'Get out'); ok(/^Soon after the start/.test((await askLabels(p))[0]), 'when: ' + await askLabels(p)); await askDoIt(p); const w = await askWords(p); ok(w.some(l => /^0 to 1 s Woman 1 sits in SUV 1$/.test(l)) && w.some(l => /^1 to .* Woman 1 gets out of SUV 1$/.test(l)), 'the shot: ' + w.join(' | '));
+  ok((await askLabels(p))[0] === 'Walk\u2026', 'out again'); await askPick(p, 'Get on\u2026', 'Bike 1'); await askDoIt(p); ok((await askLabels(p))[0] === 'Get off', 'on the bike: ' + (await askLabels(p))[0]); noErrors(p);
+});
+
+check('ask box: every kind of vehicle can be added and is found by name and by everyday words; Delete is offered only to who types it', async ({ open }) => {
+  const p = await askOpen(open); await askEsc(p); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askPick(p, 'Add\u2026'); const l = await askLabels(p), kinds = await p.evaluate(() => Object.entries(window.__shotref.VEHICLE_KINDS).map(([k, v]) => (k === 'sedan' ? 'Car' : v.label)));
+  ok(kinds.length > 7 && kinds.every(k => l.includes(k)), 'missing: ' + kinds.filter(k => !l.includes(k)));
+  for (const [q, want, kind] of [['coach', 'Add a bus', 'bus'], ['lorry', 'Add a truck', 'truck'], ['add a bus', 'Add a bus', 'bus'], ['suv', 'Add an SUV', 'suv'], ['police car', 'Add a police car', 'police'], ['two buses', 'Add 2 buses', 'bus']]) { const f = await askFinds(p, [], q); ok(f.exact && f.l[0] === want, q + ' -> ' + f.l.slice(0, 3)); await askSearch(p, q); await askDoIt(p); const k = await p.evaluate(() => window.__shotref.vehicleKind(window.__shotref.state.objects.slice(-1)[0])); ok(k === kind, q + ' made a ' + k); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); }
+  await askCars(p); for (const [q, want] of [['get in the suv', 'Get in SUV 1'], ['climb into the car', 'Get in'], ['she gets into the suv', 'Get in SUV 1'], ['rides the bike', 'Get on Bike 1'], ['hop on the bike', 'Get on Bike 1'], ['sits on the chair', 'Sit on Chair 1']]) { const f = await askFinds(p, ['#w'], q); ok(f.exact && f.l[0].startsWith(want), q + ' -> ' + f.exact + ' ' + f.l.slice(0, 3)); }
+  await askPick(p, 'Get in\u2026', 'SUV 1', 'For the whole shot'); await askDoIt(p); for (const q of ['get out', 'leaves the car', 'step out of the suv']) { const f = await askFinds(p, ['#w'], q); ok(f.exact && /Get out/.test(f.l[0]), q + ' -> ' + f.l.slice(0, 3)); }
+  for (const q of ['woman', 'chair 1', 'get out', 'car']) ok(!(await askFinds(p, ['#w'], q)).l.some(x => /Delete/.test(x)), q + ' offers to delete'); ok((await askFinds(p, ['#w'], 'remove the chair')).l[0] === 'Delete Chair 1', 'remove still does'); noErrors(p);
+});
+
+check('ask box: two things in one sentence: the first is done first and the second waits in the search, for the same person; no word is dropped', async ({ open }) => {
+  const p = await askOpen(open); await askType(p, 'man 1 walks to the chair and waves'); ok(/Then: .waves/.test(await p.textContent('#askSay')), 'it says what comes next: ' + await p.textContent('#askSay'));
+  const wide = await p.evaluate(() => document.querySelector('#askFind').offsetWidth); ok(wide > 280, 'the field is wide while typing: ' + wide); await p.press('#askIn', 'Enter'); await settle(p, 300); ok(await askSaid(p) === 'Man 1 walks to Chair 1' && /waves/.test(await p.textContent('#askSay')), 'the first half: ' + await p.textContent('#askSaid'));
+  await askDoIt(p); ok(await p.inputValue('#askIn') === 'waves' && await askSaid(p) === 'Man 1' && (await askLabels(p))[0] === 'Wave', 'then the second, about him: ' + await askSaid(p) + ' / ' + await askLabels(p)); await p.press('#askIn', 'Enter'); await settle(p, 300); await askDoIt(p);
+  ok(await p.evaluate(() => { const o = window.__shotref.state.objects.find(x => x.id === 'm'); return o.keys.length > 1 && o.acts.some(a => a.pose === 'wave'); }), 'both are in the shot'); ok(await p.inputValue('#askIn') === '', 'nothing left over');
+  const f = await askFinds(p, ['#m'], 'arc and push in'); ok(!f.rest && /arcs and pushes in/.test(f.l[0]), 'an "and" that belongs to a name stays: ' + JSON.stringify(f)); const g = await askFinds(p, ['#m'], 'waves and dances'); ok(g.rest === 'dances' || !g.exact, 'the unknown half is kept or said: ' + JSON.stringify(g)); noErrors(p);
+});
+
+check('ask box: a camera move keeps the name that was picked: in the box, the message, the Words tab, the picture line, after saving, and wherever the playhead is', async ({ open }) => {
+  const p = await askOpen(open); const cam = async () => (await askWords(p)).pop().replace(/^.* s Camera: /, '');
+  for (const [q, want, name] of [['orbit left', 'orbits left', 'Orbit left'], ['arc and push in', 'arcs and pushes in', 'Arc and push in'], ['drone rise', 'rises like a drone', 'Drone rise'], ['slow dolly in', 'dollies in slowly', 'Dolly in'], ['truck right fast', 'trucks right fast', 'Truck right']]) {
+    if (await p.isVisible('#askBack')) await askEsc(p); await askSearch(p, q); ok((await askSaid(p)).startsWith('Camera ' + want.replace(/ (?:slowly|fast)$/, '')), 'the box: ' + await askSaid(p)); await askDoIt(p); ok((await p.textContent('#toast')).startsWith('Camera: ' + want), 'the message: ' + await p.textContent('#toast')); ok(await cam() === want, q + ' reads ' + await cam());
+    await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); ok(await cam() === want && (await detect(p)).title === name, 'at 4 s: ' + await cam() + ' / ' + (await detect(p)).title);
+  }
+  const back = await p.evaluate(() => { const S = window.__shotref, N = S.normalize(JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.state, assets: {} }))); return N.state.camera.move && N.state.camera.move.preset; }); ok(back === 'truckR', 'the name is saved: ' + back);
+  await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys; k[k.length - 1].p = k[0].p.slice(); k[k.length - 1].tg = k[0].tg.slice(); k[k.length - 1].f = 70; S.changed(true, true); }); await settle(p, 250); ok((await detect(p)).title === 'Zoom in', 'a move changed by hand is named by what it does: ' + (await detect(p)).title); noErrors(p);
+});
+
+check('prompt: a camera that goes along with somebody is told by what is seen, with the right size at the end; who they talk to or point at is named', async ({ open }) => {
+  const p = await askOpen(open); const go = (z0, z1) => askLoad(p, (s, O) => { s.settings.duration = 8; s.camera.base = { p: [0, 1.6, 12], tg: [0, 1.1, 0], f: 35 }; s.objects = [O('w', 'person', 'Woman 1', 0, 0, { color: '#c0392b', opts: { body: 'woman', pose: 'walk' }, base: { p: [0, 0, z0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [askKey(0, 0, z0), askKey(8, 0, z1)] })]; }, 'w'), text = () => p.evaluate(() => window.__shotref.promptText());
+  await go(0, 8); await askSearch(p, 'follow the woman'); await askDoIt(p); let t = await text(); ok(/moves back ahead of the woman in a red top as she walks toward it/.test(t), 'towards: ' + t);
+  await askEsc(p); await askSearch(p, 'dolly in'); await askDoIt(p); t = await text(); ok(/getting closer/.test(t) && !/a extreme|a an /.test(t), 'closer: ' + t); const end = (/ending on an? ([a-z -]+)/.exec(t) || [])[1], real = await p.evaluate(() => { const S = window.__shotref; S.setT(7.99); S.applyAll(7.99); return S.describeShot().split(' \u00b7 ')[0].toLowerCase(); }); ok(!end || end === real, 'it ends on ' + end + ', the picture is ' + real);
+  ok((await askWords(p)).pop().endsWith('Camera: follows Woman 1 and dollies in'), 'the Words tab: ' + (await askWords(p)).pop()); await go(0, -8); await askSearch(p, 'follow the woman'); await askDoIt(p); t = await text(); ok(/follows behind the woman/.test(t), 'away: ' + t);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); }); await askLoad(p, () => {}, 'm'); await askPick(p, 'Talk to\u2026', 'Woman 1'); await askDoIt(p); t = await text(); ok(/A man in a blue top talks to the woman in a red top, gesturing/.test(t) && !/looking at/.test(t), 'who he talks to: ' + t); ok((await askWords(p)).some(l => /Man 1 talks to Woman 1$/.test(l)), 'in the Words tab: ' + await askWords(p));
+  await askPick(p, 'Point\u2026', 'Table 1'); await askDoIt(p); t = await text(); ok(/points at the table/.test(t), 'what he points at: ' + t); noErrors(p);
+});
+
+check('prompt: getting out of one vehicle and into another, and a walk there and back, are told in order, in the prompt and in the Words tab', async ({ open }) => {
+  const p = await askOpen(open); await askCars(p); const text = () => p.evaluate(() => window.__shotref.promptText());
+  await askPick(p, 'Get in\u2026', 'SUV 1', 'For the whole shot'); await askDoIt(p); ok(/sits in the dark grey SUV/.test(await text()), 'seated from the start: ' + await text());
+  await askPick(p, 'Get out'); await askDoIt(p); await askPick(p, 'Get in\u2026', 'Car 1'); await askDoIt(p); const t = await text(), w = await askWords(p), she = w.filter(l => /Woman 1/.test(l)).map(l => l.replace(/^.* s Woman 1 /, '')).join(' | ');
+  ok(/A woman in a red top sits in the dark grey SUV, then at 1\.0 s gets out.*, then at [\d.]+ s walks .*, then at [\d.]+ s gets in the red car/.test(t), 'the prompt: ' + t); ok(she === 'sits in SUV 1 | gets out of SUV 1 | walks to Car 1 | gets in Car 1 | sits in Car 1', 'the Words tab: ' + she);
+  for (const l of w) { const s = /^[\d.]+ to ([\d.]+) s/.exec(l), at = /then at ([\d.]+) s gets in/.exec(t); if (/gets in/.test(l)) ok(Math.abs(parseFloat(l) - +at[1]) < 0.051 && s, 'the same time in both: ' + l + ' / ' + at[0]); }
+  await askLoad(p, (s, O) => { s.settings.duration = 10; const m = s.objects.find(o => o.id === 'm'); m.opts.pose = 'walk'; m.keys = [askKey(0, -1.5, 3), askKey(4, 3, 3), askKey(8, -1.5, 3)]; }, 'm'); const u = await text(), v = (await askWords(p)).filter(l => /Man 1/.test(l));
+  ok(v.length === 2 && /^0 to 4 s Man 1 walks/.test(v[0]) && /^4 to 8 s Man 1 walks/.test(v[1]), 'two legs: ' + v.join(' | ')); ok(/walks .*, then at 4\.0 s walks back /.test(u), 'there and back: ' + u); noErrors(p);
+});
+
+check('ask box: in a seat the Words menu offers what can be done there, with the one in use ticked, and the way out', async ({ open }) => {
+  const p = await askOpen(open); await askCars(p); await p.evaluate(() => window.__shotref.setPref('rightTab', 'words')); await askPick(p, 'Get in\u2026', 'SUV 1', 'For the whole shot'); await askDoIt(p);
+  const menu = async re => { await p.locator('.wl', { hasText: re }).locator('.ed').first().click(); await settle(p, 200); return p.$$eval('#ctxMenu button', l => l.map(b => b.textContent)); };
+  const a = await menu(/Woman 1 sits/); ok(a.length <= 3 && /\u2713\s*Sit/.test(a[0]) && a[a.length - 1].trim() === 'Get out', 'the menu: ' + a); await p.locator('#ctxMenu button', { hasText: 'Get out' }).click(); await settle(p, 400); ok((await askWords(p)).some(l => /Woman 1 gets out of SUV 1/.test(l)), 'she gets out: ' + await askWords(p));
+  await p.evaluate(() => window.__shotref.select('m')); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1', 'For the whole shot'); await askDoIt(p); const b = await menu(/Man 1 sits/); ok(b.length === 2 && /Sit/.test(b[0]) && b[1].trim() === 'Stand up', 'on a chair: ' + b); noErrors(p);
+});
+
+check('ask box: one name per pose, in the box, Settings and the Words menu; labels fit; the sentence from a thing reads in order', async ({ open }) => {
+  const p = await askOpen(open); const box = await askLabels(p); for (const n of ['Talk on the phone', 'Arms out', 'Arms folded', 'Hands in pockets', 'Hands behind back', 'Hands in front', 'Film with a phone', 'Carry something']) ok(box.includes(n), 'the box has no ' + n);
+  await p.locator('.wl', { hasText: 'Woman 1 stands' }).locator('.ed').first().click(); await settle(p, 200); const words = await p.$$eval('#ctxMenu button', l => l.map(b => b.textContent.replace('\u2713', '').trim())); await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await settle(p, 300); const set = await p.$$eval('#props .posegrid button', l => l.map(b => b.textContent));
+  for (const n of ['Talk on the phone', 'Arms folded', 'Hands behind back', 'Film with a phone', 'Carry something']) ok(words.includes(n) && set.includes(n), n + ': ' + words + ' / ' + set);
+  const over = await p.$$eval('#props .posegrid button', l => l.filter(b => b.scrollWidth > b.clientWidth || b.scrollHeight > b.clientHeight).map(b => b.textContent)); ok(!over.length, 'cut off in Settings: ' + over);
+  const cut = () => p.$$eval('#askOpts .cap', l => l.filter(c => c.offsetParent && c.scrollHeight > c.clientHeight + 1).map(c => c.textContent)); await p.click('#askOpts .more'); await settle(p, 200); ok(!(await cut()).length, 'cut off: ' + await cut());
+  await p.evaluate(() => window.__shotref.select('c')); await settle(p, 300); ok(!(await cut()).length && (await askLabels(p)).includes('Someone walks here\u2026'), 'a chair: ' + await askLabels(p)); await askPick(p, 'Someone walks here\u2026', 'Man 1'); ok(await askSaid(p) === 'Man 1 walks to Chair 1', 'the sentence: ' + await askSaid(p)); noErrors(p);
+});
+
+check('ask box: a seat they walk to has a start too; the times say what they are, and another start keeps the length that was set', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, s => { s.settings.duration = 12; }, 'w'); const f = () => p.$$eval('#askFoot .num input', l => l.map(i => [i.getAttribute('aria-label'), +i.value]));
+  await askPick(p, 'Sit\u2026', 'Chair 1'); let a = await f(); ok(a.length === 2 && /^Leaves at/.test(a[0][0]) && /^Sits at/.test(a[1][0]) && await p.locator('#askStrip .grip').count() === 2, 'two times and two handles: ' + JSON.stringify(a)); await askTime(p, 2, 7); a = await f(); ok(a[0][1] === 2 && a[1][1] === 7, 'both kept: ' + JSON.stringify(a));
+  await askDoIt(p); const w = (await askWords(p)).filter(l => /Woman 1/.test(l)); ok(w.some(l => /^2 to 7 s Woman 1 walks to Chair 1$/.test(l)) && w.some(l => /^7 to 12 s Woman 1 sits on Chair 1$/.test(l)), 'and done: ' + w.join(' | '));
+  await p.evaluate(() => { const S = window.__shotref; S.select('m'); S.setT(3); }); await settle(p, 300); await askPick(p, 'Walk\u2026', 'Woman 1'); await askTime(p, 1, 3.5); await askPick(p, 'Halfway, 6 s'); a = await f(); ok(a[0][1] === 6 && a[1][1] === 8.5, 'Halfway keeps the 2.5 s: ' + JSON.stringify(a));
+  const l = await askLabels(p); ok(l.some(x => /^At the playhead, 3 s$/.test(x)) && !l.some(x => /^After that/.test(x)), 'what the times are called: ' + l); noErrors(p);
+});
+
+check('ask box: a template replaces the scene without a second question, and its Undo brings back everything: every shot, the takes, and the file it was saved in', async ({ freshContext }) => {
+  const p = await askOpen(() => desktopPage(freshContext)); const all = () => p.evaluate(() => { const S = window.__shotref, { aiNotes, ...s } = JSON.parse(JSON.stringify(S.state)); return JSON.stringify(s, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(x => [x, v[x]])) : v)); }), title = () => p.evaluate(() => window.__shotref.docInfo().path);
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.applyMove('orbitL'); }); await settle(p, 400); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await fileCmd(p, 'saveas'); await p.waitForFunction(() => window.__shotref.docInfo().path); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].color = '#2a8f5b'; S.changed(true, true); }); await settle(p, 300); const a = await all(), n = await title(); ok(JSON.parse(a).shots.length === 2 && /\.shotref$/.test(n) && await p.evaluate(() => window.__shotref.docInfo().dirty), 'setup: two shots, saved in a file, then changed: ' + n);
+  await askPick(p, 'Templates\u2026', 'Conversation'); ok((await askSaid(p)).startsWith('Replace this scene with'), 'the sentence: ' + await askSaid(p)); await askDoIt(p); await settle(p, 300); ok(!(await p.isVisible('#mConfirm')) && await all() !== a && !(await title()), 'done at once, as a scene with no file: ' + await title());
+  await p.click('#toast .tact'); await settle(p, 400); ok(await all() === a, 'Undo brings the scene and both shots back'); ok(await title() === n, 'and the file: ' + await title() + ' / ' + n); ok(await p.evaluate(() => window.__shotref.docInfo().dirty), 'still marked as not saved'); noErrors(p);
+});
+
+check('ask box: a woman becomes a man: an automatic name follows, a typed one stays, the clothes too; in Settings as well', async ({ open }) => {
+  const p = await askOpen(open); const who = () => p.evaluate(() => { const o = window.__shotref.state.objects.find(x => x.id === 'w'); return [o.name, o.opts.body, o.color].join(); }); const f = await askFinds(p, ['#m'], 'make woman 1 a man'); ok(f.l[0] === 'Make Woman 1 a man', 'found first: ' + f.l.slice(0, 3));
+  await askPick(p, 'Change to\u2026', 'Man'); ok(/becomes a man/.test(await askSaid(p)), await askSaid(p)); await askDoIt(p); ok(await who() === 'Man 2,man,#c0392b', 'after: ' + await who()); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await settle(p, 300); await p.evaluate(() => document.querySelector('#props [data-body=child]').click()); await settle(p, 300); ok(await who() === 'Child 1,child,#c0392b', 'in Settings: ' + await who());
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(x => x.id === 'w').name = 'Nora'; S.changed(true, true); }); await settle(p, 300); await askPick(p, 'Change to\u2026', 'Woman'); await askDoIt(p); ok(await who() === 'Nora,woman,#c0392b', 'a typed name stays: ' + await who()); noErrors(p);
+});
+
+check('ask box: after Do it the box stays with the one the sentence was about; Escape drops a preview first, wherever the focus is', async ({ open }) => {
+  const p = await askOpen(open); await askSearch(p, 'man 1 waves'); await askDoIt(p); ok(await askSaid(p) === 'Man 1' && await p.evaluate(() => window.__shotref.selected) === 'm', 'it stays with Man 1: ' + await askSaid(p));
+  await askPick(p, 'Wear\u2026', 'Green'); ok(await p.isVisible('[data-role=ask-do]'), 'ready'); await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Escape'); await settle(p, 300); ok(!(await p.isVisible('[data-role=ask-do]')) && await askSaid(p) === 'Man 1' && await p.evaluate(() => window.__shotref.selected) === 'm' && !(await p.evaluate(() => window.__shotref.ask.ghost())).figures, 'the preview is gone, Man 1 still picked: ' + await askSaid(p));
+  await p.keyboard.press('Escape'); await settle(p, 200); ok(!(await p.evaluate(() => window.__shotref.selected)), 'the next Escape lets go of him'); await p.evaluate(() => window.__shotref.select('m')); await settle(p, 250); await askPick(p, 'Wave'); await p.focus('#askFoot .num input'); await p.keyboard.press('Escape'); await settle(p, 300); ok(!(await p.isVisible('[data-role=ask-do]')), 'from a time field too'); noErrors(p);
+});
+
+check('ask box: in the camera view left and right are the picture\u2019s; in the editor the sides say whose they are', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select('c')); await settle(p, 250); await askPick(p, 'Move it\u2026', 'Next to Table 1'); const ed = await askLabels(p); ok(ed.includes('On its own left') && !ed.some(l => /picture/.test(l)), 'in the editor: ' + ed);
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; c.base = { ...c.base, p: [0, 1.6, -7], tg: [0, 0.8, 0] }; S.changed(true, true); S.setView('camera'); S.select('c'); }); await settle(p, 400); while ((await askSaid(p)) !== 'Chair 1') { await askEsc(p); } await askPick(p, 'Move it\u2026', 'Next to Table 1'); const cam = await askLabels(p); ok(cam.includes('Left in the picture') && cam.includes('Right in the picture') && !cam.some(l => /its own/.test(l)), 'in the camera view: ' + cam);
+  await askPick(p, 'Left in the picture'); await askDoIt(p); const x = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(0), o = S.shownObj('c', 0).p, t = S.shownObj('t', 0).p, f = [c.tg[0] - c.p[0], c.tg[2] - c.p[2]]; return (o[0] - t[0]) * -f[1] + (o[2] - t[2]) * f[0]; }); ok(x < -0.5, 'it stands left of the table as the camera sees it: ' + x); noErrors(p);
+});
+
+check('ask box: the remove button can be seen, dark colours have a light ring, the field shows its key, and a message never covers the view tools', async ({ open }) => {
+  const p = await askOpen(open); ok(await p.textContent('#askFind .key') === '/' && await p.isVisible('#askFind .key'), 'the key'); await p.focus('#askIn'); ok(!(await p.isVisible('#askFind .key')), 'gone once typing'); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p);
+  await p.hover('.wl:has(.wx)'); const x = await p.evaluate(() => { const b = document.querySelector('.wl .wx'), s = getComputedStyle(b); return [parseFloat(s.fontSize), s.opacity, s.color]; }); ok(x[0] >= 18 && x[1] === '1' && Math.min(...x[2].match(/\d+/g).slice(0, 3).map(Number)) > 140, 'the button: ' + x);
+  await askPick(p, 'Wear\u2026'); const r = await p.$$eval('#askOpts .dot', l => getComputedStyle(l[0]).borderTopColor); ok(/25[0-5], 25[0-5], 25[0-5]/.test(r), 'the ring: ' + r); await askEsc(p);
+  for (const s of ['Saved', 'Woman 1 walks to the red convertible and gets in, 2.5 to 7 s']) { await p.evaluate(s => window.__shotref.toast(s), s); await settle(p, 300); const hit = await p.evaluate(() => { const t = document.querySelector('#toast').getBoundingClientRect(); return ['#vpRight', '#pipFrame'].filter(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; }); }); ok(!hit.length, '"' + s + '" covers ' + hit); } noErrors(p);
+});
+
+check('ask box: Stay still also ends the handheld shake and Natural motion', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.state.camera.shake = 0.6; S.state.camera.natural = 1; S.changed(true, true); }); await settle(p, 200); await askSearch(p, 'camera stay still'); await askDoIt(p); const c = await p.evaluate(() => { const c = window.__shotref.state.camera; return [c.shake, c.natural, c.keys.length].join(); }); ok(c === '0,0,0', 'shake, natural, keys: ' + c); noErrors(p);
+});
+
+/* ---- the review of the UX audit's fixes, 2026-12-20 ---- */
+const rvStep = (p, s) => p.evaluate(s => window.__shotref.ask.step(s), s);
+const rvAt = (p, ...k) => p.evaluate(k => { const d = window.__shotref.ask.at(k).done; return { say: d.say, steps: d.steps, full: d.full || null }; }, k);
+
+check('undo after a template brings back the prompts they wrote themselves, and redo the empty ones', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#props .promptbox'); await p.fill('#props .promptbox', 'My own words'); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300); await askPick(p, 'Templates…', 'Orbit'); await askDoIt(p); await settle(p, 400); await p.keyboard.press('Control+z'); await settle(p, 500);
+  await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#props .promptbox'); ok(await p.inputValue('#props .promptbox') === 'My own words', 'after Undo: ' + await p.inputValue('#props .promptbox')); noErrors(p);
+});
+check('ask box: a walk to a spot close to where they end up comes after the walk before it, in a longer shot too', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, s => { s.settings.duration = 8; s.objects = [s.objects[0]]; s.objects[0].base.p = [0, 0, 0]; s.objects[0].keys = [askKey(0, 0, 0), askKey(5, 3, 0)]; s.objects[0].opts = { pose: 'walk' }; }, 'm');
+  const d = await rvAt(p, '#m', 'walk', 'at:3.5,0'); ok(Math.abs(d.steps[0].t0 - 5) < 0.05, 'it starts at ' + d.steps[0].t0); await rvStep(p, d.steps[0]); const k = await p.evaluate(() => window.__shotref.state.objects[0].keys.map(k => [k.t, k.p[0]])); ok(k.some(x => Math.abs(x[0] - 5) < 0.05 && Math.abs(x[1] - 3) < 0.05), 'the first walk is still there: ' + JSON.stringify(k)); noErrors(p);
+});
+check('ask box: getting in after a walk never takes the walk away: with little time they run, with none the shot is full, also when they began beside the door', async ({ open }) => {
+  const p = await askOpen(open), car = (s, O) => { const c = O('k', 'car', 'Car 1', 0, 0); c.base.r = [0, 0, 0]; return c; };
+  await askLoad(p, (s, O) => { s.settings.duration = 5; s.objects = [s.objects[0], car(s, O)]; s.objects[0].base.p = [7.67, 0, -0.63]; s.objects[0].keys = [askKey(0, 7.67, -0.63), askKey(1.5, 4.67, -0.63)]; s.objects[0].opts = { pose: 'walk' }; }, 'm');
+  const d = await rvAt(p, '#m', 'getin', '#k'); if (!d.full) await rvStep(p, d.steps[0]); const k = await p.evaluate(() => window.__shotref.state.objects[0].keys.map(k => [k.t, k.p[0]])); ok(k.some(x => Math.abs(x[0] - 1.5) < 0.05 && Math.abs(x[1] - 4.67) < 0.05), 'where the walk ended is kept: ' + JSON.stringify([d, k]));
+  await askLoad(p, (s, O) => { s.settings.duration = 5; s.objects = [s.objects[0], car(s, O)]; s.objects[0].base.p = [1.5, 0, 0]; s.objects[0].keys = [askKey(0, 1.5, 0), askKey(4.95, 7, 0)]; s.objects[0].opts = { pose: 'walk' }; }, 'm');
+  const e = await rvAt(p, '#m', 'getin', '#k'); ok(e.full, 'a full shot says so: ' + JSON.stringify(e)); noErrors(p);
+});
+check('ask box: replacing a walk that led to a seat takes the seat with it: nobody jumps back into the car', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 8; s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 0)]; s.objects[0].base.p = [4, 0, 2]; }, 'm');
+  ok(await rvStep(p, { op: 'sit', id: 'm', on: 'k', t: 4 }) === true, 'gets in'); ok(await rvStep(p, { op: 'walk', id: 'm', dir: 'right', m: 3, t0: 0, t1: 2.2 }) === true, 'walks');
+  const a = await p.evaluate(() => (window.__shotref.state.objects[0].acts || []).filter(a => a.at).length), hop = await askHop(p, 'm'); ok(a === 0 && hop[0] < 0.2, 'seats left ' + a + ', jumps ' + hop); noErrors(p);
+});
+check('Words: a time or a removed line that would put two people on one seat is put back, with the reason', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 12; const b = JSON.parse(JSON.stringify(s.objects[0])); b.id = 'b'; b.name = 'Man 2'; b.base.p = [-3, 0, 2]; s.objects = [s.objects[0], b, O('k', 'motorbike', 'Motorbike 1', 0, 0)]; s.objects[0].base.p = [2, 0, 1]; }, 'm');
+  for (const s of [{ op: 'sit', id: 'm', on: 'k', t: 2 }, { op: 'pose', id: 'm', pose: 'stand', t: 5 }, { op: 'sit', id: 'b', on: 'k', t: 9 }]) { const r = await rvStep(p, s); ok(r === true, JSON.stringify(s) + ': ' + r); }
+  const go = how => p.evaluate(how => { const S = window.__shotref, l = S.ask.lines().find(l => l.id === 'm' && l.kind === 'act' && Math.abs(l.at - 5) < 0.1), b = JSON.stringify(S.state.objects[0].acts); if (!l) return 'no line: ' + JSON.stringify(S.ask.lines().map(l => [l.id, l.kind, l.at])); if (how === 'time') S.ask.retime(l, 11, 12); else S.ask.remove(l); return b === JSON.stringify(S.state.objects[0].acts); }, how);
+  const t = await go('time'); await settle(p, 200); ok(t === true, 'the time: ' + t); ok(await p.evaluate(() => /Man 2 is on Motorbike 1 then\. Pick another time\./.test(document.body.textContent)), 'the reason is said'); const r = await go('remove'); ok(r === true, 'the line: ' + r);
+  const free = await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().find(l => l.id === 'm' && l.kind === 'act' && Math.abs(l.at - 5) < 0.1); S.ask.retime(l, 5.5, 6.5); return S.state.objects[0].acts.some(a => Math.abs(a.t - 5.5) < 0.05); }); ok(free, 'a time that is free still works'); noErrors(p);
+});
+check('ask box: somebody in a car for the whole shot who walks away from the start is seen getting out first', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 8; s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 0)]; s.objects[0].base.p = [3, 0, 2]; }, 'm'); await rvStep(p, { op: 'sit', id: 'm', on: 'k', t: null });
+  const d = await rvAt(p, '#m', 'walk', 'left'); ok(await rvStep(p, d.steps[0]) === true, 'done'); const r = await p.evaluate(() => { const o = window.__shotref.state.objects[0]; return { a: (o.acts || []).map(a => [a.pose, !!a.start]), out: o.keys.some(k => k.out) }; }), hop = await askHop(p, 'm'); ok(r.a[0] && r.a[0][1] && r.out && hop[0] < 0.2, JSON.stringify([d, r, hop])); noErrors(p);
+});
+check('ask box: getting out is not offered before they are in: with no time left the shot is full', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 5; s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 0)]; s.objects[0].base.p = [3, 0, 2]; }, 'm'); await rvStep(p, { op: 'sit', id: 'm', on: 'k', t: 4.8 }); await p.evaluate(() => window.__shotref.setT(4.9));
+  const d = await p.evaluate(() => { const n = window.__shotref.ask.at(['#m', 'out']); return n && n.done ? { full: !!n.done.full, t: n.done.steps[0].t } : null; }); ok(!d || d.full, 'get out: ' + JSON.stringify(d)); noErrors(p);
+});
+check('shot length: somebody who sits in a car from the start still does in a much longer shot', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 5; s.objects = [s.objects[0], O('k', 'car', 'Car 1', 0, 0)]; s.objects[0].base.p = [3, 0, 2]; }, 'm'); await rvStep(p, { op: 'sit', id: 'm', on: 'k', t: null }); await rvStep(p, { op: 'pose', id: 'm', pose: 'stand', t: 1 });
+  const at = () => p.evaluate(() => { const S = window.__shotref; S.applyAll(0); const q = S.shownObj('m', 0).p, r = [q.map(v => +v.toFixed(2)), S.state.objects[0].acts.map(a => a.t)]; S.applyAll(S.T); return r; }), a = await at(); await rvStep(p, { op: 'length', s: 20 }); const b = await at(); await rvStep(p, { op: 'length', s: 2 }); const c = await at();
+  ok([b, c].every(x => Math.hypot(x[0][0] - a[0][0], x[0][2] - a[0][2]) < 0.05 && x[1].length === a[1].length), JSON.stringify([a, b, c])); noErrors(p);
+});
+check('camera move: a pan or a tilt lets go of who the camera keeps in frame, so it really turns, and the words say what it does', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, s => { s.objects = [s.objects[0]]; s.camera.keys = []; s.camera.lookAtId = 'm'; }, 'm'); await p.evaluate(() => window.__shotref.setT(0));
+  const r = await p.evaluate(() => { const S = window.__shotref, before = S.evalCam(0), was = { p: before.p.slice(), tg: before.tg.slice() }, go = S.ask.step({ op: 'cam', preset: 'panL', strength: 1 }), dir = t => { const c = S.evalCam(t); return Math.atan2(c.tg[0] - c.p[0], c.tg[2] - c.p[2]) * 180 / Math.PI; }; return { go, a: dir(0), b: dir(S.state.settings.duration - 0.05), was: Math.atan2(was.tg[0] - was.p[0], was.tg[2] - was.p[2]) * 180 / Math.PI, look: S.state.camera.lookAtId, line: S.ask.lines().filter(l => l.id === 'camera').map(l => l.parts.map(x => x.text || x).join('')).join() }; });
+  ok(r.go === true && Math.abs(r.a - r.was) < 0.5 && Math.abs(((r.b - r.a + 540) % 360) - 180) > 20 && !r.look && /pans left/.test(r.line), JSON.stringify(r)); noErrors(p);
+});
+check('ask box: Escape in the shot length field cancels the preview too', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p, 'Wave'); ok(await p.isVisible('[data-role=ask-do]'), 'a preview'); const f = p.locator('#inDur'); await f.click(); await p.keyboard.press('Escape'); await settle(p, 300); ok(!(await p.isVisible('[data-role=ask-do]')), 'the preview is gone'); noErrors(p);
+});
+check('only test/edge.cjs starts a browser (offline switches: test browsers never download anything)', async () => {
+  const bad = require('./edge.cjs').ownLaunchers(ROOT); ok(!bad.length, 'these start a browser by themselves: ' + bad.join(', '));
+  ok(require('./edge.cjs').OFFLINE.some(a => a.startsWith('--host-resolver-rules=MAP * ~NOTFOUND')), 'every other host goes nowhere');
+});
+
+check('templates: a card plays its shot while the pointer rests on it, from the moment its picture shows; leaving or closing stops it, and the scene is untouched', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state)), kids = await p.evaluate(() => window.__shotref.clips().sceneKids);
+  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await p.mouse.move(2, 2);
+  await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 12, null, { timeout: 20000 });
+  const card = p.locator('#startGrid .card[data-kind="t-orbit"]'), pix = () => p.evaluate(() => { const c = document.querySelector('#startGrid .card[data-kind="t-orbit"] canvas.clip'); if (!c) return null; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i]) >>> 0; return h; });
+  await card.hover(); await settle(p, 900);
+  const a = await p.evaluate(() => window.__shotref.clips()), pa = await pix(); await settle(p, 700); const pb = await pix();
+  ok(a.playing === 't-orbit' && a.canvas === 1 && pa !== null && pb !== null && pa !== pb, 'it does not play: ' + JSON.stringify([a, pa, pb]));
+  ok(a.shown >= 12 * 2.2 && a.shown < 12 * 4, 'it starts where its picture is (about 2.5 s in), frame ' + a.shown);
+  await p.mouse.move(2, 2); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.clips().canvas === 0 && !window.__shotref.clips().playing), 'leaving the card leaves it playing');
+  for (const k of ['t-walk', 't-side', 't-car', 't-sit']) { await p.locator(`#startGrid .card[data-kind="${k}"]`).hover(); await settle(p, 450); }
+  ok((await p.evaluate(() => window.__shotref.clips().kept.length)) === 3, 'more than three templates keep their frames');
+  await p.locator('#startGrid .card[data-kind="empty"]').hover(); await settle(p, 400);
+  ok(await p.evaluate(() => !window.__shotref.clips().playing), 'the empty stage has nothing to play');
+  await p.keyboard.press('Escape'); await settle(p, 300);
+  const z = await p.evaluate(() => window.__shotref.clips());
+  ok(!z.kept.length && z.sceneKids === kids, 'closing the window keeps frames or builds: ' + JSON.stringify([z, kids]));
+  ok(before === await p.evaluate(() => JSON.stringify(window.__shotref.state)), 'the scene changed');
+  noErrors(p);
+});
+
+check('templates: with "reduce motion" a card shows its picture and plays nothing', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(() => { const m = window.matchMedia.bind(window); window.matchMedia = q => /reduced-motion/.test(q) ? { matches: true, media: q, addEventListener() { }, removeEventListener() { } } : m(q); });
+  const p = await fc.open(); await settle(p, 300);
+  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
+  await p.locator('#startGrid .card[data-kind="t-orbit"]').hover(); await settle(p, 700);
+  ok(await p.evaluate(() => !window.__shotref.clips().playing && window.__shotref.clips().canvas === 0), 'it played');
+  noErrors(p);
+});
+
+/* a project with an imported model, a location photo and two shots, as a file */
+const tplProject = () => { const b64 = f => fs.readFileSync(path.join(__dirname, 'fixtures', f)).toString('base64'); return JSON.stringify({ app: 'ShotRef', version: 2, state: { settings: { duration: 3 }, meta: { id: 'pr1', name: 'My project' },
+  plate: { asset: 'ph1', opacity: 1, export: true }, camera: { base: { p: [0, 1.6, 6], tg: [0, 1, 0], f: 35 }, keys: [] },
+  objects: [{ id: 'm1', type: 'model', name: 'Cube', color: '#ffffff', asset: 'a1', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }, { id: 'b1', type: 'ball', name: 'Ball', color: '#ff0000', base: { p: [2, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }] },
+  assets: { a1: { kind: 'model', name: 'cube.glb', b64: b64('cube.glb'), mime: 'model/gltf-binary' }, ph1: { kind: 'image', name: 'location.jpg', b64: b64('location.jpg'), mime: 'image/jpeg' } } }); };
+
+check('my templates: a saved project comes back whole after a reload, starts a new untitled project, and saving does not touch the open one', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await openFile(p, 'My project.shotref', tplProject()); await settle(p, 900);
+  const a = await p.evaluate(async () => { const S = window.__shotref; S.newShot(false); S.setT(1); const n = S.history.length, was = JSON.stringify(S.state), r = await S.tpls.save('  Cube   and <b>ball</b> '); return { r: { ok: r.ok, stored: r.stored, name: r.rec.name, at: r.rec.at, thumb: r.rec.thumb.slice(0, 23), id: r.rec.id }, same: was === JSON.stringify(S.state), steps: S.history.length - n, shots: S.state.shots.length }; });
+  ok(a.r.ok && a.r.stored && a.r.name === 'Cube and <b>ball</b>' && a.r.at === 1 && a.r.thumb === 'data:image/jpeg;base64,', 'not saved: ' + JSON.stringify(a)); ok(a.same && !a.steps, 'saving a template changed the open project: ' + JSON.stringify(a));
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 600);
+  const b = await p.evaluate(async id => { const S = window.__shotref; await S.tpls.read(); S.loadStarter('my:' + id); const s = S.state; return { list: S.tpls.list().length, objs: s.objects.map(o => o.type), shots: (s.shots || []).length, plate: s.plate && s.plate.asset, held: !!S.assets.a1 && !!S.assets.ph1 && Object.keys(JSON.parse(S.tpls.file(id)).assets).sort().join() === 'a1,ph1', name: s.meta.name, id: s.meta.id }; }, a.r.id);
+  ok(b.list === 1 && b.objs.join() === 'model,ball' && b.shots === a.shots && b.plate === 'ph1' && b.held, 'it did not come back whole: ' + JSON.stringify(b)); ok(b.name === '' && b.id !== 'pr1', 'it is not a new, untitled project: ' + JSON.stringify(b));
+  noErrors(p);
+});
+
+check('my templates: one with a model and a photo of its own plays with both, and nothing of it stays behind', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const text = tplProject(), bare = f => { const d = JSON.parse(text); f(d.state); return JSON.stringify(d); };
+  const r = await p.evaluate(async ([full, noModel, noPhoto]) => {
+    const S = window.__shotref, was = JSON.stringify(S.state), kids = S.clips().sceneKids, out = {};
+    for (const [k, t] of [['full', full], ['noModel', noModel], ['noPhoto', noPhoto]]) { const n0 = S.tpls.list().length, wait = S.tpls.add(t, k + '.shotref'); if (S.tpls.list().length !== n0) throw new Error('it is in the list before it is finished'); const a = await wait; out[k] = { ok: a.ok, name: a.rec.name, thumb: a.rec.thumb, ...(await S.tpls.clip(a.rec.id, 3)) }; }
+    const during = S.tpls.aside(); S.tpls.dropClips();
+    return { out, during, left: S.tpls.aside(), held: !!S.assets.a1 || !!S.assets.ph1, same: was === JSON.stringify(S.state), kids: S.clips().sceneKids - kids };
+  }, [text, bare(s => { s.objects.shift(); }), bare(s => { delete s.plate; })]);
+  const { full, noModel, noPhoto } = r.out;
+  for (const x of [full, noModel, noPhoto]) ok(x.ok && !x.bad && x.frames.length >= 3 && x.thumb.startsWith('data:image/jpeg'), 'not drawn: ' + JSON.stringify([x.name, x.bad, x.frames.length, x.thumb.slice(0, 30)]));
+  ok(full.name === 'full', 'a plain project is called by its file: ' + full.name);
+  ok(full.frames[0] !== noModel.frames[0] && full.thumb !== noModel.thumb, 'the first frame lacks the model'); ok(full.frames[0] !== noPhoto.frames[0] && full.thumb !== noPhoto.thumb, 'the first frame lacks the photo');
+  ok(r.during === 2 && !r.left && !r.held && r.same && !r.kids, 'something stayed behind: ' + JSON.stringify({ ...r, out: undefined }));
+  noErrors(p);
+});
+
+check('my templates: where nothing can be stored one lasts for this visit and says so; with a full disk the stored ones stay as they are and can be deleted', async ({ open, freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(() => { IDBFactory.prototype.open = function () { throw new DOMException('blocked', 'SecurityError'); }; });
+  const q = await fc.open(); const v = await q.evaluate(async () => { const S = window.__shotref, r = await S.tpls.save('Visit'), n = await S.tpls.rename(r.rec.id, 'Visit two'), l = S.tpls.list(); return { ok: r.ok, stored: r.stored, n, l: l.map(t => [t.name, t.visit]), gone: await S.tpls.drop(l[0].id), left: S.tpls.list().length }; });
+  ok(v.ok && !v.stored && v.n && JSON.stringify(v.l) === '[["Visit two",true]]' && v.gone && !v.left, 'blocked storage: ' + JSON.stringify(v));
+  const p = await open(); await settle(p, 300);
+  const f = await p.evaluate(async () => {
+    const S = window.__shotref, a = await S.tpls.save('Kept'), put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (x, k) { if (String(k).startsWith('#template.')) throw new DOMException('full', 'QuotaExceededError'); return put.call(this, x, k); };
+    const ren = await S.tpls.rename(a.rec.id, 'Other'), over = await S.tpls.save('Kept', a.rec.id), b = await S.tpls.save('New one'), list = S.tpls.list().map(t => [t.name, !!t.visit]).sort();
+    const gone = await S.tpls.drop(a.rec.id); IDBObjectStore.prototype.put = put; const c = await S.tpls.save('After');
+    return { ren, over: over.ok, b: [b.ok, b.stored], list, gone, c: c.stored, end: S.tpls.list().map(t => t.name).sort() };
+  });
+  ok(f.ren === false && f.over === false && f.b[0] && !f.b[1] && JSON.stringify(f.list) === '[["Kept",false],["New one",true]]' && f.gone && f.c && f.end.join() === 'After,New one', 'full disk: ' + JSON.stringify(f));
+}, { throws: 'the stub refuses the put inside a storage callback; a real full disk reports it later, which is caught' });
+
+check('my templates: one saved as a file opens as a project, comes back as a template with its name and picture time, and a damaged file is refused', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref; S.setT(1.5); const a = await S.tpls.save('First'); await S.tpls.rename(a.rec.id, 'Second'); const text = S.tpls.file(a.rec.id), b = await S.tpls.add(text, 'whatever.shotref');
+    const bad = []; for (const t of ['', 'nonsense', '{"app":"Other"}', '[]']) bad.push((await S.tpls.add(t, 'x.shotref')).ok); const d = JSON.parse(text); d.template.name = { a: 1 }; d.template.at = 'x'; const odd = await S.tpls.add(JSON.stringify(d), 'Odd.shotref');
+    return { text, b: [b.ok, b.rec.name, b.rec.at], bad, odd: [odd.ok, odd.rec.name, odd.rec.at], n: S.tpls.list().length };
+  });
+  ok(JSON.stringify(r.b) === '[true,"Second",1.5]' && r.bad.every(x => !x) && JSON.stringify(r.odd) === '[true,"Odd",0]' && r.n === 3, JSON.stringify({ ...r, text: undefined }));
+  await openFile(p, 'Second.shotref', r.text); await settle(p, 400); ok(await p.evaluate(() => window.__shotref.state.objects.length) > 0 && await p.evaluate(() => window.__shotref.state.meta.name) === 'Second', 'File > Open does not open it');
+  noPageErrors(p, 'after the damaged files'); /* (each damaged file is written to the console) */
+});
+
+const tplCards = p => p.evaluate(() => [...document.querySelectorAll('#startGrid .card')].map(c => c.querySelector('b').textContent + (c.querySelector('.mine') ? ' (mine)' : '') + (c.classList.contains('on') ? ' *' : '')));
+const tplStripOf = p => p.evaluate(() => { const v = s => { const e = document.querySelector(s); return e.offsetWidth && getComputedStyle(e).visibility === 'visible' ? (e.tagName === 'INPUT' ? e.value : e.textContent) : null; }; return { title: v('#tplTitle'), name: v('#tplName'), note: v('#tplNote'), file: v('#tplFile'), del: v('#tplDel'), go: v('#tplGo') }; });
+const tplToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
+
+check('my templates: File > Save as template keeps the project under a name; it comes first in the Templates window, and Start from this opens it', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await openFile(p, 'My project.shotref', tplProject()); await settle(p, 800);
+  await fileCmd(p, 'savetpl'); await p.waitForSelector('#mTpl:not(.hidden)');
+  const box = await p.evaluate(() => ({ name: document.querySelector('#tsName').value, focus: document.activeElement.id, pic: !!document.querySelector('#tsPic img'), note: document.querySelector('#tsNote').textContent, go: document.querySelector('#tsSave').textContent }));
+  ok(box.name === 'My project' && box.focus === 'tsName' && box.pic && box.go === 'Save template' && /every shot/.test(box.note), 'the save box: ' + JSON.stringify(box));
+  await p.keyboard.press('Escape'); ok(!(await p.isVisible('#mTpl')), 'Escape does not close the save box'); await fileCmd(p, 'savetpl');
+  await p.fill('#tsName', '   '); ok(await p.isDisabled('#tsSave'), 'it can be saved without a name');
+  await p.fill('#tsName', 'Cube <i>and</i> ball'); await p.fill('#tsAbout', 'A ball waits by a cube'); await p.keyboard.press('Enter'); await p.waitForSelector('#mTpl', { state: 'hidden' });
+  ok(/^Saved "Cube <i>and<\/i> ball"/.test(await tplToast(p)), 'no word that it was saved: ' + await tplToast(p));
+  /* the same name again replaces it, and the box says so first */
+  await fileCmd(p, 'savetpl'); await p.fill('#tsName', 'cube <i>and</i> BALL'); ok(await p.textContent('#tsSave') === 'Replace template' && /Saving replaces it/.test(await p.textContent('#tsNote')), 'replacing is not announced'); await p.fill('#tsAbout', 'A ball waits by a cube'); await p.click('#tsSave'); await p.waitForSelector('#mTpl', { state: 'hidden' });
+  await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); let c = await tplCards(p);
+  ok(c.length === 17 && c[0] === 'cube <i>and</i> BALL (mine) *' && c[1] === 'Walk to camera', 'the cards: ' + JSON.stringify(c.slice(0, 3)));
+  let s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
+  await p.click('#startGrid .card[data-kind="t-talk"]').catch(() => p.click('#startGrid .card:has-text("Conversation")')); s = await tplStripOf(p); ok(s.title === 'Conversation' && !s.name && !s.file && !s.del && /3 shots · /.test(s.note), 'a built-in one: ' + JSON.stringify(s));
+  ok(await p.isVisible('#mStart'), 'one click already starts from it');
+  await p.click('#startGrid .card >> nth=0'); await p.click('#tplGo'); await settle(p, 500); if (await p.isVisible('#mConfirm')) await p.click('#cfOk'); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.objects.map(o => o.type).join()) === 'model,ball' && !(await p.isVisible('#mStart')), 'it did not open');
+  noErrors(p);
+});
+
+check('my templates: the list shows all, the built-in or the person\'s own; one can be renamed, deleted and added from a file there', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await fileCmd(p, 'new'); await p.click('#tplSide [data-tv=mine]'); ok(/No templates of your own yet/.test(await p.textContent('#startGrid')) && (await tplStripOf(p)).go === null, 'an empty list does not say what to do');
+  await p.setInputFiles('#fTpl', { name: 'Rooftop walk.shotref', mimeType: 'application/json', buffer: Buffer.from(tplProject()) }); await p.waitForSelector('#startGrid .card'); await settle(p, 200);
+  ok(JSON.stringify(await tplCards(p)) === '["Rooftop walk *"]' && await p.evaluate(() => !!document.querySelector('#startGrid .card img') && !!document.querySelector('#tplPic img')), 'added from a file: ' + JSON.stringify(await tplCards(p)));
+  await p.setInputFiles('#fTpl', { name: 'bad.shotref', mimeType: 'application/json', buffer: Buffer.from('nonsense') }); await settle(p, 200); ok(/isn't a ShotRef project/.test(await tplToast(p)) && (await tplCards(p)).length === 1, 'a damaged file: ' + await tplToast(p));
+  await p.evaluate(() => window.__shotref.tpls.save('Kitchen')); await p.click('#tplSide [data-tv=mine]'); await p.click('#startGrid .card:has-text("Rooftop")');
+  await p.fill('#tplName', 'Roof'); await p.keyboard.press('Enter'); await settle(p, 200); ok((await tplCards(p)).sort().join() === 'Kitchen,Roof *', 'renamed: ' + JSON.stringify(await tplCards(p)));
+  await p.fill('#tplName', 'kitchen'); await p.keyboard.press('Enter'); await settle(p, 200); ok(/already have a template called "Kitchen"/.test(await tplToast(p)) && (await tplStripOf(p)).name === 'Roof', 'two with one name');
+  await p.fill('#tplName', 'Half'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && (await tplStripOf(p)).name === 'Roof', 'Escape in the name does not only put the name back');
+  /* a name still being typed is kept when Delete's question is opened and closed */
+  await p.click('#tplDel'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && !(await p.isVisible('#mConfirm')) && (await tplCards(p)).length === 2 && await p.evaluate(() => document.activeElement.id) === 'tplDel', 'Escape on the question closes more than the question');
+  await p.click('#tplDel'); await p.click('#cfOk'); await settle(p, 200); ok(JSON.stringify(await tplCards(p)) === '["Kitchen *"]' && await p.evaluate(() => document.activeElement.classList.contains('card')), 'deleted: ' + JSON.stringify(await tplCards(p)));
+  await p.click('#tplSide [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera *', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); ok((await tplCards(p))[0] === 'Kitchen (mine) *', 'after a reload');
+  noPageErrors(p, 'after a damaged file');
+});
+
+check('my templates: the box offers them first, acts one out and starts from it; Undo brings the scene back', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(async t => { const S = window.__shotref; await S.tpls.add(t, 'Bike <b>arrival</b>.shotref'); await S.tpls.save('The long walk from the station to the old harbour'); await S.tpls.rename(S.tpls.list().find(t => /Bike/.test(t.name)).id, 'Bike <b>arrival</b>'); S.select(null); }, tplProject()); await settle(p, 400);
+  const before = await p.evaluate(() => window.__shotref.state.objects.length); await askPick(p, 'Templates…'); await settle(p, 500);
+  const t = await p.evaluate(() => { const b = document.querySelectorAll('#askBox .opt')[1]; return { cap: b.querySelector('.cap').textContent, img: !!b.querySelector('img') }; }); ok(t.cap === 'Bike <b>arrival</b>' && t.img, 'the first tile: ' + JSON.stringify(t));
+  const cut = await p.evaluate(() => [...document.querySelectorAll('#askOpts .opt')].filter(b => b.querySelector('.cap').getBoundingClientRect().bottom > b.getBoundingClientRect().bottom + 0.5).map(b => b.textContent)); ok(!cut.length, 'names cut off at the tile\'s edge: ' + cut);
+  await p.click('#askBox .opt >> nth=1'); await settle(p, 500); ok(await p.evaluate(() => window.__shotref.state.objects.length) === before, 'the preview changed the project');
+  await p.click('[data-role=ask-do]'); await settle(p, 500); ok(await p.evaluate(() => window.__shotref.state.objects.map(o => o.type).join()) === 'model,ball', 'it did not start from it');
+  await p.keyboard.press('Control+z'); await settle(p, 400); ok(await p.evaluate(() => window.__shotref.state.objects.length) === before, 'Undo did not bring the scene back');
+  noErrors(p);
+});
+
+check('my templates: a preview of one saved from this very project leaves the project\'s own figures alone; its file is a project of its own; a project opened behind the save box closes it', async ({ open }) => {
+  const p = await askOpen(open); await settle(p, 300);
+  const id = await p.evaluate(async () => { const S = window.__shotref, r = await S.tpls.save('Same'); const o = S.state.objects[0]; o.visible = false; S.changed(true); S.syncScene(); S.select(null); return o.id; }); await settle(p, 300);
+  const vis = () => p.evaluate(i => window.__shotref.viewOf(i).vis, id); ok(!(await vis()), 'it was not hidden');
+  await askPick(p, 'Templates…'); await settle(p, 400); await p.click('#askBox .opt >> nth=0'); await settle(p, 500); ok(await p.evaluate(() => !!window.__shotref.ask.ghost()), 'no preview');
+await p.mouse.move(700, 5); for (let i = 0; i < 4 && await p.isVisible('[data-role=ask-cancel]'); i++) await askEsc(p); await settle(p, 600); ok(!(await p.isVisible('[data-role=ask-cancel]')), 'the preview is still there: ' + await p.textContent('#askBox')); ok(!(await vis()), 'the preview showed a hidden item for good');
+  const m = await p.evaluate(() => { const S = window.__shotref, t = S.tpls.list()[0]; return [S.state.meta && S.state.meta.id, JSON.parse(S.tpls.file(t.id)).state.meta.id]; }); ok(m[1] && m[1] !== m[0], 'its file has the id of the project it came from: ' + m);
+  await fileCmd(p, 'savetpl'); await p.waitForSelector('#mTpl:not(.hidden)'); await p.evaluate(() => window.__shotref.loadStarter('cafe')); ok(!(await p.isVisible('#mTpl')), 'the save box is still open over another project');
+  noErrors(p);
+});
+
+check('my templates: another tab\'s newer project survives a rename here; a name being typed is in the file; the save box waits for the names; a missing photo is not left out quietly', async ({ freshContext }) => {
+  const fc = await freshContext(), a = await fc.open(); await settle(a, 300);
+  const id = await a.evaluate(async () => (await window.__shotref.tpls.save('Shared')).rec.id); const b = await fc.open(); await b.evaluate(() => window.__shotref.tpls.read());
+  await a.evaluate(async id => { const S = window.__shotref; S.loadStarter('cafe'); await S.tpls.save('Shared', id, 'newer'); }, id);
+  ok(await b.evaluate(async id => { const S = window.__shotref; await S.tpls.rename(id, 'Renamed'); const t = S.tpls.list()[0]; return t.name === 'Renamed' && t.about === 'newer' && JSON.parse(S.tpls.file(id)).state.objects.length > 3; }, id), 'the older project was written back');
+  /* a name typed, then straight to Save as file */
+  await fileCmd(b, 'new'); await b.click('#startGrid .card >> nth=0'); await b.fill('#tplName', 'Typed'); await b.evaluate(() => { HTMLAnchorElement.prototype.click = function () { window.__file = this.download; }; }); await b.click('#tplFile'); await b.waitForFunction(() => window.__file); ok(await b.evaluate(() => window.__file) === 'Typed.shotref', 'the file has the old name'); await b.keyboard.press('Escape');
+  /* a slow first read of the names */
+  const c = await fc.ctx.newPage(); await c.addInitScript(() => { const g = IDBObjectStore.prototype.getAll; IDBObjectStore.prototype.getAll = function (q) { if (q) { const st = this, hold = () => { if (!window.__go) st.count().onsuccess = hold; }; hold(); } return g.apply(this, arguments); }; });
+  await c.goto(b.url()); await c.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(c, 500); await fileCmd(c, 'savetpl'); await c.waitForSelector('#mTpl:not(.hidden)');
+  await c.fill('#tsName', 'typed'); ok(await c.isDisabled('#tsSave'), 'it can be saved before the names are known'); await c.evaluate(() => { window.__go = true; }); await settle(c, 300); ok(await c.textContent('#tsSave') === 'Replace template' && !(await c.isDisabled('#tsSave')), 'replacing is not announced'); await c.keyboard.press('Escape');
+  await c.evaluate(() => { const S = window.__shotref; S.state.plate = { asset: 'gone', opacity: 1, export: true }; }); await fileCmd(c, 'savetpl'); ok(!(await c.isVisible('#mTpl')) && /couldn't be loaded/.test(await tplToast(c)), 'a missing photo is not mentioned: ' + await tplToast(c));
+});
+
+/* ---- Recent projects: Rename and Delete ---- */
+/* a project called name with two custom models: Park bench (a recipe) and texcube (an imported file) */
+const withModels = async (p, fixtures, name) => {
+  await renameProject(p, name);
+  await p.evaluate(B => { const A = window.__shotref.ai, kid = A.run('make_model', B).text.match(/model_id (\S+)\)/)[1]; A.run('add_items', { items: [{ type: 'custom', model_id: kid, x: 0, z: 2 }] }); A.finish(); }, BENCH);
+  await p.setInputFiles('#fModel', path.join(fixtures, 'texcube.glb')); await p.waitForFunction(() => window.__shotref.state.objects.some(o => o.type === 'model')); await settle(p, 500);
+  const b = await p.locator('#c').boundingBox(); await p.mouse.click(b.x + b.width * 0.4, b.y + b.height * 0.7); await settle(p, 400); /* put down */
+};
+const dpRows = p => p.evaluate(() => [...document.querySelectorAll('#dpList .dprow')].map(r => [r.querySelector('span').textContent, r.querySelector('input').checked, r.querySelector('small').textContent]));
+const myModels = p => p.evaluate(() => { const c = [...document.querySelectorAll('#addArea .addcat')].find(e => e.textContent === 'My models'); return c ? [...c.nextElementSibling.querySelectorAll('.tile')].map(b => b.textContent) : []; });
+
+check('recent projects: Rename on a card renames the kept project and the open one; Esc and an empty name change nothing; ending a rename or a menu opens nothing', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await renameProject(p, 'Alpha'); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); }); await waitRecent(p);
+  await loadEmptyStarter(p); await renameProject(p, 'Beta'); await waitRecent(p, 2);
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
+  await recMenu(p, 'Alpha', 'rename'); ok(await p.inputValue('#recentGrid .rname') === 'Alpha', 'the field does not hold the name');
+  await p.fill('#recentGrid .rname', 'Nope'); await p.keyboard.press('Escape'); await settle(p, 300);
+  ok(await p.isVisible('#mRecent') && await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'Esc closed the window or kept the new name');
+  await recMenu(p, 'Alpha', 'rename'); await p.fill('#recentGrid .rname', '   '); await p.keyboard.press('Enter'); await settle(p, 300);
+  ok(await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'an empty name was taken');
+  /* a click on another card ends the rename and opens nothing; so does the click that closes a menu */
+  await recMenu(p, 'Alpha', 'rename'); await p.fill('#recentGrid .rname', 'Gamma <b>'); await p.click('#recentGrid .rcard:has-text("Beta") img'); await settle(p, 500);
+  ok(await p.isVisible('#mRecent') && (await stateOf(p)).meta.name === 'Beta', 'ending the rename opened something');
+  await p.click('#recentGrid .rcard:has-text("Gamma") .more'); await p.click('#recentGrid .rcard:has-text("Gamma") img'); await settle(p, 300);
+  ok(await p.isVisible('#mRecent') && !(await p.isVisible('#ctxMenu')), 'closing the menu opened a project');
+  const row = (await idbRows(p)).rows.find(x => x.name === 'Gamma <b>'); ok(row && JSON.parse(row.data).state.meta.name === 'Gamma <b>', 'the kept copy has its old name');
+  await recMenu(p, 'Beta', 'rename'); await p.fill('#recentGrid .rname', 'Delta'); await p.keyboard.press('Enter'); await settle(p, 700);
+  ok((await stateOf(p)).meta.name === 'Delta' && await p.inputValue('#projName') === 'Delta' && await p.isVisible('#recentGrid .rcard.cur:has-text("Delta")'), 'the open project was not renamed everywhere');
+  await p.click('#recentGrid .rcard:has-text("Gamma") img'); await settle(p, 400); if (await p.isVisible('#mConfirm')) await p.click('#cfOk');
+  await p.waitForFunction(() => window.__shotref.state.meta.name === 'Gamma <b>'); noErrors(p);
+});
+
+check('recent projects: Delete lists the custom models; the ticked ones go to My models and work in another project after a restart, the others go', async ({ freshContext, fixtures }) => {
+  const fc = await freshContext(), p = await fc.open(); await settle(p, 300);
+  await withModels(p, fixtures, 'Park'); await waitRecent(p); await loadEmptyStarter(p); await renameProject(p, 'Other'); await waitRecent(p, 2);
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
+  await recMenu(p, 'Park', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
+  ok(JSON.stringify(await dpRows(p)) === JSON.stringify([['Park bench', false, 'Will be deleted'], ['texcube', false, 'Will be deleted']]) && await p.textContent('#dpGo') === 'Delete project and 2 models', 'rows: ' + JSON.stringify(await dpRows(p)) + await p.textContent('#dpGo'));
+  await p.waitForFunction(() => document.querySelectorAll('#dpList .dppic img').length === 2);
+  /* Esc closes only the question */
+  await p.keyboard.press('Escape'); ok(await p.isVisible('#mRecent') && !(await p.isVisible('#mDelProj')) && (await idbRows(p)).rows.length === 2, 'Esc');
+  await recMenu(p, 'Park', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
+  await p.click('#dpAll'); ok(await p.textContent('#dpGo') === 'Delete project' && await p.textContent('#dpAll') === 'Keep none', 'Keep all'); await p.click('#dpList .dprow >> nth=0');
+  ok(JSON.stringify(await dpRows(p)) === JSON.stringify([['Park bench', false, 'Will be deleted'], ['texcube', true, 'Goes to My models']]) && await p.textContent('#dpGo') === 'Delete project and 1 model', 'after ticking: ' + JSON.stringify(await dpRows(p)));
+  await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await settle(p, 300);
+  const db = await idbRows(p); ok(db.rows.length === 1 && db.rows[0].name === 'Other', 'the project is still stored'); ok(db.assets.filter(k => /^#model(file)?\./.test(k)).length === 2, 'the kept model: ' + db.assets);
+  ok(await p.textContent('#toast') === 'Deleted "Park". 1 model is in My models.', await p.textContent('#toast')); ok(JSON.stringify(await myModels(p)) === '["texcube"]', 'My models: ' + await myModels(p));
+  ok(await p.evaluate(() => Object.keys(window.__shotref.assets).filter(k => /^pic/.test(k)).length) === 0, 'a picture left its file behind');
+  await p.close();
+  const q = await fc.open(); await q.waitForFunction(() => [...document.querySelectorAll('#addArea .tile')].some(b => b.textContent === 'texcube'));
+  const n = await nObj(q); await q.click('#addArea .tile:has-text("texcube")'); await q.waitForFunction(k => window.__shotref.state.objects.length === k + 1, n); await q.mouse.click(700, 560); await settle(q, 400);
+  const o = await q.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'model'); return { b: !!S.assets[o.asset].b64, meshes: S.viewOf(o.id).meshes, file: Object.keys(JSON.parse(S.projectText()).assets).length }; });
+  ok(o.b && o.meshes > 0 && o.file === 1, 'the kept model does not work in another project: ' + JSON.stringify(o));
+  /* a second one uses the project's own copy; its tile drags onto the view too */
+  const box = await q.locator('#c').boundingBox(), tile = await q.locator('#addArea .tile:has-text("texcube")').boundingBox();
+  await q.mouse.move(tile.x + 20, tile.y + 20); await q.mouse.down(); await q.mouse.move(box.x + box.width / 2, box.y + box.height * 0.7, { steps: 6 }); await settle(q, 500); await q.mouse.move(box.x + box.width / 2 + 5, box.y + box.height * 0.7); await q.mouse.up(); await settle(q, 400);
+  const two = await q.evaluate(() => window.__shotref.state.objects.filter(x => x.type === 'model').map(x => x.asset)); ok(two.length === 2 && two[0] === two[1], 'dragged: ' + two);
+  /* its x takes it off the list only */
+  await q.evaluate(() => [...document.querySelectorAll('#addArea .setdel')].find(b => /texcube from My models/.test(b.getAttribute('aria-label'))).click()); await q.click('#cfOk'); await settle(q, 400);
+  ok((await myModels(q)).length === 0 && !(await idbRows(q)).assets.some(k => /^#model/.test(k)) && await q.evaluate(() => window.__shotref.state.objects.filter(x => x.type === 'model').length) === 2, 'Remove from My models'); noErrors(q);
+});
+
+check('recent projects: deleting the open project starts a new scene; a model of My models is ticked at first and leaves it when unticked; a full disk deletes nothing', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  await withModels(p, fixtures, 'Park'); await p.evaluate(() => { const S = window.__shotref; S.ai.addKitToLibrary(S.state.kits[0].id); }); await waitRecent(p);
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard'); await recMenu(p, 'Park', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
+  ok(JSON.stringify((await dpRows(p))[0]) === '["Park bench",true,"Stays in My models"]' && /It is open now, so a new scene starts\./.test(await p.textContent('#dpWhat')), 'window: ' + JSON.stringify(await dpRows(p)));
+  /* no room for the kept model: nothing goes */
+  await p.click('#dpAll'); await p.evaluate(() => { const put = IDBObjectStore.prototype.put; window.__put = put; IDBObjectStore.prototype.put = function (v, k) { if (/^#model/.test(String(k))) throw new DOMException('full', 'QuotaExceededError'); return put.apply(this, arguments); }; });
+  await p.click('#dpGo'); await p.waitForFunction(() => /so the project was not deleted/.test(document.querySelector('#toast').textContent));
+  ok(await p.isVisible('#mDelProj') && (await idbRows(p)).rows.length === 1 && (await stateOf(p)).meta.name === 'Park', 'something was deleted'); await p.evaluate(() => { IDBObjectStore.prototype.put = window.__put; });
+  await p.click('#dpAll'); ok((await dpRows(p))[0][2] === 'Will leave My models', 'unticked: ' + JSON.stringify(await dpRows(p)));
+  await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await settle(p, 700);
+  const s = await p.evaluate(() => { const S = window.__shotref; return { n: S.state.objects.length, name: (S.state.meta || {}).name || '', undo: document.querySelector('#bUndo').disabled, lib: S.ai.kitLibrary().length }; });
+  ok(s.n === 3 && s.name === '' && s.undo && s.lib === 0, 'after: ' + JSON.stringify(s)); ok((await idbRows(p)).rows.length === 0, 'it came back to the list');
+  await p.evaluate(() => { window.dispatchEvent(new Event('pagehide')); }); await settle(p, 400); ok((await idbRows(p)).rows.length === 0, 'closing wrote it again');
+});
+
+check('recent projects, desktop: Rename renames the file, Delete moves it to the Recycle Bin, a failure keeps the project, Remove from this list leaves the file', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await settle(p, 300);
+  const saveAs = async name => { await renameProject(p, name); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); }); await fileCmd(p, 'saveas'); await p.waitForFunction(n => window.__shotref.docInfo().path === 'C:/shots/' + n + '.shotref', name); await settle(p, 500); };
+  await saveAs('One'); await loadEmptyStarter(p); await saveAs('Two'); await loadEmptyStarter(p); await saveAs('Three');
+  const files = () => p.evaluate(() => Object.keys(window.__dsk.files).sort().join()), card = n => '#recentGrid .rcard:has-text("' + n + '")';
+  await fileCmd(p, 'recent'); await p.waitForSelector(card('One'));
+  await recMenu(p, 'One', 'rename'); await p.fill('#recentGrid .rname', 'Uno'); await p.keyboard.press('Enter'); await p.waitForSelector(card('Uno'));
+  ok(await files() === 'C:/shots/Three.shotref,C:/shots/Two.shotref,C:/shots/Uno.shotref', 'files: ' + await files()); ok(await p.evaluate(() => window.__dsk.recentMenu.some(r => r.name === 'Uno')), 'File > Open recent has the old name');
+  await p.evaluate(() => { window.__dsk.trashFails = true; }); await recMenu(p, 'Uno', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
+  ok(await p.textContent('#dpWhat') === 'Uno.shotref goes to the Recycle Bin.', await p.textContent('#dpWhat')); await p.click('#dpGo'); await p.waitForFunction(() => /Couldn't move Uno.shotref to the Recycle Bin/.test(document.querySelector('#toast').textContent));
+  ok((await idbRows(p)).rows.length === 3, 'the row went though its file stayed'); await p.evaluate(() => { window.__dsk.trashFails = false; });
+  await p.click('#dpGo'); await p.waitForSelector(card('Uno'), { state: 'detached' }); ok(await files() === 'C:/shots/Three.shotref,C:/shots/Two.shotref', 'files: ' + await files());
+  await recMenu(p, 'Two', 'unlist'); await p.waitForSelector(card('Two'), { state: 'detached' }); ok(await files() === 'C:/shots/Three.shotref,C:/shots/Two.shotref', 'Remove from this list touched the file');
+  /* the open one: its file too, and the scene is no longer linked to it */
+  await recMenu(p, 'Three', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.click('#dpGo'); await p.waitForSelector(card('Three'), { state: 'detached' }); await settle(p, 400);
+  ok(await files() === 'C:/shots/Two.shotref' && await p.evaluate(() => { const d = window.__shotref.docInfo(); return !d.path && !d.dirty; }), 'the open one: ' + await files() + JSON.stringify(await p.evaluate(() => window.__shotref.docInfo())));
+});
+
+check('recent projects: the delete window lists models only the unsaved copy, another take or a picture has, and says unsaved changes go; a file changed meanwhile stays; a list kept for this visit only is no safe place', async ({ freshContext, fixtures }) => {
+  const p = await desktopPage(freshContext); await settle(p, 300);
+  await renameProject(p, 'One'); await fileCmd(p, 'saveas'); await p.waitForFunction(() => /One/.test(window.__shotref.docInfo().path || '')); await settle(p, 400);
+  await withModels(p, fixtures, 'One'); /* after the save: only the kept copy has them */
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'kit'); S.state.frames = [{ id: 'f1', name: 'Pic', snap: S.snapshot ? S.snapshot() : JSON.stringify({ objects: [o] }) }]; S.state.objects = S.state.objects.filter(x => x !== o); S.state.kits[0].deleted = true; S.syncScene(); S.changed(true); });
+  await waitRecent(p); await p.evaluate(() => window.__shotref.loadStarter('empty')); /* (File > New would offer to save them) */ await renameProject(p, 'Two'); await waitRecent(p, 2);
+  await fileCmd(p, 'recent'); await p.waitForSelector('#recentGrid .rcard'); await recMenu(p, 'One', 'unlist'); await p.waitForSelector('#mConfirm:not(.hidden)'); ok(/not saved to One.shotref/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape');
+  await recMenu(p, 'One', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
+  ok((await dpRows(p)).map(r => r[0]).join() === 'Park bench,texcube' && await p.textContent('#dpWhat') === 'One.shotref goes to the Recycle Bin, without the changes you have not saved.', JSON.stringify(await dpRows(p)) + await p.textContent('#dpWhat'));
+  await p.evaluate(() => { window.__dsk.mtime = 5; }); await p.click('#dpGo'); await p.waitForFunction(() => /was changed by another program/.test(document.querySelector('#toast').textContent)); ok((await idbRows(p)).rows.length === 2, 'it was deleted although the file had changed');
+  /* storage is full: Park bench is in My models for this visit only */
+  await p.click('#mDelProj [data-close] >> nth=0'); await p.evaluate(() => { const s = Storage.prototype.setItem; window.__set = s; Storage.prototype.setItem = function (k) { if (k === 'shotref.kits') throw new DOMException('full', 'QuotaExceededError'); return s.apply(this, arguments); }; });
+  await recMenu(p, 'One', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.click('#dpList .dprow >> nth=0'); await p.click('#dpGo'); await p.waitForFunction(() => /Couldn't keep "Park bench"/.test(document.querySelector('#toast').textContent));
+  ok((await idbRows(p)).rows.length === 2, 'it was deleted although its model could not be kept'); await p.evaluate(() => { Storage.prototype.setItem = window.__set; });
+  await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); ok(await p.evaluate(() => JSON.parse(localStorage.getItem('shotref.kits')).length) === 1 && (await idbRows(p)).rows.length === 1, 'the kept recipe is not stored');
+});
+
+check('recent projects: naming a scene that is in the list without a name keeps its one card', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; delete S.state.meta; S.addObject('box'); S.changed(true); }); await waitRecent(p);
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard'); await recMenu(p, 'Untitled scene', 'rename'); await p.fill('#recentGrid .rname', 'Pier'); await p.keyboard.press('Enter'); await settle(p, 600);
+  const rows = (await idbRows(p)).rows.map(r => r.name); ok(rows.join() === 'Pier', 'cards: ' + rows); noErrors(p);
+});
+
+/* ---------------- the test review's gaps (2026-12-22): work that could be lost, exports looked at, the runner itself ---------------- */
+check('save: Ctrl+S while the stored photos are still loading waits for them, so the file has them; opening another project meanwhile saves nothing', async ({ freshContext, fixtures }) => {
+  const { p, id } = await slowRestore(freshContext, fixtures, { hold: true });
+  await p.waitForFunction(() => window.__release);
+  ok(await p.evaluate(i => !window.__shotref.assets[i], id), 'set-up: the photo was already loaded');
+  ok(await recentNow(p) === false, 'the recent list got a copy without its photo');
+  await p.keyboard.press('Control+s');
+  ok(/Saving as soon as/.test(await p.textContent('#toast')), 'nothing says why it waits: ' + await p.textContent('#toast'));
+  await settle(p, 400); ok(await p.evaluate(() => window.__dl.length) === 0, 'saved before the photo was there');
+  await p.evaluate(() => window.__release());
+  await p.waitForFunction(() => window.__dl.length, null, { timeout: 8000 });
+  const f = JSON.parse(Buffer.from(await p.evaluate(() => window.__dl[0].b64), 'base64').toString('utf8'));
+  ok(f.state.plate.asset === id && f.assets[id] && f.assets[id].b64 === await p.evaluate(i => window.__shotref.assets[i].b64, id), 'the photo in the file: ' + Object.keys(f.assets));
+  await p.waitForFunction(() => /^Saved /.test(document.querySelector('#toast').textContent) && !window.__shotref.docInfo().dirty, null, { timeout: 4000 });
+  /* the project on screen changes while Save waits: neither one is written under the other's name */
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state && window.__release);
+  await p.keyboard.press('Control+s'); await p.evaluate(() => { window.__shotref.loadStarter('cafe'); window.__release(); });
+  await settle(p, 1000);
+  ok(await p.evaluate(() => window.__dl.length) === 0, 'a Save that waited wrote another project');
+  await p.keyboard.press('Control+s'); await p.waitForFunction(() => window.__dl.length === 1, null, { timeout: 5000 }); /* and Save is free again */
+  noErrors(p);
+  /* desktop, after a crash: "Recover unsaved changes?" is answered first, so Discard still has the old file to go back to */
+  const { p: q } = await slowRestore(freshContext, fixtures, { hold: true, desktop: true, dirty: true });
+  await q.waitForFunction(() => window.__release); await fileCmd(q, 'save'); await settle(q, 200); await q.evaluate(() => window.__release());
+  await q.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 }); ok(/Recover unsaved/.test(await q.textContent('#cfTitle')), 'set-up: ' + await q.textContent('#cfTitle')); await settle(q, 500);
+  ok(await q.evaluate(() => !window.__dsk.calls.some(c => c.k === 'proj') && window.__shotref.docInfo().dirty), 'the waiting Save went ahead of the question');
+});
+
+check('recent projects: when storage stays full the list keeps every project it had, and one message says so', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const seed = n => p.evaluate(n => new Promise(res => { const rq = indexedDB.open('shotref'); rq.onsuccess = () => { const tx = rq.result.transaction('projects', 'readwrite'), st = tx.objectStore('projects'); st.clear(); for (let i = 0; i < n; i++) st.put({ id: 'old' + i, name: 'Old ' + i, updated: 1000 + i, thumb: '', data: '{"n":' + i + '}' }); tx.oncomplete = () => { rq.result.close(); res(); }; }; }), n);
+  const ids = async () => (await idbRows(p)).rows.map(r => r.id + r.data).sort().join();
+  await seed(6);
+  /* no room for anything, whatever is dropped */
+  await p.evaluate(() => { window.__noRoom = true; for (const k of ['put', 'add']) { const o = IDBObjectStore.prototype[k]; IDBObjectStore.prototype[k] = function () { if (window.__noRoom && this.name === 'projects') throw new DOMException('full', 'QuotaExceededError'); return o.apply(this, arguments); }; } });
+  const all = await ids();
+  await dirtyEdit(p); ok(await recentNow(p) === false, 'it says the project was stored');
+  ok(/run out of room/.test(await p.textContent('#toast')) && /Use Save/.test(await p.textContent('#toast')), 'no message: ' + await p.textContent('#toast'));
+  ok(await ids() === all, 'projects lost: ' + await ids());
+  await p.evaluate(() => { document.querySelector('#toast').textContent = ''; }); await recentNow(p);
+  ok(await ids() === all && !/run out of room/.test(await p.textContent('#toast')), 'the second try: ' + await ids() + ' | ' + await p.textContent('#toast'));
+  await p.evaluate(() => { window.__noRoom = false; }); await seed(1); await p.evaluate(() => { window.__noRoom = true; }); await recentNow(p); ok(await ids() === 'old0{"n":0}', 'the only project was lost: ' + await ids());
+  await p.evaluate(() => { window.__noRoom = false; }); ok(await recentNow(p) === true && (await idbRows(p)).rows.length === 2, 'with room again it is not stored');
+  noPageErrors(p);
+});
+
+check('save on claude.ai: a slow answer is waited for; where files are not allowed nothing says "Saved" and the work stays unsaved', async ({ freshContext }) => {
+  const run = async use => {
+    const fc = await freshContext(); await fc.ctx.addInitScript('window.claude = { use: ' + use + ' };');
+    const p = await fc.open('app.html'); await dirtyEdit(p); await p.keyboard.press('Control+s');
+    return p;
+  };
+  const read = p => p.evaluate(() => ({ toast: document.querySelector('#toast').textContent, dirty: window.__shotref.docInfo().dirty, saved: window.__saved || null, links: window.__dl.length }));
+  let p = await run("() => new Promise(r => { window.__answer = () => r({ save: async f => { window.__saved = f.filename; } }); })");
+  await settle(p, 500); let r = await read(p); ok(r.dirty && !/^Saved/.test(r.toast), 'before claude.ai answered: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__answer());
+  await p.waitForFunction(() => window.__saved, null, { timeout: 8000 }); await settle(p, 200); r = await read(p);
+  ok(/^Saved/.test(r.toast) && !r.dirty && r.links === 0, 'after a slow answer: ' + JSON.stringify(r));
+  for (const [name, use] of [['refused', 'async () => null'], ['failed', "async () => { throw new Error('no'); }"]]) {
+    p = await run(use); await settle(p, 600); r = await read(p);
+    ok(/isn't letting this page save files/.test(r.toast) && r.dirty && r.links === 0, name + ': ' + JSON.stringify(r));
+  }
+  p = await run("async () => ({ save: async () => { throw Object.assign(new Error('no'), { code: 'declined' }); } })"); await settle(p, 600); r = await read(p);
+  ok(r.toast === 'Save cancelled' && r.dirty, 'declined: ' + JSON.stringify(r));
+});
+
+check('export: Cancel while the MP4 is being finished saves nothing, and the next export works', async ({ open }) => {
+  const p = await open();
+  await p.evaluate(() => { const f = VideoEncoder.prototype.flush; window.__flush = f; VideoEncoder.prototype.flush = function () { return new Promise(r => { window.__go = () => r(f.call(this)); }); }; });
+  await startExport(p, 640, 1); await p.waitForFunction(() => window.__go, null, { timeout: 30000 });
+  ok(/Finishing/.test(await p.textContent('#exTxt')), 'set-up: ' + await p.textContent('#exTxt'));
+  await p.click('#exCancel'); await p.evaluate(() => window.__go());
+  await p.waitForFunction(() => document.querySelector('#mExport').classList.contains('hidden'), null, { timeout: 10000 }).catch(() => { throw new Error('the window stayed open'); });
+  await settle(p, 400);
+  ok(await p.evaluate(() => window.__dl.length) === 0 && /Export cancelled/.test(await p.textContent('#toast')), 'a cancelled video was saved');
+  await p.evaluate(() => { VideoEncoder.prototype.flush = window.__flush; }); await startExport(p, 640, 1);
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 30000 }); ok(await p.evaluate(() => window.__dl.length) === 1, 'the next export saved nothing');
+  noErrors(p);
+}, { timeout: 90000 });
+
+/* frames of a saved video at the given times, as the browser plays it: { dur, frames: [240 x 135 RGBA, ...] } kept in the page as window.__vid */
+const playVideo = (p, i, times) => p.evaluate(async ([i, times]) => {
+  const d = window.__dl[i], v = document.createElement('video'); v.muted = true; v.src = 'data:video/mp4;base64,' + d.b64;
+  await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('the video does not play: ' + (v.error && v.error.message))); });
+  const c = document.createElement('canvas'); c.width = 240; c.height = 135; const g = c.getContext('2d', { willReadFrequently: true });
+  window.__vid = [];
+  /* (seeked can fire before the new picture is on show: wait for that one) */
+  for (const t of times) { await new Promise((r, j) => { const late = setTimeout(() => j(new Error('no picture at ' + t + ' s')), 8000); v.requestVideoFrameCallback(() => { clearTimeout(late); r(); }); v.currentTime = t; }); g.drawImage(v, 0, 0, 240, 135); window.__vid.push(g.getImageData(0, 0, 240, 135).data); }
+  return v.duration;
+}, [i, times]);
+check('export: Every shot saves each shot\'s own picture, movement and length (the videos are played and compared with the shots)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const T3 = [0.25, 0.5, 0.75];
+  /* a box crosses the picture; the second shot sees it from another place and is twice as long */
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; const o = S.addObject('box'); S.setKey(o.keys, 0, { p: [-3, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 0.95, { p: [3, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); });
+  const refs = name => p.evaluate(([name, ts]) => { window.__ref = window.__ref || {}; window.__ref[name] = ts.map(t => Uint8ClampedArray.from(window.__shotref.shotPixels(t, 240))); }, [name, T3]);
+  await refs('one');
+  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [-5, 2.5, 5], tg: [0, 0.5, 1] }; S.changed(true, true); }); await settle(p, 200);
+  await refs('two');
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  await p.click('#bExport'); await p.click('#xoAll');
+  await p.waitForFunction(() => window.__dl.length === 2, null, { timeout: 90000 });
+  const info = (await p.evaluate(() => window.__dl.map(d => d.b64))).map(b => mp4Info(Buffer.from(b, 'base64')));
+  ok(info[0].frames === 24 && info[0].seconds === 1 && info[1].frames === 48 && info[1].seconds === 2, 'lengths: ' + JSON.stringify(info));
+  for (const [i, name] of ['one', 'two'].entries()) {
+    const dur = await playVideo(p, i, T3); ok(Math.abs(dur - (i + 1)) < 0.06, name + ' plays for ' + dur + ' s');
+    /* each frame against every shot and moment: its own must be the closest */
+    const far = await p.evaluate(() => { const out = []; for (const f of window.__vid) { const row = {}; for (const k of ['one', 'two']) row[k] = window.__ref[k].map(r => { let s = 0; for (let j = 0; j < f.length; j += 4) s += Math.abs(f[j] - r[j]) + Math.abs(f[j + 1] - r[j + 1]) + Math.abs(f[j + 2] - r[j + 2]); return Math.round(s / (f.length / 4) * 100) / 100; }); out.push(row); } return out; });
+  for (const [n, row] of far.entries()) { const own = row[name][n], rest = [...row.one, ...row.two].filter((v, k) => k !== (name === 'one' ? 0 : 3) + n); ok(own < 12 && rest.every(v => v > own * 1.2), `video ${i + 1} at ${T3[n]} s is not that moment of its shot: ` + JSON.stringify(far)); }
+  }
+  noErrors(p);
+}, { timeout: 150000 });
+
+/* the runner itself, in a process of its own (async: the other checks go on meanwhile) */
+if (process.env.SHOTREF_SELFTEST) check('runner self-test: passes, but the page throws', async ({ open }) => { const p = await open(); await p.evaluate(() => { setTimeout(() => { throw new Error('thrown on purpose'); }, 0); }); await settle(p, 200); });
+const runSelf = (file, only, env = {}) => new Promise(res => require('child_process').execFile(process.execPath, [path.join(__dirname, file), '--only', only], { env: { ...process.env, ...env }, timeout: 50000 }, (e, out, err) => res({ code: e ? e.code : 0, text: String(out) + String(err) })));
+check('runner: an --only that matches nothing is not a pass, and an uncaught page error fails a check that never looks for one', async () => {
+  const none = await runSelf('smoke.cjs', 'no check is called this'); ok(none.code === 2 && /nothing was run/.test(none.text), 'browser checks: ' + JSON.stringify(none));
+  const desk = await runSelf('desktop.cjs', 'no check is called this'); ok(desk.code === 2 && /nothing was run/.test(desk.text), 'desktop checks: ' + JSON.stringify(desk));
+  const bad = await runSelf('smoke.cjs', 'runner self-test', { SHOTREF_SELFTEST: '1' }); ok(bad.code === 1 && /FAIL runner self-test.*thrown on purpose/.test(bad.text), 'a page error: ' + JSON.stringify(bad));
+});
+
+check('settings: a side list of groups shows one at a time, by mouse and by keyboard, and opens again on the last one', async ({ open }) => {
+  const p = await open(); await openSettings(p);
+  const now = () => p.evaluate(() => ({ on: [...document.querySelectorAll('#setTabs [aria-selected="true"]')].map(b => b.dataset.group).join(), page: [...document.querySelectorAll('#setPages .setpage')].filter(e => e.getClientRects().length).map(e => e.dataset.group).join(), focus: (document.activeElement.dataset || {}).group || '', stops: [...document.querySelectorAll('#setTabs button')].filter(b => b.tabIndex === 0).length }));
+  const names = await p.evaluate(() => [...document.querySelectorAll('#setTabs button')].map(b => b.textContent.trim()));
+  ok(names.join('|') === 'Scene|View|Mouse and keys|Files', 'the groups on the web page: ' + names.join('|')); /* the assistant and Find a model are desktop only */
+  let n = await now(); ok(n.on === 'scene' && n.page === 'scene' && n.focus === 'scene' && n.stops === 1, 'opens on Scene: ' + JSON.stringify(n));
+  const size = () => p.evaluate(() => { const r = document.querySelector('#mSettings .dlg').getBoundingClientRect(), g = document.querySelector('#setPages'); return { box: [r.width, r.height].join('x'), fits: g.scrollHeight <= g.clientHeight && g.scrollWidth <= g.clientWidth }; });
+  const first = await size();
+  for (const g of ['scene', 'view', 'keys', 'files']) { await p.click('#setTab-' + g); n = await now(); const z = await size(); ok(n.on === g && n.page === g, 'a click shows ' + g + ': ' + JSON.stringify(n)); ok(z.box === first.box && z.fits, g + ' changes the size of the window or has to scroll: ' + JSON.stringify([first, z])); }
+  await p.keyboard.press('ArrowDown'); n = await now(); ok(n.page === 'scene' && n.focus === 'scene', 'Down goes round to the first: ' + JSON.stringify(n));
+  await p.keyboard.press('End'); n = await now(); ok(n.page === 'files' && n.focus === 'files', 'End: ' + JSON.stringify(n));
+  await p.keyboard.press('ArrowUp'); n = await now(); ok(n.page === 'keys' && n.stops === 1, 'Up: ' + JSON.stringify(n));
+  await p.keyboard.press('Escape'); ok(!(await isOpen(p, 'mSettings')), 'Esc did not close it');
+  await openSettings(p); n = await now(); ok(n.page === 'keys', 'it did not open on the last group: ' + JSON.stringify(n));
+  await p.focus('#setTab-keys'); await p.keyboard.press('Tab'); ok(await p.evaluate(() => document.activeElement.dataset.pref === 'orbitSpeed'), 'Tab from the list goes into the page');
+  /* Reset asks; Cancel changes nothing and gives the keyboard back */
+  await setPrefUI(p, 'snapStep', 0.5); await p.click('#setReset'); await p.click('#mConfirm button:has-text("Cancel")');
+  ok((await prefsOf(p)).snapStep === 0.5 && await isOpen(p, 'mSettings') && await p.evaluate(() => document.activeElement.id === 'setReset'), 'Cancel in the Reset question');
+  await p.setViewportSize({ width: 560, height: 640 }); await settle(p, 200);
+  ok(await p.evaluate(() => { const g = document.querySelector('#setPages'), r = document.querySelector('#mSettings .dlg').getBoundingClientRect(); return g.scrollWidth <= g.clientWidth && g.clientHeight > 250 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }), 'a narrow window cuts the page off');
   noErrors(p);
 });

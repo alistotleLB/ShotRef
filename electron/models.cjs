@@ -104,7 +104,7 @@ async function request(url, key, opts = {}) {
     try { url = new URL(next, url).href; } catch (e) { stop(); throw new Fail('other', 'Poly Pizza sent ShotRef somewhere it doesn\'t go.'); }
   }
   if (api && key === activeKey()) { if (res.status === 401 || res.status === 403) refusedKey = key; else if (res.ok && refusedKey === key) refusedKey = null; } /* only the key in use: checking a new one (setKey) changes nothing */
-  if (res.status === 401 || res.status === 403) { stop(); throw new Fail('key', readOwn() ? 'Poly Pizza didn\'t accept your key. Check it in Settings, Find a model.' : 'Poly Pizza didn\'t accept ShotRef\'s key. You can use your own key in Settings, Find a model.'); }
+  if (res.status === 401 || res.status === 403) { stop(); throw new Fail('key', readOwn() ? 'Poly Pizza didn\'t accept your key. Check it in Settings, Assistant and models.' : 'Poly Pizza didn\'t accept ShotRef\'s key. You can use your own key in Settings, Assistant and models.'); }
   if (res.status === 429) { stop(); const s = parseFloat(res.headers.get('retry-after')); throw new Fail('busy', 'Poly Pizza is getting too many searches just now. Try again in a minute.', Number.isFinite(s) && s > 0 ? { wait: Math.min(600, Math.ceil(s)) } : {}); }
   if (res.status === 404) { stop(); throw new Fail('notfound', 'That model isn\'t on Poly Pizza any more.'); }
   if (!res.ok) { stop(); throw new Fail('other', 'Poly Pizza had a problem on its side (' + res.status + '). Try again in a moment.'); }
@@ -160,7 +160,7 @@ const recall = k => { const e = cache.get(k); if (!e || Date.now() - e.at > CACH
 
 async function search(q, opts) {
   const key = activeKey();
-  if (!key) return { ok: false, code: 'nokey', error: 'Find a model needs a Poly Pizza key. Add yours in Settings, Find a model.' };
+  if (!key) return { ok: false, code: 'nokey', error: 'Find a model needs a Poly Pizza key. Add yours in Settings, Assistant and models.' };
   q = str(q, 80); opts = opts && typeof opts === 'object' ? opts : {};
   const cat = Object.prototype.hasOwnProperty.call(CATS, opts.cat) ? CATS[opts.cat] : null;
   const page = Number.isInteger(opts.page) && opts.page >= 0 && opts.page < 50 ? opts.page : 0;
@@ -194,7 +194,7 @@ async function thumb(url) {
 /* the model's details come from Poly Pizza again (never a download address from the page), then its .glb */
 async function get(sender, id) {
   const key = activeKey();
-  if (!key) return { ok: false, code: 'nokey', error: 'Find a model needs a Poly Pizza key. Add yours in Settings, Find a model.' };
+  if (!key) return { ok: false, code: 'nokey', error: 'Find a model needs a Poly Pizza key. Add yours in Settings, Assistant and models.' };
   id = str(id, 40); if (!/^[\w-]{4,40}$/.test(id)) return { ok: false, code: 'other', error: 'That isn\'t a Poly Pizza model.' };
   try {
     const raw = await getJSON(API + '/model/' + encodeURIComponent(id), key);

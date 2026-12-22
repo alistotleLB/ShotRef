@@ -165,7 +165,8 @@ export function normalizeProject(raw, defaults = {}) {
     if ('acts' in o) {
       const acts = (Array.isArray(o.acts) ? o.acts : []).filter(a => isObj(a) && typeof a.pose === 'string' && a.pose && inTime(a.t)).map(a => {
         const out = { ...a };
-        if ('at' in a) { if (isObj(a.at) && Array.isArray(a.at.p) && a.at.p.length === 3 && a.at.p.every(x => typeof x === 'number' && Number.isFinite(x))) out.at = { ...a.at, p: a.at.p.slice(), yaw: num(a.at.yaw, 0) }; else delete out.at; }
+        if ('at' in a) { if (isObj(a.at) && Array.isArray(a.at.p) && a.at.p.length === 3 && a.at.p.every(x => typeof x === 'number' && Number.isFinite(x))) out.at = { ...a.at, p: a.at.p.slice(), yaw: num(a.at.yaw, 0) }; else delete out.at; if (out.at && !(has(ids, out.at.on) && Array.isArray(out.at.seat) && out.at.seat.length === 4 && out.at.seat.every(x => typeof x === 'number' && Number.isFinite(x)))) { delete out.at.on; delete out.at.seat; } else if (out.at) out.at.seat = out.at.seat.slice(); } /* on, seat: the moving thing the seat is on, and the place on it */
+        if ('look' in out && !(out.look === 'camera' || (has(ids, out.look) && String(out.look) !== o.id))) delete out.look; /* look: who they look at during this action (else opts.lookAt) */
         return out;
       }).sort((a, b) => a.t - b.t);
       if (acts.length) o.acts = acts; else delete o.acts; /* deleted when empty */
@@ -173,6 +174,7 @@ export function normalizeProject(raw, defaults = {}) {
     const op = o.opts;
     if ('body' in op && !BODIES.includes(op.body)) delete op.body;
     if ('height' in op) { if (typeof op.height === 'number' && Number.isFinite(op.height) && op.height > 0) op.height = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, op.height)); else delete op.height; } /* text here hung the app */
+    if ('goals' in op) { const g = (Array.isArray(op.goals) ? op.goals : []).filter(x => isObj(x) && (has(ids, x.on) || ['left', 'right', 'camera', 'away', 'ahead', 'spot'].includes(x.dir)) && Array.isArray(x.p) && x.p.length === 2 && x.p.every(Number.isFinite)).map(x => ({ ...(has(ids, x.on) ? { on: String(x.on) } : { dir: x.dir }), p: x.p.slice() })); if (g.length) op.goals = g; else delete op.goals; } /* where a walk was sent (the Words list) */
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
     if ('length' in op) { if (o.type === 'road' && typeof op.length === 'number' && Number.isFinite(op.length)) op.length = Math.min(ROAD_MAX, Math.max(ROAD_MIN, op.length)); else delete op.length; }

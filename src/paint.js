@@ -19,6 +19,7 @@
 
 export const PAINT_SIZE = 1024;      /* the longest side an image is analysed and repainted at */
 export const PAINT_DETAIL = 24;      /* a painted image with more parts than this is too detailed to recolour (a realistic texture) */
+export const PAINT_WORK = 6e7;       /* steps analyzeTexture may spend sorting faces before it calls an image too detailed */
 export const PAINT_SMALL = 0.01;     /* parts under this share of the model's surface stay out of the list (pupils, outlines) */
 
 const T_COLOUR = 0.035;              /* OKLab distance that separates two colours (lightness weighted by L_WEIGHT) */
@@ -43,7 +44,7 @@ export const hexDist = (a, b) => dist(oklab(...linOf(a)), oklab(...linOf(b)));
 /* img: { width, height, data } (RGBA bytes, the image as the model reads it: row 0 = v 0);
    tris: Float64Array of [x0, y0, x1, y1, x2, y2, m²] per face, corners in pixels of img.
    Returns { label: Int16Array (part per pixel, -1 none), parts: [{ hex, ref (mean light), weight (m²), px }], detailed } */
-export function analyzeTexture(img, tris) {
+export function analyzeTexture(img, tris, limit = PAINT_WORK) {
   const W = img.width, H = img.height, d = img.data, N = tris.length / 7;
   const labOf = i => oklab(lin[d[i * 4]], lin[d[i * 4 + 1]], lin[d[i * 4 + 2]]);
   /* 1. faces whose areas of the image overlap belong together, until no two groups overlap (one window's glass, one strip) */
@@ -54,11 +55,17 @@ export function analyzeTexture(img, tris) {
     const cx = Math.min(W - 1, Math.max(0, Math.floor((xs[0] + xs[1] + xs[2]) / 3))), cy = Math.min(H - 1, Math.max(0, Math.floor((ys[0] + ys[1] + ys[2]) / 3)));
     face.push({ t, x0: Math.max(0, Math.floor(Math.min(...xs)) - 1), y0: Math.max(0, Math.floor(Math.min(...ys)) - 1), x1: Math.min(W - 1, Math.ceil(Math.max(...xs)) + 1), y1: Math.min(H - 1, Math.ceil(Math.max(...ys)) + 1), mid: cy * W + cx });
   }
+  /* too much to sort out (thousands of separate pieces, or faces piled over the same picture): it would hold the app for seconds, and a
+     model like that is too detailed to recolour anyway. Work is counted, not timed, so every computer decides the same */
+  let work = 0; const tooMuch = { label: new Int16Array(0), parts: [], detailed: true, limited: true };
+  for (const fc of face) work += (fc.x1 - fc.x0 + 1) * (fc.y1 - fc.y0 + 1);
+  if (work > limit) return tooMuch;
   const hit = (a, b) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
   let groups = face.map(fc => ({ x0: fc.x0, y0: fc.y0, x1: fc.x1, y1: fc.y1, faces: [fc] }));
   for (let merged = true; merged;) {
     merged = false; const out = [];
     for (const g of groups) {
+      if ((work += out.length) > limit) return tooMuch;
       const into = out.find(q => hit(q, g));
       if (into) { into.x0 = Math.min(into.x0, g.x0); into.y0 = Math.min(into.y0, g.y0); into.x1 = Math.max(into.x1, g.x1); into.y1 = Math.max(into.y1, g.y1); for (const fc of g.faces) into.faces.push(fc); merged = true; }
       else out.push(g);
@@ -72,6 +79,7 @@ export function analyzeTexture(img, tris) {
   for (let merged = true; merged;) {
     merged = false;
     outer: for (let a = 0; a < groups.length; a++) for (let b = a + 1; b < groups.length; b++) {
+      if (++work > limit) return tooMuch;
       const A = groups[a], B = groups[b];
       const ov = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0), narrow = Math.min(A.x1 - A.x0, B.x1 - B.x0), gap = Math.max(A.y0, B.y0) - Math.min(A.y1, B.y1);
       if (gap <= 48 && ov >= 0.5 * narrow && family(A.lab, B.lab)) {

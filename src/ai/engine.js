@@ -81,7 +81,7 @@ export function createEngine(host) {
   /* an item by id, or by exact name (case-insensitive) when no id matches */
   function find(ref, what = 'item') {
     if (typeof ref !== 'string' || !ref.trim()) bad('Give the ' + what + "'s id or name.");
-    const objs = S().objects, r = ref.trim(), byId = objs.find(x => x.id === r);
+    const objs = S().objects, r = ref.trim(), byId = objs.find(x => x.id === ref) || objs.find(x => x.id === r);
     if (byId) return byId;
     const named = objs.filter(x => x.name.toLowerCase() === r.toLowerCase());
     if (named.length > 1) bad(named.length + ' items are named "' + r + '": use the id (' + named.slice(0, 12).map(x => x.id).join(', ') + ').');
@@ -235,7 +235,7 @@ export function createEngine(host) {
     if (subj !== undefined || follow != null) R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
     const plan = R.planMove(preset, amt);
     if (!plan) bad('That preset makes no move.');
-    c.keys = plan.keys; c.base = plan.base;
+    c.keys = plan.keys; c.base = plan.base; c.move = plan.move;
     /* a move that travels takes the lens off its mount spot: at the commit settleSpot makes it ride along from there (only pans, tilts and zooms stay on) */
     const leaves = m && c.mountSpot && plan.keys.some(k => Math.hypot(k.p[0] - plan.keys[0].p[0], k.p[1] - plan.keys[0].p[1], k.p[2] - plan.keys[0].p[2]) > 0.05);
     if (feel) c.feel = feel;
@@ -498,7 +498,7 @@ export function createEngine(host) {
     return s;
   }
   /* one action (add_action): a pose at t, or remove: the action at t taken away (no t: all of them; the starting pose stays) */
-  function oneAction({ id, t, pose, remove }) {
+  function oneAction({ id, t, pose, remove, on }) { /* on: the seat a seated action takes (the "What do you want to do?" box only; not in the assistant's tool) */
     const o = find(id, 'person');
     if (o.type !== 'person') bad(o.name + ' is not a person.');
     if (o.locked) bad(o.name + ' is locked by the user.');
@@ -524,7 +524,7 @@ export function createEngine(host) {
     pose = poseKey(pose); if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
     if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
     if (Math.round(t * host.fps()) / host.fps() < eps && !host.sitPose(pose)) standUp(o); /* a standing starting pose gets them up */
-    host.poseAt(o, pose, t); dirty = true;
+    host.poseAt(o, pose, t, on ? find(on, 'seat') : null); dirty = true;
     return { name: o.name, say: o.name + ': ' + (own(host.POSES, pose).label || pose).toLowerCase() + (t ? ' at ' + fmt(t) + ' s' : ''), text: o.name + ' ' + (t < eps ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.' };
   }
   /* a list call (paths, actions) or the single form: every entry checked and applied in order, all or nothing (run's snapshot) */
@@ -1124,7 +1124,7 @@ export function createEngine(host) {
       } finally { pathBatch = null; }
     },
 
-    add_action({ id, t, pose, remove, actions }) { return many(actions, { id, t, pose, remove }, 'actions', oneAction, 120, 'action'); },
+    add_action({ id, t, pose, remove, on, actions }) { return many(actions, { id, t, pose, remove, on }, 'actions', oneAction, 120, 'action'); },
 
     make_model({ name, category, parts }) {
       if (!Array.isArray(parts) || !parts.length) bad('parts must be a list.');
@@ -1772,6 +1772,9 @@ export function createEngine(host) {
         return { ok: false, text: 'That did not work (' + (e && e.message || 'unknown error') + '). Nothing from this call was changed.', say: failSay, why: 'Something went wrong in ShotRef: ' + why, changed: false };
       }
     },
+    /* the box's calls: fn runs several and may throw; trial is for a copy of the scene (main.js askTrial puts the real one back), attempt undoes them all when fn threw */
+    trial(fn) { const was = dirty; try { return fn(); } finally { dirty = was; routedRound.clear(); } },
+    attempt(fn) { const before = host.snapshot(), was = dirty; try { fn(); return true; } catch (x) { host.restore(before); dirty = was; return x; } finally { routedRound.clear(); } },
     /* after a round of calls (and at the end of an answer): an undo step if anything changed. The agent commits between rounds, so a
        hand edit made while the next request is out never takes the assistant's changes into its own step, then squash() makes the
        answer's steps one again when nothing came between them. */

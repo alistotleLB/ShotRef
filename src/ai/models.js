@@ -1,4 +1,4 @@
-/* The models the assistant can use (Settings, AI assistant, and the chat's header). Import-free.
+/* The models the assistant can use (Settings, Assistant and models, and the chat's header). Import-free.
  * electron/ai.cjs keeps its own copy of the ids (MODELS) and refuses any other: change both together.
  * A conversation keeps the model it started with (thinking is tied to the model), so a new choice applies from the next new chat.
  */

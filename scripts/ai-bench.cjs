@@ -96,7 +96,7 @@ async function run() {
     if (DRY) await app.evaluate(STAND_IN); /* free: a stand-in for Anthropic in the main process, as the desktop tests use */
     const st = await page.evaluate(() => window.shotrefDesktop.ai.status());
     console.log(st.hasKey ? 'Using the API key stored in ShotRef.' : 'No API key found.');
-    if (!st.hasKey && !DRY) { console.log('No API key stored in ShotRef. Add it in Settings, AI assistant, then run this again.'); return 2; }
+    if (!st.hasKey && !DRY) { console.log('No API key stored in ShotRef. Add it in Settings, Assistant and models, then run this again.'); return 2; }
     const logFile = path.join(await app.evaluate(({ app: a }) => a.getPath('userData')), 'shotref-ai-usage.jsonl');
     const tag = 'b' + Date.now().toString(36); /* the usage log's ids for this run start with it */
     const runs = [];

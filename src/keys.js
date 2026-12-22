@@ -41,6 +41,19 @@ export function sampleField(keys, t, f, mode, holds = false) {
   return a.map((v, j) => h00 * v + h10 * hh * m0[j] + h01 * b[j] + h11 * hh * m1[j]);
 }
 
+/* an item's size at time t: like any field, but where a smooth curve would pass through zero between two keys (from 20 times to 1 it
+   did, and turned the item inside out) it stops at the smaller of the two. Any other curve plays exactly as before */
+export function sampleSize(keys, t, mode) {
+  const v = sampleField(keys, t, 's', mode), n = keys.length; if (n < 2 || t <= keys[0].t || t >= keys[n - 1].t) return v;
+  let i = 0; while (i < n - 2 && t >= keys[i + 1].t) i++;
+  const lo = keys[i].s.map((x, j) => Math.min(x, keys[i + 1].s[j])); let through = null;
+  return v.map((x, j) => {
+    if (!(x < lo[j]) || !(lo[j] > 0)) return x;
+    if (!through) { through = lo.map(() => false); for (let q = 1; q < 32; q++) sampleField(keys, keys[i].t + (keys[i + 1].t - keys[i].t) * q / 32, 's', mode).forEach((y, n) => { if (y <= lo[n] * 0.02) through[n] = true; }); }
+    return through[j] ? lo[j] : x;
+  });
+}
+
 /* index of the key at time t (within half a frame), or -1 */
 export function keyIndexAt(keys, t, fps) { const eps = halfFrame(fps); return keys.findIndex(k => Math.abs(k.t - t) < eps); }
 

@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.16.0",
+    "items": [
+      "What do you want to do?: click what should happen, watch it acted out, then press Do it.",
+      "Templates: 11 finished shots to start from, such as Walk to camera, Orbit and Car drive.",
+      "Your own templates: save any project as a template and start from it again.",
+      "Getting into a car: people walk to their door, open it and get in, and get out the same way.",
+      "Sketchfab models: search Sketchfab’s detailed models and add them to your scene, with a free Sketchfab account.",
+      "Size any object: make it up to 20 times bigger or smaller, or type the exact size.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.15.0",
     "items": [
       "Part colours: change each part of an imported model, like a car’s body or wheels.",

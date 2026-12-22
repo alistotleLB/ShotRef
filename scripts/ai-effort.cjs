@@ -40,7 +40,7 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
   const page = await app.firstWindow();
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 60000 });
   const st = await page.evaluate(() => window.shotrefDesktop.ai.status());
-  if (!st.hasKey) { console.log('No API key stored in ShotRef. Add it in Settings, AI assistant, then run this again.'); process.exit(2); }
+  if (!st.hasKey) { console.log('No API key stored in ShotRef. Add it in Settings, Assistant and models, then run this again.'); process.exit(2); }
   const runs = [];
   const spent = () => runs.reduce((a, r) => a + r.cost, 0);
   outer: for (const p of PROMPTS.filter(p => !ONLY || ONLY.includes(p.n))) for (const effort of EFFORTS) {

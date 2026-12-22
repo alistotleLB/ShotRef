@@ -8,6 +8,7 @@ const updater = require('./updater.cjs');
 const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place of dialog.showMessageBox (no Windows look, no alert sound) */
 const connector = require('./connector.cjs'); /* another AI app's way in to the building tools (off until the person turns it on) */
 const models = require('./models.cjs'); /* Find a model: Poly Pizza searches and downloads, with the key kept here (the page stays offline) */
+const sketchfab = require('./sketchfab.cjs'); /* Find a model, Sketchfab: searches, the person's sign-in and downloads */
 const ai = require('./ai.cjs'); /* the AI assistant's key and its requests to Anthropic (the page itself stays offline) */
 
 const PAGE = path.join(__dirname, '..', 'dist', 'ShotRef.html');
@@ -23,7 +24,7 @@ const WHATS_NEW_DELAY_MS = 700; /* let the window paint first */
 let closeAllowed = false;
 let pageReady = false; /* the page registered its menu callback, so it can answer a close request */
 let pendingFile = null; /* a file that arrived before the window existed */
-const allowedPaths = new Set(); /* paths the page may write to: only ones that came from a dialog, argv or the recent list */
+const allowedPaths = new Map(); /* paths the page may write to (only ones that came from a dialog, argv or the recent list) -> the file's last-modified time after ShotRef last wrote it (null: only read) */
 
 /* ---------- small settings file: last folder per kind + recent list ---------- */
 const settingsFile = () => path.join(app.getPath('userData'), 'shotref-settings.json');
@@ -111,11 +112,13 @@ const cleanFilters = f => (Array.isArray(f) ? f : [])
   .filter(x => x.extensions.length);
 
 /* I2: write to a temp file next to the target, then rename over it, so a failed write never damages the existing file */
-async function writeAtomic(file, data, enc) {
+/* same: asked just before the file is replaced; false stops with the code ECHANGED */
+async function writeAtomic(file, data, enc, same) {
   const tmp = file + '.tmp-' + process.pid;
   try {
     await fs.promises.writeFile(tmp, data, enc);
     for (let i = 0; ; i++) { /* sync tools and antivirus can hold the target for a moment */
+      if (same && !(await same())) throw Object.assign(new Error('The file changed.'), { code: 'ECHANGED' });
       try { await fs.promises.rename(tmp, file); break; }
       catch (e) { if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e && e.code)) throw e; await new Promise(r => setTimeout(r, 100)); }
     }
@@ -126,9 +129,11 @@ async function writeAtomic(file, data, enc) {
 /* a file's last-modified time (ms), or null: a project restored after a restart writes straight to its file only while the file is unchanged */
 const mtimeOf = file => fs.promises.stat(file).then(s => s.mtimeMs, () => null);
 async function readProject(file) {
+  const mtime = await mtimeOf(file); /* before reading: a change while it is read counts as one ShotRef has not seen */
   const text = await fs.promises.readFile(file, 'utf8');
-  allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
-  return { text, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
+  if (!allowedPaths.has(file)) allowedPaths.set(file, null);
+  rememberFolder('project', file); addRecent(file);
+  return { text, name: path.basename(file), path: file, mtime };
 }
 async function openPath(file) { /* argv, second launch, recent menu */
   if (win && !pageReady) { pendingFile = file; return; } /* the page is not listening yet: open it once it is */
@@ -165,21 +170,34 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     if (typeof text !== 'string') return { ok: false, error: 'Bad request.' };
     opts = opts && typeof opts === 'object' ? opts : {};
     /* write straight to a path only if we handed it out ourselves; anything else gets the Save dialog */
-    let file = !opts.saveAs && typeof opts.path === 'string' && allowedPaths.has(opts.path) ? opts.path : null;
-    /* a project restored after a restart is still linked to its file: written straight there only if the file is in the recent list and
-       nobody changed or moved it since ShotRef last read or wrote it (same last-modified time); otherwise the Save dialog */
-    if (!file && !opts.saveAs && typeof opts.path === 'string' && typeof opts.mtime === 'number' && settings.recent.includes(opts.path) && (await mtimeOf(opts.path)) === opts.mtime) file = opts.path;
+    let file = null, changed = false;
+    if (!opts.saveAs && typeof opts.path === 'string') {
+      /* and only while nobody changed it since: its last-modified time is the one the page's project was read or saved at, or the one of
+         ShotRef's own last write (looked at again just before the file is replaced). Otherwise the Save dialog, which says why. A project
+         restored after a restart is still linked to its file through the recent list. A file that is gone is written again if it was
+         handed out this session. */
+      const ours = allowedPaths.has(opts.path), wrote = ours ? allowedPaths.get(opts.path) : null;
+      const same = async () => {
+        let now; try { now = (await fs.promises.stat(opts.path)).mtimeMs; } catch (err) { if (err && err.code === 'ENOENT') return ours; throw err; }
+        return now === opts.mtime || (wrote !== null && now === wrote);
+      };
+      if (ours || settings.recent.includes(opts.path)) {
+        if (await same()) { try { await writeAtomic(opts.path, text, 'utf8', same); file = opts.path; } catch (err) { if (!err || err.code !== 'ECHANGED') throw err; } }
+        changed = !file && (await mtimeOf(opts.path)) !== null;
+      }
+    }
     if (!file) {
       const r = await dialog.showSaveDialog(win, {
-        defaultPath: path.join(folderFor('project'), cleanName(opts.name, 'shotref.shotref')),
+        ...(changed ? { title: 'Another program changed "' + path.basename(opts.path) + '". Save under a new name to keep both.' } : {}),
+        defaultPath: changed ? freeName(path.dirname(opts.path), path.basename(opts.path)) : path.join(folderFor('project'), cleanName(opts.name, 'shotref.shotref')),
         filters: [{ name: 'ShotRef project', extensions: ['shotref'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-      file = r.filePath;
+      file = r.filePath; await writeAtomic(file, text, 'utf8');
     }
-    await writeAtomic(file, text, 'utf8');
-    allowedPaths.add(file); rememberFolder('project', file); addRecent(file);
-    return { ok: true, name: path.basename(file), path: file, mtime: await mtimeOf(file) };
+    const mtime = await mtimeOf(file);
+    allowedPaths.set(file, mtime); rememberFolder('project', file); addRecent(file);
+    return { ok: true, name: path.basename(file), path: file, mtime };
   } catch (err) { console.error('ShotRef: project save failed', err); return { ok: false, error: plainError(err) }; }
 });
 
@@ -200,11 +218,30 @@ ipcMain.handle('shotref:rename-project', async (e, file, name, mtime) => {
       }
       try { await fs.promises.rename(file, to); }
       catch (err) { if (!same) await fs.promises.unlink(to).catch(() => {}); throw err; }
-      allowedPaths.delete(file); allowedPaths.add(to);
+      if (allowedPaths.has(file)) { allowedPaths.set(to, allowedPaths.get(file)); allowedPaths.delete(file); } /* (one renamed from the recent list only: Save still checks that nobody changed it) */
       settings.recent = settings.recent.map(p => (p === file ? to : p)); addRecent(to);
     }
     return { ok: true, name: path.basename(to), path: to, mtime: await mtimeOf(to) };
   } catch (err) { console.error('ShotRef: rename failed', err); return { ok: false, error: plainError(err) }; }
+});
+/* a project in the recent list, for its Rename and Delete: is its file still there, and what is in it (withText: the delete window lists its
+   models)? Only a project file ShotRef opened or saved lately. -> { ok, mtime, text? } | { ok:false, gone? } */
+const knownProject = file => typeof file === 'string' && isProjectFile(file) && (settings.recent.includes(file) || allowedPaths.has(file));
+ipcMain.handle('shotref:project-file', async (e, file, withText) => {
+  if (!knownProject(file)) return { ok: false };
+  try { const st = await fs.promises.stat(file); if (!st.isFile()) return { ok: false }; return { ok: true, mtime: st.mtimeMs, ...(withText === true ? { text: await fs.promises.readFile(file, 'utf8') } : {}) }; }
+  catch (err) { return { ok: false, gone: !!err && err.code === 'ENOENT' }; }
+});
+/* delete a project from the recent list: its file goes to the Recycle Bin, never away for good (trashItem fails where there is no bin).
+   mtime: the file as the delete window read it; one changed since is left alone. -> { ok, gone? (it was not there any more) } | { ok:false, changed? } */
+ipcMain.handle('shotref:delete-project', async (e, file, mtime) => {
+  if (!knownProject(file)) return { ok: false, error: 'Not a file ShotRef opened.' };
+  let gone = false;
+  try { const st = await fs.promises.stat(file); if (!st.isFile() || st.mtimeMs !== mtime) return { ok: false, changed: true, error: 'The file changed.' }; } catch (err) { if (!err || err.code !== 'ENOENT') return { ok: false, error: plainError(err) }; gone = true; }
+  try { if (!gone) await shell.trashItem(path.normalize(file)); }
+  catch (err) { console.error('ShotRef: could not delete the project file', err); return { ok: false, error: 'It could not be moved to the Recycle Bin.' }; }
+  allowedPaths.delete(file); settings.recent = settings.recent.filter(p => p !== file); saveSettings(); buildMenu();
+  return { ok: true, gone };
 });
 /* open a saved file again (the crash box's Discard, a saved file in the recent list): only a project file ShotRef opened or saved lately */
 ipcMain.handle('shotref:open-path', async (e, file) => {
@@ -267,6 +304,7 @@ ipcMain.on('shotref:check-updates', () => updater.act('check'));
 ipcMain.on('shotref:update-act', (e, name) => { if (name === 'news') showUpdateNews().catch(err => console.error("ShotRef: What's new", err)); else updater.act(String(name)); });
 ai.register();
 models.register();
+sketchfab.register({ getWin: () => win });
 connector.register({ getWin: () => win });
 
 /* ---------- What's new ----------
@@ -360,6 +398,7 @@ function buildMenu() {
       { type: 'separator' },
       { label: 'Save', accelerator: 'CmdOrCtrl+S', registerAccelerator: false, click: () => send('shotref:menu', 'save') },
       { label: 'Save as…', accelerator: 'CmdOrCtrl+Shift+S', registerAccelerator: false, click: () => send('shotref:menu', 'save-as') },
+      { label: 'Save as template…', click: () => send('shotref:menu', 'save-template') },
       { type: 'separator' },
       { label: 'Export…', click: () => send('shotref:menu', 'export') },
       { type: 'separator' },

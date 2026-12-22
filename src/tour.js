@@ -188,7 +188,7 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
 
   function labels() {
     const last = i === stops.length - 1, wait = stopInteractive() && !!stopOf().waitFor && !done;
-    const label = wait ? ui.skip : last ? ui.finish : ui.next;
+    const label = wait ? (last && ui.skipLast) || ui.skip : last ? ui.finish : ui.next;
     next.textContent = label || ''; next.hidden = !label;
   }
 

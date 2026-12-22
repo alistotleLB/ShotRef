@@ -46,10 +46,11 @@ const want = n => !ONLY || ONLY.split(',').includes(n);
   const S = (f, a) => page.evaluate(f, a);
   try {
     if (want('02') || want('03') || want('04') || want('05') || want('06')) {
-      await S(() => window.__shotref.loadStarter('room')); await sleep(800);
+      await S(() => window.__shotref.loadStarter('cafe')); await sleep(4500); /* its message is gone by then */
       if (want('02')) { await S(() => { const o = window.__shotref.state.objects.find(x => x.type === 'person'); window.__shotref.select(o.id, 'single'); }); await snap(page, '02-build-the-scene'); }
       await page.click('#stepSeg button[data-step="frame"]'); await sleep(500);
-      const orbit = page.locator('button', { hasText: 'Orbit right' }).first();
+      await page.locator('button:visible', { hasText: /^Settings$/ }).first().click(); await sleep(400); /* the right panel opens on Words */
+      const orbit = page.locator('button:visible', { hasText: 'Orbit right' }).first();
       if (await orbit.count()) { await orbit.click(); await sleep(500); } else console.log('no Orbit right button');
       await S(() => window.__shotref.setT ? window.__shotref.setT(1.5) : 0);
       if (want('03')) await snap(page, '03-frame-the-camera-move');
@@ -62,12 +63,21 @@ const want = n => !ONLY || ONLY.split(',').includes(n);
       }
       await S(() => { window.__shotref.state.settings.style = 'shaded'; window.__shotref.changed(false, true); });
     }
+    if (want('09')) { /* the box: a finished sentence acted out, before Do it */
+      await S(() => window.__shotref.loadStarter('t-talk')); await sleep(800);
+      await page.click('#stepSeg button[data-step="build"]').catch(() => {});
+      await S(() => { const S = window.__shotref; S.setView('editor'); const o = S.state.objects.find(x => x.type === 'person'); S.select(o.id, 'single'); });
+      await page.locator('button:visible', { hasText: /^Words$/ }).first().click(); await sleep(4000);
+      await page.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await sleep(600);
+      await page.locator('#askOpts .opt').filter({ hasText: /^Street lamp 1/ }).first().click(); await sleep(1300);
+      await snap(page, '09-say-what-happens');
+    }
     if (want('07') || want('08')) {
       await S(() => window.__shotref.loadStarter('empty')); await sleep(600);
       await page.click('#stepSeg button[data-step="build"]').catch(() => {});
       const first = { id: 'm1', stop_reason: 'tool_use', content: [
         { type: 'text', text: 'Setting up the café. ' },
-        T('a', 'set_scene', { duration: 8, light: 'sunset', clouds: 'few', time_of_day: 18.5 }),
+        T('a', 'set_scene', { duration: 8, light: 'sunset', clouds: 'few', time_of_day: 17.6 }),
         T('b', 'add_items', { items: [
           { type: 'table', name: 'Café table', x: 0, z: 0 },
           { type: 'chair', name: 'Her chair', x: 0, z: -0.75, turn: 0 },
@@ -88,7 +98,7 @@ const want = n => !ONLY || ONLY.split(',').includes(n);
       await page.locator('#assistant textarea').fill('Two friends at a café table at golden hour. She tells him some bad news. Slow push in on her.');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !window.__shotref.ai.agent().busy && document.querySelector('#assistant .aiList'), null, { timeout: 30000 });
-      await S(() => { window.__shotref.setT && window.__shotref.setT(2.5); window.__shotref.setView('camera'); });
+      await S(() => { window.__shotref.setT && window.__shotref.setT(1.2); window.__shotref.setView('camera'); });
       await page.mouse.move(5, 5);
       if (want('07')) await snap(page, '07-assistant-builds-a-scene');
       if (want('08')) {

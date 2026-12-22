@@ -8,7 +8,7 @@
 
 <p align="center">
   A simple 3D tool for blocking scenes and camera moves, then exporting reference clips and frames for AI video models like Kling, Runway, Veo and Higgsfield.<br>
-  No 3D skills needed. Free. Works offline. New: describe a shot or drop in a photo, and the AI assistant builds it for you.
+  No 3D skills needed. Free. Works offline. New: click what should happen, watch it acted out, and keep it if you like it.
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.15.0.exe">⬇ Download ShotRef for Windows</a>
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.16.0.exe">⬇ Download ShotRef for Windows</a>
 </h3>
 
 <p align="center">
@@ -27,15 +27,15 @@
 
 **How to install it**
 
-1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.15.0.exe`.
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.16.0.exe`.
 2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
 3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
-4. ShotRef opens on **Start a shot**. Pick a starter set and you're working.
+4. ShotRef opens on **Start a shot**. Pick a template and you're working.
 
 ShotRef updates itself: when a new version is out, it tells you and offers **Restart to update**.
 
 <p align="center">
-  <img src="docs/img/03-frame-the-camera-move.png" alt="ShotRef: a living-room scene in camera view with an orbit-right move set up on the timeline">
+  <img src="docs/img/03-frame-the-camera-move.png" alt="ShotRef: two people at a café table in camera view, with an orbit-right move set up and the "What should it do?" box under the picture">
 </p>
 
 ## Example: from ShotRef to Seedance
@@ -69,7 +69,21 @@ ShotRef is for that. Put simple mannequins and props on a floor, set where the c
 
 It was made by a TV producer and videographer, for people who think in shots, not in meshes. The words in the app are the ones on set: dolly, truck, crane, rack focus, mark.
 
-## New: the AI assistant
+## New: what do you want to do?
+
+You don't have to look for the right button. The box under the picture asks what should happen, and you answer by clicking: **Man 1**, **Walk**, **to the street lamp**. ShotRef acts it out right away, so you see it before anything changes. Press **Do it** to keep it, or **Cancel**.
+
+<p align="center">
+  <img src="docs/img/09-say-what-happens.png" alt="The box under the picture says Man 1 walks to Street lamp 1. An orange figure acts it out in the scene, a strip shows when it happens, and there are Cancel and Do it buttons">
+</p>
+<p align="center"><sub>"Man 1 walks to Street lamp 1", acted out in orange. Nothing changes until you press Do it.</sub></p>
+
+- **People, cars, camera and props.** Walk, sit, talk, wave, get into a car, move the camera, add a tree.
+- **You choose when.** Drag the action along the strip, or start it after the last one.
+- **Read your shot in plain words.** The **Words** tab lists what everybody does and when. Click a dotted word to change it.
+- **No AI, no account, no internet.** It works in the Windows app and in the browser.
+
+## The AI assistant
 
 Tell ShotRef the shot in your own words, or show it a photo, and the assistant sets it up for you: the people, the props, the light and the camera move. It's like a chat with a first AD who knows the app. Then you change anything by hand, or ask it for more.
 
@@ -93,12 +107,14 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 
 ## What you can do
 
-- **Let the AI set it up** (Windows app). Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#new-the-ai-assistant).
+- **Let the AI set it up** (Windows app). Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#the-ai-assistant).
 - **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
-- **Start from a set.** Two-person dialogue, walk and talk, living room, café table, street, blocking practice. Or an empty stage.
+- **Say what should happen.** Click it together in the box under the picture and watch it before you keep it. See [What do you want to do?](#new-what-do-you-want-to-do)
+- **Start from a template.** 11 finished shots, such as Walk to camera, Orbit, Conversation, Car drive and Product, plus simple sets and an empty stage. Swap the person, the car or the light and export.
+- **Keep your own templates.** Save any project as a template and start from it again.
 - **Video or stills.** Make a moving shot, or switch to **Still** and keep a film strip of still setups, each with its own prompt.
-- **Place people and props.** Men, women and children, tables, chairs, sofas, vehicles (sedan, convertible, coupe, SUV, van, bus, police car, truck), bicycles, scooters and motorbikes people can ride, roads of any length up to 400 m, traffic lights, cones and barriers, trees, buildings, and basic shapes. People sit inside the cars. Bring in your own `.glb` models and a location photo.
-- **Find a model** (Windows app). Search thousands of free 3D models from Poly Pizza and drag one into your scene, at a real-world size.
+- **Place people and props.** Men, women and children, tables, chairs, sofas, vehicles (sedan, convertible, coupe, SUV, van, bus, police car, truck), bicycles, scooters and motorbikes people can ride, roads of any length up to 400 m, traffic lights, cones and barriers, trees, buildings, and basic shapes. People get in and out by the door. Make anything up to 20 times bigger or smaller, or type its exact size. Bring in your own `.glb` models and a location photo.
+- **Find a model** (Windows app). Search thousands of free 3D models and drag one into your scene, at a real-world size: simple ones from Poly Pizza, detailed ones from Sketchfab (with your own free Sketchfab account).
 - **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
 - **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points. Mount the camera at a person's eyes or on a car's dashboard.
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
@@ -111,14 +127,14 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
   - A **contact sheet** of every shot
   - Render styles: shaded, clay, **depth** and **normals**
   - A **prompt writer** that describes the shot in plain words from your scene
-- **Never lose work.** Autosave, undo and redo, and Recent projects. Projects save as small `.shotref` files.
+- **Never lose work.** Autosave, undo and redo, and Recent projects you can rename and delete. Projects save as small `.shotref` files.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/01-start-a-shot.png" alt="Start a shot: pick a starter set"><br><sub><b>Start a shot.</b> Pick a starter set or an empty stage.</sub></td>
-    <td width="50%"><img src="docs/img/02-build-the-scene.png" alt="Build step: a living room with two people, with the camera view in the corner"><br><sub><b>1 · Build.</b> Drag people and props around. The camera view stays in the corner.</sub></td>
+    <td width="50%"><img src="docs/img/01-start-a-shot.png" alt="Start a shot: pick a template"><br><sub><b>Start a shot.</b> Pick a template or an empty stage.</sub></td>
+    <td width="50%"><img src="docs/img/02-build-the-scene.png" alt="Build step: two people at a café table, with the camera view in the corner"><br><sub><b>1 · Build.</b> Drag people and props around. The camera view stays in the corner.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/img/03-frame-the-camera-move.png" alt="Frame step: one-click camera moves and keys on the timeline"><br><sub><b>2 · Frame.</b> Set a start and an end, or pick a one-click move.</sub></td>
@@ -146,9 +162,9 @@ Your scenes, photos and models stay on your computer. ShotRef only goes online t
 
 ## Quick start
 
-1. **Start from a set.** Open ShotRef and pick a starter set, or click an item on the left and then click the floor to place it.
+1. **Start from a template.** Open ShotRef and pick a finished shot, or click an item on the left and then click the floor to place it.
 2. **Block it.** Drag people and props across the floor. Drag the orange ring to turn them. Press `T` for a top-down floor plan.
-3. **Move people.** Select a person, press **Draw walk path** and click points on the floor. Drag them onto a chair to sit them down.
+3. **Move people.** Select a person and click what they should do in the box under the picture. Or press **Draw walk path** and click points on the floor. Drag them onto a chair to sit them down.
 4. **Frame the shot.** Press `C` for camera view. Drag to orbit, scroll to dolly, `W A S D Q E` to fly.
 5. **Make the move.** Press **Set start**, reframe, then **Set end**. Or pick a one-click move such as **Orbit right** or **Dolly in**.
 6. **Export.** Press `3`. Export the video (MP4), grab the frame pack, and copy the prompt.
@@ -170,7 +186,7 @@ ShotRef is not affiliated with any of these tools.
 
 **Is it really free?** Yes. It is open source under the MIT license.
 
-**Does it need an account or internet?** No. Everything works offline without an account. Only the optional AI assistant needs the internet and your own Anthropic account.
+**Does it need an account or internet?** No. Everything works offline without an account. Only two optional extras use the internet: the AI assistant (your own Anthropic account) and Find a model (a free Sketchfab account if you want Sketchfab's models).
 
 **What does the AI assistant cost?** ShotRef is free. Anthropic charges your account for what the assistant uses: a small amount per request, more for big scenes and photos. You choose the model at the top of the chat: Opus 5.5 is the default, Fable 5.2 is the most capable (about twice the price), and Sonnet 5.5 is faster (about half the price).
 

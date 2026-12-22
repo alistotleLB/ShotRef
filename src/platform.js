@@ -14,11 +14,13 @@
  *   openProject()                            native Open dialog -> Promise<{ text, name, path, mtime } | null>
  *   renameProject(path, name, mtime)         renames that file in its folder (never over another) -> Promise<{ ok, name, path, mtime } | { ok:false, exists? }>
  *   openPath(path)                           opens a file from the recent list again (as onOpenFile) -> Promise<boolean>
+ *   projectFile(path, withText)              a recent project's file, without opening it -> Promise<{ ok, mtime, text? } | { ok:false, gone? }>
+ *   deleteProject(path, mtime)               a recent project's file goes to the Recycle Bin, if it is still as projectFile read it -> Promise<{ ok, gone? } | { ok:false, changed?, error }>
  *   fileMenu()                               opens the window's File menu (Help, How do I... Save and reopen my work)
  *   setRecentMenu([{ id, name }])            File > Open recent: the page's recent projects; a click sends the menu command 'recent:<id>'
  *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | null>
  *   setTitle(str)                            window title
- *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
+ *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'save-template' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
  *   whatsNew(), checkUpdates()               desktop only: the main process shows What's new / runs a manual update check
  *   updates: { onState(fn), act(name) } | null   desktop only: the update status in About (electron/updater.cjs)
  *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })
@@ -28,6 +30,8 @@
  *                                            onCall(cb) / onDrop(cb) / onState(cb): the connector, another AI app's way in (electron/connector.cjs)
  *   models.status() / search(q, opts) / thumb(url) / get(id) / setKey(key) / clearKey() / open(what, id) / onProgress(cb):
  *                                            Find a model, Poly Pizza searches and downloads (electron/models.cjs)
+ *   sketchfab.status() -> { signedIn, name } / signIn() / cancel() / signOut() / search(q, { cat, next }) / thumb(url) / get(id) /
+ *                                            open(what, id) / onProgress(cb): Find a model's other library (electron/sketchfab.cjs)
  *   onOpenFile(cb)                           cb({ text, name, path }): a file passed on launch, double-clicked or picked from Recent
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
@@ -40,10 +44,11 @@
 const desk = typeof window !== 'undefined' && window.shotrefDesktop && typeof window.shotrefDesktop === 'object' ? window.shotrefDesktop : null;
 const kind = desk ? 'desktop' : (typeof window !== 'undefined' && window.claude && typeof window.claude.use === 'function') ? 'claude' : 'web';
 
-/* downloads capability on claude.ai; plain <a download> elsewhere */
+/* downloads capability on claude.ai; plain <a download> elsewhere. undefined: claude.ai has not answered yet; null: it refused (a
+   visitor with only the link), and a plain download link does nothing inside its frame, so nothing can be saved there */
 let dlApi;
 const dlReady = (async () => {
-  try { if (kind === 'claude') dlApi = await window.claude.use('downloads'); } catch (e) { dlApi = null; }
+  try { if (kind === 'claude') dlApi = (await window.claude.use('downloads')) || null; } catch (e) { dlApi = null; }
 })();
 
 /* where the open project lives (desktop only knows a path) and whether it has unsaved changes */
@@ -59,12 +64,13 @@ function updateTitle() {
 }
 const errText = e => (e && (e.message || e.error)) || String(e || 'unknown error');
 
-/* Save a file. Returns { ok, name, folder?, path? (desktop only) } | { ok:false, canceled } | { ok:false, error } */
+/* Save a file. Returns { ok, name, folder?, path? (desktop only) } | { ok:false, canceled } | { ok:false, error, blocked? (claude.ai lets nothing be saved) } */
 async function saveBlob(filename, blob, opts = {}) {
   try {
     if (desk) return (await desk.saveBlob(filename, await blob.arrayBuffer(), opts.filters || [])) || { ok: false, error: 'no answer' };
-    await Promise.race([dlReady, new Promise(r => setTimeout(r, 300))]);
-    if (dlApi) {
+    if (kind === 'claude') {
+      await Promise.race([dlReady, new Promise(r => setTimeout(r, 10000))]);
+      if (!dlApi) return { ok: false, blocked: dlApi === null, error: dlApi === null ? 'downloads refused' : 'no answer from claude.ai' };
       try { await dlApi.save({ filename, data: blob }); return { ok: true, name: filename }; }
       catch (e) { if (e && e.code === 'declined') return { ok: false, canceled: true }; throw e; }
     }
@@ -180,6 +186,24 @@ const models = {
   onProgress(fn) { if (pizza) try { pizza.onProgress(fn); } catch (e) { console.error('ShotRef: model progress', e); } },
 };
 
+/* Find a model's other library, Sketchfab (desktop only: the main process keeps the person's sign-in; see electron/sketchfab.cjs). Like
+   models above, every call answers and never throws. */
+const skfb = desk && desk.sketchfab && typeof desk.sketchfab.search === 'function' ? desk.sketchfab : null;
+const ask = async (fn, none) => { if (!skfb) return none; try { return (await fn()) || none; } catch (e) { return none && none.error ? { ...none, error: errText(e) } : none; } };
+const NO_SKFB = { ok: false, code: 'other', error: 'Only the desktop app can use Sketchfab.' };
+const sketchfab = {
+  available: () => !!skfb,
+  status: () => ask(() => skfb.status(), { signedIn: false, name: '' }),
+  signIn: () => ask(() => skfb.signIn(), NO_SKFB),
+  cancel() { if (skfb) skfb.cancel(); },
+  signOut: () => ask(() => skfb.signOut(), NO_SKFB),
+  search: (q, opts) => ask(() => skfb.search(q, opts), NO_SKFB),
+  thumb: url => ask(() => skfb.thumb(url), null),
+  get: id => ask(() => skfb.get(id), NO_SKFB),
+  open(what, id) { if (skfb) skfb.open(what, id).catch(() => {}); },
+  onProgress(fn) { if (skfb) try { skfb.onProgress(fn); } catch (e) { console.error('ShotRef: Sketchfab progress', e); } },
+};
+
 /* the connector's link (desktop only: another AI app on this computer uses the building tools through the main process; see
    electron/connector.cjs). serve({ tools }, run): the page is ready; run({ name, input, client, from, gone() }) -> a Promise of the call's
    answer (from: which connection sent it; gone(): the main process no longer waits for this answer). */
@@ -213,11 +237,15 @@ const connector = {
 export const platform = {
   connector,
   ai,
-  models,
+  models, sketchfab,
   kind, version: desk ? desk.version : null,
   saveBlob, saveProject, openProject, pickFile, renameProject,
   /* desktop: open a file from the recent list again (the crash box's Discard); resolves false when it can't */
   async openPath(p) { if (!desk || typeof desk.openPath !== 'function') return false; try { return !!(await desk.openPath(p)); } catch (e) { return false; } },
+  /* desktop, for a project in the recent list that isn't the open one (its Rename and Delete). Never throw */
+  async projectFile(p, withText = false) { if (!desk || typeof desk.projectFile !== 'function') return { ok: false }; try { return (await desk.projectFile(p, withText)) || { ok: false }; } catch (e) { return { ok: false }; } },
+  async renameFile(p, name, mtime) { if (!desk || typeof desk.renameProject !== 'function') return { ok: false }; try { return (await desk.renameProject(p, name, mtime)) || { ok: false }; } catch (e) { return { ok: false, error: errText(e) }; } },
+  async deleteProject(p, mtime) { if (!desk || typeof desk.deleteProject !== 'function') return { ok: false }; try { return (await desk.deleteProject(p, mtime)) || { ok: false }; } catch (e) { return { ok: false, error: errText(e) }; } },
   /* desktop: Show in folder for a file saveBlob just wrote (its result's path); false on the web and claude.ai, where the button is hidden */
   canShowFolder: !!(desk && typeof desk.showInFolder === 'function'),
   async showInFolder(p) { if (!desk || typeof desk.showInFolder !== 'function' || !p) return false; try { return !!(await desk.showInFolder(p)); } catch (e) { return false; } },

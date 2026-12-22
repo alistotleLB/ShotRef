@@ -2,6 +2,77 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## 1.16.0 (2026-12-22)
+
+What's new: What do you want to do?; Templates; Your own templates; Getting into a car; Sketchfab models; Size any object; General performance and stability improvements.
+
+### Settings in groups (2026-12-22)
+- The Settings window has a list on the left (Scene, View, Mouse and keys, Files, Assistant and models) and shows one group at a time, with small headings, instead of nine cards in one long scroll. Every setting is still there, in one place. Ali: "The settings page is getting too busy, we need to organize it".
+- It opens on the group last shown; Open Settings from the assistant or Find a model goes straight to Assistant and models. Reset all settings asks first. The key fields look like the other fields. The example file name shows only beside the date and time tick (Advanced).
+- Fixed: a layout picked in Settings was forgotten at the next start (older than this change; found by the Codex review).
+
+### The UX audit's 32 fixes (2026-12-20)
+- Vehicles: no drop to the ground when somebody gets out, gets in again or waves meanwhile; a seat is taken for as long as somebody uses it; the walk ends at the door even when the car has moved by then; somebody in another vehicle gets out of it first. Get in, Get on, Get out and Get off are their own tiles.
+- Times: the next thing waits until somebody is in; a shot with no room left says so and offers a longer one, and nothing that is there is quietly replaced; changing the length keeps the timing.
+- Box and Words: "A spot I click" ends in a preview, Escape always cancels one, messages keep off the view's buttons, clearer tiles and search, a camera move warns when the person leaves the picture, Words and the export prompt match the picture. Each conversation keeps its own eyeline.
+- Templates replace the scene without a question: Undo brings it back, with the prompts they wrote themselves.
+- A pan or a tilt lets go of who the camera keeps in frame (it did nothing before).
+- New optional fields in project files: `acts[].look`, `keys[].in` and `out`, `camera.move`. Older builds ignore them.
+- A Codex review of the result found ten more faults, all fixed, each with a check.
+
+### Saves that could lose work, and stricter tests (2026-12-22)
+- Save right after a start waits until the stored photos and models have loaded; the file could miss them before.
+- A full disk no longer empties Recent projects: the list keeps what it had, and one message says there is no room.
+- On claude.ai, "Saved" only shows when the file was really handed over; a slow answer is waited for.
+- Desktop: Ctrl+S no longer writes over a file another program changed; the Save dialog says so and suggests a new name.
+- Cancel while an MP4 is being finished cancels it.
+- Tests: 10 checks from a Codex review of the gaps. Saved videos are played and compared with their shots; an uncaught page error fails any check; an `--only` that matches nothing is not a pass.
+
+### Rename and delete in Recent projects (2026-12-22)
+- Each card has a ⋯ menu: Rename (a saved file is renamed in its folder), Remove from this list, Delete….
+- Delete moves the file to the Recycle Bin and lists the project's custom models: the ticked ones stay in My models, the others go. If one can't be kept, nothing is deleted.
+- My models now also holds downloaded and imported models, kept this way.
+
+### Your own templates (2026-12-22)
+- File > Save as template… keeps the whole project (every shot, take, photo and model) under a name, with an optional line about what happens in it. A name already used says so and replaces.
+- The Templates window (File > New) has a list on the left (All, Built-in, My templates, Add from a file…) and a strip at the bottom about the picked one: rename, Save as file…, Delete, Start from this. A click picks, a double-click starts. The first run is unchanged: one click starts.
+- The box offers them too, before the built-in ones. They play on hover like the others.
+- New optional field in project files: `template` (name, about, the picture's time). Older builds ignore it.
+- A Codex review found eight faults (a replace without a warning, a file sharing its project's Recent entry, missing photos left out quietly, a preview changing the real scene, a rename undoing another tab's change, and three smaller ones), all fixed.
+
+### Templates play on hover (2026-12-21)
+- In the Templates window (File > New), a card plays its shot while the pointer rests on it (or it has keyboard focus), from the moment its picture shows. Ali: "let's have the animation play on hover".
+- Frames are drawn aside a few at a time (288 px, 12 a second, at most 96) and play as they arrive; the last three templates keep theirs, closing the window lets them go. Nothing plays with "reduce motion". 2 checks.
+
+### Find a model: Sketchfab (2026-12-18)
+- A Poly Pizza | Sketchfab switch in the drawer (`electron/sketchfab.cjs`). Each person signs in with their own account in their web browser; ShotRef never sees the password and ships no client secret. Models tagged NoAI, paid, age-restricted, over 40 MB or over 200,000 faces are left out.
+- A Sketchfab model's panel ends with fine print: author, licence, Copy credit, "Not for commercial projects" and, for licences that allow no changes, locked colours.
+- Models with the older "specular" materials keep their colour and picture (they came in white).
+- 2 desktop checks, 1 web check.
+
+### Size control and models with a skeleton (2026-12-18)
+- The Size slider goes from 0.05 to 20 times (it was 0.1 to 5) with normal size in the middle, and the number beside it can be typed, from 0.01 up to 250 m.
+- Imported characters with a skeleton stay in one piece: their body was drawn in the middle of the scene, apart from the rest (every version so far).
+- Big models load faster and use less memory: their pictures are drawn at 2048 pixels at most, colours are worked out only when needed (a model with thousands of separate pieces could freeze ShotRef for half a minute), and models tried but not placed are let go.
+- Damaged or enormous model files are handled or refused in plain words; a project too big to save says so.
+- A size that changes over time no longer passes through zero between smooth keys.
+- Desktop tests always pick the main window, not a message box that opened over it (What's new made two window checks fail by chance).
+- A number box goes back to its value when what was typed isn't a number.
+
+### "What do you want to do?" (2026-12-18 to 2026-12-20)
+- A box under the picture where a sentence is built from picture tiles (`src/ask.js`, `src/ask-ui.js`, `src/ask-icons.js`), and a Words tab on the right. Every sentence is previewed first and nothing changes before Do it, which is one undo step. No AI and no network. On for everyone; the switch is in Settings > Viewport.
+- Found by running every check with the box on: the Build view moved for no reason while following the camera in play (it kept clear of the wrong corner), the camera picture jumped or changed size when placing something or drawing a path, the hint was cut off in a small window, and the box covered the path bar's Cancel for one frame.
+- `test/visual.cjs` takes four screens at a time (about 35 s) and has three new ones for the box.
+
+### Templates (2026-12-19)
+- `src/templates.js`, in the Start window and in the box. Two-person dialogue and Living room are gone (covered by Conversation and Enter and sit); people in Café table now really sit.
+
+### Getting into and out of vehicles (2026-12-19)
+- `src/board.js`. Only for a seat that names its vehicle, so older projects move as they did.
+
+### Clearer messages (2026-12-20)
+- A rename that fails, and a saved file that can't be opened after Discard, now say what happened and what to do.
+
 ## 1.15.0 (2026-12-16)
 
 What’s new: Part colours; Real lens blur; Pull focus; General performance and stability improvements.

@@ -147,7 +147,7 @@ function openShotRef(st) {
 /* null when ShotRef is ready for a call; else the reason, in words for the other app to pass on */
 async function ensure() {
   if (await connect()) return null;
-  if (stranger) return 'ShotRef\'s link could not be trusted (' + stranger + '), so nothing was sent. Ask the person to open ShotRef, then try again. If it keeps happening, they can turn the link off and on again in ShotRef: Settings, AI assistant.';
+  if (stranger) return 'ShotRef\'s link could not be trusted (' + stranger + '), so nothing was sent. Ask the person to open ShotRef, then try again. If it keeps happening, they can turn the link off and on again in ShotRef: Settings, Assistant and models.';
   const st = readState();
   if (st && st.on === false) return 'ShotRef\'s link to this app is turned off. Ask the person to open ShotRef and, in Settings > Assistant, turn on "Use with Claude or another app". Then try again.';
   if (Date.now() - opened > OPEN_WAIT && !openShotRef(st)) return 'ShotRef is not open, and it could not be opened from here. Ask the person to open ShotRef, then try again.';

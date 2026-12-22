@@ -1,12 +1,13 @@
 /* ShotRef visual check: saves the same fixed screens every run, so a UI change can be looked at, not just tested.
  *   node test/visual.cjs [outDir] [--only <name part>]
+ * Four screens are taken side by side. The Settings tab is in front, except on a first launch and where a screen says words: true.
  * Needs: npm run build first. Writes PNGs to outDir (default dist/visual/), prints one line per screen
  * and any page errors. Exit 1 if a screen failed or the page logged an error.
  */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright-core');
+const { launchBrowser } = require('./edge.cjs'); /* the one browser launcher: offline switches */
 
 const ROOT = path.resolve(__dirname, '..');
 const HTML = path.join(ROOT, 'dist', 'ShotRef.html');
@@ -15,12 +16,6 @@ const onlyAt = args.indexOf('--only');
 const only = onlyAt >= 0 ? args[onlyAt + 1] : null;
 const OUT = path.resolve(args.find((a, i) => !a.startsWith('--') && i !== onlyAt + 1) || path.join(ROOT, 'dist', 'visual'));
 
-function browserPath() {
-  const list = [process.env.SHOTREF_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
-  const found = list.find(p => fs.existsSync(p));
-  if (!found) throw new Error('No browser found. Set SHOTREF_BROWSER to msedge.exe or chrome.exe');
-  return found;
-}
 
 /* Still mode: four pictures of the starter scene (one person, a tree, a box) that differ clearly at tile size. Each picture is the starter
    person and camera changed by its own numbers, in this order: 1 from above, 2 from the left with the person moved and in a red shirt,
@@ -54,6 +49,28 @@ async function stillFour(p) {
   return ids;
 }
 const stillOn = p => p.evaluate(() => { const s = window.__shotref; s.select(null); s.still.set(true); s.setView('camera'); });
+
+/* Recent projects with five projects in it. The first has seven custom models: recipes, and .glb files (dist/colourtest/ has real ones on
+   Ali's PC; elsewhere the test cube stands in) */
+const GLB = n => { const f = path.join(ROOT, 'dist', 'colourtest', n + '.glb'); return fs.readFileSync(fs.existsSync(f) ? f : path.join(ROOT, 'test', 'fixtures', 'cube.glb')).toString('base64'); };
+const recents = async p => {
+  await p.evaluate(async glbs => {
+    const S = window.__shotref, save = async (name, kind) => { if (kind) S.loadStarter(kind); S.state.meta = { id: 'v-' + name, name }; S.changed(true); await S.saveRecentNow(); };
+    await save('Rooftop chase', 'street'); await save('Kitchen argument', 'cafe'); await save('The long walk from the station to the harbour at night', 'street');
+    S.loadStarter('cafe'); const A = S.ai, B = (size, position, color, shape = 'box', x = {}) => ({ shape, size, position, color, ...x });
+    for (const m of [
+      { name: 'Park bench', category: 'Furniture', parts: [B([1.8, 0.06, 0.45], [0, 0.45, 0], '#8a5a3c'), B([1.8, 0.4, 0.05], [0, 0.7, -0.22], '#8a5a3c'), B([0.06, 0.45, 0.45], [-0.8, 0.22, 0], '#222222'), B([0.06, 0.45, 0.45], [0.8, 0.22, 0], '#222222')] },
+      { name: 'Newspaper kiosk with a striped awning and shelves', category: 'Buildings', parts: [B([2.2, 2.2, 1.6], [0, 1.1, 0], '#2f6b4f'), B([2.6, 0.12, 2.2], [0, 2.3, 0.2], '#c94f3d'), B([1.6, 0.9, 0.05], [0, 1.4, 0.81], '#e8d9b0')] },
+      { name: 'Street lamp', category: 'Street', parts: [B([0.12, 3.4, 0.12], [0, 1.7, 0], '#33363c', 'cylinder'), B([0.4, 0.4, 0.4], [0, 3.5, 0], '#ffe7a8', 'sphere')] },
+    ]) { const kid = A.run('make_model', m).text.match(/model_id (\S+)\)/)[1]; A.run('add_items', { items: [{ type: 'custom', model_id: kid, x: 2, z: 2 }] }); }
+    A.finish(); A.addKitToLibrary(S.state.kits[0].id);
+    for (const [n, b64] of glbs) { S.assets[n] = { kind: 'model', name: n.replace('_', ' ') + '.glb', b64, mime: 'model/gltf-binary' }; S.addObject('model', { asset: n }, false); }
+    await save('Cafe meeting'); await save('Empty lot', 'empty');
+  }, ['Car_Hatchback', 'Desk_Chair', 'Houseplant', 'Man'].map(n => [n, GLB(n)]));
+  await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="open"]'); await p.waitForSelector('#recentGrid .rcard');
+};
+const recCard = (p, name) => p.locator('#recentGrid .rcard', { hasText: name });
+const recDelete = async (p, name) => { await recCard(p, name).locator('.more').click(); await p.click('#ctxMenu [data-cmd=delete]'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.waitForTimeout(1500); await p.evaluate(() => { document.querySelector('#toast').style.display = 'none'; }); };
 
 /* Each screen: name, viewport, and what to do on a fresh starter scene before the picture. */
 const S = fn => p => p.evaluate(fn);
@@ -135,6 +152,20 @@ const SCREENS = [
     await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.click('#startGrid .card[data-kind=empty]'); await p.waitForTimeout(800);
   } },
+  { name: '42-templates', note: 'File > New: the list on the left, two of the person\'s own first, the strip about the picked one', run: async p => {
+    await p.evaluate(async () => { const S = window.__shotref; await S.tpls.save('Kitchen two-shot', null, 'Two people talk across a table'); await S.tpls.save('A long name for the walk from the station to the harbour'); });
+    await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
+    await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 17, null, { timeout: 15000 }).catch(() => {});
+  } },
+  { name: '43-save-template', note: 'File > Save as template…: the picture, a name, what happens in it', run: async p => {
+    await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="savetpl"]'); await p.waitForSelector('#mTpl:not(.hidden)'); await p.fill('#tsName', 'Kitchen two-shot');
+  } },
+  { name: '44-recent', note: 'File > Open: the recent projects, one card\'s menu open', run: async p => { await recents(p); await recCard(p, 'Cafe meeting').locator('.more').click(); } },
+  { name: '45-recent-rename', note: 'Recent projects: a card being renamed', run: async p => { await recents(p); await recCard(p, 'Kitchen').locator('.more').click(); await p.click('#ctxMenu [data-cmd=rename]'); } },
+  { name: '46-delete-project', note: 'Delete… on a card: its seven custom models, the one in My models ticked, and one ticked by hand', run: async p => { await recents(p); await recDelete(p, 'Cafe meeting'); await p.click('#dpList .dprow >> nth=5'); } },
+  { name: '47-delete-plain', note: 'Delete… on a project without custom models, long name', run: async p => { await recents(p); await recDelete(p, 'The long walk'); } },
+  { name: '49-my-models', note: 'after deleting with two models kept: they are under My models in the Add panel', run: async p => { await recents(p); await recDelete(p, 'Cafe meeting'); await p.click('#dpList .dprow >> nth=5'); await p.click('#dpList .dprow >> nth=3'); await p.evaluate(() => { document.querySelector('#toast').style.display = ''; }); await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await p.waitForTimeout(300); await p.keyboard.press('Escape'); } },
+  { name: '48-delete-narrow', note: 'Delete… in a small window', viewport: { width: 1100, height: 600 }, run: async p => { await recents(p); await recDelete(p, 'Cafe meeting'); } },
   { name: '32-help-how', note: 'Help window on How do I…: seven rows with Show me', run: async p => {
     await p.evaluate(() => window.__shotref.tour.openHelp()); await p.waitForTimeout(300);
   } },
@@ -190,10 +221,19 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); o.base.p = [-3, 0, 6]; S.changed(true, true); S.mountCamera(o.id); S.select('camera', 'single'); S.setView('camera'); const c = S.evalCam(S.T); S.writeCam({ p: [c.p[0] + 1.2, c.p[1] + 0.3, c.p[2] + 1.8] }, true); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Shot$/ }).first().click(); await p.waitForTimeout(300);
   } },
+  { name: '39-ask-box', words: true, note: 'the box and the Words tab as they first show: a street with a man selected', run: async p => { await askScene(p); } },
+  { name: '40-ask-preview', words: true, note: 'a finished sentence acted out before Do it: the orange figure, the time strip, Cancel and Do it', run: async p => {
+    await askScene(p); await p.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await p.waitForTimeout(400); await p.locator('#askOpts .opt').filter({ hasText: /^Woman 1/ }).first().click(); await p.waitForTimeout(1200);
+  } },
+  { name: '41-settings-box-switch', note: 'the Settings window, the View group: a side list, the ticks two to a line, the box switch on a line of its own', run: async p => { await p.click('#bMenu'); await p.click('#ctxMenu [data-cmd="settings"]'); await p.waitForSelector('#mSettings:not(.hidden)'); await p.click('#setTab-view'); } },
   /* the bottom of the timeline, cut to the footer (crop): every row shown ends with room under the last; more rows than fit fade out */
   { name: '37-tracks-end', note: 'two keyed people, tracks open: the list ends with room under the last row, no fade', crop: '#tl', run: async p => { await tracksWith(p, 2); } },
   { name: '38-tracks-more', note: 'nine keyed people, tracks open: rows hidden below fade out (scroll for more)', crop: '#tl', run: async p => { await tracksWith(p, 9); } },
 ];
+async function askScene(p) {
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); const m = S.addPerson('man', false, [-1.5, 0, 0]); S.addPerson('woman', false, [1.6, 0, -0.6]); S.addObject('car', null, false, [3.5, 0, -4]); S.addObject('table', null, false, [0.2, 0, 1.2]); S.changed(true, true); S.setView('editor'); S.select((m && m.id) || S.state.objects[0].id, 'single'); });
+  await p.waitForTimeout(1200);
+}
 async function tracksWith(p, n) {
   await p.evaluate(n => {
     const S = window.__shotref, st = S.state; st.objects.length = 0; S.changed(true, true);
@@ -214,14 +254,16 @@ async function main() {
   });
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + srv.address().port + '/ShotRef.html';
-  const browser = await chromium.launch({ executablePath: browserPath(), headless: true, args: ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
+  const browser = await launchBrowser();
   const built = fs.statSync(HTML).mtime;
   console.log('Build: dist/ShotRef.html, ' + built.toLocaleString());
   let bad = 0;
-  for (const s of SCREENS.filter(x => !only || x.name.includes(only))) {
+  const todo = SCREENS.filter(x => !only || x.name.includes(only));
+  const take = async s => {
     const ctx = await browser.newContext({ viewport: s.viewport || { width: 1440, height: 900 } });
     if (!s.firstRun) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } }); /* a firstRun screen keeps the first-launch window */
-    const p = await ctx.newPage();
+    if (!s.firstRun && !s.words) await ctx.addInitScript(() => { try { const q = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'); if (!('rightTab' in q)) { q.rightTab = 'settings'; localStorage.setItem('shotref.prefs', JSON.stringify(q)); } } catch (e) { } });
+    const p = await ctx.newPage(); p.setDefaultTimeout(12000); /* a control that moved fails soon, not after half a minute */
     const errors = [];
     p.on('pageerror', e => errors.push(e.message));
     p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
@@ -238,7 +280,8 @@ async function main() {
       if (errors.length) bad++;
     } catch (e) { console.log('FAIL   ' + s.name + ': ' + e.message.split('\n')[0]); bad++; }
     await ctx.close();
-  }
+  };
+  await Promise.all([0, 1, 2, 3].map(async () => { while (todo.length) await take(todo.shift()); }));
   await browser.close(); srv.close();
   console.log('Pictures in ' + OUT);
   process.exit(bad ? 1 : 0);

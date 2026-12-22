@@ -18,16 +18,12 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright-core');
+const { launchBrowser } = require('../test/edge.cjs'); /* the one browser launcher: offline switches */
 
 const ROOT = path.resolve(__dirname, '..'), DIST = path.join(ROOT, 'dist'), OUT = path.join(DIST, 'chase'), SAMPLE = path.join(ROOT, 'samples', 'street-chase.shotref');
 const has = k => process.argv.includes(k), arg = k => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
 const R2D = 180 / Math.PI;
 
-function browserPath() {
-  const list = [process.env.SHOTREF_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
-  const found = list.find(p => fs.existsSync(p)); if (!found) throw new Error('No browser found. Set SHOTREF_BROWSER'); return found;
-}
 function serve() {
   const srv = http.createServer((req, res) => { fs.readFile(path.join(DIST, 'ShotRef.html'), (e, buf) => { if (e) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(buf); }); });
   return new Promise(r => srv.listen(0, '127.0.0.1', () => r(srv)));
@@ -55,7 +51,7 @@ function boxesOverlap(A, B) {
   const fileText = fs.readFileSync(SAMPLE, 'utf8'), file = JSON.parse(fileText);
   fs.mkdirSync(OUT, { recursive: true });
   const srv = await serve(), base = 'http://127.0.0.1:' + srv.address().port + '/';
-  const browser = await chromium.launch({ executablePath: browserPath(), headless: true, args: ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript(DL); await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
   const page = await ctx.newPage(), errors = []; page.setDefaultTimeout(30000);
