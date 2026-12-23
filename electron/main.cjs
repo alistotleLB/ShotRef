@@ -9,6 +9,7 @@ const popup = require('./popup.cjs'); /* ShotRef's own message boxes, in place o
 const connector = require('./connector.cjs'); /* another AI app's way in to the building tools (off until the person turns it on) */
 const models = require('./models.cjs'); /* Find a model: Poly Pizza searches and downloads, with the key kept here (the page stays offline) */
 const sketchfab = require('./sketchfab.cjs'); /* Find a model, Sketchfab: searches, the person's sign-in and downloads */
+const { verCmp, cleanNotes, foldGeneral, GENERAL_LINE } = require('./notes.cjs'); /* What's new's rules, shared with the web page */
 const ai = require('./ai.cjs'); /* the AI assistant's key and its requests to Anthropic (the page itself stays offline) */
 
 const PAGE = path.join(__dirname, '..', 'dist', 'ShotRef.html');
@@ -309,31 +310,14 @@ connector.register({ getWin: () => win });
 
 /* ---------- What's new ----------
    After an update, list every change between the version that last ran here and this one: all of them, newest first.
-   The notes are in whats-new.json, shipped with the app, so this works offline.
+   The notes are in whats-new.json, shipped with the app, so this works offline; the web page shows the same ones (src/main.js).
    A fresh install shows nothing (the page welcomes the user). A settings file without lastVersion comes from 1.4.0 or older,
    before the version was remembered: there is no way to know which one, so every listed version up to this one is shown. */
-const verParts = v => String(v || '').split(/[.+-]/).slice(0, 3).map(n => parseInt(n, 10) || 0);
-function verCmp(a, b) { const x = verParts(a), y = verParts(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1; return 0; }
 function readNotes() {
   try {
     const list = JSON.parse(fs.readFileSync(path.join(__dirname, 'whats-new.json'), 'utf8'));
-    return (Array.isArray(list) ? list : []).filter(n => n && typeof n.version === 'string' && Array.isArray(n.items) && n.items.length)
-      .sort((a, b) => verCmp(b.version, a.version));
+    return cleanNotes(list);
   } catch (e) { console.error("ShotRef: could not read What's new", e); return []; }
-}
-/* Small releases say only GENERAL_LINE. When several versions show at once, that line appears once, at the end of the
-   newest version; an older version left with nothing else is dropped, so a jump over several small releases is not a stack of copies. */
-const GENERAL_LINE = 'General performance and stability improvements.';
-function foldGeneral(notes) {
-  if (notes.length < 2) return notes;
-  let had = false;
-  const out = [];
-  notes.forEach((n, i) => {
-    const items = n.items.filter(t => { const g = String(t).trim().replace(/\.$/, '').toLowerCase() === GENERAL_LINE.slice(0, -1).toLowerCase(); if (g) had = true; return !g; });
-    if (i === 0 || items.length) out.push({ ...n, items });
-  });
-  if (had) out[0].items.push(GENERAL_LINE);
-  return out;
 }
 /* fromUpdate: every version after `since` (null = unknown: all) up to this one. From the Help menu: this version's notes only. */
 function showWhatsNew(since, fromUpdate) {

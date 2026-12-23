@@ -11,7 +11,8 @@
     "desktop": "node build.mjs && electron .",
     "dist:win": "node build.mjs && electron-builder --win --publish never",
     "test:desktop": "node test/desktop.cjs",
-    "publish:win": "node scripts/publish-release.mjs"
+    "publish:win": "node scripts/publish-release.mjs",
+    "publish:web": "node scripts/publish-web.mjs"
   },
   "keywords": [],
   "author": "",

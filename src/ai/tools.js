@@ -345,3 +345,8 @@ export const AI_TOOLS = [
 ];
 
 export const AI_TOOL_NAMES = AI_TOOLS.map(t => t.name);
+
+/* the tools as this copy of ShotRef can carry them out: without Find a model (web, claude.ai) the model never hears of find_model,
+   rather than calling it and being refused. With it, the list is AI_TOOLS itself */
+const PP_WORDS = ' (or find_model\'s pp:...)';
+export const toolsFor = ({ models }) => (models ? AI_TOOLS : JSON.parse(JSON.stringify(AI_TOOLS.filter(t => t.name !== 'find_model')).split(PP_WORDS).join('')));

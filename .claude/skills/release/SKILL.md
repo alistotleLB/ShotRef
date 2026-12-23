@@ -45,12 +45,12 @@ Show Ali the What's new items and **ASK**: "Ship with these words?"
 
 ## 4. Build and publish (ASK)
 
-- `npm run dist:win` (about 3 min). Check that `release/` has `ShotRef-Setup-<v>.exe`, `.blockmap`, `ShotRef-<v>-portable.exe`, and that `latest.yml` says `version: <v>`.
-- **ASK**: "Publish <v> to GitHub now? Installed copies will offer the update." On yes: `npm run publish:win` (about 230 MB, a few minutes). Use `-- --draft` if Ali wants to look first.
+- `npm run dist:win` (about 3 min). Check that `release/` has `ShotRef-Setup-<v>.exe`, `.blockmap`, `ShotRef-<v>-portable.exe`, that `latest.yml` says `version: <v>`, and that `dist/version.json` does too.
+- **ASK**: "Publish <v> to GitHub now? Installed copies will offer the update, and the web page changes to it." On yes: `npm run publish:win` (about 230 MB, a few minutes). At its end it updates the web page by itself (`scripts/publish-web.mjs`). If only that part fails, the release is fine: `npm run publish:web` tries again. Use `-- --draft` if Ali wants to look first; the web page then waits for `npm run publish:web` after the draft is published.
 
 ## 5. Check the update feed
 
-- `gh release view v<v> --json assets -q ".assets[].name"` lists all 4 files.
+- `gh release view v<v> --json assets -q ".assets[].name"` lists all 6 files (`latest.yml`, the installer, its blockmap, the portable exe, `ShotRef.html`, `version.json`).
 - `latest.yml` on the release says `version: <v>`.
 - If time allows, launch the previous installed version and confirm it offers <v>. Otherwise mark that "not checked".
 
@@ -66,7 +66,7 @@ Show Ali the What's new items and **ASK**: "Ship with these words?"
   ```
 - claude.ai page (Ali's rule, 2026-12-04: always, no extra ask): `npm run build`, check `dist/ShotRef.html` contains `<v>`, Artifact `read` of https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq, then `publish` `dist/ShotRef.html` to that `url` with label `ShotRef <v>` (omit `capabilities`; it keeps `downloads`). Give Ali the link in the hand-over.
 
-- Public web page (https://alistotlelb.github.io/ShotRef/, GitHub Pages, since 2026-12-23): in an empty scratch folder, `git clone --branch gh-pages --single-branch https://github.com/alistotleLB/ShotRef.git`, replace `index.html` with the released `ShotRef.html` (`gh release download v<v> -p ShotRef.html`, never an unreleased `dist/`), commit with the GitHub no-reply address, push `gh-pages`. Wait until the page's sha256 matches the release file, then give Ali the link in the hand-over.
+- Public web page (https://alistotlelb.github.io/ShotRef/, GitHub Pages): step 4 updated it and checked that the live page is the released file, byte for byte. Open it once, check About says `<v>`, and give Ali the link in the hand-over. Never push an unreleased `dist/` there.
 
 ## Traps already met
 

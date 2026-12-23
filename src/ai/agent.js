@@ -12,7 +12,8 @@
  *                              shows it the finished shot (engine.run('look_through_camera', { strip: true })) once, so a problem
  *                              only a picture shows is not left in. "OK" back keeps the answer as it was written
  *   a take_picture result with pic (its moment) comes back with that picture (look_through_camera at pic), not counted as a look
- *   agent.stop()               stops: a reply still on its way runs no tools (the work so far is kept as one undo step)
+ *   agent.stop(why)            stops: a reply still on its way runs no tools (the work so far is kept as one undo step); why 'nokey':
+ *                              the API key was removed, and the answer ends with that code instead of 'cancelled'
  *   agent.reset()              a new conversation (a reply still on its way to the old one is dropped)
  *   agent.lastStep             the history position of the last answer's undo step (compare with the current one before an "Undo this")
  *   agent.cost                 dollars this chat has cost so far (null until a reply reported its usage)
@@ -84,7 +85,7 @@ export const sceneChanges = (from, to) => {
 export function createAgent({ engine, send, system: sys, tools, sceneText, model = () => undefined, effort = () => undefined, check = null, finalLook = false, stepSlow = STEP_SLOW, stepLimit = STEP_LIMIT, budget = ANSWER_BUDGET, price = aiReplyCost, routine = null, memory = null }) {
   /* memory(): the notes kept between chats as text (null when off or empty); a message carries them when they differ from what this chat last saw */
   let memSeen = null;
-  let messages = [], stopping = false, busy = false, lastStep = null, gen = 0, convModel = null, convEffort = null, convRoutine = null; /* a conversation keeps its model, effort and routine level (a change mid-chat would re-read it all) */
+  let messages = [], stopWhy = null, stopping = false, busy = false, lastStep = null, gen = 0, convModel = null, convEffort = null, convRoutine = null; /* a conversation keeps its model, effort and routine level (a change mid-chat would re-read it all) */
   let chatCost = 0, chatPriced = false; /* what this chat has cost (from each reply's usage) */
   let system = null; /* fixed for the app's life (worked out on the first ask): an unchanged prefix is what the cache and the model's earlier thinking need */
   let seen = null; /* the scene as the model knows it in this conversation (whole or pieced from changes): later messages carry only what changed */
@@ -134,11 +135,12 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
     if (!opts.continue || opts.renew) allowance = { cost: 0 };
     const bill = { cost: 0, priced: false, all: allowance };
     const r = await answer(userText, opts, bill);
+    if (stopWhy === 'nokey' && !r.ok && r.code === 'cancelled') Object.assign(r, { code: 'nokey', error: 'The API key was removed, so the assistant stopped.' }); /* not the person's Stop: the chat shows the key card */
     return Object.assign(r, { cost: bill.priced ? bill.cost : null }, r.code === 'budget' ? { spent: bill.all.cost } : {}, bill.blind ? { blind: true } : {});
   }
 
   async function answer(userText, { onText, onTool, onStatus, onCost, images } = {}, bill) {
-    busy = true; stopping = false;
+    busy = true; stopping = false; stopWhy = null;
     if (!messages.length) { /* an empty chat takes the model, effort and routine level chosen now */
       convModel = model() || null; convEffort = effort() || null; convRoutine = null;
       try { convRoutine = typeof routine === 'function' ? routine() : routine; } catch (e) { console.error(e); }
@@ -420,7 +422,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
 
   return {
     ask,
-    stop() { stopping = true; },
+    stop(why) { stopping = true; stopWhy = why || null; },
     reset() { gen++; messages = []; lastStep = null; memSeen = null; convModel = null; convEffort = null; convRoutine = null; seen = null; whole = null; chatCost = 0; chatPriced = false; },
     /* the model this conversation uses (null until its first message) */
     get model() { return convModel; },

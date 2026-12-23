@@ -1,6 +1,6 @@
 # Developing ShotRef
 
-ShotRef builds to **one self-contained HTML file** with no external requests. Keep it that way: no CDNs, no web fonts, no network calls.
+ShotRef builds to **one self-contained HTML file** that loads nothing from anywhere else. Keep it that way: no CDNs, no web fonts. The page makes two kinds of requests, both optional: the AI assistant to Anthropic (`src/ai/web-link.js`), and the hosted page's own `version.json` (`src/web-updates.js`). The page's security policy (top of `src/platform.js`) refuses every other one.
 
 You need [Node.js](https://nodejs.org) 18 or newer.
 
@@ -31,10 +31,10 @@ The installed Windows app checks this repository's GitHub Releases ([electron-up
 # 1. raise "version" in package.json (for example 1.3.0 -> 1.3.1), then commit and push
 npm run build && npm test && npm run test:desktop
 npm run dist:win       # builds release/ShotRef-Setup-<version>.exe, the blockmap, the portable exe and latest.yml
-npm run publish:win    # makes the GitHub release with those files (add --draft to look at it first)
+npm run publish:win    # makes the GitHub release with those files (add --draft to look at it first), then updates the web page
 ```
 
-`latest.yml` is what installed copies read, so it must be attached to the release: the script does that. Optionally write `docs/RELEASE-NOTES-<version>.md` first; otherwise GitHub writes the notes from the commits.
+`latest.yml` is what installed copies read, so it must be attached to the release: the script does that. The web page (https://alistotlelb.github.io/ShotRef/, branch `gh-pages`) is written by `scripts/publish-web.mjs` from the release's own files; `npm run publish:web` runs only that part, `-- --dry-run` does everything but the push, and `-- --allow-older` lets an older release replace a newer page (it refuses otherwise). `publish:win` needs this folder to be exactly at GitHub's `main`. Optionally write `docs/RELEASE-NOTES-<version>.md` first; otherwise GitHub writes the notes from the commits.
 
 Installed copies check about 8 seconds after launch (switch off in **Help, Check for updates automatically**) and offer the update. **Help, Check for updates…** checks on demand. "Restart now" closes the window the normal way, so the page still asks about unsaved work. The portable `.exe` cannot replace itself, so it only offers to open the download page.
 
@@ -66,7 +66,9 @@ npm run test:desktop        # the Electron shell, about 20 seconds (build first)
 | `src/platform.js` | Where the app runs (web, claude.ai or desktop) and the file and unsaved state |
 | `src/index.html` | Page layout and all CSS |
 | `build.mjs` | Bundles the app with esbuild into one HTML file |
-| `electron/` | The Windows app shell |
+| `src/features.js` | What works where (desktop, web, claude.ai) and why not; tests compare it with the real thing |
+| `src/web-updates.js`, `electron/notes.cjs` | The web page's update check, and the What's new rules both versions share |
+| `electron/` | The Windows app shell; `ai-core.cjs` is the assistant's connection to Anthropic, shared with the web page |
 | `test/` | Smoke tests, desktop tests, fixtures |
 | `samples/`, `scripts/` | The car chase demo project and the scripts that make and check it |
 | `branding/`, `Logos/` | Icons, logo and brand notes |

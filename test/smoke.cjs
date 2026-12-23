@@ -62,6 +62,16 @@ const DL_SCRIPT = `(() => {
   };
 })();`;
 
+/* the browser's own Save and Open boxes would hang a headless run: every page starts without them, as in Firefox and Safari (Save
+   downloads, Open is the file input). The checks for saving to the same file put fake ones in (FAKE_PICKERS) */
+const NO_PICKERS = `(() => {
+  delete window.showSaveFilePicker; delete window.showOpenFilePicker; delete window.showDirectoryPicker;
+  try { delete DataTransferItem.prototype.getAsFileSystemHandle; } catch (e) { }
+})();`;
+
+/* a returning visitor who has read this version's news: neither the first-run window nor What's new comes up by itself */
+const SEEN = "try { localStorage.setItem('shotref.seenHelp', '1'); if (!localStorage.getItem('shotref.version')) localStorage.setItem('shotref.version', '{\"last\":\"999.0.0\"}'); } catch (e) { }";
+
 const LAST_FAILED = path.join(__dirname, '.last-failed.json');
 const argOf = flag => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : null;
 
@@ -93,7 +103,8 @@ async function main() {
     const newContext = async (viewport, firstLaunch, keepFolds) => {
       const ctx = await browser.newContext({ viewport: viewport || { width: 1440, height: 900 }, acceptDownloads: false });
       await ctx.addInitScript(DL_SCRIPT);
-      if (!firstLaunch) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
+      await ctx.addInitScript(NO_PICKERS);
+      if (!firstLaunch) await ctx.addInitScript(SEEN);
       /* the rare panel sections start folded; most checks work inside them, so they start open here unless a check asks for the real default */
       if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('rightTab' in p)) p.rightTab = 'settings'; /* the settings panel in front: the Words tab is there on a first start */ if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
       contexts.push(ctx);
@@ -1566,6 +1577,8 @@ const FAKE_DESKTOP = `(() => {
     deleteProject: async (p, mtime) => { d.calls.push({ k: 'trash', p }); if (mtime !== (d.mtime || 1)) return { ok: false, changed: true }; if (d.trashFails) return { ok: false, error: 'locked' }; delete (d.files || {})[p]; return { ok: true }; },
     onMenu: cb => { d.menu = cb; }, onOpenFile: cb => { d.openCb = cb; }, closeOk: () => { d.closed++; } };
 })();`;
+/* the page as claude.ai shows it: window.claude is there, and a visitor may not save (downloads refused) */
+const FAKE_CLAUDE = `window.claude = { use: async () => null };`;
 const desktopPage = async (freshContext) => {
   const fc = await freshContext();
   await fc.ctx.addInitScript(FAKE_DESKTOP);
@@ -6070,7 +6083,7 @@ check('the hands-on tour is switched off: the quick tour ends with one-tour word
   noErrors(p);
 });
 
-check('About: version, where it runs, build date, privacy, copyright and licences (no desktop buttons on the web)', async ({ open }) => {
+check('About: version, where it runs, build date, privacy, copyright and licences; What\'s new, and no update check on a page that is not hosted', async ({ open }) => {
   const p = await open();
   await gearCmd(p, 'about');
   const o = await p.evaluate(() => ({
@@ -6080,12 +6093,12 @@ check('About: version, where it runs, build date, privacy, copyright and licence
   ok(/^Version \d+\.\d+\.\d+ \u00b7 (Web page|On claude\.ai) \u00b7 built \d{1,2} [A-Z][a-z]{2} \d{4}$/.test(o.ver), 'version line: ' + o.ver);
   ok(!o.priv && !o.updBox, 'About has no online/offline line and no update status on the web: ' + JSON.stringify(o));
   ok(o.copy === '\u00a9 2026 Ali Chehade Farhat', 'copyright: ' + o.copy);
-  ok(o.lic && !o.news && !o.upd, 'licences should start folded and the desktop buttons hidden: ' + JSON.stringify(o));
+  ok(o.lic && o.news && !o.upd, 'licences should start folded, What\'s new shown and the update button hidden: ' + JSON.stringify(o));
   await p.click('#aboutLicBtn');
   const l = await p.evaluate(() => ({ shown: !document.querySelector('#aboutLic').hidden, heads: [...document.querySelectorAll('#aboutLic h3')].map(x => x.textContent),
     text: document.querySelector('#aboutLic').textContent, exp: document.querySelector('#aboutLicBtn').getAttribute('aria-expanded') }));
   ok(l.shown && l.exp === 'true', 'Licences did not open');
-  ok(l.heads.length === 2 && /^three \d/.test(l.heads[0]) && /^mp4-muxer \d/.test(l.heads[1]), 'licence list: ' + l.heads.join(', '));
+  ok(l.heads.length === 3 && /^three \d/.test(l.heads[0]) && /^mp4-muxer \d/.test(l.heads[1]) && /^@anthropic-ai\/sdk \d/.test(l.heads[2]), 'licence list: ' + l.heads.join(', '));
   ok(/Permission is hereby granted/.test(l.text) && /three\.js authors/.test(l.text), 'licence text missing');
   await p.keyboard.press('Escape');
   noErrors(p);
@@ -15067,7 +15080,7 @@ check('pace: a project without the flag keeps everybody exactly where they were'
   /* "where they were": the position as the build before the flag worked it out, sampleField from keys.js on the keys */
   const src = fs.readFileSync(path.join(ROOT, 'src', 'keys.js'), 'utf8').replace(/^export /gm, '');
   const p = await open(); await settle(p, 300);
-  await p.addScriptTag({ content: 'window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})();' });
+  await p.evaluate('window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})(); 0'); /* no script tag: the page blocks every script but its own */
   const measure = name => p.evaluate(name => {
     const S = window.__shotref, R = window.__keysRef, st = S.state, m = st.settings.interp, dur = st.settings.duration;
     let worst = 0, n = 0, flagged = 0;
@@ -15358,7 +15371,7 @@ check('pace: drawn again back the way they came, or walked to a mark behind them
 check('pace: with Ease interpolation a drawn walker keeps the keys as they are, and Clear drops the steady pace', async ({ open }) => {
   const src = fs.readFileSync(path.join(ROOT, 'src', 'keys.js'), 'utf8').replace(/^export /gm, '');
   const p = await open(); await settle(p, 300); await gkKit(p); await pkKit(p);
-  await p.addScriptTag({ content: 'window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})();' });
+  await p.evaluate('window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})(); 0'); /* no script tag: the page blocks every script but its own */
   const r = await p.evaluate(B => {
     const S = window.__shotref, P = window.__pk, w = P.draw(B, 1.4, { interp: 'ease' }), o = w.o; let d = 0;
     for (let i = 0; i <= 100; i++) { const t = i / 100 * w.k1, a = S.evalLocal(o.id, t).p, b = window.__keysRef.sampleField(o.keys, t, 'p', 'ease'); d = Math.max(d, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); }
@@ -15802,15 +15815,15 @@ check('AI agent: runs the tool loop with a stand-in for the API, answers every c
   noErrors(p);
 });
 
-check('AI assistant: not offered on the web page (no network there), and Settings has no AI section', async ({ open }) => {
-  const p = await open(); await settle(p, 300);
+check('AI assistant: not offered on claude.ai (no network there), and Settings has no AI section', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_CLAUDE); const p = await fc.open('app.html'); await settle(p, 300);
   const r = await p.evaluate(async () => { const S = window.__shotref; return { on: S.ai.hasFeature('assistant'), send: await S.ai.agent().ask('hi') }; });
-  ok(r.on === false && !r.send.ok && r.send.code === 'unavailable', 'the web page should not have the assistant: ' + JSON.stringify(r));
+  ok(r.on === false && !r.send.ok && r.send.code === 'unavailable', 'claude.ai should not have the assistant: ' + JSON.stringify(r));
   await p.evaluate(() => window.__shotref.ai.openSettings());
   await settle(p, 200);
-  ok(!(await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].some(e => e.textContent === 'AI assistant'))), 'Settings shows an AI section on the web');
+  ok(!(await p.evaluate(() => [...document.querySelectorAll('#setBody h3')].some(e => e.textContent === 'AI assistant'))), 'Settings shows an AI section on claude.ai');
   await p.keyboard.press('Escape'); await p.locator('#c').click({ position: { x: 300, y: 200 } }); await p.keyboard.press('Control+k'); await settle(p, 200);
-  ok(await p.evaluate(() => !document.getElementById('bAssist') && !document.getElementById('assistant') && window.__shotref.ai.ui() === null), 'the web page shows the assistant\'s launcher or popup');
+  ok(await p.evaluate(() => !document.getElementById('bAssist') && !document.getElementById('assistant') && window.__shotref.ai.ui() === null), 'claude.ai shows the assistant\'s launcher or popup');
   noErrors(p);
 });
 
@@ -16831,7 +16844,7 @@ check('AI agent: each answer adds up what it cost from the usage, the chat keeps
   const p = await open(); await settle(p, 300);
   const r = await p.evaluate(async () => {
     const S = window.__shotref, A = S.ai; S.newProject();
-    /* Opus 5.5 (the default): 1000 x $4 + 1000 x $20 + 10000 x $0.20 + 2000 x $5 per million = $0.036 a reply */
+    /* Opus 5.6 (the default): 1000 x $4 + 1000 x $20 + 10000 x $0.20 + 2000 x $5 per million = $0.036 a reply */
     const U = { input_tokens: 1000, output_tokens: 1000, cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000 };
     let n = 0;
     const ag = A.agentWith(async () => (++n === 1 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'p1', name: 'add_items', input: { items: [{ type: 'box', x: 1, z: 1 }] } }], usage: U } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage: U } }), { check: false });
@@ -17191,13 +17204,13 @@ check('AI agent: a reply another model answered after a refusal is priced at tha
     const S = window.__shotref, A = S.ai; S.newProject();
     const say = (model, usage) => A.agentWith(async () => ({ ok: true, message: { model, stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage } }), { check: false });
     const U = { input_tokens: 0, output_tokens: 1000 };
-    /* Opus 5.5 asked for and answering: 1000 x $20 per million; a fallback to Opus 5: 1000 x $25; an unknown model: the one asked for */
-    const own = (await say('claude-opus-5-5', U).ask('a')).cost, fell = (await say('claude-opus-5', U).ask('b')).cost, odd = (await say('claude-x', U).ask('c')).cost;
-    /* Opus 5.5 declined after 1000 words, then Opus 5 answered: both are counted */
+    /* Opus 5.6 asked for and answering: 1000 x $20 per million; a fallback to Opus 5: 1000 x $25; an unknown model: the one asked for */
+    const own = (await say('claude-opus-5-6', U).ask('a')).cost, fell = (await say('claude-opus-5', U).ask('b')).cost, odd = (await say('claude-x', U).ask('c')).cost, last = (await say('claude-opus-5-5', U).ask('e')).cost; /* Opus 5.5: also a fallback, $20 */
+    /* Opus 5.6 declined after 1000 words, then Opus 5 answered: both are counted */
     const both = (await say('claude-opus-5', { ...U, iterations: [{ type: 'message', input_tokens: 0, output_tokens: 1000 }, { type: 'fallback_message', input_tokens: 0, output_tokens: 1000 }] }).ask('d')).cost;
-    return { own, fell, odd, both };
+    return { own, fell, odd, both, last };
   });
-  ok(Math.abs(r.own - 0.02) < 1e-9 && Math.abs(r.fell - 0.025) < 1e-9 && Math.abs(r.odd - 0.02) < 1e-9 && Math.abs(r.both - 0.045) < 1e-9, 'prices: ' + JSON.stringify(r));
+  ok(Math.abs(r.own - 0.02) < 1e-9 && Math.abs(r.fell - 0.025) < 1e-9 && Math.abs(r.odd - 0.02) < 1e-9 && Math.abs(r.both - 0.045) < 1e-9 && Math.abs(r.last - 0.02) < 1e-9, 'prices: ' + JSON.stringify(r));
   noErrors(p);
 });
 
@@ -22907,14 +22920,14 @@ check('settings: a side list of groups shows one at a time, by mouse and by keyb
   const p = await open(); await openSettings(p);
   const now = () => p.evaluate(() => ({ on: [...document.querySelectorAll('#setTabs [aria-selected="true"]')].map(b => b.dataset.group).join(), page: [...document.querySelectorAll('#setPages .setpage')].filter(e => e.getClientRects().length).map(e => e.dataset.group).join(), focus: (document.activeElement.dataset || {}).group || '', stops: [...document.querySelectorAll('#setTabs button')].filter(b => b.tabIndex === 0).length }));
   const names = await p.evaluate(() => [...document.querySelectorAll('#setTabs button')].map(b => b.textContent.trim()));
-  ok(names.join('|') === 'Scene|View|Mouse and keys|Files', 'the groups on the web page: ' + names.join('|')); /* the assistant and Find a model are desktop only */
+  ok(names.join('|') === 'Scene|View|Mouse and keys|Files|Assistant and models', 'the groups on the web page: ' + names.join('|'));
   let n = await now(); ok(n.on === 'scene' && n.page === 'scene' && n.focus === 'scene' && n.stops === 1, 'opens on Scene: ' + JSON.stringify(n));
   const size = () => p.evaluate(() => { const r = document.querySelector('#mSettings .dlg').getBoundingClientRect(), g = document.querySelector('#setPages'); return { box: [r.width, r.height].join('x'), fits: g.scrollHeight <= g.clientHeight && g.scrollWidth <= g.clientWidth }; });
   const first = await size();
-  for (const g of ['scene', 'view', 'keys', 'files']) { await p.click('#setTab-' + g); n = await now(); const z = await size(); ok(n.on === g && n.page === g, 'a click shows ' + g + ': ' + JSON.stringify(n)); ok(z.box === first.box && z.fits, g + ' changes the size of the window or has to scroll: ' + JSON.stringify([first, z])); }
+  for (const g of ['scene', 'view', 'keys', 'files', 'ai']) { await p.click('#setTab-' + g); n = await now(); const z = await size(); ok(n.on === g && n.page === g, 'a click shows ' + g + ': ' + JSON.stringify(n)); ok(z.box === first.box && z.fits, g + ' changes the size of the window or has to scroll: ' + JSON.stringify([first, z])); }
   await p.keyboard.press('ArrowDown'); n = await now(); ok(n.page === 'scene' && n.focus === 'scene', 'Down goes round to the first: ' + JSON.stringify(n));
-  await p.keyboard.press('End'); n = await now(); ok(n.page === 'files' && n.focus === 'files', 'End: ' + JSON.stringify(n));
-  await p.keyboard.press('ArrowUp'); n = await now(); ok(n.page === 'keys' && n.stops === 1, 'Up: ' + JSON.stringify(n));
+  await p.keyboard.press('End'); n = await now(); ok(n.page === 'ai' && n.focus === 'ai', 'End: ' + JSON.stringify(n));
+  await p.keyboard.press('ArrowUp'); await p.keyboard.press('ArrowUp'); n = await now(); ok(n.page === 'keys' && n.stops === 1, 'Up: ' + JSON.stringify(n));
   await p.keyboard.press('Escape'); ok(!(await isOpen(p, 'mSettings')), 'Esc did not close it');
   await openSettings(p); n = await now(); ok(n.page === 'keys', 'it did not open on the last group: ' + JSON.stringify(n));
   await p.focus('#setTab-keys'); await p.keyboard.press('Tab'); ok(await p.evaluate(() => document.activeElement.dataset.pref === 'orbitSpeed'), 'Tab from the list goes into the page');
@@ -23170,4 +23183,429 @@ check('ask box: in the camera picture another one can be clicked while the previ
   await askPick(p, 'Frame someone…', 'Full shot', 'Woman 1'); await settle(p, 500); ok(await p.textContent('#hud b') === 'PREVIEW', 'the framing is previewed'); const mid = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(), b = document.querySelector('#askBox').getBoundingClientRect(); return [r.x + r.width / 2, r.y + (b.y - r.y) * 0.55]; }); await p.mouse.move(mid[0] + 3, mid[1]); await p.mouse.move(mid[0], mid[1]); await settle(p, 250);
   ok(/Woman 1/.test(await p.textContent('#tip')), 'in the middle of her own framing the pointer is on her: ' + await p.textContent('#tip')); await askEsc(p); ok(await proj() === a, 'the scene is as it was');
   await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askPick(p, 'Add…'); await askType(p, 'ball'); await p.press('#askIn', 'Enter'); await settle(p, 400); const c = await itemAt(p, 'c'); await click(c); ok(/next to Chair 1/.test(await said()), 'the new ball goes beside the chair: ' + await said()); noErrors(p);
+});
+
+/* =================================================================== */
+/* The web version: the assistant with the person's own key (src/ai/web-link.js), and what guards that key */
+/* =================================================================== */
+const WEB_KEY = 'sk-ant-api03-' + 'w'.repeat(40);
+/* a stand-in for the SDK's client, in the page: calls are kept in window.__ai; o.hold: a key check waits for window.__ai.go();
+   o.bad: Anthropic refuses the key; o.hang: a reply never ends (until it is stopped); o.late: one that is whole when it is stopped, and comes
+   all the same (on window.__ai.go()); o.uses: the first reply's tool calls */
+const WEB_AI = o => {
+  const A = window.__ai = { checks: 0, streams: 0, aborted: 0, params: [], go: null, gos: [] };
+  window.__shotrefAiClient = {
+    models: { retrieve: async id => { A.checks++; if (o.hold) await new Promise(r => { A.go = r; A.gos.push(r); }); if (o.bad) throw Object.assign(new Error('invalid x-api-key'), { status: 401 }); return { id }; } },
+    beta: { messages: { stream: params => {
+      A.streams++; A.params.push(JSON.parse(JSON.stringify(params))); const text = [], evs = []; let rej; const never = new Promise((_, r) => { rej = r; }); never.catch(() => {});
+      return { on: (ev, cb) => { (ev === 'text' ? text : evs).push(cb); }, abort: () => { A.aborted++; rej(Object.assign(new Error('aborted'), { name: 'AbortError' })); },
+        finalMessage: async () => {
+          for (const f of evs) f({ type: 'content_block_start', content_block: { type: 'text' } });
+          if (o.hang) return never;
+          if (o.late) await new Promise(r => { A.go = r; });
+          if (o.uses && A.streams === 1) return { id: 'm0', model: 'claude-opus-5-6', stop_reason: 'tool_use', content: o.uses.map((u, i) => ({ type: 'tool_use', id: 'u' + i, name: u[0], input: u[1] })), usage: { input_tokens: 10, output_tokens: 5 } };
+          for (const f of text) f('Hello from the web.'); await new Promise(r => setTimeout(r, 30));
+          return { id: 'm1', model: 'claude-opus-5-6', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Hello from the web.' }], usage: { input_tokens: 10, output_tokens: 5 } };
+        } };
+    } } },
+  };
+};
+const aiSetup = async p => { await p.click('#bAssist'); await p.waitForSelector('#aiKeyIn'); };
+const aiSaveKey = async (p, k = WEB_KEY) => { await p.fill('#aiKeyIn', k); await p.click('#assistant .aiPrimary'); };
+const keyIn = p => p.evaluate(() => localStorage.getItem('shotref.aiKey'));
+
+check('web assistant: the setup asks for a key, checks it, remembers it in this browser, and the chat answers; after a reload it is still there', async ({ open }) => {
+  const p = await open(); await p.evaluate(WEB_AI, { bad: true }); await aiSetup(p);
+  const t = (await p.textContent('#assistant')).replace(/\s+/g, ' ');
+  ok(/Remember the key in this browser/.test(t) && /shared computer/.test(t) && await p.isChecked('#assistant .keyKeep input'), 'the tick, on by default: ' + t);
+  ok(!/on this computer|encrypted|desktop app|Claude plan/.test(t), 'the web says nothing about the desktop: ' + t);
+  await aiSaveKey(p, 'hello'); await p.waitForFunction(() => /starts with sk-ant-/.test(document.querySelector('#assistant').textContent));
+  await aiSaveKey(p); await p.waitForFunction(() => /did not accept the API key/.test(document.querySelector('#assistant').textContent)); ok(await keyIn(p) === null, 'a refused key is not kept');
+  await p.evaluate(WEB_AI, {}); await aiSaveKey(p); await p.waitForSelector('#assistant .aiText'); ok(await keyIn(p) === WEB_KEY, 'remembered');
+  await p.fill('#assistant .aiText', 'Hi'); await p.press('#assistant .aiText', 'Enter'); await p.waitForFunction(() => /Hello from the web\./.test(document.querySelector('#assistant .aiThread').textContent));
+  const r = await p.evaluate(() => { const q = window.__ai.params[0]; return { tools: q.tools.map(x => x.name), text: JSON.stringify(q) }; });
+  ok(r.tools.includes('add_items') && !r.tools.includes('find_model') && !/find_model|Poly Pizza|pp:/.test(r.text), 'the model never hears of Find a model here: ' + (r.text.match(/.{60}(find_model|Poly Pizza|pp:).{40}/) || [''])[0]);
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await p.click('#bAssist'); await p.waitForSelector('#assistant .aiText'); ok(!(await p.$('#aiKeyIn')), 'still set up after a reload');
+  noErrors(p);
+});
+
+check('web assistant: unticked, the key is for this tab only: nothing is stored, Settings says so, and a reload asks again', async ({ open }) => {
+  const p = await open(); await p.evaluate(WEB_AI, {}); await aiSetup(p); await p.uncheck('#assistant .keyKeep input'); await aiSaveKey(p); await p.waitForSelector('#assistant .aiText');
+  ok(!(await p.evaluate(k => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes(k), WEB_KEY)), 'the key is in the browser\'s storage');
+  await p.evaluate(() => window.__shotref.ai.openSettings()); await p.waitForFunction(() => /until you close or reload this tab/.test(document.querySelector('#setBody').textContent));
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await aiSetup(p); noErrors(p);
+});
+
+check('web assistant: ShotRef opened from a file never saves the key and says why; Settings has the same words', async ({ ctx }) => {
+  const p = await ctx.newPage(); await p.goto('file:///' + path.join(DIST, 'ShotRef.html').replace(/\\/g, '/')); await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await p.evaluate(WEB_AI, {}); await aiSetup(p); const t = await p.textContent('#assistant');
+  ok(!(await p.$('#assistant .keyKeep')) && /opened ShotRef from a file/.test(t) && /until you close or reload this tab/.test(t), 'why: ' + t);
+  await p.evaluate(() => window.__shotref.ai.openSettings()); await p.waitForFunction(() => /opened ShotRef from a file/.test(document.querySelector('#setBody').textContent)); await p.keyboard.press('Escape');
+  await aiSaveKey(p); await p.waitForSelector('#assistant .aiText'); ok(!(await p.evaluate(k => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes(k), WEB_KEY)), 'the key is in storage other files can read');
+});
+
+check('web assistant: Remove key in one tab stops an answer in another tab, and a check still running there is not kept', async ({ open }) => {
+  const a = await open(); await a.evaluate(WEB_AI, {}); await aiSetup(a); await aiSaveKey(a); await a.waitForSelector('#assistant .aiText');
+  const b = await open(); await b.evaluate(WEB_AI, { hang: true }); await b.click('#bAssist'); await b.waitForSelector('#assistant .aiText'); await b.fill('#assistant .aiText', 'Build'); await b.press('#assistant .aiText', 'Enter'); await b.waitForFunction(() => window.__ai.streams === 1);
+  const removeKey = async p => { await p.evaluate(() => window.__shotref.ai.openSettings()); await p.click('#setBody button:text-is("Remove key")'); await p.click('#cfOk'); };
+  await removeKey(a); await b.waitForFunction(() => window.__ai.aborted === 1); await b.waitForFunction(() => !window.__shotref.ai.agent().busy);
+  ok(await keyIn(a) === null && !(await b.evaluate(async () => (await window.__shotref.ai.agent().ask('again')).ok)) && await b.evaluate(() => window.__ai.streams) === 1, 'the other tab still sent something');
+  await b.click('#assistant .aiHb:text-is("Hide")'); await aiSetup(b); /* asks for a key again */
+  /* a tab-only key in b, removed from a third place: both kinds go */
+  await b.evaluate(WEB_AI, { hold: true }); await b.uncheck('#assistant .keyKeep input'); await aiSaveKey(b); await b.waitForFunction(() => window.__ai.go);
+  await a.evaluate(() => { localStorage.setItem('shotref.aiKeyGone', '1'); localStorage.removeItem('shotref.aiKeyGone'); }); await settle(b, 300); await b.evaluate(() => window.__ai.go());
+  await b.waitForFunction(() => /removed while it was being checked/.test(document.querySelector('#assistant').textContent)); ok(await keyIn(b) === null, 'a key checked while it was removed is kept');
+  noErrors(b);
+});
+
+check('web assistant: closing the assistant while the key is being checked still saves it, with one message and the chat ready', async ({ open }) => {
+  const p = await open(); await p.evaluate(WEB_AI, { hold: true }); await aiSetup(p); await aiSaveKey(p); await p.waitForFunction(() => window.__ai.go); await p.click('#assistant .aiHb:text-is("Hide")');
+  await p.evaluate(() => window.__ai.go()); await p.waitForFunction(() => /API key saved/.test(document.querySelector('#toast').textContent)); ok(await keyIn(p) === WEB_KEY && !(await p.isVisible('#assistant')), 'saved, and the popup stays closed');
+  await p.click('#bAssist'); await p.waitForSelector('#assistant .aiText'); noErrors(p);
+});
+
+check('web assistant: the key is never in the project file, the autosave, the undo steps, the recent list, the console or window.__shotref', async ({ open, downloads }) => {
+  const p = await open(), said = []; p.on('console', m => said.push(m.text())); await p.evaluate(WEB_AI, { bad: true }); await aiSetup(p); await aiSaveKey(p); await p.waitForFunction(() => /did not accept/.test(document.querySelector('#assistant').textContent)); const refused = await p.textContent('#assistant');
+  await p.evaluate(WEB_AI, {}); await aiSaveKey(p); await p.waitForSelector('#assistant .aiText'); await dirtyEdit(p); await fileCmd(p, 'save'); const f = await downloads(p).wait('.shotref'); await settle(p, 2500);
+  const found = await p.evaluate(async k => {
+    const out = [], S = window.__shotref;
+    for (const [n, v] of Object.entries({ ...localStorage })) if (String(v).includes(k) && n !== 'shotref.aiKey') out.push('localStorage ' + n);
+    const db = await new Promise((r, j) => { const q = indexedDB.open('shotref'); q.onsuccess = () => r(q.result); q.onerror = j; });
+    for (const s of db.objectStoreNames) { const all = await new Promise(r => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); }); if (JSON.stringify(all).includes(k)) out.push('IndexedDB ' + s); }
+    const seen = new Set(), walk = (o, at, d) => { if (typeof o === 'string') { if (o.includes(k)) out.push(at); return; } if (!o || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o) || d > 6 || seen.size > 200000 || o instanceof Node || ArrayBuffer.isView(o)) return; seen.add(o); for (const n of Object.keys(o)) { let v; try { v = o[n]; } catch (e) { continue; } walk(v, at + '.' + n, d + 1); } };
+    walk(S, '__shotref', 0); if (document.documentElement.outerHTML.includes(k)) out.push('the page'); return out;
+  }, WEB_KEY);
+  ok(!found.length && !f.text().includes(WEB_KEY) && !refused.includes(WEB_KEY) && !said.join('\n').includes(WEB_KEY), 'the key got out: ' + found.join(', '));
+});
+
+check('web assistant: the real SDK sends to api.anthropic.com only, with the key as its one credential, and its words arrive as they stream', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async k => {
+    const calls = []; localStorage.setItem('shotref.aiKey', k);
+    window.fetch = async (u, o) => { const h = Object.fromEntries(new Headers(o.headers)); calls.push({ u: String(u), h, body: JSON.parse(o.body) });
+      const ev = d => 'event: ' + d.type + '\ndata: ' + JSON.stringify(d) + '\n\n';
+      return new Response(ev({ type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, usage: { input_tokens: 3, output_tokens: 1 } } }) + ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }) + ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Over the wire.' } }) + ev({ type: 'content_block_stop', index: 0 }) + ev({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 4 } }) + ev({ type: 'message_stop' }), { status: 200, headers: { 'content-type': 'text/event-stream' } }); };
+    const a = await window.__shotref.ai.agent().ask('Hi');
+    window.fetch = async () => new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key ' + k } }), { status: 401, headers: { 'content-type': 'application/json' } });
+    const b = await window.__shotref.ai.agent().ask('Again');
+    window.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    const c = await window.__shotref.ai.agent().ask('Again');
+    return { calls, a: { ok: a.ok, text: a.text }, b: { code: b.code, error: b.error }, c: { code: c.code, error: c.error } };
+  }, WEB_KEY);
+  const c = r.calls[0];
+  ok(r.a.ok && /Over the wire/.test(r.a.text) && r.calls.every(x => x.u.startsWith('https://api.anthropic.com/v1/')) && (c.h.authorization === 'Bearer ' + WEB_KEY) !== (c.h['x-api-key'] === WEB_KEY) && c.h['anthropic-dangerous-direct-browser-access'] === 'true' && c.body.stream === true && c.body.model === 'claude-opus-5-6', JSON.stringify({ ...r, calls: r.calls.map(x => [x.u, Object.keys(x.h)]) }).slice(0, 600));
+  ok(r.b.code === 'key' && !JSON.stringify(r.b).includes(WEB_KEY) && r.c.code === 'offline', 'errors in plain words: ' + JSON.stringify([r.b, r.c])); ok(!p.__errors.join().includes(WEB_KEY), 'the console has the key');
+});
+
+check('web assistant: notes about the person are kept in this browser, another tab sees them, and a damaged store is set aside', async ({ open }) => {
+  const a = await open(), b = await open(); await a.evaluate(() => window.__shotref.ai.memory.add('person', 'Likes slow moves')); await b.waitForFunction(() => window.__shotref.ai.memory.list('person').length === 1);
+  await b.evaluate(() => window.__shotref.ai.memory.add('person', 'Shoots 9:16')); await a.waitForFunction(() => window.__shotref.ai.memory.list('person').length === 2); await b.close();
+  await a.evaluate(() => localStorage.setItem('shotref.aiMemory', '{broken')); await a.reload(); await a.waitForFunction(() => window.__shotref && window.__shotref.ai.memory.damaged() === 'kept'); ok(await a.evaluate(() => !window.__shotref.ai.memory.on() && localStorage.getItem('shotref.aiMemory.damaged') === '{broken'), 'the damaged notes are gone');
+});
+
+check('web page guard: an injected script or handler never runs, and the page can talk to no other host', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(async () => {
+    const blocked = []; document.addEventListener('securitypolicyviolation', e => blocked.push(e.effectiveDirective + ' ' + e.blockedURI));
+    const d = document.createElement('div'); document.body.append(d); d.innerHTML = '<img src=x onerror="window.__ran=1"><svg onload="window.__ran=2"></svg><a id="jl" href="javascript:window.__ran=3">x</a>'; d.querySelector('#jl').click();
+    const s = document.createElement('script'); s.textContent = 'window.__ran = 4'; document.body.append(s); const ev = await new Promise(res => setTimeout(() => { try { res((0, eval)('5')); } catch (e) { res('refused'); } }, 0)); /* from a timer: a test's own call may use eval */
+    const out = await fetch('https://example.com/?k=1').then(() => 'went out', () => 'refused'), pic = await new Promise(res => { const i = new Image(); i.onload = () => res('went out'); i.onerror = () => res('refused'); i.src = 'https://example.com/x.png'; });
+    const own = await fetch('data:text/plain,ok').then(r => r.text()), blob = await fetch(URL.createObjectURL(new Blob(['ok2']))).then(r => r.text());
+    await new Promise(r => setTimeout(r, 400)); d.remove(); return { ran: window.__ran || null, ev, out, pic, own, blob, blocked };
+  });
+  ok(r.ran === null && r.ev === 'refused' && r.out === 'refused' && r.pic === 'refused' && r.own === 'ok' && r.blob === 'ok2' && r.blocked.some(x => /^connect-src https:\/\/example\.com/.test(x)), JSON.stringify(r));
+  const q = await open(); await openFile(q, 'x.shotref', JSON.stringify({ app: 'ShotRef', version: 2, state: { ...(await stateOf(q)), meta: { name: '<img src=x onerror="window.__ran=1">' } }, assets: {} })); ok(!(await q.evaluate(() => window.__ran)), 'a project name ran');
+});
+
+/* ---- the web version saves to the same file (File System Access API). The fake boxes answer with real file handles from the browser's
+   own private folder (OPFS), so writing, last-modified times and IndexedDB behave as they do with a file on disk ---- */
+const FAKE_PICKERS = `(() => {
+  const F = window.__fs = { saves: [], opens: 0, asks: 0, next: null, cancel: false, refuse: false, wait: null };
+  const dir = () => navigator.storage.getDirectory();
+  F.handle = async n => (await dir()).getFileHandle(n, { create: true });
+  F.write = async (n, text) => { const w = await (await F.handle(n)).createWritable(); await w.write(text); await w.close(); };
+  F.read = async n => (await (await F.handle(n)).getFile()).text();
+  F.names = async () => { const out = []; for await (const k of (await dir()).keys()) out.push(k); return out.sort(); };
+  F.drop = async n => (await dir()).removeEntry(n);
+  const stop = () => { if (F.refuse) throw new DOMException('no click', 'SecurityError'); if (F.cancel) throw new DOMException('closed', 'AbortError'); };
+  window.showSaveFilePicker = async o => { F.saves.push(o.suggestedName); if (F.wait) await F.wait; stop(); return F.handle(F.next || o.suggestedName); };
+  window.showOpenFilePicker = async () => { F.opens++; stop(); return [await F.handle(F.next)]; };
+})();`;
+const fsPage = async freshContext => { const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_PICKERS); const p = await fc.open(); await settle(p, 300); return { p, fc }; };
+const fsSave = (p, as) => p.evaluate(a => window.__shotref.saveProject(a), !!as);
+const fsInfo = p => p.evaluate(async () => { const d = window.__shotref.docInfo(); return { name: d.name, dirty: d.dirty, n: window.__shotref.state.objects.length, saves: window.__fs.saves.length, last: window.__fs.saves[window.__fs.saves.length - 1], files: await window.__fs.names(), dl: window.__dl.length, toast: document.querySelector('#toast').textContent }; });
+const fsCount = (p, n) => p.evaluate(async f => { const t = await window.__fs.read(f); return t ? JSON.parse(t).state.objects.length : 0; }, n);
+const reloaded = async p => { await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900); };
+
+check('web files: the first Save asks where, the next writes to the same file with no question, Save as asks again', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'Cafe.shotref'; });
+  await p.keyboard.press('Control+s'); await p.waitForFunction(() => !window.__shotref.docInfo().dirty); let i = await fsInfo(p); const n = i.n;
+  ok(i.saves === 1 && i.last === 'Untitled scene.shotref' && i.name === 'Cafe.shotref' && i.dl === 0 && await fsCount(p, 'Cafe.shotref') === n && /Saved Cafe\.shotref/.test(i.toast), JSON.stringify(i));
+  await dirtyEdit(p); ok((await fsInfo(p)).dirty, 'an edit marks it unsaved'); await fileCmd(p, 'save'); await p.waitForFunction(() => !window.__shotref.docInfo().dirty); i = await fsInfo(p);
+  ok(i.saves === 1 && await fsCount(p, 'Cafe.shotref') === n + 1, 'the second Save asked, or wrote elsewhere: ' + JSON.stringify(i));
+  await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'Other.shotref'; }); await fsSave(p, true); i = await fsInfo(p); ok(i.saves === 2 && i.name === 'Other.shotref' && !i.dirty && await fsCount(p, 'Other.shotref') === n + 2 && await fsCount(p, 'Cafe.shotref') === n + 1, 'Save as: ' + JSON.stringify(i));
+  ok(await p.evaluate(() => window.__shotref.state.meta === undefined || !/Cafe|Other/.test(String(window.__shotref.state.meta.name || ''))), 'the project keeps its own name'); noErrors(p);
+});
+
+check('web files: a cancelled Save box is never "Saved", a refused one downloads, and a failed write leaves the work unsaved', async ({ freshContext, downloads }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await p.evaluate(() => { window.__fs.cancel = true; }); let r = await fsSave(p), i = await fsInfo(p);
+  ok(r.canceled && !r.ok && i.dirty && i.dl === 0 && /Save cancelled/.test(i.toast) && !i.files.length, 'cancelled: ' + JSON.stringify([r, i]));
+  await p.evaluate(() => { window.__fs.cancel = false; window.__fs.next = 'A.shotref'; }); await fsSave(p); await dirtyEdit(p);
+  await p.evaluate(() => { const P = FileSystemFileHandle.prototype; window.__cw = P.createWritable; P.createWritable = async function () { const w = await window.__cw.call(this); w.write = async () => { throw new DOMException('disk full', 'QuotaExceededError'); }; return w; }; });
+  const before = await fsCount(p, 'A.shotref'); r = await fsSave(p); i = await fsInfo(p); ok(!r.ok && !r.canceled && i.dirty && i.dl === 0 && /Couldn.t save the project/.test(i.toast) && await fsCount(p, 'A.shotref') === before, 'a failed write: ' + JSON.stringify([r, i]));
+  await p.evaluate(() => { FileSystemFileHandle.prototype.createWritable = window.__cw; }); await fsSave(p); i = await fsInfo(p); ok(!i.dirty && await fsCount(p, 'A.shotref') === before + 1 && i.saves === 2, 'the next Save works again: ' + JSON.stringify(i));
+  /* the page may not show the box (no click, a page inside another site): a download, as in other browsers, and the old file is no longer the saved one */
+  await dirtyEdit(p); await p.evaluate(() => { window.__fs.refuse = true; }); r = await fsSave(p, true); await downloads(p).wait('.shotref'); i = await fsInfo(p); ok(r.ok && !i.dirty && i.dl === 1 && i.name === 'Untitled scene.shotref', 'refused: ' + JSON.stringify([r, i]));
+  await dirtyEdit(p); await p.evaluate(() => { window.__fs.refuse = false; window.__fs.next = 'B.shotref'; }); await fsSave(p); i = await fsInfo(p); ok(i.name === 'B.shotref' && await fsCount(p, 'A.shotref') === before + 1, 'after a download Save asks where: ' + JSON.stringify(i));
+});
+
+check('web files: a file something else changed, moved or locked is never written over: Save asks where and says why', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'Scene.shotref'; }); await fsSave(p); await dirtyEdit(p); await p.waitForTimeout(30);
+  await p.evaluate(async () => { await window.__fs.write('Scene.shotref', 'somebody else'); window.__fs.cancel = true; }); let r = await fsSave(p), i = await fsInfo(p);
+  ok(r.canceled && i.dirty && i.last === 'Scene (2).shotref' && /Not saved\. Something else changed Scene\.shotref/.test(i.toast) && await p.evaluate(() => window.__fs.read('Scene.shotref')) === 'somebody else', 'changed, then cancelled: ' + JSON.stringify([r, i]));
+  await p.evaluate(() => { window.__fs.cancel = false; window.__fs.next = null; }); await fsSave(p); i = await fsInfo(p);
+  ok(!i.dirty && i.name === 'Scene (2).shotref' && /Saved Scene \(2\)\.shotref\. Scene\.shotref was left as it is/.test(i.toast) && await p.evaluate(() => window.__fs.read('Scene.shotref')) === 'somebody else', 'saved beside it: ' + JSON.stringify(i));
+  await dirtyEdit(p); await p.evaluate(async () => { await window.__fs.drop('Scene (2).shotref'); window.__fs.next = 'New.shotref'; }); await fsSave(p); i = await fsInfo(p); ok(i.name === 'New.shotref' && !i.dirty, 'a file that is gone: ' + JSON.stringify(i));
+  /* permission: asked once; a "no" is a cancel; one the browser already holds sends Save to the box */
+  await p.evaluate(() => { const P = FileSystemFileHandle.prototype; P.queryPermission = async () => window.__q; P.requestPermission = async () => { window.__fs.asks++; return window.__a; }; window.__q = 'prompt'; window.__a = 'denied'; });
+  await dirtyEdit(p); r = await fsSave(p); i = await fsInfo(p); const was = i.saves; ok(r.canceled && i.dirty && await p.evaluate(() => window.__fs.asks) === 1, 'refused by the person: ' + JSON.stringify([r, i]));
+  await p.evaluate(() => { window.__a = 'granted'; }); await fsSave(p); i = await fsInfo(p); ok(!i.dirty && i.saves === was, 'allowed: ' + JSON.stringify(i));
+  await dirtyEdit(p); await p.evaluate(() => { window.__q = 'denied'; window.__fs.next = 'Free.shotref'; }); await fsSave(p); i = await fsInfo(p); ok(i.name === 'Free.shotref' && i.saves === was + 1, 'blocked: ' + JSON.stringify(i));
+});
+
+check('web files: a save still writing when another project opens belongs to the first one, and undo back into it saves there again', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); const other = JSON.stringify({ app: 'ShotRef', version: 2, state: { ...(await stateOf(p)), objects: (await stateOf(p)).objects.slice(0, 1) }, assets: {} });
+  await p.evaluate(t => { window.__fs.next = 'First.shotref'; window.__fs.wait = new Promise(r => { window.__go = r; }); window.__saving = window.__shotref.saveProject(false); return window.__fs.write('Second.shotref', t); }, other); const n = (await fsInfo(p)).n;
+  await openFile(p, 'Second.shotref', other); let i = await fsInfo(p); ok(i.n === 1 && !i.dirty, 'the other project is open: ' + JSON.stringify(i));
+  await p.evaluate(async () => { window.__go(); window.__fs.wait = null; await window.__saving; }); i = await fsInfo(p); ok(i.name !== 'First.shotref' && await fsCount(p, 'First.shotref') === n, 'the late save named the wrong project: ' + JSON.stringify(i));
+  await p.evaluate(() => { window.__fs.next = 'Third.shotref'; }); await dirtyEdit(p); await fsSave(p); ok(await fsCount(p, 'First.shotref') === n && await fsCount(p, 'Third.shotref') === 2, 'the open project was written over the first');
+  await p.evaluate(() => { const S = window.__shotref; for (let k = 0; k < 6 && S.docInfo().name !== 'First.shotref'; k++) S.undo(); }); i = await fsInfo(p); ok(i.name === 'First.shotref' && i.dirty, 'undo goes back to the first project and its file: ' + JSON.stringify(i));
+  const s = i.saves; await fsSave(p); i = await fsInfo(p); ok(i.saves === s && !i.dirty && await fsCount(p, 'First.shotref') === i.n && await fsCount(p, 'Third.shotref') === 2, 'and Save writes there: ' + JSON.stringify(i));
+});
+
+check('web files: Open and a dropped file are linked: Save writes back to them; after a reload too, but not once Autosave is off', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); const st = await stateOf(p), file = k => JSON.stringify({ app: 'ShotRef', version: 2, state: { ...st, objects: st.objects.slice(0, k) }, assets: {} });
+  await p.evaluate(async ([a, b]) => { await window.__fs.write('Open me.shotref', a); await window.__fs.write('Drop me.shotref', b); window.__fs.next = 'Open me.shotref'; }, [file(1), file(2)]);
+  await fileCmd(p, 'open'); await p.click('#recFile'); await p.waitForFunction(() => window.__shotref.state.objects.length === 1); let i = await fsInfo(p); ok(i.name === 'Open me.shotref' && !i.dirty, JSON.stringify(i));
+  await dirtyEdit(p); await fsSave(p); i = await fsInfo(p); ok(i.saves === 0 && await fsCount(p, 'Open me.shotref') === 2, 'Save after Open: ' + JSON.stringify(i));
+  await dirtyEdit(p); await settle(p, 1200); await reloaded(p); i = await fsInfo(p); ok(i.name === 'Open me.shotref' && i.dirty && i.n === 3, 'after a reload: ' + JSON.stringify(i)); await fsSave(p); i = await fsInfo(p); ok(i.saves === 0 && !i.dirty && await fsCount(p, 'Open me.shotref') === 3, 'Save after a reload: ' + JSON.stringify(i));
+  /* changed on disk while the page was closed: not written over */
+  await dirtyEdit(p); await settle(p, 1200); await p.evaluate(() => window.__fs.write('Open me.shotref', 'newer')); await reloaded(p); await p.evaluate(() => { window.__fs.cancel = true; }); ok((await fsSave(p)).canceled && await p.evaluate(() => window.__fs.read('Open me.shotref')) === 'newer', 'a file changed meanwhile was written over');
+  /* a drop */
+  await p.evaluate(async () => {
+    window.__fs.cancel = false; const h = await window.__fs.handle('Drop me.shotref'), f = await h.getFile(); window.__fileInHand = f;
+    const dt = { files: [f], types: ['Files'], items: [{ kind: 'file', getAsFileSystemHandle: async () => h }] }, e = new Event('drop', { bubbles: true, cancelable: true }); Object.defineProperty(e, 'dataTransfer', { value: dt }); document.querySelector('#vp').dispatchEvent(e);
+  }); await p.waitForFunction(() => !document.querySelector('#mConfirm').classList.contains('hidden')); await p.click('#cfOk'); await p.waitForFunction(() => window.__shotref.docInfo().name === 'Drop me.shotref'); await dirtyEdit(p); await fsSave(p); i = await fsInfo(p); ok(i.saves === 1 && await fsCount(p, 'Drop me.shotref') === 3, 'Save after a drop: ' + JSON.stringify(i));
+  /* Autosave off: nothing links after a reload */
+  await dirtyEdit(p); await settle(p, 1200); await openSettings(p); await setPrefUI(p, 'autosave', false); await p.keyboard.press('Escape'); await settle(p, 500); const kept = await p.evaluate(() => new Promise(r => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('assets').objectStore('assets').getAllKeys(); g.onsuccess = () => r(g.result.map(String)); }; })); ok(!kept.includes('#autosave.file') && !kept.includes('#autosave'), 'Autosave off keeps the file: ' + kept.join());
+  noErrors(p);
+});
+
+check('web files: a card in the recent list opens linked to its file, unsaved changes marked; clearing the list forgets the files', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'Listed.shotref'; }); await fsSave(p); await dirtyEdit(p); const n = (await fsInfo(p)).n; await settle(p, 300);
+  await p.evaluate(() => window.__shotref.newProject()); await settle(p, 1200); await fileCmd(p, 'open'); await p.locator('#recentGrid .rcard:not(.cur)').first().click(); await settle(p, 800);
+  if (await p.isVisible('#mConfirm')) { await p.click('#cfOk'); await settle(p, 800); }
+  let i = await fsInfo(p); ok(i.name === 'Listed.shotref' && i.n === n && i.dirty, 'the card: ' + JSON.stringify(i)); const s = i.saves; await fsSave(p); i = await fsInfo(p); ok(i.saves === s && !i.dirty && await fsCount(p, 'Listed.shotref') === n, 'Save writes to its file: ' + JSON.stringify(i));
+  const links = () => p.evaluate(() => new Promise(r => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('assets').objectStore('assets').getAllKeys(); g.onsuccess = () => r(g.result.filter(k => String(k).startsWith('#file.')).length); }; }));
+  await settle(p, 500); ok(await links() >= 1, 'no file kept'); await p.evaluate(() => window.__shotref.clearRecents()); await settle(p, 400); ok(await links() === 0, 'a cleared list still holds a file'); noErrors(p);
+});
+
+check('web files: without the browser\'s file boxes nothing changes: Save downloads, Open is the file input', async ({ open, downloads }) => {
+  const p = await open(); await dirtyEdit(p); await fsSave(p); await downloads(p).wait('.shotref'); await dirtyEdit(p); await fsSave(p); await p.waitForFunction(() => window.__dl.length === 2);
+  const c = p.waitForEvent('filechooser'); await fileCmd(p, 'open'); await p.click('#recFile'); await c; noErrors(p);
+});
+
+/* ---- new versions on the web page (src/web-updates.js, What's new in src/main.js) ----
+   Off on this computer's server unless __shotrefHosted (the wait before the first check, ms) is set; the site's version.json is made up here */
+const V_NEXT = { version: '99.1.0', notes: [
+  { version: '99.0.0', items: ['Older news: from the version in between.', 'General performance and stability improvements.'] },
+  { version: '99.1.0', items: ['Big thing: <img src=x onerror="window.__ran=1"> does it.', 'General performance and stability improvements.'] },
+  { version: '1.0.0', items: ['Old news: long known.'] }, { version: '99.2.0', items: ['Not out: too early.'] }] };
+const updPage = async (freshContext, { answer = V_NEXT, wait = 600000, seen, o = {}, file } = {}) => {
+  const fc = await freshContext(o); const net = { asked: 0, answer, hold: null };
+  await fc.ctx.addInitScript(`window.__shotrefHosted = ${wait};`);
+  if (seen !== undefined) await fc.ctx.addInitScript(`if (!sessionStorage.getItem('t')) { sessionStorage.setItem('t', '1'); localStorage.${seen ? `setItem('shotref.version', ${JSON.stringify(JSON.stringify(seen))})` : `removeItem('shotref.version')`}; }`);
+  await fc.ctx.route('**/version.json', async r => { net.asked++; const a = net.answer; if (net.hold) await net.hold; return (a === 'offline' ? r.abort() : a === 404 ? r.fulfill({ status: 404, body: 'no' }) : r.fulfill({ contentType: 'application/json', body: typeof a === 'string' ? a : JSON.stringify(a) })).catch(() => {}); });
+  const p = await fc.open(file); return { p, fc, net };
+};
+const aboutNow = p => p.evaluate(() => { const vis = e => !!e && e.getClientRects().length > 0, t = s => document.querySelector(s).textContent; return { open: vis(document.querySelector('#mAbout')), box: vis(document.querySelector('#aboutUpdBox')), st: t('#aboutUpdSt'), note: t('#aboutUpdNote'), btns: [...document.querySelectorAll('#aboutUpdBtns button')].map(b => b.textContent), check: vis(document.querySelector('#aboutUpd')), news: vis(document.querySelector('#aboutNews')) }; });
+const newsNow = p => p.evaluate(() => ({ open: document.querySelector('#mNews').getClientRects().length > 0, title: document.querySelector('#mNewsT').textContent, lead: document.querySelector('#newsLead').textContent, heads: [...document.querySelectorAll('#newsList h3')].map(e => e.textContent), items: [...document.querySelectorAll('#newsList li')].map(e => e.textContent), bold: [...document.querySelectorAll('#newsList li b')].map(e => e.textContent), last: (document.querySelector('#newsList').lastElementChild || {}).textContent, imgs: document.querySelectorAll('#newsList img').length, ok: document.querySelector('#newsOk').textContent }));
+const updSt = (p, re) => p.waitForFunction(s => new RegExp(s).test(document.querySelector('#aboutUpdSt').textContent), re);
+const GENERAL = 'General performance and stability improvements.';
+
+check('web updates: Check for updates says up to date, couldn\'t check or ready, and See what\'s new lists every newer version as text', async ({ freshContext }) => {
+  const { p, net } = await updPage(freshContext, { answer: 'offline' }); await p.evaluate(() => window.__shotref.openAbout()); await settle(p, 500);
+  let a = await aboutNow(p); ok(a.open && a.check && a.news && !a.box && net.asked === 1, 'a check nobody asked for says nothing when it fails: ' + JSON.stringify(a));
+  await p.click('#aboutUpd'); await updSt(p, 'Couldn.t check'); a = await aboutNow(p); ok(/internet connection/.test(a.note) && !a.btns.length, 'offline: ' + JSON.stringify(a));
+  for (const bad of [404, 'not json', { version: '<b>9</b>' }, {}]) { net.answer = bad; const n = net.asked; await p.click('#aboutUpd'); await p.waitForFunction(() => !document.querySelector('#aboutUpd').disabled && !/Checking/.test(document.querySelector('#aboutUpdSt').textContent)); a = await aboutNow(p); ok(net.asked === n + 1 && /Couldn.t check/.test(a.st), JSON.stringify([bad, a])); }
+  net.answer = { version: '1.0.0', notes: [] }; await p.click('#aboutUpd'); await updSt(p, 'Up to date');
+  net.answer = V_NEXT; await p.click('#aboutUpd'); await updSt(p, 'Update ready'); a = await aboutNow(p); ok(a.btns.join('|') === 'Reload to update|See what\'s new', JSON.stringify(a));
+  await p.click('#aboutUpdBtns button:nth-child(2)'); const n = await newsNow(p);
+  ok(n.open && /What.s new since \d/.test(n.title) && n.heads.join('|') === 'ShotRef 99.1.0|ShotRef 99.0.0' && n.items.length === 2 && n.bold.join('|') === 'Big thing:|Older news:' && n.last === GENERAL, 'the list: ' + JSON.stringify(n));
+  ok(n.imgs === 0 && /<img src=x/.test(n.items[0]) && !await p.evaluate(() => window.__ran), 'notes are text'); await p.keyboard.press('Escape'); a = await aboutNow(p); ok(a.open && !(await newsNow(p)).open, 'Esc closes only the news');
+  const odd = p.__errors.filter(e => !/Failed to load resource/.test(e)); ok(!odd.length, 'errors: ' + odd.join(' | ')); /* the offline and 404 answers themselves */
+});
+
+check('web updates: Reload to update keeps the work and is not offered again by itself; with Autosave off it asks first', async ({ freshContext }) => {
+  const { p } = await updPage(freshContext, { wait: 300 }); await p.waitForFunction(() => document.querySelector('#mAbout').getClientRects().length); let a = await aboutNow(p); ok(/Update ready/.test(a.st), 'the offer comes by itself: ' + JSON.stringify(a));
+  await dirtyEdit(p); const n = (await stateOf(p)).objects.length; await Promise.all([p.waitForNavigation(), p.evaluate(() => [...document.querySelectorAll('#aboutUpdBtns button')][0].click())]);
+  await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1500); ok((await stateOf(p)).objects.length === n, 'an edit made just before the reload is lost'); a = await aboutNow(p); ok(!a.open && /Update ready/.test(a.st), 'offered again after a reload that brought the same page: ' + JSON.stringify(a));
+  await openSettings(p); await setPrefUI(p, 'autosave', false); await p.keyboard.press('Escape'); await dirtyEdit(p); await p.evaluate(() => { window.__here = 1; window.__shotref.openAbout(); }); await p.click('#aboutUpdBtns button'); await p.waitForFunction(() => document.querySelector('#mConfirm').getClientRects().length);
+  ok(/Reload without your changes/.test(await p.evaluate(() => document.querySelector('#mConfirm').textContent)) && await p.evaluate(() => window.__here === 1), 'it reloaded without asking');
+  await p.evaluate(() => [...document.querySelectorAll('#mConfirm button')].find(b => /Cancel/.test(b.textContent)).click()); await settle(p, 300); ok(await p.evaluate(() => window.__here === 1), 'Cancel stays');
+});
+
+check('web updates: an answer that comes during an export or a tour waits until it is over', async ({ freshContext }) => {
+  /* the page's own check is far off (updPage's default wait); this one is started by hand and its answer held until the tour or the export runs */
+  const late = async s => { let go; s.net.hold = new Promise(r => { go = r; }); await s.p.evaluate(() => { window.__shotref.checkQuietly(); }); await s.p.waitForTimeout(200); ok(s.net.asked === 1, 'the check did not start'); return go; };
+  const one = await updPage(freshContext), { p } = one; let go = await late(one);
+  await p.evaluate(() => window.__shotref.startTour('basic')); await p.waitForFunction(() => window.__shotref.tour.active()); go(); await p.waitForFunction(() => /Update ready/.test(document.querySelector('#aboutUpdSt').textContent)); await settle(p, 3500);
+  ok(!(await aboutNow(p)).open && await p.evaluate(() => window.__shotref.tour.active()), 'the offer came up over the tour'); await p.keyboard.press('Escape'); await p.waitForFunction(() => !window.__shotref.tour.active()); await p.waitForFunction(() => document.querySelector('#mAbout').getClientRects().length); await p.keyboard.press('Escape');
+  const two = await updPage(freshContext), q = two.p; go = await late(two);
+  await q.evaluate(() => { window.__shotref.goStep('export'); }); await settle(q, 300); await q.click('#xoVideo'); await q.waitForFunction(() => window.__shotref.tour.exporting()); go(); await q.waitForFunction(() => /Update ready/.test(document.querySelector('#aboutUpdSt').textContent)); await settle(q, 200);
+  ok(!(await aboutNow(q)).open, 'the offer came up over the export'); noErrors(p); noErrors(q);
+}, { timeout: 90000 });
+
+check('web updates: What\'s new shows once after an update, with every version since; never on a first visit, over the first-run window or on an older page', async ({ freshContext }) => {
+  const V = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version, N = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'electron', 'whats-new.json'), 'utf8'));
+  const { p } = await updPage(freshContext, { seen: { last: '1.13.0' } }); await p.waitForFunction(() => document.querySelector('#mNews').getClientRects().length); let n = await newsNow(p); const want = N.filter(x => +x.version.split('.')[1] > 13 && x.items.some(i => i !== GENERAL)).map(x => 'ShotRef ' + x.version);
+  ok(n.title === 'ShotRef is updated to ' + V && /since 1\.13\.0/.test(n.lead) && n.heads.join() === want.join() && !n.items.includes(GENERAL) && n.last === GENERAL && n.ok === 'Start working', JSON.stringify([n, want]));
+  await p.click('#newsOk'); await reloaded(p); await settle(p, 1200); ok(!(await newsNow(p)).open, 'shown a second time');
+  await p.evaluate(() => window.__shotref.openAbout()); await p.click('#aboutNews'); n = await newsNow(p); ok(n.open && n.heads.join() === want.join() && n.ok === 'Close', 'About opens the same list: ' + JSON.stringify(n));
+  const first = await updPage(freshContext, { o: { firstLaunch: true } }); await settle(first.p, 2500); ok(!(await newsNow(first.p)).open && await first.p.evaluate(v => JSON.parse(localStorage.getItem('shotref.version')).last === v, V), 'a first visit');
+  await first.p.evaluate(() => window.__shotref.openAbout()); await first.p.evaluate(() => document.querySelector('#aboutNews').click()); n = await newsNow(first.p); ok(n.heads.join() === 'ShotRef ' + V, 'About on a first visit shows this version: ' + JSON.stringify(n));
+  const ahead = await updPage(freshContext, { seen: { last: '50.0.0' } }); await settle(ahead.p, 1500); ok(!(await newsNow(ahead.p)).open, 'an older page than last time'); noErrors(p);
+});
+
+check('web updates: a file from disk and claude.ai never ask for a new version; the tab coming back asks at most every 30 minutes', async ({ freshContext }) => {
+  const { p, net } = await updPage(freshContext, { wait: 100, answer: { version: '1.0.0', notes: [] } }); await updSt(p, 'Up to date'); const back = m => p.evaluate(ms => { const now = Date.now; Date.now = () => now() + ms; document.dispatchEvent(new Event('visibilitychange')); Date.now = now; }, m * 60000);
+  await back(5); await settle(p, 200); ok(net.asked === 1, 'asked again after 5 minutes'); await back(31); await settle(p, 300); ok(net.asked === 2, 'not asked again after 31 minutes: ' + net.asked);
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_CLAUDE); await fc.ctx.addInitScript('window.__shotrefHosted = 50;'); const c = await fc.open('app.html'); const seen = []; c.on('request', r => seen.push(r.url())); await c.evaluate(() => window.__shotref.openAbout()); await settle(c, 500);
+  ok(!(await aboutNow(c)).check && !seen.some(u => /version\.json/.test(u)), 'claude.ai: ' + seen.join()); const f = await fc.ctx.newPage(); const urls = []; f.on('request', r => urls.push(r.url())); await f.goto(require('url').pathToFileURL(path.join(DIST, 'ShotRef.html')).href); await f.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(f, 500);
+  ok(!urls.some(u => /version\.json/.test(u)), 'a file: ' + urls.join());
+});
+
+check('every version: the list of what works where (src/features.js) matches the web page and claude.ai', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_PICKERS); await fc.ctx.addInitScript('window.__shotrefHosted = 600000;'); let p = await fc.open(); let bad = await p.evaluate(() => window.__shotref.parityProblems()); ok(!bad.length, 'web page: ' + bad.join(' '));
+  const cc = await freshContext(); await cc.ctx.addInitScript(FAKE_CLAUDE); p = await cc.open('app.html'); bad = await p.evaluate(() => window.__shotref.parityProblems()); ok(!bad.length, 'claude.ai: ' + bad.join(' '));
+});
+
+/* ---- what the reviews of the web version found (2026-12-23) ---- */
+/* a start whose stored file link is slow to come back: the database's answer waits until window.__linkGo is set */
+const SLOW_LINK = `(() => {
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (k) {
+    const r = get.call(this, k), st = this;
+    if (k === '#autosave.file' && sessionStorage.getItem('slowLink')) { const spin = () => { if (!window.__linkGo) st.count().onsuccess = spin; }; spin(); }
+    return r;
+  };
+})();`;
+const projText = (st, n) => JSON.stringify({ app: 'ShotRef', version: 2, state: { ...st, objects: st.objects.slice(0, n) }, assets: {} });
+const fakeOpen = (p, n) => p.evaluate(async f => { window.__fs.next = f; }, n).then(() => fileCmd(p, 'open')).then(() => p.click('#recFile'));
+
+check('web files: an identical copy opened over a project keeps its own file: undo of an edit, Save and a reload never go to the first one', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'A.shotref'; }); await fsSave(p); const n = (await fsInfo(p)).n;
+  await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'Same.shotref'; }); /* the scene on screen, unsaved, and a file holding exactly it */
+  await p.evaluate(async () => window.__fs.write('Same.shotref', window.__shotref.projectText())); await fileCmd(p, 'open'); await p.click('#recFile'); await p.click('#cfOk'); await p.waitForFunction(() => window.__shotref.docInfo().name === 'Same.shotref'); await settle(p, 900);
+  await dirtyEdit(p); await p.evaluate(() => window.__shotref.undo()); let i = await fsInfo(p); ok(i.name === 'Same.shotref', 'undo of one edit went to the other file: ' + JSON.stringify(i));
+  await dirtyEdit(p); await fsSave(p); i = await fsInfo(p); ok(i.name === 'Same.shotref' && await fsCount(p, 'A.shotref') === n && await fsCount(p, 'Same.shotref') === i.n, 'Save wrote to the first file: ' + JSON.stringify(i));
+  /* opened again while the same scene is on screen: a reload must bring back the file just opened */
+  await p.evaluate(async () => { await window.__fs.write('Twin.shotref', window.__shotref.projectText()); window.__fs.next = 'Twin.shotref'; }); await settle(p, 700); await fileCmd(p, 'open'); await p.click('#recFile'); await p.waitForFunction(() => window.__shotref.docInfo().name === 'Twin.shotref'); await settle(p, 900);
+  await reloaded(p); i = await fsInfo(p); ok(i.name === 'Twin.shotref', 'the reload is linked to: ' + JSON.stringify(i)); noErrors(p);
+});
+
+check('web files: two tabs saving the same file at the same moment: one writes it, the other is asked where to save', async ({ freshContext }) => {
+  const { p: a, fc } = await fsPage(freshContext); await dirtyEdit(a); await a.evaluate(() => { window.__fs.next = 'Shared.shotref'; }); await fsSave(a); const n = (await fsInfo(a)).n;
+  const b = await fc.open(); await settle(b, 400); await fakeOpen(b, 'Shared.shotref'); await b.waitForFunction(() => window.__shotref.docInfo().name === 'Shared.shotref'); await settle(b, 300); if ((await fsInfo(b)).dirty) throw new Error('b starts unsaved');
+  await dirtyEdit(a); await dirtyEdit(b); await dirtyEdit(b);
+  for (const p of [a, b]) await p.evaluate(() => { window.__fs.next = null; const P = FileSystemFileHandle.prototype, cw = P.createWritable; P.createWritable = async function () { const w = await cw.call(this), c = w.close.bind(w); w.close = async () => { await new Promise(r => setTimeout(r, 600)); return c(); }; return w; }; });
+  const s0 = [(await fsInfo(a)).saves, (await fsInfo(b)).saves]; await Promise.all([fsSave(a), fsSave(b)]); const ia = await fsInfo(a), ib = await fsInfo(b), asked = [ia.saves - s0[0], ib.saves - s0[1]];
+  ok(asked[0] + asked[1] === 1 && /\(2\)/.test(asked[0] ? ia.name : ib.name), 'one was written over without a word: ' + JSON.stringify([asked, ia.name, ib.name]));
+  ok(await fsCount(a, 'Shared.shotref') === (asked[0] ? ib.n : ia.n) && await fsCount(a, 'Shared (2).shotref') === (asked[0] ? ia.n : ib.n) && ia.n !== ib.n && ia.n > n - 1, 'both are kept'); noErrors(a); noErrors(b);
+});
+
+check('web files: Save as finished while a slow start is still finding the old file keeps the new one; a plain Save waits for the link', async ({ freshContext }) => {
+  const { p, fc } = await fsPage(freshContext); await fc.ctx.addInitScript(SLOW_LINK); await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'Old.shotref'; }); await fsSave(p); const n = (await fsInfo(p)).n; await settle(p, 900);
+  await p.evaluate(() => sessionStorage.setItem('slowLink', '1')); await reloaded(p); ok((await fsInfo(p)).name === null, 'the link should still be missing');
+  await p.evaluate(() => { window.__fs.next = 'New.shotref'; }); await fsSave(p, true); await p.evaluate(() => { window.__linkGo = true; }); await settle(p, 700); let i = await fsInfo(p); ok(i.name === 'New.shotref' && !/Opened Old/.test(i.toast), 'the old link came back over it: ' + JSON.stringify(i));
+  await dirtyEdit(p); await fsSave(p); i = await fsInfo(p); ok(i.saves === 1 && await fsCount(p, 'New.shotref') === i.n && await fsCount(p, 'Old.shotref') === n, 'Save goes to the new file: ' + JSON.stringify(i)); await settle(p, 900);
+  await reloaded(p); await dirtyEdit(p); await p.evaluate(() => { window.__s = window.__shotref.saveProject(); }); await settle(p, 500); ok((await fsInfo(p)).saves === 0, 'Save asked where before the link was back'); await p.evaluate(async () => { window.__linkGo = true; await window.__s; }); i = await fsInfo(p);
+  ok(i.saves === 0 && !i.dirty && i.name === 'New.shotref' && await fsCount(p, 'New.shotref') === i.n, 'and then writes there: ' + JSON.stringify(i));
+});
+
+check('web updates: Reload to update asks first when the work could not be stored, however long the start or the storage takes', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_PICKERS); await fc.ctx.addInitScript(SLOW_LINK); await fc.ctx.addInitScript('window.__shotrefHosted = 600000; { const st = window.setTimeout; window.setTimeout = (f, t, ...a) => st(f, t === 20000 ? 400 : t, ...a); }'); /* the 20 s waits, short */
+  await fc.ctx.route('**/version.json', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(V_NEXT) }));
+  const p = await fc.open(); await dirtyEdit(p); await p.evaluate(() => { window.__fs.next = 'W.shotref'; }); await fsSave(p); await settle(p, 900); await p.evaluate(() => sessionStorage.setItem('slowLink', '1')); await reloaded(p); await dirtyEdit(p);
+  const go = async () => { await p.evaluate(() => { window.__here = 1; window.__shotref.openAbout(); }); await p.click('#aboutUpd'); await updSt(p, 'Update ready'); await p.click('#aboutUpdBtns button'); };
+  const asked = () => p.waitForFunction(() => document.querySelector('#mConfirm').getClientRects().length && /Reload without your changes/.test(document.querySelector('#mConfirm').textContent), null, { timeout: 6000 });
+  await go(); await asked(); await p.click('#mConfirm button:has-text("Cancel")'); await p.keyboard.press('Escape');
+  await p.evaluate(() => { window.__linkGo = true; }); await settle(p, 900); await dirtyEdit(p); await p.evaluate(() => window.__shotref.idbHold(2500)); await go(); await asked(); await p.click('#mConfirm button:has-text("Cancel")'); await p.keyboard.press('Escape'); await settle(p, 3000);
+  const n = (await stateOf(p)).objects.length; await p.evaluate(() => sessionStorage.removeItem('slowLink')); await Promise.all([p.waitForNavigation(), go()]); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900); ok((await stateOf(p)).objects.length === n, 'the work is lost');
+}, { timeout: 60000 });
+
+check('web assistant: undo or redo into another project ends the answer at once', async ({ open }) => {
+  const p = await open(); await p.evaluate(k => localStorage.setItem('shotref.aiKey', k), WEB_KEY); await p.evaluate(WEB_AI, { hang: true }); await dirtyEdit(p); const st = await stateOf(p);
+  await openFile(p, 'Second.shotref', projText(st, 1)); ok((await stateOf(p)).objects.length === 1, 'the second project is open');
+  const during = async way => { await p.evaluate(() => { window.__r = window.__shotref.ai.agent().ask('Build'); }); await p.waitForFunction(k => window.__ai.streams === k, way === 'undo' ? 1 : 2);
+    const a = await p.evaluate(w => { const b = window.__ai.aborted; window.__shotref[w](); return window.__ai.aborted - b; }, way); return [a, await p.evaluate(async () => (await window.__r).code)]; };
+  const u = await during('undo'); ok(u[0] === 1 && u[1] === 'cancelled' && (await stateOf(p)).objects.length === st.objects.length, 'undo: ' + JSON.stringify(u));
+  await p.evaluate(async () => { for (let i = 0; i < 5; i++) await new Promise(r => requestAnimationFrame(r)); }); await settle(p, 400); /* the chat sees the other project on the next frame and stops any answer then: a new one starts after that */
+  const r = await during('redo'); ok(r[0] === 1 && r[1] === 'cancelled' && (await stateOf(p)).objects.length === 1, 'redo: ' + JSON.stringify(r)); noErrors(p);
+});
+
+check('web assistant: the newest key check decides: an older one still running stores nothing, and the key box and the tick wait while a key is checked', async ({ open }) => {
+  const p = await open(), one = WEB_KEY, two = WEB_KEY.replace(/w/g, 'v'); await p.evaluate(WEB_AI, { hold: true }); await aiSetup(p); await aiSaveKey(p, one); await p.waitForFunction(() => window.__ai.gos.length === 1);
+  const off = sel => p.evaluate(s => [...document.querySelectorAll(s + ' input')].filter(x => x.type === 'password' && /sk-ant/.test(x.placeholder) || x.closest('.keyKeep')).map(x => x.disabled).join(), sel); ok(await off('#assistant') === 'true,true', 'the setup: ' + await off('#assistant'));
+  await p.evaluate(() => window.__shotref.ai.openSettings()); await p.waitForSelector('#setBody input[aria-label="Anthropic API key"]'); await p.uncheck('#setBody .keyKeep input'); await p.fill('#setBody input[aria-label="Anthropic API key"]', two); await p.press('#setBody input[aria-label="Anthropic API key"]', 'Enter'); await p.waitForFunction(() => window.__ai.gos.length === 2); ok(await off('#setBody') === 'true,true', 'Settings: ' + await off('#setBody'));
+  await p.evaluate(() => window.__ai.gos[1]()); await p.waitForFunction(() => /until you close or reload this tab/.test(document.querySelector('#setBody').textContent) && !document.querySelector('#setBody input[aria-label="Anthropic API key"]')); await p.evaluate(() => window.__ai.gos[0]()); await settle(p, 400);
+  ok(await keyIn(p) === null, 'the older check stored its key'); ok(await p.evaluate(() => /until you close or reload this tab/.test(document.querySelector('#setBody').textContent)), 'and the newer one stands');
+});
+
+check('web assistant: a key removed elsewhere is not stored by a check that never heard of it, nor kept by one that heard too late', async ({ open, ctx }) => {
+  await ctx.addInitScript(() => window.addEventListener('storage', e => { if (window.__deaf && e.isTrusted) e.stopImmediatePropagation(); })); /* before the page's own listener */
+  const a = await open(); await a.evaluate(WEB_AI, {}); await aiSetup(a); await aiSaveKey(a); await a.waitForSelector('#assistant .aiText');
+  const b = await open(); await a.evaluate(() => window.__shotref.ai.clearKey()); await b.evaluate(WEB_AI, { hold: true }); await aiSetup(b); await aiSaveKey(b); await b.waitForFunction(() => window.__ai.go);
+  await b.evaluate(() => { window.__deaf = true; }); await a.evaluate(() => window.__shotref.ai.clearKey()); await settle(b, 300); await b.evaluate(() => window.__ai.go()); await b.waitForFunction(() => /removed while it was being checked/.test(document.querySelector('#assistant').textContent)); ok(await keyIn(b) === null, 'stored after the removal');
+  await b.evaluate(() => { window.__ai.go = null; }); await aiSaveKey(b); await b.waitForFunction(() => window.__ai.go); await b.evaluate(() => window.__ai.go()); await b.waitForSelector('#assistant .aiText'); ok(await keyIn(b) === WEB_KEY, 'a new key can be saved after a removal');
+  await b.evaluate(() => { window.__deaf = false; const v = String(Date.now()) + '.x'; window.dispatchEvent(new StorageEvent('storage', { key: 'shotref.aiKeyGone', newValue: v })); }); ok(await keyIn(b) === null, 'a removal that arrives just after the key was stored'); noErrors(b);
+});
+
+check('web assistant: Remove key says so when the browser would not let it look, and nothing of a stopped answer counts', async ({ open }) => {
+  const p = await open(); await p.evaluate(WEB_AI, {}); await aiSetup(p); await aiSaveKey(p); await p.waitForSelector('#assistant .aiText');
+  const r = await p.evaluate(async () => { const S = Storage.prototype, g = S.getItem, d = S.removeItem; S.getItem = function (k) { if (k === 'shotref.aiKey') throw new DOMException('no', 'SecurityError'); return g.call(this, k); }; S.removeItem = function (k) { if (k === 'shotref.aiKey') throw new DOMException('no', 'SecurityError'); return d.call(this, k); }; try { return await window.__shotref.ai.clearKey(); } finally { S.getItem = g; S.removeItem = d; } });
+  ok(!r.ok && r.error && await keyIn(p) === WEB_KEY, 'it said the key was gone: ' + JSON.stringify(r));
+  /* a reply that is whole when the key goes, or when Stop is pressed, is not an answer */
+  await p.evaluate(WEB_AI, { late: true }); await p.evaluate(() => { window.__r = window.__shotref.ai.agent().ask('Hi'); }); await p.waitForFunction(() => window.__ai.go); const late = await p.evaluate(async () => { await window.__shotref.ai.clearKey(); window.__ai.go(); const x = await window.__r; return [x.ok, x.code]; }); ok(late[0] === false && late[1] === 'nokey', 'after Remove key: ' + JSON.stringify(late));
+  /* between two requests, while its steps run: the key goes, the next step does not run */
+  await p.evaluate(k => localStorage.setItem('shotref.aiKey', k), WEB_KEY); await p.evaluate(WEB_AI, { uses: [['look_at_scene', {}], ['add_items', { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] }]] }); const n = (await stateOf(p)).objects.length;
+  const t = await p.evaluate(async () => { const x = await window.__shotref.ai.agent().ask('Go', { onTool: () => window.dispatchEvent(new StorageEvent('storage', { key: 'shotref.aiKeyGone', newValue: String(Date.now()) + '.y' })) }); return [x.ok, x.code, window.__ai.streams]; });
+  ok(t[0] === false && t[1] === 'nokey' && t[2] === 1 && (await stateOf(p)).objects.length === n, 'between requests: ' + JSON.stringify(t));
+});
+
+check('the assistant\'s link (web and desktop): a reply that is whole just as it is stopped, or as the key goes, is never an answer, and its cost still counts', async () => {
+  const { createLink } = require(path.join(ROOT, 'electron', 'ai-core.cjs'));
+  const late = async stop => { let done; const link = createLink({ readKey: () => WEB_KEY, writeKey: () => {}, client: () => ({ beta: { messages: { stream: () => ({ on: () => {}, abort: () => {}, finalMessage: () => new Promise(r => { done = r; }) }) } } }) });
+    const p = link.send({ who: 1, tell: () => {} }, 'a', { system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [] }); await new Promise(r => setTimeout(r, 20)); stop(link);
+    done({ id: 'm', model: 'claude-opus-5-6', stop_reason: 'end_turn', content: [{ type: 'text', text: 'x' }], usage: { input_tokens: 10, output_tokens: 5 } }); return p; };
+  const a = await late(l => l.cancel(1, 'a')), b = await late(l => l.keyRemoved());
+  ok(!a.ok && a.code === 'cancelled' && !b.ok && b.code === 'nokey' && a.usage && a.usage.input_tokens === 10 && b.usage, JSON.stringify([a, b]));
+});
+
+check('web assistant: the button says Use key where the key is not saved, and the message is true', async ({ open, ctx }) => {
+  const p = await open(); await p.evaluate(WEB_AI, {}); await aiSetup(p); const btn = q => q.textContent('#assistant .aiPrimary'); ok(await btn(p) === 'Save key', await btn(p)); await p.uncheck('#assistant .keyKeep input'); ok(await btn(p) === 'Use key', 'unticked: ' + await btn(p));
+  await aiSaveKey(p); await p.waitForFunction(() => /^API key ready\./.test(document.querySelector('#toast').textContent)); await p.evaluate(() => window.__shotref.ai.clearKey()); await p.evaluate(() => window.__shotref.ai.openSettings()); await p.waitForSelector('#setBody .keyKeep input'); await p.uncheck('#setBody .keyKeep input'); ok(await p.isVisible('#setBody button:text-is("Use key")'), 'Settings');
+  const f = await ctx.newPage(); await f.goto('file:///' + path.join(DIST, 'ShotRef.html').replace(/\\/g, '/')); await f.waitForFunction(() => window.__shotref && window.__shotref.state); await f.evaluate(WEB_AI, {}); await aiSetup(f); ok(await btn(f) === 'Use key', 'a file: ' + await btn(f)); await aiSaveKey(f); await f.waitForFunction(() => /^API key ready\./.test(document.querySelector('#toast').textContent));
+});
+
+check('AI models: a choice saved by an older version stays on its line (Sonnet 5.5 becomes Sonnet 5.6, never Opus), and a request goes out with it', async ({ open }) => {
+  const p = await open(); await p.evaluate(WEB_AI, {}); await aiSetup(p); await aiSaveKey(p); await p.waitForSelector('#assistant .aiText');
+  for (const [old, now] of [['claude-sonnet-5-5', 'claude-sonnet-5-6'], ['claude-opus-5-5', 'claude-opus-5-6'], ['claude-fable-5-2', 'claude-fable-5-2'], ['gone', 'claude-opus-5-6']]) {
+    await p.evaluate(v => window.__shotref.setPref('aiModel', v), old);
+    await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await p.evaluate(WEB_AI, {});
+    await p.click('#bAssist'); await p.fill('#assistant .aiText', 'Hi'); await p.press('#assistant .aiText', 'Enter'); await p.waitForFunction(() => window.__ai.params.length && !window.__shotref.ai.agent().busy);
+    const r = await p.evaluate(() => [window.__ai.params[0].model, document.querySelector('#assistant .aiModel').value]);
+    ok(r[0] === now && r[1] === now, old + ' became ' + JSON.stringify(r));
+  }
+  noErrors(p);
 });

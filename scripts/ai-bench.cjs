@@ -1,13 +1,13 @@
 /* The assistant's fixed test set: 12 real requests, run through the real agent and the real Anthropic link in the built desktop app,
    so a change to the assistant (effort, tools, prompt) can be measured against a run before it. Costs real money (about $0.50 to $1
-   a request at Opus 5.5 high): ask the owner before every paid run, and say what it cost.
+   a request at Opus 5.6 high): ask the owner before every paid run, and say what it cost.
    Run with ShotRef closed (it uses the key the app stores), quietly (no window comes to the front, see electron/quiet.cjs):
      npm run build && node scripts/ai-bench.cjs --name baseline
    Options:
      --name <run>      the run's folder, dist/bench/<run>/ (report.json, the finished shots, the looks)
      --only 1,4        some requests only (numbers below)            --max 12   never start an answer that could take the spend past this (default 12)
      --budget 6        dollars one answer may spend before ShotRef stops it (default 6; an answer can pass it by one reply)
-     --model <id>      default claude-opus-5-5                        --effort high   the effort the person chose (default high)
+     --model <id>      default claude-opus-5-6                        --effort high   the effort the person chose (default high)
      --agent '{...}'   options handed to the agent (createAgent), e.g. a setting a milestone adds, to compare a run with and without it
      --dry             sends nothing (free): checks the setup, the photos and the pictures
    Compare two runs (no request, free):  node scripts/ai-bench.cjs --compare baseline,lower-effort
@@ -65,12 +65,12 @@ const killTree = app => { try { if (process.platform === 'win32') require('child
 async function run() {
   const NAME = arg('name', null);
   if (!NAME || !/^[\w.-]{1,60}$/.test(NAME)) { console.log('Give the run a name: --name baseline (letters, digits, . - _).'); process.exit(2); }
-  const OUT = path.join(BENCH, NAME), MODEL = arg('model', 'claude-opus-5-5'), EFFORT = arg('effort', 'high'), MAX = Number(arg('max', '12')), BUDGET = Number(arg('budget', '6'));
+  const OUT = path.join(BENCH, NAME), MODEL = arg('model', 'claude-opus-5-6'), EFFORT = arg('effort', 'high'), MAX = Number(arg('max', '12')), BUDGET = Number(arg('budget', '6'));
   const DRY = process.argv.includes('--dry'), ONLY = arg('only', '') ? arg('only').split(',').map(Number) : null;
   /* every input checked: a mistyped limit must never switch the spending stop off, and a report must never claim a setting that never ran */
   if (!Number.isFinite(MAX) || MAX < 0) { console.log('--max must be a number of dollars, such as 12.'); process.exit(2); }
   if (!Number.isFinite(BUDGET) || BUDGET <= 0) { console.log('--budget must be a number of dollars an answer, such as 1.'); process.exit(2); }
-  if (!['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'].includes(MODEL)) { console.log('--model must be one the app offers: claude-opus-5-5, claude-fable-5-2 or claude-sonnet-5-5.'); process.exit(2); }
+  if (!['claude-opus-5-6', 'claude-fable-5-2', 'claude-sonnet-5-6'].includes(MODEL)) { console.log('--model must be one the app offers: claude-opus-5-6, claude-fable-5-2 or claude-sonnet-5-6.'); process.exit(2); }
   if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.log('--effort must be low, medium, high or xhigh.'); process.exit(2); }
   if (ONLY && (!ONLY.length || ONLY.some(n => !REQUESTS.some(q => q.n === n)))) { console.log('--only takes request numbers from 1 to ' + REQUESTS.length + '.'); process.exit(2); }
   let AGENT = {}; try { AGENT = JSON.parse(arg('agent', '{}')); } catch (e) { console.log('--agent must be JSON.'); process.exit(2); }

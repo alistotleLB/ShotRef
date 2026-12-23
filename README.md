@@ -103,11 +103,11 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 </p>
 <p align="center"><sub>Angle ideas: point at a picture to preview it in the camera view, then add the one you like as a new shot.</sub></p>
 
-**What you need:** the Windows app and your own Anthropic account. Open the assistant with the **Assistant** button (top right) or Ctrl+K, click **Get a key**, and paste the key it gives you. Anthropic charges your account a small amount for each request, and you can see your spending on their site. Your key stays on your computer.
+**What you need:** your own Anthropic account. It works in the Windows app and in the browser. Open the assistant with the **Assistant** button (top right), click **Set up your Anthropic account**, and paste the key you create there. Anthropic charges your account a small amount for each request, and you can see your spending on their site. Your key stays on your computer: encrypted in the Windows app, or in your browser if you let it remember the key.
 
 ## What you can do
 
-- **Let the AI set it up** (Windows app). Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#the-ai-assistant).
+- **Let the AI set it up.** Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#the-ai-assistant).
 - **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
 - **Say what should happen.** Click it together in the box under the picture and watch it before you keep it. See [What do you want to do?](#new-what-do-you-want-to-do)
 - **Start from a template.** 11 finished shots, such as Walk to camera, Orbit, Conversation, Car drive and Product, plus simple sets and an empty stage. Swap the person, the car or the light and export.
@@ -154,11 +154,12 @@ Get the latest build from the **[Releases page](https://github.com/alistotleLB/S
 |---|---|---|
 | Windows app, installs like normal | `ShotRef-Setup-<version>.exe` | Start menu entry, double-click `.shotref` files to open them |
 | Windows app, no install | `ShotRef-<version>-portable.exe` | Run it from anywhere, for example a USB stick |
-| Any computer with Chrome or Edge | `ShotRef.html` | One file. Double-click it. Works offline. Mac and Linux users use this one |
+| Any computer, nothing to install | **[Open ShotRef in your browser](https://alistotlelb.github.io/ShotRef/)** | Mac, Windows and Linux. Best in Chrome or Edge. Always the latest version |
+| The browser version as a file | `ShotRef.html` | One file. Double-click it. Works without internet |
 
 > **Windows says "Windows protected your PC".** The Windows builds are not code-signed yet, so SmartScreen warns about any new app. Click **More info**, then **Run anyway**. The whole source is in this repository, and you can build the same files yourself (see [docs/DEVELOPING.md](docs/DEVELOPING.md)).
 
-Your scenes, photos and models stay on your computer. ShotRef only goes online to check for updates (Windows app), and when you use the AI assistant: then your request, any photo you attach and a description of your scene go to Anthropic, the company that makes Claude.
+Your scenes, photos and models stay on your computer. ShotRef goes online for three things only: to check for a new version (the Windows app and the web page), when you use Find a model (Windows app), and when you use the AI assistant. Then your request, any photo you attach and a description of your scene go to Anthropic, the company that makes Claude.
 
 ## Quick start
 
@@ -186,11 +187,11 @@ ShotRef is not affiliated with any of these tools.
 
 **Is it really free?** Yes. It is open source under the MIT license.
 
-**Does it need an account or internet?** No. Everything works offline without an account. Only two optional extras use the internet: the AI assistant (your own Anthropic account) and Find a model (a free Sketchfab account if you want Sketchfab's models).
+**Does it need an account or internet?** No account. The Windows app and the `ShotRef.html` file work without internet; the web page needs it only to open. Two optional extras use the internet: the AI assistant (your own Anthropic account) and Find a model (a free Sketchfab account if you want Sketchfab's models).
 
-**What does the AI assistant cost?** ShotRef is free. Anthropic charges your account for what the assistant uses: a small amount per request, more for big scenes and photos. You choose the model at the top of the chat: Opus 5.5 is the default, Fable 5.2 is the most capable (about twice the price), and Sonnet 5.5 is faster (about half the price).
+**What does the AI assistant cost?** ShotRef is free. Anthropic charges your account for what the assistant uses: a small amount per request, more for big scenes and photos. You choose the model at the top of the chat: Opus 5.6 is the default, Fable 5.2 is the most capable (about twice the price), and Sonnet 5.6 is faster (about half the price).
 
-**Why isn't the assistant in the browser version?** The browser version (`ShotRef.html`) never goes online. The assistant needs to reach Anthropic, so it's only in the Windows app.
+**Is the browser version the same as the Windows app?** Almost. It has the same tools, the AI assistant and the same project files. Only the Windows app has Find a model and building from the Claude desktop app. In Chrome and Edge, Save writes back to the same file; Firefox and Safari download a new file each time.
 
 **Where are my projects?** Your work is autosaved in the app. Use **File, Save** to keep a `.shotref` file you can back up or send to someone.
 

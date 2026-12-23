@@ -1,6 +1,6 @@
 /* Compare the assistant at two thinking efforts on the same prompts, with the owner's own API key (it costs real money: a few dollars).
    Run on the desktop with ShotRef closed (it uses the key stored by the app):  npm run build && node scripts/ai-effort.cjs
-   Options: --efforts high,medium  --model claude-opus-5-5  --only 1,3  --max 6 (stop once the spend passes this many dollars; default 6)
+   Options: --efforts high,medium  --model claude-opus-5-6  --only 1,3  --max 6 (stop once the spend passes this many dollars; default 6)
    --set reach: prompts that use the tools of the reach plan's Batches 1 to 4 (camera rig, shots and look, crowds, riding and groups;
    prompt 5 is Batch 4: takes and a Still mode storyboard, so --only 5 tests Batch 4 alone),
    at high effort only unless --efforts says otherwise; each run also lists the tools the answer used.
@@ -15,7 +15,7 @@ const path = require('path'), fs = require('fs');
 const ROOT = path.join(__dirname, '..'), OUT = path.join(ROOT, 'dist', 'effort');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const SET = arg('set', 'effort');
-const EFFORTS = arg('efforts', SET === 'reach' ? 'high' : 'high,medium').split(','), MODEL = arg('model', 'claude-opus-5-5');
+const EFFORTS = arg('efforts', SET === 'reach' ? 'high' : 'high,medium').split(','), MODEL = arg('model', 'claude-opus-5-6');
 const PROMPTS = (SET === 'reach' ? [
   'Dashcam view from a police car chasing a red car down a city street at night; the red car swerves round a parked van.',
   'A man walks his dog across a park on an overcast morning. The camera follows him at his pace, a little handheld, with a shallow focus on him.',
@@ -33,7 +33,7 @@ const MAX = +arg('max', '6');
 const DRY = process.argv.includes('--dry'); /* --dry: no request is sent (free): checks the setup and the pictures */
 const ONLY = arg('only', '') ? arg('only').split(',').map(Number) : null;
 /* $ per million tokens: input, cache write (5 min), cache read, output */
-const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5, 0.1, 10], 'claude-fable-5-2': [8, 10, 0.2, 40] };
+const PRICE = { 'claude-opus-5-6': [4, 5, 0.2, 20], 'claude-sonnet-5-6': [2, 2.5, 0.1, 10], 'claude-fable-5-2': [8, 10, 0.2, 40] };
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const app = await electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1' } });
@@ -103,7 +103,7 @@ const PRICE = { 'claude-opus-5-5': [4, 5, 0.2, 20], 'claude-sonnet-5-5': [2, 2.5
     const sum = k => r.usage.reduce((a, u) => a + (u[k] || 0), 0);
     const hour = r.usage.reduce((a, x) => a + Math.min(x.cache_creation_input_tokens || 0, (x.cache_creation && x.cache_creation.ephemeral_1h_input_tokens) || 0), 0);
     const u = { input: sum('input_tokens'), write: sum('cache_creation_input_tokens'), write_1h: hour, read: sum('cache_read_input_tokens'), output: sum('output_tokens') };
-    const pr = PRICE[MODEL] || PRICE['claude-opus-5-5'];
+    const pr = PRICE[MODEL] || PRICE['claude-opus-5-6'];
     const cost = (u.input * pr[0] + (u.write - hour) * pr[1] + hour * pr[0] * 2 + u.read * pr[2] + u.output * pr[3]) / 1e6; /* a 1-hour cache write costs twice the input price */
     if (r.img) fs.writeFileSync(path.join(OUT, SET + '-' + p.n + '-' + effort + '.jpg'), Buffer.from(r.img, 'base64'));
     delete r.img;

@@ -1,21 +1,29 @@
 /* The models the assistant can use (Settings, Assistant and models, and the chat's header). Import-free.
- * electron/ai.cjs keeps its own copy of the ids (MODELS) and refuses any other: change both together.
+ * electron/ai-core.cjs (desktop and web) keeps its own copy of the ids (MODELS) and refuses any other: change both together.
  * A conversation keeps the model it started with (thinking is tied to the model), so a new choice applies from the next new chat.
  */
 export const AI_MODELS = [
-  { id: 'claude-opus-5-5', name: 'Opus 5.5', note: 'Recommended: careful and quick enough' },
+  { id: 'claude-opus-5-6', name: 'Opus 5.6', note: 'Recommended: careful and quick enough' },
   { id: 'claude-fable-5-2', name: 'Fable 5.2', note: 'Most capable, about twice the price, slower' },
-  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', note: 'Faster, about half the price' },
+  { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', note: 'Faster, about half the price' },
 ];
 export const AI_DEFAULT_MODEL = AI_MODELS[0].id;
+/* a saved choice from an older version keeps its line (Sonnet 5.5 becomes Sonnet 5.6), never the default, which may cost twice as much; null: no such line */
+export function aiModelNow(id) {
+  const line = x => (/^claude-([a-z]+)-\d/.exec(x) || [])[1], own = line(String(id));
+  const m = AI_MODELS.find(x => x.id === id) || (own && AI_MODELS.find(x => line(x.id) === own));
+  return m ? m.id : null;
+}
 
-/* Anthropic's list prices, US dollars per million tokens (the claude-api skill's model table and caching notes, cached 2026-11-03):
+/* Anthropic's list prices, US dollars per million tokens (each model's page in the Claude docs, checked 2026-12-23):
    input, output, cache read, and a cache write (5-minute; a 1-hour write costs twice the input price). Check them when a model changes. */
 export const AI_PRICES = {
-  'claude-opus-5-5': { input: 4, output: 20, read: 0.20, write: 5 },
+  'claude-opus-5-6': { input: 4, output: 20, read: 0.20, write: 5 },
   'claude-fable-5-2': { input: 8, output: 40, read: 0.20, write: 10 },
+  'claude-sonnet-5-6': { input: 2, output: 10, read: 0.10, write: 2.5 },
+  /* models a refused reply may fall back to (fallbacks: 'default'); never chosen in Settings */
+  'claude-opus-5-5': { input: 4, output: 20, read: 0.20, write: 5 },
   'claude-sonnet-5-5': { input: 2, output: 10, read: 0.10, write: 2.5 },
-  /* models a refused reply may fall back to (fallbacks: 'default'); never chosen in Settings. Cache prices: a tenth and 1.25 times the input */
   'claude-opus-5': { input: 5, output: 25, read: 0.50, write: 6.25 },
   'claude-opus-4-8': { input: 5, output: 25, read: 0.50, write: 6.25 },
   'claude-sonnet-5': { input: 2, output: 10, read: 0.20, write: 2.5 },

@@ -265,7 +265,7 @@ async function main() {
   const todo = SCREENS.filter(x => !only || x.name.includes(only));
   const take = async s => {
     const ctx = await browser.newContext({ viewport: s.viewport || { width: 1440, height: 900 } });
-    if (!s.firstRun) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } }); /* a firstRun screen keeps the first-launch window */
+    if (!s.firstRun) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); localStorage.setItem('shotref.version', '{"last":"999.0.0"}'); } catch (e) { } }); /* a firstRun screen keeps the first-launch window */
     if (!s.firstRun && !s.words) await ctx.addInitScript(() => { try { const q = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'); if (!('rightTab' in q)) { q.rightTab = 'settings'; localStorage.setItem('shotref.prefs', JSON.stringify(q)); } } catch (e) { } });
     const p = await ctx.newPage(); p.setDefaultTimeout(12000); /* a control that moved fails soon, not after half a minute */
     const errors = [];

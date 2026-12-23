@@ -365,6 +365,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #aboutUpdBtns{margin-top:9px;justify-content:flex-start}
 #aboutUpdBtns button{flex:none}
 #aboutUpdBtns:empty{display:none}
+#newsLead:empty{display:none}#newsList{margin-top:12px;max-height:50vh;overflow:auto}#newsList h3{font-size:13px;font-weight:600;color:var(--acc);margin:14px 0 6px}#newsList h3:first-child{margin-top:0}
+#newsList ul{margin:0;padding-left:18px}#newsList li{font-size:13px;color:var(--ink2);margin:5px 0}#newsList li::marker{color:var(--acc)}#newsList li b{color:var(--ink);font-weight:600}#newsList .note{margin:14px 0 0;font-size:13px}
 #aboutLic{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}#aboutLic h3{font-size:13px;font-weight:600;margin:10px 0 4px}#aboutLic h3 span{color:var(--mute);font-weight:400}
 #aboutLic pre{margin:0;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;font:12px/1.45 Consolas,ui-monospace,monospace;color:var(--mute);white-space:pre-wrap;max-height:160px;overflow:auto}
 .dlg{position:relative;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:20px 22px;width:min(560px,94vw);max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.6)}
@@ -992,6 +994,9 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .aiEmpty p.aiNote{color:var(--mute);margin:6px 0 0}
 .aiEmpty label{display:block;font-weight:600;margin:10px 0 4px}
 .aiKey{width:100%;background:var(--field);border:1px solid var(--line2);border-radius:5px;padding:7px 8px;font-family:Consolas,monospace}
+.keyKeep,.aiEmpty label.keyKeep{display:flex;align-items:center;gap:7px;margin:8px 0 0;font-weight:400}
+.keyKeep + .note{margin:2px 0 0 22px}
+.aiEmpty .keyKeep + p.aiNote{margin:2px 0 0 22px}
 .aiEmpty .aiBtns{margin:14px 0 6px}
 .aiSetup .aiEx{color:var(--ink);font-style:italic}
 .aiSetup h4{margin:0 0 4px;font-size:13px;font-weight:600}
@@ -1422,6 +1427,13 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div class="btns" style="margin-top:14px;justify-content:flex-end">
     <button id="aboutNews" class="ghost" hidden>What's new</button><button id="aboutUpd" class="ghost" hidden>Check for updates</button><button id="aboutLicBtn" class="ghost" aria-expanded="false" aria-controls="aboutLic">Licences</button><button id="aboutClose" data-close class="primary">Close</button>
   </div>
+</div></div>
+
+<div id="mNews" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mNewsT"><div class="dlg" style="width:min(520px,94vw)">
+  <button class="x" data-close aria-label="Close">×</button>
+  <h2 id="mNewsT"></h2><p id="newsLead" class="note" style="font-size:13px"></p>
+  <div id="newsList" tabindex="0" role="region" aria-labelledby="mNewsT"></div>
+  <div class="btns" style="margin-top:14px;justify-content:flex-end"><button id="newsOk" data-close class="primary" style="flex:none"></button></div>
 </div></div>
 
 <div id="mCopy" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mCopyT"><div class="dlg" style="width:min(720px,94vw)">

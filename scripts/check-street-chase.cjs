@@ -53,7 +53,7 @@ function boxesOverlap(A, B) {
   const srv = await serve(), base = 'http://127.0.0.1:' + srv.address().port + '/';
   const browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addInitScript(DL); await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { } });
+  await ctx.addInitScript(DL); await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); localStorage.setItem('shotref.version', '{"last":"999.0.0"}'); } catch (e) { } });
   const page = await ctx.newPage(), errors = []; page.setDefaultTimeout(30000);
   page.on('pageerror', e => errors.push('pageerror: ' + e.message)); page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.goto(base + 'ShotRef.html'); await page.waitForFunction(() => window.__shotref && window.__shotref.state);

@@ -23,7 +23,7 @@ function serve(file) {
 }
 
 const INIT = `(() => {
-  try { localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { }
+  try { localStorage.setItem('shotref.seenHelp', '1'); localStorage.setItem('shotref.version', '{"last":"999.0.0"}'); } catch (e) { }
   window.__dl = [];
   const orig = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {

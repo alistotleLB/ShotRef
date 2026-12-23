@@ -786,7 +786,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       news: document.querySelector('#aboutNews').offsetParent !== null, upd: document.querySelector('#aboutUpd').offsetParent !== null }));
     ok(o.ver.startsWith('Version ' + appVersion + ' · Desktop app · built '), 'version line: ' + o.ver);
     ok(!o.priv, 'About still has an online/offline line (UX 1.13 item 24 removed it)');
-    ok(o.heads.join() === 'three,mp4-muxer,electron,electron-updater,@modelcontextprotocol/sdk,zod,ajv,ajv-formats,fast-uri,fast-deep-equal,json-schema-traverse', 'licences: ' + o.heads.join()); /* the last seven are inside the connector's bridge */
+    ok(o.heads.join() === 'three,mp4-muxer,@anthropic-ai/sdk,electron,electron-updater,@modelcontextprotocol/sdk,zod,ajv,ajv-formats,fast-uri,fast-deep-equal,json-schema-traverse', 'licences: ' + o.heads.join()); /* the last seven are inside the connector's bridge */
     ok(o.news && o.upd, 'desktop buttons hidden');
     ok((await msgs(app)).length === 0, 'a message box opened as well');
     await page.click('#aboutNews');
@@ -1104,7 +1104,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         if (er) { /* type: an error sent inside the stream (no status); headers: retry-after; start: usage from message_start before it fails */
           const e = new Error(er.message || 'error ' + er.status); e.status = er.status; if (er.type) e.type = er.type; if (er.headers) e.headers = er.headers;
           const evs = []; return { on: (ev, cb) => { if (ev === 'streamEvent') evs.push(cb); }, abort: () => {}, finalMessage: async () => {
-            if (er.start) for (const cb of evs) cb({ type: 'message_start', message: { model: 'claude-opus-5-5', usage: er.start } });
+            if (er.start) for (const cb of evs) cb({ type: 'message_start', message: { model: 'claude-opus-5-6', usage: er.start } });
             await new Promise(r => setTimeout(r, 30)); throw e; } }; }
         if (mode.hangAt === n) { let rej; const p = new Promise((_, r) => { rej = r; }); return { on: () => {}, abort: () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, finalMessage: () => p }; }
         const base = mode.script ? mode.script[Math.min(n, mode.script.length) - 1] : n === 1 && mode.first ? mode.first : n === 1
@@ -1131,13 +1131,13 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(r1.feat === true && r1.st.hasKey === false, 'start: ' + JSON.stringify(r1));
     ok(!r1.junk.ok && /sk-ant-/.test(r1.junk.error) && !r1.bad.ok && /did not accept/.test(r1.bad.error), 'bad keys must be refused plainly: ' + JSON.stringify(r1));
     /* a key that can't use the default model but can use another one is kept; one that can use none is refused */
-    await app.evaluate(AI_STUB, { bad: false, no: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'] });
+    await app.evaluate(AI_STUB, { bad: false, no: ['claude-opus-5-6', 'claude-fable-5-2', 'claude-sonnet-5-6'] });
     const none = await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'n'.repeat(40)));
     ok(!none.ok && /any of the assistant's models/.test(none.error), 'a key with no model was kept: ' + JSON.stringify(none));
-    await app.evaluate(AI_STUB, { bad: false, no: ['claude-opus-5-5'] });
+    await app.evaluate(AI_STUB, { bad: false, no: ['claude-opus-5-6'] });
     const some = await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 's'.repeat(40)));
     const tried = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'retrieve').map(c => c[1]));
-    ok(some.ok && tried[0] === 'claude-opus-5-5' && tried.length === 2, 'a key for another model: ' + JSON.stringify([some, tried]));
+    ok(some.ok && tried[0] === 'claude-opus-5-6' && tried.length === 2, 'a key for another model: ' + JSON.stringify([some, tried]));
     await app.evaluate(AI_STUB, { bad: false });
     const KEY = 'sk-ant-api03-' + 'k'.repeat(40);
     const r2 = await page.evaluate(async k => ({ set: await window.shotrefDesktop.ai.setKey(k), st: await window.shotrefDesktop.ai.status(), api: Object.keys(window.shotrefDesktop.ai).sort() }), KEY);
@@ -1178,7 +1178,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(r.res.ok && r.rami && r.h === 1 && /Setting it up/.test(r.words) && /Rami is in the middle/.test(r.res.text), 'the request did not build: ' + JSON.stringify(r));
     const calls = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').map(c => c[1]));
     const q = calls[0];
-    ok((calls.length === 2 || (calls.length === 3 && /ShotRef, not the person/.test(JSON.stringify(calls[2].messages.slice(-2))) && calls[2].messages[calls[2].messages.length - 1].role === 'system')) && q.model === 'claude-opus-5-5' && q.thinking.type === 'adaptive' && q.thinking.display === 'summarized' && q.fallbacks === 'default' && q.max_tokens === 64000, 'request settings: ' + JSON.stringify({ n: calls.length, model: q.model, thinking: q.thinking, fallbacks: q.fallbacks }));
+    ok((calls.length === 2 || (calls.length === 3 && /ShotRef, not the person/.test(JSON.stringify(calls[2].messages.slice(-2))) && calls[2].messages[calls[2].messages.length - 1].role === 'system')) && q.model === 'claude-opus-5-6' && q.thinking.type === 'adaptive' && q.thinking.display === 'titles' && q.fallbacks === 'default' && q.max_tokens === 64000, 'request settings: ' + JSON.stringify({ n: calls.length, model: q.model, thinking: q.thinking, fallbacks: q.fallbacks }));
     ok(q.tools.length >= 10 && q.tools.every(t => t.eager_input_streaming === true) && Array.isArray(q.system) && /ShotRef/.test(q.system[0].text) && q.system[0].cache_control && q.system[0].cache_control.type === 'ephemeral' && q.system[0].cache_control.ttl === '1h' && !('apiKey' in q), 'tools or system prompt missing: ' + q.tools.length);
     /* the hour-long cache, old tool results cleared on Anthropic's side (never the looks), and no SDK retries hidden under the app's own */
     const cm = q.context_management && q.context_management.edits && q.context_management.edits[0];
@@ -1186,10 +1186,10 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const m1 = calls[1].messages, turns1 = m1.filter(m => !m.output_config); /* Effort is Adaptive by default: the round after the tool results ends with an effort-only message at medium */
     ok(turns1.length === 3 && turns1[2].content[0].type === 'tool_result', 'the tool result did not go back: ' + JSON.stringify(m1.map(m => m.role)));
     ok(q.output_config.effort === 'high' && calls[1].output_config.effort === 'high' && m1[m1.length - 1].output_config && m1[m1.length - 1].output_config.effort === 'medium', 'Adaptive: high, the routine round at medium: ' + JSON.stringify(m1.slice(-1)));
-    /* the model: one of the allowed ones (each with its thinking summary streamed, so a long think is not taken for a stall), anything else falls back to the default */
+    /* the model: one of the allowed ones (each with its thinking's titles streamed, so a long think is not taken for a stall), anything else falls back to the default */
     await page.evaluate(async () => { const m = [{ role: 'user', content: 'x' }]; await window.shotrefDesktop.ai.send('m1', { model: 'claude-fable-5-2', system: '', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('m2', { model: 'claude-made-up', system: '', messages: m, tools: [] }); });
     const ms = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').slice(-2).map(c => [c[1].model, c[1].thinking && c[1].thinking.display]));
-    ok(JSON.stringify(ms) === JSON.stringify([['claude-fable-5-2', 'summarized'], ['claude-opus-5-5', 'summarized']]), 'models: ' + JSON.stringify(ms));
+    ok(JSON.stringify(ms) === JSON.stringify([['claude-fable-5-2', 'titles'], ['claude-opus-5-6', 'titles']]), 'models: ' + JSON.stringify(ms));
     await page.evaluate(async () => { const m = [{ role: 'user', content: 'x' }]; await window.shotrefDesktop.ai.send('e1', { effort: 'medium', system: 's', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('e2', { effort: 'max', system: 's', messages: m, tools: [] }); await window.shotrefDesktop.ai.send('e3', { effort: 'xhigh', system: 's', messages: m, tools: [] }); });
     const ef = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').slice(-5).map(c => c[1].output_config.effort));
     ok(JSON.stringify(ef) === JSON.stringify(['high', 'high', 'medium', 'high', 'xhigh']), 'effort: high unless low, medium or xhigh is asked: ' + JSON.stringify(ef));
@@ -1268,9 +1268,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(st.box === 'a couple argues' && st.n === bubbles0, 'Stop before an answer: ' + JSON.stringify(st));
     /* the header model list: every model can be picked, and its words read as live (not the grey of a disabled item) */
     const pick = await page.evaluate(() => { const S = document.querySelector('#assistant .aiModel'), o = S.options[1], cs = getComputedStyle(o); return { dis: [...S.options].some(x => x.disabled), color: cs.color, bg: cs.backgroundColor }; });
-    await page.locator('#assistant .aiModel').selectOption('claude-sonnet-5-5');
+    await page.locator('#assistant .aiModel').selectOption('claude-sonnet-5-6');
     const picked = await page.evaluate(() => window.__shotref.ai.ui && document.querySelector('#assistant .aiModel').value);
-    ok(!pick.dis && pick.bg !== 'rgba(0, 0, 0, 0)' && picked === 'claude-sonnet-5-5', 'model list: ' + JSON.stringify([pick, picked]));
+    ok(!pick.dis && pick.bg !== 'rgba(0, 0, 0, 0)' && picked === 'claude-sonnet-5-6', 'model list: ' + JSON.stringify([pick, picked]));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
@@ -1315,7 +1315,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('AI assistant: the thinking\'s latest heading shows on the working line and stays above the changes it led to; a check\'s bare OK never shows', async () => {
+  await check('AI assistant: the thinking\'s latest title shows on the working line and stays above the changes it led to; a check\'s bare OK never shows', async () => {
     const { app, page, errors } = await launch([]);
     await app.evaluate(AI_STUB, { bad: false });
     await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
@@ -1323,8 +1323,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const T = (id, name, input) => ({ type: 'tool_use', id, name, input }); let n = 0;
       const think = text => ({ type: 'thinking', thinking: text, signature: 'sig' });
       const script = [
-        { stop_reason: 'tool_use', content: [think('**Planning the street**\n\nRami goes in the middle, facing the lens. Then the camera.'), { type: 'text', text: 'Setting up the street.' }, T('a', 'add_items', { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] })] },
-        { stop_reason: 'tool_use', content: [think('**Framing the shot**\n\nA low angle.'), T('b', 'set_camera', { position: [0, 1.5, 4.5], aim: [0, 1.1, 0], lens: 35 })] },
+        { stop_reason: 'tool_use', content: [think('Clearing the stage.\nPlanning the street.\n'), { type: 'text', text: 'Setting up the street.' }, T('a', 'add_items', { items: [{ type: 'person', name: 'Rami', x: 0, z: 0 }] })] },
+        { stop_reason: 'tool_use', content: [think('Framing the shot.\n'), T('b', 'set_camera', { position: [0, 1.5, 4.5], aim: [0, 1.1, 0], lens: 35 })] },
         { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Rami stands in the middle, full length.' }] },
         { stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }] },
       ];
@@ -1334,8 +1334,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         return { on: (ev, cb) => { if (ev === 'streamEvent') evs.push(cb); if (ev === 'text') txt.push(cb); }, abort: () => {}, finalMessage: async () => {
           for (const b of m.content) {
             for (const cb of evs) cb({ type: 'content_block_start', content_block: { type: b.type, ...(b.name ? { name: b.name } : {}) } });
-            if (b.type === 'thinking') for (const part of b.thinking.match(/[^]{1,12}/g)) for (const cb of evs) cb({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: part } });
+            if (b.type === 'thinking') for (const part of b.thinking.match(/[^\n]*\n/g).flatMap(x => [x, ''])) for (const cb of evs) cb({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: part } });
             if (b.type === 'text') for (const cb of txt) cb(b.text);
+            for (const cb of evs) cb({ type: 'content_block_stop' });
             await new Promise(r => setTimeout(r, 250));
           }
           return { id: 'x' + n, usage: null, ...m };
@@ -1462,6 +1463,30 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('AI assistant: a think longer than the stall limit goes on while its token counts arrive, shows its titles, and a Stop counts what it thought', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { bad: false });
+    await app.evaluate(() => {
+      global.__shotrefAiQuiet = { warn: 700, first: 1000, stop: 1000 }; globalThis.__aborted = 0; globalThis.__betas = null;
+      globalThis.__shotrefAiClient.beta.messages.stream = params => { globalThis.__betas = params.betas; let rej, n = 0; const evs = [], tell = ev => evs.forEach(cb => cb(ev)), p = new Promise((_, r) => { rej = r; });
+        const tick = setInterval(() => { n++; if (n === 1) { tell({ type: 'message_start', message: { model: params.model, usage: { input_tokens: 0, output_tokens: 1 } } }); tell({ type: 'content_block_start', content_block: { type: 'thinking' } }); }
+          tell({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: n === 2 ? 'Working out the street.\n' : '', estimated_tokens: n === 2 ? null : 1000 } }); }, 200);
+        return { on: (ev, cb) => { if (ev === 'streamEvent') evs.push(cb); }, abort: () => { clearInterval(tick); globalThis.__aborted++; const e = new Error('aborted'); e.name = 'AbortError'; rej(e); }, finalMessage: () => p }; };
+    });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
+    await page.evaluate(() => { const s = document.querySelector('#assistant .aiStatus'); window.__aiSaid = []; new MutationObserver(() => window.__aiSaid.push(s.textContent)).observe(s, { subtree: true, childList: true, characterData: true }); });
+    await page.locator('#assistant textarea').fill('anything'); await page.keyboard.press('Enter'); await sleep(3000);
+    const r = await page.evaluate(() => ({ busy: window.__shotref.ai.agent().busy, said: window.__aiSaid.join(' / ') })), n = await app.evaluate(() => [globalThis.__aborted, globalThis.__betas]);
+    ok(r.busy && n[0] === 0 && !/Still waiting/.test(r.said), 'a long think was taken for a stall: ' + JSON.stringify([r, n[0]]));
+    ok(/Working out the street…/.test(r.said) && n[1].includes('thinking-display-titles-2026-12-01') && n[1].includes('thinking-token-count-2026-05-13'), 'titles: ' + JSON.stringify([r.said, n[1]]));
+    await page.locator('#assistant .aiStop').click(); await page.waitForFunction(() => !window.__shotref.ai.agent().busy, null, { timeout: 10000 });
+    const cost = await page.evaluate(() => window.__shotref.ai.agent().cost); await app.evaluate(() => { delete global.__shotrefAiQuiet; });
+    ok(cost > 0.15 && cost < 1, 'the thinking so far (about 1000 tokens each fifth of a second, $20 a million) is in the cost: ' + cost);
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
   /* PART 2: NEW CHECKS (append after the existing "AI assistant:" checks). They reuse launch, kill, check, ok, sleep as the others do. */
 
   /* shared: a person added by one call, then a plain answer */
@@ -1495,7 +1520,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('AI assistant: the cost counts up live on the working line and beside the title; each answer shows about what it cost', async () => {
     const { app, page, errors } = await launch([]);
-    /* per reply on Opus 5.5: 2000 x $4 + 3000 x $20 + 50000 x $0.20 + 4000 x $5 per million = $0.098 */
+    /* per reply on Opus 5.6: 2000 x $4 + 3000 x $20 + 50000 x $0.20 + 4000 x $5 per million = $0.098 */
     const usage = { input_tokens: 2000, output_tokens: 3000, cache_read_input_tokens: 50000, cache_creation_input_tokens: 4000 };
     await app.evaluate(AI_STUB, { usage, slow: 300 });
     await openChat(page);
@@ -1527,7 +1552,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('AI assistant: an answer that passes its cost limit pauses with what it built kept and undoable, and Keep going carries on', async () => {
     const { app, page, errors } = await launch([]);
-    /* $1.20 a reply on Opus 5.5 (60,000 output tokens): the limit ($2) is passed after the second reply */
+    /* $1.20 a reply on Opus 5.6 (60,000 output tokens): the limit ($2) is passed after the second reply */
     await app.evaluate(AI_STUB, { usage: { input_tokens: 0, output_tokens: 60000 }, script: [addCall('b1', 'Rami', 0), addCall('b2', 'Bea', 2), addCall('b3', 'Cal', 4), endCall('All three are in.')] });
     await openChat(page);
     const h0 = await page.evaluate(() => window.__shotref.history.at);
@@ -1721,6 +1746,17 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok((() => { const c = sent.find(q => q.messages.some(mm => mm.output_config)); const mm = c && c.messages[c.messages.length - 1]; return !!c && c.output_config.effort === 'high' && mm.role === 'system' && mm.output_config.effort === 'medium' && Array.isArray(mm.content) && !mm.content.length; })(), 'the effort message went out unchanged, behind the chosen effort');
     ok(lines[3].stop === 'end_turn' && !('gap' in lines[3]) && !('tools' in lines[3]), 'a first request (no reply before it) logs no gap: ' + JSON.stringify(lines[3]));
     ok(sent.length >= 4 && sent.every(q => !/"timing"|"gap"|move_anna|812/.test(JSON.stringify(q))), 'the timing went to Anthropic: ' + sent.length + ' requests');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  await check('AI assistant: Remove key while its steps run stops the answer there: no further step, no further request', async () => {
+    const { app, page, errors } = await launch([]);
+    await app.evaluate(AI_STUB, { script: [{ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'g1', name: 'look_at_scene', input: {} }, ...addCall('g2', 'Rami', 0).content] }, endCall('never')] });
+    await page.evaluate(() => window.shotrefDesktop.ai.setKey('sk-ant-api03-' + 'k'.repeat(40)));
+    const r = await page.evaluate(async () => { let once = false; const x = await window.__shotref.ai.agent().ask('one man', { onTool: () => { if (!once) { once = true; window.__shotref.ai.clearKey(); } } }); return { ok: x.ok, code: x.code, made: window.__shotref.state.objects.some(o => o.name === 'Rami') }; });
+    const sent = await app.evaluate(() => globalThis.__aiCalls.filter(c => c[0] === 'stream').length);
+    ok(!r.ok && r.code === 'nokey' && !r.made && sent === 1, 'between requests: ' + JSON.stringify([r, sent]));
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
@@ -2912,6 +2948,10 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.click('#dpGo'); await page.waitForFunction(() => /was changed by another program/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
     ok((await app.evaluate(() => globalThis.__bin.length)) === 0 && fs.readFileSync(f, 'utf8') === newer && await page.locator(card).count() === 1, 'the newer file or its card went');
     await kill(app);
+  });
+
+  await check('every version: the list of what works where (src/features.js) matches the desktop app and everything the preload offers', async () => {
+    const { app, page } = await launch(); const bad = await page.evaluate(() => window.__shotref.parityProblems()); ok(!bad.length, bad.join(' ')); await kill(app);
   });
 
   await check('runner: an uncaught page error is counted, so a check that never looks for one fails', async () => {

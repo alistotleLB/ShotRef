@@ -4,6 +4,18 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### Opus 5.6 and Sonnet 5.6 (2026-12-23)
+- The assistant uses Opus 5.6 (the default) and Sonnet 5.6, at the same prices as the 5.5 models. A saved choice of Sonnet stays Sonnet.
+- On the 5.6 models the summary of the thinking comes only once it is over, so the working line would have said nothing during a long think. It now shows Anthropic's own short titles, which stream while it thinks, and a stopped answer's cost counts the thinking so far.
+
+### The web version catches up with the desktop app (2026-12-23)
+- AI assistant in the browser, with your own Anthropic API key. The page asks whether to remember the key; opened as a file, it keeps the key only until the tab closes or reloads.
+- Save writes back to the same file in Chrome and Edge, also after a reload and from Recent projects. A file something else changed is never written over. Firefox and Safari download as before.
+- The web page says when a new version is out (See what's new, Reload to update), and shows What's new once after an update.
+- Publishing a release updates the web page too (`npm run publish:web` on its own).
+- One list says what works where (`src/features.js`); the tests fail when a feature reaches only one version without a reason written down.
+- The page refuses scripts and web addresses that aren't its own, so a project file can't reach the key.
+
 ### Click who or what in the scene (2026-12-23)
 - When the "What do you want to do?" box asks for a second person or thing (walk to, look at, talk to, sit on, camera follow, frame, point of view and the rest), it can be clicked in the scene, in every view, instead of being looked for among the tiles. The name lights up under the pointer. Ali: "This makes it easier when there are many objects in the scene."
 - A click beside it keeps the sentence and says what to do; before, any click in the scene dropped the sentence and selected something else. A click on another thing changes the choice until Do it.

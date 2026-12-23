@@ -151,7 +151,11 @@ Switching between Video and Still only hides and shows things. Nothing in your s
 
 ## Saving and opening
 
-Your work is **autosaved in the app**, but a file is safer. Use **File, Save** (`Ctrl S`) to write a `.shotref` project file. Open one with **File, Open** (`Ctrl O`). In the Windows app you can also double-click a `.shotref` file. **Recent projects** lists what you worked on lately; the **⋯** on a card renames it, takes it off the list or deletes it.
+Your work is **autosaved in the app**, but a file is safer. Use **File, Save** (`Ctrl S`) to write a `.shotref` project file. Open one with **File, Open** (`Ctrl O`). In the Windows app you can also double-click a `.shotref` file.
+
+In the Windows app, and in Chrome and Edge, Save asks where the first time and then writes back to the same file. **Save as** makes a new one. The browser may ask once whether ShotRef may change the file. If something else changed the file meanwhile, ShotRef doesn't write over it: it asks where to save. Firefox and Safari download a new file each time.
+
+**Recent projects** lists what you worked on lately; the **⋯** on a card renames it, takes it off the list or deletes it.
 
 Project files hold your photos and models, so they can be moved to another computer.
 
@@ -163,7 +167,12 @@ The installed Windows app looks for a new version a few seconds after it starts.
 - **Help, Check for updates automatically** switches the check on launch off.
 - After an update, ShotRef shows **What's new**: every change since the version you had. **Help, What's new** shows it again for this version.
 - The portable version can't update itself. It opens the download page instead.
-- The browser version (`ShotRef.html`) has no updater: download the new file from the [Releases page](https://github.com/alistotleLB/ShotRef/releases/latest).
+
+## Updates (browser)
+
+The web page ([alistotlelb.github.io/ShotRef](https://alistotlelb.github.io/ShotRef/)) is always the latest version when you open it. If a new one comes out while it is open, **About** says so, with **See what's new** and **Reload to update**. Your work is kept.
+
+The file `ShotRef.html` doesn't update itself: download the new one from the [Releases page](https://github.com/alistotleLB/ShotRef/releases/latest).
 
 ## Shortcuts
 

@@ -17,10 +17,12 @@ import { createEngine } from './ai/engine.js';
 import { createAgent } from './ai/agent.js';
 import { createConnector, linkTools, linkGuide } from './ai/connector.js';
 import * as SOLVE from './ai/solve.js';
-import { AI_TOOLS, AI_TOOL_NAMES } from './ai/tools.js';
-import { AI_SYSTEM } from './ai/prompt.js';
-import { AI_MODELS, AI_DEFAULT_MODEL } from './ai/models.js';
-import { hasFeature } from './features.js';
+import { AI_TOOLS, AI_TOOL_NAMES, toolsFor } from './ai/tools.js';
+import { systemFor } from './ai/prompt.js';
+import { keySavedWords, keyKeeping } from './ai/key-field.js';
+import { verCmp, cleanNotes, foldGeneral, GENERAL_LINE } from '../electron/notes.cjs';
+import { AI_MODELS, AI_DEFAULT_MODEL, aiModelNow } from './ai/models.js';
+import { hasFeature, parityProblems } from './features.js';
 import { createAssistantUI } from './assistant-ui.js';
 import { createAskUI } from './ask-ui.js';
 import { boardPlan, boardPose, armReach } from './board.js';
@@ -40,7 +42,10 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  *   pipOn, editRev, ...Dirty     editRev counts edits: changed, quietChange; uiDirty/propsDirty ask frame() to rebuild lists/panel
  * hist, hi                       undo snapshots and position: pushHistory, undo, redo, replaceProject, enterPractice/leavePractice
  * histId, histSeq               a lasting id per undo step (the assistant's "Undo this"): pushHistory, replaceProject, enterPractice/leavePractice
- * aiInterrupt                   ends an assistant answer under way (replaceProject, enterPractice, deleting the answer's shot): set after aiAgent
+ * aiKeyFill                     repaints the API key part of Settings (null until it was built): aiKeySection; another tab's change (platform.ai.onChange) calls it
+ * reloadAnyway                  Reload to update was chosen, so "Leave site?" isn't asked as well: reloadToUpdate
+ * bootLink                      the document whose file a slow start is still finding, so Save waits for it: boot, doSaveProject
+ * aiInterrupt                   ends an assistant answer under way (replaceProject, undo and redo into another project, enterPractice, deleting the answer's shot): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
  * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t }): aiPinned (set at ask, cleared when it ends),
  *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
@@ -188,7 +193,7 @@ function pref(k) {
   const d = PREF_DEFAULTS[k], v = getPref(k, d);
   if (typeof v !== typeof d) return d;
   if (typeof v === 'number') { if (!isFinite(v)) return d; if (PREF_LISTS[k] && !PREF_LISTS[k].includes(v)) return d; if (PREF_RANGES[k]) return clamp(v, PREF_RANGES[k][0], PREF_RANGES[k][1]); return v; }
-  if (typeof v === 'string') { if (k === 'newAspect') return ASPECTS.some(a => a[0] === v) ? v : d; if (PREF_LISTS[k] && !PREF_LISTS[k].includes(v)) return d; }
+  if (typeof v === 'string') { if (k === 'aiModel') return aiModelNow(v) || d; if (k === 'newAspect') return ASPECTS.some(a => a[0] === v) ? v : d; if (PREF_LISTS[k] && !PREF_LISTS[k].includes(v)) return d; }
   return v;
 }
 /* Settings > Scene > Experimental: features still being tried out (off by default). Today: the location photo on the set in the Build view,
@@ -844,7 +849,7 @@ function parseStep(s) {
 function pushHistory() {
   spotSeen = spotSig();
   const s = snapshot();
-  if (hist[hi] === s) return;
+  if (hist[hi] === s && histDoc[hi] === platform.getDoc()) return; /* the same scene as another document (an identical copy opened) is a step of its own: Save, undo and the autosave follow the document */
   const cut = hist.length > hi + 1; /* a new edit after undo drops the redo steps: the copies only they used can go */
   hist = hist.slice(0, hi + 1); hist.push(s);
   histDoc = histDoc.slice(0, hi + 1); histDoc.push(platform.getDoc());
@@ -897,8 +902,11 @@ const changeLabel = (word, before, after, otherDoc = false) => { const d = descr
 /* placing an item, drawing a walk path or recording a camera move ends (cancelled, like Esc) before undo, redo, a dropped file or a
    project swap, so nothing lands in the wrong scene or camera (finding 7). True when one was ended: undo and redo then do only that. */
 function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else if (pathMode) cancelPath(); else return false; return true; }
-function undo() { if (exporting || endModes()) return; if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
-function redo() { if (exporting || endModes()) return; if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
+/* a step into another project ends an answer under way first, like opening one: what it built so far becomes a step of the project it was
+   built in (so this undo then takes that back, and the next one crosses) */
+const crossing = to => { if (to >= 0 && to < hist.length && histDoc[to] !== histDoc[hi]) aiInterrupt(); };
+function undo() { if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
    the scene under '#autosave', each file under its asset id). Older builds kept the scene in localStorage 'shotref.autosave', which
@@ -1031,11 +1039,23 @@ const isFileKey = k => !String(k).startsWith('#');
 /* Writes the scene and its files in one transaction, so a stored scene always has its files: puts used files that are not stored yet
    and deletes unused ones (it reads the keys inside the transaction: another tab may have changed the store). Writes are queued so
    they never overlap, and a queued write takes the newest scene when it runs, so a burst of edits is one write. */
+/* web: the file Save writes back to (a FileSystemFileHandle), which JSON can't hold: kept under a key of its own beside the scene, so one
+   the browser can't store or read back never costs the scene. The scene's file.link names it; one that doesn't match is not used */
+const LINK_KEY = '#autosave.file', ROW_LINK = '#file.'; /* ROW_LINK + a recent project's id: that project's file */
+const linkIds = new WeakMap();
+const linkId = handle => { if (!linkIds.has(handle)) linkIds.set(handle, uid()); return linkIds.get(handle); };
+const linkRec = handle => (handle ? { id: linkId(handle), handle } : null);
+const putLink = (st, key, rec) => { try { if (rec) st.put(rec, key); else st.delete(key); } catch (e) { console.error('ShotRef: this browser can\'t remember the file', e && e.name); try { st.delete(key); } catch (e2) { } } };
+/* the handle kept under key, if it is the one called id; null otherwise */
+const readLink = (key, id) => (platform.kind !== 'web' || !id ? Promise.resolve(null) : idbTx('readonly', st => st.get(key)).then(r => {
+  const v = r && r.result; if (!v || v.id !== id || !v.handle || typeof v.handle.getFile !== 'function') return null;
+  linkIds.set(v.handle, id); return v.handle;
+}));
 let scenePending = null, sceneQueued = false;
 /* seq numbers of autosaves: the newest built, the newest IndexedDB has confirmed, and the one a closing page left in localStorage */
 let sceneSeq = 0, sceneDone = 0, sceneInLs = 0;
-function idbWriteScene(text, ids, seq) {
-  scenePending = { text, ids, seq, src: { ...assets } }; /* the files as they are now: the queue runs later, maybe while the practice stage has swapped `assets`, or after a file was let go (pruneModels) */
+function idbWriteScene(text, ids, seq, link) {
+  scenePending = { text, ids, seq, link, src: { ...assets } }; /* the files as they are now: the queue runs later, maybe while the practice stage has swapped `assets`, or after a file was let go (pruneModels) */
   if (sceneQueued) return;
   sceneQueued = true;
   idb.queue = idb.queue.then(() => {
@@ -1045,6 +1065,7 @@ function idbWriteScene(text, ids, seq) {
     return idbTx('readwrite', st => {
       idb.lastErr = null;
       st.put({ text: job.text, saved: Date.now() }, SCENE_KEY);
+      if (platform.kind === 'web') putLink(st, LINK_KEY, job.link);
       const k = st.getAllKeys();
       k.onsuccess = () => {
         try {
@@ -1100,12 +1121,14 @@ function writeAutosave(final = false) {
   const ids = [...usedAssetIds(state)].filter(id => assets[id]);
   const rec = { state: stateForSave(), assets: {}, assetIds: ids, v: FORMAT_VERSION, dirty: platform.isDirty() }; /* dirty: unsaved changes, so a restored session keeps its "unsaved" mark */
   if (platform.kind === 'desktop' && platform.currentPath()) rec.file = { name: platform.currentName(), path: platform.currentPath(), mtime: platform.currentMtime() }; /* the file it came from or was saved to: a restart reopens it still linked */
+  const link = linkRec(platform.currentHandle()); /* web: the same, for a reload */
+  if (link) rec.file = { name: platform.currentName(), link: link.id, mtime: platform.currentMtime() };
   autosaveWrites.push([rec.state.takeId, rec.state.objects.length]); if (autosaveWrites.length > 50) autosaveWrites.shift();
   const seq = ++sceneSeq;
   if (idb.ok) {
     const text = JSON.stringify(rec);
     if (final) try { localStorage.setItem(AUTOSAVE_KEY, text); sceneInLs = seq; } catch (e) { }
-    idbWriteScene(text, ids, seq); return;
+    idbWriteScene(text, ids, seq, link); return;
   }
   const put = a => { rec.assets = a; localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(rec)); };
   /* don't retry a big inline write that already failed for these same files */
@@ -1137,7 +1160,7 @@ function clearAutosave() {
   try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { }
   if (autosaveOff || idb.ok === false) return;
   idb.queue = idb.queue.then(() => idbTx('readwrite', st => {
-    st.delete(SCENE_KEY);
+    st.delete(SCENE_KEY); st.delete(LINK_KEY);
     if (idb.noPrune) return true;
     const k = st.getAllKeys();
     k.onsuccess = () => { for (const id of k.result) if (isFileKey(id) && !idb.keep.has(String(id))) st.delete(id); };
@@ -6577,7 +6600,7 @@ function openAbout() {
   const desk = platform.kind === 'desktop';
   const v = platform.version || APP_VERSION, d = niceDate(BUILD_DATE);
   $('#aboutVer').textContent = [v && 'Version ' + v, { desktop: 'Desktop app', claude: 'On claude.ai', web: 'Web page' }[platform.kind], d && 'built ' + d].filter(Boolean).join(' \u00b7 ');
-  $('#aboutNews').hidden = $('#aboutUpd').hidden = !desk;
+  $('#aboutNews').hidden = !desk && !NOTES.length; $('#aboutUpd').hidden = !platform.updates;
   updOffer = false; paintUpdate();
   if (platform.updates) platform.updates.act('about'); /* checks now if nothing is known yet (and automatic checks are on) */
   const box = $('#aboutLic'); box.hidden = true; $('#aboutLicBtn').setAttribute('aria-expanded', 'false');
@@ -6588,7 +6611,7 @@ function openAbout() {
 }
 function wireAbout() {
   $('#aboutLicBtn').addEventListener('click', () => { const box = $('#aboutLic'); box.hidden = !box.hidden; $('#aboutLicBtn').setAttribute('aria-expanded', String(!box.hidden)); if (!box.hidden) box.scrollIntoView({ block: 'nearest' }); });
-  $('#aboutNews').addEventListener('click', () => platform.whatsNew());
+  $('#aboutNews').addEventListener('click', () => { if (platform.kind === 'desktop') platform.whatsNew(); else showNews(); });
   $('#aboutUpd').addEventListener('click', () => platform.checkUpdates());
   if (platform.updates) platform.updates.onState(st => {
     updState = st && typeof st === 'object' ? st : { s: 'idle' }; paintUpdate();
@@ -6596,7 +6619,8 @@ function wireAbout() {
     else if (updState.s !== 'available' && updState.s !== 'ready') updOffer = false;
   });
 }
-/* the update status in About (desktop; UX 1.13 item 31): electron/updater.cjs sends every change. Its words and buttons, all here.
+/* the update status in About (UX 1.13 item 31): electron/updater.cjs sends every change, src/web-updates.js for the web page (it only
+   needs a reload: `reload`). Its words and buttons, all here.
    An automatic check that finds a newer version, or a finished download, brings About forward once nothing else is on screen. */
 let updState = { s: 'idle' }, updOffer = false, updTimer = null;
 function paintUpdate() {
@@ -6607,21 +6631,80 @@ function paintUpdate() {
   const note = !words ? '' : s === 'error' ? updState.reason || '' : s === 'available' ? [updState.portable ? 'The portable version cannot update itself. Open the download page to get the new one.' : '', updState.reason || ''].filter(Boolean).join(' ') : '';
   $('#aboutUpdNote').hidden = !note; $('#aboutUpdNote').textContent = note;
   const b = (label, fn, main) => h('button', { class: main ? 'primary' : 'ghost', onclick: fn }, label), act = n => () => u.act(n);
-  const news = () => b('See what\'s new', act('news'));
+  const news = () => b('See what\'s new', u.reload ? () => showNews(u.news()) : act('news'));
   const btns = !words ? [] : s === 'available' ? [updState.portable ? b('Open download page', act('page'), true) : b('Update now', act('download'), true), news(), b('Later', () => { u.act('later'); updOffer = false; closeModal($('#mAbout')); })]
-    : s === 'ready' ? [b('Restart to update', act('restart'), true), news()] : [];
+    : s === 'ready' ? [u.reload ? b('Reload to update', reloadToUpdate, true) : b('Restart to update', act('restart'), true), news()] : [];
   $('#aboutUpdBtns').replaceChildren(...btns);
   $('#aboutUpd').disabled = s === 'checking' || s === 'downloading';
   $('#aboutClose').className = btns.length ? 'ghost' : 'primary'; /* one main button in the window */
+}
+/* a window, a task, a tour, the assistant's popup or someone typing: nothing may come up over it by itself */
+function somethingOpen() {
+  const a = document.getElementById('assistant');
+  return !!(openModals().length || tourActive() || practicing || exporting || rec || placing || pathMode || playing || focusPick || menuOpen() || (a && !a.hidden) || isField(document.activeElement));
 }
 function offerUpdate() {
   clearTimeout(updTimer); updTimer = null;
   if (!updOffer) return;
   if (!$('#mAbout').classList.contains('hidden')) { updOffer = false; return; } /* already in front */
-  const busyUI = () => { const a = document.getElementById('assistant'); return !!(a && !a.hidden) || isField(document.activeElement); }; /* the assistant's popup, or someone typing */
-  if (openModals().length || tourActive() || practicing || exporting || rec || placing || pathMode || playing || focusPick || menuOpen() || busyUI()) { updTimer = setTimeout(offerUpdate, 3000); return; } /* wait: never over another window or a task */
+  if (somethingOpen()) { updTimer = setTimeout(offerUpdate, 3000); return; } /* wait: never over another window or a task */
   updOffer = false; openAbout();
   const x = $('#mAbout .x'); if (x) x.focus(); /* not the main button: a key pressed as it appears must not start an update */
+}
+/* ---- What's new on the web page (the desktop has its own box, electron/popup.cjs) ----
+   The notes are electron/whats-new.json, put in the page by the build. localStorage 'shotref.version' = { last: the version that last ran
+   here, from: the one before the last update (About opens that list again), due: the list still has to be shown }. */
+const NOTES = typeof __NOTES__ !== 'undefined' ? cleanNotes(__NOTES__) : [];
+const VERSION_KEY = 'shotref.version', FIRST_HOSTED = '1.16.0'; /* visitors from before this was remembered had this one, the first on the web */
+const readSeen = () => { try { const v = JSON.parse(localStorage.getItem(VERSION_KEY)); return v && typeof v.last === 'string' ? v : null; } catch (e) { return null; } };
+const writeSeen = v => { try { localStorage.setItem(VERSION_KEY, JSON.stringify(v)); return true; } catch (e) { return false; } };
+/* list: the notes of a newer version (About, before updating); none: what changed since the version this browser had before, or this version's own */
+function showNews(list) {
+  const seen = readSeen(), from = !list && seen && seen.from && verCmp(seen.from, APP_VERSION) < 0 ? seen.from : null;
+  const all = NOTES.filter(n => verCmp(n.version, APP_VERSION) <= 0);
+  const { notes, general } = foldGeneral(list || (from ? all.filter(n => verCmp(n.version, from) > 0) : all.slice(0, 1)), true);
+  $('#mNewsT').textContent = list ? 'What\u2019s new since ' + APP_VERSION : from && seen.due ? 'ShotRef is updated to ' + APP_VERSION : 'What\u2019s new in ShotRef' + (from ? '' : ' ' + APP_VERSION);
+  $('#newsLead').textContent = from ? 'Everything that changed since ' + from + '.' : '';
+  $('#newsList').replaceChildren(...notes.flatMap(n => [h('h3', null, 'ShotRef ' + n.version), h('ul', null, ...n.items.map(t => { /* "Name: what it does": the name in bold */
+    const k = /^([^:]{1,40}):\s(.+)$/.exec(String(t)); return k ? h('li', null, h('b', null, k[1] + ':'), ' ' + k[2]) : h('li', null, String(t)); }))]),
+    ...(general || !notes.length ? [h('p', { class: 'note' }, GENERAL_LINE)] : []));
+  $('#newsOk').textContent = from && seen.due ? 'Start working' : 'Close';
+  openModal('mNews'); $('#newsList').scrollTop = 0;
+}
+/* the first time a newer version opens in this browser: its news, once, when nothing else is on screen. A first visit (seen: null) only
+   remembers the version */
+function newsAfterUpdate(seenBefore) {
+  const old = readSeen(), last = old ? old.last : seenBefore ? FIRST_HOSTED : null;
+  if (!last || verCmp(last, APP_VERSION) > 0) { writeSeen({ last: APP_VERSION }); return; }
+  const rec = verCmp(last, APP_VERSION) < 0 ? { last: APP_VERSION, from: old && old.due && old.from ? old.from : last, due: true } : old || { last };
+  if (!writeSeen(rec) || !rec.due || !rec.from || !NOTES.some(n => verCmp(n.version, rec.from) > 0 && verCmp(n.version, APP_VERSION) <= 0)) return;
+  const go = () => { if (somethingOpen()) { setTimeout(go, 1500); return; } showNews(); writeSeen({ ...rec, due: false }); };
+  setTimeout(go, 700);
+}
+/* writes the autosave now and waits until it is really stored: true only for the scene exactly as it is on screen. An edit made while it
+   waited is stored too (a few tries); a start still loading its files, storage that is off, full or too slow: false */
+async function storeAll() {
+  const wait = p => Promise.race([p, sleep(20000)]);
+  await wait(bootFiles); if (idb.ok === null) await wait(idbOpen());
+  for (let k = 0; k < 3; k++) {
+    clearTimeout(saveTimer); saveTimer = null;
+    const rev = editRev, before = sceneSeq; writeAutosave(); const seq = sceneSeq;
+    if (seq === before) return false; /* nothing was written */
+    if (idb.ok) { await wait(idb.queue); if (Math.max(sceneDone, sceneInLs) < seq) return false; }
+    if (autosaveKept !== 'ok') return false;
+    if (editRev === rev && !saveTimer) return true;
+  }
+  return false;
+}
+/* Reload to update: the work is stored first, and leaving is asked about when it can't be */
+let reloadAnyway = false;
+async function reloadToUpdate() {
+  if (practicing) return endPracticeFirst(reloadToUpdate);
+  if (exporting || saving || aiAnswering()) { toast(exporting ? 'Wait for the export to finish.' : saving ? 'Wait for the save to finish.' : 'Wait for the assistant to finish.', null, 'bad'); return; }
+  const go = () => { reloadAnyway = true; if (platform.updates && platform.updates.reloading) platform.updates.reloading(); location.reload(); };
+  settleNow(); const stored = platform.isDirty() || saveTimer || autosaveWaiting ? await storeAll() : true;
+  if (platform.isDirty() && (!stored || leaveUnsafe())) { confirmBox('Reload without your changes?', 'This project has changes that couldn\u2019t be kept ' + whereSaved() + '. Choose Cancel and use Save first to keep them.', go, 'Reload anyway'); return; }
+  go();
 }
 function wireMenu() {
   const m = $('#ctxMenu');
@@ -8180,7 +8263,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
     recentSession = uid(); ownRecent = false; recentBefore = null; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
-    if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* the step is this document's, even when an identical scene was on screen (pushHistory skipped it) */
+    if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
     snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool(); if (fresh) pruneModels();
     if (label) toast(label, null, quiet ? 'info' : 'ok');
   } catch (e) {
@@ -8408,7 +8491,8 @@ function frameEditorView() {
   updateSunGizmo(); requestRender();
   return M.toArray();
 }
-/* Save (or Save as). On the web both download a new file; the desktop app writes back to the open file unless saveAs. */
+/* Save (or Save as). Save writes back to the open file (desktop; on the web where the browser allows it, Chrome and Edge); otherwise, and
+   for Save as, it asks where. Firefox, Safari and claude.ai download a new file each time. */
 let saving = false;
 async function saveProject(saveAs = false) {
   if (practicing) return endPracticeFirst(() => saveProject(saveAs));
@@ -8468,6 +8552,10 @@ function projectText(tpl = null) {
   const st = stateForSave();
   return JSON.stringify({ app: 'ShotRef', version: FORMAT_VERSION, ...(tpl ? { template: tpl } : {}), state: tpl ? { ...st, meta: { ...(st.meta || {}), name: tpl.name } } : st, assets: used });
 }
+/* web: why Save didn't write to the open file (platform.saveProject) */
+const notSavedOver = (why, was) => (why === 'changed' ? 'Something else changed ' + was + ' since ShotRef opened or saved it, so ShotRef didn\u2019t write over it.'
+  : why === 'gone' ? was + ' isn\u2019t where it was: it may have been moved or deleted.' : 'The browser doesn\u2019t let ShotRef change ' + was + '.');
+let bootLink = null; /* the document whose file link a slow start is still bringing back (boot); null: none, or done */
 async function doSaveProject(saveAs) {
   if (filesLoading()) { /* Save right after a start: wait for the stored photos and models, or the file would miss them */
     const doc = platform.getDoc(); toast('Saving as soon as the photos and models have loaded…', 8000);
@@ -8477,10 +8565,14 @@ async function doSaveProject(saveAs) {
        a question is open ("Recover unsaved changes?"): its answer comes first */
     if (platform.getDoc() !== doc || discarding || filesMissing() || !$('#mConfirm').classList.contains('hidden')) return { ok: false, canceled: true };
   }
+  if (saveAs !== true && bootLink === platform.getDoc() && !platform.currentPath() && !platform.currentHandle()) { /* Save right after a start: the file it came from is known in a moment, so don't ask where */
+    const doc = bootLink; await Promise.race([bootFiles, sleep(3000)]);
+    if (platform.getDoc() !== doc || discarding || !$('#mConfirm').classList.contains('hidden')) return { ok: false, canceled: true };
+  }
   let data; try { data = projectText(); } catch (e) { console.error('ShotRef: the project is too big to write', e); toast('This project is too big to save. Delete a model or a photo you don\u2019t need, then save again.', 7000, 'bad'); return { ok: false, error: 'too big' }; }
-  const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName() });
-  if (r.ok) { nameFromFile(); toast('Saved ' + (r.name || 'project'), null, 'ok'); autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
-  else if (r.canceled) toast('Save cancelled');
+  const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName(), onWhy: (why, was) => toast(notSavedOver(why, was) + ' Choose where to save.', 10000) });
+  if (r.ok) { nameFromFile(); toast(r.why && r.name !== r.was ? 'Saved ' + r.name + '. ' + (r.why === 'gone' ? '' : r.was + ' was left as it is.') : 'Saved ' + (r.name || 'project'), r.why ? 6000 : null, 'ok'); autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
+  else if (r.canceled) toast(r.why ? 'Not saved. ' + notSavedOver(r.why, r.was) : 'Save cancelled', r.why ? 7000 : null);
   else toast(r.blocked ? SAVE_BLOCKED + ' Your changes are still here.' : "Couldn't save the project. Your changes are still here, so try again.", 5000, 'bad');
   return r;
 }
@@ -8492,7 +8584,7 @@ const SETTING_ENUMS = {
 const projectDefaults = () => ({ settings: DEFAULT_SETTINGS, camera: defaultState().camera, uid, enums: SETTING_ENUMS });
 const BAD_FILE = "This isn't a ShotRef project, or the file is damaged.";
 /* Open a .shotref / .json project (Open button, Ctrl+O, drag-drop and the desktop app's file events all come here). Asks first if the scene has anything in it.
-   `file` is { name, path } when the desktop app knows where it came from. */
+   `file` is { name, path } when the desktop app knows where it came from, { name, mtime, handle } when the browser gave a file Save can write back to. */
 let launchFile = false; /* a file came from the desktop shell (launch, double-click, Recent): the starter sets must not open over it */
 let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
 function loadProjectText(txt, file, fromShell = false, unsaved = false) {
@@ -8508,7 +8600,7 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
     /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
     const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] && !assets[id]).length;
     try {
-      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime); if (unsaved) platform.setDirty(true);
+      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
       nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
     }
@@ -11071,7 +11163,7 @@ const openModals = () => $$('.modal').filter(m => !m.classList.contains('hidden'
 const focusables = m => [...m.querySelectorAll('button, select, input, textarea, [tabindex]')].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
 let modalReturn = null;
 let modalUnder = null; /* what had the keyboard in the window a question opened over */
-const OVER_MODALS = ['mConfirm', 'mDelProj']; /* a question asked over another window: Esc closes only it */
+const OVER_MODALS = ['mConfirm', 'mDelProj', 'mNews']; /* a question asked over another window: Esc closes only it */
 function openModal(id) {
   const m = $('#' + id), ae = document.activeElement;
   if (!openModals().length && ae && ae !== document.body) modalReturn = ae; else if (openModals().length && OVER_MODALS.includes(id)) modalUnder = ae;
@@ -11129,7 +11221,8 @@ async function openDialog() {
   if (practicing) return endPracticeFirst(openDialog);
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   const f = await platform.openProject($('#fOpen'));
-  if (f && typeof f.text === 'string') loadProjectText(f.text, f);
+  if (f && f.failed) toast("That file couldn't be read, so nothing was opened.", 4000, 'bad');
+  else if (f && typeof f.text === 'string') loadProjectText(f.text, f);
 }
 /* The desktop window asked to close. Nothing unsaved: allow it. Otherwise ask, and only allow it once it is safe. */
 /* closeBusy: its Save or "Don't save" is still running (a second close click then is the same close). Save closes only when nothing is
@@ -11304,12 +11397,12 @@ function setFilesPage() {
       ticks(prefCheck('recentOn', 'Keep recent projects')),
       prefSelect('keepRecent', 'How many to keep', PREF_LISTS.keepRecent.map(v => [v, String(v)])),
       h('div', { class: 'btns', style: 'margin-top:10px' },
-        h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); syncRecentMenu([]); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects')))];
+        h('button', { onclick: () => { closeModal($('#mSettings')); confirmBox('Clear recent projects?', 'This removes the list of recent projects stored ' + whereSaved() + '. Your current scene stays open.', async () => { const r = await clearRecents(); toast(r === null ? recentGone() + '.' : 'Recent projects cleared', null, (r === null ? 'bad' : 'info')); }, 'Clear'); } }, 'Clear recent projects')))];
 }
 function buildSettings() {
   const tabs = $('#setTabs'), body = $('#setPages'); tabs.innerHTML = ''; body.innerHTML = '';
   for (const g of SET_GROUPS) {
-    const kids = g.pages().filter(Boolean); if (!kids.length) continue; /* the web page has no assistant and no Find a model */
+    const kids = g.pages().filter(Boolean); if (!kids.length) continue; /* claude.ai has no assistant and no Find a model */
     const b = h('button', { type: 'button', role: 'tab', id: 'setTab-' + g.id, 'data-group': g.id, 'aria-controls': 'setPage-' + g.id, onclick: () => showSetGroup(g.id) });
     putHTML(b, '<svg viewBox="0 0 24 24" aria-hidden="true">' + g.icon + '</svg>'); b.append(h('span', null, g.name));
     tabs.append(b); body.append(h('div', { class: 'setpage', role: 'tabpanel', id: 'setPage-' + g.id, 'data-group': g.id, 'aria-labelledby': 'setTab-' + g.id }, ...kids));
@@ -11330,31 +11423,33 @@ $('#setTabs').addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation(); showSetGroup(all[(n + all.length) % all.length].dataset.group, true);
 });
 /* it sits under the side list, one slip from a group: ask first */
-$('#setReset').addEventListener('click', () => confirmBox('Reset all settings?', 'Every setting, in all the groups, goes back to how ShotRef came.' + (platform.kind === 'desktop' ? ' Your API keys and the connection to Claude stay as they are.' : ''), resetPrefs, 'Reset'));
-/* Settings, AI assistant (desktop): the Anthropic API key. It goes straight to the main process, which checks it, keeps it encrypted
-   on this computer and never hands it back; the page only learns whether there is one. */
+$('#setReset').addEventListener('click', () => confirmBox('Reset all settings?', 'Every setting, in all the groups, goes back to how ShotRef came.' + (platform.kind === 'desktop' ? ' Your API keys and the connection to Claude stay as they are.' : hasFeature('assistant') ? ' Your API key stays as it is.' : ''), resetPrefs, 'Reset'));
+/* Settings, AI assistant: the Anthropic API key. It goes straight to platform.ai, which checks it and keeps it (desktop: the main
+   process, encrypted; web: src/ai/web-link.js, in this browser or for this tab); this window only learns whether there is one. */
+let aiKeyFill = null; /* repaints the section on show, when another tab removed or added the key */
 function aiKeySection() {
   const box = h('div', null, h('p', { class: 'note' }, 'Checking…'));
-  const fill = async () => {
+  const fill = aiKeyFill = async () => {
     const st = await platform.ai.status(); box.innerHTML = '';
     if (st.hasKey) {
-      box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Your API key is saved on this computer, encrypted. What the assistant does is billed to that Anthropic account.'),
-        h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove the API key?', 'The assistant stops working until you add a key again.', async () => { const r = await platform.ai.clearKey(); if (!r || !r.ok) { toast((r && r.error) || 'Couldn\'t remove the key.', 6000, 'bad'); return; } toast('API key removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove key')));
+      box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, keySavedWords(st)),
+        h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove the API key?', 'The assistant stops working until you add a key again.', async () => { const r = await platform.ai.clearKey(); if (!r || !r.ok) toast((r && r.error) || 'Couldn\'t remove the key.', 6000, 'bad'); else toast('API key removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove key')));
       return;
     }
     const inp = h('input', { type: 'password', class: 'grow', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', 'aria-label': 'Anthropic API key' });
     const msg = h('p', { class: 'note', role: 'status' }, '');
+    const keep = keyKeeping(st, 'note', () => { save.textContent = keep.save(); });
     const save = h('button', { onclick: async () => {
       if (!inp.value.trim()) { msg.textContent = 'Paste your key first.'; inp.focus(); return; }
-      save.disabled = true; msg.textContent = 'Checking the key…';
-      const r = await platform.ai.setKey(inp.value); save.disabled = false;
-      if (r && r.ok) { inp.value = ''; toast('API key saved. The assistant is ready.', 3500, 'ok'); fill(); }
-      else msg.textContent = (r && r.error) || 'Could not save the key.';
-    } }, 'Save key');
+      const wait = on => { save.disabled = inp.disabled = on; keep.lock(on); }; /* what is being checked can't change under it */
+      wait(true); msg.textContent = 'Checking the key…';
+      const r = await platform.ai.setKey(inp.value, keep.opts()); wait(false);
+      if (r && r.ok) { inp.value = ''; toast(keep.saved(), 3500, 'ok'); fill(); }
+      else { msg.textContent = (r && r.error) || keep.failed(); if (inp.getClientRects().length && document.activeElement === document.body) inp.focus(); }
+    } }, keep.save());
     inp.addEventListener('keydown', e => { if (e.key !== 'Tab') e.stopPropagation(); if (e.key === 'Enter') save.click(); });
-    box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Paste an Anthropic API key (console.anthropic.com, API keys). It is kept encrypted on this computer and is billed for what the assistant does.'),
-      h('div', { class: 'row' }, inp, save), msg);
-    if (!st.canStore) msg.textContent = 'This computer cannot store the key safely, so ShotRef will not keep it.';
+    box.append(h('p', { class: 'note', style: 'margin:0 0 8px' }, 'Paste an Anthropic API key (platform.claude.com, API keys). What the assistant does is billed to that Anthropic account.'),
+      h('div', { class: 'row' }, inp, save), keep.el, msg);
   };
   fill();
   const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['adaptive', 'Adaptive (recommended)'], ['high', 'High: most careful'], ['xhigh', 'Extra high: slowest, costs most']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
@@ -11879,7 +11974,7 @@ function aiCatalogText() {
     'Poses: ' + Object.entries(POSES).filter(([k]) => !k.includes('+')).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '; walk+<pose> or run+<pose> moves doing a pose (not seated, crouch or duck).'].join('\n');
 }
 let aiSystemText = null;
-const aiSystem = () => aiSystemText || (aiSystemText = AI_SYSTEM + '\n\nThe catalogue (fixed)\n' + aiCatalogText());
+const aiSystem = () => aiSystemText || (aiSystemText = systemFor({ models: platform.models.available() }) + '\n\nThe catalogue (fixed)\n' + aiCatalogText());
 /* every catalogue type's size at scale 1, measured once from its built shape (people go by their height) */
 let catSizes = null;
 function catalogSizes() {
@@ -13006,7 +13101,8 @@ function aiPlanShot(kind, pid, f) {
 }
 function aiAttach(o, pid) { const keep = T; T = 0; try { return attachTo(o, pid); } finally { T = keep; } }
 /* ---- memory between chats (step 4; spec docs/superpowers/specs/2026-12-08-ai-memory-design.md) ----
-   About you: the main process's file (desktop only), read once at start, written on each change (the last write wins). This project:
+   About you: the main process's file (web: this browser's storage, read again when another tab writes it), read once at start, written on
+   each change (the last write wins). This project:
    state.aiNotes, saved in the file, never an undo step. The agent puts text() in front of a message when it changed, the engine's
    remember tool and the popup's Memory page change the notes through here, and the popup repaints on watch(). */
 const AI_MEM_MAX = 30, AI_MEM_LEN = 300;
@@ -13016,7 +13112,7 @@ const aiMemory = {
   async load() {
     const m = await platform.ai.memory(); if (!m) return;
     aiMem = { on: m.on !== false, notes: Array.isArray(m.notes) ? m.notes : [], damaged: m.damaged === 'locked' ? 'locked' : m.damaged ? 'kept' : null }; aiMemory.changed(); /* damaged: said on the Memory page until the next save */
-    if (m.damaged) toast(m.damaged === 'locked' ? "The assistant's notes about you couldn't be read, so memory is off until ShotRef starts again." : "The assistant's notes about you couldn't be read, so memory is off. The old file was kept beside the new one.", 6000, 'bad');
+    if (m.damaged) toast(m.damaged === 'locked' ? "The assistant's notes about you couldn't be read, so memory is off until ShotRef starts again." : "The assistant's notes about you couldn't be read, so memory is off. The old notes were kept beside the new ones.", 6000, 'bad');
   },
   on: () => aiMem.on !== false, damaged: () => aiMem.damaged || null,
   list: about => (about === 'person' ? aiMem.notes : state.aiNotes || []),
@@ -13028,7 +13124,7 @@ const aiMemory = {
     platform.ai.setMemory(aiMem).then(m => {
       if (n !== aiMemSeq) return;
       if (m) { aiMem = { on: m.on !== false, notes: m.notes || [] }; aiMemory.changed(); }
-      else if (platform.kind === 'desktop') { toast("Couldn't save the assistant's memory on this computer, so that change was not kept.", 5000, 'bad'); aiMemory.load(); }
+      else if (platform.ai.available()) { toast("Couldn't save the assistant's memory " + whereSaved() + ', so that change was not kept.', 5000, 'bad'); aiMemory.load(); }
     });
   },
   put(about, notes) {
@@ -13958,7 +14054,8 @@ const aiSceneTextPinned = () => aiOnShot(aiSceneText), aiCheckPinned = () => aiO
 /* Settings, Effort: Adaptive is high for the first round of each answer (the plan) and one level lower for the routine rounds after it
    (the agent's routine option, per-message effort; measured 2026-12-08: 16% cheaper, 25% quicker, same problems left) */
 const aiEffortLevel = () => (pref('aiEffort') === 'adaptive' ? 'high' : pref('aiEffort')), aiRoutine = () => (pref('aiEffort') === 'adaptive' ? true : null);
-const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), memory: () => aiMemory.text(), system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), effort: aiEffortLevel, routine: aiRoutine, check: aiCheckPinned, finalLook: true }));
+const aiTools = toolsFor({ models: platform.models.available() }); /* what this copy can carry out */
+const aiAgent = aiPinned(createAgent({ engine: aiEngine, send: (req, onText, onStatus) => platform.ai.send(req, onText, onStatus), memory: () => aiMemory.text(), system: aiSystem, tools: aiTools, sceneText: aiSceneTextPinned, model: () => pref('aiModel'), effort: aiEffortLevel, routine: aiRoutine, check: aiCheckPinned, finalLook: true }));
 /* ---- the connector: another AI app on this computer (the Claude desktop app) builds here with the same engine, on the person's own
    plan (src/ai/connector.js; the desktop side is electron/connector.cjs). A turn of it holds its shot as an answer does: aiAns names the
    connector as the "agent" (busy, stop()), so aiOnShot, aiInterrupt and every wait for an answer treat it the same. ---- */
@@ -13984,10 +14081,10 @@ const aiLinkMake = (o = {}) => {
   return link;
 };
 const aiLink = aiLinkMake();
-/* the chat popup (src/assistant-ui.js): only where the feature is on (desktop now, Pro later); the launcher sits left of Video | Still */
+/* the chat popup (src/assistant-ui.js): only where the feature is on (desktop and web now, Pro later); the launcher sits left of Video | Still */
 const assistant = hasFeature('assistant') ? createAssistantUI({
   agent: aiAgent, ai: platform.ai, undo, historyAt: () => histId[hi], openSettings: () => openSettings('ai'), toast,
-  memory: aiMemory, confirm: (title, text, ok) => new Promise(res => confirmBox(title, text, () => res(true), ok)),
+  memory: aiMemory, whereSaved, confirm: (title, text, ok) => new Promise(res => confirmBox(title, text, () => res(true), ok)),
   models: AI_MODELS, getModel: () => pref('aiModel'), setModel: v => { if (AI_MODELS.some(m => m.id === v)) setPref('aiModel', v); },
   reference: list => { aiChatPhotos = aiPhotoList(list); },
   play: () => { if (isStill() || exporting) return; setTime(0); if (!playing) $('#bPlay').click(); },
@@ -14000,6 +14097,13 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
     open: name => platform.connector.open(name), watch: fn => { aiLinkWatch.add(fn); }, busy: () => aiLink.busy, client: () => aiLinkClient },
 }) : null;
 if (assistant) { $('#bAdv').before(assistant.launcher); aiMemory.load(); }
+platform.ai.onChange(what => {
+  if (what === 'memory') { aiMemory.load(); return; }
+  if (what === 'gone' && aiAgent.busy) aiAgent.stop('nokey'); /* also between two requests, while its steps run: no further step runs. (Another app's turn, the connector, needs no key) */
+  if (assistant) assistant.keyChanged();
+  const typing = $('#mSettings input[aria-label="Anthropic API key"]');
+  if (aiKeyFill && !$('#mSettings').classList.contains('hidden') && !(typing && typing.value)) aiKeyFill(); /* a key being pasted here is never wiped */
+});
 /* synchronous, before the swap: a reply still on its way runs no tools, and what the answer built so far becomes a step of the project it was built in */
 aiInterrupt = () => { aiLookGen++; aiPreviewSet(null); const a = aiAns && aiAns.agent.busy ? aiAns.agent : aiAgent; if (!a.busy) return; a.stop(); platform.ai.cancel(); aiEngine.finish(); };
 
@@ -14049,7 +14153,7 @@ async function recentRows() {
   const rq = await recentTx('readonly', st => st.getAll());
   return rq && Array.isArray(rq.result) ? rq.result.filter(r => r && typeof r === 'object') : null;
 }
-const clearRecents = () => recentTx('readwrite', st => { st.clear(); return true; });
+const clearRecents = async () => { const r = await recentTx('readwrite', st => { st.clear(); return true; }); syncRecentMenu([]); if (platform.kind === 'web') await keepRowLink(); return r; };
 /* a small picture of the shot at the playhead (a data: URL: no blob: URLs on claude.ai) */
 function recentThumb() {
   try {
@@ -14089,6 +14193,7 @@ async function writeRecentNow() {
   const big = text === null || text.length > RECENT_MAX_TEXT; /* too big for a list of copies */
   /* file: the file it was last opened from or saved to ("Saved file" on its card; desktop: opening the card links to it again), dirty: unsaved changes */
   const fname = platform.currentName(), file = fname ? { name: fname, ...(linkedFile() ? { path: platform.currentPath(), mtime: platform.currentMtime() } : {}) } : null;
+  const link = file ? linkRec(platform.currentHandle()) : null; if (link) { file.link = link.id; file.mtime = platform.currentMtime(); } /* web: the file Save writes to, kept beside the list (keepRowLink) */
   if (big && !(platform.kind === 'desktop' && file && file.path)) return false; /* (no copy and no file to open: nothing to list) */
   /* copy: false, a row with no copy of the project (too big): it opens its file from disk */
   const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
@@ -14105,8 +14210,19 @@ async function writeRecentNow() {
     if (!ok && !recentFull) toast('Recent projects has run out of room, so it couldn\u2019t keep this project. ' + (platform.isDirty() ? 'Use Save to keep your work.' : 'Your saved file is not affected.'), 7000, 'bad');
     recentFull = !ok;
   } else if (ok) recentFull = false;
-  if (ok) syncRecentMenu(null, row);
+  if (ok) { syncRecentMenu(null, row); if (platform.kind === 'web') keepRowLink(row.id, link); }
   return !!ok;
+}
+/* web: a recent project's file, under ROW_LINK + its id (not in the row: a file the browser can't read back must not cost the list). The
+   ones whose project has left the list go at the same time */
+async function keepRowLink(id, link) {
+  const rq = await recentTx('readonly', st => st.getAllKeys()); if (!rq || !Array.isArray(rq.result)) return;
+  const live = new Set(rq.result.map(k => ROW_LINK + k));
+  await idbTx('readwrite', st => {
+    if (id != null && live.has(ROW_LINK + id)) putLink(st, ROW_LINK + id, link);
+    const k = st.getAllKeys(); k.onsuccess = () => { for (const x of k.result) if (String(x).startsWith(ROW_LINK) && !live.has(String(x))) st.delete(x); };
+    return true;
+  });
 }
 /* put the row, then delete everything beyond the newest `keepRecent`, reading only keys (never the projects) */
 const recentPut = row => recentTx('readwrite', st => {
@@ -14199,7 +14315,7 @@ const renameRow = (id, name, file) => recentTx('readwrite', st => {
   g.onsuccess = () => {
     const r = g.result; if (!r) return; let data = r.data;
     if (typeof data === 'string') try { const d = JSON.parse(data); d.state.meta = { id, ...(d.state.meta || {}), name }; data = JSON.stringify(d); } catch (e) { /* not one this version reads: only the list's name changes */ }
-    st.put({ ...r, name, ...(typeof data === 'string' ? { data } : {}), ...(file ? { file } : {}) });
+    st.put({ ...r, name, ...(typeof data === 'string' ? { data } : {}), ...(file ? { file } : {}), ...(r.file && r.file.link && r.name !== name ? { dirty: true } : {}) }); /* web: the file itself still has the old name in it */
   };
   return true;
 });
@@ -14296,6 +14412,7 @@ async function deleteProjectNow(j) {
   const open = () => j.r.id === recentId(); /* asked again: File > Open recent works behind the window */
   if (open()) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentForgot++; } /* a write of it still waiting writes nothing */
   if (!(await recentTx('readwrite', st => { st.delete(j.r.id); return true; }))) return (j.path ? 'The file is in the Recycle Bin, but the project' : 'The project') + " couldn't be taken off this list. Close ShotRef, open it again and try once more.";
+  if (platform.kind === 'web') keepRowLink(); /* and its file is forgotten (the file itself stays) */
   if (open()) { /* nothing of it stays on the screen, in undo or in the autosave */
     platform.setDirty(false); replaceProject(buildState(seedScene), {}, null, true, true); platform.setDirty(false); autosave(); flushAutosave();
     if (currentStep() !== 'build') goStep('build');
@@ -14329,7 +14446,9 @@ async function openRecentRow(r, readable, cur) {
   /* a saved file's copy opens linked to that file again (Save writes there only while the file is unchanged on disk, else asks where);
      a copy that never had a file counts as unsaved on the desktop, so Save asks where to put it */
   const f = recentFile(r), file = f ? { name: f.name, path: platform.kind === 'desktop' && typeof f.path === 'string' && !unread ? f.path : undefined, mtime: typeof f.mtime === 'number' ? f.mtime : undefined } : undefined;
-  loadProjectText(r.data, file, false, platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false));
+  /* web: Save writes to that file again where the browser still has it (and only while the file is as it was, writeHandle) */
+  const handle = file && !file.path ? await readLink(ROW_LINK + r.id, f.link) : null; if (handle) file.handle = handle;
+  loadProjectText(r.data, file, false, handle ? r.dirty !== false : platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false));
 }
 /* File > Open recent on the desktop: the same list as the Recent projects window, newest first (names only). rows: the whole list as
    read; put: the one row just written. The names are kept here, so a write doesn't read every stored project back */
@@ -14494,10 +14613,11 @@ function wire() {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
     if (hasFiles(e)) { stopLooking(); endModes(); } /* it lands on the live set, which then shows */
-    for (const f of e.dataTransfer.files) {
+    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer); /* before any await */
+    for (const [i, f] of files.entries()) {
       if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f);
       else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f); else await importImage(f); }
-      else if (/\.(json|shotref)$/i.test(f.name)) loadProjectText(await readFile(f, 'text'), { name: f.name });
+      else if (/\.(json|shotref)$/i.test(f.name)) { const text = await readFile(f, 'text'), handle = await handles[i]; loadProjectText(text, { name: f.name, ...(handle ? { handle, mtime: f.lastModified } : {}) }); }
     }
   });
   // modals
@@ -15020,7 +15140,7 @@ async function boot() {
     try { const d = normalizeProject(JSON.parse(raw), projectDefaults()); state = d.state; assets = { ...d.assets }; restored = true;
       const rec = JSON.parse(raw); /* an autosave without the field (older build) counts as unsaved if it holds anything */
       wasDirty = typeof rec.dirty === 'boolean' ? rec.dirty : !!(state.objects.length || state.plate);
-      if (rec.file && typeof rec.file.path === 'string' && rec.file.path && typeof rec.file.name === 'string') restoredFile = rec.file; }
+      if (rec.file && typeof (platform.kind === 'web' ? rec.file.link : rec.file.path) === 'string' && (rec.file.path || rec.file.link) && typeof rec.file.name === 'string') restoredFile = rec.file; }
     catch (e) { broken = true; console.error('ShotRef: could not read the autosave', e); }
   }
   let embedded = false;
@@ -15047,7 +15167,7 @@ async function boot() {
     }
   }
   cleanTakes(); migrateAll(); pushHistory(); platform.setDirty(wasDirty); setSimple(simple); tracksAuto = anyKeys();
-  const bootDoc = platform.getDoc();
+  const bootDoc = platform.getDoc(), bootFile = platform.fileRev(); if (restored && restoredFile) bootLink = bootDoc;
   /* only now: queued menu / file events from the desktop shell must see the restored scene and its unsaved mark */
   wireAbout();
   platform.onMenu(onDesktopMenu);
@@ -15062,6 +15182,7 @@ async function boot() {
   requestAnimationFrame(frame);
   readMyTemplates(); readKeptModels().then(l => { if (l.length) buildAddPanel(); });
   let seen = false; try { seen = localStorage.getItem('shotref.seenHelp'); localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { }
+  if (platform.kind !== 'desktop') newsAfterUpdate(!!seen);
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
@@ -15071,7 +15192,9 @@ async function boot() {
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */
   try { for (const id of brokenAssetIds(localStorage.getItem(AUTOSAVE_KEY + '.broken'))) idb.keep.add(id); } catch (e) { }
   const want = restored ? [...usedAssetIds(state)].filter(id => !assets[id]) : [];
-  idbLoad(want).then(got => {
+  const linkBack = restoredFile ? readLink(LINK_KEY, restoredFile.link).catch(() => null) : Promise.resolve(null); /* web: read before any autosave replaces it */
+  idbLoad(want).then(async got => {
+    const back = await linkBack;
     const n = Object.keys(got).length;
     if (n) {
       /* a hands-on tour may be running: the files belong to the real scene it set aside, not to the practice stage */
@@ -15087,19 +15210,21 @@ async function boot() {
     const missing = want.length - n;
     /* still linked to its file (title, Ctrl+S writes there), once every photo and model is back: a scene missing one must never be saved
        over the file that still has it. Not if another project was opened meanwhile, or during the practice stage (its title is held). */
-    if (restored && restoredFile && platform.kind === 'desktop' && missing <= 0 && platform.getDoc() === bootDoc && !practicing) {
+    const same = platform.getDoc() === bootDoc && platform.fileRev() === bootFile; /* and not saved somewhere else meanwhile: that file stays */
+    if (restored && restoredFile && platform.kind === 'desktop' && missing <= 0 && same && !practicing) {
       const d = platform.isDirty(); platform.setCurrent(restoredFile.name, restoredFile.path, typeof restoredFile.mtime === 'number' ? restoredFile.mtime : null); platform.setDirty(d);
     }
+    if (restored && restoredFile && back && missing <= 0 && same && !practicing) { const d = platform.isDirty(); platform.setCurrent(restoredFile.name, null, restoredFile.mtime, back); platform.setDirty(d); } /* the web page: the same rules */
     if (missing > 0) toast(missing === 1 ? "1 photo or model couldn't be restored. Open your saved project file to get them back." : missing + " photos or models couldn't be restored. Open your saved project file to get them back.", 6000, 'bad');
-    else if (restored && platform.getDoc() === bootDoc && !launchFile) sayRestored(restoredFile, wasDirty); /* after the link to the file is back: "Opened Cafe meeting." (not when a file opened at launch is on screen instead) */
+    else if (restored && same && !launchFile) sayRestored(restoredFile, wasDirty); /* after the link to the file is back: "Opened Cafe meeting." (not when a file opened at launch is on screen instead) */
   }).catch(e => console.error('ShotRef: could not restore photos and models', e)).finally(() => {
-    autosaveReady = true; bootLoaded();
+    autosaveReady = true; bootLink = null; bootLoaded();
     if (autosaveWaiting) { autosaveWaiting = false; writeAutosave(); }
   });
   if (!pref('autosave')) clearAutosave(); /* off: an autosave left from before is not kept either */
   setTimeout(() => syncRecentMenu().catch(e => console.error('ShotRef: recent menu', e)), 1500); /* File > Open recent */
   window.addEventListener('storage', onTabMessage); tabSay('hello'); /* another ShotRef tab (A5) */
-  window.addEventListener('beforeunload', e => { if (leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
+  window.addEventListener('beforeunload', e => { if (!reloadAnyway && leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
   window.__shotref = { dofLens: { force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
@@ -15115,16 +15240,16 @@ async function boot() {
     original: (id, key) => { const src = paintSrc(getObj(id)), info = src && paintInfo(src), p = info && info.parts.find(q => q.key === key); if (!p || p.kind !== 't') return null; const ti = info.tex.get(p.mats[0]), d = ti.img.data; let r = 0, n = 0; for (let i = 0; i < ti.an.label.length; i++) if (ti.an.label[i] === p.k) { r += d[i * 4]; n++; } return Math.round(r / n); },
     hi: () => paintHi && { ...paintHi }, picking: () => paintPick, open: () => paintOpen && { ...paintOpen },
     partAt: (id, x, y) => { const o = getObj(id), rect = canvas.getBoundingClientRect(), rc = rayFromEvent({ clientX: rect.left + x, clientY: rect.top + y }); const p = o && rc ? paintPartAt(o, rc) : null; return p ? p.key : null; },
-  }, idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ decodeTexture, pictureSize, pruneModels, paintKnown: id => paintCache.has(modelReady.get(id)), drawnParts: id => { syncScene(); applyAll(T); scene.updateMatrixWorld(true); const out = []; const v = views.get(id); if (v) v.group.traverse(m => { if (!m.isMesh) return; if (m.skeleton) m.skeleton.update(); const b = new THREE.Box3(), q = new THREE.Vector3(); for (let i = 0; i < m.geometry.attributes.position.count; i++) b.expandByPoint(m.getVertexPosition(i, q).applyMatrix4(m.matrixWorld)); out.push([...b.min.toArray(), ...b.max.toArray()]); }); return out; }, /* tests: where each part is really drawn, bones included */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: AI_TOOLS, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
+  }, idbHold: ms => { idb.queue = idb.queue.then(() => new Promise(r => setTimeout(r, ms))); }, /* tests: storage writes wait this long */ decodeTexture, pictureSize, pruneModels, paintKnown: id => paintCache.has(modelReady.get(id)), drawnParts: id => { syncScene(); applyAll(T); scene.updateMatrixWorld(true); const out = []; const v = views.get(id); if (v) v.group.traverse(m => { if (!m.isMesh) return; if (m.skeleton) m.skeleton.update(); const b = new THREE.Box3(), q = new THREE.Vector3(); for (let i = 0; i < m.geometry.attributes.position.count; i++) b.expandByPoint(m.getVertexPosition(i, q).applyMatrix4(m.matrixWorld)); out.push([...b.min.toArray(), ...b.max.toArray()]); }); return out; }, /* tests: where each part is really drawn, bones included */ sizeOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(v.group); return [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map(x => Math.round(x * 100) / 100); }, /* tests: an item's size as drawn (m) */ edView: () => ({ p: edCam.position.toArray(), tg: edControls.target.toArray(), body: camBody.visible }), ai: { run: (n, i) => aiEngine.run(n, i), finish: last => aiEngine.finish(last), memory: aiMemory, sceneText: aiSceneText, scan: () => aiScanShot(), scanInfo: () => { const r = aiScanShot(); return { samples: r.samples, every: r.every, step: r.step, left: r.left, leftNotes: r.leftNotes, n: r.length }; }, stripTimes: aiStripTimes, previewing: () => (aiPreview ? aiPreview.name : null), renderCamPos: () => { prepRenderCam(T); return renderCam.position.toArray().map(v => Math.round(v * 100) / 100); }, kitLibrary, addKitToLibrary: id => addKitToLibrary(state.kits.find(k => k.id === id)), addKitItem: (id, at) => addKitItem((state.kits || []).concat(kitLibrary()).find(k => k.id === id), false, at), agent: () => aiAgent, ui: () => assistant, link: aiLink, linkWith: o => aiLinkMake(o), linkTools: () => linkTools(AI_TOOLS), linkGuide: () => linkGuide(aiSystem()), setReference: list => { aiChatPhotos = aiPhotoList(list); }, agentWith: (send, o = {}) => aiPinned(createAgent({ engine: o.run ? Object.assign(Object.create(aiEngine), { run: o.run }) : aiEngine, send, system: aiSystem, tools: aiTools, sceneText: aiSceneTextPinned, stepSlow: o.stepSlow, stepLimit: o.stepLimit, budget: o.budget, memory: () => aiMemory.text(), routine: o.prefs ? aiRoutine : o.routine, model: o.model ? () => o.model : undefined, effort: o.prefs ? aiEffortLevel : o.effort ? () => o.effort : undefined, check: o.check === false ? null : o.check || aiCheckPinned, finalLook: !!o.finalLook })), /* the solvers' tests: where a person's eyes, the top of their head and their feet land in the shot camera's frame at 0 s (% from the top-left), and the horizon */
     marksOf: ids => { const keep = T; T = 0; syncScene(); applyAll(0); try { const c = evalCam(0), cam = aiCamOf(c, arOf(state.settings.aspect)), pc = v => { const q = v.clone().project(cam); return [r4((q.x + 1) * 50), r4((1 - q.y) * 50)]; };
       const d = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize().multiplyScalar(1e5).add(new THREE.Vector3().fromArray(c.p));
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },
-    stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings: () => openSettings('ai'),
+    clearKey: () => platform.ai.clearKey(), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings: () => openSettings('ai'),
     /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
     takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, dofKit.has(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
-    setFps, headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, keptModels: () => keptModels.map(m => ({ ...m })), recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
+    setFps, headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, saveProject, clearRecents, parityProblems, openAbout, checkQuietly: () => platform.updates.quietly(), docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, keptModels: () => keptModels.map(m => ({ ...m })), recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },

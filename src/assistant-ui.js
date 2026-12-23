@@ -1,8 +1,8 @@
-/* The AI assistant's chat popup (desktop; behind hasFeature('assistant'), so a Pro switch turns the whole thing off).
+/* The AI assistant's chat popup (desktop and web; behind hasFeature('assistant'), so a Pro switch turns the whole thing off).
  * Design (approved by Ali, 5 Dec 2026): docs/superpowers/specs/2026-12-05-ai-chat-popup-design.md.
  *
- *   const ui = createAssistantUI(host)   ->  { launcher, el, toggle(), open(), hide(), isOpen(), tick() }
- *   host: agent (src/ai/agent.js), ai (platform.ai: status, setKey, cancel, open), undo(), historyAt() (a token of the newest undo step),
+ *   const ui = createAssistantUI(host)   ->  { launcher, el, toggle(), open(), hide(), isOpen(), tick(), keyChanged() }
+ *   host: agent (src/ai/agent.js), ai (platform.ai: status, setKey, cancel, open), whereSaved() ("on this computer" or "in this browser"), undo(), historyAt() (a token of the newest undo step),
  *         contextLine() ("Car chase · Shot 1"), projectKey() (changes when another project opens), blocked() (tour, practice, export,
  *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind), models ([{ id, name, note }]), getModel(), setModel(id),
  *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame), play(),
@@ -14,6 +14,7 @@
  * A final line "Choices: A | B | C" in the assistant's reply becomes tap-to-answer buttons (the system prompt asks for it).
  */
 import DUO_PIC from './assets/claude-duo.webp';
+import { keyKeeping } from './ai/key-field.js';
 const SVG = {
   chat: 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z',
   tick: 'M3 8.5l3 3 7-7',
@@ -264,14 +265,15 @@ export function createAssistantUI(host) {
   function showSetup(st) {
     view = 'setup'; bare();
     const inp = el('input.aiKey', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'sk-ant-…', id: 'aiKeyIn' });
-    const msg = el('p.aiNote', { role: 'status' });
+    const msg = el('p.aiNote', { role: 'status' }), keep = keyKeeping(st, 'aiNote', () => { save.textContent = keep.save(); });
     const save = el('button.aiPrimary', { type: 'button', on: { click: async () => {
       if (!inp.value.trim()) { msg.textContent = 'Paste your key first.'; inp.focus(); return; }
-      save.disabled = true; msg.textContent = 'Checking the key…';
-      const r = await ai.setKey(inp.value); save.disabled = false;
-      if (r && r.ok) { inp.value = ''; host.toast('API key saved. The assistant is ready.', 3500, 'ok'); view = null; await setView(); box.focus(); }
-      else msg.textContent = (r && r.error) || 'Could not save the key.';
-    } } }, 'Save key');
+      const wait = on => { save.disabled = inp.disabled = on; keep.lock(on); }; /* what is being checked can't change under it */
+      wait(true); msg.textContent = 'Checking the key…';
+      const r = await ai.setKey(inp.value, keep.opts()); wait(false);
+      if (r && r.ok) { inp.value = ''; host.toast(keep.saved(), 3500, 'ok'); view = null; await setView(); box.focus(); }
+      else { msg.textContent = (r && r.error) || keep.failed(); if (open && inp.isConnected && document.activeElement === document.body) inp.focus(); }
+    } } }, keep.save());
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') save.click(); });
     /* what it does, an example, the three steps, what it costs (wording approved by Ali, 2026-12-09, UX 1.13 item 25) */
     body.replaceChildren(el('div.aiEmpty.aiSetup', null,
@@ -280,9 +282,9 @@ export function createAssistantUI(host) {
       el('h4', { text: 'Before you start' }),
       el('ol.aiSteps', null, el('li', { text: 'Create an Anthropic account.' }), el('li', { text: 'Add some credit to it.' }), el('li', { text: 'Create a key and paste it below.' })),
       el('p.aiCostLine', { text: 'Anthropic bills you for each request: about $1 for a typical one on the default model, less for small changes.' }),
-      el('label', { for: 'aiKeyIn', text: 'API key' }), inp,
+      el('label', { for: 'aiKeyIn', text: 'API key' }), inp, keep.tick ? keep.el : null,
       el('div.aiBtns', null, save, link('account')), msg,
-      el('p.aiNote', { text: st && st.canStore === false ? 'This computer can\'t store the key safely, so ShotRef won\'t keep it.' : 'Your key stays on this computer.' }),
+      keep.tick ? null : keep.el,
       conn ? el('div.aiBtns', null, backBtn(() => showWays(st))) : null));
     if (open) setTimeout(() => inp.focus(), 0);
   }
@@ -341,14 +343,14 @@ export function createAssistantUI(host) {
     const on = M.on();
     const sw = el('input', { type: 'checkbox', id: 'aiMemOn', checked: on, on: { change: () => M.setOn(sw.checked), keydown: e => e.stopPropagation() } }); /* Space is the switch's, never Play */
     const forget = el('button.aiLink.aiForget', { type: 'button', on: { click: async () => {
-      if (await host.confirm('Forget everything?', 'This removes every note about you on this computer and every note for this project. It can\'t be undone. A chat that already saw them keeps them until you start a new chat.', 'Forget everything')) M.clear();
+      if (await host.confirm('Forget everything?', 'This removes every note about you ' + host.whereSaved() + ' and every note for this project. It can\'t be undone. A chat that already saw them keeps them until you start a new chat.', 'Forget everything')) M.clear();
     } } }, 'Forget everything');
     const any = M.list('person').length || M.list('project').length;
     body.replaceChildren(el('div.aiMem' + (on ? '' : '.off'), null,
       el('label.aiMemSw', { for: 'aiMemOn' }, el('span', { text: 'Remember between chats' }), sw),
-      M.damaged && M.damaged() ? el('p.aiNote.aiBad', { role: 'status', text: M.damaged() === 'locked' ? 'Your notes about you couldn\'t be read, so memory is off until ShotRef starts again.' : 'Your notes about you couldn\'t be read, so memory was turned off. The old file was kept beside the new one.' }) : null,
+      M.damaged && M.damaged() ? el('p.aiNote.aiBad', { role: 'status', text: M.damaged() === 'locked' ? 'Your notes about you couldn\'t be read, so memory is off until ShotRef starts again.' : 'Your notes about you couldn\'t be read, so memory was turned off. The old notes were kept beside the new ones.' }) : null,
       on ? null : el('p.aiNote', { text: 'Off: the assistant doesn\'t read these notes or keep new ones. A chat that already saw them keeps them until you start a new chat.' }),
-      memSection('person', 'About you', 'on this computer', 'Nothing yet. Tell the assistant how you like to work, or add a note here.'),
+      memSection('person', 'About you', host.whereSaved(), 'Nothing yet. Tell the assistant how you like to work, or add a note here.'),
       memSection('project', 'This project', 'saved in the file', 'Nothing yet. Notes about this project travel with its file.'),
       any ? forget : null));
     for (const i of body.querySelectorAll('.aiMemIn[data-about]')) { const v = typed[i.getAttribute('data-about')]; if (v) i.value = v; }
@@ -519,7 +521,7 @@ export function createAssistantUI(host) {
     inflight: ['ShotRef is still finishing your last message', 'Wait a moment, then try again.'],
     budget: ['Paused to keep the cost down', ''],
     toolong: ['That reply ran too long', 'One reply went on for over 12 minutes, so I stopped it. Try a smaller step, or try again.'],
-    nolink: ['The assistant lost its connection', 'ShotRef heard nothing back for 4 minutes, so it stopped waiting. Try again; if it keeps happening, restart ShotRef.'],
+    nolink: ['The assistant lost its connection', 'ShotRef heard nothing back for 4 minutes, so it stopped waiting. Try again; if it keeps happening, close ShotRef and open it again.'],
   };
   /* again: send it again (or carry on from where it stopped); carry: "Keep going" after the cost pause */
   function errorCard(res, again, carry) {
@@ -802,5 +804,7 @@ export function createAssistantUI(host) {
   }
   setInterval(tick, 500);
 
-  return { launcher, el: pop, toggle, open: show, hide, isOpen: () => open, tick, send, showLink };
+  /* another tab removed or added the key: the setup or the chat, whichever is true now (an answer under way ends by itself first) */
+  const keyChanged = () => { if (open && !agent.busy && view !== 'link') setView(); };
+  return { launcher, el: pop, toggle, open: show, hide, isOpen: () => open, tick, send, showLink, keyChanged };
 }

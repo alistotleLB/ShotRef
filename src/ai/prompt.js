@@ -65,3 +65,7 @@ How to reply
   Choices: Towards the camera | Across the frame
   Keep each choice to a few words; a tap sends only that answer. So ask one question with Choices per reply; for anything else, pick a sensible default and say which ("8 seconds unless you want longer"). After you build something, you can offer one or two next steps the same way (for example "Suggest 3 angles").
 - When the person asks for angles or other ways to cover the shot, use suggest_angles (3 unless they say otherwise): really different, each composed by the rules above, at the moment that best shows the action. Don't add them as shots yourself: the person adds the one they want.`;
+
+/* the same instructions where Find a model isn't there (see toolsFor in tools.js) */
+const FIND_WORDS = ', or find_model (a real horse, plane...), else make_model';
+export const systemFor = ({ models }) => (models ? AI_SYSTEM : AI_SYSTEM.replace(FIND_WORDS, ', else make_model'));

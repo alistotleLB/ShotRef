@@ -6,7 +6,7 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 
 - `npm install` once (`npm ci` for a clean install that matches `package-lock.json` exactly), then `npm run build`. The output is `dist/ShotRef.html`, one self-contained file.
 - `npm run build:debug` writes `dist/ShotRef.debug.html`: not minified, with readable names in errors. Use it when a stack trace is unreadable.
-- The app must stay a **single offline HTML file**: no external requests, CDNs or fonts.
+- The app must stay a **single HTML file** that works offline: no CDNs or fonts. The page makes two kinds of requests only: the web assistant to Anthropic (`src/ai/web-link.js`) and the hosted page's own `version.json`; the security policy at the top of `src/platform.js` refuses every other one, and any script added later.
 - `build.mjs` puts `samples/street-chase.shotref` into the page as `__DEMO__` (a JSON value, about 84 KB) for the car chase demo; the build stops with a plain message if that file is missing or is not a project file.
 - Check changes in Chrome or Edge.
 - Desktop app (Windows, Electron, `electron/main.cjs` + `preload.cjs`, loads the same `dist/ShotRef.html`): `npm run desktop` builds the page and starts it; `npm run dist:win` writes `release/ShotRef-Setup-<ver>.exe` and `ShotRef-<ver>-portable.exe` (unsigned). If `electron` has no `dist` folder after `npm install`, run `node node_modules/electron/install.js`.
@@ -17,6 +17,9 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 - **Desktop message boxes:** never call `dialog.showMessageBox`; use `popup.show(parent, opts)` from `electron/popup.cjs` (ShotRef's own box, no alert sound). Tests stub `global.__shotrefPopup.show`. The native Save and Open file pickers stay.
 - **Desktop differences:** the page hides `#bFile` (the Windows File and Help menus do that work) and user-facing "in this browser" goes through `whereSaved()` ("on this computer" on the desktop). Window memory, menus and What's new: docs/ARCHITECTURE.md, Desktop app.
 - **mp4-muxer** is deprecated: it's superseded by Mediabunny upstream. It works and is bundled; don't upgrade or swap it without testing exports.
+
+- **Web page** (https://alistotlelb.github.io/ShotRef/, branch `gh-pages`): the released `ShotRef.html`, put there by `npm run publish:web` (part of `publish:win`). Never push an unreleased build there.
+- **One change, every version:** the page is the same code everywhere. Anything that needs the desktop's main process also gets a web version in `src/platform.js`, or a line in `WHERE` (`src/features.js`) saying why not; the checks "every version" fail until then. Code both sides need lives in `electron/ai-core.cjs` and `electron/notes.cjs` (no Electron, no Node).
 
 ## Testing
 
@@ -40,9 +43,9 @@ ShotRef is a "very dumbed-down Blender" for **blocking and camera moves only**. 
 - `test/desktop.cjs` opens real, visible ShotRef windows **behind all of Ali's windows, without taking focus** (`SHOTREF_TEST_BEHIND=1`, set by the test; Ali, 2026-12-16), so he can keep working. `electron/quiet.cjs` (ignored in a packaged build) shows each window see-through and inactive, sends it to the back with `~/.claude/bin/send-to-back.ps1`, then makes it opaque; occlusion tracking and background throttling are off so covered windows keep drawing; modal message boxes are unfocusable (they ignore `showInactive`). Any new raise or focus call in `electron/` goes through `quiet` (`quiet.show`, `quiet.focus`). To look at or click a test window, use the computer-use `app_*` tools, which work on covered windows. `SHOTREF_TEST_QUIET=1` set by hand hides the windows instead; it's optional.
 - Ask the owner before adding another test framework.
 
-## Where it runs: two environments, keep both working
+## Where it runs: keep all of them working
 
-1. **Offline file**, opened from disk in Chrome or Edge.
+1. **Offline file**, opened from disk in Chrome or Edge, and the same file **hosted** as the web page. `kind` is `web` for both; `platform.hosted` tells them apart (key storage, update check).
 2. **Published artifact on claude.ai**, inside a sandboxed iframe with a strict content security policy:
    - **No `blob:` URLs** for images or fetch. Images use `data:` URLs or decode from bytes with `createImageBitmap`. See `decodeToCanvas()` and the GLB `embeddedTexturePlugin`. This rule caused a real bug before: location photos showed nothing on claude.ai.
    - **No network** of any kind.
@@ -62,7 +65,7 @@ Files:
 - `src/main.js`: the app. The comment block at the top lists every shared module-level `let` and what changes it.
 - `src/project.js`: pure. `normalizeProject(raw, defaults)` is the **only loader** for project files and autosaves (checks, repairs, fills in). `describeChange()` names an undo step. `FORMAT_VERSION` is 2.
 - `src/platform.js`: where the app runs (`web`, `claude`, `desktop`) and the file and unsaved state: `platform.kind`, `setCurrent`, `setDirty`, `saveBlob`, `pickFile`.
-- `src/templates.js` (the finished shots behind the box's Templates button; a new one is a row and a case), `src/kits.js` (custom model recipes), `src/features.js` (`hasFeature`: the one gate for the AI assistant, later Pro), `src/ai/` (the assistant: `tools.js`, `engine.js`, `agent.js`, `prompt.js`, `models.js` the model list; its API key and requests live only in `electron/ai.cjs`, the page never touches the network), `src/assistant-ui.js` (its chat popup, desktop only).
+- `src/templates.js` (the finished shots behind the box's Templates button; a new one is a row and a case), `src/kits.js` (custom model recipes), `src/features.js` (`hasFeature`: the one gate for the AI assistant, later Pro), `src/ai/` (the assistant: `tools.js`, `engine.js`, `agent.js`, `prompt.js`, `models.js` the model list; its requests go through `electron/ai-core.cjs`, driven by `electron/ai.cjs` on the desktop, where the page never sees the key, and by `src/ai/web-link.js` on the web), `src/web-updates.js` (the web page's update check), `src/assistant-ui.js` (its chat popup, desktop and web).
 - `src/paint.js` (part colours of imported models), `src/keys.js` (keyframe maths), `src/gait.js` (walk and run), `src/board.js` (getting into and out of vehicles), `src/motion.js` (Natural motion, operator lag, dashcam ride), `src/follow.js` (build views following the camera in play), `src/sky.js` (clouds and sky dome), `src/dof.js` (depth of field: lens maths, the live two-layer pass, the exact lens for exports), `src/tour.js` (tour engine), `src/tour-copy.js` (every tour word; change wording there only). All but `tour-copy.js` are pure or import-free.
 - **Model part colours** (`opts.paint`, src/paint.js): each copy of a model draws with its own material clones and a painted texture with its own `THREE.Source`; anything that removes a view calls `dropPaint(v)`. Details: docs/ARCHITECTURE.md, Part colours.
 
