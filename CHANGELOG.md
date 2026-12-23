@@ -2,7 +2,9 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased
+## 1.17.0 (2026-12-24)
+
+What's new: A simpler Simple mode; Newer AI models; General performance and stability improvements.
 
 ### Opus 5.6 and Sonnet 5.6 (2026-12-23)
 - The assistant uses Opus 5.6 (the default) and Sonnet 5.6, at the same prices as the 5.5 models. A saved choice of Sonnet stays Sonnet.

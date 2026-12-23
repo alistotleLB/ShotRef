@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.17.0",
+    "items": [
+      "A simpler Simple mode: fewer controls to read; the Advanced switch in the top bar shows the rest.",
+      "Newer AI models: the assistant now uses Opus 5.6 and Sonnet 5.6, at the same prices.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.16.0",
     "items": [
       "What do you want to do?: click what should happen, watch it acted out, then press Do it.",
