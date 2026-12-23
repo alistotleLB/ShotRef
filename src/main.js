@@ -107,7 +107,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * moveAmt                        one-click move strength: propsCamera
  * peekRT, peekBuf, peekImg,      the hover preview's offscreen target, read-back pixels, example scene and pose stage (built once):
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
- * simple                         Simple/Advanced mode: setSimple (gear menu)
+ * simple                         Simple/Advanced mode: setSimple (the Advanced switch in the top bar)
  * tracksMode, tracksAuto          timeline tracks opened or closed by hand (null = tracksAuto: open if the project had keys when it opened; an edit never changes it): #bTracks, boot, replaceProject
  * keyBoxRun                       the Shift-drag box being drawn on the timeline, or null (one at a time; renderTimeline, a release or a lost pointer ends it): keyBoxOn, endKeyBox
  * keySel                          the keys picked on the timeline, [{id, t}] (id is an object id or 'camera'; never saved, never in undo): toggleKeySel, keyBoxOn, clearKeySel (showState, loadShot, setDuration, setStill, enterPractice, syncTracks, Esc, a lane press, a retime drag), removeSelectedKeys
@@ -3707,6 +3707,7 @@ let precise = null;
 const selKeyNow = () => (selected || '') + '|' + selIds.join(',');
 const preciseOk = () => !simple && view !== 'camera' && !!selected && (selected === 'camera' || (selected === 'target' && !subject()) || (!!getObj(selected) && !isMulti() && !getObj(selected).locked && !!views.get(selected) && views.get(selected).group.visible));
 const preciseOn = () => precise !== null && precise === selKeyNow() && preciseOk();
+const axesKeys = () => preciseOn() && !!getObj(selected); /* the camera and its aim point only slide: W, E and R keep their own meaning there */
 function setPrecise(on) { precise = on ? selKeyNow() : null; selBarKey = ''; updateGizmo(); requestRender(); }
 function updateGizmo() {
   gizmo.detach();
@@ -4994,14 +4995,10 @@ function peekShow(src, arg, btn) {
   const nt = $('.note', el); nt.textContent = s.note || ''; nt.style.display = s.note ? '' : 'none';
   el.style.display = 'block';
   const r = btn.getBoundingClientRect(), w = el.offsetWidth, hh = el.offsetHeight, G = 8;
-  if (btn.closest('#tlBar')) { /* the bottom bar: above the control, centred on it */
-    el.style.left = clamp(r.left + r.width / 2 - w / 2, G, Math.max(G, innerWidth - w - G)) + 'px';
-    el.style.top = clamp(r.top - hh - G, G, Math.max(G, innerHeight - hh - G)) + 'px';
-  } else { /* the right panel: to its left, level with the control */
-    const side = $('#right'), edge = side && side.offsetWidth ? side.getBoundingClientRect().left : r.left;
-    el.style.left = clamp(edge - w - G, G, Math.max(G, innerWidth - w - G)) + 'px';
-    el.style.top = clamp(r.top + r.height / 2 - hh / 2, G, Math.max(G, innerHeight - hh - G)) + 'px';
-  }
+  /* to the left of the right panel, level with the control */
+  const side = $('#right'), edge = side && side.offsetWidth ? side.getBoundingClientRect().left : r.left;
+  el.style.left = clamp(edge - w - G, G, Math.max(G, innerWidth - w - G)) + 'px';
+  el.style.top = clamp(r.top + r.height / 2 - hh / 2, G, Math.max(G, innerHeight - hh - G)) + 'px';
 }
 /* frees what the open source built (its close hook) */
 function peekRelease() {
@@ -5151,11 +5148,11 @@ function buildAddPanel() {
     h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + m.name + ' from My models', onclick: e => { e.stopPropagation(); removeKeptModel(m); } }, '×')); };
   if (lib.length || keptModels.length) area.append(h('div', { class: 'addcat' }, 'My models'), h('div', { class: 'addgrid' }, lib.map(k => kitTile(k, true)), keptModels.map(keptTile)));
   for (const cat of ['Props', 'Bikes', 'Shapes']) {
-    const fewer = cat === 'Shapes' && simple && !getPref('moreShapes', false);
+    const fewer = cat === 'Shapes' && !getPref('moreShapes', false);
     const list = fewer ? cats[cat].filter(k => SIMPLE_SHAPES.includes(k)) : cats[cat];
     const tip = k => k === 'car' ? 'Add a vehicle (a car, van, bus, truck…: pick its kind in its settings)' : 'Add ' + CATALOG[k].label.toLowerCase();
     const grid = h('div', { class: 'addgrid' }, list.map(k => dndTile(h('button', { class: 'tile', title: tip(k) + ': click, then click where it goes, or drag it onto the view', onclick: () => addObject(k, null, true) }, h('span', { html: svgI(k) }), CATALOG[k].tile || CATALOG[k].label), () => addObject(k, null, true))));
-    if (cat === 'Shapes' && simple) grid.append(h('button', { class: 'tile more', title: fewer ? 'Show every shape' : 'Show fewer shapes', onclick: () => { setPref('moreShapes', fewer); buildAddPanel(); } },
+    if (cat === 'Shapes') grid.append(h('button', { class: 'tile more', title: fewer ? 'Show every shape' : 'Show fewer shapes', onclick: () => { setPref('moreShapes', fewer); buildAddPanel(); } },
       h('span', { html: fewer ? '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>' }), fewer ? 'More shapes' : 'Fewer'));
     area.append(h('div', { class: 'addcat' }, cat), grid);
   }
@@ -5323,6 +5320,19 @@ function slider(label, get, set, { min = 0, max = 1, step = 0.01, fmt = v => v.t
   show(); live.push(show);
   return h('div', { class: wide ? 'row wide' : 'row' }, h('label', null, label), r, val);
 }
+/* Simple and Advanced (Ali, 2026-12-23): Simple keeps what most people need; Advanced adds the exact controls and never swaps or moves one.
+   An Advanced control goes through expert(): in Advanced it is always there; in Simple only while it changes the picture (`used()`), with a
+   button that puts it back (`undo`), so nothing set in Advanced, by the assistant or in someone else's file gets stuck out of sight.
+   `row` builds it. No `undo` where the control is its own way back (a tick, a set of choices). */
+function expert(used, row, undo = null, word = 'Reset') {
+  if (!simple) return row();
+  if (!used()) return null;
+  const r = row(); r.addEventListener('change', () => { if (!used()) propsDirty = true; }); /* put back by hand: the row goes */
+  if (!undo) return r;
+  const b = h('button', { class: 'quiet putback', 'data-role': 'put-back', onclick: () => { undo(); changed(true, true); } }, word);
+  if (r.querySelector('.vec')) { b.classList.remove('quiet'); return h('div', null, r, h('div', { class: 'btns' }, b)); } /* three boxes fill the line */
+  r.append(b); return r;
+}
 /* an item's size: a slider that multiplies (as far left as right doubles or halves the same), and a box for any exact size. The slider
    covers SIZE_LO to SIZE_HI with 1 in the middle; a typed size may go past its ends, where the knob waits */
 const SIZE_LO = 0.05, SIZE_HI = 20, BIGGEST = 250;
@@ -5424,15 +5434,21 @@ function check(label, get, set, title) {
 const sec = (title, ...kids) => h('div', { class: 'sec' }, h('h3', null, title), ...kids);
 
 function keySection(kind) {
-  const keys = kind === 'camera' ? state.camera.keys : getObj(kind).keys;
-  const here = keyIndexAt(keys, T) >= 0;
-  const line = h('div', { class: 'keyline' }, h('span', { class: 'kdia' }, here ? '◆' : '◇'),
-    keys.length ? `${keys.length} key${keys.length > 1 ? 's' : ''}` + (here ? ' · one here' : '') : 'No keys');
+  const keysNow = () => (kind === 'camera' ? state.camera : getObj(kind) || { keys: [] }).keys, keys = keysNow();
+  const dia = h('span', { class: 'kdia' }), words = h('span'), line = h('div', { class: 'keyline' }, dia, words);
+  /* these buttons act on the item this panel names, wherever the pointer has been (in split view the camera half takes the keyboard) */
+  const rm = h('button', { class: 'quiet', onclick: () => removeKeySel(kind) }, 'Remove key');
+  const show = () => { /* the playhead moves without a panel rebuild */
+    const ks = keysNow(), here = keyIndexAt(ks, T) >= 0;
+    putText(dia, here ? '◆' : '◇'); putText(words, ks.length ? `${ks.length} key${ks.length > 1 ? 's' : ''}` + (here ? ' · one here' : '') : 'No keys');
+    if (rm.disabled !== !here) rm.disabled = !here;
+  };
+  show(); live.push(show);
   const asec = sec('Animation', line,
     h('div', { class: 'btns' },
-      h('button', { onclick: addKeySel, title: 'K' }, '◆ Add key'),
-      h('button', { class: 'quiet', onclick: removeKeySel, disabled: !here }, 'Remove key'),
-      h('button', { class: 'quiet', onclick: () => { clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; delete o.opts.evenPace; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
+      h('button', { onclick: () => addKeySel(kind), title: 'K' }, '◆ Add key'),
+      rm,
+      h('button', { class: 'quiet', onclick: () => { if (kind !== 'camera' && getObj(kind).locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; } clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; delete o.opts.evenPace; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
     h('p', { class: 'note' }, keys.length ? 'Move the playhead, then change anything. A key is added for you at that time.' : 'Press ◆ Add key to start animating. Then move the playhead and change position. A second key is added for you.'));
   if (keys.length) asec.dataset.inuse = '1';
   return asec;
@@ -5508,14 +5524,14 @@ function propsScene(p) {
   /* the weather and light detail, folded behind one row (pref sceneMore) */
   const more = !!getPref('sceneMore', false);
   p.append(h('button', { class: 'morerow', 'data-role': 'scene-more', 'aria-expanded': String(more), onclick: () => { setPref('sceneMore', !more); propsDirty = true; requestRender(); } },
-    h('span', null, 'More: sky, clouds, ground and sun'), h('span', { class: 'chev', 'aria-hidden': 'true' }, more ? '▾' : '▸')));
+    h('span', null, 'More: sky, clouds, ground and sun', lookByHand().any ? h('i', { class: 'tdot', title: 'Something in here is set by hand' }) : null), h('span', { class: 'chev', 'aria-hidden': 'true' }, more ? '▾' : '▸')));
   if (!more) return;
-  p.append(skySection(!simple));
-  if (simple) {
-    p.append(sec('Ground', check('Show ground', () => s.groundOn, v => set('groundOn', v)), check('Grid in editor', () => s.gridOn, v => { set('gridOn', v); syncTopUI(); }),
-      h('p', { class: 'note' }, 'Sky colours and fog are in Advanced mode (gear menu, top right).')));
-  }
-  p.append(sunSection(!simple));
+  const by = lookByHand();
+  p.append(skySection());
+  p.append(sec('Ground', check('Show ground', () => s.groundOn, v => set('groundOn', v)),
+    expert(byHand('ground'), () => colorRow('Colour', () => s.groundColor, (v, c) => set('groundColor', v, c)), by.base && (() => { s.groundColor = by.base.groundColor; applyEnv(); })),
+    check('Grid in editor', () => s.gridOn, v => { set('gridOn', v); syncTopUI(); })));
+  p.append(sunSection());
 }
 /* ---- shot description and move detection (the camera view's top line, the Camera move card) ---- */
 /* "Medium shot · 50 mm · eye level": the size is worked out from the person nearest the middle of the frame */
@@ -5627,8 +5643,28 @@ function moveCard() {
       : (ends.s && ends.e ? 'Reframe at either end and press Set start or Set end again to change it.' : 'Frame the opening shot → Set start. Frame the closing shot → Set end.'))));
 }
 
-/* "Sky": how cloudy it is, what the clouds look like and how they drift. Advanced adds exact amounts and the sky, ground and fog colours */
-function skySection(adv) {
+/* what of the light and sky is set by hand: not what the scene look (or Time of day) gives. Simple shows only those of the Advanced controls.
+   A scene with its own look (env 'custom') has no base to go back to: the look tiles do that */
+function lookByHand() {
+  const s = state.settings, base = ENV[s.env] || null, c = cleanClouds(s.clouds), cloudy = nearestCover(c.cover) !== 'clear', D = CLOUDS_NEW;
+  const near = (a, b) => Math.abs(a - b) < 0.004, same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  const day = typeof s.tod === 'number' ? todSun(s.tod) : null, tod = day && near(day.el, s.sunEl) ? day : null; /* Time of day, while the sun still stands where it put it (a look chosen later moves it) */
+  const from = base ? [base] : Object.values(ENV); /* (a custom scene: any look's value counts as ready-made) */
+  const suns = tod ? [{ sunInt: tod.int, sunColor: tod.color }] : day ? [...from, { sunInt: day.int, sunColor: day.color }] : from;
+  const r = { base, sun: suns.length === 1 ? suns[0] : base, /* what strength and colour go back to */
+    sky: !from.some(e => same(e.sky, s.sky)), ground: !from.some(e => same(e.groundColor, s.groundColor)),
+    sunInt: !suns.some(e => near(e.sunInt, s.sunInt)), sunColor: !suns.some(e => same(e.sunColor, s.sunColor)),
+    depth: !from.some(e => near(e.ambInt, s.ambInt)), soft: s.shadows !== false && typeof s.shadowSoft === 'number' && !near(s.shadowSoft, 0.3),
+    fog: !!s.fog && Math.abs(s.fogDensity - DEFAULT_SETTINGS.fogDensity) > 0.0004,
+    look: cloudy && !from.some(e => e.clouds.look === c.look), drift: cloudy && c.drift !== D.drift, amount: !COVER.some(e => near(e[1], c.cover)), /* (3% too: it reads Clear, but it is drawn) */
+    seed: cloudy && c.seed !== D.seed, edges: cloudy && !near(c.soft, D.soft), wind: cloudy && c.drift !== 'still' && !isStill() && Math.abs(c.dir - D.dir) > 0.5 };
+  r.any = Object.values(r).some(v => v === true);
+  return r;
+}
+const byHand = k => () => lookByHand()[k];
+/* "Sky": how cloudy it is, and fog. Advanced adds the clouds' look, drift and exact amounts, the fog's thickness and the sky colour */
+function skySection() {
+  const by = lookByHand();
   const s = state.settings, cl = () => cleanClouds(s.clouds), cover = nearestCover(cl().cover) !== 'clear'; /* 3% reads Clear everywhere: chip, wording, rows, prompt */
   const setC = (patch, c = true) => { s.clouds = cleanClouds({ ...cl(), ...patch }); applyEnv(); changed(c, c); if (c) { propsDirty = false; renderProps(); } }; /* rows come and go, so the panel is rebuilt now, not a frame later */
   const set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
@@ -5642,27 +5678,26 @@ function skySection(adv) {
   return sec('Sky',
     h('div', { class: 'lbl', style: 'width:auto;margin:2px 0 6px' }, 'Clouds'),
     h('div', { class: 'pictiles skytiles' }, COVER.map(e => { const lab = e[0] === 'mostly' ? 'Cloudy' : e[0] === 'overcast' ? 'Full cover' : e[2]; return h('button', { class: nearest === e[0] ? 'on' : '', title: lab, 'aria-label': lab, onclick: () => setC({ cover: e[1] }) }, h('i', { class: 'csw tpic ' + e[0] }), h('span', null, lab)); })),
-    cover ? h('hr', { class: 'div', style: 'margin:0 0 8px' }) : null,
-    cover ? seg('Look', LOOKS, cl().look, k => setC({ look: k })) : null,
-    cover && !isStill() ? seg('Drift', DRIFTS, cl().drift, k => setC({ drift: k })) : null, /* Drift moves the clouds during a shot */
-    cover ? h('button', { class: 'shuffle', title: 'Try a different arrangement of clouds', onclick: () => {
+    cover && (!simple || by.look || by.drift || by.seed) ? h('hr', { class: 'div', style: 'margin:0 0 8px' }) : null,
+    cover ? expert(byHand('look'), () => seg('Look', LOOKS, cl().look, k => setC({ look: k }))) : null,
+    cover && !isStill() ? expert(byHand('drift'), () => seg('Drift', DRIFTS, cl().drift, k => setC({ drift: k }))) : null, /* Drift moves the clouds during a shot */
+    cover ? expert(byHand('seed'), () => h('div', { class: 'row' }, h('button', { class: 'shuffle', title: 'Try a different arrangement of clouds', onclick: () => {
       let n; do n = 1 + Math.floor(Math.random() * 9999); while (n === cl().seed); setC({ seed: n });
-    } }, shuffleIcon(), 'Shuffle clouds') : null,
+    } }, shuffleIcon(), 'Shuffle clouds')), () => { s.clouds = { ...cl(), seed: CLOUDS_NEW.seed }; applyEnv(); }) : null,
     h('div', { class: 'row' }, note),
-    adv ? slider('Amount', () => cl().cover, (v, c) => setC({ cover: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' }) : null,
-    adv && cover ? slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }) : null,
-    adv && cover && cl().drift !== 'still' && !isStill() ? slider('Wind', () => cl().dir, (v, c) => setC({ dir: v }, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '°' }) : null,
-    adv ? h('hr', { class: 'div' }) : null,
-    adv ? colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; set('sky', v, c); }) : null,
-    adv ? check('Show ground', () => s.groundOn, v => set('groundOn', v)) : null,
-    adv ? colorRow('Ground', () => s.groundColor, (v, c) => set('groundColor', v, c)) : null,
-    adv ? check('Grid in editor', () => s.gridOn, v => { set('gridOn', v); syncTopUI(); }) : null,
-    adv ? check('Fog / haze', () => s.fog, v => set('fog', v)) : null,
-    adv ? slider('Fog amount', () => s.fogDensity, (v, c) => set('fogDensity', v, c), { min: 0.002, max: 0.08, step: 0.001, fmt: v => v.toFixed(3) }) : null,
-    h('p', { class: 'note' }, isStill() ? 'Clouds also soften the sun.' : 'Clouds also soften the sun. Drift moves them during the shot; set Still for a frozen sky.'));
+    expert(byHand('amount'), () => slider('Amount', () => cl().cover, (v, c) => setC({ cover: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' })), /* (the pictures above are its way back) */
+    cover ? expert(byHand('edges'), () => slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }), () => { s.clouds = { ...cl(), soft: CLOUDS_NEW.soft }; applyEnv(); }) : null,
+    cover && cl().drift !== 'still' && !isStill() ? expert(byHand('wind'), () => slider('Wind', () => cl().dir, (v, c) => setC({ dir: v }, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '°' }), () => { s.clouds = { ...cl(), dir: CLOUDS_NEW.dir }; applyEnv(); }) : null,
+    h('hr', { class: 'div' }),
+    expert(byHand('sky'), () => colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; set('sky', v, c); }), by.base && (() => { s.sky = by.base.sky; applyEnv(); })),
+    check('Fog / haze', () => s.fog, v => { set('fog', v); propsDirty = true; }),
+    expert(byHand('fog'), () => slider('Fog amount', () => s.fogDensity, (v, c) => set('fogDensity', v, c), { min: 0.002, max: 0.08, step: 0.001, fmt: v => v.toFixed(3) }), () => { s.fogDensity = DEFAULT_SETTINGS.fogDensity; applyEnv(); }),
+    simple && !by.base ? h('p', { class: 'note keep' }, 'This scene has its own colours. A scene look above puts ready-made ones back.') : null,
+    h('p', { class: 'note' }, isStill() ? 'Clouds also soften the sun.' : 'Clouds also soften the sun.' + (simple ? '' : ' Drift moves them during the shot; set Still for a frozen sky.')));
 }
 /* "Sun & shadows": light the shot from a side, time of day, direction and height, shadows on or off, softness and depth */
-function sunSection(adv) {
+function sunSection() {
+  const by = lookByHand(), sun = by.sun;
   const s = state.settings, set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
   const note = h('span', { class: 'note', style: 'margin:0' }); live.push(() => putText(note, sunWording()));
   return sec('Sun & shadows',
@@ -5670,35 +5705,37 @@ function sunSection(adv) {
     tileRow(LIGHT_TILES.map(([k, l, full]) => ({ key: 'light:' + k, label: l, title: full + ': places the sun relative to where the camera looks', pick: () => lightFrom(k) }))),
     slider('Time of day', () => typeof s.tod === 'number' ? s.tod : 14, (v, c) => { const a = todSun(v); s.tod = v; s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; applyEnv(); changed(c); }, { min: 5, max: 20, step: 0.25, fmt: todLabel }),
     h('div', { class: 'row' }, note),
-    adv ? slider('Direction', () => s.sunAz, (v, c) => set('sunAz', v, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '\u00b0' }) : null,
-    adv ? slider('Height', () => s.sunEl, (v, c) => set('sunEl', v, c), { min: 2, max: 90, step: 1, fmt: v => v.toFixed(0) + '\u00b0' }) : null,
+    /* (direction and height: the pictures, Time of day and dragging the sun already set them in Simple) */
+    simple ? null : slider('Direction', () => s.sunAz, (v, c) => set('sunAz', v, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '\u00b0' }),
+    simple ? null : slider('Height', () => s.sunEl, (v, c) => set('sunEl', v, c), { min: 2, max: 90, step: 1, fmt: v => v.toFixed(0) + '\u00b0' }),
     check('Cast shadows', () => s.shadows !== false, v => { s.shadows = v; applyEnv(); changed(true, true); }),
-    adv && s.shadows !== false ? slider('Softness', () => typeof s.shadowSoft === 'number' ? s.shadowSoft : 0.3, (v, c) => set('shadowSoft', v, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.15 ? 'hard' : v < 0.5 ? 'medium' : 'soft' }) : null,
-    adv ? slider('Shadow depth', () => clamp(1 - (s.ambInt - 0.2) / 2.3, 0, 1), (v, c) => set('ambInt', r4(0.2 + (1 - v) * 2.3), c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.35 ? 'light' : v < 0.7 ? 'normal' : 'deep' }) : null,
-    adv ? slider('Sun strength', () => s.sunInt, (v, c) => set('sunInt', v, c), { min: 0, max: 5, step: 0.05 }) : null,
-    adv ? colorRow('Sun colour', () => s.sunColor, (v, c) => set('sunColor', v, c)) : null,
-    adv ? null : h('div', { class: 'note keep' }, 'Strength, softness and shadow depth: Advanced'),
+    s.shadows !== false ? expert(byHand('soft'), () => slider('Softness', () => typeof s.shadowSoft === 'number' ? s.shadowSoft : 0.3, (v, c) => set('shadowSoft', v, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.15 ? 'hard' : v < 0.5 ? 'medium' : 'soft' }), () => { s.shadowSoft = 0.3; applyEnv(); }) : null,
+    expert(byHand('depth'), () => slider('Shadow depth', () => clamp(1 - (s.ambInt - 0.2) / 2.3, 0, 1), (v, c) => set('ambInt', r4(0.2 + (1 - v) * 2.3), c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.35 ? 'light' : v < 0.7 ? 'normal' : 'deep' }), by.base && (() => { s.ambInt = by.base.ambInt; applyEnv(); })),
+    expert(byHand('sunInt'), () => slider('Sun strength', () => s.sunInt, (v, c) => set('sunInt', v, c), { min: 0, max: 5, step: 0.05 }), sun && (() => { s.sunInt = sun.sunInt; applyEnv(); })),
+    expert(byHand('sunColor'), () => colorRow('Sun colour', () => s.sunColor, (v, c) => set('sunColor', v, c)), sun && (() => { s.sunColor = sun.sunColor; applyEnv(); })),
+    simple ? h('div', { class: 'note keep' }, 'Exact direction, strength and softness: Advanced') : null,
     h('p', { class: 'note' }, 'Tip: drag the yellow sun in the editor or top view and watch the shadows move. Shadows follow the area the camera is looking at.'));
 }
 /* the panel for the Sun row (and the sun in the 3D view) */
 function propsSun(p) {
   const s = state.settings;
   p.append(sec('Sun', h('p', { class: 'note', style: 'margin:0' }, 'Drag the sun in the 3D view, or use the controls below. It lights the whole scene.')));
-  p.append(sunSection(!simple));
+  p.append(sunSection());
   p.append(h('div', { class: 'btns', style: 'margin:2px 0 8px' }, h('button', { 'data-role': 'to-scene', title: 'Environment presets, sky colours and clouds', onclick: () => { if (view === 'camera') setView(lastWorkView); setPref('sceneMore', true); select(null); } }, 'Sky and clouds: Scene panel')));
 }
 /* ---- the camera panel: Shot | Move | Lens ----
    One home per control: Aspect and the guides are above the picture in the camera view (#bAspect, #bGuides); Size and Render style are in the
    Export panel (behind Change); the location photo is on the Shot tab. A remembered tab from older builds (Photo, Output) opens Shot. */
 const CAM_TABS = [['shot', 'Shot'], ['move', 'Move'], ['lens', 'Lens']];
+const BLURS = [[1, 'Real lens'], [2, 'Soft'], [3, 'Cinematic'], [4.5, 'Dreamy']]; /* depth of field: blur strengths with a name */
 const GUIDES = [['thirds', 'Rule of thirds'], ['center', 'Centre cross'], ['safe', 'Safe areas'], ['none', 'None']];
+/* a tilted horizon anywhere in the shot, and the way back to level: every key, one undo step */
+const camPoses = () => state.camera.keys.length ? state.camera.keys : [state.camera.base];
+const camRolled = () => camPoses().some(k => Math.abs(k.roll || 0) > 0.05);
+function levelCamera() { for (const k of [state.camera.base, ...state.camera.keys]) k.roll = 0; }
 function propsCamera(p) {
   const c = state.camera, dof = ensureDof();
   /* no "Back to editor" here: 1 Build does that (UX 1.13) */
-  /* Advanced: Placement is the first section, above the tabs, so it shows on every tab */
-  if (!simple) p.append(sec('Placement',
-    vecRow('Position', () => camState.p, (v, cm) => writeCam({ p: v }, cm), { step: 0.02 }),
-    c.lookAtId ? null : vecRow('Aims at', () => camState.tg, (v, cm) => writeCam({ tg: v }, cm), { step: 0.02 })));
   p.append(sec('Shot camera', view === 'camera' ? null :
     h('div', { class: 'btns' },
       h('button', { onclick: () => navView('camera') }, 'Look through camera'),
@@ -5707,7 +5744,7 @@ function propsCamera(p) {
   /* Still mode has no Move tab: a remembered Move reads as Shot here, and the remembered choice itself is left alone */
   const still = isStill(), tabList = still ? CAM_TABS.filter(t => t[0] !== 'move') : CAM_TABS;
   const saved = getPref('camTab'), tab = saved === 'photo' || saved === 'output' ? 'shot' : tabList.some(t => t[0] === saved) ? saved : still ? 'shot' : 'move';
-  const inUse = { shot: !!state.plate, move: c.keys.length > 0, lens: !!dof.on };
+  const inUse = { shot: !!state.plate || (!!c.lookAtId && c.lag > 0), move: c.keys.length > 0, lens: !!dof.on || camRolled() || c.natural > 0 || c.shake > 0 };
   p.append(h('div', { class: 'tabs', role: 'tablist' }, tabList.map(([k, l]) =>
     h('button', { role: 'tab', 'aria-selected': String(tab === k), class: tab === k ? 'on' : '', onclick: () => { setPref('camTab', k); propsDirty = true; } }, l, inUse[k] ? h('i', { class: 'tdot' }) : null))));
   if (tab === 'shot') {
@@ -5724,9 +5761,9 @@ function propsCamera(p) {
       selectRow('Keep in frame', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
       c.lookAtId && !mountObj() && !still ? check('Move with them', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
       !c.lookAtId || still ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
-        : slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+        : expert(() => c.lag > 0, () => slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }), () => { c.lag = 0; }),
       h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
-      c.lookAtId && !onSpot() && !still ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
+      c.lookAtId && !onSpot() && !still && (!simple || c.lag > 0) ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
@@ -5768,34 +5805,40 @@ function propsCamera(p) {
     const fr = slider('Focal length', () => camState.f, (v, cm) => writeCam({ f: v }, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
     const lensSec = sec('Lens', fr,
       h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
-      simple ? null : slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }));
+      expert(() => camRolled(), () => slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }), levelCamera, 'Level'));
     lensSec.dataset.role = 'lens'; p.append(lensSec);
     const rider = onSpot() ? mountObj() : null; /* on a spot the rig is the movement: one line in view in place of Natural motion */
     if (!still) p.append(sec('Steadiness',
       rider ? h('p', { class: 'note keep' }, 'Mounted: the camera moves with ' + (rider.type === 'person' ? 'them' : isVehicle(rider) ? 'the ' + vehicleWord(rider) : 'it') + '.')
-        : slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
+        : expert(() => c.natural > 0, () => slider('Natural motion', () => c.natural || 0, (v, cm) => { c.natural = v; changed(cm); }, { min: 0, max: NATURAL_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }), () => { c.natural = 0; }),
       slider('Handheld', () => c.shake || 0, (v, cm) => { c.shake = v; changed(cm); }, { min: 0, max: 2, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }),
-      h('p', { class: 'note' }, rider ? 'Handheld: the slow sway of a camera on the shoulder.' : 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
+      h('p', { class: 'note' }, rider || (simple && !(c.natural > 0)) ? 'Handheld: the slow sway of a camera on the shoulder.' : 'Natural motion: the faint tremor and drift of a real camera rig. It grows as the camera moves faster. Handheld: the slow sway of a camera on the shoulder.')));
     const fstops = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
     p.append(sec('Depth of field',
       check('Blur background', () => dof.on, v => { dof.on = v; changed(true, true); }),
       dof.on ? h('div', null,
-        slider('Aperture', () => dof.fstop, (v, cm) => { dof.fstop = v; changed(cm); }, { min: 1, max: 22, step: 0.1, fmt: v => 'f/' + v.toFixed(1) }),
-        h('div', { class: 'chips' }, fstops.map(n => h('button', { class: Math.abs(dof.fstop - n) < 0.05 ? 'on' : '', onclick: () => { dof.fstop = n; changed(true, true); } }, 'f/' + n))),
-        slider('Strength', dofStrength, (v, cm) => { dof.strength = v; changed(cm); }, { min: 1, max: 4.5, step: 0.1, fmt: v => v.toFixed(1) + '×' }),
-        h('div', { class: 'chips' }, [[1, 'Real lens'], [2, 'Soft'], [3, 'Cinematic'], [4.5, 'Dreamy']].map(([n, l]) => h('button', { class: Math.abs(dofStrength() - n) < 0.05 ? 'on' : '', title: 'Blur strength ' + n + '×', onclick: () => { dof.strength = n; changed(true, true); } }, l))),
-        simple ? null : check('Anamorphic look (oval blur)', () => dof.anamorphic === true, v => { dof.anamorphic = v; changed(true, true); }),
-        selectRow('Focus', [['auto', 'Auto: on the subject / aim point'], ['manual', still ? 'Manual distance' : 'Manual distance (for focus pulls)']], () => dof.auto ? 'auto' : 'manual', v => {
+        expert(() => Math.abs(dof.fstop - 2.8) > 0.05, () => slider('Aperture', () => dof.fstop, (v, cm) => { dof.fstop = v; changed(cm); }, { min: 1, max: 22, step: 0.1, fmt: v => 'f/' + v.toFixed(1) }), () => { dof.fstop = 2.8; }),
+        simple ? null : h('div', { class: 'chips' }, fstops.map(n => h('button', { class: Math.abs(dof.fstop - n) < 0.05 ? 'on' : '', onclick: () => { dof.fstop = n; changed(true, true); } }, 'f/' + n))),
+        expert(() => !BLURS.some(([n]) => Math.abs(dofStrength() - n) < 0.05), () => slider('Strength', dofStrength, (v, cm) => { dof.strength = v; changed(cm); }, { min: 1, max: 4.5, step: 0.1, fmt: v => v.toFixed(1) + '×' })), /* (the four looks under it are its way back) */
+        h('div', { class: 'chips', 'data-role': 'blur-look' }, BLURS.map(([n, l]) => h('button', { class: Math.abs(dofStrength() - n) < 0.05 ? 'on' : '', title: 'Blur strength ' + n + '×', onclick: () => { dof.strength = n; changed(true, true); } }, l))),
+        expert(() => dof.anamorphic === true, () => check('Anamorphic look (oval blur)', () => dof.anamorphic === true, v => { dof.anamorphic = v; changed(true, true); })),
+        simple ? null : selectRow('Focus', [['auto', 'Auto: on the subject / aim point'], ['manual', still ? 'Manual distance' : 'Manual distance (for focus pulls)']], () => dof.auto ? 'auto' : 'manual', v => {
           prepRenderCam(T); const cur = focusDist(camState); dof.auto = v === 'auto';
-          if (!dof.auto) writeCam({ fd: cur }, true); else changed(true, true);
+          if (!dof.auto) { writeCam({ fd: cur }, true); propsDirty = true; } else changed(true, true);
         }),
-        dof.auto ? (() => { const sp = h('span', { class: 'note', style: 'margin:0' }); live.push(() => { sp.textContent = focusDist(camState).toFixed(2) + ' m (auto)'; }); return h('div', { class: 'row' }, h('label', null, 'Distance'), sp); })() : slider('Distance', () => camState.fd, (v, cm) => writeCam({ fd: v }, cm), { min: 0.2, max: 60, step: 0.05, fmt: v => v.toFixed(2) + ' m' }),
+        /* the distance: a slider in Advanced while it is set by hand, else what it is now; Simple says it only once a point was picked, with the way back */
+        !simple && !dof.auto ? slider('Distance', () => camState.fd, (v, cm) => writeCam({ fd: v }, cm), { min: 0.2, max: 60, step: 0.05, fmt: v => v.toFixed(2) + ' m' })
+          : simple && dof.auto ? null : (() => { const sp = h('span', { class: 'note grow', style: 'margin:0' }); live.push(() => { putText(sp, focusDist(camState).toFixed(2) + (dof.auto ? ' m (auto)' : ' m away')); }); return h('div', { class: 'row', 'data-role': 'focus-now' }, h('label', null, simple ? 'Focus' : 'Distance'), sp, simple ? h('button', { class: 'quiet putback', 'data-role': 'put-back', title: 'Keep the subject or aim point sharp', onclick: () => { dof.auto = true; changed(true, true); } }, 'Auto') : null); })(),
         h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: startFocusPick, title: 'Then click on anything in the camera view' }, 'Pick focus point')),
         still && !dof.auto ? null : h('p', { class: 'note' }, dof.auto
           ? (still ? 'Focus stays on the aim point or subject.' : 'Focus stays on the aim point or subject, even while it moves.')
-          : 'Set keys on the distance to rack focus between subjects.'),
-        h('p', { class: 'note' }, 'Lower f-numbers and longer lenses give more blur. Not used in the Depth and Normals styles.')) : h('p', { class: 'note' }, 'Simulates a real lens: focal length, f-stop and focus distance.')));
+          : simple ? 'Pick another point later in the shot to pull focus.' : 'Set keys on the distance to rack focus between subjects.'),
+        h('p', { class: 'note' }, (simple ? 'Longer lenses' : 'Lower f-numbers and longer lenses') + ' give more blur. Not used in the Depth and Normals styles.')) : h('p', { class: 'note' }, 'Blurs what is in front of and behind the subject, like a real lens.')));
   }
+  /* Advanced: the camera's numbers come last, on every tab, so the tabs stay where Simple has them */
+  if (!simple) p.append(sec('Placement',
+    vecRow('Position', () => camState.p, (v, cm) => writeCam({ p: v }, cm), { step: 0.02 }),
+    c.lookAtId ? null : vecRow('Aims at', () => camState.tg, (v, cm) => writeCam({ tg: v }, cm), { step: 0.02 })));
 }
 /* "Follow a person [Man 1 ▾]" under Static in Camera moves: the Shot tab's Keep in frame + Move with them in one click. Not while the
    camera is mounted (the mount wins) or with no person on the stage. followPick: the person the list shows while nobody is followed. */
@@ -5933,9 +5976,10 @@ function propsObject(p, o) {
   const who = o.type === 'person' ? 'walk ' : '';
   const moveKids = still ? [] : o.type === 'person' ? walkKids(o) : [
     h('div', { class: 'btns' }, h('button', { class: o.type === 'person' ? 'primary' : '', onclick: () => startPath(o.id), title: 'Click points on the floor; ' + (o.type === 'person' ? 'they walk' : 'it moves') + ' through them' }, h('span', { html: svgI('path'), class: 'bi' }), 'Draw ' + who + 'path')),
-    slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }),
-    check('Fit path to shot length', () => pathFit, v => { pathFit = v; }, 'Ignore the speed: arrive exactly on the last frame'),
-    h('p', { class: 'note' }, 'Starts at the playhead (' + snapT(T).toFixed(2) + ' s). Walking ≈ ' + pref('walkSpeed') + ' m/s, jogging ≈ 3 m/s.'),
+    ...travelRows(o, isVehicle(o) ? 'Drive' : 'Move'),
+    expert(() => paceByHand(o), () => slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }), () => { delete o.opts.pathSpeed; }),
+    expert(() => pathFit, () => check('Fit path to shot length', () => pathFit, v => { pathFit = v; propsDirty = true; }, 'Ignore the speed: arrive exactly on the last frame')),
+    h('p', { class: 'note' }, 'A new path starts at the playhead (' + snapT(T).toFixed(2) + ' s).' + (simple ? '' : ' Walking ≈ ' + pref('walkSpeed') + ' m/s, jogging ≈ 3 m/s.')),
   ];
   const marks = state.objects.filter(m => m.type === 'mark');
   if (still) { /* a walk to a mark takes time: not here */ }
@@ -5971,8 +6015,8 @@ function propsObject(p, o) {
       slider('Height', () => o.opts.height || 1.75, (v, cm) => { reseatSpot(o, () => { o.opts.height = v; }); rebuild(cm); }, { min: 0.8, max: 2.2, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
       colorRow('Top', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       colorRow('Trousers', () => o.opts.pants, (v, cm) => { o.opts.pants = v; rebuild(cm); }),
-      simple ? null : colorRow('Skin', () => o.opts.skin, (v, cm) => { o.opts.skin = v; rebuild(cm); }),
-      simple ? null : colorRow('Hair', () => o.opts.hair, (v, cm) => { o.opts.hair = v; rebuild(cm); })));
+      colorRow('Skin', () => o.opts.skin, (v, cm) => { o.opts.skin = v; rebuild(cm); }),
+      colorRow('Hair', () => o.opts.hair, (v, cm) => { o.opts.hair = v; rebuild(cm); })));
   } else if (o.type === 'image') {
     p.append(sec('Image card', check('Unlit (no shading, like a backdrop)', () => o.opts.unlit, v => { o.opts.unlit = v; rebuild(); })));
   } else if (o.type === 'kit') {
@@ -6001,23 +6045,20 @@ function propsObject(p, o) {
   const along = () => Math.abs(tr().s[2]) || 1;
   const roadRow = o.type === 'road' ? slider('Length', () => roadLen(o) * along(), (v, cm) => { o.opts.length = r4(clamp(v / along(), ROAD_MIN, ROAD_MAX)); rebuild(cm); }, { min: ROAD_MIN * along(), max: ROAD_MAX * along(), step: 1, fmt: v => Math.round(v) + ' m' }) : null; /* (the range it can build at this scale) */
   if (roadRow) roadRow.dataset.role = 'road-length';
-  /* Placement (simple) or Transform (Advanced) is always the panel's first section, above the name */
-  if (simple) {
-    p.insertBefore(sec('Placement',
-      slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
-      roadRow,
-      sizeRow(() => tr().s[0], setSize),
-      grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
-      floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools), head);
-  } else {
-    p.insertBefore(sec('Transform',
-      vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
-      vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }),
-      roadRow,
-      sizeRow(() => tr().s[0], setSize),
-      vecRow('Scale', () => tr().s, (v, cm) => setPart('s')(v.map(x => Math.max(0.01, x)), cm), { step: 0.01, min: 0.01 }),
-      floatChk, travelNote, tools), head);
-  }
+  /* a wall's length, height and thickness in metres (its scale along each side), in place of Size, which would change all three */
+  const side = (label, i, max, min = 0.5, step = 0.1) => { const unit = WALL_M[i]; return slider(label, () => Math.abs(tr().s[i]) * unit, (v, cm) => { const cur = clone(tr()); cur.s[i] = Math.max(0.01, v / unit) * (cur.s[i] < 0 ? -1 : 1); sizeTo(cur, cm); }, { min, max: Math.max(max, Math.ceil(Math.abs(tr().s[i]) * unit)), step, fmt: v => v.toFixed(step < 0.1 ? 2 : 1) + ' m' }); };
+  const wall = o.type === 'wall' ? [side('Length', 0, 40), side('Height', 1, 12)] : null;
+  /* Placement is always the panel's first section, above the name, and starts the same in both modes; Advanced adds the exact numbers under it */
+  p.insertBefore(sec('Placement',
+    slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
+    roadRow,
+    ...(wall || [sizeRow(() => tr().s[0], setSize)]),
+    grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
+    simple ? null : vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
+    wall ? expert(() => posesOf(o).some(k => Math.abs(Math.abs(k.s[2]) - 1) > 0.01), () => side('Thickness', 2, 1, 0.02, 0.01), () => { for (const k of [o.base, ...o.keys]) k.s[2] = 1; }) : null,
+    expert(() => isTilted(o), () => vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }), () => standUpright(o), 'Stand upright'),
+    wall ? null : expert(() => isStretched(o), () => vecRow('Scale', () => tr().s, (v, cm) => setPart('s')(v.map(x => Math.max(0.01, x)), cm), { step: 0.01, min: 0.01 }), () => evenShape(o), 'Undo the stretch'),
+    floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools), head);
   if (staticProp) p.append(moveSec);
   // ---- attach: ride with another item (people in a car, a cup on a tray)
   {
@@ -6032,6 +6073,24 @@ function propsObject(p, o) {
   }
   if (!still) p.append(keySection(o.id));
   const fine = creditFine(o); if (fine) p.append(fine);
+}
+/* leaning over, or longer one way than another, at any moment of the shot; and the ways back (every key, and the base pose) */
+const WALL_M = [4, 3, 0.2]; /* a wall as built, in metres: length, height, thickness (BUILD.wall) */
+const posesOf = o => o.keys.length ? o.keys : [o.base];
+const isTilted = o => posesOf(o).some((k, i, a) => new THREE.Vector3(0, 1, 0).applyQuaternion(eulerQ(k.r)).y < 0.99996 /* half a degree; (180, y, 180) is only a turn */
+  || Math.abs(k.r[0] - a[0].r[0]) > 0.5 || Math.abs(k.r[2] - a[0].r[2]) > 0.5); /* two upright keys written differently lean on the way from one to the other */
+/* blocks, buildings and the like are made to be longer or taller than built (the templates and the demo are full of them): that is their shape, not a stretch to undo */
+const ANY_SHAPE = ['building', 'house', 'road', 'rock', 'table'];
+const isStretched = o => (CATALOG[o.type] || {}).cat !== 'Shapes' && !ANY_SHAPE.includes(o.type) && posesOf(o).some(k => { const a = k.s.map(Math.abs); return Math.max(...a) > Math.min(...a) * 1.01; });
+function standUpright(o) {
+  let last = null;
+  for (const k of [o.base, ...o.keys]) {
+    const f = new THREE.Vector3(0, 0, 1).applyQuaternion(eulerQ(k.r)), y = Math.hypot(f.x, f.z) > 1e-3 ? Math.atan2(f.x, f.z) * R2D : k.r[1];
+    k.r = [0, r4(last === null ? y : unwrap(y, last)), 0]; last = k.r[1];
+  }
+}
+function evenShape(o) { /* (a camera on it stays on its spot) */
+  reseatSpot(o, () => { for (const k of [o.base, ...o.keys]) { const m = k.s.map(Math.abs).sort((a, b) => a - b)[1]; k.s = [m, m, m]; } });
 }
 /* "Frame with camera…" on a person: open the shot camera's Shot tab with this person picked */
 function frameWithCamera(o) {
@@ -6163,8 +6222,9 @@ function selKeysTarget() {
   if (selected === 'sun' || selected === 'export') return null;
   return selected || (view === 'camera' ? 'camera' : null);
 }
-function addKeySel() {
-  const id = selKeysTarget();
+/* the timeline's ◆ Key and Remove key: in split view the selected item (the camera with nothing selected), never the half the pointer happened to cross on its way there */
+function barKeysTarget() { return !splitOn() ? selKeysTarget() : selected === 'sun' || selected === 'export' ? null : !selected || selected === 'target' ? 'camera' : selected; }
+function addKeySel(id = selKeysTarget()) {
   if (!id) { toast('Select something first (or switch to Camera view to key the camera)', null, 'bad'); return; }
   if (id === 'camera') { const cur = clone(evalCamRaw(T)); setKey(state.camera.keys, T, cur); }
   else { const o = getObj(id); setKey(o.keys, T, clone(evalLocal(o, T))); } /* keys are stored relative to the parent */
@@ -6251,8 +6311,8 @@ function removeSelectedKeys() {
   if (!n) { if (kept) toast(LOCKED_KEYS, 4000, 'bad'); return; }
   changed(true, true); toast((n === 1 ? '1 key removed' : n + ' keys removed') + (kept ? '. Keys on locked items were kept.' : ''), null, 'ok');
 }
-function removeKeySel() {
-  const id = selKeysTarget(); if (!id) return;
+function removeKeySel(id = selKeysTarget()) {
+  if (!id) return;
   const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
   const i = keyIndexAt(keys, T);
   if (i < 0) { toast('No key at the playhead', null, 'bad'); return; }
@@ -6299,7 +6359,7 @@ function updateLabels() {
     if (el.classList.contains('sel') !== (selected === o.id)) { el.classList.toggle('sel', selected === o.id); el._w = 0; } /* the selected label is bolder, so wider */
     if (vis) todo.push({ el, x: (pt.x * 0.5 + 0.5) * w, y: (-pt.y * 0.5 + 0.5) * hh, sel: selected === o.id });
   }
-  /* two names that would overlap: the later one moves up by its own height + 2 px (at most 6 steps); the selected one stays put (F17) */
+  /* two names that would overlap: the later one moves up by its own height + 2 px (at most 6 steps); the selected one stays put (F17). The one pointed at keeps its place too: moved, another name would be under the pointer */
   const placed = [];
   todo.sort((a, b) => (b.sel ? 1 : 0) - (a.sel ? 1 : 0));
   for (const t of todo) {
@@ -6360,6 +6420,7 @@ function tickUI() {
     const on = anyKeys(), mr = $('#momentRange'); putStyle($('#stillMoment'), 'display', on ? '' : 'none');
     if (on) { const fr = String(frames() - 1), at = String(Math.round(T * state.settings.fps)); if (mr.max !== fr) mr.max = fr; if (mr.value !== at) mr.value = at; putText($('#momentTxt'), clockText(T, true)); } /* whole frames: a fractional step can stop one frame short of the end */
   }
+  { const id = barKeysTarget(), own = id === 'camera' ? state.camera : id && getObj(id), no = !own || keyIndexAt(own.keys, T) < 0, b = $('#bUnkey'); if (b.disabled !== no) b.disabled = no; }
   putText($('#tframe'), 'frame ' + (Math.round(T * state.settings.fps) + 1) + ' / ' + frames());
   for (const f of live) f();
   const hint = $('#hint');
@@ -6395,6 +6456,7 @@ function tickUI() {
     const more = askBoxOn() && vpEl.clientWidth < 600 ? '' : ' · Right-click: more'; /* the box sends this line to the top, beside the view buttons: less room there */
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || pathMode ? pathMode ? pathMode.ask ? 'Click the floor · <kbd>Esc</kbd>: cancel' : 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
+      : askBoxOn() && ask.ui.asks() ? 'Click: pick · Drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: stop' /* the box asks who or what */
       : isMulti() ? 'Drag: move all · Orange ring: turn'
       : selected === 'export' ? 'Choose what to export on the right'
       : selected === 'sun' ? 'Drag the sun to turn the light'
@@ -6491,11 +6553,10 @@ function fileMenuItems() {
     { id: 'export', label: 'Export\u2026', fn: () => goStep('export'), key: '3' }];
 }
 function gearMenuItems() {
-  const shared = [{ id: 'advanced', label: 'Advanced mode', check: !simple, fn: () => setSimple(!simple) },
-    { id: 'settings', label: 'Settings\u2026', fn: () => openSettings() },
+  const shared = [{ id: 'settings', label: 'Settings\u2026', fn: () => openSettings() },
     '-',
     { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() }];
-  if (platform.kind === 'desktop') return shared; /* the Windows menu bar has File and Help: only these three live here */
+  if (platform.kind === 'desktop') return shared; /* the Windows menu bar has File and Help: only these two live here */
   return [...shared,
     '-',
     { head: TOUR_COPY.menu.heading },
@@ -6957,26 +7018,30 @@ function walkKids(o) {
   const w = walkOf(o), out = [];
   out.push(h('div', { class: 'btns' }, h('button', { class: 'primary', 'data-role': 'walk-draw', onclick: () => startPath(o.id, 'new'), title: 'Click points on the floor; they walk through them' }, h('span', { html: svgI('path'), class: 'bi' }), w ? 'Redraw walk' : 'Draw walk path'),
     w ? h('button', { class: 'quiet', 'data-role': 'walk-continue', onclick: () => startPath(o.id, 'continue') }, 'Continue from here') : null));
-  if (w) {
-    const open = walkEdit === o.id;
-    out.push(h('div', { class: 'row', 'data-role': 'walk-times' }, h('label', null, 'Walk'), h('span', { class: 'grow', style: 'color:var(--ink2)' }, clockText(w.t0) + ' to ' + clockText(w.t1)),
-      h('button', { class: 'quiet' + (open ? ' on' : ''), 'aria-expanded': String(open), onclick: () => { walkEdit = open ? null : o.id; propsDirty = true; } }, 'Change')));
-    if (open) {
-      const field = (label, v, set) => {
-        const inp = h('input', { type: 'number', min: 0, max: lastT(), step: 0.1, value: String(r4(Math.round(v * 10) / 10)), style: 'width:62px' });
-        inp.addEventListener('keydown', e => e.stopPropagation());
-        inp.addEventListener('change', () => { const x = parseFloat(inp.value); if (Number.isFinite(x)) set(clamp(x, 0, lastT())); else propsDirty = true; });
-        return h('div', { class: 'row' }, h('label', null, label), inp, h('span', { class: 'note', style: 'margin:0' }, 's'));
-      };
-      /* (read again when used: the panel may be older than the walk, and undo replaces the item) */
-      const now = () => { const q = getObj(o.id); return [q, walkOf(q)]; };
-      out.push(field('Starts at', w.t0, a => { const [q, v] = now(); if (v) retimeWalk(q, a, a + (v.t1 - v.t0)); }),
-        field('Ends at', w.t1, b => { const [q, v] = now(); if (v) retimeWalk(q, Math.min(v.t0, b - 0.1), b); }));
-    }
-    out.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'walk-stretch', onclick: () => stretchWalk(o) }, 'Stretch to whole shot')));
-    if (walkLate(o, w)) out.push(h('p', { class: 'note late keep' }, lateText(o, w)), h('div', { class: 'btns' }, h('button', { 'data-role': 'walk-zero', onclick: () => startWalkAtZero(o) }, 'Start at 0:00')));
+  out.push(...travelRows(o, 'Walk'));
+  out.push(expert(() => paceByHand(o), () => slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; delete o.opts.pathAuto; changed(cm); }, { min: 0.3, max: 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }), () => { delete o.opts.pathSpeed; }));
+  return out;
+}
+/* when they travel, in words ("Walk 0:00 to 0:03", "Drive 0:00 to 0:05"), Change (Starts at, Ends at) and Stretch to whole shot; nothing before they move */
+function travelRows(o, word) {
+  const w = travelOf(o), out = []; if (!w) return out;
+  const open = walkEdit === o.id;
+  out.push(h('div', { class: 'row', 'data-role': 'walk-times' }, h('label', null, word), h('span', { class: 'grow', style: 'color:var(--ink2)' }, clockText(w.t0) + ' to ' + clockText(w.t1)),
+    h('button', { class: 'quiet' + (open ? ' on' : ''), 'aria-expanded': String(open), onclick: () => { walkEdit = open ? null : o.id; propsDirty = true; } }, 'Change')));
+  if (open) {
+    const field = (label, v, set) => {
+      const inp = h('input', { type: 'number', min: 0, max: lastT(), step: 0.1, value: String(r4(Math.round(v * 10) / 10)), style: 'width:62px' });
+      inp.addEventListener('keydown', e => e.stopPropagation());
+      inp.addEventListener('change', () => { const x = parseFloat(inp.value); if (Number.isFinite(x)) set(clamp(x, 0, lastT())); else propsDirty = true; });
+      return h('div', { class: 'row' }, h('label', null, label), inp, h('span', { class: 'note', style: 'margin:0' }, 's'));
+    };
+    /* (read again when used: the panel may be older than the walk, and undo replaces the item) */
+    const now = () => { const q = getObj(o.id); return [q, travelOf(q)]; };
+    out.push(field('Starts at', w.t0, a => { const [q, v] = now(); if (v) retimeWalk(q, a, a + (v.t1 - v.t0)); }),
+      field('Ends at', w.t1, b => { const [q, v] = now(); if (v) retimeWalk(q, Math.min(v.t0, b - 0.1), b); }));
   }
-  if (!simple) out.push(slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; delete o.opts.pathAuto; changed(cm); }, { min: 0.3, max: 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }));
+  out.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'walk-stretch', onclick: () => stretchWalk(o) }, 'Stretch to whole shot')));
+  if (walkLate(o, w)) out.push(h('p', { class: 'note late keep' }, lateText(o, w)), h('div', { class: 'btns' }, h('button', { 'data-role': 'walk-zero', onclick: () => startWalkAtZero(o) }, 'Start at 0:00')));
   return out;
 }
 /* ---- draw a path ---- */
@@ -6986,13 +7051,22 @@ function defaultPace(o) {
   if (isVehicle(o)) return 8;
   return 1.5;
 }
+const paceByHand = o => !!o.opts.pathSpeed && !o.opts.pathAuto && Math.abs(o.opts.pathSpeed - defaultPace(o)) > 0.01; /* a speed someone chose: the next path uses it */
 function pathSpeedOf(o) { return o.opts.pathSpeed || defaultPace(o); }
 /* a person's next walk: the Speed set in Advanced mode, else walking pace (opts.pathAuto: the speed was only worked out to fit the shot) */
 const walkPace = o => o.opts.pathAuto ? defaultPace(o) : pathSpeedOf(o);
 /* a person's walk: their keys, when they move. { t0, t1 } (seconds) or null; t0 is when they set off (the last key still at the first
    key's place: keys before it only hold them there) */
-function walkOf(o) {
-  if (!o || o.type !== 'person' || o.keys.length < 2) return null;
+function walkOf(o) { return o && o.type === 'person' ? travelOf(o) : null; }
+/* the same for anything that travels (a car's drive) */
+function travelOf(o) {
+  if (!o || o.keys.length < 2) return null;
+  if (o.type !== 'person') { /* a car or a thing: its whole move, a turn on the spot before or after it too; only keys that just hold it are left out */
+    const same = (a, b) => ['p', 'r', 's'].every(f => a[f].every((v, i) => Math.abs(v - b[f][i]) <= 1e-3)), K = o.keys;
+    if (!K.some(k => Math.hypot(k.p[0] - K[0].p[0], k.p[2] - K[0].p[2]) > 1e-3)) return null;
+    let i = 0, j = K.length - 1; while (same(K[i], K[i + 1])) i++; while (same(K[j], K[j - 1])) j--;
+    return { t0: K[i].t, t1: K[j].t };
+  }
   const k0 = o.keys[0], moved = o.keys.findIndex(k => Math.hypot(k.p[0] - k0.p[0], k.p[2] - k0.p[2]) > 1e-3);
   if (moved < 0) return null;
   let last = o.keys.length - 1; /* and t1 when they arrive: keys after it at the same place (a turn on the spot) are not walking */
@@ -7013,20 +7087,22 @@ const lateText = (o, w) => o.name + ' starts walking at ' + w.t0.toFixed(1) + " 
    changes during or after it with them. Keys that only held them before setting off stay where they are, unless the walk now starts
    before them (then they go: the walk's first key holds them there) */
 function retimeWalk(o, a, b) {
-  const w = walkOf(o); if (!w || o.locked) return;
+  const w = travelOf(o); if (!w) return;
+  if (o.locked) { toast(LOCKED_KEYS, 4000, 'bad'); propsDirty = true; return; } /* (and the typed time goes back) */
   const d0 = w.t1 - w.t0; if (d0 <= 1e-6) return;
   a = Math.max(0, a); b = Math.max(a + 0.1, b);
   const k = (b - a) / d0, eps = 0.5 / state.settings.fps, map = t => r4(t > w.t1 ? t + (a + d0 * k) - w.t1 : a + (t - w.t0) * k); /* (after the walk: moved with its end) */
   o.keys = o.keys.filter(key => key.t >= w.t0 - 1e-6 || key.t < a - eps);
   for (const key of o.keys) if (key.t >= w.t0 - 1e-6) key.t = map(key.t);
+  if (o.keys.some((key, i) => i && key.t - o.keys[i - 1].t < 1.9 * eps)) resnapKeys(o.keys, t => t); /* squeezed: a frame each */
   if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.min(lastT(), Math.max(r4(1 / state.settings.fps), map(x.t))) } : x)); /* (never at 0 s: that is the starting pose) */
-  o.opts.pathSpeed = Math.max(0.01, Math.round(pathSpeedOf(o) / k * 1e4) / 1e4); o.opts.pathAuto = true;
+  if (o.type === 'person') { o.opts.pathSpeed = Math.max(0.01, Math.round(pathSpeedOf(o) / k * 1e4) / 1e4); o.opts.pathAuto = true; }
   clearKeySel(); changed(true, true);
 }
 /* Start at 0:00: the walk starts at the beginning, sped up only if it still can't finish */
-function startWalkAtZero(o) { const w = walkOf(o); if (w) retimeWalk(o, 0, Math.min(w.t1 - w.t0, lastT())); }
+function startWalkAtZero(o) { const w = travelOf(o); if (w) retimeWalk(o, 0, Math.min(w.t1 - w.t0, lastT())); }
 /* Stretch to whole shot: this walk now runs from 0:00 to the last frame */
-function stretchWalk(o) { if (walkOf(o)) retimeWalk(o, 0, lastT()); }
+function stretchWalk(o) { if (travelOf(o)) retimeWalk(o, 0, lastT()); }
 /* mode (people): 'new' draws a walk that replaces theirs and starts at 0:00 (Draw walk path, Redraw walk); 'continue' adds a stretch from
    the playhead, keeping the walk before it (Continue from here). Without a mode (things and vehicles): from the playhead, as before. */
 function startPath(id, mode) {
@@ -7681,6 +7757,8 @@ function retimeShot(v) {
   if (Math.abs(k - 1) > 1e-6) { if (state.shots && state.shots.length > 1) resnapKeys(state.camera.keys, t => t * k); else resnapAll(t => t * k); }
   return k;
 }
+/* the project's frame rate (Export, Change): every key in every shot moves to the nearest whole frame */
+function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); state.settings.fps = n; setTime(snapT(T)); resnapAll(t => t); resnapOtherShots(); changed(true, true); }
 function setDuration(v) {
   if (exporting) return;
   v = clamp(v, 1, 120);
@@ -7690,7 +7768,7 @@ function setDuration(v) {
 }
 function setSimple(v) {
   simple = v; try { localStorage.setItem('shotref.simple', v ? '1' : '0'); } catch (e) { }
-  document.body.classList.toggle('simple', v); updateGizmo(); propsDirty = true; buildAddPanel(); syncTopUI();
+  document.body.classList.toggle('simple', v); $('#bAdv').setAttribute('aria-checked', String(!v)); updateGizmo(); propsDirty = true; buildAddPanel(); syncTopUI();
 }
 
 /* ============================== commands ============================== */
@@ -8670,7 +8748,7 @@ var findModelUI = null;
 function findModel() {
   if (findModelUI || !platform.models.available()) return findModelUI;
   findModelUI = createFindModel({
-    models: platform.models, sketchfab: platform.sketchfab, confirm: confirmBox, h, toast, getPref, setPref, advanced: () => !simple, placing: () => placing, openSettings: openModelSettings,
+    models: platform.models, sketchfab: platform.sketchfab, confirm: confirmBox, h, toast, getPref, setPref, placing: () => placing, openSettings: openModelSettings,
     onToggle: on => { const b = $('#bFindModel'); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-expanded', String(on)); } },
     /* sync: a drag needs the item at once. The same model again reuses the copy the project holds. stamp: what was open when the
        download began; a download that ends after another project or take was opened, or during an export, adds nothing */
@@ -9215,8 +9293,9 @@ function exportChange(aspect = null) {
     selectRow('Size', SIZES.map(([v, l]) => [String(v), l]), () => String(s.size), v => { s.size = +v; changed(true, true); }),
     h('div', { class: 'lbl', style: 'width:auto;margin:8px 0 5px' }, 'Render style'),
     h('div', { class: 'stylechips' }, STYLES.map(([k, l, d, bg]) => h('button', { class: s.style === k ? 'on' : '', title: d, onclick: () => { s.style = k; changed(true, true); syncTopUI(); } }, h('div', { class: 'sw', style: 'background:' + bg }), l))),
-    s.style === 'depth' ? depthRows(s) : null,
-    check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); }),
+    s.style === 'depth' ? expert(() => !s.depthAuto, () => depthRows(s)) : null,
+    aspect || isStill() ? null : selectRow('Frame rate', [24, 25, 30, 50, 60].map(n => [String(n), n + ' fps']), () => String(s.fps), v => setFps(+v)),
+    expert(() => s.exportGrid, () => check('Grid in export', () => s.exportGrid, v => { s.exportGrid = v; changed(true); })),
     aspect ? null : check('Motion blur', () => s.motionBlur, v => { s.motionBlur = v; changed(true, true); }),
     aspect ? null : h('p', { class: 'note keep', style: 'margin:2px 0 0' }, 'Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
@@ -10792,7 +10871,7 @@ const BASIC_STOPS = [
   ['b-panel', '#right'],
   ['b-timeline', '#tl'],
   ['b-file', '#bFile'],
-  ['b-gear', '#bMenu'],
+  ['b-gear', ['#bAdv', '#bMenu']],
   ['b-bye', null],
 ];
 /* The hands-on tour is switched off for now (Ali, 2026-11-24: it needs more work). Its code and tests stay; every way a user could start it is hidden
@@ -10840,7 +10919,7 @@ function handsStops() {
     { ...copy('h-key'), target: '#bKey', before: () => { if (playing) setPlaying(false); } },
     { ...copy('h-shots'), target: '#shotBar' },
     { ...copy('h-take'), target: '#bTake' },
-    { ...copy('h-gear'), target: '#bMenu' },
+    { ...copy('h-gear'), target: '#bAdv' },
     { ...copy('h-export'), target: '#bExport', before: () => { if (currentStep() === 'export') goStep('build'); }, snap: currentStep, waitFor: s => currentStep() === 'export' && s !== 'export' },
   ];
 }
@@ -11216,12 +11295,10 @@ function setKeysPage() {
 function setFilesPage() {
   const ex = h('p', { class: 'note' }), showEx = () => { ex.textContent = 'Example file name: ' + outName() + '.mp4'; };
   showEx();
-  const stamp = !simple || pref('dateStamp'); /* Advanced, or shown while it is on */
   return [
     sec('Export',
       prefSelect('videoQuality', 'Video quality', [['standard', 'Standard (smaller files)'], ['high', 'High'], ['max', 'Maximum (large files)']], undefined, String),
-      stamp ? ticks(prefCheck('dateStamp', 'Add the date and time to file names', undefined, v => { changePref('dateStamp', v); showEx(); })) : null,
-      stamp ? ex : null),
+      ticks(prefCheck('dateStamp', 'Add the date and time to file names', undefined, v => { changePref('dateStamp', v); showEx(); })), ex),
     sec('Saving', ticks(prefCheck('autosave', 'Autosave'))),
     sec('Recent projects',
       ticks(prefCheck('recentOn', 'Keep recent projects')),
@@ -11280,10 +11357,9 @@ function aiKeySection() {
     if (!st.canStore) msg.textContent = 'This computer cannot store the key safely, so ShotRef will not keep it.';
   };
   fill();
-  const model = selectRow('Model', AI_MODELS.map(m => [m.id, m.name + ': ' + m.note]), () => pref('aiModel'), v => { setPref('aiModel', v); if (assistant) assistant.tick(); });
   const effort = selectRow('Effort', [['medium', 'Medium: quicker, costs less'], ['adaptive', 'Adaptive (recommended)'], ['high', 'High: most careful'], ['xhigh', 'Extra high: slowest, costs most']], () => pref('aiEffort'), v => { setPref('aiEffort', v); if (assistant) assistant.tick(); });
-  /* Model and Effort are Advanced mode only (the default model and Adaptive suit almost everyone) */
-  return sec('AI assistant', h('div', null, box, ...(simple ? [] : [model, effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
+  /* the model is picked at the top of the chat. Effort is Advanced mode only (Adaptive suits almost everyone); another effort still shows in Simple, since it changes the cost */
+  return sec('AI assistant', h('div', null, box, ...(simple ? (pref('aiEffort') !== 'adaptive' ? [effort] : []) : [effort, h('p', { class: 'note', style: 'margin:4px 0 0' }, 'Adaptive thinks hardest while planning, then works faster on routine steps.'), h('p', { class: 'note', style: 'margin:4px 0 0' }, 'A new choice applies from the next new chat.')])));
 }
 /* Settings, Find a model (desktop): ShotRef's own Poly Pizza key works for everyone; Advanced mode lets a person use their own key
    instead (kept encrypted by the main process, never handed back to the page). Shown in Simple mode too when no key works or Poly Pizza refused it. */
@@ -11294,7 +11370,7 @@ function findModelSection() {
     const now = st.refused ? (st.own ? 'Poly Pizza didn\'t accept your key. Remove it, then paste a new one.' : 'Poly Pizza isn\'t accepting ShotRef\'s key just now. You can use your own key instead.')
       : st.own ? 'Using your own Poly Pizza key, saved on this computer, encrypted.' : st.builtIn ? 'Ready. Uses ShotRef\'s Poly Pizza key.' : 'Needs a Poly Pizza key: this copy of ShotRef has none built in.';
     box.append(h('p', { class: 'note', role: 'status', style: 'margin:0 0 8px' + (st.refused ? ';color:var(--red)' : '') }, now));
-    if (simple && st.ready && !st.refused) return; /* a key Poly Pizza refuses: the key box shows in Simple mode too */
+    if (simple && st.ready && !st.refused && !st.own) return; /* a key Poly Pizza refuses: the key box shows in Simple mode too */
     if (st.own) {
       box.append(h('div', { class: 'btns' }, h('button', { onclick: () => confirmBox('Remove your Poly Pizza key?', st.builtIn ? 'Find a model goes back to ShotRef\'s own key.' : 'Find a model stops working until you add a key again.', async () => { const r = await platform.models.clearKey(); if (!r || !r.ok) { toast((r && r.error) || 'Couldn\'t remove the key.', 6000, 'bad'); return; } toast('Your Poly Pizza key was removed'); if (!$('#mSettings').classList.contains('hidden')) fill(); }, 'Remove') }, 'Remove my key')));
       return;
@@ -13171,7 +13247,7 @@ function askTick() {
   if (app.classList.contains('askup') !== up) { app.classList.toggle('askup', up); requestRender(); }
   { const hh = vpEl.clientHeight, m = view === 'camera' || splitOn() ? Math.round(clamp(hh * 0.42, 150, ASK_LIST())) + 'px' : ''; if (ask.max !== m) { ask.max = m; ask.ui.box.style.setProperty('--askmax', m || null); } } /* beside the camera picture the open list leaves it room, and scrolls */
   if (app.classList.contains('asktabs') !== tabs) app.classList.toggle('asktabs', tabs);
-  ask.ui.tick();
+  ask.ui.tick(); if (askAimed && ask.ui.asks() === null) askAimHover(null); /* Esc, an undo or another project under a pointer that stands still */
 }
 /* who has seat s of item x at some moment from t0 to t1, other than o: there for the whole shot, or from when they start to get in until they stand
    beside it again (a seat is taken for as long as somebody uses it, not only at the moment it is asked about); null: nobody */
@@ -13620,6 +13696,43 @@ function askDrag(e, G) {
   const up = ev => { if (ev.pointerId !== e.pointerId) return; ev.stopImmediatePropagation(); end(); if (spot && ask.cur === L) ask.ui.put(spot, L.add); }, off2 = ev => { if (ev.pointerId === e.pointerId) back(); }, lost = ev => { if (ev.target === window) back(); }, esc = ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); back(); } };
   ask.drag = back; canvas.style.cursor = 'grabbing'; addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', off2, true); addEventListener('blur', lost); addEventListener('keydown', esc, true); try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
 }
+/* the scene as a second way to pick (Ali, 2026-12-23): while the box's sentence asks who or what, a click on it in any view does what its tile does.
+   askAim says what the box makes of the pointer's spot: { id (null: nothing there), is (its choice, if it is one), asks } or null: the click is the scene's own */
+function askAim(e) {
+  if (!askBoxOn() || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return null; const asks = ask.ui.asks();
+  if (asks === null || (ask.cur && ask.cur.set)) return null;
+  let id = null; if (!camPane()) for (const [k, el] of labelEls) { if (el.style.display === 'none' || !ask.ui.offer(k)) continue; const r = el.getBoundingClientRect(); if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) id = k; } /* its name counts as well */
+  if (!id) { /* (the turn ring around who the sentence is about never covers what is asked for) */
+    let own = false; const look = () => {
+      const rc = rayFromEvent(e), hit = rc && pickAt(rc, asks); if (!rc) { own = true; return; } id = hit ? hit.id : null; if (id && !getObj(id) && /^(?:ring|lift|pwall|ck:|op:)/.test(id)) { own = true; return; }
+      if (!(id && ask.ui.offer(id))) id = askAimBox(rc.ray, hit && hit.point ? hit.point.distanceTo(rc.ray.origin) : Infinity) || id;
+    };
+    if (ask.cur && camPane()) askWith(ask.cur, ask.play ? ask.play.t : T, () => { const was = dragCam; dragCam = renderCam.clone(); try { look(); } finally { dragCam = was; } }); else look(); /* the camera picture shows the preview at its own moment: that is what the pointer is on */
+    if (own) return null;
+  }
+  const is = id ? ask.ui.offer(id) : null;
+  return is || asks ? { id, is, asks } : null;
+}
+/* between a table's legs or a chair's bars the ray meets only the floor behind: the nearest thing on offer whose own box the pointer is in, in front of what was met */
+function askAimBox(ray, far) {
+  let best = null; const b = new THREE.Box3(), p = new THREE.Vector3();
+  for (const [id, v] of views) { if (!v.group.visible || (camPane() && v.isMark) || !ask.ui.offer(id) || ray.distanceToPoint(p.copy(v.group.position)) > 3) continue; b.setFromObject(v.group); if (b.isEmpty() || b.containsPoint(ray.origin) || !ray.intersectBox(b, p)) continue; const d = p.distanceTo(ray.origin); if (d < far) { far = d; best = id; } }
+  return best;
+}
+const askAimName = id => (id === 'camera' ? 'The camera' : (getObj(id) || {}).name || 'That');
+function askAimClick(e, A) { /* A: what was under the pointer at the press (it may have moved on since, while the shot plays) */
+  if (!askBoxOn() || ask.ui.asks() === null) return; canvasTipHide();
+  if (A.is && !A.is.off) { if (ask.ui.take(A.id)) ask.twice = { x: e.clientX, y: e.clientY, t: performance.now() + 400 }; return; }
+  toast((A.id ? askAimName(A.id) + (A.is ? ' is ' + A.is.off : " can't be picked for this") + '. Click another one' : 'Click a person or a thing to pick it') + ', or press Esc to stop.', 3200);
+}
+let askAimed = false, askAimAt = 0, askAimT = null;
+/* the hand, the bright name and the lit tile over what can be picked; true: the pointer is the box's here */
+function askAimHover(e) {
+  clearTimeout(askAimT); const off = () => { if (askAimed) { askAimed = false; ask.ui.point(null); canvasTipHide(); canvas.style.cursor = ''; } return false; };
+  if (!e || ask.ui.asks() === null || !askBoxOn()) return off(); const wait = askAimAt + 50 - performance.now(); if (wait > 0) { askAimT = setTimeout(askAimHover, wait, e); return askAimed; } askAimAt = performance.now(); /* the last move counts too when the pointer stops */
+  const A = askAim(e); if (!A) return off(); askAimed = true; const can = A.is && !A.is.off; canvas.style.cursor = can ? 'pointer' : ''; ask.ui.point(can ? A.id : null);
+  const named = getObj(A.id) && !camPane() && view !== 'camera' && pref('showLabels'); if (A.is && (A.is.off || !named)) tipAtPointer(e.clientX, e.clientY, askAimName(A.id) + (A.is.off ? ' is ' + A.is.off : '')); else canvasTipHide(); return true;
+}
 ask.calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function askHold(P, t) { P.on = false; P.start = 0; askFade(1); askFilmAt(P, clamp(t, 0, lastT())); }
 function askGhostClear(soon = false) {
@@ -13886,7 +13999,7 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
   link: { available: () => platform.connector.available(), status: () => platform.connector.status(), install: () => platform.connector.install(), showFile: () => platform.connector.showFile(),
     open: name => platform.connector.open(name), watch: fn => { aiLinkWatch.add(fn); }, busy: () => aiLink.busy, client: () => aiLinkClient },
 }) : null;
-if (assistant) { $('#modeSeg').before(assistant.launcher); aiMemory.load(); }
+if (assistant) { $('#bAdv').before(assistant.launcher); aiMemory.load(); }
 /* synchronous, before the swap: a reply still on its way runs no tools, and what the answer built so far becomes a step of the project it was built in */
 aiInterrupt = () => { aiLookGen++; aiPreviewSet(null); const a = aiAns && aiAns.agent.busy ? aiAns.agent : aiAgent; if (!a.busy) return; a.stop(); platform.ai.cancel(); aiEngine.finish(); };
 
@@ -14241,9 +14354,8 @@ const openProjectUI = () => platform.kind === 'desktop' ? openDialog() : openRec
 
 /* ============================== wiring ============================== */
 function syncTopUI() {
-  $('#inDur').value = state.settings.duration; $('#inFps').value = String(state.settings.fps);
+  $('#inDur').value = state.settings.duration;
   $$('#lenSet [data-len]').forEach(b => b.classList.toggle('on', +b.dataset.len === state.settings.duration));
-  $$('#feelBar button').forEach(b => b.classList.toggle('on', b.dataset.feel === (state.camera.feel || 'gentle')));
   const pn = $('#projName'); if (document.activeElement !== pn && !renaming) pn.value = sceneName();
   $('#bTake').textContent = activeTakeName();
   syncOptBar();
@@ -14265,7 +14377,9 @@ function wire() {
   /* the shot camera's own view shows the preview, not the scene: a press or the wheel there would move what is not on the screen */
   const askGuard = e => {
     if (e.type === 'pointerdown' && e.target === canvas && performance.now() < (ask.hush || 0)) { e.stopImmediatePropagation(); e.preventDefault(); return; }
+    if (e.type === 'pointerdown' && e.target === canvas && e.button === 0 && ask.twice && performance.now() < ask.twice.t && Math.hypot(e.clientX - ask.twice.x, e.clientY - ask.twice.y) < 6) { ask.twice = null; e.stopImmediatePropagation(); e.preventDefault(); return; } /* the second click of a double-click on what was just picked */
     if (e.target !== canvas || !ask.cur || (ask.cur.env && !ask.cur.set)) return; const R = viewRects(vpEl.clientWidth, vpEl.clientHeight), x = e.clientX - canvas.getBoundingClientRect().left; if (view !== 'camera' && !(splitOn() && R.cam && x >= R.cam.x)) return;
+    if (e.type === 'pointerdown' && e.button === 0) { setPane(paneOf(e)); const A = askAim(e); if (A && A.is) return; } /* another one for the sentence: the canvas takes it from here, without moving the shot */
     e.stopImmediatePropagation(); e.preventDefault(); if (e.type !== 'wheel') toast('This is a preview. Click Do it or Cancel first.', 2500);
   };
   /* a new item in the preview can be dragged to its place, in every view */
@@ -14286,9 +14400,10 @@ function wire() {
   menuButton($('#bAspect'), aspectMenuItems); menuButton($('#bGuides'), guidesMenuItems);
   $$('#stepSeg button').forEach(b => b.onclick = () => goStep(b.dataset.step));
   $$('#modeSeg button').forEach(b => b.onclick = () => setStill(b.dataset.mode === 'still'));
+  $('#bAdv').onclick = () => setSimple(!simple);
   if (platform.kind === 'desktop') { /* the Windows File menu does this job, and Help lives in the Windows menu bar */
     $('#bFile').style.display = 'none';
-    $('#bMenu').setAttribute('aria-label', 'Settings and Advanced mode'); $('#bMenu').setAttribute('title', 'Settings and Advanced mode');
+    $('#bMenu').setAttribute('aria-label', 'Settings'); $('#bMenu').setAttribute('title', 'Settings');
   }
   $$('[data-where]').forEach(e => { e.textContent = whereSaved(); });
   menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes(); wireStrip();
@@ -14300,7 +14415,6 @@ function wire() {
   pn.addEventListener('mouseenter', () => { pn.title = document.activeElement !== pn && pn.scrollWidth > pn.clientWidth + 1 ? pn.value : 'Rename'; });
   pn.addEventListener('change', () => renameProject(pn.value.trim().slice(0, 80)));
   $$('#lenSet [data-len]').forEach(b => b.onclick = () => setDuration(+b.dataset.len));
-  $$('#feelBar button').forEach(b => { b.onclick = () => { state.camera.feel = b.dataset.feel; changed(true, true); syncTopUI(); }; peekHover(b, 'feel', b.dataset.feel); });
   $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = () => rec ? stopRecord() : startRecord();
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
@@ -14350,7 +14464,7 @@ function wire() {
   $('#bStart').onclick = () => setTime(0);
   $('#bEnd').onclick = () => setTime(lastT());
   $('#bPrevKey').onclick = () => jumpKey(-1); $('#bNextKey').onclick = () => jumpKey(1);
-  $('#bKey').onclick = addKeySel; $('#bUnkey').onclick = removeKeySel;
+  $('#bKey').onclick = () => addKeySel(barKeysTarget()); $('#bUnkey').onclick = () => removeKeySel(barKeysTarget());
   $('#bLoop').onclick = () => { state.settings.loop = !state.settings.loop; syncTopUI(); changed(true); };
   $('#inDur').onchange = e => {
     const v = parseFloat(e.target.value);
@@ -14359,7 +14473,6 @@ function wire() {
     else if (v > 120) toast('120 s is the maximum shot length, so it was set to 120 s.', 3500);
     setDuration(v);
   };
-  $('#inFps').onchange = e => { if (exporting) return; clearKeySel(); state.settings.fps = +e.target.value; setTime(snapT(T)); resnapAll(t => t); resnapOtherShots(); changed(true, true); };
   for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') e.target.blur(); });
   // files
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };
@@ -14407,12 +14520,12 @@ function wire() {
   });
   // viewport pointer handling: click to place, drag on the floor, turn ring, paths, picking
   let camGrab = null; /* a drag in the camera picture that began on a selected item: { name, step (the undo step before it) } */
-  let pdown = null, drag = null, hoverT = 0, rdown = null, box = null;
+  let pdown = null, drag = null, hoverT = 0, rdown = null, box = null, aiming = null; /* aiming: this press is the box's: what it is on (askAim); far once it became a drag */
   /* what a drag moves or turns: every selected item that is not locked, with where it started */
   /* an item that rides on another selected item is carried along by it, so it is not moved a second time */
   const dragItems = () => { const sel = selObjs().filter(o => !o.locked), ids = new Set(sel.map(o => o.id)); return sel.filter(o => { for (let q = parentOf(o), n = 0; q && n < 30; q = parentOf(q), n++) if (ids.has(q.id)) return false; return true; }).map(o => ({ id: o.id, tr: clone(evalObj(o, T)) })); };
   canvas.addEventListener('pointerdown', e => {
-    canvas.focus(); gizmoUsed = false;
+    canvas.focus(); gizmoUsed = false; aiming = null;
     if (!drag && !box) setPane(paneOf(e)); /* the half that was pressed steers */
     pdown = { x: e.clientX, y: e.clientY, b: e.button };
     if (e.button === 2) rdown = { x: e.clientX, y: e.clientY };
@@ -14428,6 +14541,7 @@ function wire() {
     if (focusPick && camPane()) { rdown = null; e.stopImmediatePropagation(); const rc = rayFromEvent(e); if (e.button === 0 && rc) finishFocusPick(rc); pdown = null; return; }
     if (rec || e.button !== 0 || gizmo.axis) return;
     if (ask.cur && ask.cur.set) return; /* a template is being previewed: the scene it would replace is not on the screen, so the drag only turns the view */
+    aiming = askAim(e); if (aiming) { camGrab = null; if (camPane() && aiming.is) e.stopImmediatePropagation(); return; } /* the box asks who or what: a click picks it (on release), a drag turns the view; in the camera picture a hand that shakes a little on it must not move the shot */
     /* in the camera picture a drag steers the shot camera; Shift-drag on an item moves the item instead (Shift-drag on empty picture
        still trucks the camera, a locked item too) */
     const camDrag = camPane();
@@ -14506,7 +14620,8 @@ function wire() {
     gizmo.enabled = false;
     try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
   }, { capture: true });
-  canvas.addEventListener('pointermove', cutLabelTip);
+  canvas.addEventListener('pointermove', e => { if (aiming && pdown && Math.hypot(e.clientX - pdown.x, e.clientY - pdown.y) > 4) aiming.far = true; }); /* out and back is a drag as well */
+  canvas.addEventListener('pointermove', cutLabelTip); canvas.addEventListener('pointerleave', () => askAimHover(null));
   canvas.addEventListener('pointermove', e => {
     if (!e.buttons && !drag && !box) setPane(paneOf(e)); /* hovering: the half under the pointer takes the wheel and the keys */
     if (drag) {
@@ -14632,6 +14747,7 @@ function wire() {
       if (!e.buttons && performance.now() - hoverT > 30) { hoverT = performance.now(); const o = getObj(paintPick), rc = rayFromEvent(e), pt = o && rc ? paintPartAt(o, rc) : null; setPaintHi(pt ? o.id : null, pt && pt.key); }
       return;
     }
+    if (!e.buttons && !focusPick && askAimHover(e)) return;
     if (!e.buttons && !focusPick && !camPane() && performance.now() - hoverT > 50) {
       hoverT = performance.now();
       const rc = rayFromEvent(e), hit = rc && !gizmo.axis && pickAt(rc);
@@ -14692,6 +14808,7 @@ function wire() {
     if (!pdown || pdown.b !== 0) { pdown = null; return; }
     const moved = Math.hypot(e.clientX - pdown.x, e.clientY - pdown.y) > 4; pdown = null;
     if (moved || gizmoUsed || gizmo.dragging || rec || (ask.cur && ask.cur.set)) return;
+    if (aiming) { const A = aiming; aiming = null; if (!A.far) askAimClick(e, A); return; }
     const rc = rayFromEvent(e); if (!rc) return;
     const hit = pickAt(rc);
     if (!hit) { if (!e.shiftKey) select(null); }
@@ -14813,13 +14930,13 @@ function wire() {
     if (rec && k === 'r' && !e.altKey) { if (!e.repeat) stopRecord(); return; } /* R again stops */
     if (rec && k !== ' ') return;
     /* Still mode has no time: play, key, start, end and the frame steps do nothing */
-    if (isStill() && (k === ' ' || (k === 'r' && !preciseOn()) || k === 'k' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
+    if (isStill() && (k === ' ' || (k === 'r' && !axesKeys()) || k === 'k' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
     if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); }
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
-    else if (k === 'w' && preciseOn()) setGizmoMode('translate'); /* W / E / R only while Precise move is on */
-    else if (k === 'e' && preciseOn()) setGizmoMode('rotate');
-    else if (k === 'r' && preciseOn()) setGizmoMode('scale');
+    else if (k === 'w' && axesKeys()) setGizmoMode('translate'); /* W / E / R only while Precise move is on */
+    else if (k === 'e' && axesKeys()) setGizmoMode('rotate');
+    else if (k === 'r' && axesKeys()) setGizmoMode('scale');
     else if (k === 'r' && !e.repeat && !e.altKey) startRecord(); /* R records a camera move from the view you are in */
     else if ((k === '1' || k === '2' || k === '3') && !e.altKey && !e.shiftKey) goStep(['build', 'frame', 'export'][+k - 1]);
     else if (k === 'k') addKeySel();
@@ -15007,7 +15124,7 @@ async function boot() {
     onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
     takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, dofKit.has(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
-    headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, keptModels: () => keptModels.map(m => ({ ...m })), recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
+    setFps, headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, keptModels: () => keptModels.map(m => ({ ...m })), recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
     /* the real mount: isMountable and mountSpotFor take an id (or a type name), setMountable flips a catalog flag (tests only), shotHidden lists the meshes the last shot render left out, headShown says the drawn head is whole and on the layer every camera draws */
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },

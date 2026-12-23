@@ -140,7 +140,7 @@ const SCREENS = [
     await p.keyboard.up('Shift'); await p.mouse.move(700, 300);
     const n = await p.evaluate(() => window.__shotref.keySel().length); if (n !== 3) throw new Error('three keys should be picked, got ' + n);
   } },
-  { name: '21-lens', note: 'camera Lens tab: Lens, Steadiness (Natural motion above Handheld), Depth of field', run: async p => {
+  { name: '21-lens', note: 'camera Lens tab: Lens, Steadiness (Natural motion is on, so Simple shows it with Reset), Depth of field', run: async p => {
     await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
   } },
@@ -194,7 +194,7 @@ const SCREENS = [
     await p.waitForTimeout(1200); await p.click('#bPlay'); /* pause, the way a user would */
     await p.evaluate(() => window.__shotref.setT(14.9));
   } },
-  { name: '25-operator-lag', note: 'camera Shot tab with a subject chosen: Operator lag in the Subject section', run: async p => {
+  { name: '25-operator-lag', note: 'camera Shot tab with a subject chosen: Operator lag is on, so Simple shows it with Reset', run: async p => {
     await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.state.camera.lookAtId = o.id; S.state.camera.lag = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Shot$/ }).first().click();
   } },
@@ -224,6 +224,10 @@ const SCREENS = [
   { name: '39-ask-box', words: true, note: 'the box and the Words tab as they first show: a street with a man selected', run: async p => { await askScene(p); } },
   { name: '40-ask-preview', words: true, note: 'a finished sentence acted out before Do it: the orange figure, the time strip, Cancel and Do it', run: async p => {
     await askScene(p); await p.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await p.waitForTimeout(400); await p.locator('#askOpts .opt').filter({ hasText: /^Woman 1/ }).first().click(); await p.waitForTimeout(1200);
+  } },
+  { name: '44-ask-click-in-scene', words: true, note: 'the box asks who to look at, the pointer rests on the car in the scene: its name is bright, its tile is lit', run: async p => {
+    await askScene(p); await p.locator('#askOpts .opt').filter({ hasText: /^Look at/ }).first().click(); await p.waitForTimeout(400);
+    const at = await p.evaluate(() => { const S = window.__shotref, c = S.state.objects.find(o => o.type === 'car'), q = S.project(...S.midOf(c.id)); return Array.isArray(q) ? q : [q.x, q.y]; }); await p.mouse.move(at[0] + 4, at[1]); await p.waitForTimeout(80); await p.mouse.move(at[0], at[1]); await p.waitForTimeout(400);
   } },
   { name: '41-settings-box-switch', note: 'the Settings window, the View group: a side list, the ticks two to a line, the box switch on a line of its own', run: async p => { await p.click('#bMenu'); await p.click('#ctxMenu [data-cmd="settings"]'); await p.waitForSelector('#mSettings:not(.hidden)'); await p.click('#setTab-view'); } },
   /* the bottom of the timeline, cut to the footer (crop): every row shown ends with room under the last; more rows than fit fade out */

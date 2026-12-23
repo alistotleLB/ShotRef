@@ -2,6 +2,23 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased
+
+### Click who or what in the scene (2026-12-23)
+- When the "What do you want to do?" box asks for a second person or thing (walk to, look at, talk to, sit on, camera follow, frame, point of view and the rest), it can be clicked in the scene, in every view, instead of being looked for among the tiles. The name lights up under the pointer. Ali: "This makes it easier when there are many objects in the scene."
+- A click beside it keeps the sentence and says what to do; before, any click in the scene dropped the sentence and selected something else. A click on another thing changes the choice until Do it.
+
+### Simple and Advanced, round 1 (2026-12-23)
+- Advanced is a switch in the top bar, beside Video and Still, and no longer in the gear menu (Ali's request).
+- Ali: "Simple is to give less experienced users a less overwhelming user experience. It keeps everything that 80% of the users needs." Advanced gives experienced users "much more settings and controls".
+- New in Simple: skin and hair colour, fog on and off, Remove key on the timeline (where there is a key), the frame rate (Export, Change), a wall's length and height, the date in file names.
+- Now in Advanced: aperture and f-stops, the blur strength number, focus distance, Operator lag, Natural motion, a car's or thing's speed, Fit path to shot length, cloud look, drift and shuffle, depth range, Grid in export.
+- Advanced only adds: Turn, Size and Lift stay where they were, with the numbers under them; the camera's numbers come last, so the tabs no longer jump; Ground is its own section in both modes.
+- Nothing set in Advanced gets stuck: a hidden setting that changes the picture shows in Simple with a way back (Reset, Level, Stand upright, Undo the stretch). It goes as soon as the setting is back to normal.
+- A car's drive shows its times in words, with Change and Stretch to whole shot, like a walk.
+- One home: motion feel is on the Move tab only, the assistant's model at the top of the chat only.
+- Fixed: in split view, Add key and Remove key in a person's panel could act on the camera instead; the key line kept saying "one here" after the playhead moved; R did nothing with Precise move on the camera (and could start a recording in Still mode); the triangle counts in Find a model ignored the switch; the assistant's "model isn't available" message pointed at a setting Simple mode hid; the tours named a "Quick start page" that no longer exists.
+
 ## 1.16.0 (2026-12-22)
 
 What's new: What do you want to do?; Templates; Your own templates; Getting into a car; Sketchfab models; Size any object; General performance and stability improvements.

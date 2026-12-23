@@ -66,6 +66,8 @@ Show Ali the What's new items and **ASK**: "Ship with these words?"
   ```
 - claude.ai page (Ali's rule, 2026-12-04: always, no extra ask): `npm run build`, check `dist/ShotRef.html` contains `<v>`, Artifact `read` of https://claude.ai/artifact/6uRy4QMBjvK9Rn5PLedSUq, then `publish` `dist/ShotRef.html` to that `url` with label `ShotRef <v>` (omit `capabilities`; it keeps `downloads`). Give Ali the link in the hand-over.
 
+- Public web page (https://alistotlelb.github.io/ShotRef/, GitHub Pages, since 2026-12-23): in an empty scratch folder, `git clone --branch gh-pages --single-branch https://github.com/alistotleLB/ShotRef.git`, replace `index.html` with the released `ShotRef.html` (`gh release download v<v> -p ShotRef.html`, never an unreleased `dist/`), commit with the GitHub no-reply address, push `gh-pages`. Wait until the page's sha256 matches the release file, then give Ali the link in the hand-over.
+
 ## Traps already met
 
 - Never `dialog.showMessageBox` in Electron code. Use `electron/popup.cjs` (CLAUDE.md).

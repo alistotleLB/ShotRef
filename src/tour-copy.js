@@ -107,11 +107,11 @@ export const TOUR_COPY = {
       text: 'New, open, save and export all live here. Save here to keep a project file you can reopen.',
     },
     'b-gear': {
-      title: 'Settings and help',
-      titleDesk: 'Settings and Advanced mode',
-      text: 'Switch on Advanced mode for more detail, reopen the Quick start page or run these tours again.',
-      textSolo: 'Switch on Advanced mode for more detail, reopen the Quick start page or take this tour again.',
-      textDesk: 'Switch on Advanced mode for more detail, or open Settings. The File and Help menus are in the bar at the top of the window.',
+      title: 'Advanced, Settings and help',
+      titleDesk: 'Advanced and Settings',
+      text: 'Switch on Advanced when you want finer control. The gear opens Settings, Help and these tours.',
+      textSolo: 'Switch on Advanced when you want finer control. The gear opens Settings, Help and this tour.',
+      textDesk: 'Switch on Advanced when you want finer control. The gear opens Settings. The File and Help menus are in the bar at the top of the window.',
     },
     'b-bye': {
       title: 'That is the lot',
@@ -192,11 +192,11 @@ export const TOUR_COPY = {
     },
     'h-gear': {
       title: 'Advanced mode',
-      text: 'Open the gear menu and switch on Advanced mode when you want finer detail. Leave them off for now.',
+      text: 'Switch this on when you want finer control. Leave it off for now.',
     },
     'h-export': {
       title: 'Export',
-      text: 'Click Export to find the video, still frame and frame pack. You know your way round, and the Quick start page has the rest.',
+      text: 'Click Export to find the video, still frame and frame pack. You know your way round, and Help has the rest.',
       done: 'Opened',
     },
   },

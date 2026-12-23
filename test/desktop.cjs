@@ -843,16 +843,22 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('on the desktop the File button is gone and the gear menu has just Advanced mode, Settings and Car chase demo', async () => {
+  await check('on the desktop the File button is gone and the gear menu has just Settings and Car chase demo', async () => {
     const { page, app } = await launch();
     ok(await page.evaluate(() => document.querySelector('#bFile').offsetParent === null), 'File button is shown');
     await page.click('#bMenu');
     const items = await page.$$eval('#ctxMenu button', b => b.map(x => x.textContent.replace(/\s+/g, ' ').trim()));
-    ok(items.length === 3 && /^.?\s?Advanced mode/.test(items[0]) && /^Settings/.test(items[1]) && items[2] === 'Car chase demo', 'gear menu: ' + items.join(' | '));
+    ok(items.length === 2 && /^Settings/.test(items[0]) && items[1] === 'Car chase demo', 'gear menu: ' + items.join(' | '));
     ok(await page.$$eval('#ctxMenu .head', h => h.length) === 0, 'a heading is left in the gear menu');
     /* no Help in that menu, so the gear's name, tooltip and tour stop do not say help */
     const g = await page.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.getAttribute('data-tip'), title: b.getAttribute('title'), stop: st && st.title }; });
-    ok(g.label === 'Settings and Advanced mode' && g.tip === 'Settings and Advanced mode' && !g.title && g.stop === 'Settings and Advanced mode', 'gear wording: ' + JSON.stringify(g));
+    ok(g.label === 'Settings' && g.tip === 'Settings' && !g.title && g.stop === 'Advanced and Settings', 'gear wording: ' + JSON.stringify(g));
+    /* the smallest window, the assistant in the top bar and its longest words: nothing meets the step buttons */
+    await page.keyboard.press('Escape');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 700)); await sleep(500);
+    if (process.env.SHOTREF_SHOT) await page.screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'top-desktop.png'), clip: { x: 0, y: 0, width: await page.evaluate(() => innerWidth), height: 60 } });
+    const fit = await page.evaluate(() => { const at = () => { const L = [...document.querySelector('.topR').children].map(e => e.getBoundingClientRect()); return [Math.round(Math.min(...L.map(r => r.left)) - document.querySelector('#stepSeg').getBoundingClientRect().right), Math.round(innerWidth - Math.max(...L.map(r => r.right)))]; }; const s = document.querySelector('#bAssist span'), a = at(), was = s.textContent; s.textContent = 'Another app is building here\u2026'; const b = at(); s.textContent = was; return { w: innerWidth, a, b }; });
+    ok(fit.a[0] >= 4 && fit.a[1] >= 0 && fit.b[0] >= 4 && fit.b[1] >= 0, 'top bar: ' + JSON.stringify(fit));
     await kill(app);
   });
 
@@ -1143,7 +1149,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const aiSec = () => page.evaluate(() => { const h = [...document.querySelectorAll('#setBody h3')].find(e => e.textContent === 'AI assistant'); return h ? h.parentElement.textContent : null; });
     await page.evaluate(() => window.__shotref.ai.openSettings()); await sleep(300);
     const simpleSec = await aiSec();
-    ok(simpleSec && !/Effort|Model/.test(simpleSec), 'Model and Effort should be Advanced mode only: ' + simpleSec);
+    ok(simpleSec && !/Effort|Model/.test(simpleSec), 'Effort should be Advanced mode only, and the model is picked in the chat: ' + simpleSec);
     await page.evaluate(() => { document.querySelector('#mSettings').classList.add('hidden'); window.__shotref.setSimple(false); window.__shotref.ai.openSettings(); }); await sleep(300);
     const sec = await aiSec();
     ok(sec && /saved on this computer/.test(sec) && !sec.includes(KEY), 'Settings: ' + sec);
@@ -1199,7 +1205,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page, errors } = await launch([]);
     await app.evaluate(AI_STUB, { bad: false, reply: 'Rami is in the middle. <img src=x onerror="window.__pwned=1">\n\n**Which way does he run?**\nChoices: Towards the camera | Across the frame' });
     const pop = () => page.evaluate(() => { const p = document.getElementById('assistant'); return p && !p.hidden ? p.innerText : null; });
-    ok(await page.evaluate(() => !!document.querySelector('#bAssist') && document.querySelector('#bAssist').nextElementSibling.id === 'modeSeg'), 'no launcher left of Video | Still');
+    ok(await page.evaluate(() => !!document.querySelector('#bAssist') && document.querySelector('#bAssist').nextElementSibling.id === 'bAdv'), 'no launcher left of the Advanced switch');
     /* Ctrl+K opens it on the setup state (no key yet) */
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
     ok(/Describe a shot, get a scene/.test(await pop() || ''), 'setup state: ' + await pop());
@@ -1699,7 +1705,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await page.locator('#c').click({ position: { x: 300, y: 200 } }); await page.keyboard.press('Control+k'); await sleep(300);
     await say(page, 'anything');
     const card = await page.evaluate(() => { const c = document.querySelector('#assistant .aiErr'); return c ? { text: c.innerText, btns: [...c.querySelectorAll('button')].map(b => b.textContent) } : null; });
-    ok(card && /This model isn't available/.test(card.text) && JSON.stringify(card.btns) === '["Open Settings","Try again"]', 'the model card: ' + JSON.stringify(card));
+    ok(card && /This model isn't available/.test(card.text) && JSON.stringify(card.btns) === '["New chat"]', 'the model card: ' + JSON.stringify(card));
     if (process.env.SHOTREF_SHOT) await page.locator('#assistant').screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'ai-model-card.png') });
     await sleep(800); /* the log is written after the answer, in the background */
     const file = path.join(userData, 'shotref-ai-usage.jsonl');

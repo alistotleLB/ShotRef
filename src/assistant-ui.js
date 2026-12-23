@@ -512,7 +512,7 @@ export function createAssistantUI(host) {
     busy: ['Anthropic is busy right now', ''],
     key: ['Anthropic didn\'t accept the API key', 'Check the key in Settings, then try again.'],
     nokey: ['No API key yet', 'Add your Anthropic API key to use the assistant.'],
-    model: ["This model isn't available", "Your API key can't use it, or Anthropic has retired it. Choose another model in Settings, then try again."],
+    model: ["This model isn't available", "Your API key can't use it, or Anthropic has retired it. Choose another model at the top of this window, then start a new chat."],
     refusal: ['I can\'t help with that one.', 'Try describing the scene a different way.'],
     stalled: ['Anthropic stopped answering', 'It went quiet, so I stopped waiting. Try again; if it keeps happening, check status.anthropic.com.'],
     long: ['This chat is full', 'Start a new chat to carry on. The scene stays as it is.'],
@@ -531,8 +531,8 @@ export function createAssistantUI(host) {
     const card = el('div.aiErr', { role: 'alert' }, el('b', null, icon('warn'), title), p, btns);
     const tryBtn = (label, go = again) => el('button.aiLine', { type: 'button', on: { click: () => { if (agent.busy || linkHold()) return; stopCountdown(); card.remove(); go(); } } }, label);
     if (res.code === 'credit') btns.append(el('button.aiLine', { type: 'button', on: { click: () => ai.open('billing') } }, 'Add credit'), tryBtn('Try again'));
-    else if (res.code === 'key' || res.code === 'nokey' || res.code === 'model') btns.append(el('button.aiLine', { type: 'button', on: { click: () => host.openSettings() } }, 'Open Settings'), tryBtn('Try again'));
-    else if (res.code === 'long') btns.append(el('button.aiLine', { type: 'button', on: { click: () => { if (!agent.busy) newChat(); } } }, 'New chat'));
+    else if (res.code === 'key' || res.code === 'nokey') btns.append(el('button.aiLine', { type: 'button', on: { click: () => host.openSettings() } }, 'Open Settings'), tryBtn('Try again'));
+    else if (res.code === 'long' || res.code === 'model') btns.append(el('button.aiLine', { type: 'button', on: { click: () => { if (!agent.busy) newChat(); } } }, 'New chat'));
     else if (res.code === 'budget') {
       const lim = typeof res.limit === 'number' ? res.limit : 2;
       const spent = typeof res.spent === 'number' ? res.spent : res.cost; /* with the tries before it (a retry carries the limit on) */

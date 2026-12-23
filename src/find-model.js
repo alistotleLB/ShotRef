@@ -6,7 +6,7 @@
  *   const fm = createFindModel(host)  ->  { el, open(), close(), toggle(), isOpen() }
  *   host: models (platform.models: status, search, thumb, get, open, onProgress), sketchfab (platform.sketchfab: the same, plus signIn, cancel,
  *         signOut), confirm(title, text, cb, okLabel) (the app's own question box), h, toast(msg, ms, kind), getPref(k, d), setPref(k, v),
- *         advanced() (Advanced mode is on), placing() (the id of the item following the pointer, waiting for its click, or null),
+ *         placing() (the id of the item following the pointer, waiting for its click, or null),
  *         add(bytes, model, at?, stamp?) -> true once the model is in the scene (being placed; or put down at at = [x, 0, z]; stamp: what
  *         was open when the download began (stamp()), so a download that ends after another project or take was opened adds nothing), dragTile(el, act)
  *         (a tile that can be dragged onto the view: act() places it or answers 'wait', act.late(at) a drop that came first),
@@ -169,7 +169,7 @@ export function createFindModel(host) {
       onclick: () => pick(m) },
       h('span', { class: 'fmPic' }, img, h('span', { class: 'fmBar', hidden: '' }, h('span', { class: 'fmBarTxt' }), h('span', { class: 'fmBarFill' }))),
       h('span', { class: 'fmName' }, name),
-      host.advanced() && m.tris != null ? h('span', { class: 'fmMeta' }, tris(m.tris)) : null);
+      m.tris != null ? h('span', { class: 'fmMeta adv' }, tris(m.tris)) : null); /* (.adv: Simple mode hides it) */
     if (m.thumb) apiOf(m).thumb(m.thumb).then(d => { if (d) { img.src = d; img.classList.add('in'); } });
     const act = dragAct(m);
     btn.addEventListener('pointerdown', act.reset); /* each drag starts afresh */

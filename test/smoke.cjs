@@ -177,8 +177,11 @@ const menuCmd = async (p, opener, cmd) => { await p.click(opener); await p.click
 /* on the desktop (fake bridge) the page has no File button: send the menu command the Windows menu would */
 const fileCmd = async (p, cmd) => { if (await p.evaluate(() => !!window.__dsk)) return p.evaluate(c => window.__dsk.menu({ saveas: 'save-as', savetpl: 'save-template' }[c] || c), cmd); return menuCmd(p, '#bFile', cmd); };
 const gearCmd = (p, cmd) => menuCmd(p, '#bMenu', cmd);
-/* Advanced mode on (the gear menu checkbox) */
-const goAdvanced = async p => { if (await p.evaluate(() => document.body.classList.contains('simple'))) await gearCmd(p, 'advanced'); };
+/* the project's frame rate: the Export panel, Change (both modes) */
+const FPS_SEL = '#xoFormat .row:has(label:text-is("Frame rate")) select';
+const setFps = async (p, n) => { await p.evaluate(() => window.__shotref.select('export')); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); await p.selectOption(FPS_SEL, String(n)); await p.waitForTimeout(250); };
+/* Advanced mode on (the switch in the top bar) */
+const goAdvanced = async p => { if (await p.evaluate(() => document.body.classList.contains('simple'))) await p.click('#bAdv'); };
 
 /* =================================================================== */
 /*                               CHECKS                                */
@@ -722,9 +725,8 @@ check('shrinking the shot keeps keys apart', async ({ open }) => {
 
 check('changing fps keeps keys apart', async ({ open }) => {
   const p = await open();
-  await goAdvanced(p); /* the FPS box is an Advanced control */
   await setDur(p, 4);
-  await p.selectOption('#inFps', '30');
+  await setFps(p, 30);
   await p.waitForTimeout(200);
   ok(await p.evaluate(() => window.__shotref.state.settings.fps) === 30, 'setup: fps is not 30');
   await p.evaluate(() => {
@@ -733,7 +735,7 @@ check('changing fps keeps keys apart', async ({ open }) => {
     for (let i = 0; i < 119; i++) S.setKey(o.keys, i / 30, { p: [i * 0.1, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
     S.changed(true, true);
   });
-  await p.selectOption('#inFps', '24');
+  await setFps(p, 24);
   await p.waitForTimeout(200);
   ok(await p.evaluate(() => window.__shotref.state.settings.fps) === 24, 'setup: fps did not change to 24');
   const o = await trackInfo(p, 'object');
@@ -960,9 +962,8 @@ check('delete with slider focused keeps object', async ({ open }) => {
 
 check('space works after changing fps dropdown', async ({ open }) => {
   const p = await open();
-  await goAdvanced(p);
-  await p.selectOption('#inFps', '30');
-  await p.focus('#inFps');
+  await setFps(p, 30);
+  await p.focus(FPS_SEL);
   await p.keyboard.press('Space');
   await p.waitForTimeout(200);
   const playing = await p.evaluate(() => document.querySelector('#bPlay').classList.contains('on'));
@@ -2122,15 +2123,18 @@ check('File menu has New, Open, Save, Save as and Export, and the old top bar bu
   ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden')), 'File > New did not open the starter sets');
 });
 
-check('gear menu: Advanced toggle, Settings, Quick start and About', async ({ open }) => {
+check('Advanced is a switch in the top bar, not in the gear menu, and it is remembered', async ({ open }) => {
+  const p = await open(), on = () => p.evaluate(() => [document.querySelector('#bAdv').getAttribute('aria-checked'), !document.body.classList.contains('simple')].join());
+  ok(await on() === 'false,false', 'Advanced should start off: ' + await on());
+  await p.click('#bAdv'); ok(await on() === 'true,true', 'the switch did not turn Advanced on: ' + await on());
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); ok(await on() === 'true,true', 'Advanced was not remembered: ' + await on());
+  await p.click('#bAdv'); ok(await on() === 'false,false', 'the switch did not turn Advanced off: ' + await on());
+  await p.click('#bMenu'); ok(!(await p.$('#ctxMenu [data-cmd="advanced"]')) && !/Advanced/.test(await p.textContent('#ctxMenu')), 'Advanced is still in the gear menu');
+  noErrors(p);
+});
+
+check('gear menu: Settings, Quick start and About', async ({ open }) => {
   const p = await open();
-  await p.click('#bMenu');
-  ok(await p.getAttribute('#ctxMenu [data-cmd="advanced"]', 'aria-checked') === 'false', 'Advanced should start off');
-  await p.click('#ctxMenu [data-cmd="advanced"]');
-  ok(await p.evaluate(() => !document.body.classList.contains('simple')), 'Advanced did not switch Simple mode off');
-  await p.click('#bMenu');
-  ok(await p.getAttribute('#ctxMenu [data-cmd="advanced"]', 'aria-checked') === 'true', 'Advanced should now be checked');
-  await p.keyboard.press('Escape');
   await gearCmd(p, 'settings');
   ok(await p.evaluate(() => !document.querySelector('#mSettings').classList.contains('hidden')), 'Settings did not open');
   await p.keyboard.press('Escape');
@@ -2178,7 +2182,7 @@ check('step bar: 1 Build, 2 Frame, 3 Export, with keys 1 2 3', async ({ open }) 
   ok(await p.evaluate(() => window.__shotref.view) === v, 'typing 1 2 3 in the name field changed the step');
 }, { serial: true });
 
-check('left panel: Add and Scene tabs with a count, remembered; Props before Shapes; fewer shapes in Simple', async ({ open }) => {
+check('left panel: Add and Scene tabs with a count, remembered; Props before Shapes; fewer shapes until More shapes, in both modes', async ({ open }) => {
   const p = await open();
   const vis = sel => p.evaluate(s => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0; }, sel);
   ok(await vis('#addArea') && !(await vis('#outliner')), 'Add tab should show first');
@@ -2198,8 +2202,7 @@ check('left panel: Add and Scene tabs with a count, remembered; Props before Sha
   ok(await vis('#outliner'), 'the Scene tab was not remembered');
   await p.click('#leftTabs [data-lt=add]');
   await goAdvanced(p);
-  const s3 = await shapes();
-  ok(s3.includes('Sphere') && !s3.includes('More shapes'), 'Advanced should list every shape: ' + s3.join());
+  ok((await shapes()).join() === s2.join(), 'Advanced changed the shapes: ' + (await shapes()).join());
 });
 
 check('viewport has one icon toolbar with tooltips; Simple hides the arrows', async ({ open }) => {
@@ -2224,10 +2227,11 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   ok(!cam.ed && cam.tools === 'bAspect,bGuides', 'the camera view shows only the framing tools (aspect chip, guides) with tooltips: ' + JSON.stringify(cam));
 });
 
-check('timeline: Simple hides frame count, Remove key and FPS; Tracks collapse', async ({ open }) => {
+check('timeline: Simple hides the frame count, and shows Remove key only where there is a key; Tracks collapse', async ({ open }) => {
   const p = await open();
   const shown = sel => p.evaluate(s => document.querySelector(s).getClientRects().length > 0, sel);
-  ok(!(await shown('#tframe')) && !(await shown('#bUnkey')) && !(await shown('#inFps')), 'Simple mode should hide the frame counter, Remove key and FPS');
+  const canUnkey = () => p.evaluate(() => { const b = document.querySelector('#bUnkey'); return getComputedStyle(b).visibility === 'visible' && !b.disabled; });
+  ok(!(await shown('#tframe')) && !(await canUnkey()), 'Simple mode should hide the frame counter, and Remove key with no key here');
   ok(await p.evaluate(() => document.querySelector('#bKey').textContent.trim()) === '◆ Key', 'key button text');
   ok(await p.evaluate(() => document.querySelector('#tl').classList.contains('closed')) && !(await shown('#tlBody')), 'tracks should be closed while nothing is keyed');
   ok(await p.evaluate(() => document.querySelector('#bTracks').textContent) === 'Tracks ▴', 'closed label');
@@ -2236,7 +2240,14 @@ check('timeline: Simple hides frame count, Remove key and FPS; Tracks collapse',
   await p.click('#bTracks');
   ok(!(await shown('#tlBody')), 'Tracks did not close by hand');
   await goAdvanced(p);
-  ok(await shown('#tframe') && await shown('#bUnkey') && await shown('#inFps'), 'Advanced should show them');
+  ok(await shown('#tframe') && await p.evaluate(() => getComputedStyle(document.querySelector('#bUnkey')).visibility === 'visible'), 'Advanced should show them');
+  await p.evaluate(() => { const S = window.__shotref; S.setSimple(true); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await settle(p, 200);
+  await p.click('#bKey'); await settle(p, 200);
+  ok(await canUnkey(), 'Remove key does not show where there is a key');
+  await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200);
+  ok(!(await canUnkey()), 'Remove key shows where there is no key');
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 200); await p.click('#bUnkey'); await settle(p, 200);
+  ok(await p.evaluate(() => window.__shotref.state.objects.every(o => !o.keys.length)), 'Remove key did not take the key away');
 });
 
 check('timeline: tracks stay as they are when something is keyed (UX 1.13)', async ({ open }) => {
@@ -2255,8 +2266,9 @@ for (const W of [1100, 1280, 1440]) {
     const r = await p.evaluate(() => {
       const top = document.querySelector('#top'), out = [];
       for (const e of top.children) { const b = e.getBoundingClientRect(); if (b.width > 0 && e.getClientRects().length && !e.classList.contains('spacer')) out.push({ id: e.id || e.className, l: b.left, r: b.right }); }
-      return { items: out, sw: top.scrollWidth, cw: top.clientWidth, vw: innerWidth };
+      return { items: out, sw: top.scrollWidth, cw: top.clientWidth, vw: innerWidth, right: Math.min(...[...document.querySelector('.topR').children].filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect().left)) };
     });
+    { const s = r.items.find(x => x.id === 'stepSeg'); ok(r.right >= s.r + 4, 'the switches reach the step buttons: ' + r.right + ' against ' + s.r); }
     r.items.sort((a, b) => a.l - b.l);
     for (let i = 1; i < r.items.length; i++) ok(r.items[i].l >= r.items[i - 1].r - 0.5, 'overlap: ' + JSON.stringify(r.items[i - 1]) + ' and ' + JSON.stringify(r.items[i]));
     ok(r.items[r.items.length - 1].r <= r.vw + 0.5 && r.items[0].l >= 0 && r.sw <= r.cw + 1, 'the top bar overflows: ' + JSON.stringify(r));
@@ -2802,7 +2814,6 @@ check('people: picking a pose at the playhead adds a blue action tag; drag retim
 
 check('people: sitting as an action goes to the nearest seat; list edits, One pose for the whole shot, frame-rate change re-snaps', async ({ open }) => {
   const p = await open(); await p.waitForTimeout(300);
-  await goAdvanced(p); /* the FPS box is an Advanced control */
   const id = await placeAt(p, 0.4, 0.2); await addChair(p, 1, 0.2);
   await p.evaluate(i => window.__shotref.select(i), id); await p.waitForTimeout(250);
   await p.evaluate(() => { window.__shotref.setT(2); }); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(200);
@@ -2820,7 +2831,7 @@ check('people: sitting as an action goes to the nearest seat; list edits, One po
   ok(!o.acts && o.opts.pose === 'wave', 'collapsed into one pose: ' + JSON.stringify([o.acts, o.opts.pose]));
   /* frame rate change keeps the tag on a whole frame */
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(x => x.type === 'person').acts = [{ t: 1.0, pose: 'point' }]; S.changed(true, true); });
-  await p.selectOption('#inFps', '30'); await p.waitForTimeout(250);
+  await setFps(p, 30);
   const t = (await objOf(p, id)).acts[0].t;
   ok(Math.abs(t * 30 - Math.round(t * 30)) < 1e-6 && Math.abs(t - 1) < 0.05, 'act time sits on a 30 fps frame: ' + t);
   noErrors(p);
@@ -3482,7 +3493,7 @@ check('move card: names the move, shows Start and End thumbnails as data: URLs, 
 });
 
 check('blur strength: Lens tab slider and presets, default 3, saved in camera.dof.strength', async ({ open }) => {
-  const p = await open(); await settle(p, 300);
+  const p = await open(); await settle(p, 300); await goAdvanced(p);
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.dof.on = true; S.changed(true, true); });
   await camTab(p, 'Lens');
   ok(/3\.0×/.test(await rowText(p, 'Strength')), 'default 3.0×: ' + await rowText(p, 'Strength'));
@@ -3514,7 +3525,7 @@ check('blur strength: a stronger setting blurs more in the exported frame', asyn
 });
 
 check('blur strength: an artifact-made file keeps its strength; a file without one reads as 1 (the old look)', async ({ open }) => {
-  const p = await open(); await settle(p, 300);
+  const p = await open(); await settle(p, 300); await goAdvanced(p);
   const mk = dof => JSON.stringify({ app: 'ShotRef', version: 1, state: { v: 1, settings: { duration: 5, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [], dof }, objects: [] }, assets: {} });
   await openFile(p, 'a.shotref.json', mk({ on: true, fstop: 2, auto: true, strength: 4.2 }));
   await camTab(p, 'Lens');
@@ -4041,7 +4052,7 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   ok(await p.evaluate(() => window.__shotref.state.settings.style) === 'clay', 'Clay chip did not set the style');
   ok(await p.evaluate(() => document.querySelector('#props .stylechips button.on').textContent.includes('Clay')), 'chip not marked');
   const sel = await p.evaluate(() => [...document.querySelectorAll('#props select')].map(s => s.options.length));
-  ok(sel.length === 2 && sel[0] === 7 && sel[1] === 4, 'aspect and size dropdowns: ' + sel);
+  ok(sel.join() === '7,4,5', 'aspect, size and frame rate dropdowns: ' + sel);
   await p.selectOption('#props select >> nth=0', '9:16'); await settle(p, 150);
   ok(await p.evaluate(() => window.__shotref.state.settings.aspect) === '9:16', 'aspect');
   const sum = await p.evaluate(() => document.querySelector('#xoSummary').textContent);
@@ -4555,7 +4566,7 @@ const setPrefUI = async (p, key, val) => {
 const PREF_KEYS = ['experimental', 'askBox', 'recentOn', 'newDuration', 'newFps', 'newAspect', 'newSize', 'walkSpeed', 'autoSit', 'ground', 'videoQuality', 'dateStamp', 'quality', 'layout', 'liveShadows', 'pipDefault', 'showLabels', 'showArrows', 'showHints', 'showSun', 'selBar', 'camPoints', 'orbitSpeed', 'zoomSpeed', 'flySpeed', 'snapStep', 'rotSnap', 'autosave', 'keepRecent', 'followCam'];
 
 check('settings: every preference has a control, and the old placeholder text is gone', async ({ open }) => {
-  const p = await open(); await p.evaluate(() => window.__shotref.setSimple(false)); await openSettings(p); /* the date stamp is an Advanced setting */
+  const p = await open(); await openSettings(p);
   const have = await p.evaluate(() => [...document.querySelectorAll('#setBody [data-pref]')].map(e => e.dataset.pref));
   const miss = PREF_KEYS.filter(k => !have.includes(k));
   ok(!miss.length, 'no control for: ' + miss.join(', '));
@@ -4613,9 +4624,9 @@ check('settings: viewport options (labels, arrows, hints, shadows, preview quali
   ok(st2.shadows === true && st2.pixelRatio >= 1, 'not restored: ' + st2.shadows + ' ' + st2.pixelRatio);
   noErrors(p);
 });
-check('settings: the date stamp (Advanced) and video quality reach the exports; an old file name prefix is ignored', async ({ open, downloads }) => {
+check('settings: the date stamp and video quality reach the exports; an old file name prefix is ignored', async ({ open, downloads }) => {
   const p = await open();
-  await p.evaluate(() => { window.__shotref.setPref('filePrefix', 'myfilm'); window.__shotref.setSimple(false); }); await openSettings(p);
+  await p.evaluate(() => { window.__shotref.setPref('filePrefix', 'myfilm'); }); await openSettings(p);
   ok(!(await p.$('#setBody [data-pref="filePrefix"]')), 'the file name prefix is still in Settings');
   await setPrefUI(p, 'dateStamp', true);
   await setPrefUI(p, 'videoQuality', 'standard');
@@ -4630,13 +4641,6 @@ check('settings: the date stamp (Advanced) and video quality reach the exports; 
   await p.keyboard.press('p');
   const d = await downloads(p).wait('.png');
   ok(/^Untitled scene - Shot 1 - 0\.00s - \d{8}-\d{4}\.png$/.test(d.name), 'file name: ' + d.name);
-  /* Simple mode hides the date stamp unless it is on */
-  await p.evaluate(() => { const S = window.__shotref; S.setPref('dateStamp', false); S.setSimple(true); }); await openSettings(p);
-  ok(!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp shows in Simple mode while off');
-  /* while it is on (an older setting), Simple mode still shows it, so it can be turned off */
-  await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('dateStamp', true)); await openSettings(p);
-  ok(!!(await p.$('#setBody [data-pref="dateStamp"]')), 'the date stamp is hidden in Simple mode while on');
-  await p.evaluate(() => window.__shotref.setPref('dateStamp', false));
   noErrors(p);
 });
 check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are used', async ({ open }) => {
@@ -5446,7 +5450,7 @@ check('Help heading in the gear menu starts both tours; Quick start page has bot
   await p.click('#bMenu');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
   ok(m.head.includes('Help'), 'no Help heading: ' + m.head);
-  ok(m.cmds.join() === 'advanced,settings,demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(m.cmds.join() === 'settings,demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
@@ -5816,8 +5820,8 @@ check('hands-on tour: starting a tour while one runs leaves it alone', async ({ 
   const p = await open(); await settle(p, 300);
   await handsStart(p);
   await handsSkipTo(p, 'h-gear');
-  await p.evaluate(() => window.__shotref.setHandsTour(true)); /* so the gear menu has the item */
-  await gearCmd(p, 'tour-hands'); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.setHandsTour(true));
+  await p.evaluate(() => window.__shotref.startTour('hands')); await settle(p, 300);
   ok(await handsId(p) === 'h-gear' && await p.evaluate(() => window.__shotref.practicing()), 'the running tour was disturbed');
   ok(await p.evaluate(() => /Finish what you/.test(document.querySelector('#toast').textContent)), 'no toast said why');
   await p.evaluate(() => window.__shotref.startTour('basic')); await settle(p, 200);
@@ -6252,7 +6256,7 @@ check('sky: a preset sets cover and look but keeps drift, direction and seed', a
   if (r.cover !== 1 || r.look !== 'flat' || r.drift !== 'fast' || r.dir !== 200 || r.seed !== 77 || r.soft !== 0.9) throw new Error(JSON.stringify(r));
 });
 check('sky: panel shows cloud chips and hides extras on clear', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await goAdvanced(p);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
   await sky.getByRole('button', { name: 'Clear', exact: true }).click();
   if (await sky.getByText('Shuffle clouds').count()) throw new Error('shuffle shown with clear sky');
@@ -6262,7 +6266,7 @@ check('sky: panel shows cloud chips and hides extras on clear', async ({ open })
   if (!(await sky.getByText('Shuffle clouds').count())) throw new Error('shuffle missing');
 });
 check('sky: shuffle changes the seed and is undoable', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await goAdvanced(p);
   const before = await p.evaluate(() => __shotref.state.settings.clouds.seed);
   await p.locator('#props').getByText('Shuffle clouds').click();
   const shuffled = await p.evaluate(() => __shotref.state.settings.clouds.seed);
@@ -6273,18 +6277,18 @@ check('sky: shuffle changes the seed and is undoable', async ({ open }) => {
 check('sky: simple mode has no cloud sliders', async ({ open }) => {
   const p = await open();
   const settle = () => p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  await p.evaluate(() => { __shotref.setSimple(false); __shotref.setClouds({ cover: 0.5, drift: 'slow' }); });
-  await settle();
-  await p.evaluate(() => __shotref.setSimple(true));
+  await p.evaluate(() => { __shotref.setSimple(false); __shotref.setClouds({ cover: 0.42, drift: 'slow' }); });
   await settle();
   if (!(await p.locator('#props').getByText('Shuffle clouds').count())) throw new Error('setup: the Sky panel is not showing the cloud rows');
-  for (const t of ['Wind', 'Amount', 'Edges']) if (await p.locator('#props').getByText(t, { exact: true }).count()) throw new Error(t + ' slider in simple mode');
+  await p.evaluate(() => __shotref.setSimple(true));
+  await settle();
+  for (const t of ['Wind', 'Amount', 'Edges', 'Look', 'Drift', 'Shuffle clouds', 'Fog amount', 'Sky colour']) if (await p.locator('#props').getByText(t, { exact: true }).count()) throw new Error(t + ' slider in simple mode');
   await p.evaluate(() => __shotref.setSimple(false));
   await settle();
   if (!(await p.locator('#props').getByText('Amount', { exact: true }).count())) throw new Error('Advanced mode should show the Amount slider');
 });
 check('sky: the note names the sky and the shadows, and look and drift chips set the clouds', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await goAdvanced(p);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
   await sky.getByRole('button', { name: 'Clear', exact: true }).click();
   const clear = await sky.innerText();
@@ -6303,7 +6307,7 @@ check('sky: advanced adds amount, edges and direction, and one sky section holds
   await p.evaluate(() => { __shotref.setSimple(false); __shotref.setClouds({ cover: 0.5, drift: 'slow' }); });
   await p.waitForTimeout(300);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
-  for (const t of ['Amount', 'Edges', 'Wind', 'Fog / haze', 'Show ground'])
+  for (const t of ['Amount', 'Edges', 'Wind', 'Fog / haze', 'Fog amount', 'Sky colour'])
     if (!(await sky.getByText(t).count())) throw new Error('missing in Advanced: ' + t);
   if (await p.locator('#props h3', { hasText: /^Sky & ground$/ }).count()) throw new Error('old Sky & ground section still there');
   /* the chip for 50% is the nearest one, Scattered */
@@ -6682,12 +6686,12 @@ check('feel preview: hover replays the shot move with that feel', async ({ open 
   ok((await peekOf(p)).open === false, 'the preview stayed open after the mouse left');
   noErrors(p);
 });
-check('feel preview: static camera falls back to a dolly in, bottom bar opens above', async ({ open }) => {
+check('feel preview: static camera falls back to a dolly in, and the box is beside the button', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await goAdvanced(p); /* task 5: the timeline's motion feel buttons show in Advanced mode only */
   await p.evaluate(() => { const S = window.__shotref; S.addObject('person'); S.state.camera.keys = []; delete S.state.camera.feel; S.changed(true, true); }); await settle(p, 600);
   const before = await p.evaluate(() => JSON.stringify(window.__shotref.state)); /* a file without a feel field must stay without one */
-  const btn = '#feelBar button[data-feel="strong"]';
+  await camTab(p, 'Move');
+  const btn = '#props .seg.feel button:has-text("Strong")';
   await p.hover(btn);
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 3; }, null, { timeout: 8000 });
   ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === before, 'the feel preview changed the state');
@@ -6700,9 +6704,8 @@ check('feel preview: static camera falls back to a dolly in, bottom bar opens ab
   const note = (await p.textContent('#movePeek .note')).trim();
   ok(note === 'Shown on a dolly in. Your camera doesn\'t move yet.', 'note text: ' + note);
   const box = await p.locator('#movePeek').boundingBox(), bb = await p.locator(btn).boundingBox(), vp = p.viewportSize();
-  ok(box && bb && box.y + box.height <= bb.y + 0.5, 'the box is not above the button: box ' + JSON.stringify(box) + ' button ' + JSON.stringify(bb));
-  ok(box.x >= 0 && box.x + box.width <= vp.width, 'the box is off screen: ' + JSON.stringify(box));
-  ok(Math.abs(box.x + box.width / 2 - (bb.x + bb.width / 2)) < 2 || box.x <= 8.5 || box.x + box.width >= vp.width - 8.5, 'the box is not centred on the button');
+  ok(box && bb && box.x + box.width <= bb.x + 0.5, 'the box covers the button: box ' + JSON.stringify(box) + ' button ' + JSON.stringify(bb));
+  ok(box.x >= 0 && box.y >= 0 && box.y + box.height <= vp.height, 'the box is off screen: ' + JSON.stringify(box));
   ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 0, 'the preview added camera keys');
   await p.click(btn); await settle(p, 150);
   ok((await peekOf(p)).open === false, 'the preview stayed open after the click');
@@ -7252,7 +7255,7 @@ check('names: Render style, Constant/Gentle/Strong, Full cover, and people named
   const bad = t => /View style|gentle ease|strong ease/i.test(t); /* any case: the Move card once said "gentle ease" */
   for (const tab of ['Shot', 'Move', 'Lens']) { await camTab(p, tab); ok(!bad(await text()), 'old name on the ' + tab + ' tab'); }
   await camTab(p, 'Move');
-  const feels = await p.evaluate(() => [...document.querySelectorAll('#feelBar button, #props .seg.feel button')].map(b => b.textContent.trim()).join());
+  const feels = await p.evaluate(() => [...document.querySelectorAll('#props .seg.feel button')].map(b => b.textContent.trim()).join());
   ok(/Constant,Gentle,Strong/.test(feels), 'motion feel names: ' + feels);
   const subs = [];
   for (const feel of ['constant', 'gentle', 'strong']) {
@@ -7388,17 +7391,15 @@ check('one home: Set start shows once in the camera view (above the picture) and
   noErrors(p);
 });
 
-check('one home: the timeline\'s motion feel buttons show in Advanced mode only; the Move tab always has them', async ({ open }) => {
+check('one home: motion feel is on the Move tab only, in both modes', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => window.__shotref.setSimple(true)); await settle(p, 200);
-  ok(await p.evaluate(() => !document.querySelector('#feelBar').getClientRects().length), '#feelBar shows in normal mode');
   await camTab(p, 'Move');
   ok(await p.evaluate(() => [...document.querySelectorAll('#props .seg.feel button')].map(b => b.textContent.trim()).join()) === 'Constant,Gentle,Strong', 'the Move tab has no motion feel');
   await p.click('#props .seg.feel button:has-text("Strong")'); await settle(p, 200);
   ok(await p.evaluate(() => window.__shotref.state.camera.feel) === 'strong', 'the Move tab did not set the feel');
   await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 200);
-  ok(await p.evaluate(() => document.querySelector('#feelBar').getClientRects().length > 0), '#feelBar hidden in Advanced mode');
-  ok(await p.evaluate(() => document.querySelector('#feelBar [data-feel=strong]').classList.contains('on')), 'the timeline buttons do not show the same choice');
+  ok(await visibleText(p, 'button', 'Strong') === 1, 'motion feel shows ' + await visibleText(p, 'button', 'Strong') + ' times in Advanced mode');
   noErrors(p);
 });
 
@@ -7523,10 +7524,10 @@ check('export finish: the panel button shows only the progress (no Aspect), then
 check('export: one home for the settings (UX 1.13): Change holds Motion blur and the depth range; Cancel closes the small window', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1920; s.duration = 6; window.__shotref.changed(true, true); });
-  await exportDialog(p); await settle(p, 200);
+  await goAdvanced(p); await exportDialog(p); await settle(p, 200);
   const labels = () => p.evaluate(() => [...document.querySelectorAll('#xoFormat label, #xoFormat .lbl')].map(x => x.textContent.trim()));
   let l = await labels();
-  ok(l.includes('Motion blur') && l.includes('Grid in export') && !l.includes('Auto depth range'), 'Change holds: ' + l.join(' | '));
+  ok(l.includes('Motion blur') && l.includes('Frame rate') && l.includes('Grid in export') && !l.includes('Auto depth range'), 'Change holds: ' + l.join(' | '));
   await p.click('#props .stylechips button >> nth=2'); await settle(p, 200); /* Depth */
   l = await labels();
   ok(await p.evaluate(() => window.__shotref.state.settings.style) === 'depth' && l.includes('Auto depth range'), 'Depth style shows the depth range under Change: ' + l.join(' | '));
@@ -7800,7 +7801,7 @@ check('fold: the quick tour ended by a scene swap puts the panel back; practice 
 check('final wave: gear wording on the web, one Copy prompt wording, "✓ Start" not orange, the camera bar before its tools, no double error announcement', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const g = await p.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.dataset.tip, stop: st.title }; });
-  ok(g.label === 'Settings and help' && g.tip === 'Settings, Advanced mode and help' && g.stop === 'Settings and help', 'the web gear wording changed: ' + JSON.stringify(g));
+  ok(g.label === 'Settings and help' && g.tip === 'Settings and help' && g.stop === 'Advanced, Settings and help', 'the web gear wording changed: ' + JSON.stringify(g));
   await p.evaluate(() => { navigator.clipboard.writeText = () => Promise.resolve(); window.__shotref.select('export'); }); await settle(p, 400);
   await p.click('#xoCopyPrompt'); await settle(p, 200);
   const tt = await p.evaluate(() => document.querySelector('#toast').textContent);
@@ -8323,7 +8324,7 @@ check('still: Still mode hides every time control and Video mode shows them agai
   const kd = await p.evaluate(() => ({ any: !!document.querySelector('#outliner .kd'), shown: [...document.querySelectorAll('#outliner .kd')].filter(e => e.getClientRects().length).length }));
   ok(kd.any && kd.shown === 0, 'the Items list shows key counts in Still mode (or setup: none exist): ' + JSON.stringify(kd));
   /* the sky panel */
-  await p.evaluate(() => { const S = window.__shotref; S.select(null); S.setClouds({ cover: 0.5 }); }); await settle(p, 400);
+  await goAdvanced(p); await p.evaluate(() => { const S = window.__shotref; S.select(null); S.setClouds({ cover: 0.5 }); }); await settle(p, 400);
   ok(!/Drift|frozen sky/.test(await panel()), 'the sky panel names Drift in Still mode');
   /* back to Video: everything is shown again and the Move tab is back */
   await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.setView('camera'); S.setPref('camTab', 'move'); S.select('camera'); }); await settle(p, 500);
@@ -10027,7 +10028,7 @@ check('keys: a pick is cleared when keys are replaced (a camera move, a frame ra
   await keyZ(p, true); await settle(p, 250);
   await shiftClickKey(p, pid, 2);
   ok((await keySelNow(p)).length === 1, 'one key picked');
-  await p.evaluate(() => { const e = document.querySelector('#inFps'); e.value = e.value === '30' ? '25' : '30'; e.dispatchEvent(new Event('change')); }); await settle(p, 250);
+  await p.evaluate(() => { const S = window.__shotref; S.setFps(S.state.settings.fps === 30 ? 25 : 30); }); await settle(p, 250);
   ok((await keySelNow(p)).length === 0, 'a frame rate change kept a pick');
   /* the same keys taken away by hand are still named as keys removed */
   await settle(p, 300);
@@ -12121,7 +12122,7 @@ check('walk on phone pose: walks like Walk with the phone held at the ear', asyn
 
 /* ---------------- Stormy cloud look and the street chase sample ---------------- */
 check('sky: the Stormy look is a chip, changes the sky, saves and reopens, and has its own words', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await goAdvanced(p);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
   await sky.getByRole('button', { name: 'Scattered', exact: true }).click(); await p.evaluate(() => __shotref.setClouds({ cover: 0.7 }));
   const fluffy = await p.evaluate(() => { __shotref.setClouds({ look: 'fluffy', seed: 3 }); return Array.from(__shotref.shotPixels(1, 160)); });
@@ -12602,7 +12603,7 @@ check('natural motion: a camera riding a moving car feels the car\'s speed', asy
 });
 
 check('natural motion: the slider sits above Handheld in the Lens tab and one drag is one undo step', async ({ open }) => {
-  const p = await open(); await settle(p, 300);
+  const p = await open(); await settle(p, 300); await goAdvanced(p);
   await camTab(p, 'Lens');
   const rows = await p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => x.querySelector('h3').textContent.replace(/\?$/, '') === 'Steadiness'); return s ? [...s.querySelectorAll('.row label')].map(l => l.textContent.trim()) : null; });
   ok(rows && rows.join('|') === 'Natural motion|Handheld', 'the Steadiness section: ' + JSON.stringify(rows));
@@ -13123,7 +13124,7 @@ check('operator lag: the camera itself does not move', async ({ open }) => {
 });
 
 check('operator lag: the slider appears only with a subject, and one drag is one undo step', async ({ open }) => {
-  const p = await open(); await settle(p, 300); await lagKit(p);
+  const p = await open(); await settle(p, 300); await goAdvanced(p); await lagKit(p);
   await p.evaluate(() => { const S = window.__shotref; window.__lg.set([[0, 0], [5, 10]], 5); S.state.camera.lag = 0; S.state.camera.lookAtId = null; S.changed(true, true); });
   await camTab(p, 'Shot');
   const labels = () => p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent.trim()));
@@ -14155,7 +14156,8 @@ check('real mount: on a spot, Natural motion and operator lag are not applied', 
   await p.evaluate(() => { const W = window.__rm, S = window.__shotref; S.mountCamera(W.add('van', [-6, 0, 0])); }); await lens();
   x = await panel('Steadiness', 'Mounted: the camera moves with the van.');
   ok(x && x.line && x.shown, 'the Lens tab on a van: ' + JSON.stringify(x));
-  /* freed: the slider is back and works */
+  /* freed: the slider is back and works (Advanced) */
+  await goAdvanced(p);
   await p.evaluate(() => { const S = window.__shotref; S.mountCamera(null); S.state.camera.natural = 0; S.changed(true, true); }); await lens();
   x = await panel('Steadiness', 'Mounted: the camera moves with the van.');
   ok(x && x.rows.join('|') === 'Natural motion|Handheld' && !x.line, 'freed, the Lens tab: ' + JSON.stringify(x));
@@ -20527,7 +20529,7 @@ check('camera view: Shift-drag on an item moves it across the floor and leaves t
   ok(/carries the camera/.test(await p.evaluate(() => document.querySelector('#toast').textContent)), 'no message said why');
   noErrors(p);
 });
-check('panels: Placement (simple) and Transform (Advanced) are the first section of an item panel, above its name; Advanced puts the camera Placement first on every tab', async ({ open }) => {
+check('panels: Placement is the first section of an item panel in both modes, above its name; Advanced puts the camera Placement last on every tab', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   const first = () => p.evaluate(() => { const h = document.querySelector('#props .sec h3'); return h ? h.firstChild.textContent.trim() : null; });
   const heads = () => p.evaluate(() => [...document.querySelectorAll('#props .sec h3')].map(h => h.firstChild.textContent.trim()));
@@ -20535,12 +20537,12 @@ check('panels: Placement (simple) and Transform (Advanced) are the first section
   ok(await first() === 'Placement', 'simple item panel: ' + JSON.stringify(await heads()));
   ok((await heads())[1] === 'Box', 'the name section comes next: ' + JSON.stringify(await heads()));
   await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300);
-  ok(await first() === 'Transform', 'Advanced item panel: ' + JSON.stringify(await heads()));
+  ok(await first() === 'Placement', 'Advanced item panel: ' + JSON.stringify(await heads()));
   await p.evaluate(() => { const S = window.__shotref; S.select(S.addObject('person').id); }); await settle(p, 300);
-  ok(await first() === 'Transform', 'Advanced person panel: ' + JSON.stringify(await heads()));
+  ok(await first() === 'Placement', 'Advanced person panel: ' + JSON.stringify(await heads()));
   for (const tab of ['shot', 'move', 'lens']) {
     await p.evaluate(t => { const S = window.__shotref; S.setPref('camTab', t); S.select('camera'); }, tab); await settle(p, 300);
-    ok(await first() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
+    ok(await first() === 'Shot camera' && (await heads()).pop() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
   }
   ok((await heads()).filter(x => x === 'Placement').length === 1, 'the camera Placement shows once');
   await p.evaluate(() => window.__shotref.setSimple(true)); await settle(p, 300);
@@ -22922,4 +22924,250 @@ check('settings: a side list of groups shows one at a time, by mouse and by keyb
   await p.setViewportSize({ width: 560, height: 640 }); await settle(p, 200);
   ok(await p.evaluate(() => { const g = document.querySelector('#setPages'), r = document.querySelector('#mSettings .dlg').getBoundingClientRect(); return g.scrollWidth <= g.clientWidth && g.clientHeight > 250 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }), 'a narrow window cuts the page off');
   noErrors(p);
+});
+
+/* ---------------- Simple and Advanced, round 1 (Ali, 2026-12-23): Advanced only adds, and nothing set there gets stuck in Simple ---------------- */
+const panelRows = p => p.evaluate(() => [...document.querySelectorAll('#props .sec')].flatMap(s => { const t = s.querySelector(':scope>h3'), n = t ? t.firstChild.textContent.trim() : ''; return [...s.querySelectorAll('label, button')].filter(e => !e.closest('h3')).map(e => n + '/' + e.textContent.trim()).filter(x => !x.endsWith('/')); }));
+const pickType = (p, type) => p.evaluate(t => { const S = window.__shotref, o = S.state.objects.find(x => x.type === t) || S.addObject(t); S.select(o.id, 'single'); return o.id; }, type);
+const putBack = async (p, label) => { await p.evaluate(l => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent.trim() === l), b = r && (r.querySelector('[data-role=put-back]') || r.parentElement.querySelector('[data-role=put-back]')); if (!b) throw new Error('no way back beside ' + l); b.click(); }, label); await settle(p, 200); };
+
+check('simple and advanced: Advanced keeps every control of Simple, in the same section and order', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const places = { scene: () => p.evaluate(() => { const S = window.__shotref; S.setPref('sceneMore', true); S.select(null); }), sun: () => p.evaluate(() => window.__shotref.select('sun')),
+    person: () => pickType(p, 'person'), car: () => pickType(p, 'car'), wall: () => pickType(p, 'wall'), road: () => pickType(p, 'road'), box: () => pickType(p, 'box'),
+    shot: () => camTab(p, 'Shot'), move: () => camTab(p, 'Move'), lens: () => camTab(p, 'Lens'), export: () => p.evaluate(() => window.__shotref.select('export')) };
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.dof.on = true; S.state.camera.lookAtId = S.state.objects.find(o => o.type === 'person').id; S.changed(true, true); });
+  for (const [name, go] of Object.entries(places)) {
+    await p.evaluate(() => window.__shotref.setSimple(true)); await go(); await settle(p, 250); const s = await panelRows(p);
+    await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 250); const a = await panelRows(p);
+    let i = 0; const lost = s.filter(x => { const k = a.indexOf(x, i); if (k < 0) return true; i = k + 1; return false; });
+    ok(s.length && !lost.length, name + ': gone or moved in Advanced: ' + lost.join(' | '));
+  }
+  noErrors(p);
+});
+
+check('simple and advanced: a fresh scene in Simple shows none of the Advanced controls, and the looks bring none', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('sceneMore', true); S.select(null); S.state.camera.dof.on = true; S.changed(true, true); }); await settle(p, 200);
+  for (const look of ['studio', 'day', 'overcast', 'sunset', 'night']) {
+    await p.evaluate(k => window.__shotref.pickEnv(k), look); await settle(p, 250);
+    ok(!(await p.$('#props [data-role=put-back], #props .morerow .tdot')), look + ' shows a way back');
+    const t = await panelRows(p); ok(!t.some(x => /Amount|Edges|Wind|Look|Drift|Fog amount|Sky colour|Colour|Softness|Shadow depth|Sun strength|Sun colour/.test(x)), look + ': ' + t.join(' | '));
+    ok(t.includes('Sky/Fog / haze'), look + ' has no Fog / haze');
+  }
+  await camTab(p, 'Lens');
+  const l = (await panelRows(p)).join(' | '); ok(!/Aperture|Strength|f\/|Dutch roll|Natural motion|Anamorphic|Distance/.test(l) && /Cinematic/.test(l) && /Handheld/.test(l), 'Lens tab: ' + l);
+  noErrors(p);
+});
+
+check('simple and advanced: a camera setting left from Advanced shows in Simple with a way back, one undo step each', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; c.lookAtId = S.state.objects.find(o => o.type === 'person').id; c.natural = 0.6; c.lag = 0.5; Object.assign(c.dof, { on: true, fstop: 5.6, auto: false, strength: 2.4, anamorphic: true });
+    c.keys = [0, 2].map((t, i) => ({ t, p: [i, 1.6, 6], tg: [0, 1, 0], f: 35, roll: i ? 20 : 0, fd: 6 })); S.changed(true, true); }); await settle(p, 200);
+  await camTab(p, 'Lens');
+  const cam = () => p.evaluate(() => { const c = window.__shotref.state.camera; return { roll: c.keys.map(k => k.roll), natural: c.natural, lag: c.lag, fstop: c.dof.fstop, auto: c.dof.auto, h: window.__shotref.history.length }; });
+  let c = await cam(); ok(await hasRow(p, 'Dutch roll'), 'a roll later in the shot does not show at 0:00'); /* the playhead is on a level key */
+  await putBack(p, 'Dutch roll'); let n = await cam(); ok(n.roll.join() === '0,0' && n.h === c.h + 1 && !(await hasRow(p, 'Dutch roll')), 'Level: ' + JSON.stringify(n));
+  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Focus'); n = await cam();
+  ok(n.natural === 0 && n.fstop === 2.8 && n.auto === true && n.h === c.h + 4, 'resets: ' + JSON.stringify(n));
+  ok(await hasRow(p, 'Strength'), 'a strength between the four looks is hidden'); await p.click('#props [data-role=blur-look] button:has-text("Soft")'); await settle(p, 200); ok(!(await hasRow(p, 'Strength')), 'Strength stays after picking a look');
+  await p.click('#props label:has-text("Anamorphic look")'); await settle(p, 200); ok(!/Anamorphic/.test(await p.textContent('#props')), 'Anamorphic stays after the tick is off');
+  await camTab(p, 'Shot'); await putBack(p, 'Operator lag'); ok((await cam()).lag === 0 && !(await hasRow(p, 'Operator lag')), 'Operator lag stays');
+  noErrors(p);
+});
+
+check('simple and advanced: light and sky set by hand show in Simple, with a dot on More and a way back', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; S.pickEnv('day'); S.setPref('sceneMore', true); Object.assign(s, { fog: true, fogDensity: 0.06, groundColor: '#224466', sunInt: 4.4, sunColor: '#00ff88', ambInt: 0.3, shadowSoft: 0.9 }); s.clouds = { cover: 0.55, look: 'storm', drift: 'fast', dir: 200, soft: 0.9, seed: 5 }; S.changed(true, true); S.select(null); }); await settle(p, 300);
+  ok(await p.$('#props .morerow .tdot'), 'no dot on More');
+  for (const l of ['Look', 'Drift']) ok(await p.locator('#props').getByText(l, { exact: true }).count() === 1, l + ' is hidden');
+  ok(await hasRow(p, 'Amount'), 'Amount is hidden');
+  await p.evaluate(() => [...document.querySelectorAll('#props .row')].find(r => r.querySelector('.shuffle')).querySelector('[data-role=put-back]').click()); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.clouds.seed) === 1 && !(await p.$('#props .shuffle')), 'the shuffled clouds stay');
+  for (const l of ['Edges', 'Wind', 'Fog amount', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
+  await p.locator('#props').getByRole('button', { name: 'Fluffy', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Slow', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Few', exact: true }).click(); await settle(p, 250);
+  ok(!(await p.$('#props .morerow .tdot')) && !(await p.$('#props [data-role=put-back]')), 'something is still marked: ' + (await panelRows(p)).join(' | '));
+  /* a little cloud still reads Clear, but it is drawn: its amount shows */
+  await p.evaluate(() => window.__shotref.setClouds({ cover: 0.09 })); await settle(p, 250); ok(await hasRow(p, 'Amount'), '9% cloud is hidden'); await p.evaluate(() => window.__shotref.setClouds({ cover: 0.2 }));
+  /* early morning, then a stronger sun: back to the morning's own strength, not to the look's */
+  await setRange(p, 'Time of day', 6); await settle(p, 200); ok(!(await hasRow(p, 'Sun strength')), 'Time of day alone shows Sun strength');
+  const dawn = await p.evaluate(() => window.__shotref.state.settings.sunInt); await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunInt = 2.6; S.changed(true, true); }); await settle(p, 200);
+  await putBack(p, 'Sun strength'); ok(await p.evaluate(() => window.__shotref.state.settings.sunInt) === dawn, 'Reset did not give the morning sun back');
+  /* a sky colour of its own: the scene has no look to go back to, so the panel says how */
+  await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.env = 'custom'; s.sky = '#ff8844'; S.changed(true, true); }); await settle(p, 250);
+  ok(await hasRow(p, 'Sky colour') && !(await hasRow(p, 'Colour')) && /This scene has its own colours/.test(await p.textContent('#props')), 'own sky colour: ' + (await panelRows(p)).join(' | '));
+  noErrors(p);
+});
+
+check('simple and advanced: a leaning or stretched item shows in Simple; Stand upright and Undo the stretch fix every key; a turn or a wall is neither', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await pickType(p, 'person'); await settle(p, 200);
+  ok(!(await hasRow(p, 'Rotation')) && !(await hasRow(p, 'Scale')), 'a standing person shows the numbers');
+  await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i), k = (t, r, s) => ({ t, p: [0, 0, 0], r, s }); o.keys = [k(0, [0, 170, 0], [1, 1, 1]), k(2, [180, 10, 180], [1, 1, 1]), k(3, [35, -170, 5], [1, 1.6, 1])]; S.setT(0); S.changed(true, true); }, id); await settle(p, 250);
+  ok(await hasRow(p, 'Rotation') && await hasRow(p, 'Scale'), 'a lean or a stretch later in the shot does not show');
+  await putBack(p, 'Rotation'); await putBack(p, 'Scale');
+  const k = await p.evaluate(i => window.__shotref.state.objects.find(x => x.id === i).keys.map(x => [x.r, x.s]), id);
+  ok(k.every(([r, s]) => r[0] === 0 && r[2] === 0 && s[0] === s[1] && s[1] === s[2]), 'not upright or not even: ' + JSON.stringify(k));
+  const near = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180) < 1; ok(near(k[0][0][1], 170) && near(k[1][0][1], 190) && Math.abs(k[1][0][1] - k[0][0][1]) < 180, 'the facing changed: ' + JSON.stringify(k)); /* (turned x, then z, in the order the app draws) */
+  const setKeys = ks => p.evaluate(([i, ks]) => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i); o.keys = ks.map(([t, r, s]) => ({ t, p: [0, 0, 0], r, s })); S.changed(true, true); }, [id, ks]);
+  await setKeys([[0, [0, 170, 0], [1, 1, 1]], [2, [180, 10, 180], [1, 1, 1]]]); await settle(p, 200); ok(await hasRow(p, 'Rotation'), 'a lean between two upright keys is hidden');
+  await setKeys([[0, [60, 45, 0], [1, 1, 1]]]); await settle(p, 200); await putBack(p, 'Rotation'); ok(await p.evaluate(i => window.__shotref.state.objects.find(x => x.id === i).keys[0].r.join(), id) === '0,45,0', 'a leaning person faces another way after Stand upright');
+  /* a camera at their eyes stays there when a stretch is undone */
+  await setKeys([[0, [0, 0, 0], [1, 2, 1]], [2, [0, 0, 0], [1, 2, 1]]]); await p.evaluate(i => window.__shotref.mountCamera(i), id); await pickType(p, 'person'); await settle(p, 200); await putBack(p, 'Scale');
+  ok(await p.evaluate(() => window.__shotref.state.camera.mountSpot) === 'eyes', 'undoing the stretch threw the camera off their eyes');
+  await pickType(p, 'wall'); await settle(p, 250);
+  await setRange(p, 'Length', 10); await settle(p, 150); await setRange(p, 'Height', 6); await settle(p, 200);
+  const w = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'wall'); return { s: o.base.s, size: S.sizeOf(o.id) }; });
+  ok(!(await hasRow(p, 'Thickness')), 'a wall as built shows its thickness');
+  /* a template's long buildings are their shape, not something to undo */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.push({ ...JSON.parse(JSON.stringify(S.state.objects[0])), id: 'tall', type: 'building', name: 'Tall', opts: {}, keys: [], base: { p: [9, 0, 9], r: [0, 0, 0], s: [1, 3, 2] } }); S.changed(true, true); S.select('tall', 'single'); }); await settle(p, 250);
+  ok(!(await hasRow(p, 'Scale')), 'a tall building offers Undo the stretch in Simple'); await p.evaluate(() => { const S = window.__shotref; S.state.objects = S.state.objects.filter(o => o.id !== 'tall'); S.changed(true, true); S.select(S.state.objects.find(o => o.type === 'wall').id, 'single'); }); await settle(p, 200);
+  ok(Math.abs(w.size[0] - 10) < 0.05 && Math.abs(w.size[1] - 6) < 0.05 && w.s[2] === 1, 'a 10 by 6 m wall: ' + JSON.stringify(w)); ok(!(await hasRow(p, 'Scale')) && !(await hasRow(p, 'Size')), 'a long wall counts as stretched');
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(x => x.type === 'wall').base.s[2] = 5; S.changed(true, true); }); await settle(p, 200); await putBack(p, 'Thickness');
+  ok(await p.evaluate(() => window.__shotref.state.objects.find(x => x.type === 'wall').base.s[2]) === 1 && !(await hasRow(p, 'Thickness')), 'a thick wall has no way back');
+  noErrors(p);
+});
+
+check('simple and advanced: a drive has its times in words and Stretch to whole shot; its speed shows only when chosen', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const id = await pickType(p, 'car'); await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i), c = S.evalObj(o, 0).p; S.setT(0); S.drawPath(i, [[c[0], c[2] + 6], [c[0] + 3, c[2] + 9]]); S.select(i, 'single'); }, id); await settle(p, 300);
+  const end = () => p.evaluate(i => { const o = window.__shotref.state.objects.find(x => x.id === i); return { t: o.keys[o.keys.length - 1].t, sp: o.opts.pathSpeed, n: o.keys.length }; }, id), a = await end();
+  ok(/^Drive0:00 to 0:0/.test(await p.textContent('#props [data-role=walk-times]')) && !(await hasRow(p, 'Speed')) && !(await hasRow(p, 'Fit path to shot length')), 'the drive: ' + (await panelRows(p)).join(' | '));
+  await p.click('#props [data-role=walk-stretch]'); await settle(p, 200); const b = await end(), last = await p.evaluate(() => window.__shotref.state.settings.duration);
+  ok(b.t > a.t && Math.abs(b.t - last) < 0.06 && b.n === a.n && b.sp === a.sp, 'stretched: ' + JSON.stringify([a, b]));
+  /* a turn before setting off is part of the drive, and a drive squeezed short keeps a frame for every key */
+  const keep = await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i), k = (t, x, y) => ({ t, p: [x, 0, 0], r: [0, y, 0], s: [1, 1, 1] }), was = JSON.stringify(o.keys); o.keys = [k(0, 0, 0), k(1, 0, 90), k(1.5, 1, 90), k(1.75, 2, 90), k(2, 3, 90)]; S.changed(true, true); return was; }, id); await settle(p, 200);
+  await p.click('#props [data-role=walk-stretch]'); await settle(p, 200);
+  let q = await p.evaluate(i => window.__shotref.state.objects.find(x => x.id === i).keys.map(k => [k.t, k.r[1]]), id); ok(q.length === 5 && q[0][1] === 0 && q[1][1] === 90 && Math.abs(q[4][0] - last) < 0.06, 'the turn before the drive: ' + JSON.stringify(q));
+  await p.locator('#props [data-role=walk-times] button').click(); await settle(p, 200);
+  await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => /^Ends at/.test(x.textContent)).querySelector('input'); r.value = '0.1'; r.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 200);
+  q = await p.evaluate(i => window.__shotref.state.objects.find(x => x.id === i).keys.map(k => Math.round(k.t * 24)), id); ok(q.length === 5 && new Set(q).size === 5, 'keys share a frame: ' + q);
+  /* locked: its times stay, and the panel says so */
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(x => x.id === i).locked = true; S.changed(true, true); }, id); await settle(p, 200); await p.click('#props [data-role=walk-stretch]'); await settle(p, 200);
+  ok(/locked item/.test(await toastText(p)) && (await p.evaluate(i => window.__shotref.state.objects.find(x => x.id === i).keys.map(k => Math.round(k.t * 24)).join(), id)) === q.join(), 'a locked drive: ' + await toastText(p));
+  await p.evaluate(([i, w]) => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i); o.locked = false; o.keys = JSON.parse(w); S.changed(true, true); }, [id, keep]);
+  await p.evaluate(i => { const S = window.__shotref; S.state.objects.find(x => x.id === i).opts.pathSpeed = 20; S.changed(true, true); }, id); await settle(p, 200);
+  await putBack(p, 'Speed'); ok((await end()).sp === undefined && !(await hasRow(p, 'Speed')), 'Speed stays after its reset');
+  noErrors(p);
+});
+
+check('keys: the Animation buttons act on the item the panel names, also after the pointer crossed the camera picture; the line follows the playhead', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1440, height: 1500 }); await settle(p, 300);
+  const id = await pickType(p, 'person');
+  await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i), b = JSON.parse(JSON.stringify(o.base)), c = JSON.parse(JSON.stringify(S.state.camera.base)); o.keys = [0, 2].map(t => ({ t, ...b })); S.state.camera.keys = [0, 2].map(t => ({ t, ...c })); S.setT(0); S.changed(true, true); }, id); await settle(p, 200);
+  await p.click('#bSplit'); await settle(p, 400); await p.evaluate(i => window.__shotref.select(i, 'single'), id); await settle(p, 200);
+  await p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => /^Animation/.test(x.textContent)); if (s.classList.contains('closed')) s.querySelector('h3').click(); }); await settle(p, 200);
+  const line = () => p.evaluate(() => ({ t: [...document.querySelectorAll('#props .keyline')].pop().textContent, off: [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Remove key').disabled }));
+  let l = await line(); ok(l.t === '◆2 keys · one here' && !l.off, 'on a key: ' + JSON.stringify(l));
+  await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200); l = await line(); ok(l.t === '◇2 keys' && l.off, 'between keys: ' + JSON.stringify(l));
+  await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 200);
+  const cross = async () => { const b = await p.evaluate(() => { const r = document.querySelector('#hud').getBoundingClientRect(); return [r.x + r.width / 2, r.bottom + 60]; }); await p.mouse.move(b[0], b[1]); await p.mouse.move(b[0] + 12, b[1] + 8); };
+  const keys = () => p.evaluate(i => { const S = window.__shotref; return [S.state.objects.find(x => x.id === i).keys.map(k => k.t).join(), S.state.camera.keys.map(k => k.t).join()].join(' '); }, id);
+  await cross(); await p.locator('#props button', { hasText: /^Remove key$/ }).click(); await settle(p, 200); ok(await keys() === '2 0,2', 'Remove key in the panel: ' + await keys());
+  await cross(); await p.locator('#props button', { hasText: /Add key$/ }).click(); await settle(p, 200); ok(await keys() === '0,2 0,2', 'Add key in the panel: ' + await keys());
+  await cross(); await p.click('#bUnkey'); await settle(p, 200); ok(await keys() === '2 0,2', 'Remove key on the timeline: ' + await keys());
+  await p.evaluate(() => window.__shotref.select('sun')); await settle(p, 200); await cross(); await p.click('#bKey'); await settle(p, 200); ok(await keys() === '2 0,2' && await p.evaluate(() => document.querySelector('#bUnkey').disabled), 'with the sun selected the timeline keyed the camera: ' + await keys());
+  noErrors(p);
+});
+
+check('keys: with Precise move on the camera, R still records (it has no scale)', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await goAdvanced(p);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select('camera', 'single'); }); await settle(p, 300);
+  await p.click('#selBar button[aria-label="Precise move"]'); await settle(p, 200); await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('r'); await settle(p, 300);
+  ok(await p.evaluate(() => /When the shot starts/.test(document.querySelector('#modeBar').innerText)), 'R did not start Record');
+  await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select('camera', 'single'); }); await settle(p, 300);
+  if (await p.$('#selBar button[aria-label="Precise move"]')) { await p.evaluate(() => { if (!document.body.classList.contains('precise')) document.querySelector('#selBar button[aria-label="Precise move"]').click(); document.activeElement && document.activeElement.blur(); }); await settle(p, 200); }
+  await p.keyboard.press('r'); await settle(p, 300); ok(!(await p.evaluate(() => /When the shot starts/.test(document.querySelector('#modeBar').innerText) && document.querySelector('#modeBar').getClientRects().length > 0)), 'R records in Still mode');
+  noErrors(p);
+});
+
+check('simple and advanced: a control put back by hand leaves Simple at once (grid in export, aperture)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.exportGrid = true; Object.assign(S.state.camera.dof, { on: true, fstop: 5.6 }); S.changed(true, true); });
+  await camTab(p, 'Lens'); await setRange(p, 'Aperture', 4); await settle(p, 200); ok(await hasRow(p, 'Aperture'), 'Aperture left too early');
+  await setRange(p, 'Aperture', 2.8); await settle(p, 200); ok(!(await hasRow(p, 'Aperture')), 'Aperture stays at f/2.8');
+  await exportDialog(p); await p.click('#xoFormat label:has-text("Grid in export")'); await settle(p, 200);
+  ok(!/Grid in export/.test(await p.textContent('#xoFormat')) && await p.evaluate(() => window.__shotref.state.settings.exportGrid) === false, 'Grid in export stays after it is off');
+  noErrors(p);
+});
+
+/* where an item is on the screen: a point of it that nothing in front of it covers (its middle, or a little up or down) */
+const itemAt = async (p, id) => { const m = await p.evaluate(id => window.__shotref.midOf(id), id); return canvasAt(p, ...m); };
+const itemClick = async (p, id) => { const c = await itemAt(p, id); await p.mouse.move(c[0] + 3, c[1]); await p.mouse.move(c[0], c[1]); await settle(p, 120); await p.mouse.click(c[0], c[1]); await settle(p, 450); };
+
+check('ask box: who or what can be clicked in the scene: every choice that asks for one takes the very thing clicked, exactly as its tile does, and changes nothing before Do it', async ({ open }) => {
+  const p = await askOpen(open), snap = () => p.evaluate(() => JSON.stringify([window.__shotref.state, window.__shotref.history.at])), a = await snap(), said = async () => (await p.textContent('#askSaid')).replace(/\s+/g, ' ');
+  for (const [first, labels, id] of [['w', ['Walk…'], 't'], ['w', ['Run…'], 'm'], ['w', ['Look at…'], 'c'], ['w', ['Talk to…'], 'm'], ['w', ['Point…'], 't'], ['w', ['Sit…'], 'c'], ['camera', ['Follow…'], 'm'], ['camera', ['Keep in view…'], 't'], ['camera', ['Point of view…'], 'm'], ['camera', ['Frame someone…', 'Close-up'], 'w'], ['t', ['Move it…'], 'c'], ['t', ['Someone walks here…'], 'm']]) {
+    const what = first + ' ' + labels.join(' ');
+    await p.evaluate(f => window.__shotref.select(f, f === 'camera' ? undefined : 'single'), first); await settle(p, 250); await askPick(p, ...labels); ok(/Or click it in the scene/.test(await said()), what + ' does not say so: ' + await said());
+    const tile = await p.evaluate(id => { const S = window.__shotref; return S.state.objects.find(o => o.id === id).name; }, id); await itemClick(p, id); const clicked = await said(), sel = await p.evaluate(() => window.__shotref.selected);
+    ok(await p.isVisible('[data-role=ask-do]') && clicked.includes(tile), what + ' did not take ' + tile + ': ' + clicked); ok(sel === first, what + ' moved the selection to ' + sel); ok(await snap() === a, what + ' changed the project');
+    await askEsc(p); await askPick(p, ...labels); await askPick(p, first === 't' && labels[0] === 'Move it…' ? 'Next to ' + tile : tile); ok(await said() === clicked, what + ': the tile says ' + await said() + ', the click said ' + clicked); await askEsc(p);
+  }
+  await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 250); await askPick(p, 'Look at…'); await itemClick(p, 'c'); await askDoIt(p); ok(await p.evaluate(() => { const o = window.__shotref.state.objects.find(x => x.id === 'w'); return JSON.stringify([o.opts.lookAt, o.acts]).includes('"c"'); }), 'Do it does it'); noErrors(p);
+});
+
+check('ask box: a click in the scene that picks nothing keeps the sentence and says so; a drag only turns the view; another click changes who was picked; Esc gives the clicks back', async ({ open }) => {
+  const p = await askOpen(open), said = async () => (await p.textContent('#askSaid')).replace(/\s+/g, ' '), eye = () => p.evaluate(() => JSON.stringify(window.__shotref.project(5, 0, 5))), items = () => p.evaluate(() => JSON.stringify(window.__shotref.state.objects)), a = await items();
+  await askPick(p, 'Sit…'); const s0 = await said(), top = await canvasAt(p, 0, 0.74, 0); await p.mouse.click(top[0], top[1]); await settle(p, 400); ok(await said() === s0 && /Table 1 can't be picked for this/.test((await askToast(p)).text), 'the table: ' + JSON.stringify(await askToast(p)));
+  const f = await canvasAt(p, 1.5, 0, 3); await p.mouse.click(f[0], f[1]); await settle(p, 300); ok(await said() === s0 && /press Esc to stop/.test((await askToast(p)).text), 'the floor: ' + await said());
+  const c = await itemAt(p, 'c'), e0 = await eye(); await p.mouse.move(c[0], c[1]); await p.mouse.down(); await p.mouse.move(c[0] + 60, c[1] + 12, { steps: 5 }); await p.mouse.up(); await settle(p, 400); ok(await items() === a && await said() === s0, 'a drag that begins on the chair moved or picked it: ' + await said()); ok(await eye() !== e0, 'the view did not turn');
+  ok(/Click: pick/.test(await p.textContent('#hint')), 'the hint says what a click does: ' + await p.textContent('#hint'));
+  await askEsc(p); await askPick(p, 'Walk…'); await itemClick(p, 't'); await askTime(p, 1, 3); ok(/Table 1/.test(await said()) && /1 to 3 s/.test(await said()), await said());
+  await itemClick(p, 't'); ok(/1 to 3 s/.test(await said()), 'the same one again keeps the time: ' + await said()); await itemClick(p, 'c'); ok(/Chair 1/.test(await said()) && !/Table 1/.test(await said()) && await p.isVisible('#askStrip'), 'another one takes its place: ' + await said());
+  await p.keyboard.press('Escape'); await settle(p, 300); ok(await said() === 'Woman 1What should she do?', await said()); await itemClick(p, 'm'); ok(await p.evaluate(() => window.__shotref.selected) === 'm', 'a click selects again'); ok(await items() === a, 'nothing changed'); noErrors(p);
+});
+
+check('ask box: over what can be picked the pointer is a hand, its name is bright and its tile is lit, also for one behind More; a name can be clicked too; a taken chair says so', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 14; i++) S.addObject('box', null, false, [-6 + i * 0.9, 0, -5]); S.changed(true, true); S.select('w', 'single'); }); await settle(p, 300);
+  await askPick(p, 'Look at…'); ok(await p.isVisible('#askOpts .more'), 'some wait behind More'); const last = await p.evaluate(() => window.__shotref.state.objects.slice(-1)[0]);
+  const look = () => p.evaluate(() => ({ cur: document.querySelector('canvas').style.cursor, hot: [...document.querySelectorAll('.lbl3d.hot')].map(x => x.textContent).join(), aim: [...document.querySelectorAll('#askOpts .opt.aim .cap')].map(x => x.textContent).join() }));
+  const over = async c => { await p.mouse.move(c[0] + 4, c[1]); await p.mouse.move(c[0], c[1]); await settle(p, 200); return look(); };
+  const m = await over(await itemAt(p, 'm')); ok(m.cur === 'pointer' && m.hot === 'Man 1' && m.aim === 'Man 1', JSON.stringify(m)); const far = await over(await itemAt(p, last.id)); ok(far.cur === 'pointer' && far.hot === last.name, 'behind More: ' + JSON.stringify(far));
+  const none = await over(await canvasAt(p, 1.5, 0, 3)); ok(none.cur === '' && !none.hot && !none.aim, 'over the floor: ' + JSON.stringify(none)); await itemClick(p, last.id); ok((await p.textContent('#askSaid')).includes(last.name), 'picked from behind More: ' + await p.textContent('#askSaid')); await askEsc(p);
+  await askPick(p, 'Look at…'); const n = await p.evaluate(() => { const r = [...document.querySelectorAll('.lbl3d')].find(x => x.textContent === 'Man 1').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }); await p.mouse.click(n[0], n[1]); await settle(p, 400); ok(/Man 1/.test(await p.textContent('#askSaid')), 'its name was clicked: ' + await p.textContent('#askSaid')); await askEsc(p);
+  await p.evaluate(() => { const S = window.__shotref, m = S.state.objects.find(o => o.id === 'm'); S.sitPerson(m, S.seatSpot ? { o: S.state.objects.find(o => o.id === 'c'), i: 0, w: S.seatSpot(S.state.objects.find(o => o.id === 'c'), S.seatsOf(S.state.objects.find(o => o.id === 'c'))[0], 0) } : null); S.select('w', 'single'); }); await settle(p, 400); await askPick(p, 'Sit…');
+  const t = await p.evaluate(() => { const x = [...document.querySelectorAll('.lbl3d')].find(x => x.textContent === 'Chair 1'); if (!x) return null; const r = x.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }); ok(t, 'the taken chair has no name'); await p.mouse.click(t[0], t[1]); await settle(p, 300); ok(/Chair 1 is taken/.test((await askToast(p)).text), JSON.stringify(await askToast(p))); noErrors(p);
+});
+
+check('ask box: in the camera picture and the top view a click picks too; the camera itself can be clicked for "Look at"', async ({ open }) => {
+  const p = await askOpen(open), said = async () => (await p.textContent('#askSaid')).replace(/\s+/g, ' ');
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400); await askPick(p, 'Walk…'); await itemClick(p, 't'); ok(/Table 1/.test(await said()) && await p.isVisible('#askStrip'), 'top view: ' + await said()); await askEsc(p);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); S.select('camera'); }); await settle(p, 400); const cam = () => p.evaluate(() => JSON.stringify(window.__shotref.state.camera)), c0 = await cam();
+  await askPick(p, 'Follow…'); await itemClick(p, 'm'); ok(/follows ?Man 1/.test(await said()) && await p.isVisible('[data-role=ask-do]'), 'camera picture: ' + await said()); ok(await cam() === c0, 'the camera moved before Do it'); await askEsc(p);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.p = [2, 1.5, 3]; S.state.camera.base.tg = [0, 1, 0]; S.changed(true, true); S.setView('editor'); S.select('w', 'single'); }); await settle(p, 400); await askPick(p, 'Look at…'); const b = await canvasAt(p, 2, 1.5, 3); await p.mouse.click(b[0], b[1]); await settle(p, 400); ok(/camera/i.test(await said()) && await p.isVisible('[data-role=ask-do]'), 'the camera: ' + await said()); noErrors(p);
+});
+
+check('ask box: clicking in the scene, what a review found: a shaky click never moves the shot, names keep their place, a locked selection, typed times, quick clicks, a drag out and back, Esc under a still pointer', async ({ open }) => {
+  const p = await askOpen(open), said = async () => (await p.textContent('#askSaid')).replace(/\s+/g, ' '), proj = () => p.evaluate(() => JSON.stringify([window.__shotref.state, window.__shotref.history.at]));
+  /* the camera picture: 2 px between press and release */
+  await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); S.select('camera'); }); await settle(p, 400); let a = await proj(); await askPick(p, 'Follow…'); let c = await itemAt(p, 'm'); await p.mouse.move(c[0], c[1]); await p.mouse.down(); await p.mouse.move(c[0] + 1, c[1]); await p.mouse.move(c[0] + 2, c[1] + 1); await p.mouse.up(); await settle(p, 500); ok(await proj() === a, 'a shaky click moved the shot'); ok(/follows ?Man 1/.test(await said()), await said()); await askEsc(p);
+  /* typed first, then clicked */
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select('w', 'single'); }); await settle(p, 400); await askPick(p, 'Walk…'); await askType(p, 'table from 1 to 3 seconds and wave'); await itemClick(p, 't'); ok(/to Table 1/.test(await said()) && /1 to 3 s/.test(await said()) && /waves?/.test(await said()), 'the typed time and what comes after: ' + await said()); await askEsc(p);
+  /* two quick clicks on two things */
+  await askPick(p, 'Walk…'); const t = await canvasAt(p, 0, 0.74, 0), m = await itemAt(p, 'm'); await p.mouse.click(t[0], t[1]); await p.mouse.click(m[0], m[1]); await settle(p, 500); ok(/to Man 1/.test(await said()), 'the second of two quick clicks: ' + await said()); await askEsc(p);
+  /* a drag that comes back to where it began */
+  await askPick(p, 'Walk…'); const s0 = await said(); await p.mouse.move(t[0], t[1]); await p.mouse.down(); await p.mouse.move(t[0] + 80, t[1], { steps: 4 }); await p.mouse.move(t[0], t[1], { steps: 4 }); await p.mouse.up(); await settle(p, 400); ok(await said() === s0, 'out and back picked something: ' + await said());
+  /* Esc while the pointer stands still */
+  const cur = () => p.evaluate(() => document.querySelector('canvas').style.cursor); const m2 = await itemAt(p, 'm'); await p.mouse.move(m2[0] + 4, m2[1]); await p.mouse.move(m2[0], m2[1]); await settle(p, 200); ok(await cur() === 'pointer', await cur()); await p.keyboard.press('Escape'); await settle(p, 300); ok(await cur() !== 'pointer', 'the hand stayed after Esc');
+  /* two names that overlap: the one pointed at stays where it is */
+  await p.evaluate(() => { const S = window.__shotref, q = S.state.objects.find(o => o.id === 't'); S.state.objects.find(o => o.id === 'c').base.p = [q.base.p[0] + 0.05, 0, q.base.p[2] - 0.1]; S.changed(true, true); }); await settle(p, 300); await askPick(p, 'Look at…'); const box = n => p.evaluate(n => { const r = [...document.querySelectorAll('.lbl3d')].find(x => x.textContent === n).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }, n);
+  for (const n of ['Table 1', 'Chair 1']) { const b = await box(n); await p.mouse.move(b[0] + b[2] / 2 + 3, b[1] + b[3] / 2); await p.mouse.move(b[0] + b[2] / 2, b[1] + b[3] / 2); await settle(p, 250); ok(String(await box(n)) === String(b), n + ' moved away from the pointer'); await p.mouse.down(); await p.mouse.up(); await settle(p, 450); ok((await said()).includes(n), n + ' was clicked: ' + await said()); }
+  await askEsc(p);
+  /* somebody locked is selected: a click elsewhere selects */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').locked = true; S.changed(true, true); S.select('m', 'single'); }); await settle(p, 300); await itemClick(p, 'w'); ok(await p.evaluate(() => window.__shotref.selected) === 'w', 'a click no longer selects beside somebody locked');
+  /* one person, nothing else: the camera is all there is to look at */
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects = S.state.objects.filter(o => o.id === 'w'); S.changed(true, true); S.select('w', 'single'); }); await settle(p, 300); await askPick(p, 'Look at…'); const s1 = await said(), f = await canvasAt(p, 1.5, 0, 3); await p.mouse.click(f[0], f[1]); await settle(p, 300); ok(await said() === s1 && !/click it in the scene/.test(s1), 'the floor dropped it: ' + await said()); noErrors(p);
+});
+
+check('ask box: in the camera picture another one can be clicked while the preview plays there, and an optional second item too: who stays sharp, what a new thing stands beside', async ({ open }) => {
+  const p = await askOpen(open), said = async () => (await p.textContent('#askSaid')).replace(/\s+/g, ' '), proj = () => p.evaluate(() => JSON.stringify([window.__shotref.state, window.__shotref.history.at, window.__shotref.T]));
+  await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); S.select('camera'); }); await settle(p, 400); const a = await proj(), m = await itemAt(p, 'm'), w = await itemAt(p, 'w'), t = await canvasAt(p, 0, 0.74, 0);
+  const click = async c => { await p.mouse.move(c[0] + 3, c[1]); await p.mouse.move(c[0], c[1]); await settle(p, 150); await p.mouse.down(); await p.mouse.move(c[0] + 1, c[1]); await p.mouse.up(); await settle(p, 600); };
+  await askPick(p, 'Blur background'); ok(await p.textContent('#hud b') === 'PREVIEW', 'it shows the preview'); await click(w); ok(/Woman 1 sharp/.test(await said()), 'the woman: ' + await said()); await click(m); ok(/Man 1 sharp/.test(await said()), 'and then the man: ' + await said()); ok(await proj() === a, 'something changed before Do it');
+  const f = await canvasAt(p, 1.4, 0, 1.5); await p.mouse.click(f[0], f[1]); await settle(p, 300); ok(/This is a preview/.test((await askToast(p)).text) && /Man 1 sharp/.test(await said()) && await proj() === a, 'the floor still only says it is a preview: ' + JSON.stringify(await askToast(p))); await askEsc(p);
+  /* a preview that turns the camera: what is clicked is what the picture shows, not where it was before */
+  await askPick(p, 'Frame someone…', 'Full shot', 'Woman 1'); await settle(p, 500); ok(await p.textContent('#hud b') === 'PREVIEW', 'the framing is previewed'); const mid = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(), b = document.querySelector('#askBox').getBoundingClientRect(); return [r.x + r.width / 2, r.y + (b.y - r.y) * 0.55]; }); await p.mouse.move(mid[0] + 3, mid[1]); await p.mouse.move(mid[0], mid[1]); await settle(p, 250);
+  ok(/Woman 1/.test(await p.textContent('#tip')), 'in the middle of her own framing the pointer is on her: ' + await p.textContent('#tip')); await askEsc(p); ok(await proj() === a, 'the scene is as it was');
+  await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askPick(p, 'Add…'); await askType(p, 'ball'); await p.press('#askIn', 'Enter'); await settle(p, 400); const c = await itemAt(p, 'c'); await click(c); ok(/next to Chair 1/.test(await said()), 'the new ball goes beside the chair: ' + await said()); noErrors(p);
 });

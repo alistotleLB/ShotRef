@@ -1,7 +1,8 @@
 /* The "What do you want to do?" box under the picture and the Words tab on the right (Ali chose this layout 2026-12-18:
  * docs/mockups/ask-box/merge-2.png). The page side only: src/ask.js has the choices, main.js runs them on the scene.
  *
- *   const ui = createAskUI(host)  ->  { box, tabs, words, tick(), focus(), setTab(k), typed(), said(), film(t, on) }
+ *   const ui = createAskUI(host)  ->  { box, tabs, words, tick(), focus(), setTab(k), typed(), said(), film(t, on), asks(), offer(id), point(id), take(id) }
+ *   asks, offer, point, take: a click in the scene as a second way to pick who or what (main.js, askAim)
  *   The box holds a sentence built one choice at a time (src/ask.js has the choices; direction C, docs/mockups/ask-box/round-2): the words so
  *   far, each a button back to that choice; a search field; the next choices as picture tiles. Once the sentence is complete the preview
  *   plays it, and a time strip (for what has a time), Cancel and Do it come up. Nothing changes before Do it.
@@ -53,15 +54,31 @@ export function createAskUI(host) {
   function draw(soon = true) {
     clearTimeout(hoverT); over = null;
     const ctx = host.ctx(), q = typed(); readKey = host.key();
-    now = host.at(ctx, picks); picks = now.picks;
+    now = host.at(ctx, picks); picks = now.picks; aims = targets(ctx);
     const f = q ? host.find(ctx, picks, q) : null; opts = f && f.options.length ? f.options : now.options;
     if (!q && now.done) { const is = JSON.stringify(now.done.steps); if (!opts.some(o => o.sel)) opts = opts.map(o => { const d2 = o.off || o.now ? null : host.at(ctx, o.picks).done; return d2 && JSON.stringify(d2.steps) === is ? { ...o, sel: true } : o; }); } /* what happens if nothing more is picked is marked as picked */
     const quote = s => '\u201c' + (s.length > 24 ? s.slice(0, 24) + '\u2026' : s) + '\u201d', d = !q && now.done;
     more = f && f.rest ? f.rest : ''; hint = more ? 'First this. Then: ' + quote(more) : rest && !q ? 'Then: ' + quote(rest) : '';
-    say(f && !f.exact ? 'Nothing here matches ' + quote(f.miss.length ? f.miss.join(' ') : q) + (f.options.length ? '. The closest:' : '') : f ? hint : now.none || [d && now.when ? '' : now.lead, hint].filter(Boolean).join(' '), !!(f && !f.exact) || (!!now.none && !f));
+    say(f && !f.exact ? 'Nothing here matches ' + quote(f.miss.length ? f.miss.join(' ') : q) + (f.options.length ? '. The closest:' : '') : f ? hint : now.none || [d && now.when ? '' : asked(), hint].filter(Boolean).join(' '), !!(f && !f.exact) || (!!now.none && !f));
     exact = !f || f.exact; if (!exact) at = Math.min(at, opts.length - 1); else at = Math.max(0, Math.min(at, opts.length - 1)); /* not what was typed: Enter takes nothing until the arrows pick one */
     paint(!!f && f.options.length > 0);
     clearTimeout(timer); if (drag) timer = setTimeout(look, Math.max(0, looked + Math.max(50, cost * 3) - performance.now())); else if (soon) timer = setTimeout(look, 130); else look(); /* the preview waits for a pause in the typing, and follows a drag as fast as the scene allows */
+  }
+  const asked = () => now.lead + (now.lead && aims && aims.asks && aims.things ? ' Or click it in the scene.' : '');
+  /* ---- the scene is a second way to pick: while the sentence asks who or what, a click on that very thing does what its tile does, also when the
+     tile waits behind More. Once one is picked, a click on another changes it, until Do it ---- */
+  let aims = null, aimed = null; /* aims: { asks (the sentence waits for it), things (there is more to click than the camera), of: Map(id or 'camera' -> its choice) } or null; aimed: the one under the pointer there */
+  const aimOf = o => { const k = o.picks[o.picks.length - 1]; return k === 'camera' ? k : k[0] === '#' ? k.slice(1) : null; };
+  function targets(ctx) {
+    if (!picks.length) return null; const of = l => new Map(l.filter(o => o.picks.length > 1 && aimOf(o)).map(o => [aimOf(o), o])); /* (a locked one's choices are the first row again: a click there selects, as ever) */
+    let m = of(now.options); if (!m.size && now.done) { let i = picks.length - 1; while (i > 0 && picks[i] !== 'camera' && picks[i][0] !== '#') i--; if (i > 0) m = of(host.at(ctx, picks.slice(0, i)).options); }
+    return m.size ? { asks: !now.done, things: [...m.keys()].some(k => k !== 'camera'), of: m } : null;
+  }
+  function point(id) { if (id === aimed) return; aimed = id; const o = id && aims ? aims.of.get(id) : null; btns().forEach((b, i) => b.classList.toggle('aim', !!o && opts[i] && String(opts[i].picks) === String(o.picks))); names(o); if (list.hidden) host.names([], o ? id : null); }
+  function take(id) {
+    if (host.key() !== readKey) draw(false); const o = aims && aims.of.get(id); if (!o || o.off || drag) return false;
+    const q = typed() ? opts.find(x => !x.off && x.picks && o.picks.every((k, i) => k === x.picks[i])) : null; /* typed "table from 1 to 3 s and wave", then clicked: what was typed about it counts */
+    if (typed() || !o.picks.every((k, i) => k === picks[i])) set((q || o).picks, typed() ? more : rest); return true; /* (a second click on the same one changes nothing: a time that was set stays) */
   }
   function say(s, strong) { lead.textContent = s; lead.classList.toggle('strong', !!strong); }
   const real = d => d && d.steps && !d.steps.some(x => x.op === 'app' || x.op === 'path');
@@ -69,7 +86,7 @@ export function createAskUI(host) {
     clearTimeout(timer); clearTimeout(hoverT); if (!now || !host.boxOn()) return; if (host.key() !== readKey) { draw(false); return; } /* the scene moved on while this waited */
     const from = performance.now(); shown = !typed() && real(now.done) ? host.preview(now.done, drag && now.when ? { at: times()[drag.which] } : { play: play === true }) : host.preview(null); looked = performance.now(); cost = looked - from; sees = shown && !shown.later ? JSON.stringify(now.done.steps) : '';
     if (shown && shown.later) { shown = null; timer = setTimeout(look, 150); } /* something in the scene is being moved */
-    doIt.disabled = !!(shown && shown.why); if (shown && shown.why) say(shown.why, true); else if (lead.classList.contains('strong') && !typed() && !now.none) say([now.when ? '' : now.lead, hint].filter(Boolean).join(' ')); if (shown && shown.note && !shown.why) say(shown.note, true);
+    doIt.disabled = !!(shown && shown.why); if (shown && shown.why) say(shown.why, true); else if (lead.classList.contains('strong') && !typed() && !now.none) say([now.when ? '' : asked(), hint].filter(Boolean).join(' ')); if (shown && shown.note && !shown.why) say(shown.note, true);
     if (shown && shown.longer && !drag) { longer.dataset.s = shown.longer; longer.textContent = 'Make the shot ' + shown.longer + ' s'; left.prepend(longer); } else longer.remove();
     playing(!!(shown && shown.film), !!(shown && shown.on) || !!drag); paintStrip(); paintWords(true);
   }
@@ -77,7 +94,7 @@ export function createAskUI(host) {
   function hover(o) {
     clearTimeout(hoverT); if (drag) return;
     hoverT = setTimeout(() => {
-      if (!host.boxOn()) return; names(o);
+      if (!host.boxOn()) return; names(o); if (!o && aimed) { const k = aimed; aimed = null; point(k); } /* (the pointer went from a tile to a thing in the scene) */
       const d = o && !o.now && !o.off && o.picks && host.key() === readKey ? host.at(host.ctx(), o.picks).done : null;
       if (real(d)) { host.preview(d, { hover: true }); shown = 'hover'; } else if (shown === 'hover') look(); /* a choice with nothing to show yet: back to the sentence's own */
     }, o ? 140 : 60);
@@ -110,7 +127,7 @@ export function createAskUI(host) {
     list.hidden = !!when; strip.hidden = !when;
     if (!when) paintTiles(search);
     left.replaceChildren(...(when ? whenRow() : d && now.num ? [numField(now.num.t, 'seconds long', v => set([...now.num.base, 's:' + v]))] : d ? [el('span', { class: 'still' }, 'Nothing changes until you click Do it.')] : []));
-    if (when) paintStrip(); names(null);
+    if (when) paintStrip(); aimed = null; names(null);
   }
   /* the badge says it is only a preview; while something moves in it, it is also its pause and play button */
   function playing(film, on = true) {
@@ -284,7 +301,7 @@ export function createAskUI(host) {
   function tick() {
     const on = host.boxOn(), tabOn = host.tabsOn(), k = host.tab();
     if (box.hidden === on) box.hidden = !on;
-    if (!on) { clearTimeout(timer); clearTimeout(hoverT); if (drag) drag(); if (shown) { host.preview(null); shown = null; } host.names([], null); }
+    if (!on) { clearTimeout(timer); clearTimeout(hoverT); if (drag) drag(); if (shown) { host.preview(null); shown = null; } aimed = null; host.names([], null); }
     const d = host.doc(); if (d !== doc) { doc = d; subject = null; picks = []; input.value = rest = ''; } /* another project or take: an unfinished sentence stays behind */
     if (tabs.hidden === tabOn) tabs.hidden = !tabOn;
     const w = tabOn && k === 'words'; if (words.hidden === w) words.hidden = !w;
@@ -302,6 +319,7 @@ export function createAskUI(host) {
     put: ([x, z, y], step) => { if (now && now.put) set([...now.put, 'at:' + [x, z, y == null ? '' : y].join() + (step.next ? '|' + step.next + '|' + step.side : '')], rest); },
     /* the click on the floor a sentence waited for ([x, z]; null: called off, so it stands where it was) */
     spot: at => { const h = hold; hold = null; if (!h) return; set(at ? [...h, 'at:' + at.join()] : h, rest); },
+    asks: () => (aims ? aims.asks : null), /* null: nothing in the scene can be picked now */ offer: id => (aims && aims.of.get(id)) || null, point, take,
     open: p => set(p), /* starts the sentence there (Help's Show me), and the tile of a choice in it, if it shows */
     tile: k => { const b = btns()[opts.findIndex(o => o.picks && o.picks[o.picks.length - 1] === k)]; return b && !b.hidden && b.offsetParent ? b : null; },
     setTab, typed: () => input.value, film, said: () => picks.slice() };

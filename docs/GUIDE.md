@@ -37,7 +37,7 @@ The small **split view** button next to them shows the editor on the left and th
 
 ## 1. Build the scene
 
-**Say what should happen.** The box under the picture asks **What do you want to do?** Click who, what and where, for example **Man 1**, **Walk**, **Towards the camera**. The result is acted out in orange before anything changes. Press **Do it** to keep it or `Esc` to cancel; it is one step to undo. The strip shows when it happens: drag it, or type the times. The **Words** tab on the right lists the whole shot in plain words, and a click on a dotted word changes it. To hide the box, open **Settings** (gear menu), **View**.
+**Say what should happen.** The box under the picture asks **What do you want to do?** Click who, what and where, for example **Man 1**, **Walk**, **Towards the camera**. When it asks who or what, you can also click that person or thing in the scene. The result is acted out in orange before anything changes. Press **Do it** to keep it or `Esc` to cancel; it is one step to undo. The strip shows when it happens: drag it, or type the times. The **Words** tab on the right lists the whole shot in plain words, and a click on a dotted word changes it. To hide the box, open **Settings** (gear menu), **View**.
 
 **Start from a template.** **File, New** opens the **Templates** window: 11 finished shots (Walk to camera, Follow behind, Side by side, Slow push in, Orbit, Conversation, Enter and sit, Car drive, Product, Rise and reveal, Get out of the car), simple sets (Walk and talk, Café table, Street, Blocking practice) and an empty stage. Rest the pointer on one to watch it play. Everything in it can be moved, changed or deleted. To keep a project of your own, use **File, Save as template…**; it shows under **My templates**.
 
@@ -55,9 +55,9 @@ The small **split view** button next to them shows the editor on the left and th
 - Choose a different pose later in the shot to change it mid-shot. It shows as a blue tag on the timeline.
 - The eye button over a person makes them look at the camera.
 
-**Light.** The **Scene** panel has presets (Studio, Day, Overcast, Sunset, Night) and a **Sun & shadows** section. In the normal mode that is **Light the shot from** (front, side, backlight, top), **Time of day** and **Cast shadows**. Direction, height, softness, shadow depth, strength and colour are in Advanced mode. Drag the yellow sun in the editor to turn the light and the shadows. Clicking the sun shows the sun alone; sky and clouds stay in the **Scene** panel.
+**Light.** The **Scene** panel has presets (Studio, Day, Overcast, Sunset, Night) and a **Sun & shadows** section. In the normal mode that is **Light the shot from** (front, side, backlight, top), **Time of day** and **Cast shadows**. Advanced mode adds direction, height, softness, shadow depth, strength and colour. Drag the yellow sun in the editor to turn the light and the shadows. Clicking the sun shows the sun alone; sky and clouds stay in the **Scene** panel.
 
-**Sky and clouds.** The **Sky** section of the **Scene** panel has cloud buttons from Clear to Overcast. Pick a **Look** (fluffy, wispy, a flat layer or stormy) and how fast the clouds **Drift** during the shot (or Still to freeze them). **Shuffle clouds** tries a different arrangement. Clouds also soften the sun, so more cloud means softer shadows, and the sky is named in the prompt. Advanced mode adds exact amount, edge softness and wind direction.
+**Sky and clouds.** The **Sky** section of the **Scene** panel has cloud buttons from Clear to Overcast, and **Fog / haze**. Clouds also soften the sun, so more cloud means softer shadows, and the sky is named in the prompt. Advanced mode adds the clouds' **Look** (fluffy, wispy, a flat layer or stormy), how fast they **Drift** during the shot (or Still to freeze them), **Shuffle clouds**, exact amount, edge softness, wind direction, the fog's thickness and the sky colour.
 
 **Location photo.** In **Frame**, press **Location photo** above the picture to put a photo behind your scene as a location. Its settings are on the camera's **Shot** tab. Useful when you want the AI to match a real place.
 
@@ -84,11 +84,11 @@ Press **Play the move** or `Space` to watch it. Drag the points on the camera pa
 While the shot plays, the editor view follows the camera so it stays in sight (it backs away, catches up and rises over walls). The mouse wheel zooms towards whatever is under the pointer.
 
 **Camera tabs.** The panel on the right has **Shot**, **Move** and **Lens**.
-- **Lens:** focal length in mm, **Steadiness**, depth of field, and focus. Under Steadiness, **Natural motion** adds the faint float and weight of a real camera rig: it banks into turns, nods when it brakes and overshoots a pan, more as the camera moves faster. **Handheld** adds the slow sway of a shoulder camera. Middle-click anything in the picture to focus on it. Middle-click something else later, or right-click it and choose **Pull focus here**, to pull focus.
+- **Lens:** focal length in mm, **Handheld** (the slow sway of a shoulder camera), and **Blur background** with four looks from Real lens to Dreamy. Middle-click anything in the picture to focus on it. Middle-click something else later, or right-click it and choose **Pull focus here**, to pull focus.
 - **Move:** the ready-made camera moves, **Record**, and motion feel (**Constant**, **Gentle**, **Strong**).
 - **Above the picture:** the small **16:9** chip changes the aspect ratio, and the grid button beside it shows framing guides.
 - In **Frame** and **Export** the left panel folds to a thin strip so the picture gets more room. Click the strip, or go back to **Build**, to open it.
-- The camera can also aim at a person (right-click them, **Aim camera at this**). With a subject chosen, **Operator lag** (Shot tab) lets the aim trail behind when they speed up, stop or turn, then catch up, like a real operator.
+- The camera can also aim at a person (right-click them, **Aim camera at this**).
 - **Mount camera on this** (right-click a person, car or van, or the **Mount** section of the Shot tab) puts the camera at a person's eyes or on a car's dashboard. It then moves with them: a point of view shot, or a dashcam with road shake. Drag in the picture to turn the camera where it sits. Choose nothing in **Mount** to free it again.
 - Rarely used sections (Animation, Attach, Save as set, Mount) start folded. Click the heading to open them.
 
@@ -190,7 +190,14 @@ The installed Windows app looks for a new version a few seconds after it starts.
 
 ## Advanced mode
 
-The app hides detail you rarely need. Open the **gear menu** at the top right and turn on **Advanced mode** for numeric fields and key tools. The selection toolbar then has **Precise move**: arrows to slide, turn or stretch one item along one line (`W` `E` `R` while it is on).
+ShotRef starts simple: it shows what most shots need. If you know film, animation or design tools, turn on the **Advanced** switch at the top right, beside **Video** and **Still**. Everything stays where it was, and exact controls join it:
+
+- **Camera:** aperture and f-stops, focus distance, anamorphic blur, Dutch roll, and exact position numbers. **Natural motion** adds the faint float and weight of a real rig: it banks into turns, nods when it brakes and overshoots a pan. **Operator lag** (Shot tab, with a subject chosen) lets the aim trail behind when they speed up, stop or turn, then catch up.
+- **People and things:** position, rotation and scale numbers, and travel speed. The selection toolbar has **Precise move**: arrows to slide, turn or stretch one item along one line (`W` `E` `R` while it is on).
+- **Light and sky:** exact sun, shadows, clouds, fog and colours.
+- **Export:** the depth range and the grid.
+
+You can switch back at any time. If something set in Advanced mode still changes your picture, its control stays in view with a button that puts it back.
 
 A few things live in **Settings** (gear menu) instead: the **Hint bar** under the picture (it shows for your first 5 launches, then stays off unless you turn it on) and **Keep things on the ground**.
 
