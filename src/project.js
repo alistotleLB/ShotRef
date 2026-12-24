@@ -366,8 +366,8 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
     const at = new Map((Array.isArray(p.keys) ? p.keys : []).map(k => [k.t, k.r]));
     return (Array.isArray(o.keys) ? o.keys : []).some(k => at.has(k.t) && !same(at.get(k.t), k.r));
   };
-  /* a car whose settings changed (its top) moves the people sitting in it along: that is the car's change, not a move */
-  const carted = o => { const c = inB.get(seatOf(o)); return !!c && !same(inA.get(c.id).opts, c.opts); };
+  /* a car whose settings changed (its top), or a bike that became another kind, moves the people sitting in it along: that is the car's change, not a move */
+  const carted = o => { const c = inB.get(seatOf(o)); return !!c && !(same(inA.get(c.id).opts, c.opts) && inA.get(c.id).type === c.type); };
   const moved = B.filter(o => { const p = inA.get(o.id); return (!same(p.base, o.base) || !same(p.keys, o.keys)) && !carted(o); });
   if (moved.length) return many(moved, moved.every(o => turnedObj(inA.get(o.id), o)) ? 'turn' : 'move');
   for (const o of B) {

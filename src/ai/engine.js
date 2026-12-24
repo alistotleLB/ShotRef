@@ -125,15 +125,6 @@ export function createEngine(host) {
   /* the look and pose fields shared by add_items and change_items */
   function applyLook(o, it, fresh = false) { /* fresh: a new item (add_items), whose name is made free instead of refused */
     const person = o.type === 'person';
-    if (it.name != null) {
-      if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.');
-      const nm = it.name.trim().slice(0, 60);
-      if (nm !== o.name && nameTaken(nm, o)) {
-        if (!fresh) bad('Another item is already named "' + nm + '": choose a different name.');
-        let n = 2; while (nameTaken(nm.slice(0, 56) + ' ' + n, o)) n++; /* a new item gets a free name instead: "Chair 2" */
-        o.name = nm.slice(0, 56) + ' ' + n;
-      } else o.name = nm;
-    }
     if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
     if (it.scale != null) { const sc = scaleOf(it.scale); reseat(o, () => { o.base.s = sc; for (const k of o.keys) k.s = sc.slice(); }); }
     if (person) {
@@ -162,9 +153,11 @@ export function createEngine(host) {
       }
     } else for (const k of ['body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + ' is for people only.');
     if (it.kind != null) { /* the Vehicle's kind: the type and flags, riders seat to seat and the dashcam, as the panel's Kind does */
-      if (!host.vehicleKind || !host.vehicleKind(o)) bad('kind is for vehicles (type car or van).');
-      if (!own(host.VEHICLE_KINDS, it.kind)) bad('kind is one of ' + Object.keys(host.VEHICLE_KINDS).join(', ') + '.');
+      const tree = !!(host.treeKind && host.treeKind(o)), kinds = tree ? host.TREE_KINDS : host.VEHICLE_KINDS;
+      if (!tree && (!host.vehicleKind || !host.vehicleKind(o))) bad('kind is for vehicles (type car or van) and trees.');
+      if (!own(kinds, it.kind)) bad((tree ? 'A tree\'s' : 'A vehicle\'s') + ' kind is one of ' + Object.keys(kinds).join(', ') + '.');
       host.switchKind(o, it.kind);
+      if (tree && it.color != null) o.color = it.color.trim().toLowerCase(); /* the colour asked for wins over the kind's own */
     }
     if (it.convertible != null || it.police != null) {
       if (o.type !== 'car') bad('convertible and police are for cars only.');
@@ -181,6 +174,15 @@ export function createEngine(host) {
       if (!fin(it.length)) bad('length must be metres.');
       const along = Math.abs(host.worldPose(o, 0).s[2]) || 1; /* as it is drawn at 0 s (a scale key there wins over the base) */
       o.opts.length = r4(clamp(it.length / along, ROAD_MIN, ROAD_MAX)); /* the limits are on its own length (roadLen), so the scale comes off first */
+    }
+    if (it.name != null) { /* after the kind: a name asked for is never taken for an automatic one (switchKind) */
+      if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.');
+      const nm = it.name.trim().slice(0, 60);
+      if (nm !== o.name && nameTaken(nm, o)) {
+        if (!fresh) bad('Another item is already named "' + nm + '": choose a different name.');
+        let n = 2; while (nameTaken(nm.slice(0, 56) + ' ' + n, o)) n++; /* a new item gets a free name instead: "Chair 2" */
+        o.name = nm.slice(0, 56) + ' ' + n;
+      } else o.name = nm;
     }
   }
 
@@ -867,7 +869,7 @@ export function createEngine(host) {
           else kit = (S().kits || []).find(k => k.id === it.model_id);
           if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id; My models are listed in the scene text as my:....');
           type = 'kit';
-        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
+        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k) && !host.CATALOG[k].retired).join(', ') + ', or custom.');
         const byRel = it.next_to != null || it.between != null || arrange != null; /* placed by another item or the arrangement: x and z come below */
         const o = host.makeObject(type, place(byRel ? 0 : it.x, byRel ? 0 : it.z, it.y));
         if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
@@ -915,7 +917,7 @@ export function createEngine(host) {
         const A = arrangeAll(objs, items, arrange);
         items = items.map((it, i) => {
           const rest = {}; for (const k of Object.keys(it)) if (k !== 'facing' && !LOOK_KEYS.includes(k)) rest[k] = it[k];
-          return { ...rest, x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true, faced: it.facing != null || arrange.facing != null };
+          return { ...rest, id: objs[i].id, /* (a new kind or name may have renamed it) */ x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true, faced: it.facing != null || arrange.facing != null };
         });
         head = ' Arranged in ' + A.words + '.';
       }

@@ -2,6 +2,18 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased
+
+### Four kinds of tree (2026-12-24)
+- A tree's settings have Kind: Leafy (the one there was), Pine, Palm and Bare (no leaves). The box, the assistant and the written prompt know them. Trees in older projects stay as they are; an older ShotRef shows the new kinds as the leafy tree.
+- The Tree button's icon is now a leafy tree; the pine icon belongs to the pine.
+
+### Add panel: Furniture, City, Buildings, Nature (2026-12-24)
+- Props and Bikes are now four groups (Ali's request): Furniture, City (vehicles, bikes, road, traffic light, street lamp), Buildings, Nature. Shapes stay last.
+- The bikes are one Bike button, like Vehicle: it adds a bicycle, and Kind in its settings makes it a scooter or motorbike. The rider, the handlebar camera and an automatic name follow, in one undo step.
+- Traffic cone, Road barrier and Ball are no longer offered (Add panel, the box, the assistant). Projects that have them, and the car chase demo, still show them.
+- Changing a vehicle's or bike's Kind moves only what is on its seats: people who get on later, share a seat at different times or walk off afterwards keep their places, also while the vehicle changes size; someone on a chair in the same spot is left alone. Undo names the vehicle (two Codex reviews found these; they were in the vehicles' Kind before).
+
 ## 1.17.0 (2026-12-24)
 
 What's new: A simpler Simple mode; Newer AI models; General performance and stability improvements.

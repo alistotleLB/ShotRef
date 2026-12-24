@@ -2195,19 +2195,21 @@ check('step bar: 1 Build, 2 Frame, 3 Export, with keys 1 2 3', async ({ open }) 
   ok(await p.evaluate(() => window.__shotref.view) === v, 'typing 1 2 3 in the name field changed the step');
 }, { serial: true });
 
-check('left panel: Add and Scene tabs with a count, remembered; Props before Shapes; fewer shapes until More shapes, in both modes', async ({ open }) => {
+check('left panel: Add and Scene tabs with a count, remembered; the four groups before Shapes; fewer shapes until More shapes, in both modes', async ({ open }) => {
   const p = await open();
   const vis = sel => p.evaluate(s => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0; }, sel);
   ok(await vis('#addArea') && !(await vis('#outliner')), 'Add tab should show first');
   ok(await p.evaluate(() => document.querySelector('#sceneCnt').textContent) === '3', 'scene count is ' + await p.evaluate(() => document.querySelector('#sceneCnt').textContent));
   const cats = await p.evaluate(() => [...document.querySelectorAll('#addArea .addcat')].map(e => e.textContent));
-  ok(cats.indexOf('Props') >= 0 && cats.indexOf('Props') < cats.indexOf('Shapes'), 'Props should come before Shapes: ' + cats.join());
+  ok(cats.join() === 'Furniture,City,Buildings,Nature,Shapes,Import', 'the groups: ' + cats.join());
+  const inside = await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('#addArea .addcat')].map(e => [e.textContent, [...e.nextElementSibling.querySelectorAll('button')].map(b => b.textContent.trim()).join()])));
+  ok(inside.Furniture === 'Table,Chair,Sofa,Bed' && inside.City === 'Vehicle,Bike,Road,Street lamp,Traffic light' && inside.Buildings === 'House,Building' && inside.Nature === 'Tree,Cactus,Rock', 'what is in each group: ' + JSON.stringify(inside));
   const shapes = () => p.evaluate(() => { const c = [...document.querySelectorAll('#addArea .addcat')].find(e => e.textContent === 'Shapes'); return [...c.nextElementSibling.querySelectorAll('button')].map(b => b.textContent.trim()); });
   const s1 = await shapes();
   ok(s1.length === 6 && s1.includes('More shapes') && !s1.includes('Sphere'), 'Simple shapes: ' + s1.join());
   await p.click('#addArea .tile.more');
   const s2 = await shapes();
-  ok(s2.includes('Sphere') && s2.includes('Fewer'), 'More shapes did not show every shape: ' + s2.join());
+  ok(s2.includes('Sphere') && s2.includes('Fewer') && !s2.includes('Ball'), 'More shapes did not show every shape, or still a Ball: ' + s2.join());
   await p.click('#leftTabs [data-lt=scene]');
   ok(await vis('#outliner') && !(await vis('#addArea')), 'Scene tab did not show the list');
   await p.reload();
@@ -3206,10 +3208,10 @@ check('cars: wheels roll with the distance driven and the front wheels steer int
   noErrors(p);
 });
 
-check('cactus: a Cactus tile in Props adds a cactus that renders', async ({ open }) => {
+check('cactus: a Cactus tile in Nature adds a cactus that renders', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const tile = await p.evaluate(() => [...document.querySelectorAll('#addArea .tile')].map(b => b.textContent.trim()));
-  ok(tile.includes('Cactus'), 'Props has Cactus: ' + JSON.stringify(tile));
+  ok(tile.includes('Cactus'), 'Nature has Cactus: ' + JSON.stringify(tile));
   const id = await p.evaluate(() => window.__shotref.addObject('cactus', null, false, [0, 0, -3]).id);
   await settle(p, 300);
   const v = await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.viewOf(i); }, id);
@@ -16516,6 +16518,8 @@ check('AI agent: the scene goes whole in the first message, then only what chang
   });
   ok(/^Shot length/.test(r2.look) && /^Current scene:/.test(r2.last), 'whole scene when asked after a diff, and after a reorder: ' + JSON.stringify(r2));
   ok(r.sysSame && /The catalogue \(fixed\)\nCatalogue types: person/.test(r.sys) && /Poses: stand/.test(r.sys) && !/Catalogue types/.test(r.full), 'catalogue placement');
+  ok(/tree \(set its kind: leafy, pine, palm, bare\)/.test(r.sys) && /palm tree 4\.\d x/.test(r.sys), 'the assistant is not told the kinds of tree and their sizes');
+  ok(/trafficlight \(/.test(r.sys) && /motorbike \(/.test(r.sys) && !/\b(tcone|barrier|ball)\b/.test(r.sys.split('Catalogue types:')[1].split('Poses:')[0]), 'the assistant is offered retired props, or not the others');
   noErrors(p);
 });
 
@@ -20705,12 +20709,15 @@ check('this project: the x on a custom model asks, then takes the recipe and its
 
 /* ---------------- one Vehicle item with kinds, and bikes with riders (2026-12-15) ---------------- */
 const kindSel = '#props .row:has(label:text-is("Kind")) select';
-check('vehicles: the Add panel has one Vehicle tile and a Bikes category; its Kind lists the eight kinds', async ({ open }) => {
+check('vehicles: the Add panel has one Vehicle tile and one Bike tile; their Kind lists the eight vehicles and the three bikes', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const tiles = await p.$$eval('#addArea .tile', b => b.map(x => x.textContent.trim()));
   ok(tiles.includes('Vehicle') && !tiles.includes('Car') && !tiles.includes('Van'), 'one Vehicle tile, no Car or Van: ' + tiles.join(', '));
-  ok(['Bicycle', 'Scooter', 'Motorbike'].every(k => tiles.includes(k)), 'the bikes are missing: ' + tiles.join(', '));
-  ok((await p.$$eval('#addArea .addcat', h => h.map(x => x.textContent))).includes('Bikes'), 'no Bikes heading');
+  ok(tiles.includes('Bike') && !['Bicycle', 'Scooter', 'Motorbike'].some(k => tiles.includes(k)), 'one Bike tile, no Bicycle, Scooter or Motorbike: ' + tiles.join(', '));
+  await p.click('#addArea .tile:has-text("Bike")'); const at = await canvasAt(p, -2, 0, 2); await p.mouse.move(at[0] + 2, at[1]); await p.mouse.move(at[0], at[1]); await p.mouse.click(at[0], at[1]); await settle(p, 400);
+  const got = (await stateOf(p)).objects.slice(-1)[0]; ok(got.type === 'bicycle' && got.name === 'Bicycle 1' && Math.hypot(got.base.p[0] + 2, got.base.p[2] - 2) < 0.3, 'the Bike tile put down: ' + JSON.stringify([got.type, got.name, got.base.p]));
+  await p.keyboard.press('Escape'); await p.evaluate(i => window.__shotref.select(i), got.id); await settle(p, 300);
+  ok((await p.$$eval(kindSel + ' option', o => o.map(x => x.textContent))).join('|') === 'Bicycle|Scooter|Motorbike' && await p.$eval(kindSel, s => s.value) === 'bicycle', 'the bike\'s Kind choices');
   const car = await mkObj(p, 'car', [3, 0, 3]);
   await p.evaluate(i => window.__shotref.select(i), car); await settle(p, 300);
   const opts = await p.$$eval(kindSel + ' option', o => o.map(x => x.textContent));
@@ -20743,6 +20750,150 @@ check('vehicles: switching kind keeps the driver and passenger seated, moves the
   await p.evaluate(() => window.__shotref.undo()); await settle(p, 300);
   const back = await stateOf(p);
   ok(canon(back.objects) === canon(before.objects) && canon(back.camera) === canon(before.camera), 'one undo did not bring the car, its riders and the camera back');
+  noErrors(p);
+});
+
+check('bikes: Kind turns a bicycle into a motorbike with its rider and the handlebar camera kept, renames it, and is one undo step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  const bike = await mkObj(p, 'bicycle', [0, 0, 0]), man = await mkObj(p, 'person', [1, 0, 0]);
+  await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a[0]), m = S.state.objects.find(x => x.id === a[1]); m.keys = []; S.sitPerson(m, S.freeSeat(b, m)); S.changed(true, true); S.mountCamera(b.id); S.select(b.id); }, [bike, man]); await settle(p, 300);
+  const before = await stateOf(p), was = before.objects.find(o => o.id === bike).name; ok(/^Bicycle \d+$/.test(was), 'the starting name: ' + was);
+  const was4 = [];
+  for (const kind of ['motorbike', 'scooter', 'bicycle', 'motorbike']) {
+    was4.push(await stateOf(p));
+    await p.selectOption(kindSel, kind); await settle(p, 300);
+    const st = await stateOf(p), b = st.objects.find(o => o.id === bike), m = st.objects.find(o => o.id === man);
+    ok(b.type === kind && new RegExp('^' + kind + ' \\d+$', 'i').test(b.name) && await p.$eval(kindSel, s => s.value) === kind, 'not a ' + kind + ': ' + JSON.stringify([b.type, b.name]));
+    ok(m.opts.seated === bike && m.parent === bike && m.opts.pose === 'ride', 'the rider got off the ' + kind + ': ' + JSON.stringify(m.opts));
+    const r = await p.evaluate(a => { const S = window.__shotref, o = S.state.objects.find(x => x.id === a[0]), s = S.seatSpot(o, S.seatsOf(o)[0]), q = S.evalObj(S.state.objects.find(x => x.id === a[1]), 0).p; return { off: Math.hypot(s.x - q[0], s.z - q[2], s.top - 0.21 * 1.75 - q[1]), spot: S.mountSpotFor(a[0]).p }; }, [bike, man]);
+    ok(r.off < 0.02, 'the rider is not on the saddle of the ' + kind + ': ' + r.off);
+    ok(st.camera.mount === bike && st.camera.mountSpot === 'dash' && near(st.camera.base.p, r.spot, 0.01), 'the camera left the handlebars of the ' + kind + ': ' + JSON.stringify([st.camera.base.p, r.spot]));
+  }
+  for (const want of was4.reverse()) {
+    await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); const back = await stateOf(p);
+    ok(canon(back.objects) === canon(want.objects) && canon(back.camera) === canon(want.camera), 'one undo did not bring the bike before, its rider and the camera back');
+    ok(/change (Bicycle|Scooter|Motorbike) 1/.test(await toastText(p)), 'the undo names something else: ' + await toastText(p));
+  }
+  const no = await p.evaluate(a => { const S = window.__shotref, b = S.state.objects.find(x => x.id === a); return [S.switchKind(b, 'bus'), S.switchKind(b, 'bicycle'), S.switchKind(b, 'toString')]; }, bike);
+  ok(no.join() === '-1,-1,-1', 'a bike took a kind that is not a bike\'s: ' + no);
+  noErrors(p);
+});
+
+check('bikes: a Kind switch moves only what sits on the saddle: a later Ride whose place is out of date, two riders, a changing size; not a chair sitter, not where a rider walks off to', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true);
+    const b = S.addObject('bicycle', null, false, [0, 0, 0]), chair = S.addObject('chair', null, false, [0, 0, 0]), who = [0, 1, 2, 3].map(i => { const q = S.addObject('person', null, false, [2 + i, 0, 0]); q.keys = []; return q; });
+    const [a, two, later, sitter] = who, s0 = S.seatsOf(b)[0], y0 = s0.top - 0.21 * 1.75, seat = [s0.x, y0, s0.z, 0];
+    b.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 2] }];
+    for (const q of [a, two]) { q.parent = b.id; q.opts.seated = b.id; q.opts.pose = 'ride'; q.base.p = [s0.x, y0, s0.z]; }
+    a.keys = [{ t: 0, p: [s0.x, y0, s0.z], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [s0.x, y0, s0.z * 2], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4.8, p: [0, 0, 3], r: [0, 0, 0], s: [1, 1, 1] }];
+    later.acts = [{ t: 2, pose: 'ride', at: { p: [9, y0, 9], yaw: 0, on: b.id, seat: [s0.x, y0, s0.z * S.evalObj(b, 2).s[2], 0] } }];
+    sitter.acts = [{ t: 2, pose: 'sit', at: { p: [s0.x, y0, s0.z], yaw: 0, on: chair.id, seat: seat.slice() } }];
+    S.changed(true, true); S.setT(0); const held = JSON.stringify(sitter.acts), out = S.switchKind(b, 'scooter'), s1 = S.seatsOf(b)[0], y1 = s1.top - 0.21 * 1.75, z2 = S.evalObj(b, 2).s[2];
+    return { out, s1, y1, z2, a: a.keys.map(k => k.p), two: [two.opts.seated === b.id, two.opts.pose, two.base.p], later: later.acts[0].at, same: JSON.stringify(sitter.acts) === held, moved: Math.hypot(s1.z - s0.z, y1 - y0) };
+  });
+  const is = (q, w, what) => ok(Math.hypot(q[0] - w[0], q[1] - w[1], q[2] - w[2]) < 0.005, what + ': ' + JSON.stringify([q, w]));
+  ok(r.moved > 0.1 && r.out === 0, 'nobody should get out, and the saddles should differ: ' + JSON.stringify([r.out, r.moved]));
+  is(r.a[0], [r.s1.x, r.y1, r.s1.z], 'the first rider'); is(r.a[1], [r.s1.x, r.y1, r.s1.z * 2], 'the first rider when the bike is twice as long'); is(r.a[2], [0, 0, 3], 'where they walk off to');
+  ok(r.two[0] && r.two[1] === 'ride', 'the second rider was put off: ' + JSON.stringify(r.two)); is(r.two[2], [r.s1.x, r.y1, r.s1.z], 'the second rider');
+  ok(r.later, 'the later Ride lost its seat'); is(r.later.seat, [r.s1.x, r.y1, r.s1.z * r.z2], 'the later Ride'); ok(r.same, 'someone on a chair in the same place was moved');
+  noErrors(p);
+});
+
+check('bikes: a handlebar camera with keys stays on the handlebars when the bike changes size and then kind', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); const b = S.addObject('bicycle', null, false, [0, 0, 0]);
+    b.keys = [{ t: 0, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, { t: 4, p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 2] }]; S.changed(true, true); S.setT(0); S.mountCamera(b.id);
+    const c = S.state.camera, w = S.mountSpotFor(b.id).p; c.keys = [[0, 1], [4, 2]].map(([t, z]) => ({ t, p: [w[0], w[1], w[2] * z], tg: [0, 1, 9], f: 30, roll: 0, fd: 6 })); S.switchKind(b, 'motorbike');
+    const n = S.mountSpotFor(b.id).p; return { spot: c.mountSpot, keys: c.keys.map(k => k.p), want: [[n[0], n[1], n[2]], [n[0], n[1], n[2] * 2]], moved: Math.hypot(n[1] - w[1], n[2] - w[2]) };
+  });
+  ok(r.spot === 'dash' && r.moved > 0.05, 'the set-up: ' + JSON.stringify(r)); r.keys.forEach((k, i) => ok(near(k, r.want[i], 0.005), 'camera key ' + i + ': ' + JSON.stringify([k, r.want[i]])));
+  noErrors(p);
+});
+
+check('trees: one Tree tile; Kind makes it a pine, a palm or a bare tree: its shape, colour, name and words follow, one undo step each, saved and opened again', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
+  const id = await mkObj(p, 'tree', [0, 0, 0]); await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
+  ok((await p.$$eval(kindSel + ' option', o => o.map(x => x.textContent))).join('|') === 'Leafy|Pine|Palm|Bare' && await p.$eval(kindSel, s => s.value) === 'leafy', 'the Kind choices');
+  ok(await p.$$eval('#addArea button', b => b.filter(x => /^(tree|pine|palm|bare)/i.test(x.textContent.trim())).length) === 1, 'there is not one Tree tile');
+  const start = await objOf(p, id), size0 = (await viewOf(p, id)).size; ok(!('kind' in start.opts) && start.name === 'Tree 1' && start.color === '#4c8a3f' && near(size0, [2.5, 4.35, 2.5], 0.05), 'a new tree is not the one it always was: ' + JSON.stringify([start, size0]));
+  const seen = [size0];
+  for (const [kind, name, word, tall] of [['pine', 'Pine tree 1', 'pine tree', [6, 7.2]], ['palm', 'Palm tree 1', 'palm tree', [5.8, 7.2]], ['bare', 'Bare tree 1', 'bare tree', [4.6, 6]]]) {
+    const before = await stateOf(p); await p.selectOption(kindSel, kind); await settle(p, 300);
+    const o = await objOf(p, id), v = await viewOf(p, id), pr = await p.evaluate(() => window.__shotref.promptText());
+    ok(o.type === 'tree' && o.opts.kind === kind && o.name === name && o.color === await p.evaluate(k => window.__shotref.TREE_KINDS[k].color, kind), kind + ': ' + JSON.stringify(o));
+    ok(v.size[1] > tall[0] && v.size[1] < tall[1] && seen.every(s => !near(s, v.size, 0.2)), kind + ' has the size ' + JSON.stringify(v.size)); seen.push(v.size); ok(pr.includes(word), 'the prompt does not say ' + word + ': ' + pr);
+    const low = await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i), m = () => { const b = S.footprint(i); return [b.hw, b.hd]; }, out = [m()]; o.base.s = [0.35, 0.35, 0.35]; out.push(m()); o.base.s = [1, 1, 1]; o.base.r = [0, 0, 20]; out.push(m()); o.base.r = [0, 0, 0]; S.syncScene(); return out.map(x => Math.max(...x)); }, id), foot = kind === 'pine' ? 1.75 : 0.4;
+    ok(low[0] > 0.1 && low[0] < foot && low[1] < foot * 0.36 && low[2] < foot + 0.4, kind + ': people are kept off its foot (a pine: its lowest boughs), upright, small and leaning: ' + low);
+    await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(canon((await stateOf(p)).objects) === canon(before.objects), 'one undo does not bring back the tree before the ' + kind);
+    await p.evaluate(() => window.__shotref.redo()); await settle(p, 200);
+  }
+  /* a colour chosen by hand stays from leaves to leaves, never goes on bark */
+  const c = await p.evaluate(i => { const S = window.__shotref, o = S.state.objects.find(x => x.id === i), out = []; S.switchKind(o, 'leafy'); out.push(o.color, 'kind' in o.opts); o.color = '#d08020'; o.name = 'Old oak'; S.switchKind(o, 'palm'); out.push(o.color, o.name); S.switchKind(o, 'bare'); out.push(o.color); S.switchKind(o, 'pine'); out.push(o.color, S.switchKind(o, 'bus'), S.switchKind(o, 'constructor')); S.changed(true, true); return out; }, id);
+  ok(JSON.stringify(c) === JSON.stringify(['#4c8a3f', false, '#d08020', 'Old oak', '#7d6753', '#356b3f', -1, -1]), 'colours and names: ' + JSON.stringify(c));
+  const text = await p.evaluate(() => { const S = window.__shotref, s = S.stateForSave(); s.objects.push({ ...JSON.parse(JSON.stringify(s.objects[0])), id: 'zz', name: 'Later kind', opts: { kind: 'baobab' } }); return JSON.stringify({ app: 'ShotRef', version: 2, state: s, assets: {} }); });
+  await openFile(p, 'trees.shotref', text); await settle(p, 300); const back = (await stateOf(p)).objects;
+  ok(back[0].opts.kind === 'pine' && back[1].opts.kind === 'baobab' && near((await viewOf(p, 'zz')).size, size0, 0.05), 'opened again: ' + JSON.stringify(back.map(o => o.opts)));
+  noErrors(p);
+});
+
+check('trees: the box finds each kind by its words and adds another of the same, and the assistant sets a kind and a colour', async ({ open }) => {
+  const p = await askOpen(open);
+  const find = q => p.evaluate(q => { const f = window.__shotref.ask.find([], q), d = f.options[0] && window.__shotref.ask.at(f.options[0].picks).done; return [f.exact, d && d.steps[0].type, (d && d.steps[0].kind) || null, d && d.steps[0].n]; }, q);
+  for (const [q, kind, n] of [['add a tree', null, 1], ['add a pine tree', 'pine', 1], ['add a christmas tree', 'pine', 1], ['add a palm', 'palm', 1], ['add 3 bare trees', 'bare', 3]]) { const f = await find(q); ok(f[0] && f[1] === 'tree' && f[2] === kind && f[3] === n, '"' + q + '" finds ' + JSON.stringify(f)); }
+  const r = await p.evaluate(() => { const S = window.__shotref, o = () => S.state.objects.slice(-1)[0]; S.ask.step(S.ask.at(['add', 'palm']).done.steps[0]); const a = o(), again = S.ask.at(['#' + a.id, 'again']).done; S.ask.step(again.steps[0]); const b = o();
+    const t = S.ai.run('add_items', { items: [{ type: 'tree', kind: 'bare', color: '#223344', x: 9, z: 0 }, { type: 'tree', x: 12, z: 0 }] }), [c, d] = S.state.objects.slice(-2), e = S.ai.run('change_items', { items: [{ id: d.id, kind: 'pine' }] }), no = S.ai.run('change_items', { items: [{ id: d.id, kind: 'bus' }] }), car = S.ai.run('add_items', { items: [{ type: 'car', kind: 'pine', x: 20, z: 0 }] }); S.ai.finish();
+    return { a: [a.opts.kind, a.name, a.color], say: again.say, b: [b.opts.kind, b.name], c: [c.opts.kind, c.color], d: [d.opts.kind, d.color], ok: t.ok && e.ok, no: no.text, car: car.text, scene: S.ai.sceneText() }; });
+  ok(r.a.join() === 'palm,Palm tree 1,#5f9a45' && r.b.join() === 'palm,Palm tree 2' && /palm tree/.test(r.say), 'the box: ' + JSON.stringify(r)); ok(r.ok && r.c.join() === 'bare,#223344' && r.d.join() === 'pine,#356b3f', 'the assistant: ' + JSON.stringify([r.c, r.d]));
+  ok(/tree's kind is one of leafy, pine, palm, bare/i.test(r.no) && /vehicle's kind is one of/i.test(r.car) && /kind palm/.test(r.scene), 'its words: ' + JSON.stringify([r.no, r.car]));
+  noErrors(p);
+});
+
+check('trees: with several kinds in the scene the box picks the one that was named, and walks reach a tree by its foot', async ({ open }) => {
+  const p = await askOpen(open);
+  const r = await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; const add = (k, x, z) => { const o = S.addObject('tree', null, false, [x, 0, z]); S.switchKind(o, k); return o; };
+    const pine = add('pine', 0, 0), pine2 = add('pine', 14, 0), palm = add('palm', -14, 0), tree = add('leafy', 0, 14), man = S.addObject('person', null, false, [-11, 0, 0]); S.changed(true, true); S.select(null); S.syncScene();
+    const find = q => { const f = S.ask.find([], q), d = f.options[0] && S.ask.at(f.options[0].picks).done; return [f.exact, d ? d.say : null]; }, qs = ['delete tree 1', 'delete pine tree 1', 'add a palm tree next to the pine tree', 'add a tree next to pine tree 2', 'add a tree next to tree 1', 'add 3 palm trees next to tree 1', 'add a bench'];
+    const walk = S.ask.at(['#' + man.id, 'walk', '#' + palm.id]).done, near = S.ask.at(['#' + man.id, 'walk']).options.map(o => o.label); S.ask.step(walk.steps[0]); const end = man.keys[man.keys.length - 1];
+    const w2 = S.ask.at(['#' + man.id, 'walk', '#' + pine.id]).done; S.ask.step(w2.steps[0]); const e2 = man.keys[man.keys.length - 1];
+    return { names: S.state.objects.map(o => o.name), said: qs.map(q => [q, ...find(q)]), near, secs: walk.steps[0].t1 - walk.steps[0].t0, end: Math.hypot(end.p[0] + 14, end.p[2]), pineEnd: Math.max(Math.abs(e2.p[0]), Math.abs(e2.p[2])) }; });
+  const want = ['Delete Tree 1', 'Delete Pine tree 1', 'Add a palm tree next to Pine tree 1', 'Add a tree next to Pine tree 2', 'Add a tree next to Tree 1', 'Add 3 palm trees next to Tree 1'];
+  want.forEach((w, i) => ok(r.said[i][1] && r.said[i][2] === w, 'typed "' + r.said[i][0] + '": ' + JSON.stringify(r.said[i]))); ok(!r.said[6][1], '"add a bench" finds ' + r.said[6][2]);
+  ok(r.near.some(l => /Palm tree 1/.test(l)) && r.secs > 1.2 && r.secs < 3, 'a palm 3 m away: ' + JSON.stringify([r.near, r.secs])); ok(r.end > 0.3 && r.end < 1.2, 'the walk ends ' + r.end + ' m from the palm'); ok(r.pineEnd > 1.65 && r.pineEnd < 2.6, 'the walk ends inside the pine: ' + r.pineEnd);
+  /* the assistant: a kind with a name, and a kind with an arrangement asked for by the old names */
+  const a = await p.evaluate(() => { const S = window.__shotref, t = S.state.objects.find(o => o.name === 'Tree 1'), x = S.ai.run('add_items', { items: [{ type: 'tree', kind: 'pine', name: 'Tree 99', x: 30, z: 0 }, { type: 'car', kind: 'convertible', name: 'Car 7', x: 30, z: 9 }] }), n = S.state.objects.slice(-2).map(o => o.name);
+    const y = S.ai.run('change_items', { items: [{ id: 'Tree 1', kind: 'palm' }, { id: 'Pine tree 2', kind: 'bare' }], arrange: { shape: 'row', at: [0, 30] } }); S.ai.finish(); return { ok: x.ok, n, y: [y.ok, y.text], k: (o => [o.opts.kind, o.name])(S.state.objects.find(o => o.id === t.id)) }; });
+  ok(a.ok && a.n.join() === 'Tree 99,Car 7', 'names asked for: ' + JSON.stringify(a)); ok(a.y[0] && a.k.join() === 'palm,Palm tree 2', 'a kind with an arrangement: ' + JSON.stringify(a));
+  noErrors(p);
+});
+
+check('trees: every face looks outward, so a tree is right in every render style', async ({ open }) => {
+  const p = await open(); const r = await p.evaluate(() => { const S = window.__shotref, out = {}; for (const k of ['pine', 'palm', 'bare']) { const o = S.addObject('tree', null, false, [0, 0, 0]); S.switchKind(o, k); S.syncScene(); out[k] = S.treeFaces(o.id); } return out; });
+  for (const k of Object.keys(r)) { ok(r[k].vol > 0.05, k + ' is inside out: ' + JSON.stringify(r[k])); ok(r[k].tris < 6000 && r[k].meshes < 5, k + ' is too heavy: ' + JSON.stringify(r[k])); }
+  ok(r.palm.topUp > 0.95, 'the tops of the palm leaves face down: ' + JSON.stringify(r.palm)); noErrors(p);
+});
+
+check('retired props: cone, barrier and ball are offered nowhere, but an old project keeps them, and they can still be copied', async ({ open }) => {
+  const p = await askOpen(open);
+  await askLoad(p, (s, O) => { s.objects.push(O('tc', 'tcone', 'Traffic cone 1', 2, 0), O('rb', 'barrier', 'Road barrier 1', 4, 0), O('bl', 'ball', 'Ball 1', -2, 0)); }, 'tc'); await settle(p, 300);
+  const r = await p.evaluate(() => { const S = window.__shotref, add = S.ask.at(['add']).options.map(o => o.label), again = S.ask.at(['#tc', 'again']).done, put = S.ask.at(['add', 'cone', 'at:0,0,3']).done;
+    return { tiles: [...document.querySelectorAll('#addArea .tile')].map(b => b.textContent.trim()), add, again: again && again.steps[0].type, put: put && put.steps[0].type, sys: S.ai.system ? S.ai.system() : '', sizes: ['tc', 'rb', 'bl'].map(i => S.viewOf(i).size[1]) }; });
+  for (const w of [/cone$/i, /barrier/i, /^ball$/i]) ok(![...r.tiles, ...r.add].some(x => w.test(x) && x !== 'Cone'), w + ' is still offered: ' + [...r.tiles, ...r.add].join(', '));
+  ok(r.add.length > 10 && r.tiles.includes('Tree'), 'the lists were not read: ' + JSON.stringify([r.add, r.tiles]));
+  ok(Math.abs(r.sizes[0] - 0.7) < 0.05 && Math.abs(r.sizes[1] - 1) < 0.05 && Math.abs(r.sizes[2] - 0.22) < 0.05, 'not drawn: ' + r.sizes);
+  ok(r.again === 'tcone' && r.put === 'tcone', 'a cone in the scene cannot be copied: ' + JSON.stringify([r.again, r.put]));
+  for (const [id, type, h] of [['tc', 'tcone', 0.7], ['rb', 'barrier', 1], ['bl', 'ball', 0.22]]) {
+    const c = await p.evaluate(a => { const S = window.__shotref, n = S.state.objects.length; S.ask.step(S.ask.at(['#' + a, 'again']).done.steps[0]); S.syncScene(); const o = S.state.objects.slice(-1)[0]; return { more: S.state.objects.length - n, type: o.type, h: S.viewOf(o.id).size[1] }; }, id);
+    ok(c.more === 1 && c.type === type && Math.abs(c.h - h) < 0.05, 'the copy of ' + type + ': ' + JSON.stringify(c));
+  }
+  const find = q => p.evaluate(q => { const f = window.__shotref.ask.find([], q); return { exact: f.exact, first: (f.options[0] || {}).label || '' }; }, q);
+  const f = await find('add a ball'); ok(f.exact && /ball$/i.test(f.first) && !/chair|next to/i.test(f.first), 'typing "add a ball" with one in the scene finds: ' + JSON.stringify(f));
+  const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} })), n = (await stateOf(p)).objects.map(o => o.type).join();
+  await openFile(p, 'old-props.shotref', text); await settle(p, 300); ok((await stateOf(p)).objects.map(o => o.type).join() === n, 'saved and opened again they are not all there');
   noErrors(p);
 });
 
@@ -21803,7 +21954,7 @@ check('ask box: what a review found: keys in the choices never reach the scene, 
   for (const s of ['do not undo', 'do not make a new shot', 'do not delete woman 1']) { await askSearch(p, s); ok(await n() === b && await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 't').color) === '#123456', s + ': ' + await n()); await p.fill('#askIn', ''); }
   await askSearch(p, 'man 1 wave'); ok(await n() === b, 'building a sentence about Man 1 moved the selection: ' + await n()); await askEsc(p);
   await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 250); await askPick(p, 'Wave'); ok((await askLabels(p)).includes('At the playhead, 1 s'), (await askLabels(p)).join()); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 300); ok((await askLabels(p)).includes('At the playhead, 4 s'), 'after moving the playhead: ' + (await askLabels(p)).join());
-  const f = await p.evaluate(() => { const S = window.__shotref, l = s => S.ask.find(['#w'], s).options.map(o => o.label); return { two: l('two balls on top of table'), span: l('wave from 1 to 4 s'), walk: l('walk to table from 1 to 4 s') }; });
+  const f = await p.evaluate(() => { const S = window.__shotref, l = s => S.ask.find(['#w'], s).options.map(o => o.label); return { two: l('two rocks on top of table'), span: l('wave from 1 to 4 s'), walk: l('walk to table from 1 to 4 s') }; });
   ok(!f.two.some(x => /on top of/.test(x)) && /starting at 1 s$/.test(f.span[0]) && /1 to 4 s$/.test(f.walk[0]), JSON.stringify(f));
   noErrors(p);
 });
@@ -23182,7 +23333,7 @@ check('ask box: in the camera picture another one can be clicked while the previ
   /* a preview that turns the camera: what is clicked is what the picture shows, not where it was before */
   await askPick(p, 'Frame someone…', 'Full shot', 'Woman 1'); await settle(p, 500); ok(await p.textContent('#hud b') === 'PREVIEW', 'the framing is previewed'); const mid = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(), b = document.querySelector('#askBox').getBoundingClientRect(); return [r.x + r.width / 2, r.y + (b.y - r.y) * 0.55]; }); await p.mouse.move(mid[0] + 3, mid[1]); await p.mouse.move(mid[0], mid[1]); await settle(p, 250);
   ok(/Woman 1/.test(await p.textContent('#tip')), 'in the middle of her own framing the pointer is on her: ' + await p.textContent('#tip')); await askEsc(p); ok(await proj() === a, 'the scene is as it was');
-  await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askPick(p, 'Add…'); await askType(p, 'ball'); await p.press('#askIn', 'Enter'); await settle(p, 400); const c = await itemAt(p, 'c'); await click(c); ok(/next to Chair 1/.test(await said()), 'the new ball goes beside the chair: ' + await said()); noErrors(p);
+  await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 300); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250); await askPick(p, 'Add…'); await askType(p, 'cactus'); await p.press('#askIn', 'Enter'); await settle(p, 400); const c = await itemAt(p, 'c'); await click(c); ok(/next to Chair 1/.test(await said()), 'the new cactus goes beside the chair: ' + await said()); noErrors(p);
 });
 
 /* =================================================================== */

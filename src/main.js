@@ -33,6 +33,7 @@ import { TEMPLATES, fillTemplate, isTemplate, templatePicTime } from './template
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { createDofKit, lensBlur, lensSamples, lensPoints, fillScale, ANAMORPHIC } from './dof.js';
 import { analyzeTexture, paintTexture, partName, hexDist, PAINT_SIZE, PAINT_SMALL } from './paint.js';
+import { treeParts } from './trees.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
@@ -345,7 +346,10 @@ const IC = {
   tcone: '<path d="M12 3l-4.5 14h9z"/><path d="M9.6 10h4.8M4 17h16v3.5H4z"/>',
   barrier: '<path d="M3 6h18v4H3zM3 12h18v4H3zM6 16v5M18 16v5M4 21h4M16 21h4M7 6l-2 4M12 6l-2 4M17 6l-2 4M7 12l-2 4M12 12l-2 4M17 12l-2 4"/>',
   road: '<path d="M8 3L3 21M16 3l5 18M12 4v3M12 10v3M12 16v4"/>',
-  tree: '<path d="M12 21v-5M12 3l6 9h-3l4 4H5l4-4H6z"/>',
+  tree: '<path d="M12 21v-9M12 16.5l3-2.5"/><path d="M8.2 14.5a4 4 0 01-1.4-7.6 5.3 5.3 0 0110.4 0 4 4 0 01-1.4 7.6z"/>',
+  pine: '<path d="M12 21v-5M12 3l6 9h-3l4 4H5l4-4H6z"/>',
+  palm: '<path d="M10 21c1.6-4 2.2-7.500 2-12M12 9c-1-3-4-4.500-7-3.500 2.500.5 5 1.500 7 3.500M12 9C9 8 5.500 9.500 4.500 13c2-2 4.500-3.500 7.500-4M12 9c.5-3 3-5 6.500-4.500-2.500 1-4.500 2.500-6.500 4.500M12 9c3-1 6.500.5 7.500 4-2-2-4.500-3.500-7.500-4"/>',
+  bare: '<path d="M12 21V11M12 15L7 10M7 10V5.500M7 10L3.500 8.500M12 11l-1.500-8M12 13l5-4.500M17 8.500V4M17 8.500l3.500-1"/>',
   cactus: '<path d="M12 21V4a2 2 0 014 0v17M12 13H8a2 2 0 01-2-2V8M16 15h2a2 2 0 002-2v-2M8 21h12"/>',
   house: '<path d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-5h4v5"/>',
   building: '<path d="M6 21V3h12v18M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2M4 21h16"/>',
@@ -408,6 +412,19 @@ function vehicleKind(o) {
   if (k === 'coupe' || k === 'suv') return k;
   return o.opts.convertible ? 'convertible' : o.opts.police ? 'police' : 'sedan';
 }
+/* the kinds the panel's Kind choice offers for an item, and which one it is: a vehicle's (above), or the bikes, whose kind is their own type */
+const BIKE_KINDS = { bicycle: { label: 'Bicycle', name: 'Bicycle' }, scooter: { label: 'Scooter', name: 'Scooter' }, motorbike: { label: 'Motorbike', name: 'Motorbike' } };
+/* the kinds of tree (Ali, 2026-12-24), saved as opts.kind on the one type; no kind, or one this build does not know, is the leafy tree, which
+   is also what an older build draws. word: in sentences; color: what it starts with (a bare tree's colour is its bark's) */
+const TREE_KINDS = {
+  leafy: { label: 'Leafy', name: 'Tree', word: 'tree', color: '#4c8a3f' },
+  pine: { label: 'Pine', name: 'Pine tree', word: 'pine tree', color: '#356b3f' },
+  palm: { label: 'Palm', name: 'Palm tree', word: 'palm tree', color: '#5f9a45' },
+  bare: { label: 'Bare', name: 'Bare tree', word: 'bare tree', color: '#7d6753' },
+};
+const treeKind = o => !o || o.type !== 'tree' ? null : o.opts && typeof o.opts.kind === 'string' && Object.hasOwn(TREE_KINDS, o.opts.kind) ? o.opts.kind : 'leafy';
+const kindsOf = o => vehicleKind(o) ? VEHICLE_KINDS : isBike(o) ? BIKE_KINDS : treeKind(o) ? TREE_KINDS : null;
+const kindOf = o => vehicleKind(o) || (isBike(o) ? o.type : treeKind(o));
 /* a car's body: sedan (the closed car), convertible, coupe or suv; the police car is a sedan, its lights are opts.police */
 const carBody = o => { const k = vehicleKind(o); return k === 'police' ? 'sedan' : k; };
 /* the people who sit in it go along with it (a car's, a bus's or a bike's seats; a sofa's do not) */
@@ -425,27 +442,29 @@ const CATALOG = {
   plane: { label: 'Floor tile', cat: 'Shapes', mountable: false, color: '#a5a09a' },
   wall: { label: 'Wall', cat: 'Shapes', mountable: false, color: '#e5e0d6' },
   stairs: { label: 'Stairs', cat: 'Shapes', mountable: false, color: '#bdb6aa' },
-  table: { label: 'Table', cat: 'Props', mountable: false, color: '#8a5f3c' },
-  chair: { label: 'Chair', cat: 'Props', mountable: false, color: '#6f4b31' },
-  sofa: { label: 'Sofa', cat: 'Props', mountable: false, color: '#5c6f88' },
-  bed: { label: 'Bed', cat: 'Props', mountable: false, color: '#7a6a5a' },
-  /* the Vehicle tile adds a car (a sedan); its Kind choice switches between car and van (VEHICLE_KINDS). noTile: no Add panel tile of its own */
-  car: { label: 'Car', tile: 'Vehicle', cat: 'Props', mountable: true, color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
-  van: { label: 'Van', cat: 'Props', mountable: true, noTile: true, color: '#e9e6df' },
-  bicycle: { label: 'Bicycle', cat: 'Bikes', mountable: true, color: '#2f7fd0' },
-  scooter: { label: 'Scooter', cat: 'Bikes', mountable: true, color: '#d8c23a' },
-  motorbike: { label: 'Motorbike', cat: 'Bikes', mountable: true, color: '#b3262b' },
-  trafficlight: { label: 'Traffic light', cat: 'Props', mountable: false, color: '#2f3237', opts: { light: 'red' } },
-  tcone: { label: 'Traffic cone', cat: 'Props', mountable: false, color: '#f26a1b' },
-  barrier: { label: 'Road barrier', cat: 'Props', mountable: false, color: '#d8362f' },
-  road: { label: 'Road', cat: 'Props', mountable: false, color: '#3a3d42' },
-  tree: { label: 'Tree', cat: 'Props', mountable: false, color: '#4c8a3f' },
-  cactus: { label: 'Cactus', cat: 'Props', mountable: false, color: '#6f8a52' },
-  house: { label: 'House', cat: 'Props', mountable: false, color: '#e8dcc6' },
-  building: { label: 'Building', cat: 'Props', mountable: false, color: '#a9b0b8' },
-  lamp: { label: 'Street lamp', cat: 'Props', mountable: false, color: '#2f3237' },
-  rock: { label: 'Rock', cat: 'Props', mountable: false, color: '#8a8780' },
-  ball: { label: 'Ball', cat: 'Props', mountable: false, color: '#f2f2f2' },
+  table: { label: 'Table', cat: 'Furniture', mountable: false, color: '#8a5f3c' },
+  chair: { label: 'Chair', cat: 'Furniture', mountable: false, color: '#6f4b31' },
+  sofa: { label: 'Sofa', cat: 'Furniture', mountable: false, color: '#5c6f88' },
+  bed: { label: 'Bed', cat: 'Furniture', mountable: false, color: '#7a6a5a' },
+  /* the Vehicle tile adds a car (a sedan), the Bike tile a bicycle; the Kind choice in the panel switches between car and van, or between the
+     bikes (kindsOf). noTile: no Add panel tile of its own. retired (Ali, 2026-12-24): offered nowhere any more, but still drawn, copied and
+     saved, because older projects and the car chase demo have them */
+  car: { label: 'Car', tile: 'Vehicle', cat: 'City', mountable: true, color: '#b3262b', opts: { cockpit: 1 } }, /* cockpit: the convertible's seats are down inside (see COCKPIT_DROP) */
+  van: { label: 'Van', cat: 'City', mountable: true, noTile: true, color: '#e9e6df' },
+  bicycle: { label: 'Bicycle', tile: 'Bike', cat: 'City', mountable: true, color: '#2f7fd0' },
+  scooter: { label: 'Scooter', cat: 'City', mountable: true, noTile: true, color: '#d8c23a' },
+  motorbike: { label: 'Motorbike', cat: 'City', mountable: true, noTile: true, color: '#b3262b' },
+  road: { label: 'Road', cat: 'City', mountable: false, color: '#3a3d42' },
+  lamp: { label: 'Street lamp', cat: 'City', mountable: false, color: '#2f3237' },
+  trafficlight: { label: 'Traffic light', cat: 'City', mountable: false, color: '#2f3237', opts: { light: 'red' } },
+  tcone: { label: 'Traffic cone', cat: 'Props', mountable: false, retired: true, color: '#f26a1b' },
+  barrier: { label: 'Road barrier', cat: 'Props', mountable: false, retired: true, color: '#d8362f' },
+  tree: { label: 'Tree', cat: 'Nature', mountable: false, color: '#4c8a3f' },
+  cactus: { label: 'Cactus', cat: 'Nature', mountable: false, color: '#6f8a52' },
+  house: { label: 'House', cat: 'Buildings', mountable: false, color: '#e8dcc6' },
+  building: { label: 'Building', cat: 'Buildings', mountable: false, color: '#a9b0b8' },
+  rock: { label: 'Rock', cat: 'Nature', mountable: false, color: '#8a8780' },
+  ball: { label: 'Ball', cat: 'Props', mountable: false, retired: true, color: '#f2f2f2' },
   mark: { label: 'Floor mark', cat: 'Blocking', mountable: false, color: '#ffd23f', opts: { letter: 'A' } },
   image: { label: 'Image card', cat: 'Import', mountable: false, color: '#ffffff', opts: { unlit: true, aspect: 1.5 } },
   model: { label: '3D model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
@@ -453,6 +472,8 @@ const CATALOG = {
   kit: { label: 'Custom model', cat: 'Import', mountable: false, color: '#ffffff', opts: {} },
 };
 const roadLen = o => { const L = o.opts && o.opts.length; return typeof L === 'number' && isFinite(L) ? clamp(L, ROAD_MIN, ROAD_MAX) : ROAD_LEN; };
+/* the types a person or the assistant is offered to add */
+const offeredTypes = () => Object.keys(CATALOG).filter(k => !CATALOG[k].retired);
 const isMountable = o => !!(o && CATALOG[o.type] && CATALOG[o.type].mountable === true);
 
 /* ============================== state ============================== */
@@ -485,7 +506,7 @@ function nextName(label) {
   return label + ' ' + n;
 }
 /* the label an item's automatic name uses: a person's body, a vehicle's kind ("Bus 2"), else its type's */
-const itemLabel = o => o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].name : catalogOf(o.type).label;
+const itemLabel = o => o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].name : treeKind(o) ? TREE_KINDS[treeKind(o)].name : catalogOf(o.type).label;
 function makeObject(type, pos, extra = {}) {
   const c = CATALOG[type];
   return { id: uid(), type, name: nextName(type === 'person' ? BODIES.man.label : c.label), color: c.color, opts: clone(c.opts || {}), base: { p: pos || [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true, ...extra };
@@ -766,18 +787,17 @@ function setMount(id) {
    this" keep it, so None brings the view back where it was) */
 function aimStored() { const w = evalCam(T).tg; return mountObj() ? camToLocal(w, T).map(r4) : w; }
 /* where o's spot is in the camera's mount space: the spot times o's size at the playhead, as mountCamera puts it (null: not mountable) */
-function spotPoint(o) { const sp = o && mountSpotFor(o); if (!sp) return null; const s = shownObj(o, T).s; return sp.p.map((v, i) => v * s[i]); }
+function spotPoint(o, t = T) { const sp = o && mountSpotFor(o); if (!sp) return null; const s = shownObj(o, t).s; return sp.p.map((v, i) => v * s[i]); }
 /* re-seat: an edit to o that moves its spot (a person's height or body type, a car's top, its size) shifts every camera on that spot by
    the same amount (base and keys, position and aim, in mount space): the live camera and every other shot's saved one, so the point of
    view stays at the eyes and the dashcam on the dashboard. fn makes the edit and must not commit it: settleSpot then finds the camera
    still on its spot, in the same undo step */
 function reseatSpot(o, fn) {
-  const was = spotPoint(o); fn(); const now = spotPoint(getObj(o.id));
-  if (!was || !now) return;
-  const d = now.map((v, i) => v - was[i]); if (Math.hypot(d[0], d[1], d[2]) < 1e-9) return;
-  const by = q => q.map((v, i) => r4(v + d[i]));
-  const move = c => { if (!c || c.mount !== o.id || !c.mountSpot) return; c.base.p = by(c.base.p); c.base.tg = by(c.base.tg); for (const k of c.keys) { k.p = by(k.p); k.tg = by(k.tg); } };
-  move(state.camera); for (const s of state.shots || []) if (s.id !== state.shotId) move(s.camera);
+  const cams = [state.camera, ...(state.shots || []).filter(s => s.id !== state.shotId).map(s => s.camera)].filter(c => c && c.mount === o.id && c.mountSpot); if (!cams.length) { fn(); return; }
+  const times = [...new Set([T, ...cams.flatMap(c => c.keys.map(k => k.t))])], spots = () => new Map(times.map(t => [t, spotPoint(getObj(o.id), t)])); /* each key by the item's size at its own time */
+  const was = spots(); fn(); const now = spots();
+  const by = (q, t) => { const a = was.get(t), b = now.get(t); if (!a || !b) return q; const d = b.map((v, i) => v - a[i]); return Math.hypot(d[0], d[1], d[2]) < 1e-9 ? q : q.map((v, i) => r4(v + d[i])); };
+  for (const c of cams) { c.base.p = by(c.base.p, T); c.base.tg = by(c.base.tg, T); for (const k of c.keys) { k.p = by(k.p, k.t); k.tg = by(k.tg, k.t); } }
 }
 /* "on a spot" means the lens is at the spot (the frame, Natural motion and lag, the wording and the road shake all read mountSpot). A
    committed change that leaves the stored position (the base, or every key once it has a move) farther from the spot than its limit
@@ -1907,8 +1927,13 @@ const BUILD = {
     return { root: g, aimY: 3.5 };
   },
   tree: o => {
-    const g = new THREE.Group();
-    g.add(mk(new THREE.CylinderGeometry(0.12, 0.2, 2.2, 10), M('#6b4a32', { r: 0.95 }), 0, 1.1, 0));
+    const g = new THREE.Group(), kind = treeKind(o);
+    if (kind !== 'leafy') { /* the other kinds: src/trees.js */
+      const bark = M(kind === 'palm' ? '#8d745a' : '#86644a', { r: 0.95, flat: true }), leaf = M(o.color, { r: 0.9, flat: true, ...(kind === 'palm' ? { e: o.color, ei: 0.14 } : {}) }); /* a palm is mostly seen from below, against the light: its leaves let a little through */
+      for (const x of treeParts(kind)) { const m = mk(x.geo, x.leaf ? leaf : bark); if (x.foot) m.userData.foot = true; g.add(m); }
+      return { root: g };
+    }
+    const trunk = mk(new THREE.CylinderGeometry(0.12, 0.2, 2.2, 10), M('#6b4a32', { r: 0.95 }), 0, 1.1, 0); trunk.userData.foot = true; g.add(trunk); /* foot: aiFootprint */
     const fm = M(o.color, { r: 0.9, flat: true });
     g.add(mk(new THREE.IcosahedronGeometry(1.25, 1), fm, 0, 2.7, 0));
     g.add(mk(new THREE.IcosahedronGeometry(0.85, 1), fm, 0.35, 3.5, 0.15));
@@ -5133,8 +5158,8 @@ function buildAddPanel() {
   const fm = findModel();
   if (fm) area.append(h('div', { class: 'addgrid fmOpen' }, h('button', { id: 'bFindModel', class: 'tile big' + (fm.isOpen() ? ' on' : ''), 'aria-expanded': String(fm.isOpen()), 'aria-controls': 'findModel', title: 'Search thousands of free 3D models and add one to the scene', onclick: () => fm.toggle() },
     h('span', { html: '<svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20"/></svg>' }), 'Find a model')));
-  const cats = { People: [], Shapes: [], Props: [], Bikes: [], Import: [], Blocking: [] };
-  for (const [k, c] of Object.entries(CATALOG)) if (!c.noTile) cats[c.cat].push(k);
+  const cats = { People: [], Furniture: [], City: [], Buildings: [], Nature: [], Shapes: [], Import: [], Blocking: [] };
+  for (const k of offeredTypes()) if (!CATALOG[k].noTile) cats[CATALOG[k].cat].push(k);
   area.append(h('div', { class: 'addgrid' },
     ...Object.entries(BODIES).map(([k, b]) => dndTile(h('button', { class: 'tile', 'data-body': k, title: 'Add a ' + b.label.toLowerCase() + ': click, then click where they stand, or drag it onto the view', onclick: () => addPerson(k) }, h('span', { html: svgI(k === 'man' ? 'person' : k) }), b.label), () => addPerson(k))),
     dndTile(h('button', { class: 'tile big', title: 'Floor mark (like tape on set). Not visible in the shot. Click, or drag it onto the view.', onclick: () => addObject('mark', null, true) }, h('span', { html: svgI('mark') }), 'Add floor mark'), () => addObject('mark', null, true))));
@@ -5170,10 +5195,10 @@ function buildAddPanel() {
     dndTile(h('button', { class: 'tile pic', title: 'Add "' + m.name + '": click, then click where it goes, or drag it onto the view', onclick: () => addKeptModel(m) }, m.thumb ? h('img', { class: 'tpic in', src: m.thumb, alt: '', draggable: 'false' }) : h('span', { html: svgI('kit') }), h('span', { class: 'tname' }, m.name)), act),
     h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + m.name + ' from My models', onclick: e => { e.stopPropagation(); removeKeptModel(m); } }, '×')); };
   if (lib.length || keptModels.length) area.append(h('div', { class: 'addcat' }, 'My models'), h('div', { class: 'addgrid' }, lib.map(k => kitTile(k, true)), keptModels.map(keptTile)));
-  for (const cat of ['Props', 'Bikes', 'Shapes']) {
+  for (const cat of ['Furniture', 'City', 'Buildings', 'Nature', 'Shapes']) {
     const fewer = cat === 'Shapes' && !getPref('moreShapes', false);
     const list = fewer ? cats[cat].filter(k => SIMPLE_SHAPES.includes(k)) : cats[cat];
-    const tip = k => k === 'car' ? 'Add a vehicle (a car, van, bus, truck…: pick its kind in its settings)' : 'Add ' + CATALOG[k].label.toLowerCase();
+    const tip = k => k === 'car' ? 'Add a vehicle (a car, van, bus, truck…: pick its kind in its settings)' : k === 'bicycle' ? 'Add a bike (a bicycle, scooter or motorbike: pick its kind in its settings)' : 'Add ' + CATALOG[k].label.toLowerCase();
     const grid = h('div', { class: 'addgrid' }, list.map(k => dndTile(h('button', { class: 'tile', title: tip(k) + ': click, then click where it goes, or drag it onto the view', onclick: () => addObject(k, null, true) }, h('span', { html: svgI(k) }), CATALOG[k].tile || CATALOG[k].label), () => addObject(k, null, true))));
     if (cat === 'Shapes') grid.append(h('button', { class: 'tile more', title: fewer ? 'Show every shape' : 'Show fewer shapes', onclick: () => { setPref('moreShapes', fewer); buildAddPanel(); } },
       h('span', { html: fewer ? '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>' }), fewer ? 'More shapes' : 'Fewer'));
@@ -5190,7 +5215,7 @@ const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items'
 const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', bicycle: 'Vehicles', scooter: 'Vehicles', motorbike: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
 const KIT_OL = { Furniture: 'Furniture', Vehicles: 'Vehicles', Nature: 'Nature', Buildings: 'Buildings', Shapes: 'Shapes' };
 const olCat = o => o.type === 'kit' ? KIT_OL[(kitOf(o) || {}).cat] || 'Custom models' : OL_TYPE[o.type] || 'Shapes';
-function iconFor(o) { return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : o.type); }
+function iconFor(o) { const k = treeKind(o); return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : k && k !== 'leafy' ? k : o.type); }
 /* Shift/Ctrl-click toggles a row in the selection; Alt-click picks one inside a group */
 const rowClick = id => e => select(id, id === 'camera' || id === 'sun' ? undefined : e.shiftKey || e.ctrlKey || e.metaKey ? 'toggle' : e.altKey ? 'single' : undefined);
 function renderOutliner() {
@@ -5949,7 +5974,7 @@ function propsObject(p, o) {
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
-  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
+  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : treeKind(o) ? TREE_KINDS[treeKind(o)].name : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
     o.locked ? h('div', { class: 'lockline' }, h('span', { html: svgI('lock') }), 'Locked: it will not move when dragged. ', h('button', { onclick: () => lockObjs([o], false) }, 'Unlock')) : null,
     o.grp ? h('div', { class: 'note' }, 'Part of ' + groupName(o.grp) + '. ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(o.id); } }, 'Select the whole group')) : null);
   p.append(head);
@@ -6049,7 +6074,7 @@ function propsObject(p, o) {
   } else if (o.type === 'model') {
     p.append(paintSection(o));
   } else {
-    p.append(sec('Appearance', vehicleKind(o) ? selectRow('Kind', Object.entries(VEHICLE_KINDS).map(([k, v]) => [k, v.label]), () => vehicleKind(o), v => setVehicleKind(o, v)) : null,
+    p.append(sec('Appearance', kindsOf(o) ? selectRow('Kind', Object.entries(kindsOf(o)).map(([k, v]) => [k, v.label]), () => kindOf(o), v => setVehicleKind(o, v)) : null,
       colorRow('Colour', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       o.type === 'trafficlight' ? selectRow('Light', [['red', 'Red'], ['amber', 'Amber'], ['green', 'Green']], () => o.opts.light || 'red', v => { o.opts.light = v; rebuild(); }) : null,
       /* lights on another car body: Advanced (or when a file already has them, a police convertible) */
@@ -7417,13 +7442,14 @@ function kindFields(kind) {
   if (['coupe', 'suv', 'bus', 'truck'].includes(kind)) opts.kind = kind;
   return { type: VEHICLE_KINDS[kind].type, opts };
 }
-/* a vehicle's kind changes (VEHICLE_KINDS): its type and flags, the dashcam on it (reseatSpot), everyone seated in it moved seat to seat
+/* a vehicle's or a bike's kind changes (kindsOf; never one into the other): its type and flags, the dashcam on it (reseatSpot), everyone seated in it moved seat to seat
    (the same seat number when the new kind has it and it is free, else the first free seat; the driver's seat to the driver's seat), and
    those with no seat left getting out beside it; an automatic name ("Car 2") follows the kind. No undo step or message: the panel and
    the assistant make those. Returns how many got out, or -1 when nothing changed */
 function switchKind(o, kind) {
+  if (treeKind(o)) return switchTree(o, kind);
   if (kind === 'sedan' && o.opts && o.opts.police === true && vehicleKind(o) !== 'police') kind = 'police'; /* lights on: the closed car with lights is the Police car */
-  const K = VEHICLE_KINDS[kind]; if (!K || !vehicleKind(o) || vehicleKind(o) === kind) return -1;
+  const kinds = kindsOf(o), K = kinds && Object.hasOwn(kinds, kind) ? kinds[kind] : null; if (!K || kindOf(o) === kind) return -1;
   const was = seatsOf(o), sc = shownObj(o, T).s, oldLabel = itemLabel(o), auto = o.name.startsWith(oldLabel + ' ') && /^\d+$/.test(o.name.slice(oldLabel.length + 1));
   /* which seat each rider is in now, by their place on the set at the playhead */
   const riders = persons().filter(q => q.opts.seated === o.id).map(q => {
@@ -7433,21 +7459,22 @@ function switchKind(o, kind) {
     if (best < 0 && q.parent === o.id) for (const lp of [q.base.p, ...q.keys.map(k => k.p)]) was.forEach((st, i) => { const d = Math.hypot(lp[0] - st.x * sc[0], lp[2] - st.z * sc[2]); if (d < bd) { bd = d; best = i; } }); /* walked off by the playhead: where they sat, in the vehicle's own space */
     return { q, i: best };
   }).filter(r => r.i >= 0); /* (someone not on any of its seats is left as they are) */
-  const oldSpots = was.map(st => seatSpot(o, st)), oldTr = clone(shownObj(o, T));
+  const oldTr = clone(shownObj(o, T));
   /* a Sit or Drive later in the shot whose seat is in this vehicle: which seat (its point is moved with that seat below) */
   const later = [];
   for (const q of persons()) for (const a of q.acts || []) {
     if (!a.at || !sitPose(a.pose)) continue;
-    const w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
-    const i = was.findIndex(st => { const ws = seatSpot(o, st, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; });
+    const named = a.at.seat && a.at.on; if (named && named !== o.id) continue; /* it says whose seat it is: another item's stays, however near */
+    const z = shownObj(o, a.t).s, w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
+    const i = named ? was.findIndex(st => Math.hypot(a.at.seat[0] - st.x * z[0], a.at.seat[2] - st.z * z[2]) < 0.3) /* (at.p goes stale when the path changes later) */ : was.findIndex(st => { const ws = seatSpot(o, st, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; });
     if (i >= 0) later.push({ q, a, i, from: seatSpot(o, was[i], a.t), local: q.parent === o.id });
   }
   /* police lights added to a convertible, coupe or SUV stay on when it becomes another of those (the sedan with lights is the Police car kind) */
   const lights = o.opts.police === true && vehicleKind(o) !== 'police' && ['convertible', 'coupe', 'suv'].includes(kind);
-  reseatSpot(o, () => { const f = kindFields(kind); o.type = f.type; delete o.opts.kind; delete o.opts.convertible; delete o.opts.police; Object.assign(o.opts, f.opts); if (lights) o.opts.police = true; });
-  const now = seatsOf(o), taken = new Set();
+  reseatSpot(o, () => { if (isBike(o)) { o.type = kind; return; } const f = kindFields(kind); o.type = f.type; delete o.opts.kind; delete o.opts.convertible; delete o.opts.police; Object.assign(o.opts, f.opts); if (lights) o.opts.police = true; });
+  const now = seatsOf(o), taken = new Set(), to = new Map(); /* to: old seat -> new seat, so people who share one at different times still do */
   const want = r => { /* the seat a rider moves to: the driver stays the driver */
-    if (r.i < 0) return -1;
+    if (to.has(r.i)) return to.get(r.i);
     if (was[r.i].drive && driverSeat(o) >= 0 && !taken.has(driverSeat(o))) return driverSeat(o);
     if (r.i < now.length && !now[r.i].drive && !taken.has(r.i)) return r.i;
     return now.findIndex((st, j) => !taken.has(j) && !st.drive && !riders.some(x => x !== r && x.i === j && !x.done));
@@ -7456,11 +7483,14 @@ function switchKind(o, kind) {
   for (const r of riders.sort((a, b) => +!!(was[b.i] || {}).drive - +!!(was[a.i] || {}).drive)) {
     const j = want(r), q = r.q; r.done = true;
     if (j >= 0) {
-      taken.add(j);
-      const os = was[r.i], ns = now[j], d = [(ns.x - os.x) * sc[0], (ns.top - os.top) * sc[1], (ns.z - os.z) * sc[2]]; /* seats scale with the vehicle (seatSpot); a rider's own space does not */
-      const move = p => { p[0] = r4(p[0] + d[0]); p[1] = r4(p[1] + d[1]); p[2] = r4(p[2] + d[2]); };
-      if (q.parent === o.id) { move(q.base.p); for (const k of q.keys) move(k.p); }
-      else { const a = oldSpots[r.i], b = seatSpot(o, ns), dw = [b.x - a.x, (b.top - a.top), b.z - a.z]; const mv = p => { p[0] = r4(p[0] + dw[0]); p[1] = r4(p[1] + dw[1]); p[2] = r4(p[2] + dw[2]); }; mv(q.base.p); for (const k of q.keys) mv(k.p); }
+      taken.add(j); to.set(r.i, j);
+      const os = was[r.i], ns = now[j];
+      /* a place on the old seat goes to the new one, by the vehicle's size at that time (seats scale with it, a rider's own space does not); where they have walked off to stays */
+      const mv = (p, t) => {
+        const s = shownObj(o, t).s, a = q.parent === o.id ? { x: os.x * s[0], z: os.z * s[2], top: os.top * s[1] } : seatSpot(o, os, t), b = q.parent === o.id ? { x: ns.x * s[0], z: ns.z * s[2], top: ns.top * s[1] } : seatSpot(o, ns, t);
+        if (Math.hypot(p[0] - a.x, p[2] - a.z) < 0.45) { p[0] = r4(p[0] + b.x - a.x); p[1] = r4(p[1] + b.top - a.top); p[2] = r4(p[2] + b.z - a.z); }
+      };
+      mv(q.base.p, T); for (const k of q.keys) mv(k.p, k.t);
       if (sitPose(q.opts.pose) && !(ns.drive) && q.opts.pose === 'drive') q.opts.pose = 'sit'; /* only the driver drives */
       continue;
     }
@@ -7483,12 +7513,21 @@ function switchKind(o, kind) {
   if (auto && K.name !== oldLabel) { o.name = ''; o.name = nextName(K.name); } /* (its own old name does not count) */
   return out;
 }
+/* a tree's kind: a colour that was not changed by hand becomes the new kind's own; leaves and bark never share one; an automatic name follows */
+function switchTree(o, kind) {
+  const was = treeKind(o); if (!Object.hasOwn(TREE_KINDS, kind) || kind === was) return -1;
+  const A = TREE_KINDS[was], B = TREE_KINDS[kind], auto = o.name.startsWith(A.name + ' ') && /^\d+$/.test(o.name.slice(A.name.length + 1));
+  if (o.color === A.color || kind === 'bare' || was === 'bare') o.color = B.color;
+  if (kind === 'leafy') delete o.opts.kind; else o.opts.kind = kind;
+  if (auto) { o.name = ''; o.name = nextName(B.name); }
+  return 0;
+}
 /* the panel's Kind choice: one undo step and one message */
 function setVehicleKind(o, kind) {
   o = getObj(o.id); if (!o) return;
   const out = switchKind(o, kind); if (out < 0) return;
   syncScene(); updateGizmo(); changed(true, true);
-  toast(o.name + ' is now ' + aOr(VEHICLE_KINDS[kind].label.toLowerCase().replace('suv', 'SUV')) + (out ? '. ' + out + (out > 1 ? ' people' : ' person') + ' got out: it has fewer seats.' : ''));
+  toast(o.name + ' is now ' + aOr(treeKind(o) ? TREE_KINDS[kind].word : kindsOf(o)[kind].label.toLowerCase().replace('suv', 'SUV')) + (out ? '. ' + out + (out > 1 ? ' people' : ' person') + ' got out: it has fewer seats.' : ''));
 }
 const isSeated = o => o.type === 'person' && !!o.opts.seated && sitPose(o.opts.pose);
 /* the seat a person would take if asked to sit: nearest free one in the scene */
@@ -9075,7 +9114,7 @@ function colorName(hex) {
   return best;
 }
 const aOr = w => (/^[aeiou]/.test(w) ? 'an ' : 'a ') + w; /* "an orange top", "a red car" */
-const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : o.type === 'kit' && kitOf(o) ? kitOf(o).name.toLowerCase() : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
+const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : o.type === 'kit' && kitOf(o) ? kitOf(o).name.toLowerCase() : treeKind(o) ? TREE_KINDS[treeKind(o)].word : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
 function describeObj(o) {
   if (o.type === 'person') {
     const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in ${aOr(colorName(o.color))} top`;
@@ -11951,6 +11990,7 @@ function aiSceneText() {
       if (o.parent && getObj(o.parent)) bits.push('rides with ' + JSON.stringify(getObj(o.parent).name));
       if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : getObj(o.opts.lookAt) ? JSON.stringify(getObj(o.opts.lookAt).name) : '?'));
       if (vehicleKind(o)) { bits.push('kind ' + vehicleKind(o)); if (o.opts.police && vehicleKind(o) !== 'police') bits.push('police lights'); }
+      if (treeKind(o)) bits.push('kind ' + treeKind(o));
       if (o.type === 'road') bits.push(Math.round(roadLen(o) * (Math.abs(evalObj(o, 0).s[2]) || 1)) + ' m long');
       if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
       if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
@@ -11969,7 +12009,7 @@ function aiSceneText() {
 /* what never changes in this build: item types, their sizes and the poses. It goes at the end of the system prompt (aiSystem), so it is
    cached once for every chat instead of riding along with each scene text */
 function aiCatalogText() {
-  return ['Catalogue types: ' + Object.keys(CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k === 'car' ? 'car (vehicle: set its kind)' : k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
+  return ['Catalogue types: ' + offeredTypes().filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k === 'car' ? 'car (vehicle: set its kind)' : k === 'tree' ? 'tree (set its kind: ' + Object.keys(TREE_KINDS).join(', ') + ')' : k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
     'Sizes at scale 1 (width x depth x height, metres; the front faces +Z): ' + catalogSizes() + '.',
     'Poses: ' + Object.entries(POSES).filter(([k]) => !k.includes('+')).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '; walk+<pose> or run+<pose> moves doing a pose (not seated, crouch or duck).'].join('\n');
 }
@@ -11980,10 +12020,10 @@ let catSizes = null;
 function catalogSizes() {
   if (catSizes) return catSizes;
   const out = [];
-  for (const k of Object.keys(CATALOG)) {
+  for (const k of offeredTypes()) {
     if (['person', 'kit', 'model', 'image', 'mark'].includes(k)) continue;
     try {
-      for (const [label, o] of k === 'car' ? Object.keys(VEHICLE_KINDS).filter(kind => !['police', 'convertible', 'coupe'].includes(kind)).map(kind => { const f = kindFields(kind), o = makeObject(f.type, [0, 0, 0]); Object.assign(o.opts, f.opts); return [kind, o]; }) : k === 'van' ? [] : [[k, makeObject(k, [0, 0, 0])]]) {
+      for (const [label, o] of k === 'car' ? Object.keys(VEHICLE_KINDS).filter(kind => !['police', 'convertible', 'coupe'].includes(kind)).map(kind => { const f = kindFields(kind), o = makeObject(f.type, [0, 0, 0]); Object.assign(o.opts, f.opts); return [kind, o]; }) : k === 'van' ? [] : k === 'tree' ? Object.keys(TREE_KINDS).map(kind => { const o = makeObject('tree', [0, 0, 0]); switchTree(o, kind); return [kind === 'leafy' ? 'tree' : kind + ' tree', o]; }) : [[k, makeObject(k, [0, 0, 0])]]) {
         const r = (BUILD[o.type] || BUILD.box)(o); r.root.updateMatrixWorld(true);
         const z = new THREE.Box3().setFromObject(r.root).getSize(new THREE.Vector3()); disposeTree(r.root);
         out.push(label + ' ' + [z.x, z.z, z.y].map(v => fx(Math.round(v * 10) / 10)).join(' x '));
@@ -12849,7 +12889,7 @@ function aiMeasure(list, t) {
 /* the assistant's placing (src/ai/arrange.js): an item's footprint where it is at 0 s, in the world, as drawn (someone steered by their path
    faces along it). Its drawn bounds in a frame that turns with it about the vertical only (so a tilted item measures as it lies), placed
    where it is drawn at 0 s. Things that stand on a trunk or a pole (trees, street lamps, traffic lights) measure by the part at their foot,
-   not the crown or the arm over the pavement (their height stays whole; the foot is what lies within 0.3 m of their base). People go by their height: their arms and steps would make the
+   not the crown or the arm over the pavement (their height stays whole; the foot is what lies within 0.3 m of their base, or a tree's parts marked userData.foot). People go by their height: their arms and steps would make the
    box change with the pose. Call syncScene() first (host.commitViews) so new items have views.
    { c: [x, z] the box's middle, yaw (degrees), hw, hd (half width and depth), ox, oz (the middle from the origin, in its own terms), y0, y1 } */
 const AI_ON_A_POLE = new Set(['tree', 'lamp', 'trafficlight']);
@@ -12867,12 +12907,12 @@ function aiFootprint(o, t = 0) { /* t: another moment (the plan from above, a wa
          tilt and scale the item has at 0 s put back, so a tilted item measures as it lies */
       _fpE.set(tr.r[0] * D2R, 0, tr.r[2] * D2R, 'YXZ'); _fpTilt.makeRotationFromEuler(_fpE).scale(_fpS.fromArray(s));
       _fpInv.copy(g.matrixWorld).invert().premultiply(_fpTilt); _fpLocal.makeEmpty(); _fpFoot.makeEmpty();
-      const pole = AI_ON_A_POLE.has(o.type);
+      const pole = AI_ON_A_POLE.has(o.type), tree = o.type === 'tree'; /* a tree's parts say which are its foot, so a small or leaning tree is not measured by its crown */
       g.traverse(m => {
         if (!m.isMesh || !m.geometry) return;
         if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
         _fpPart.copy(m.geometry.boundingBox).applyMatrix4(_fpM.multiplyMatrices(_fpInv, m.matrixWorld)); _fpLocal.union(_fpPart);
-        if (!pole || _fpPart.min.y < 0.3) _fpFoot.union(_fpPart);
+        if (!pole || (tree ? m.userData.foot : _fpPart.min.y < 0.3)) _fpFoot.union(_fpPart);
       });
       if (!_fpLocal.isEmpty()) {
         const b = _fpFoot.isEmpty() ? _fpLocal : _fpFoot;
@@ -13196,7 +13236,7 @@ const aiEngineCore = createEngine({
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
   reseatSpot, seatsOf, reseatRiders,
   /* a vehicle's kind (VEHICLE_KINDS): switchKind moves the riders and the dashcam with the seats, no undo step or message */
-  VEHICLE_KINDS, vehicleKind, switchKind,
+  VEHICLE_KINDS, vehicleKind, switchKind, TREE_KINDS, treeKind, /* (switchKind does a tree's kind too) */
   /* the camera rig (engine.js checks every input before calling these; none commits or shows a message) */
   rig: {
     isMountable, spotOf: o => { const sp = mountSpotFor(o); return sp ? sp.spot : null; }, mountOn: mountOnSpot, ride: id => setMount(id),
@@ -13402,10 +13442,10 @@ function askInside(o) {
 }
 function askCtx() {
   const once = f => { const m = new Map(); return (...a) => { const k = a.join('|'); if (!m.has(k)) m.set(k, f(...a)); return m.get(k); }; }; /* (the choices ask the same distances over and over) */
-  const size = once(id => { const v = views.get(id); if (!v) return null; const b = new THREE.Box3().setFromObject(v.group), g = v.group.getWorldPosition(new THREE.Vector3()); return b.isEmpty() ? null : [b.min.x - g.x, b.max.x - g.x, b.min.z - g.z, b.max.z - g.z]; });
-  const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), seat: seatsOf(o).length > 0, inside: o.type === 'person' ? askInside(o) : null,
+  const size = once(id => { const v = views.get(id), o = getObj(id); if (!v) return null; if (AI_ON_A_POLE.has(o.type)) { const F = aiFootprint(o), p = shownObj(o, 0).p, c = Math.abs(Math.cos(F.yaw * D2R)), s = Math.abs(Math.sin(F.yaw * D2R)), x = F.hw * c + F.hd * s, z = F.hw * s + F.hd * c, X = F.c[0] - p[0], Z = F.c[1] - p[2]; return [X - x, X + x, Z - z, Z + z]; } /* (a tree by its foot, as the walk measures it) */ const b = new THREE.Box3().setFromObject(v.group), g = v.group.getWorldPosition(new THREE.Vector3()); return b.isEmpty() ? null : [b.min.x - g.x, b.max.x - g.x, b.min.z - g.z, b.max.z - g.z]; });
+  const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o), seat: seatsOf(o).length > 0, inside: o.type === 'person' ? askInside(o) : null,
     seated: o.type === 'person' && !!o.opts.seated, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
-  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')], sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: Object.keys(CATALOG), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
+  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')], sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
     dist: once((a, b, t) => { const A = getObj(a), B = getObj(b); if (!A || !B) return 99; const s = A.type === 'person' && seatsOf(B).length ? askSeats(A, t, B)[0] : null; if (s) return s.d; const p = shownObj(A, t).p, q = shownObj(B, t).p, z = B.type === 'person' ? null : size(B.id); if (!z) return Math.hypot(p[0] - q[0], p[2] - q[2]);
       return 0.6 + Math.hypot(Math.max(0, z[0] + q[0] - p[0], p[0] - z[1] - q[0]), Math.max(0, z[2] + q[2] - p[2], p[2] - z[3] - q[2])); }), /* to its outline, plus the 0.6 m they stop short of it */
     gets: once((id, seat, t) => { const o = getObj(id), x = getObj(seat), s = o && x && carriesRiders(x) && seatOn(x, o, t); return s && s.by ? s.by[2] : 0; }), /* seconds it takes to get into that vehicle */ rises: once((id, t) => { const o = getObj(id); return o && o.type === 'person' ? askRise(o, t) : 0; }),
@@ -15254,6 +15294,11 @@ async function boot() {
     mountCamera, isMountable: x => isMountable(getObj(x) || { type: x }), mountSpotFor: id => mountSpotFor(getObj(id)), setMountable: (type, on) => { if (CATALOG[type]) CATALOG[type].mountable = !!on; }, mountFlags: () => Object.fromEntries(Object.entries(CATALOG).map(([k, v]) => [k, v.mountable])), shotHidden: () => shotLeftOut.slice(),
     headShown: id => { const v = views.get(id); if (!v || !v.person) return false; let ok = true; v.person.neck.traverse(x => { if (x.isMesh && (!x.visible || x.layers.mask !== 1)) ok = false; }); return ok; },
     /* an item's drawn box in the world at 0 s (placing checks): { min, max } */
+    treeFaces: id => { /* tests: which way a tree's faces look: vol (above 0: outward), topUp (the part of the leaf faces, the first half as made, that look up) */
+      let vol = 0, tris = 0, meshes = 0, up = 0, n = 0; const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+      views.get(id).group.traverse(m => { if (!m.isMesh || !m.geometry || !m.visible) return; meshes++; const g = m.geometry, q = g.attributes.position, ix = g.index, N = (ix ? ix.count : q.count) / 3; tris += N;
+        for (let i = 0; i < N; i++) { [a, b, c].forEach((v, k) => v.fromBufferAttribute(q, ix ? ix.getX(3 * i + k) : 3 * i + k)); vol += a.dot(b.clone().cross(c)) / 6; if (!ix && i < N / 2) { n++; if (b.clone().sub(a).cross(c.clone().sub(a)).y > 0) up++; } } });
+      return { vol: r4(vol), tris, meshes, topUp: n ? up / n : 1 }; },
     footprint: id => { syncScene(); return aiFootprint(getObj(id)); }, /* the assistant's measure of an item (placing checks) */
     boxOf: id => { syncScene(); applyAll(0); const v = views.get(id); scene.updateMatrixWorld(true); const b = v ? new THREE.Box3().setFromObject(v.group) : null; applyAll(T); return b ? { min: b.min.toArray(), max: b.max.toArray() } : null; },
     viewOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(v.group), sz = bb.getSize(new THREE.Vector3()); return { vis: v.group.visible, p: v.group.position.toArray(), yaw: v.group.rotation.y * R2D, s: v.group.scale.toArray(), size: sz.toArray(), wheels: v.wheels ? v.wheels.list.map(w => ({ spin: w.spin.rotation.x, steer: w.piv.rotation.y, front: w.front })) : null, lights: v.lights ? v.lights.map(l => l.material.emissiveIntensity) : null, glass: v.glass ? v.glass.length : 0, meshes: (() => { let n = 0; v.group.traverse(m => { if (m.isMesh) n++; }); return n; })(), steer: v.steer ? { c: v.steer.getWorldPosition(new THREE.Vector3()).toArray(), n: new THREE.Vector3(0, 0, 1).transformDirection(v.steer.matrixWorld).toArray(), R: v.steer.geometry.parameters.radius * v.steer.getWorldScale(new THREE.Vector3()).x } : null }; },
@@ -15295,7 +15340,7 @@ async function boot() {
     blurInfo: () => ({ path: blurLast, live: blurLive }), blurPath: force => { blurForce = force; },
     shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh, { lens: o.lens }); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
-    addPerson, sitPerson, standPerson, switchKind, setVehicleKind, vehicleKind, VEHICLE_KINDS, seatsOf, seatSpot, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
+    addPerson, sitPerson, standPerson, switchKind, setVehicleKind, vehicleKind, VEHICLE_KINDS, treeKind, TREE_KINDS, seatsOf, seatSpot, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
     joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee), lAnk: w(P.lAnk), rAnk: w(P.rAnk) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     /* a bike's grips and the points its rider's feet rest on (the bicycle's pedals at time t), in the world: [left, right] each */

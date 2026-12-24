@@ -166,6 +166,11 @@ const SCREENS = [
   { name: '47-delete-plain', note: 'Delete… on a project without custom models, long name', run: async p => { await recents(p); await recDelete(p, 'The long walk'); } },
   { name: '49-my-models', note: 'after deleting with two models kept: they are under My models in the Add panel', run: async p => { await recents(p); await recDelete(p, 'Cafe meeting'); await p.click('#dpList .dprow >> nth=5'); await p.click('#dpList .dprow >> nth=3'); await p.evaluate(() => { document.querySelector('#toast').style.display = ''; }); await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await p.waitForTimeout(300); await p.keyboard.press('Escape'); } },
   { name: '48-delete-narrow', note: 'Delete… in a small window', viewport: { width: 1100, height: 600 }, run: async p => { await recents(p); await recDelete(p, 'Cafe meeting'); } },
+  { name: '51-trees', note: 'the four kinds of tree beside a person in the camera view, the pine selected with its Kind choice', run: S(() => {
+    const S = window.__shotref; S.state.objects.length = 0; ['leafy', 'pine', 'palm', 'bare'].forEach((k, i) => { const o = S.addObject('tree', null, false, [-6.6 + i * 4.4, 0, -2]); S.switchKind(o, k); }); S.addObject('person', null, false, [-4.4, 0, 1]);
+    S.state.camera.keys = []; S.state.camera.base = { p: [0, 1.7, 12.5], tg: [0, 3, -2], f: 28, roll: 0, fd: 14 }; S.changed(true, true); S.setView('camera'); S.select(S.state.objects[1].id, 'single'); }) },
+  { name: '50-add-panel', note: 'the whole Add panel in a tall window: Furniture, City, Buildings, Nature, Shapes; a bike selected, its Kind choice on the right', viewport: { width: 1440, height: 1500 }, run: S(() => {
+    const S = window.__shotref; const b = S.addObject('bicycle', null, false, [2, 0, 1]); S.changed(true, true); S.select(b.id, 'single'); }) },
   { name: '32-help-how', note: 'Help window on How do I…: seven rows with Show me', run: async p => {
     await p.evaluate(() => window.__shotref.tour.openHelp()); await p.waitForTimeout(300);
   } },
@@ -263,6 +268,7 @@ async function main() {
   console.log('Build: dist/ShotRef.html, ' + built.toLocaleString());
   let bad = 0;
   const todo = SCREENS.filter(x => !only || x.name.includes(only));
+  if (!todo.length) { console.error('No screen has "' + only + '" in its name, so nothing was run.'); process.exit(2); }
   const take = async s => {
     const ctx = await browser.newContext({ viewport: s.viewport || { width: 1440, height: 900 } });
     if (!s.firstRun) await ctx.addInitScript(() => { try { localStorage.setItem('shotref.seenHelp', '1'); localStorage.setItem('shotref.version', '{"last":"999.0.0"}'); } catch (e) { } }); /* a firstRun screen keeps the first-launch window */
