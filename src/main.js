@@ -6017,7 +6017,7 @@ function propsObject(p, o) {
       });
       p.append(sec('Actions over time', h('div', { class: 'actrow' }, h('span', { class: 't' }, '0.00 s'), h('span', { style: 'flex:1;color:#c9cdd3' }, poseLabel(o.opts.pose || 'stand')), h('span', { class: 'note', style: 'margin:0' }, 'start')), ...rows,
         h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: () => { const cp = poseAt(o, T); delete o.acts; o.opts.pose = cp; changed(true, true); } }, 'One pose for the whole shot')),
-        h('p', { class: 'note' }, 'Drag the blue tags on the timeline to retime them. Right-click a tag to remove it. Changes blend over about half a second.')));
+        h('p', { class: 'note' }, 'Drag the blue tags on the timeline to retime them. Middle-click a tag to remove it, or right-click it for a menu. Changes blend over about half a second.')));
     }
   }
   // ---- movement
@@ -6165,7 +6165,7 @@ function renderTimeline() {
     const laneEl = h('div', { class: 'lane' });
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i]; if (k.t > L + 1e-6) continue;
-      const d = h('div', { class: 'dia' + (isCam ? ' cam' : '') + (keySelHas(id, k.t) ? ' ksel' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · right-click to delete` });
+      const d = h('div', { class: 'dia' + (isCam ? ' cam' : '') + (keySelHas(id, k.t) ? ' ksel' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · middle-click to delete` });
       d._id = id; d._k = k;
       keyDrag(d, id, k, laneEl);
       laneEl.append(d);
@@ -6173,7 +6173,7 @@ function renderTimeline() {
     const who = isCam ? null : getObj(id);
     if (who && who.acts) for (const a of who.acts) {
       if (a.t > L + 1e-6) continue;
-      const tag = h('div', { class: 'act', style: `left:${a.t / L * 100}%`, title: `${poseLabel(a.pose)} at ${a.t.toFixed(2)} s · drag to retime · right-click to remove` }, poseLabel(a.pose));
+      const tag = h('div', { class: 'act', style: `left:${a.t / L * 100}%`, title: `${poseLabel(a.pose)} at ${a.t.toFixed(2)} s · drag to retime · middle-click to remove` }, poseLabel(a.pose));
       actDrag(tag, who, a, laneEl); laneEl.append(tag);
     }
     scrubOn(laneEl);
@@ -6201,17 +6201,22 @@ function scrubOn(laneEl, ruler = false) {
     laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.addEventListener(ev, up);
   });
 }
-function keyDrag(d, id, k, laneEl) {
-  d.addEventListener('contextmenu', e => {
-    e.preventDefault(); e.stopPropagation();
-    if (keySelHas(id, k.t)) { /* a picked key: the menu offers all the picked keys */
-      const n = keySel.length;
-      showMenu(e.clientX, e.clientY, [{ id: 'delkeys', label: 'Delete ' + n + (n === 1 ? ' key' : ' keys'), danger: true, fn: removeSelectedKeys }]);
-      return;
-    }
-    const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
-    removeKey(id, keys.indexOf(k));
+/* right-click on a key or a pose tag opens its menu, middle-click removes it (Ali, 2026-12-24: a right-click used to delete at once). Neither
+   does anything while it is being dragged or a camera move is recorded. The menu opens above the pointer when there is no room below */
+function trackMouse(el, items, remove) {
+  const busy = e => rec || (e.buttons & 1); let mid = false; /* a middle press that began during a drag never removes */
+  el.addEventListener('contextmenu', e => {
+    e.preventDefault(); e.stopPropagation(); if (busy(e)) return;
+    showMenu(e.clientX, e.clientY, items());
+    const m = $('#ctxMenu'); if (e.clientY + m.offsetHeight + 6 > innerHeight) m.style.top = Math.max(4, e.clientY - m.offsetHeight - 4) + 'px';
   });
+  el.addEventListener('mousedown', e => { if (e.button === 1) { e.preventDefault(); mid = !busy(e); } }); /* (preventDefault: no browser auto-scroll cursor) */
+  el.addEventListener('auxclick', e => { if (e.button !== 1) return; e.preventDefault(); e.stopPropagation(); if (mid && !busy(e)) remove(); mid = false; });
+}
+function keyDrag(d, id, k, laneEl) {
+  const many = () => keySel.length > 1 && keySelHas(id, k.t); /* a picked key stands for all the picked ones */
+  const drop = () => { const hd = keyHolder(id); if (many()) removeSelectedKeys(); else if (hd) removeKey(id, hd.keys.indexOf(k)); };
+  trackMouse(d, () => [{ head: many() ? keySel.length + ' keys' : 'Key at ' + k.t.toFixed(2) + ' s' }, { id: 'delkeys', label: many() ? 'Delete ' + keySel.length + ' keys' : 'Delete key', danger: true, key: 'middle-click', fn: drop }], drop);
   d.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -6239,9 +6244,9 @@ function keyDrag(d, id, k, laneEl) {
     d.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) d.addEventListener(ev, up);
   });
 }
-/* a blue pose-change tag on a person's row: drag to retime, right-click to remove */
+/* a blue pose-change tag on a person's row: drag to retime, middle-click (or its right-click menu) to remove */
 function actDrag(tag, o, act, laneEl) {
-  tag.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); removeAct(o, act); });
+  trackMouse(tag, () => [{ head: poseLabel(act.pose) + ' at ' + act.t.toFixed(2) + ' s' }, { id: 'delact', label: 'Remove pose change', danger: true, key: 'middle-click', fn: () => removeAct(o, act) }], () => removeAct(o, act));
   tag.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     e.stopPropagation(); if (rec) return; if (playing) setPlaying(false);
@@ -6296,7 +6301,7 @@ function removeKey(id, idx) {
   if (!cutKeys(holder, isCam, (k, i) => i === idx)) return;
   changed(true, true); toast('Key removed');
 }
-/* ---- picked keys: Shift-click a diamond, or Shift-drag a box over empty track space; Delete, Backspace or the right-click item removes them together ---- */
+/* ---- picked keys: Shift-click a diamond, or Shift-drag a box over empty track space; Delete, Backspace, a middle-click on one of them or the right-click menu removes them together ---- */
 const keyHolder = id => id === 'camera' ? state.camera : getObj(id);
 const keyOf = (id, t) => { const hd = keyHolder(id); return hd ? hd.keys.find(k => Math.abs(k.t - t) < 1e-6) || null : null; };
 const keySelHas = (id, t) => keySel.some(s => s.id === id && Math.abs(s.t - t) < 1e-6);

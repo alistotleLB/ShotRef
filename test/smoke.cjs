@@ -1933,13 +1933,13 @@ check('right-click on a mark and on a diamond', async ({ open }) => {
   await rightClick(p, xy[0], xy[1]); await p.waitForTimeout(200);
   ok((await menuLabels(p) || []).some(x => /^Walk .* here \(arrive/.test(x)), 'mark menu lacks Walk here: ' + JSON.stringify(await menuLabels(p)));
   await p.keyboard.press('Escape');
-  /* keyframe diamond: right-click still deletes it, and no menu opens */
+  /* keyframe diamond: right-click opens its menu and deletes nothing (2026-12-24) */
   const pid = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); S.select(o.id); S.setKey(o.keys, 0, { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 2, { p: [1, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); return o.id; });
   await p.evaluate(() => window.__shotref.tour.setTracks('open')); /* tracks open only by hand or with the project (UX 1.13) */
   await p.waitForSelector('.dia');
   await p.locator('.dia').first().click({ button: 'right' }); await p.waitForTimeout(250);
-  ok(await p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).keys.length, pid) === 1, 'right-click on a diamond should delete the key');
-  ok(!(await menuLabels(p)), 'no page menu on a diamond');
+  ok(await p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).keys.length, pid) === 2, 'right-click on a diamond deleted a key');
+  ok((await menuLabels(p) || []).join() === 'Delete key', 'the diamond menu: ' + JSON.stringify(await menuLabels(p)));
 });
 
 check('camera menu: look through, set start, make static', async ({ open }) => {
@@ -2793,7 +2793,7 @@ check('people: menu and toolbar Sit / Stand up; a sofa has three seats and the n
   noErrors(p);
 });
 
-check('people: picking a pose at the playhead adds a blue action tag; drag retimes, right-click removes; blends over half a second', async ({ open }) => {
+check('people: picking a pose at the playhead adds a blue action tag; drag retimes, middle-click or its menu removes; blends over half a second', async ({ open }) => {
   const p = await open(); await p.waitForTimeout(400);
   await p.evaluate(() => window.__shotref.tour.setTracks('open')); await p.waitForTimeout(200);
   const id = await idOfType(p, 'person'), xy = await starterXY(p);
@@ -2819,10 +2819,14 @@ check('people: picking a pose at the playhead adds a blue action tag; drag retim
   o = await objOf(p, id);
   ok(Math.abs(o.acts[0].t - 4) < 0.1, 'retimed to about 4 s: ' + o.acts[0].t);
   ok(/pose change/.test(await undoTitle(p)), 'undo names it: ' + await undoTitle(p));
-  /* right-click removes */
+  /* right-click opens its menu, middle-click removes, and so does the menu */
   await p.click('#tlRows .lane .act', { button: 'right' }); await p.waitForTimeout(250);
+  ok((await menuLabels(p) || []).join() === 'Remove pose change' && (await objOf(p, id)).acts.length === 1, 'the tag menu: ' + JSON.stringify(await menuLabels(p)));
+  await clickItem(p, 'Remove pose change'); await p.waitForTimeout(250); ok(!(await objOf(p, id)).acts, 'the menu item left the tag');
+  await p.evaluate(() => window.__shotref.undo()); await p.waitForTimeout(250); ok((await objOf(p, id)).acts.length === 1, 'undo brings the tag back');
+  await p.click('#tlRows .lane .act', { button: 'middle' }); await p.waitForTimeout(250);
   o = await objOf(p, id);
-  ok(!o.acts, 'right-click removed the tag, and acts is gone when empty');
+  ok(!o.acts, 'middle-click removed the tag, and acts is gone when empty');
   ok(await p.evaluate(() => !document.querySelector('#tlRows .lane .act')), 'tag gone');
   noErrors(p);
 });
@@ -9899,33 +9903,44 @@ check('keys: removing every key of an item leaves it where it was at the playhea
   ok(await p.evaluate(() => window.__shotref.T) === 1, 'the playhead moved');
   noErrors(p);
 }, { timeout: 90000 });
-check('keys: right-clicking a selected key offers "Delete 3 keys"; right-clicking an unselected key deletes just that one as before', async ({ open }) => {
+check('keys: right-clicking a selected key offers "Delete 3 keys"; on an unselected key the menu, and a middle-click, is for that one only', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const { pid, bid } = await keysSetup(p);
   await shiftClickKey(p, pid, 1); await shiftClickKey(p, pid, 2); await shiftClickKey(p, bid, 0);
   const c0 = await keyCounts(p, pid, bid), h0 = await histAt(p);
   let q = await laneXY(p, pid, 1);
   await rightClick(p, q.x, q.y); await settle(p, 200);
-  ok(JSON.stringify(await menuLabels(p)) === '["Delete 3 keys"]', 'the menu: ' + JSON.stringify(await menuLabels(p)));
+  ok(JSON.stringify(await menuLabels(p)) === '["Delete 3 keys"]' && await menuHead(p) === '3 keys', 'the menu: ' + await menuHead(p) + JSON.stringify(await menuLabels(p)));
+  { const box = await p.evaluate(() => { const r = document.querySelector('#ctxMenu').getBoundingClientRect(); return [r.top, innerHeight - r.bottom]; }); ok(box[0] >= 0 && box[1] >= 0 && !(await p.evaluate(q => !!document.elementFromPoint(q.x, q.y).closest('#ctxMenu'), q)), 'the menu is cut off or covers the key: ' + box); }
   ok((await keyCounts(p, pid, bid)).join() === c0.join(), 'opening the menu removed keys');
   await clickItem(p, 'Delete 3 keys'); await settle(p, 250);
   ok((await keyCounts(p, pid, bid)).join() === [c0[0] - 2, c0[1] - 1, c0[2]].join(), 'the menu item removed the wrong keys: ' + await keyCounts(p, pid, bid));
   ok(await toastText(p) === '3 keys removed' && (await histAt(p)).n === h0.n + 1, 'toast ' + await toastText(p) + ', steps ' + ((await histAt(p)).n - h0.n));
-  /* one selected key says "Delete 1 key" */
+  /* one selected key says "Delete key" */
   await shiftClickKey(p, 'camera', 3);
   q = await laneXY(p, 'camera', 3);
   await rightClick(p, q.x, q.y); await settle(p, 200);
-  ok(JSON.stringify(await menuLabels(p)) === '["Delete 1 key"]', 'one key: ' + JSON.stringify(await menuLabels(p)));
-  await clickItem(p, 'Delete 1 key'); await settle(p, 250);
-  ok(await toastText(p) === '1 key removed' && (await keyCounts(p, pid, bid))[2] === c0[2] - 1, 'one key: toast ' + await toastText(p));
-  /* an unselected key: no menu, that one key goes */
+  ok(JSON.stringify(await menuLabels(p)) === '["Delete key"]', 'one key: ' + JSON.stringify(await menuLabels(p)));
+  await clickItem(p, 'Delete key'); await settle(p, 250);
+  ok(await toastText(p) === 'Key removed' && (await keyCounts(p, pid, bid))[2] === c0[2] - 1, 'one key: toast ' + await toastText(p));
+  /* an unselected key while another is picked: its menu is for that one only, and opening it deletes nothing */
   await shiftClickKey(p, pid, 0);
   const c1 = await keyCounts(p, pid, bid);
   q = await laneXY(p, pid, 3);
   await rightClick(p, q.x, q.y); await settle(p, 250);
-  ok(await menuLabels(p) === null, 'a menu opened on an unselected key');
-  ok((await keyCounts(p, pid, bid)).join() === [c1[0] - 1, c1[1], c1[2]].join(), 'the right-click did not remove just that key: ' + await keyCounts(p, pid, bid));
+  ok(await menuHead(p) === 'Key at 3.00 s' && (await keyCounts(p, pid, bid)).join() === c1.join(), 'its menu: ' + await menuHead(p));
+  await clickItem(p, 'Delete key'); await settle(p, 250);
+  ok((await keyCounts(p, pid, bid)).join() === [c1[0] - 1, c1[1], c1[2]].join(), 'the menu did not remove just that key: ' + await keyCounts(p, pid, bid));
   ok(await toastText(p) === 'Key removed', 'toast: ' + await toastText(p));
+  /* middle-click: at once, no menu; on one of several picked keys all of them; never when the press began during a drag */
+  await blurAll(p); await p.keyboard.press('Escape'); await settle(p, 150);
+  q = await laneXY(p, 'camera', 1); await p.mouse.move(q.x, q.y); await p.mouse.down(); await p.mouse.down({ button: 'middle' }); await p.mouse.up(); await p.mouse.up({ button: 'middle' }); await settle(p, 200);
+  const c2 = await keyCounts(p, pid, bid); ok(c2.join() === [c1[0] - 1, c1[1], c1[2]].join(), 'a middle press during a drag deleted a key: ' + c2);
+  await p.mouse.click(q.x, q.y, { button: 'middle' }); await settle(p, 250);
+  ok((await keyCounts(p, pid, bid)).join() === [c2[0], c2[1], c2[2] - 1].join() && await menuLabels(p) === null, 'middle-click: ' + await keyCounts(p, pid, bid));
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok((await keyCounts(p, pid, bid)).join() === c2.join(), 'undo of a middle-click');
+  await shiftClickKey(p, 'camera', 0); await shiftClickKey(p, 'camera', 1); await p.mouse.click(q.x, q.y, { button: 'middle' }); await settle(p, 250);
+  ok((await keyCounts(p, pid, bid)).join() === [c2[0], c2[1], c2[2] - 2].join() && await toastText(p) === '2 keys removed', 'middle-click on a picked key: ' + await keyCounts(p, pid, bid));
   noErrors(p);
 }, { timeout: 90000 });
 check('keys: Esc clears the key selection; so do undo, a take switch and a retime drag', async ({ open }) => {
