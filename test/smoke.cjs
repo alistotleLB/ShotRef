@@ -23599,7 +23599,19 @@ check('web assistant: ShotRef opened from a file never saves the key and says wh
   await p.evaluate(WEB_AI, {}); await aiSetup(p); const t = await p.textContent('#assistant');
   ok(!(await p.$('#assistant .keyKeep')) && /opened ShotRef from a file/.test(t) && /until you close or reload this tab/.test(t), 'why: ' + t);
   await p.evaluate(() => window.__shotref.ai.openSettings()); await p.waitForFunction(() => /opened ShotRef from a file/.test(document.querySelector('#setBody').textContent)); await p.keyboard.press('Escape');
+  ok(await p.isVisible('#aiKeyIn') && !(await p.isVisible('#setBody')), 'Escape closed the assistant, not Settings');
   await aiSaveKey(p); await p.waitForSelector('#assistant .aiText'); ok(!(await p.evaluate(k => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes(k), WEB_KEY)), 'the key is in storage other files can read');
+});
+
+check('web assistant: a key box or chat box that takes the keyboard late never takes it from Settings opened over it, so Escape closes Settings and the assistant stays', async ({ open }) => {
+  const p = await open(); await p.evaluate(WEB_AI, {}); await p.evaluate(() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms || 500, ...a); }); /* (as on a busy computer) */
+  for (const box of ['#aiKeyIn', '#assistant .aiText']) {
+    await p.click('#bAssist'); await p.waitForSelector(box); await p.evaluate(() => window.__shotref.ai.openSettings()); await p.waitForSelector('#setBody'); await settle(p, 900);
+    ok(await p.evaluate(() => !!document.activeElement.closest('.modal')), box + ' took the keyboard from Settings'); await p.keyboard.press('Escape'); await settle(p, 700);
+    ok(await p.isVisible(box) && !(await p.isVisible('#setBody')), 'Escape closed the assistant, not Settings: ' + box);
+    if (box === '#aiKeyIn') { await aiSaveKey(p); await p.waitForSelector('#assistant .aiText'); await settle(p, 900); ok(await p.evaluate(() => document.activeElement.classList.contains('aiText')), 'the chat box has the keyboard once the key is saved'); await p.click('#assistant .aiHb:text-is("Hide")'); }
+  }
+  noErrors(p);
 });
 
 check('web assistant: Remove key in one tab stops an answer in another tab, and a check still running there is not kept', async ({ open }) => {

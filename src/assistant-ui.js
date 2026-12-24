@@ -164,10 +164,13 @@ export function createAssistantUI(host) {
   if (typeof ResizeObserver === 'function') { const tl = document.getElementById('tl'); if (tl) new ResizeObserver(() => { if (open) place(); }).observe(tl); }
 
   /* ---- open, hide ---- */
+  /* the box or button to use next takes the keyboard once it is drawn, never from a window that opened over the assistant meanwhile (Escape would close
+     the assistant behind Settings and leave Settings open) */
+  const focusSoon = get => setTimeout(() => { if (open && !document.querySelector('.modal:not(.hidden)')) get().focus(); }, 0);
   async function show() {
     pop.hidden = false; open = true; unseen = false; place(); paintLauncher();
     if (!agent.busy) await setView(); /* a key saved or removed in Settings meanwhile */
-    if (view === 'chat') setTimeout(() => box.focus(), 0);
+    if (view === 'chat') focusSoon(() => box);
   }
   function hide() { if (host.preview) host.preview(null); open = false; pop.hidden = true; paintLauncher(); if (pop.contains(document.activeElement)) launcher.focus(); }
   function toggle() { if (host.blocked()) return; if (open) hide(); else show(); }
@@ -195,7 +198,7 @@ export function createAssistantUI(host) {
       el('h4', { text: 'Two ways to use it' }),
       el('div.aiWay', null, plan, el('p', { text: 'You chat in the Claude desktop app, and Claude builds here while you watch. No API key.' })),
       el('div.aiWay', null, el('button.aiLine', { type: 'button', on: { click: () => showSetup(st) } }, 'Use an API key'), el('p', { text: 'You chat right here in ShotRef. Anthropic bills you for each request.' }))));
-    if (open) setTimeout(() => plan.focus(), 0);
+    focusSoon(() => plan);
   }
   /* the Claude steps (also from Settings, with or without a key): add ShotRef to the Claude app, then ask Claude for a shot */
   let linkPaint = null;
@@ -254,7 +257,7 @@ export function createAssistantUI(host) {
           el('p', { text: 'The first time, Claude asks before it uses ShotRef. Choose "Always allow", or it asks again for each kind of step.' }))),
       el('div.aiBtns', null, backBtn(async () => { view = null; linkPaint = null; await setView(); }))));
     linkPaint(st);
-    setTimeout(() => (st.claude ? add : body.querySelector('button')).focus(), 0);
+    focusSoon(() => (st.claude ? add : body.querySelector('button')));
   }
   if (conn) conn.watch(s => { if (linkPaint) linkPaint(s); });
   /* who is building from outside right now ("Claude"), or null */
@@ -271,7 +274,7 @@ export function createAssistantUI(host) {
       const wait = on => { save.disabled = inp.disabled = on; keep.lock(on); }; /* what is being checked can't change under it */
       wait(true); msg.textContent = 'Checking the key…';
       const r = await ai.setKey(inp.value, keep.opts()); wait(false);
-      if (r && r.ok) { inp.value = ''; host.toast(keep.saved(), 3500, 'ok'); view = null; await setView(); box.focus(); }
+      if (r && r.ok) { inp.value = ''; host.toast(keep.saved(), 3500, 'ok'); view = null; await setView(); focusSoon(() => box); }
       else { msg.textContent = (r && r.error) || keep.failed(); if (open && inp.isConnected && document.activeElement === document.body) inp.focus(); }
     } } }, keep.save());
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') save.click(); });
@@ -286,7 +289,7 @@ export function createAssistantUI(host) {
       el('div.aiBtns', null, save, link('account')), msg,
       keep.tick ? null : keep.el,
       conn ? el('div.aiBtns', null, backBtn(() => showWays(st))) : null));
-    if (open) setTimeout(() => inp.focus(), 0);
+    focusSoon(() => inp);
   }
   const link = name => el('button.aiLink', { type: 'button', on: { click: () => ai.open(name) } }, LINKS[name]);
 

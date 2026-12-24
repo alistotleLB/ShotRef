@@ -4,6 +4,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### Escape closes the window in front (2026-12-25)
+- Opening Settings right after the assistant could leave the keyboard in the assistant behind it on a busy computer: Escape then closed the assistant and left Settings open. The assistant no longer takes the keyboard while a window is open over it.
+
 ### Waiting means standing still (2026-12-24)
 - With Smooth or Natural motion, people, cars and every other item stand still between two keys at the same place, turn or size, as the camera already did. Before, they drifted (about 25 cm back before a 5 m walk).
 - Older projects with such a wait play a little differently: the item sets off from rest and arrives at rest. Projects without one are unchanged, and so are walks made with Draw walk path. In the car chase sample the crates no longer creep before they are hit.
