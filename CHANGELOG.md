@@ -20,6 +20,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 - The same for a wait at the first key (a key at 0 s and one later at the same place): one foot was held in the air all the while.
 - Walks that start at 0 s are unchanged, and so are the steps of a later one from the moment they set off.
 
+### Right-click on a key opens a menu (2026-12-24)
+- Right-clicking a key on the timeline, or a blue pose tag, used to delete it at once. It now opens a small menu with Delete (on one of several picked keys: all of them). Middle-click deletes at once.
+
 ### Four kinds of tree (2026-12-24)
 - A tree's settings have Kind: Leafy (the one there was), Pine, Palm and Bare (no leaves). The box, the assistant and the written prompt know them. Trees in older projects stay as they are; an older ShotRef shows the new kinds as the leafy tree.
 - The Tree button's icon is now a leafy tree; the pine icon belongs to the pine.
