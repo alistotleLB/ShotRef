@@ -8,9 +8,11 @@ const { chromium } = require('playwright-core');
 const OFFLINE = ['--disable-component-update', '--disable-background-networking', '--disable-extensions', '--disable-sync', '--disable-default-apps',
   '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost'];
 
-/* SHOTREF_BROWSER, else the installed Edge, else Chrome (never a downloaded browser) */
+/* test-edge.exe (24 December 2026) is Ali's shared starter: Edge on its own invisible desktop, so Explorer doesn't keep a copy of every page's icon and break,
+ * and closed with the run however it ends. */
+/* SHOTREF_BROWSER, else test-edge.exe, else the installed Edge, else Chrome (never a downloaded browser) */
 function browserPath() {
-  const list = [process.env.SHOTREF_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
+  const list = [process.env.SHOTREF_BROWSER, path.join(require('os').homedir(), '.claude/bin/test-edge.exe'), 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean);
   const found = list.find(p => fs.existsSync(p));
   if (!found) throw new Error('No browser found. Set SHOTREF_BROWSER to msedge.exe or chrome.exe');
   return found;
