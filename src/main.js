@@ -11,6 +11,7 @@ import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome,
 import { cleanWeather, cleanWind, driftOfWind, cloudSpeed, fallParams, fromStrip, stripAt, treeLean, weatherLook, weatherOf, weatherPhrase, weatherWord, windOf, windOfDrift, windPhrase, windSet, windWord, cleanGround, groundOf, groundPhrase, groundSet, groundWord } from './weather.js';
 import { makeWeather } from './weather-draw.js';
 import { LOW as WX_LOW } from './weather-ground.js';
+import { DOORS, FIGURES } from './weather-caps.js';
 import { NATURAL_MAX, floatOffsets, tremor, weightOffsets, lagOffset, springKernel, rideOffsets } from './motion.js';
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
@@ -1388,7 +1389,7 @@ function filmedAt(t) {
 function wxPrep(rd, still = false) { /* still: a hover preview, whose camera is not the shot's own */
   const style = state.settings.style, P = style === 'shaded' ? fallParams(state.settings) : null; if (!P) return;
   const t = posedT, cut = cutTimes().filter(c => c <= t + 1e-9).pop() || 0, t0 = Math.max(0, cut, t - P.shutter); /* never smeared across a cut */
-  wx.prep(rd, renderCam, t, P, { was: still || pilotActive || aiPreview || t0 >= t ? null : filmedAt(t0), fog: plateActive(style) ? null : scene.fog, key: [t, stateNo(), editRev, state.shotId, views.size, modelReady.size].join(), ...wxLand(true) });
+  wxLeaning(() => wx.prep(rd, renderCam, t, P, { was: still || pilotActive || aiPreview || t0 >= t ? null : filmedAt(t0), fog: plateActive(style) ? null : scene.fog, key: [t, stateNo(), editRev, state.shotId, views.size, modelReady.size].join(), ...wxLand(true) }));
   wxReady = true; wxRd = rd;
 }
 /* where everyone steps and every wheel rolls over the whole shot, for splashes, spray, footprints and tyre tracks (weather-ground.js): each landing of
@@ -1448,6 +1449,19 @@ function wxWheels(o, v) {
 }
 /* changes when the ground itself does: an edit, or where a tile, a road or a low box that moves is now (one up on a car or a wall never lies on the floor) */
 const wxLandKey = () => [stateNo(), editRev, views.size, modelReady.size, ...state.objects.filter(o => ['road', 'plane', 'box', 'kit'].includes(o.type) && wxGoes(o)).map(o => { const v = views.get(o.id); if (!v) return ''; v.group.updateWorldMatrix(true, false); const e = v.group.matrixWorld.elements; return e[13] > 0.35 ? '' : e.map(x => Math.round(x * 500)).join(' '); })].join();
+/* snow settles on what is there: every item in sight wears its snow while fn draws (weather-caps.js). Not people, marks, glass or what turns; a model whose
+   licence allows no changes keeps its own look. What someone sits on, and roads and floor tiles, only turn white: a seat must not rise through them */
+const wxTravels = (o, n = 0) => !!o && n < 20 && ((o.keys || []).some(k => k.p && o.keys[0].p && Math.hypot(...k.p.map((q, i) => q - o.keys[0].p[i])) > 0.05 || (n && k.r && Math.abs(k.r[1] - o.keys[0].r[1]) > 5)) || wxTravels(parentOf(o), n + 1)); /* (n: what carries it may also turn) */
+function withCaps(fn) {
+  const g = weatherOf(state.settings) && groundOf(state.settings); if (!g || g.fall !== 'snow' || g.k <= 0.04) return fn();
+  const items = [], sat = new Set(), none = new Set(); for (const o of state.objects) if (o.type === 'person') { sat.add(o.opts.seated); for (const a of o.acts || []) if (a.at) sat.add(a.at.on); }
+  for (const o of state.objects) {
+    const v = views.get(o.id); if (!v || !v.group.visible || v.person || v.isMark || v.noCaps || (o.type === 'model' && paintLocked(o))) continue;
+    const car = isVehicle(o); let h = 0; for (const c of String(o.id)) h = (h * 31 + c.charCodeAt(0)) % 9973;
+    items.push({ v, keep: car ? (wxTravels(o) ? 0.4 : 0.7) : 1, seed: h * 0.37, rise: o.type !== 'road' && o.type !== 'plane' && !(sat.has(o.id) && (!car || isBike(o))), skip: v.wheels ? new Set([...v.wheels.list.flatMap(w => [w.piv, w.spin]), v.steer, v.wheels.crank]) : none });
+  }
+  const off = wx.caps.dress(items); try { return fn(); } finally { off(); }
+}
 /* the vehicles as they are drawn now: snow lies no higher than their floor under them */
 function wxCars() {
   const out = [], e = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -1459,9 +1473,11 @@ function wxCars() {
 /* what the ground needs to know. In a picture a location photo may stand in for the floor: no snow is laid on it */
 const wxLand = shot => { const style = state.settings.style, photo = shot && plateActive(style) && (state.plate.ground || 'shadow') !== 'solid'; return { amount: weatherOf(state.settings).amount, trails: wxTrails, cars: wxCars, landKey: wxLandKey, floor: !!state.settings.groundOn && !photo }; };
 /* the ground of a picture made of many draws, at the moment being drawn */
-function wxMoment(rd) { if (wxReady && weatherOf(state.settings)) wx.moment(rd, posedT, wxLand(true)); }
+function wxMoment(rd) { if (wxReady && weatherOf(state.settings)) wxLeaning(() => wx.moment(rd, posedT, { ...wxLand(true), moves: windSet(state.settings) || state.objects.some(o => o.keys && o.keys.length > 1) })); }
+/* fn with the trees leaning as they will in the picture, so that their snow does not lie under where their leaves were (rain keeps the plain shelter) */
+function wxLeaning(fn) { if (weatherOf(state.settings).fall !== 'snow') return fn(); leanTrees(true); try { return fn(); } finally { leanTrees(false); } }
 /* one picture with its own drops (or, inside a motion-blurred frame, the frame's) */
-function withWx(rd, fn, still) { if (!wxHeld) wxPrep(rd, still); else wxMoment(rd); try { return fn(); } finally { if (!wxHeld) wxReady = false; } }
+function withWx(rd, fn, still) { if (!wxHeld) wxPrep(rd, still); else wxMoment(rd); try { return wxReady ? withCaps(fn) : fn(); } finally { if (!wxHeld) wxReady = false; } }
 /* the Build view shows the weather while the Weather card is open (Ali, 2026-12-24): with an item selected the card is away, so nothing falls in
    front of the work. Scrolled out of sight still counts as open. Weather set from elsewhere (the box, the assistant) shows for a moment too */
 let wxCard = null, wxPeek = 0, wxPeekOf = null, wxPeekTimer = 0, wxWas = false; /* wxWas: what the Build view last drew */
@@ -1509,7 +1525,7 @@ function lensViews(r, t, w, hh, still, fps) {
       const ox = pts[k][0] * L.aperture, oy = pts[k][1] * L.aperture, pm = renderCam.projectionMatrix.elements;
       P.copy(renderCam.position); renderCam.translateX(ox); renderCam.translateY(oy); renderCam.updateMatrixWorld(true); wx.lens(ox, oy, L.S);
       pm[8] -= pm[0] * ox / L.S; pm[9] -= pm[5] * oy / L.S; renderCam.projectionMatrixInverse.copy(renderCam.projectionMatrix).invert();
-      if (k) wxMoment(r); /* (the first view has prep's) */
+      if (k || tk !== t) wxMoment(r); /* (else the first view has prep's) */
       try { withShotStyle(style, () => { r.setRenderTarget(rt); r.clear(); r.render(scene, renderCam); r.setRenderTarget(null); }); }
       finally { renderCam.position.copy(P); renderCam.updateMatrixWorld(true); renderCam.updateProjectionMatrix(); }
       dofKit.post(r, w, hh, L, dofPassOpts(style, { scale: fillScale(n), weight: 1 / n }));
@@ -1617,7 +1633,7 @@ function mergeAll(g, map) {
    own meshes, so a street of parked cars costs nothing more to draw. hinge: [x, z] and how far it turns (radians); slide: [x, z] instead */
 function doorSet(parts, { hinge, max = 0, slide }) {
   const at = { 1: 0, [-1]: 0 };
-  for (const p of parts) { const { position: P, normal: N } = p.geo.attributes, cut = A => A.array.slice(p.from * 3, (p.from + p.n) * 3); p.P = cut(P); p.N = cut(N); if (!p.geo.boundingBox) p.geo.computeBoundingBox(); if (!p.geo.userData.roomy) { p.geo.computeBoundingSphere(); p.geo.boundingSphere.radius += 1.2; p.geo.userData.roomy = true; } } /* (measured shut: an open door never moves what the vehicle stands on) */
+  for (const p of parts) { const { position: P, normal: N } = p.geo.attributes, cut = A => A.array.slice(p.from * 3, (p.from + p.n) * 3); p.P = cut(P); p.N = cut(N); DOORS.set(p.geo, [...(DOORS.get(p.geo) || []), p]); if (!p.geo.boundingBox) p.geo.computeBoundingBox(); if (!p.geo.userData.roomy) { p.geo.computeBoundingSphere(); p.geo.boundingSphere.radius += 1.2; p.geo.userData.roomy = true; } } /* (measured shut: an open door never moves what the vehicle stands on) */
   return { get open() { return { ...at }; }, set(side, k) {
     if (at[side] === k) return; at[side] = k; const a = hinge ? -side * k * max : 0, c = Math.cos(a), s = Math.sin(a), hx = hinge ? side * hinge[0] : 0, hz = hinge ? hinge[1] : 0, dx = slide ? side * slide[0] * Math.min(1, k * 4) : 0, dz = slide ? slide[1] * k : 0;
     for (const p of parts) { if (p.side !== side) continue; const { position: P, normal: N } = p.geo.attributes;
@@ -1865,6 +1881,7 @@ const BUILD = {
        round, a rear bench and a cabin sealed underneath (a camera inside sees a surface or a window in every direction). A closed car
        is drawn many times in a street, so its parts are merged into one mesh per material */
     const dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), seat = conv ? M('#e6dfcd', { r: 0.8 }) : M('#9b958a', { r: 0.85 });
+    if (!conv) dark.userData.noSnow = seat.userData.noSnow = true; /* no snow inside a closed car (weather-caps.js) */
     const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : C.boot ?? -1.38, top = conv ? 0.7 : C.seat, wheel = conv ? CAR_WHEEL : closedWheel(C);
     const merge = new Map(); /* closed: material -> geometries, baked into one mesh each at the end */
     let glass = null;
@@ -1955,13 +1972,13 @@ const BUILD = {
   van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights (the bus and the truck are kinds of van: VEHICLE_KINDS) */
     if (vehicleKind(o) === 'bus') return buildBus(o);
     if (vehicleKind(o) === 'truck') return buildTruck(o);
-    const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 });
+    const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 }); glass.userData.noSnow = true;
     g.add(mk(BOX(1.8, 0.4, 5.4), dark, 0, 0.45, 0)); /* the dark underside the wheels sit in */
     g.add(mk(BOX(2.0, 1.85, 3.4), body, 0, 1.575, -1.1)); /* cargo box */
     g.add(mk(BOX(2.0, 0.8, 2.1), body, 0, 1.05, 1.65)); /* cab and bonnet */
     const sh = new THREE.Shape(); sh.moveTo(0.6, 1.45); sh.lineTo(2.2, 1.45); sh.lineTo(1.5, 2.35); sh.lineTo(0.6, 2.35); sh.lineTo(0.6, 1.45);
     const cg = new THREE.ExtrudeGeometry(sh, { depth: 1.94, bevelEnabled: false }); cg.translate(0, 0, -0.97); cg.rotateY(-Math.PI / 2); /* the cab roof line, seen from the side */
-    g.add(mk(cg, body));
+    cg.userData.noRise = true; g.add(mk(cg, body));
     const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; ws.userData.windscreen = true; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35); left out of a dashcam's shot (mountHidden) */
     for (const x of [-0.975, 0.975]) { g.add(mk(BOX(0.03, 0.62, 0.8), glass, x, 1.92, 1.1)); g.add(mk(BOX(0.12, 0.3, 0.08), dark, x * 1.14, 1.8, 2.0)); } /* side windows and mirrors */
     g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, 2.74)); g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, -2.74)); /* bumpers */
@@ -2192,7 +2209,7 @@ function applyPaint(v, o) {
   const paint = (!paintLocked(o) && o.opts.paint) || null, hi = paintHi && paintHi.id === o.id && !picSwap ? paintHi.key : null;
   const sig = (paint ? JSON.stringify(paint) : '') + '|' + (hi || '');
   if (v.paintSig === sig) return;
-  v.paintSig = sig;
+  v.paintSig = sig; wx.caps.drop(v);
   if (!paint && !hi && !(v.paintOwn && v.paintOwn.size)) return; /* its own colours: nothing to work out (a detailed model's parts take a while) */
   const info = paintInfo(src, !!paint), want = new Map(); /* part -> colour */
   if (paint) for (const [k, hex] of Object.entries(paint)) { const p = paintPart(info, k); if (p) want.set(p, hex); }
@@ -2244,7 +2261,7 @@ function setPaintHi(id, key) {
   if ((was && was.id) === (paintHi && paintHi.id) && (was && was.key) === (paintHi && paintHi.key)) return;
   for (const oid of new Set([was && was.id, paintHi && paintHi.id])) { const o = oid && getObj(oid); if (o) applyPaint(views.get(oid), o); }
 }
-function dropPaint(v) { if (v.paintOwn) for (const e of v.paintOwn.values()) { e.mat.dispose(); if (e.tex) e.tex.dispose(); } v.paintOwn = null; v.paintSig = null; }
+function dropPaint(v) { wx.caps.drop(v); if (v.paintOwn) for (const e of v.paintOwn.values()) { e.mat.dispose(); if (e.tex) e.tex.dispose(); } v.paintOwn = null; v.paintSig = null; }
 function endPaintPick() {
   if (!paintPick) return; const id = paintPick; paintPick = null; canvas.style.cursor = ''; if (paintHi && paintHi.id === id) setPaintHi(null); propsDirty = true;
   const t = $('#toast'); if (t.classList.contains('show') && t.textContent.startsWith(PICK_TIP)) { clearTimeout(toastTimer); t.classList.remove('show'); } /* its how-to goes with it */
@@ -2387,7 +2404,7 @@ function pruneModelCache() {
 function stillPose(root) {
   const rigged = [], swapIn = (m, still) => { const home = m.parent; home.children[home.children.indexOf(m)] = still; still.parent = home; m.parent = null; for (const c of [...m.children]) still.add(c); };
   const loose = []; root.traverse(m => { if (m.isSkinnedMesh && !m.skeleton && m.parent) loose.push(m); }); /* a rigged mesh used without its skeleton: measuring it would throw */
-  for (const m of loose) { const still = new THREE.Mesh(m.geometry, m.material); THREE.Object3D.prototype.copy.call(still, m, false); if (m.morphTargetInfluences) { still.morphTargetInfluences = m.morphTargetInfluences.slice(); still.morphTargetDictionary = m.morphTargetDictionary; } swapIn(m, still); }
+  for (const m of loose) { FIGURES.add(m.geometry); const still = new THREE.Mesh(m.geometry, m.material); THREE.Object3D.prototype.copy.call(still, m, false); if (m.morphTargetInfluences) { still.morphTargetInfluences = m.morphTargetInfluences.slice(); still.morphTargetDictionary = m.morphTargetDictionary; } swapIn(m, still); }
   root.traverse(m => { if (m.isSkinnedMesh && m.skeleton && m.parent && m.geometry.attributes.position && m.geometry.attributes.skinIndex && m.geometry.attributes.skinWeight) rigged.push(m); });
   if (!rigged.length) return root;
   root.updateMatrixWorld(true);
@@ -2413,7 +2430,7 @@ function stillPose(root) {
     for (const [k, a] of Object.entries(A)) if (!['position', 'normal', 'tangent', 'skinIndex', 'skinWeight'].includes(k)) g.setAttribute(k, a);
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); if (tan) g.setAttribute('tangent', new THREE.BufferAttribute(tan, 4)); if (col) g.setAttribute('color', new THREE.BufferAttribute(col, A.color.itemSize));
     g.setIndex(old.index); for (const r of old.groups) g.addGroup(r.start, r.count, r.materialIndex); g.setDrawRange(old.drawRange.start, old.drawRange.count); g.name = old.name; g.userData = old.userData;
-    const still = new THREE.Mesh(g, m.material), home = m.parent; THREE.Object3D.prototype.copy.call(still, m, false);
+    FIGURES.add(g); const still = new THREE.Mesh(g, m.material), home = m.parent; THREE.Object3D.prototype.copy.call(still, m, false);
     if (flat) { still.position.set(0, 0, 0); still.quaternion.identity(); still.scale.set(1, 1, 1); home.remove(m); root.add(still); for (const c of [...m.children]) home.add(c); }
     else swapIn(m, still);
   }
@@ -4148,8 +4165,8 @@ function draw() {
     const wet = fallParams(state.settings), peek = !!wet && wxPeeking() && !wxHide, fog = scene.fog, own = state.settings.fog ? state.settings.fogDensity : 0, thick = fog && fog.density; wxWas = !!wet && wxPeeking(); const auto = renderer.shadowMap.autoUpdate;
     try {
       if (wet && fog) fog.density = own + Math.max(0, thick - own) * 0.4;
-      if (wet) wx.prep(renderer, edCam, posedT, { ...wet, alpha: wet.alpha * 0.7 }, { was: null, fog, key: [posedT, stateNo(), editRev, views.size, modelReady.size].join(), slot: 'build', marks: peek, ...wxLand(false) });
-      wx.show(peek, !!wet, peek); leanTrees(true); if (peek && pref('quality') !== 'low' && wx.mirror(renderer, edCam, 0.4) && auto) renderer.shadowMap.autoUpdate = false; renderer.render(scene, edCam); /* (the mirror drew this moment's shadows) */
+      if (wet) wxLeaning(() => wx.prep(renderer, edCam, posedT, { ...wet, alpha: wet.alpha * 0.7 }, { was: null, fog, key: [posedT, stateNo(), editRev, views.size, modelReady.size].join(), slot: 'build', marks: peek, ...wxLand(false) }));
+      wx.show(peek, !!wet, peek); leanTrees(true); if (peek && pref('quality') !== 'low' && wx.mirror(renderer, edCam, 0.4) && auto) renderer.shadowMap.autoUpdate = false; const draw = () => renderer.render(scene, edCam); if (wet) withCaps(draw); else draw(); /* (the mirror drew this moment's shadows) */
     } finally { renderer.shadowMap.autoUpdate = auto; wx.show(false); leanTrees(false); if (fog) fog.density = thick; }
   } else {
     camBody.visible = true;
@@ -15434,7 +15451,8 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (!reloadAnyway && leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { weather: { set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
+  window.__shotref = { weather: { caps: (id, off) => { const v = views.get(id), turns = new Set(v.wheels ? v.wheels.list.flatMap(w => [w.piv, w.spin]) : []), L = []; if (off != null) v.noCaps = off; const walk = (n, t) => { t = t || turns.has(n); if (n.isMesh) { L.push({ mat: n.material, wheel: t, screen: !!n.userData.windscreen, indoors: arr(n.material).some(q => q.userData.noSnow), snow: !!n.geometry.getAttribute('aCap') }); } n.children.forEach(c => walk(c, t)); }; walk(v.group, false); return L; }, /* an item's parts and which of them snow settles on; off: true takes it off, false gives it back */
+    set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
     parts: id => { const o = getObj(id), src = paintSrc(o); return src ? paintInfo(src).parts.map(p => ({ key: p.key, kind: p.kind, name: p.name, hex: p.hex, share: Math.round(p.share * 1e4) / 1e4 })) : null; },
     info: id => { const src = paintSrc(getObj(id)), i = src && paintInfo(src); return i && { n: i.parts.length, detailed: i.detailed, shape: i.shape }; },
     /* what the view draws: per mesh slot, its colour, whether it is the model's own material and whether its image is a repainted copy;

@@ -16,17 +16,18 @@ float gHash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33
 float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(gHash(i), gHash(i + vec2(1.0, 0.0)), f.x), mix(gHash(i + vec2(0.0, 1.0)), gHash(i + vec2(1.0, 1.0)), f.x), f.y); }
 float gPatch(vec2 g) { return gNoise(g * 0.31) * 0.55 + gNoise(g * 1.13 + 7.0) * 0.3 + gNoise(g * 4.7 + 3.0) * 0.15; }
 `;
-const SHARED = `
+/* the materials that take the weather (cloth()): kept here, not as a note on them, which a model file could bring along */
+export const CLOTHS = new WeakSet();
+export const SHARED = `
 uniform vec3 uGround, uGroundSky; uniform mat4 uShelter; uniform highp sampler2D tShelter; uniform float uUnder, uWxT;
 uniform sampler2D tStamp; uniform vec3 uStamp;
 ` + NOISE + `
+float gRoof(vec3 p) { vec3 q = (uShelter * vec4(p, 1.0)).xyz * 0.5 + 0.5; return q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0 && q.z < 1.0 && texture2D(tShelter, q.xy).r < q.z - 0.0128 ? 1.0 : 0.0; }
 float gOpen(vec3 p) { /* 1 in the open, 0 under anything more than 2.3 m up */
   if (uUnder < 0.5) return 1.0;
-  float n = 0.0;
-  for (int i = 0; i < 4; i++) {
-    vec3 q = (uShelter * vec4(p + vec3(i < 2 ? -0.2 : 0.2, 0.0, i == 0 || i == 2 ? -0.2 : 0.2), 1.0)).xyz * 0.5 + 0.5;
-    if (q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0 && q.z < 1.0 && texture2D(tShelter, q.xy).r < q.z - 0.0128) n += 0.25;
-  }
+  float n = 0.0, snow = step(0.5, uGround.y); if (snow > 0.5) p.xz += (vec2(gNoise(p.xz * 3.0), gNoise(p.xz * 3.0 + 4.3)) - 0.5) * 0.7;
+  for (int i = 0; i < 4; i++) n += 0.25 * gRoof(p + mix(0.2, 0.45, snow) * vec3(i < 2 ? -1.0 : 1.0, 0.0, i == 0 || i == 2 ? -1.0 : 1.0));
+  if (snow > 0.5) { float far = 0.0; for (int i = 0; i < 4; i++) far += 0.25 * gRoof(p + 1.1 * vec3(i == 0 ? -1.0 : i == 1 ? 1.0 : 0.0, 0.0, i == 2 ? -1.0 : i == 3 ? 1.0 : 0.0)); n *= 0.25 + 0.75 * far; } /* snow drifts in a metre: a tree is no roof with a sharp edge */
   return 1.0 - n;
 }
 vec4 gStamp(vec2 g) { vec2 q = (g - uStamp.xy) / uStamp.z * 0.5 + 0.5; return uStamp.z > 0.0 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0 ? texture2D(tStamp, q) : vec4(0.0); }
@@ -289,7 +290,7 @@ export function makeGround({ scene, u, hideForMirror, hideForBase }) {
         s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vGW, vGN;').replace('#include <project_vertex>', '#include <project_vertex>\nvGW = (modelMatrix * vec4(transformed, 1.0)).xyz; vGN = transpose(inverse(mat3(modelMatrix))) * objectNormal;');
         s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + CLOTH).replace('#include <roughnessmap_fragment>', SURFACE).replace('#include <normal_fragment_maps>', NORMAL).replace('#include <opaque_fragment>', SHEEN);
       };
-      m.customProgramCacheKey = () => 'ground'; m.userData.cloth = true; return m;
+      m.customProgramCacheKey = () => 'ground'; CLOTHS.add(m); return m;
     },
     /* gives back what renderer rd holds on the graphics card (after a big export, or when its context was lost) */
     release(rd) { const l = mirrors.get(rd), k = kits.get(rd); if (l) for (const T of l.values()) T.dispose(); if (k) for (const K of Object.values(k)) { if (K.stamp) K.stamp.dispose(); if (K.base) { K.base.depthTexture.dispose(); K.base.dispose(); } } mirrors.delete(rd); kits.delete(rd); gu.tMirror.value = gu.tStamp.value = gu.tBase.value = null; },
@@ -319,7 +320,7 @@ export function makeGround({ scene, u, hideForMirror, hideForBase }) {
       const bx = snap(c.x, 4), bz = snap(c.z, 4), key = [o.landKey(), bx, bz].join('|'); gu.uBase.value.set(bx, bz, BASE_HALF);
       if (!K.base) { K.base = new WebGLRenderTarget(BASE_PX, BASE_PX); K.base.depthTexture = new DepthTexture(BASE_PX, BASE_PX, UnsignedIntType); }
       if (K.baseKey !== key) quiet(rd, () => { /* the height of what lies on the floor: roads, tiles, pavements */
-        const L = K.cloths = []; scene.traverse(m => { if (m.isMesh && m.material && m.material.userData && m.material.userData.cloth && m.layers.isEnabled(0)) { m.layers.enable(LAYER); L.push(m); } });
+        const L = K.cloths = []; scene.traverse(m => { if (m.isMesh && CLOTHS.has(m.material) && m.layers.isEnabled(0)) { m.layers.enable(LAYER); L.push(m); } });
         K.baseKey = null; gu.tBase.value = null; const om = scene.overrideMaterial, back = hideForBase(); baseCam.position.set(bx, BASE_UP, bz); baseCam.lookAt(bx, 0, bz); baseCam.updateMatrixWorld(true); baseCam.layers.set(LAYER);
         try { scene.background = null; scene.overrideMaterial = flat; rd.shadowMap.autoUpdate = false; rd.shadowMap.needsUpdate = false; rd.setRenderTarget(K.base); rd.render(scene, baseCam); K.baseKey = key; } finally { scene.overrideMaterial = om; back(); L.forEach(m => m.layers.disable(LAYER)); }
       });

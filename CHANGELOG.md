@@ -10,6 +10,7 @@ Developer notes on each milestone, newest first. What users see after an update 
 - The ground takes the weather: damp to soaked with puddles in rain, a dusting to all white in snow, on the floor, roads, floor tiles and low boxes. It follows the strip until its own Ground slider is moved.
 - Wet ground mirrors people, cars, buildings and lamps: soft on damp ground, clear in puddles, trembling where drops land. Drops splash on the ground, roofs and bonnets, wheels throw up spray and steps splash.
 - Heavy snow has depth: feet and wheels stand in it and leave footprints and tyre tracks.
+- Snow settles on roofs, cars, trees, lamps, furniture and walls, thicker as Ground goes up. Glass, wheels, people and whatever is under a roof stay clear, and a car that moves keeps less.
 - The Build view shows the weather while the Weather card is open.
 - One Wind setting slants what falls, moves the clouds and sways the trees. It replaces the clouds' Drift; its direction is in Advanced. Older projects keep their clouds as they were, and their trees stand still until a wind is set.
 - The prompt names the weather, a wind someone set, and fog. The assistant sets them (`weather`, `weather_strength`, `wind`, `wind_toward` in set_scene), the "What do you want to do?" box offers them, and Help has "Make it rain or snow".

@@ -5,6 +5,7 @@
    under a roof or inside a car. */
 import { BufferAttribute, Color, DepthTexture, DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, MeshBasicMaterial, OrthographicCamera, ShaderMaterial, UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderTarget } from 'three';
 import { MOST_DROPS } from './weather.js';
+import { makeCaps } from './weather-caps.js';
 import { makeGround } from './weather-ground.js';
 
 const VERT = `
@@ -89,18 +90,30 @@ export function makeWeather({ scene, hideForShelter, hideForMirror = hideForShel
       mat.uniformsNeedUpdate = true; drawn++;
     };
   }
+  /* the scene from where the drops come from, into T */
+  const fromAbove = (rd, T) => {
+    const keepT = rd.getRenderTarget(), auto = rd.shadowMap.autoUpdate, need = rd.shadowMap.needsUpdate, clear = rd.autoClear, bg = scene.background, om = scene.overrideMaterial, vis = mesh.visible, was = u.tShelter.value, back = hideForShelter();
+    rd.shadowMap.autoUpdate = false; rd.shadowMap.needsUpdate = false; rd.autoClear = true; scene.background = null; scene.overrideMaterial = flat; mesh.visible = false; u.tShelter.value = tCap.value = null;
+    try { rd.setRenderTarget(T); rd.render(scene, sc); } finally { rd.setRenderTarget(keepT); rd.autoClear = clear; scene.overrideMaterial = om; scene.background = bg; mesh.visible = vis; rd.shadowMap.autoUpdate = auto; rd.shadowMap.needsUpdate = need; u.tShelter.value = was; back(); }
+  };
+  /* the snow on things asks the shelter at the moment being drawn: a car in a motion-blurred frame must not lie under where its roof was */
+  const tCap = { value: null }, caps = makeCaps({ ...gu, tCap }); let capT = null;
   return {
     /* on: draw the drops; ready: prep() fitted the shelter to this picture, so ground under a roof is known (drops or not) */
     show(on, ready = on, land_ = ready) { if (mesh) mesh.visible = !!on; gu.uUnder.value = ready && mesh ? 1 : 0; land.show(land_ && mesh); }, /* land_: what stands on the ground too: splashes, spray, deep snow */
     mirror: (rd, cam, size, also) => land.mirror(rd, cam, size, also), get mirrors() { return land.stats.mirrors; }, get stamps() { return land.stats.stamps; }, held: rd => land.held(rd),
     clock: (t, amount) => land.clock(t, amount), /* the ground's own time, for a view that shows no weather (the top view) */
-    moment(rd, t, o) { if (mesh) land.moment(rd, t, { slot: 'shot', ...o }, flat); },
+    moment(rd, t, o) {
+      if (!mesh) return;
+      if (gu.uGround.value.y > 0.5 && gu.uGround.value.x > 0 && o.moves && t !== capT) { const T = target(rd, 'caps'); fromAbove(rd, T); tCap.value = T.depthTexture; capT = t; }
+      land.moment(rd, t, { slot: 'shot', ...o }, flat);
+    },
     /* g: groundOf(settings), or null for dry ground; sky: the colour low in the sky; dark: night, when streets and houses stand between the ground and the glow */
     ground(g, sky, dark) { gu.uGround.value.set(g && g.k > 0.04 ? g.k : 0, /* (what the panel calls Dry or Bare is) */ g && g.fall === 'snow' ? 1 : 0, 0); if (sky) gu.uGroundSky.value.copy(sky).multiplyScalar(dark ? 0.5 : 0.65); },
     /* fn with dry ground: the items' own little pictures, which are kept whatever the weather does next */
     dryly(fn) { const k = gu.uGround.value.x; gu.uGround.value.x = 0; try { return fn(); } finally { gu.uGround.value.x = k; } },
     release(rd) { gen++; const l = targets.get(rd); if (l) for (const T of Object.values(l)) { T.depthTexture.dispose(); T.dispose(); } targets.delete(rd); u.tShelter.value = null; land.release(rd); }, /* its pictures on the graphics card: after a graphics reset they are empty, after a big export only in the way */
-    groundCloth: m => land.cloth(m),
+    groundCloth: m => land.cloth(m), caps,
     get count() { return mesh ? mesh.geometry.instanceCount : 0; },
     get drawn() { return drawn; }, /* tests: how many times drops went into a picture */
     /* the exact lens looks from many points of the iris: how far this one is from its middle, and the distance in focus (lensFrame shifts the camera the same way) */
@@ -124,12 +137,8 @@ export function makeWeather({ scene, hideForShelter, hideForMirror = hideForShel
       sc.position.copy(foot).addScaledVector(look, -SHELTER_UP); sc.up.set(0, 0, 1); sc.lookAt(foot); sc.updateMatrixWorld(true);
       u.uShelter.value.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse);
       u.tShelter.value = T.depthTexture; u.uHasShelter.value = 1;
-      const key = gen + '|' + o.key + '|' + u.uShelter.value.elements.join(); if (T.userKey !== key) {
-      const keepT = rd.getRenderTarget(), auto = rd.shadowMap.autoUpdate, need = rd.shadowMap.needsUpdate, clear = rd.autoClear, bg = scene.background, om = scene.overrideMaterial, vis = mesh.visible, back = hideForShelter();
-      rd.shadowMap.autoUpdate = false; rd.shadowMap.needsUpdate = false; rd.autoClear = true; scene.background = null; scene.overrideMaterial = flat; mesh.visible = false; u.tShelter.value = null;
-      T.userKey = null; /* half drawn is no picture */
-      try { rd.setRenderTarget(T); rd.render(scene, sc); T.userKey = key; } finally { rd.setRenderTarget(keepT); rd.autoClear = clear; scene.overrideMaterial = om; scene.background = bg; mesh.visible = vis; rd.shadowMap.autoUpdate = auto; rd.shadowMap.needsUpdate = need; back(); }
-      u.tShelter.value = T.depthTexture; }
+      const key = gen + '|' + o.key + '|' + u.uShelter.value.elements.join(); if (T.userKey !== key) { T.userKey = null; /* half drawn is no picture */ fromAbove(rd, T); T.userKey = key; }
+      u.tShelter.value = tCap.value = T.depthTexture; capT = t;
       land.prep(rd, cam, t, { ...o, slot: o.slot || 'shot' }, seeds, flat);
     },
   };

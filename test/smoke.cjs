@@ -23751,7 +23751,7 @@ check('weather: the ground follows the strip until its own slider moves, Auto gi
   ok(JSON.stringify(r.v) === '[0.4,1,0,null,null]' && r.name === 'ground' && r.ai && r.now === 0.2 && r.back && !r.half && !r.dry, JSON.stringify(r)); noErrors(p);
 });
 
-check('weather: rain darkens the floor, a road and a low box, snow whitens them, not what stands higher, not under a roof, and dry again is the same picture', async ({ open }) => {
+check('weather: rain darkens the floor, a road and a low box, not what stands higher, snow whitens them all, not under a roof, and dry again is the same picture', async ({ open }) => {
   const p = await open();
   const r = await p.evaluate(() => {
     const S = __shotref, out = {}; S.state.objects.length = 0; (S.syncScene(), S.changed(true, true)); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.groundOn = true;
@@ -23763,7 +23763,7 @@ check('weather: rain darkens the floor, a road and a low box, snow whitens them,
     const roof = put('box', [0, 8, 0], [60, 0.2, 60]); S.state.camera.base.p = [0, 6, 0.1]; (S.syncScene(), S.changed(true, true)); S.weather.ground(1); const a = at(S.shotPixels(1, W), 0, 0); S.weather.ground(0); out.roof = Math.abs(a - at(S.shotPixels(1, W), 0, 0)); roof.visible = false; (S.syncScene(), S.changed(true, true)); const b = at(S.shotPixels(1, W), 0, 0); S.weather.ground(1); out.noRoof = Math.abs(b - at(S.shotPixels(1, W), 0, 0)); S.state.objects.splice(S.state.objects.indexOf(roof), 1); S.state.camera.base.p = [0, 26, 0.1];
     S.weather.set(null); (S.syncScene(), S.changed(true, true)); const last = S.shotPixels(1, W); let n = 0; for (let i = 0; i < last.length; i++) if (last[i] !== first[i]) n++; out.back = n; out.end = four(); return out;
   });
-  for (const k of ['floor', 'road', 'low', 'tile']) ok(r.wet[k] < r.bare[k] - 6 && r.white[k] > r.bare[k] + 40, k + ': ' + JSON.stringify(r)); ok(Math.abs(r.wet.high - r.bare.high) < 6 && Math.abs(r.white.high - r.bare.high) < 25, 'a high box took it: ' + JSON.stringify(r)); ok(r.roof < 4 && r.noRoof > 10, 'under a roof: ' + r.roof + ', without it: ' + r.noRoof); ok(r.back === 0, 'dry again differs in ' + r.back + ' ' + JSON.stringify([r.dry, r.end]));
+  for (const k of ['floor', 'road', 'low', 'tile']) ok(r.wet[k] < r.bare[k] - 6 && r.white[k] > r.bare[k] + 40, k + ': ' + JSON.stringify(r)); ok(Math.abs(r.wet.high - r.bare.high) < 6 && r.white.high > r.bare.high + 40, 'a high box stays dry in the rain and takes the snow: ' + JSON.stringify(r)); ok(r.roof < 4 && r.noRoof > 10, 'under a roof: ' + r.roof + ', without it: ' + r.noRoof); ok(r.back === 0, 'dry again differs in ' + r.back + ' ' + JSON.stringify([r.dry, r.end]));
   noErrors(p);
 });
 
@@ -23838,13 +23838,84 @@ check('weather: deep snow stands up around things, not under roofs, on a hidden 
     const put = (type, q, s, c) => { const o = S.addObject(type, null, false, q); o.base.p = q; if (s) o.base.s = s; if (c) o.color = c; return o; }, post = put('box', [0, 0, 0], [0.5, 1.5, 0.5], '#ff1010'); S.state.camera.keys = [];
     const cam = (q, tg, f = 35) => { S.state.camera.base = { ...S.state.camera.base, p: q, tg, f, roll: 0 }; S.syncScene(); S.changed(true, true); }; cam([0, 0.6, 5], [0, 0.6, 0]);
     const red = () => { const d = S.shotPixels(1, W); let n = 0; for (let y = 0; y < H; y++) { const i = (y * W + 240) * 4; if (d[i] > d[i + 1] + 40) n++; } return n; }; /* how much of the post shows */
-    S.weather.set({ fall: 'snow', amount: 0.05 }); S.weather.ground(0); out.bare = red(); S.weather.ground(1); out.deep = red(); S.state.settings.groundOn = false; cam([0, 0.6, 5], [0, 0.6, 0]); out.noFloor = red(); S.state.settings.groundOn = true;
+    S.weather.caps(post.id, true); /* (the ground's snow, without the post's own) */ S.weather.set({ fall: 'snow', amount: 0.05 }); S.weather.ground(0); out.bare = red(); S.weather.ground(1); out.deep = red(); S.state.settings.groundOn = false; cam([0, 0.6, 5], [0, 0.6, 0]); out.noFloor = red(); S.state.settings.groundOn = true;
     const roof = put('box', [0, 5, 0], [30, 0.2, 30]); cam([0, 0.6, 5], [0, 0.6, 0]); out.roof = red(); S.state.objects.splice(S.state.objects.indexOf(roof), 1); cam([0, 0.1, 5], [0, 0.6, 0]); out.low = red();
     const slab = put('box', [0, 0, 4], [12, 0.2, 12]); cam([0, 0.3, 5], [0, 0.6, 0]); out.slab = red(); S.state.objects.splice(S.state.objects.indexOf(slab), 1);
     /* a low, long car turned a quarter: seen from the side, under its floor no snow comes up through its body */
     post.base.p = [0, 0, -200]; const car = put('car', [0, 0, 0]); car.base.r = [0, 90, 0]; car.base.s = [1, 0.35, 1]; car.opts.convertible = true; car.color = '#ff1010'; cam([0, 5, 0.1], [0, 0, 0]);
     const inside = () => { const d = S.shotPixels(1, W), k = (35 / 36) * W / 4.8; let n = 0; for (let z = -0.6; z < 0.6; z += 0.05) for (let x = -0.9; x < 0.9; x += 0.05) { const i = (Math.round(135 + z * k) * W + Math.round(240 + x * k)) * 4; if (Math.min(d[i], d[i + 1], d[i + 2]) > 150) n++; } return n; };
-    out.inCar = inside(); S.weather.ground(0); out.inCarBare = inside(); return out;
+    S.shotPixels(1, 64); S.weather.caps(car.id, true); /* (without the snow that settles in an open car itself: this is about the ground's) */ out.inCar = inside(); S.weather.ground(0); out.inCarBare = inside(); return out;
   });
   ok(r.deep < r.bare - 6, 'the post stands on top of the snow: ' + JSON.stringify(r)); ok(Math.abs(r.roof - r.bare) < 3, 'deep under a roof: ' + JSON.stringify(r)); ok(Math.abs(r.noFloor - r.bare) < 3, 'snow on no floor: ' + JSON.stringify(r)); ok(r.low > 60 && r.slab > 60, 'a low camera is buried: ' + JSON.stringify(r)); ok(r.inCar <= r.inCarBare + 4, 'snow in the car: ' + JSON.stringify(r)); noErrors(p);
+});
+check('weather: snow settles on roofs, cars and tall things, more with more snow, not under a roof, on people, windscreens, wheels or inside a closed car, and leaves no trace', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 480, H = 270, out = {}; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.dof = false;
+    const put = (type, q, s, c, opts) => { const o = S.addObject(type, null, false, q); o.base.p = q; if (s) o.base.s = s; if (c) o.color = c; Object.assign(o.opts, opts || {}); return o; }, clear = () => { S.state.objects.length = 0; };
+    const cam = (q, tg, f = 35) => { S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: q, tg, f, roll: 0 }; S.select(null); S.syncScene(); S.changed(true, true); };
+    const shot = () => S.shotPixels(1, W), white = (d, x0, y0, x1, y1) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (Math.min(d[i], d[i + 1], d[i + 2]) > 140) n++; } return n / ((x1 - x0) * (y1 - y0)); };
+    const snow = k => { S.weather.set({ fall: 'snow', amount: 0.05 }); S.weather.ground(k); }, dry = () => { S.weather.set(null); S.weather.ground(null); };
+    /* a red block 3 m tall seen from above: its top fills the middle */
+    const over = () => cam([0, 8, 0.05], [0, 3, 0]); put('box', [0, 0, 0], [4, 3, 4], '#c01010'); over(); const before = shot(), mid = () => white(shot(), 200, 95, 280, 175); out.dry = mid();
+    snow(0.35); out.some = mid(); snow(1); out.deep = mid(); const roof = put('box', [0, 3.5, 0], [12, 0.2, 12], '#c01010'); cam([0, 3.45, 5.5], [0, 3, 0]); out.under = white(shot(), 200, 140, 280, 150); S.state.objects.splice(S.state.objects.indexOf(roof), 1);
+    dry(); over(); const after = shot(); let far = 0; for (let i = 0; i < after.length; i++) far = Math.max(far, Math.abs(after[i] - before[i])); out.trace = far;
+    /* the raised edge: the white rows between a blue wall behind and a red post's side, seen level with its top, however tall it is */
+    const rim = () => { const d = shot(); let n = 0; for (let y = 0; y < H; y++) { const i = (y * W + 240) * 4; if (d[i] > d[i + 2] + 40) break; if (d[i] > 110) n++; } return n; };
+    out.edge = [1, 2, 4].map(h => { clear(); put('box', [0, 0, -4], [30, 12, 1], '#1010ff'); put('box', [0, 0, 0], [1, h, 1], '#ff1010'); cam([0, h, 5], [0, h, 0]); snow(0.04); const a = rim(); snow(1); return [a, rim()]; });
+    /* the parts snow is kept off, by asking which of them were given corners for it */
+    clear(); const van = put('van', [0, 0, 0]), car = put('car', [6, 0, 0]), man = put('person', [12, 0, 0]); cam([0, 3, 12], [0, 1, 0]); snow(1); shot();
+    const has = (o, f) => { const L = S.weather.caps(o.id).filter(f); return [L.length, L.filter(m => m.snow).length]; }, wheels = o => has(o, m => m.wheel);
+    out.man = has(man, () => true); out.screen = has(van, m => m.screen); out.wheels = [wheels(van), wheels(car)]; out.inside = has(car, m => m.indoors); out.carBody = has(car, () => true);
+    /* the van's windscreen from the front, close */
+    cam([0, 2.6, 6], [0, 1.9, 1.9], 85); out.glass = white(shot(), 215, 120, 265, 150);
+    /* every part has its own material back once the picture is drawn */
+    const mats = () => [van, car].flatMap(o => S.weather.caps(o.id).map(m => m.mat)), m0 = mats(); shot(); out.back = mats().every((m, i) => m === m0[i] && !m.customProgramCacheKey().startsWith('cap'));
+    /* painted another colour and back between two snowy pictures */
+    clear(); const box = put('box', [0, 0, 0], [4, 3, 4], '#c01010'); over(); snow(1); out.first = mid(); box.color = '#1010c0'; S.syncScene(); S.changed(true, true); box.color = '#c01010'; S.syncScene(); S.changed(true, true); out.again = mid();
+    /* a small roof over the middle of a big top, seen from just under it: bare there, white at the open edge */
+    put('box', [0, 4, 0], [1.6, 0.1, 1.6], '#c01010'); put('box', [0, 3, 0], [0.01, 0.01, 0.01]); cam([0, 3.8, 4.5], [0, 3.1, 0]); { const d = shot(); out.partial = [white(d, 225, 122, 255, 134), white(d, 200, 156, 280, 174)]; }
+    /* someone on a chair: its seat does not come up through them */
+    clear(); const chair = put('chair', [0, 0, 0], null, '#c01010'), who = put('person', [0, 0, 0]); cam([3, 0.7, 0], [0, 0.5, 0], 50); const sum = () => { const d = shot(); let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > d[i + 1] + 40) n++; return n; }; who.visible = false; S.syncScene(); S.changed(true, true); const free = shot(); who.opts.seated = chair.id; S.syncScene(); S.changed(true, true); const taken = shot(); let moved = 0; for (let i = 0; i < free.length; i += 4) if (Math.abs(free[i] - taken[i]) > 25) moved++; out.seat = moved; return out;
+  });
+  const s = JSON.stringify(r); ok(r.dry === 0 && r.some > 0.1 && r.some < 0.9 && r.deep > 0.97, 'a high top whitens with the ground: ' + s); ok(r.under < 0.1, 'white under a roof: ' + s); ok(r.trace <= 1, 'dry again is another picture: ' + s); ok(r.edge.every(([a, b]) => a < 2 && b > 8 && b < 40), 'no thickness: ' + s);
+  ok(r.man[0] > 5 && r.man[1] === 0, 'snow on a person: ' + s); ok(r.screen[0] === 1 && r.screen[1] === 0 && r.glass < 0.1, 'snow on a windscreen: ' + s); ok(r.wheels.every(w => w[0] > 0 && w[1] === 0), 'snow on wheels: ' + s); ok(r.inside[0] > 0 && r.inside[1] === 0 && r.carBody[1] > 0, 'inside a closed car: ' + s);
+  ok(r.back, 'a part kept its snowy material: ' + s); ok(r.first > 0.97 && r.again > 0.97, 'repainted, it lost its snow: ' + s); ok(r.partial[0] < 0.15 && r.partial[1] > 0.85, 'a small roof: ' + s); ok(r.seat > 60, 'a taken seat rises as a free one: ' + s); noErrors(p);
+});
+check('weather: in motion blur, what drives along under a roof stays bare: the shelter is the one of each moment', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 480, H = 270; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.dof = false; S.state.settings.groundOn = false;
+    /* a red block and a plate just as wide 3 m above it, both at 30 m a second; the camera beside them, between the two, goes along: in the picture they stand still */
+    const go = (y, s) => { const o = S.addObject('box', null, false, [0, y, 0]); o.base.p = [0, y, 0]; o.base.s = s; o.color = '#c01010'; o.keys = [0, 2].map(t => ({ t, p: [0, y, t * 30 - 30], r: [0, 0, 0], s })); return o; }; go(0, [3, 1, 3]); const roof = go(4, [3.1, 0.1, 3.1]);
+    S.state.camera.keys = [0, 2].map(t => ({ t, p: [6, 3, t * 30 - 30], tg: [0, 1, t * 30 - 30], f: 35, roll: 0 })); S.select(null); S.syncScene(); S.changed(true, true); S.weather.set({ fall: 'snow', amount: 0.02 }); S.weather.ground(1);
+    const look = o => { const d = S.shotPixels(1, W, o); let red = 0, pale = 0; for (let y = 120; y < 230; y++) for (let x = 100; x < 380; x++) { const i = (y * W + x) * 4; if (d[i] > d[i + 1] + 80) red++; else if (d[i] > d[i + 1] + 12) pale++; } return [red, pale]; };
+    const out = { sharp: look(), blur: look({ blur: true }) }; roof.visible = false; S.syncScene(); S.changed(true, true); out.open = look({ blur: true }); return out;
+  });
+  ok(r.blur[0] > r.sharp[0] * 0.95 && r.open[0] < r.sharp[0] * 0.7, 'snow under the roof, or none in the open: ' + JSON.stringify(r)); noErrors(p);
+});
+check('weather: snow on a model file: notes in it cannot break the snow, a part repeated many times stays where it is, and one with no directions of its own whitens', async ({ open }) => {
+  /* two flat squares sharing one material: one plain, at 0; one repeated at x 3 and 6 (EXT_mesh_gpu_instancing). No normals, and a note called cloth, the name the ground once used */
+  const f32 = a => { const b = Buffer.alloc(a.length * 4); a.forEach((v, i) => b.writeFloatLE(v, i * 4)); return b; }, pos = [0, 1, 0, 0, 1, 2, 2, 1, 2, 0, 1, 0, 2, 1, 2, 2, 1, 0], at = [3, 0, 0, 6, 0, 0], bin = Buffer.concat([f32(pos), f32(at)]);
+  const json = { asset: { version: '2.0' }, extensionsUsed: ['EXT_mesh_gpu_instancing'], scene: 0, scenes: [{ nodes: [0, 1] }], nodes: [{ mesh: 0 }, { mesh: 0, extensions: { EXT_mesh_gpu_instancing: { attributes: { TRANSLATION: 1 } } } }], meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0, extras: { rest: {}, doors: {} } }] }],
+    materials: [{ doubleSided: true, extras: { cloth: true, capped: true }, pbrMetallicRoughness: { baseColorFactor: [0.6, 0.02, 0.02, 1], metallicFactor: 0 } }], accessors: [{ bufferView: 0, componentType: 5126, count: 6, type: 'VEC3', min: [0, 1, 0], max: [2, 1, 2] }, { bufferView: 1, componentType: 5126, count: 2, type: 'VEC3' }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 72 }, { buffer: 0, byteOffset: 72, byteLength: 24 }], buffers: [{ byteLength: 96 }] };
+  let js = Buffer.from(JSON.stringify(json)); js = Buffer.concat([js, Buffer.alloc((4 - js.length % 4) % 4, 0x20)]); const u = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; }, glb = Buffer.concat([Buffer.from('glTF'), u(2), u(28 + js.length + bin.length), u(js.length), u(0x4E4F534A), js, u(bin.length), u(0x004E4942), bin]);
+  const p = await open(); await p.evaluate(() => { const S = __shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.dof = false; S.state.settings.groundOn = false; });
+  await p.setInputFiles('#fModel', { name: 'squares.glb', mimeType: 'model/gltf-binary', buffer: glb }); await p.waitForFunction(() => __shotref.state.objects.some(o => o.type === 'model')); await p.waitForTimeout(800);
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 480, o = S.state.objects.find(q => q.type === 'model'); o.base.p = [0, 0, 0]; o.base.r = [0, 0, 0]; o.keys = []; S.state.camera.keys = []; const z = S.viewOf(o.id), c = z.center || [0, 0, 0]; S.state.camera.base = { ...S.state.camera.base, p: [c[0] || 0, 9, (c[2] || 0) + 0.05], tg: [c[0] || 0, 0, c[2] || 0], f: 30, roll: 0 }; S.select(null); S.syncScene(); S.changed(true, true);
+    const seen = d => { let red = 0, white = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] > d[i + 1] + 50) red++; else if (Math.min(d[i], d[i + 1], d[i + 2]) > 140) white++; } return { red, white }; }, dry = seen(S.shotPixels(1, W)); S.weather.set({ fall: 'snow', amount: 0.02 }); S.weather.ground(0); const bare = seen(S.shotPixels(1, W)); S.weather.ground(1); const snow = seen(S.shotPixels(1, W)); return { dry, bare, snow, z };
+  });
+  ok(r.dry.red > 20000 && r.bare.red === r.dry.red, 'the model is not in the picture: ' + JSON.stringify(r)); ok(Math.abs(r.snow.red / r.dry.red - 2 / 3) < 0.02, 'one square in three turns white and the others stay where they are: ' + JSON.stringify(r)); noErrors(p);
+});
+check('weather: a police light keeps flashing after a snowy blurred frame with the exact lens', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('night'); const o = S.addObject('car', null, false, [0, 0, 0]); o.base.p = [0, 0, 0]; o.opts.police = true;
+    S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [0, 1.8, 5], tg: [0, 1.3, 0], f: 35, roll: 0 }; S.state.camera.dof = { on: true, fstop: 1.4, auto: true, strength: 3 }; S.select(null); S.syncScene(); S.changed(true, true); S.weather.set({ fall: 'snow', amount: 0.1 }); S.weather.ground(1);
+    const pic = t => S.shotPixels(t, 240), far = (x, y) => { let n = 0; for (let k = 0; k < x.length; k += 4) if (Math.abs(x[k] - y[k]) + Math.abs(x[k + 2] - y[k + 2]) > 60) n++; return n; }, a = pic(0.1), b = pic(0.35);
+    S.shotPixels(0.1, 160, { blur: true }); const lens = S.blurInfo().path; return { lens, flash: far(a, b), a: far(a, pic(0.1)), b: far(b, pic(0.35)) };
+  });
+  ok(r.lens === 'lens', 'not the exact lens: ' + JSON.stringify(r)); ok(r.flash > 20 && r.a === 0 && r.b === 0, 'a light froze: ' + JSON.stringify(r)); noErrors(p);
 });
