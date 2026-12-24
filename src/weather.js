@@ -63,13 +63,15 @@ export function treeLean(s, t, seed) {
 
 const rgb = h => { const m = /^#([0-9a-f]{6})$/i.exec(h || ''); return m ? [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16) / 255) : [0.6, 0.65, 0.7]; };
 const hex = c => '#' + c.map(v => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0')).join('');
-/* the sky and light while something falls: grey cloud all over, weak sun, more light from all round, haze. A layer over the saved settings,
-   never written back: dry, they come back exactly. A dark sky stays as dark; a studio keeps its backdrop and lights */
+/* the sky and light while something falls. The person's own sky, clouds and sun stay (Ali, 2026-12-24: it can rain while the sun shines); what falls only
+   makes the air hazier. settings.greySky true: grey cloud all over, weak sun, more light from all round, as a layer over the saved settings, never
+   written back: off or dry, they come back exactly. A dark sky stays as dark; a studio keeps its backdrop and lights */
+export const greyOver = s => !!weatherOf(s) && s.greySky === true && s.env !== 'studio';
 export function weatherLook(s) {
   const w = weatherOf(s); if (!w) return s;
   const a = w.amount, snow = w.fall === 'snow', haze = snow ? mix(0.004, 0.034, a * a) : mix(0.004, 0.02, a), own = s.fog ? s.fogDensity : 0;
   const out = { ...s, fog: true, fogDensity: Math.max(own, s.env === 'studio' ? haze * 0.5 : haze) };
-  if (s.env === 'studio') return out;
+  if (!greyOver(s)) return out;
   const c = rgb(s.sky), lum = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11, dark = lum < 0.3, L = Math.min(lum, snow ? mix(0.76, 0.68, a) : mix(0.62, 0.42, a)), k = mix(0.7, 1, a);
   out.sky = hex([0.94, 1, 1.08].map((g, i) => mix(c[i] * (L / Math.max(lum, 0.01)), g * L, k)));
   out.clouds = { ...s.clouds, cover: 1, look: 'flat' };
@@ -83,8 +85,8 @@ export function fallParams(s) {
   const w = weatherOf(s); if (!w) return null;
   const a = w.amount, dir = ((s.clouds && num(s.clouds.dir) ? s.clouds.dir : 90) * Math.PI) / 180, v = windSpeed(s) * (w.fall === 'snow' ? 0.45 : 1);
   const p = w.fall === 'rain'
-    ? { count: Math.round(mix(6000, 80000, a ** 1.2)), box: [27, 14, 27], fall: mix(7, 9.5, a), half: mix(0.0016, 0.0022, a), minPx: mix(0.5, 0.66, a), alpha: mix(0.36, 0.5, a), shutter: 1 / 48, wobble: 0, round: 0, near: 1.3, white: 0.6 }
-    : { count: Math.round(mix(2500, 70000, a ** 1.2)), box: [27, 14, 27], fall: mix(1, 1.6, a), half: mix(0.005, 0.007, a), minPx: mix(0.8, 1, a), alpha: 0.85, shutter: 1 / 240, wobble: 0.22, round: 1, near: 0.7, white: 0.85 };
-  return { ...p, vel: [Math.sin(dir) * v, -p.fall, Math.cos(dir) * v] };
+    ? { count: Math.round(mix(6000, 80000, a ** 1.2)), box: [27, 14, 27], fall: mix(7, 9.5, a), half: mix(0.0016, 0.0022, a), minPx: mix(0.5, 0.66, a), alpha: mix(0.36, 0.5, a), shutter: 1 / 48, far: 1, wobble: 0, round: 0, near: 0.8, white: 0.6 }
+    : { count: Math.round(mix(2500, 70000, a ** 1.2)), box: [27, 14, 27], fall: mix(1, 1.6, a), half: mix(0.005, 0.007, a), minPx: mix(0.8, 1, a), alpha: 0.85, shutter: 1 / 48, far: 0.2, wobble: 0.22, round: 1, near: 0.55, white: 0.85 };
+  return { ...p, lens: { N: 2.8, S: 6 }, vel: [Math.sin(dir) * v, -p.fall, Math.cos(dir) * v] };
 }
 export const MOST_DROPS = 80000;

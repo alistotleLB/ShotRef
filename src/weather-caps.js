@@ -10,8 +10,14 @@ const MOST = 6e4; /* corners: a more detailed shape turns white but does not ris
 const CAP = `
 uniform vec4 uCapK; /* how much stays (0..1), where in the pattern this item is, its size, whether it rises */
 varying vec4 vCap; varying vec3 vCapP, vCapN, vCapW; uniform highp sampler2D tCap;
-/* nothing above p by the shelter picture (see weather-draw.js) */
-bool capOpen(vec3 p) { vec3 q = (uShelter * vec4(p, 1.0)).xyz * 0.5 + 0.5; return uUnder < 0.5 || q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0 || q.z > 1.0 || texture2D(tCap, q.xy).r > q.z - 0.0002; }
+/* how open the sky is above p by the shelter picture (see weather-draw.js): 1 nothing above it, 0 covered. Never a yes or no: the four dots around p
+   count by how near they are, and something just above counts in part, so the snow's edge glides when a tree sways or a car rolls and never jumps */
+float capOpen(vec3 p) {
+  vec3 q = (uShelter * vec4(p, 1.0)).xyz * 0.5 + 0.5; if (uUnder < 0.5 || q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0 || q.z > 1.0) return 1.0;
+  ivec2 most = textureSize(tCap, 0) - 1; vec2 s = q.xy * vec2(most + 1) - 0.5, f = fract(s); ivec2 i = ivec2(floor(s)); vec4 o;
+  for (int k = 0; k < 4; k++) o[k] = 1.0 - smoothstep(0.00015, 0.00035, q.z - texelFetch(tCap, clamp(i + ivec2(k & 1, k >> 1), ivec2(0), most), 0).r); /* (2.7 to 6.3 cm) */
+  return mix(mix(o.x, o.y, f.x), mix(o.z, o.w, f.x), f.y);
+}
 `;
 const CAP_VERT = `
 attribute vec4 aCap; /* the way its corner points (the mean of the sides that meet there), and how wide the piece is */
@@ -26,27 +32,32 @@ const CAP_MOVE = `#include <project_vertex>
   vCapN = transpose(inverse(mat3(modelMatrix))) * objectNormal;
   /* (turned, not stretched: a tall box's top edge is still its top edge) */
   vec3 corner = normalize(mat3(normalize(modelMatrix[0].xyz), normalize(modelMatrix[1].xyz), normalize(modelMatrix[2].xyz)) * aCap.xyz + 1e-6);
-  float open = capOpen(at.xyz + vec3(-0.04 * corner.x, 0.05, -0.04 * corner.z)) ? 1.0 : 0.0; /* (a little inward: a base flush with the cushion on it is covered) */
   float rise = smoothstep(0.2, 0.55, corner.y), deep = min(0.17 * smoothstep(0.25, 1.0, uGround.x) * uCapK.x, aCap.w * uCapK.z * pow(abs(determinant(mat3(modelMatrix))) / max(abs(determinant(mat3(uCapItem))), 1e-12), 1.0 / 3.0) * 0.3) * uCapK.w * (0.75 + 0.5 * gNoise(vCapP.xz * 1.3));
   if (CAP_FLOOR && at.y < 0.35) deep = 0.0;
+  float open = deep > 0.0 ? capOpen(at.xyz + vec3(-0.04 * corner.x, 0.05, -0.04 * corner.z)) : 0.0; /* (a little inward: a base flush with the cushion on it is covered; only asked where something rises) */
   vCap = vec4(rise * open, deep, open, 1.0); at.y += deep * rise * open; at.xz += corner.xz * min(0.018, deep * 0.2) * rise * open;
   vCapW = at.xyz; mvPosition = viewMatrix * at; gl_Position = projectionMatrix * mvPosition;
 }`;
 const CAP_COLOUR = `#include <roughnessmap_fragment>
 float cap = 0.0, capRound = 0.0; vec3 capN = vec3(0.0, 1.0, 0.0);
+/* everything measured from one dot of the picture to the next, before any branch (inside one a graphics card may answer anything) and never one from another */
+vec2 capP = vCapP.xz, capWide = fwidth(capP), capFall = vec2(dFdx(vCap.x), dFdy(vCap.x)); vec3 capX = dFdx(vCapW), capY = dFdy(vCapW);
+float capBig = gNoise(capP * 2.1) * 0.42 + gNoise(capP * 6.3 + 3.0) * 0.3, capFine = fwidth(capBig);
 if (!(CAP_FLOOR && vCapW.y < 0.35)) {
-  capN = dot(vCapN, vCapN) > 0.0 ? normalize(vCapN) : normalize(cross(dFdx(vCapW), dFdy(vCapW))); /* (a model without directions of its own) */
-  float up = capN.y; vec2 p = vCapP.xz; float far = smoothstep(0.02, 0.09, max(fwidth(p.x), fwidth(p.y)));
-  float n = gNoise(p * 2.1) * 0.42 + gNoise(p * 6.3 + 3.0) * 0.3 + mix(gNoise(p * 24.0 + 7.0), 0.5, far) * 0.28;
-  float top = smoothstep(0.4, 0.6, up + (n - 0.5) * 0.24);
+  capN = dot(vCapN, vCapN) > 0.0 ? normalize(vCapN) : normalize(cross(capX, capY)); /* (a model without directions of its own) */
+  float up = capN.y; vec2 p = capP; float far = max(smoothstep(0.01, 0.04, max(capWide.x, capWide.y)), 1.0 - smoothstep(0.6, 0.9, up)); /* the finest grain only up close and on what lies flat: down a slope it stretches into thin stripes that flicker as the camera passes */
+  float n = capBig + mix(gNoise(p * 24.0 + 7.0), 0.5, far) * 0.28;
+  float top = smoothstep(0.44, 0.56, up + (n - 0.5) * 0.36);
   if (top > 0.0) {
-    top *= smoothstep(n - 0.05, n + 0.09, uGround.x * mix(0.68, 1.0, uCapK.x) * 1.35 - 0.12);
+    top *= smoothstep(n - 0.05 - capFine, n + 0.09 + capFine, uGround.x * mix(0.68, 1.0, uCapK.x) * 1.35 - 0.12);
     float steep = sqrt(max(0.0, 1.0 - up * up)) / max(up, 0.2); /* (one dot of the shelter picture is 5 cm wide: a slope must not shade itself) */
-    if (!capOpen(vCapW + vec3((n - 0.5) * 0.12, 0.06 + 0.11 * steep, (n - 0.5) * 0.12))) top = 0.0;
+    top *= capOpen(vCapW + vec3((n - 0.5) * 0.12, 0.06 + 0.11 * steep, (n - 0.5) * 0.12));
   }
-  /* the rim that hangs over a side: how far below the raised top this place is, against how far the rim comes down here */
-  float slope = length(vec2(dFdx(vCap.x), dFdy(vCap.x))), high = length(vec2(dFdx(vCapW.y), dFdy(vCapW.y))), under = slope > 1e-6 ? (1.0 - vCap.x) * high / slope : (vCap.x > 0.99 ? 0.0 : 1e3);
-  float hang = vCap.y * (0.95 + 0.55 * gNoise(p * 3.1 + vCapP.y) + 0.3 * gNoise(p * 11.0)), rim = vCap.y > 0.004 && up < 0.6 ? (1.0 - smoothstep(hang * 0.9, hang * 1.08, under)) * vCap.z : 0.0;
+  /* the rim that hangs over a side: how far below the raised top this place is, against how far the rim comes down here. Measured along the side
+     itself, straight down it, so it is the same from wherever the camera looks (across the picture, it crept as the camera moved) */
+  vec3 ax = capX, ay = capY; vec2 fall = capFall; float xx = dot(ax, ax), xy = dot(ax, ay), yy = dot(ay, ay), flatness = xx * yy - xy * xy;
+  vec2 down = vec2(yy * ax.y - xy * ay.y, xx * ay.y - xy * ax.y); float high = dot(down, vec2(ax.y, ay.y)), slope = dot(down, fall), under = vCap.x > 0.99 ? 0.0 : flatness > 0.0 && slope > 1e-4 * high ? (1.0 - vCap.x) * high / slope : 1e3;
+  float hang = vCap.y * (0.95 + 0.55 * gNoise(p * 3.1 + vCapP.y) + 0.3 * gNoise(p * 11.0)), rim = vCap.y > 0.004 ? (1.0 - smoothstep(hang * 0.9, hang * 1.08, under)) * vCap.z * (1.0 - smoothstep(0.15, 0.4, up)) : 0.0; /* (on upright sides: a round crown has no edge for it to hang from) */
   cap = max(top, rim); capRound = rim > top ? clamp(under / max(hang, 1e-4), 0.0, 1.0) : 0.0;
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.86, 0.92) * (0.93 + 0.12 * n) * (1.0 - 0.2 * capRound * capRound), cap); roughnessFactor = mix(roughnessFactor, 0.96, cap);
 }`;
@@ -92,7 +103,7 @@ function snowy(src, gu, own) {
     was.call(src, s, rd); Object.assign(s.uniforms, gu, own);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + SHARED + CAP + CAP_VERT).replace('#include <project_vertex>', F(CAP_MOVE));
     s.fragmentShader = s.fragmentShader.replace('void main() {', (floor ? '' : SHARED) + CAP + 'void main() {').replace('#include <roughnessmap_fragment>', F(CAP_COLOUR)).replace('#include <normal_fragment_maps>', CAP_NORMAL)
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - cap;').replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1.0 - cap;')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - cap;').replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance = max(totalEmissiveRadiance * (1.0 - cap), gSnowGlow(diffuseColor.rgb, cap));')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat *= 1.0 - cap;\n#endif\n#ifdef USE_SHEEN\nmaterial.sheenColor *= 1.0 - cap;\n#endif\n#ifdef USE_IRIDESCENCE\nmaterial.iridescence *= 1.0 - cap;\n#endif');
   };
   m.customProgramCacheKey = () => 'cap|' + key; m.capOwn = null; m.capOwn = new Set(Object.keys(m)); return m;

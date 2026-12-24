@@ -1320,7 +1320,7 @@ export function createEngine(host) {
       if (clouds != null || cloud_look != null || cloud_drift != null || weather != null || weather_strength != null || wet_ground != null || wind != null || wind_toward != null || time_of_day != null || sun_from != null) {
         const falls = weather == null && weather_strength == null ? undefined : fall === 'dry' ? null : { fall, amount: Math.round((weather_strength != null ? weather_strength : wet && wet.fall === fall ? wet.amount : 0.55) * 100) / 100 };
         host.setSky({ clouds, look: cloud_look, drift: cloud_drift, tod: time_of_day, sunFrom: sun_from, weather: falls, wind, windTo: wind_toward, wetGround: wet_ground });
-        if (falls !== undefined) out.push(falls ? falls.fall + ', strength ' + fmt(falls.amount) + (clouds != null ? ' (its grey sky covers the clouds)' : '') : 'dry weather');
+        if (falls !== undefined) out.push(falls ? falls.fall + ', strength ' + fmt(falls.amount) : 'dry weather');
         if (wet_ground != null) out.push(wet_ground < 0 ? 'the ground follows the weather' : 'ground ' + (fall === 'snow' ? 'white ' : 'wet ') + fmt(se.wetGround));
         if (wind != null) out.push('wind ' + fmt(se.wind)); if (wind_toward != null) out.push('wind toward heading ' + fmt(wind_toward));
         if (clouds != null || cloud_look != null) out.push('sky ' + [clouds, cloud_look].filter(Boolean).join(', '));
@@ -1333,7 +1333,7 @@ export function createEngine(host) {
       if (sun_height != null) { se.sunEl = Math.round(sun_height); out.push('sun ' + se.sunEl + ' degrees up'); }
       if (sun_strength != null) { se.sunInt = r4(sun_strength); out.push('sun strength ' + fmt(se.sunInt)); }
       if (sun_color != null) { se.sunColor = sun_color.trim().toLowerCase(); out.push('sun colour ' + se.sunColor); }
-      if (sky_color != null) { se.sky = sky_color.trim().toLowerCase(); se.env = 'custom'; out.push('sky colour ' + se.sky); } /* as the panel's Sky colour: the preset is now custom */
+      if (sky_color != null) { se.sky = sky_color.trim().toLowerCase(); se.env = 'custom'; delete se.greySky; out.push('sky colour ' + se.sky); } /* as the panel's Sky colour: the preset is now custom */
       if (ground_color != null) { se.groundColor = ground_color.trim().toLowerCase(); out.push('ground colour ' + se.groundColor); }
       if (fog != null) { se.fog = fog; out.push(fog ? 'fog on' : 'fog off'); }
       if (fog_amount != null) { se.fogDensity = r4(fog_amount); out.push('fog amount ' + fmt(se.fogDensity) + (se.fog ? '' : ' (fog is off)')); }

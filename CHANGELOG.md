@@ -5,12 +5,14 @@ Developer notes on each milestone, newest first. What users see after an update 
 ## Unreleased
 
 ### Rain, snow and wind (2026-12-24)
-- The Scene panel has a Weather strip: drag it left for snow, up to a blizzard, right for rain, up to a downpour, back to the middle for dry (Ali picked it from three pictures). The sky turns grey while something falls; the saved sky and light are never changed.
+- The Scene panel has a Weather strip: drag it left for snow, up to a blizzard, right for rain, up to a downpour, back to the middle for dry (Ali picked it from three pictures). Your own sky, clouds and sun stay while something falls; Grey sky in the same card covers them with grey cloud, and the saved sky and light are never changed.
 - Drops and flakes are thin at every strength, stay out of roofed places and cars, and are the same in every export of a frame, also with motion blur. Clay, Depth and Normals leave them out.
 - The ground takes the weather: damp to soaked with puddles in rain, a dusting to all white in snow, on the floor, roads, floor tiles and low boxes. It follows the strip until its own Ground slider is moved.
 - Wet ground mirrors people, cars, buildings and lamps: soft on damp ground, clear in puddles, trembling where drops land. Drops splash on the ground, roofs and bonnets, wheels throw up spray and steps splash.
 - Heavy snow has depth: feet and wheels stand in it and leave footprints and tyre tracks.
 - Snow settles on roofs, cars, trees, lamps, furniture and walls, thicker as Ground goes up. Glass, wheels, people and whatever is under a roof stay clear, and a car that moves keeps less.
+- Snow on trees and roofs stands still while the camera moves (it flickered). Drops and flakes right at the lens are soft and see-through instead of hard white shapes, or missing.
+- Fog fades things into the sky behind them, so far trees melt away at sunset instead of standing out as pale shapes.
 - The Build view shows the weather while the Weather card is open.
 - One Wind setting slants what falls, moves the clouds and sways the trees. It replaces the clouds' Drift; its direction is in Advanced. Older projects keep their clouds as they were, and their trees stand still until a wind is set.
 - The prompt names the weather, a wind someone set, and fog. The assistant sets them (`weather`, `weather_strength`, `wind`, `wind_toward` in set_scene), the "What do you want to do?" box offers them, and Help has "Make it rain or snow".

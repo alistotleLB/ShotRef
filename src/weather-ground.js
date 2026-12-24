@@ -22,6 +22,8 @@ export const SHARED = `
 uniform vec3 uGround, uGroundSky; uniform mat4 uShelter; uniform highp sampler2D tShelter; uniform float uUnder, uWxT;
 uniform sampler2D tStamp; uniform vec3 uStamp;
 ` + NOISE + `
+/* snow scatters the whole sky's light: without this it was brown as mud under a low sun (uGround.z: how much of that light the scene leaves out, 0 under a bright or grey sky) */
+vec3 gSnowGlow(vec3 white, float s) { return white * mix(uGroundSky, vec3(dot(uGroundSky, vec3(0.3, 0.59, 0.11))), 0.35) * uGround.z * s; }
 float gRoof(vec3 p) { vec3 q = (uShelter * vec4(p, 1.0)).xyz * 0.5 + 0.5; return q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0 && q.z < 1.0 && texture2D(tShelter, q.xy).r < q.z - 0.0128 ? 1.0 : 0.0; }
 float gOpen(vec3 p) { /* 1 in the open, 0 under anything more than 2.3 m up */
   if (uUnder < 0.5) return 1.0;
@@ -49,7 +51,7 @@ vec2 gRings(vec2 g, float cell, float seed) { /* the slope of one ring to a cell
 }`;
 const SURFACE = `
 #include <roughnessmap_fragment>
-float gWet = 0.0, gPud = 0.0; vec2 gSlope = vec2(0.0);
+float gWet = 0.0, gPud = 0.0, gSnow = 0.0; vec2 gSlope = vec2(0.0);
 if (uGround.x > 0.0 && vGN.y > 0.7 * length(vGN) && vGW.y < 0.35) {
   vec2 g = vGW.xz; float n = gPatch(g), open = gOpen(vGW), px = max(fwidth(g.x), fwidth(g.y));
   if (uGround.y < 0.5) { /* rain: damp patches join up, then water stands in the low ones */
@@ -70,7 +72,7 @@ if (uGround.x > 0.0 && vGN.y > 0.7 * length(vGN) && vGW.y < 0.35) {
     /* a thin, even dusting first, then patches that close up; what lies under it (a kerb, a road) keeps showing through a little */
     vec2 q = g * 21.0; float far = smoothstep(0.25, 0.9, px * 21.0), dust = clamp(uGround.x * 1.7, 0.0, 0.42) * smoothstep(0.15, 0.7, n) * mix(0.75 + 0.5 * gNoise(q), 1.0, far);
     float s = max(smoothstep(n - 0.1, n + 0.1, uGround.x * 1.3 - 0.2) * 0.9, dust) * open;
-    vec4 st = gStamp(g); s *= 1.0 - 0.6 * st.r;
+    vec4 st = gStamp(g); s *= 1.0 - 0.6 * st.r; gSnow = s;
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.84, 0.89) * (0.94 + 0.1 * n), s); roughnessFactor = mix(roughnessFactor, 1.0, s);
   }
 }`;
@@ -255,7 +257,7 @@ export function makeGround({ scene, u, hideForMirror, hideForBase }) {
         vec4 st = gStamp(g); float low = clamp(1.0 - h0 / (0.3 * smoothstep(0.3, 1.0, uGround.x) + 0.01), 0.0, 1.0), dim = clamp(max(st.r * 0.8, low * 0.4) + min(0.35, length(sl) * 0.32) * (0.6 + 0.4 * dot(normalize(sl + 1e-5), vec2(0.6, 0.8))), 0.0, 1.0);
         diffuseColor.rgb *= mix(vec3(1.05), vec3(0.6, 0.69, 0.82), dim);`).replace('#include <normal_fragment_maps>', `
         sl += (1.0 - smoothstep(0.01, 0.06, e)) * (vec2(gNoise(g * 28.0), gNoise(g * 28.0 + 9.7)) - 0.5) * 0.16;
-        normal = normalize(mat3(viewMatrix) * vec3(-sl.x, 1.0, -sl.y));`).replace('#include <opaque_fragment>', `
+        normal = normalize(mat3(viewMatrix) * vec3(-sl.x, 1.0, -sl.y));`).replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gSnowGlow(diffuseColor.rgb, 1.0);').replace('#include <opaque_fragment>', `
         #include <opaque_fragment>
         { vec2 q = floor(g * 160.0); float s = gHash(q); vec3 v = normalize(cameraPosition - vSW); /* a few grains catch the light as the camera moves */
           if (s > 0.985 && fwidth(g.x) < 0.006) gl_FragColor.rgb += 0.5 * pow(max(0.0, sin(s * 4000.0 + dot(v, vec3(31.0, 17.0, 23.0)))), 24.0); }`);
@@ -288,7 +290,7 @@ export function makeGround({ scene, u, hideForMirror, hideForBase }) {
       m.onBeforeCompile = s => {
         Object.assign(s.uniforms, gu);
         s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vGW, vGN;').replace('#include <project_vertex>', '#include <project_vertex>\nvGW = (modelMatrix * vec4(transformed, 1.0)).xyz; vGN = transpose(inverse(mat3(modelMatrix))) * objectNormal;');
-        s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + CLOTH).replace('#include <roughnessmap_fragment>', SURFACE).replace('#include <normal_fragment_maps>', NORMAL).replace('#include <opaque_fragment>', SHEEN);
+        s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + CLOTH).replace('#include <roughnessmap_fragment>', SURFACE).replace('#include <normal_fragment_maps>', NORMAL).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance = max(totalEmissiveRadiance, gSnowGlow(diffuseColor.rgb, gSnow));').replace('#include <opaque_fragment>', SHEEN);
       };
       m.customProgramCacheKey = () => 'ground'; CLOTHS.add(m); return m;
     },

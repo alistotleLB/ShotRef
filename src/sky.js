@@ -68,7 +68,45 @@ void main() {
   gl_Position = p.xyww;
 }`;
 
-const SKY_FRAG = `
+/* the open sky in a direction, without its clouds and its sun: the dome paints it, and fog fades things into it (fogIntoSky).
+   By degrees above the horizon: a frame at eye level only reaches 15 to 18 degrees up, so the colours change quickly
+   (horizon to mid by 6, mid to top by 35) and that frame still reads light at the horizon, darker toward the top.
+   storm 1: the open sky is darker overhead, and the low sun burns a warm band along the horizon, strongest on its own side */
+const OPEN_SKY = `
+vec3 openSky(vec3 d, vec3 top, vec3 mid, vec3 hor, vec3 sunCol, vec3 sunDir, float storm) {
+  float el = degrees(asin(clamp(d.y, -1.0, 1.0)));
+  vec3 col = el < 6.0 ? mix(hor, mid, smoothstep(0.0, 6.0, el)) : mix(mid, top, smoothstep(6.0, 35.0, el));
+  if (storm > 0.5) {
+    float side = 0.35 + 0.65 * pow(max(dot(normalize(d.xz + vec2(1e-5)), normalize(sunDir.xz + vec2(1e-4))), 0.0), 2.0);
+    col *= mix(1.0, 0.62, smoothstep(4.0, 40.0, el));
+    col = mix(col, sunCol, side * 0.62 * (1.0 - smoothstep(0.0, 13.0, el)) * smoothstep(-2.0, 0.5, el));
+  }
+  return col;
+}`;
+
+/* fog fades a thing into the sky right behind it, not into one colour: with one (the horizon's), a tree against a darker or warmer sky stood out as a
+   pale cut-out (Ali, 2026-12-24). The clouds count by their mean colour; the sun's glow shines through, its disc does not. Below the horizon it goes on
+   as the horizon looks there, glow and all, or the ground would end in a line. FOG: plain objects on purpose. three.js copies its own kinds (Color, Vector3) for every material but keeps these, so
+   all materials share them; makeSkyDome fills them in. Call it once, before any material is drawn */
+const rgb0 = () => ({ r: 0, g: 0, b: 0 });
+const FOG = { fogTop: { value: rgb0() }, fogMid: { value: rgb0() }, fogHor: { value: rgb0() }, fogSun: { value: rgb0() }, fogCloud: { value: rgb0() }, fogSunDir: { value: { x: 0, y: 1, z: 0 } }, fogSky: { value: { x: 0, y: 0, z: 0 } } }; /* fogSky: how much of the sky the clouds hide, storm light, the sun's glow (less than 0: a moon's) */
+export function fogIntoSky(ShaderChunk, ShaderLib) {
+  const at = (k, a, b) => { if (!ShaderChunk[k].includes(a)) throw new Error('fog: ' + k + ' of three.js has changed'); ShaderChunk[k] = ShaderChunk[k].replace(a, b); };
+  at('fog_pars_vertex', 'varying float vFogDepth;', 'varying float vFogDepth; varying vec3 vFogDir;');
+  at('fog_vertex', 'vFogDepth = - mvPosition.z;', 'vFogDepth = - mvPosition.z; vFogDir = mvPosition.xyz * mat3( viewMatrix );');
+  at('fog_pars_fragment', 'varying float vFogDepth;', `varying float vFogDepth; varying vec3 vFogDir;
+uniform vec3 fogTop, fogMid, fogHor, fogSun, fogCloud, fogSunDir, fogSky;` + OPEN_SKY + `
+vec3 fogBehind() {
+  vec3 d = normalize(vFogDir), col = openSky(d, fogTop, fogMid, fogHor, fogSun, fogSunDir, fogSky.y);
+  float hid = fogSky.x * smoothstep(0.0, 0.07, d.y), sd = max(dot(d, fogSunDir), 0.0); col = mix(col, fogCloud, hid);
+  col += fogSun * (fogSky.z < 0.0 ? pow(sd, 160.0) * 0.18 * -fogSky.z : (pow(sd, 12.0) * 0.35 + pow(sd, 300.0) * 0.4) * fogSky.z) * (1.0 - hid * 0.9);
+  return linearToOutputTexel(vec4(col, 1.0)).rgb;
+}`);
+  at('fog_fragment', 'fogColor, fogFactor', 'fogBehind(), fogFactor');
+  for (const L of Object.values(ShaderLib)) if (L.uniforms && L.uniforms.fogColor) Object.assign(L.uniforms, FOG);
+}
+
+const SKY_FRAG = OPEN_SKY + `
 uniform vec3 uTop, uMid, uHor, uLit, uShade, uSunCol, uSunDir;
 uniform vec2 uWind, uDrift, uSeed;
 uniform float uCover, uSoft, uLook, uNight, uGlow;
@@ -95,18 +133,9 @@ float stormDensity(vec2 q, int n) { return clamp(density(q, n) * 0.5 + density(q
 
 void main() {
   vec3 d = normalize(vDir);
-  /* by degrees above the horizon: a frame at eye level only reaches 15 to 18 degrees up, so the colours change quickly
-     (horizon to mid by 6, mid to top by 35) and that frame still reads light at the horizon, darker toward the top */
-  float el = degrees(asin(clamp(d.y, -1.0, 1.0)));
-  vec3 col = el < 6.0 ? mix(uHor, uMid, smoothstep(0.0, 6.0, el)) : mix(uMid, uTop, smoothstep(6.0, 35.0, el));
   float alpha = 0.0, storm = uLook > 2.5 ? 1.0 : 0.0;
+  vec3 col = openSky(d, uTop, uMid, uHor, uSunCol, uSunDir, uNight < 0.5 && uCover > 0.0 ? storm : 0.0); /* (a clear sky stays clear, as the panel and the prompt say) */
   vec2 sunXZ = normalize(uSunDir.xz + vec2(1e-4));
-  if (storm > 0.5 && uNight < 0.5 && uCover > 0.0) {
-    /* storm light (only with some cloud: a clear sky stays clear, as the panel and the prompt say): the open sky is darker overhead, and the low sun burns a warm band along the horizon, strongest on its own side */
-    float side = 0.35 + 0.65 * pow(max(dot(normalize(d.xz + vec2(1e-5)), sunXZ), 0.0), 2.0);
-    col *= mix(1.0, 0.62, smoothstep(4.0, 40.0, el));
-    col = mix(col, uSunCol, side * 0.62 * (1.0 - smoothstep(0.0, 13.0, el)) * smoothstep(-2.0, 0.5, el));
-  }
   if (uCover > 0.0 && d.y > 0.0) {
     vec2 plane = d.xz / (d.y + 0.08) - uDrift;
     vec2 q = plane * 0.75 + uSeed;
@@ -163,6 +192,16 @@ export function makeSkyDome(THREE) {
   mesh.frustumCulled = false; mesh.renderOrder = -1; mesh.raycast = () => {}; mesh.name = 'skyDome';
   let clouds = cleanClouds(null), time = 0, speed = null;
   const drift = () => { const k = (speed ?? DRIFT_SPEED[clouds.drift] ?? 0) * time; u.uDrift.value.copy(u.uWind.value).multiplyScalar(k); };
+  /* what fog needs to know of the sky (fogIntoSky): the clouds' mean colour, worked out as the shader does with average clouds */
+  const mean = C(), copy = (to, c) => { to.r = c.r; to.g = c.g; to.b = c.b; };
+  const tellFog = () => {
+    const c = u.uCover.value, look = u.uLook.value, night = u.uNight.value > 0.5, storm = look === 3; let hid, thick;
+    if (look === 2) { hid = 0.92 * Math.min(1, c / 0.15) * (0.45 + 0.55 * c); thick = 0.35 + 0.22 * c; } else { hid = look === 1 ? c * 0.78 : c; thick = 0.4 * c * (look === 1 ? 0.5 : 1); }
+    mean.copy(u.uShade.value);
+    if (storm) { const sunny = C('#ffffff').lerp(u.uSunCol.value, night ? 0 : 0.82).multiplyScalar(night ? 0.45 : 1.08); mean.multiplyScalar(0.42).lerp(sunny, 0.18); } else mean.lerp(u.uLit.value, 0.62).lerp(u.uShade.value, thick * 0.55);
+    copy(FOG.fogTop.value, u.uTop.value); copy(FOG.fogMid.value, u.uMid.value); copy(FOG.fogHor.value, u.uHor.value); copy(FOG.fogSun.value, u.uSunCol.value); copy(FOG.fogCloud.value, mean);
+    const d = u.uSunDir.value, s = FOG.fogSunDir.value, k = FOG.fogSky.value; s.x = d.x; s.y = d.y; s.z = d.z; k.x = hid; k.y = storm && !night && c > 0 ? 1 : 0; k.z = u.uGlow.value * (night ? -1 : 1);
+  };
   return {
     mesh,
     uniforms: u,
@@ -191,6 +230,7 @@ export function makeSkyDome(THREE) {
         u.uCover.value = clouds.cover; u.uSoft.value = clouds.soft; u.uLook.value = LOOK_ID[clouds.look] || 0;
         drift();
       }
+      tellFog();
     },
     setTime(t) { time = Number.isFinite(t) ? t : 0; drift(); },
     get time() { return time; },

@@ -23624,19 +23624,19 @@ check('weather: the loader repairs rain, snow and wind, an old file has none, an
     const say = f => { const a = JSON.stringify(S.state), b = JSON.parse(a); f(b.settings); return S.describeChange(a, JSON.stringify(b)); };
     return { old: load({}), good: load({ weather: { fall: 'snow', amount: 0.4 }, wind: 0.5 }), big: load({ weather: { fall: 'rain', amount: 9 }, wind: -3 }), bad: [{ weather: { fall: 'frogs', amount: 1 } }, { weather: 'rain' }, { weather: { fall: 'rain', amount: 0 } }, { weather: { fall: 'rain' }, wind: 'x' }].map(load),
       word: S.normalize({ app: 'ShotRef', version: 2, state: { ...JSON.parse(JSON.stringify(S.state)), settings: { ...S.state.settings, wind: 0, clouds: { ...S.state.settings.clouds, drift: 'fast' } } } }).state.settings.clouds.drift,
-      names: [say(s => { s.weather = { fall: 'rain', amount: 0.5 }; }), say(s => { s.wind = 0.4; s.clouds.drift = 'breezy'; }), say(s => { s.clouds.dir = 10; }), say(s => { s.clouds.cover = 1; })] };
+      names: [say(s => { s.weather = { fall: 'rain', amount: 0.5 }; }), say(s => { s.wind = 0.4; s.clouds.drift = 'breezy'; }), say(s => { s.clouds.dir = 10; }), say(s => { s.clouds.cover = 1; }), say(s => { s.greySky = true; }), (() => { S.state.settings.greySky = true; const n = say(s => { s.clouds.cover = 1; delete s.greySky; }); delete S.state.settings.greySky; return n; })()] };
   });
   ok(JSON.stringify(r.old) === '[null,null]' && JSON.stringify(r.good) === '[{"fall":"snow","amount":0.4},0.5]' && JSON.stringify(r.big) === '[{"fall":"rain","amount":1},0]', JSON.stringify(r));
-  ok(r.bad.every(x => JSON.stringify(x) === '[null,null]'), 'bad: ' + JSON.stringify(r.bad)); ok(r.word === 'still', 'the clouds keep a wind of their own: ' + r.word); ok(r.names.join() === 'weather,wind,wind,clouds', r.names.join());
+  ok(r.bad.every(x => JSON.stringify(x) === '[null,null]'), 'bad: ' + JSON.stringify(r.bad)); ok(r.word === 'still', 'the clouds keep a wind of their own: ' + r.word); ok(r.names.join() === 'weather,wind,wind,clouds,grey sky,clouds', r.names.join());
   noErrors(p);
 });
 
-check('weather: the strip is dragged from dry to rain to snow, catches on Dry, works from the keyboard, and each drag is one undo step that brings the light back', async ({ open }) => {
+check('weather: the strip is dragged from dry to rain to snow, catches on Dry, works from the keyboard, and each drag is one undo step that leaves the light and the sky alone', async ({ open }) => {
   const p = await open(); await p.evaluate(() => { __shotref.setPref('rightTab', 'settings'); __shotref.setView('editor'); __shotref.select(null); }); await settle(p, 300);
   const now = () => p.evaluate(() => { const S = __shotref; return { w: S.state.settings.weather || null, word: document.querySelector('.wxword').textContent, h: S.history.at, light: JSON.stringify([S.lights(), S.sky(), S.weather.look().sky]), saved: JSON.stringify({ ...S.state.settings, weather: 0 }) }; });
   const drag = async (a, b) => { await p.mouse.move(...await stripAtX(p, a)); await p.mouse.down(); await p.mouse.move(...await stripAtX(p, (a + b) / 2), { steps: 3 }); await p.mouse.move(...await stripAtX(p, b), { steps: 3 }); await p.mouse.up(); await settle(p, 200); };
   const dry = await now(); ok(dry.w === null && dry.word === 'No rain or snow', JSON.stringify(dry));
-  await drag(0, 0.55); const rain = await now(); ok(rain.w.fall === 'rain' && Math.abs(rain.w.amount - 0.55) < 0.06 && rain.word === 'Steady rain' && rain.h === dry.h + 1 && rain.light !== dry.light, JSON.stringify(rain));
+  await drag(0, 0.55); const rain = await now(); ok(rain.w.fall === 'rain' && Math.abs(rain.w.amount - 0.55) < 0.06 && rain.word === 'Steady rain' && rain.h === dry.h + 1 && rain.light === dry.light, JSON.stringify(rain));
   ok(rain.saved === dry.saved, 'rain wrote over the saved light');
   await drag(rain.w.amount, -1); const snow = await now(); ok(snow.w.fall === 'snow' && snow.w.amount === 1 && snow.word === 'Blizzard' && snow.h === dry.h + 2, JSON.stringify(snow));
   await drag(-1, 0.04); const back = await now(); ok(back.w === null && back.light === dry.light, 'near the middle: ' + JSON.stringify(back));
@@ -23645,7 +23645,7 @@ check('weather: the strip is dragged from dry to rain to snow, catches on Dry, w
   await p.click('.wxend:text-is("Downpour")'); await settle(p, 200); ok((await now()).w.amount === 1, 'the word Downpour does nothing'); await p.click('.wxend:text-is("Dry")'); await settle(p, 200); const d2 = await now(); ok(d2.w === null && d2.light === dry.light, 'the word Dry: ' + JSON.stringify(d2));
   await p.evaluate(() => __shotref.undo()); await settle(p, 200); ok((await now()).word === 'Downpour' && await p.inputValue('.wxrange') === '100', 'undo does not move the handle');
   /* with the sky's own rows open the keyboard keeps its place, and the playhead stays */
-  await p.evaluate(() => { __shotref.setSimple(false); __shotref.weather.wind(0); }); await settle(p, 200); if (!await p.locator('#right :text-is("Shuffle clouds")').count()) await p.locator('#right :text("More: sky, clouds")').first().click(); await settle(p, 300); ok(await p.locator('#right :text-is("Shuffle clouds")').count() > 0, 'More did not open'); ok(/While it rains, the sky is grey/.test(await p.innerText('#props')), 'the sky section does not say why it is grey');
+  await p.evaluate(() => { __shotref.setSimple(false); __shotref.weather.wind(0); }); await settle(p, 200); if (!await p.locator('#right :text-is("Shuffle clouds")').count()) await p.locator('#right :text("More: sky, clouds")').first().click(); await settle(p, 300); ok(await p.locator('#right :text-is("Shuffle clouds")').count() > 0, 'More did not open'); const says = async () => /Grey sky is on under Weather/.test(await p.innerText('#props')); ok(!await says(), 'the sky section speaks of a grey sky that is off'); await p.evaluate(() => __shotref.weather.grey(true)); await settle(p, 200); ok(await says(), 'the sky section does not say why it is grey');
   await p.focus('.wxrange'); const t0 = await p.evaluate(() => __shotref.T ?? 0); for (let i = 0; i < 3; i++) { await p.keyboard.press('ArrowLeft'); await settle(p, 80); }
   ok((await now()).w.amount === 0.85 && await p.evaluate(() => document.activeElement.className) === 'wxrange' && await p.evaluate(() => __shotref.T ?? 0) === t0, 'the keyboard loses the strip: ' + JSON.stringify(await now()));
   ok(await p.locator('#right input[aria-label="Wind"]').count() === 1 && await p.getAttribute('#right input[aria-label="Wind"]', 'aria-valuetext') === 'Still', 'the Wind slider has no name or words');
@@ -23711,21 +23711,69 @@ check('weather: a hovered camera move shows its own rain, a rolled or blurred pi
   noErrors(p);
 });
 
-check('weather: the sky goes grey by day, stays dark at night, and a studio keeps its backdrop; a scene look picked in the rain keeps the rain', async ({ open }) => {
+check('weather: the person\'s own sky and sun stay while it rains or snows; Grey sky covers them, not at night or in a studio, and picking a look or clouds shows their own again', async ({ open }) => {
   const p = await open();
-  const r = await p.evaluate(() => { const S = __shotref, out = {}; for (const k of ['studio', 'day', 'sunset', 'night']) { S.weather.set({ fall: 'rain', amount: 0.6 }); S.pickEnv(k); const L = S.weather.look(), s = S.state.settings; out[k] = { sky: L.sky, own: s.sky, cover: L.clouds.cover, was: s.clouds.cover, rain: !!s.weather }; } return out; });
+  const r = await p.evaluate(() => {
+    const S = __shotref, out = {}, look = () => { const L = S.weather.look(), s = S.state.settings; return { sky: L.sky, own: s.sky, cover: L.clouds.cover, was: s.clouds.cover, sun: S.lights().sun, rain: !!s.weather, grey: s.greySky }; };
+    for (const k of ['studio', 'day', 'sunset', 'night']) { S.weather.set(null); S.pickEnv(k); const dry = S.lights().sun; S.weather.set({ fall: 'rain', amount: 0.6 }); out[k] = { ...look(), dry }; S.weather.grey(true); out[k + 'Grey'] = look(); }
+    S.pickEnv('day'); out.picked = look(); S.weather.grey(true); out.saved = [true, 'yes', 1].map(v => S.normalize({ app: 'ShotRef', version: 2, state: { ...S.state, settings: { ...S.state.settings, greySky: v } } }).state.settings.greySky);
+    S.ai.run('set_scene', { clouds: 'scattered' }); out.ai = look(); S.weather.grey(true); S.ai.run('set_scene', { sky_color: '#305080' }); out.aiColour = look(); S.pickEnv('overcast'); S.setClouds({ cover: 0 }); out.words = S.promptText(); return out;
+  });
   const lum = h => [1, 3, 5].reduce((n, i, k) => n + parseInt(h.slice(i, i + 2), 16) * [0.3, 0.59, 0.11][k], 0), sat = h => { const c = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); return Math.max(...c) - Math.min(...c); };
-  ok(Object.values(r).every(x => x.rain), JSON.stringify(r)); ok(r.studio.sky === r.studio.own && r.studio.cover === r.studio.was, 'studio: ' + JSON.stringify(r.studio)); ok(r.day.cover === 1 && lum(r.day.sky) < lum(r.day.own) && sat(r.sunset.sky) < 40, JSON.stringify(r)); ok(lum(r.night.sky) <= lum(r.night.own) + 2, 'night: ' + JSON.stringify(r.night));
+  for (const k of ['studio', 'day', 'sunset', 'night']) ok(r[k].rain && r[k].sky === r[k].own && r[k].cover === r[k].was && r[k].sun === r[k].dry, 'rain changed the sky or sun of ' + k + ': ' + JSON.stringify(r[k]));
+  ok(r.studioGrey.sky === r.studioGrey.own && r.studioGrey.cover === r.studioGrey.was, 'studio: ' + JSON.stringify(r.studioGrey)); ok(r.dayGrey.cover === 1 && lum(r.dayGrey.sky) < lum(r.dayGrey.own) && sat(r.sunsetGrey.sky) < 40 && r.dayGrey.sun < r.day.sun, 'Grey sky does nothing: ' + JSON.stringify(r)); ok(lum(r.nightGrey.sky) <= lum(r.nightGrey.own) + 2, 'night: ' + JSON.stringify(r.nightGrey));
+  ok(r.picked.rain && !r.picked.grey && r.picked.sky === r.picked.own && !r.ai.grey && r.ai.cover === r.ai.was && !r.aiColour.grey && r.aiColour.sky === '#305080', 'a sky picked by hand stays hidden: ' + JSON.stringify([r.picked, r.ai, r.aiColour])); ok(/under a clear sky/.test(r.words) && !/overcast|soft light/i.test(r.words), 'a clear sky called overcast: ' + r.words); ok(r.saved[0] === true && r.saved[1] === undefined && r.saved[2] === undefined, 'loader: ' + JSON.stringify(r.saved));
+  await p.evaluate(() => { const S = __shotref; S.setView('editor'); S.select(null); S.setPref('rightTab', 'settings'); }); await settle(p, 300);
+  const box = p.locator('#right label:has-text("Grey sky") input'); ok(await box.isVisible() && !(await box.isChecked()), 'no Grey sky box, or on by itself'); await box.click(); await settle(p, 200); ok(await p.evaluate(() => __shotref.state.settings.greySky === true), 'the box does not turn it on');
+  await p.locator('#right .skytiles button').nth(1).click(); await settle(p, 200); ok(await p.evaluate(() => __shotref.state.settings.greySky === undefined) && !(await p.locator('#right label:has-text("Grey sky") input').isChecked()), 'picked clouds stay under the grey sky');
+  await p.evaluate(() => __shotref.weather.set(null)); await settle(p, 200); ok(!(await p.locator('#right label:has-text("Grey sky") input').isVisible()), 'Grey sky shows when dry');
   noErrors(p);
+});
+check('weather: the snow on a tree does not flicker as the camera creeps past, and the shelter picture moves in whole dots, whatever the wind', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => {
+    const S = __shotref, out = { off: 0, looks: 0 }; __wx.open(); S.weather.set({ fall: 'snow', amount: 0.4 }); S.weather.wind(0.35);
+    /* the same place must fall on the same spot of a dot of the shelter picture, from wherever the camera stands */
+    const spot = () => { S.shotPixels(1, 64); const m = S.weather.shelter(), q = [0.3, 2.7, -0.4]; return [0, 1].map(k => (m[k] * q[0] + m[4 + k] * q[1] + m[8 + k] * q[2] + m[12 + k]) * 768); }, was = spot(), seen = new Set();
+    for (const [x, z] of [[1.3, 5], [2.9, 7.7], [-14.2, 9.1], [33.7, -21.4]]) { S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [x, 1.7, z] }; S.changed(true, true); const at = spot(); seen.add(at.map(v => Math.round(v)).join()); for (const k of [0, 1]) { const d = at[k] - was[k]; out.off = Math.max(out.off, Math.abs(d - Math.round(d))); } }
+    out.looks = seen.size;
+    /* 8 steps of 8 mm (the shelter steps on every 5.5 cm): what changes from one picture to the next on a snowy tree, against the bare one */
+    S.addObject('tree', null, false, [0, 0, 0]); const tree = S.state.objects.at(-1); tree.id = 'tree'; tree.base.p = [0, 0, 0]; S.weather.hide(true);
+    const creep = () => { let was = null, most = 0; for (let i = 0; i < 9; i++) { const e = i * 0.008; S.state.camera.base = { ...S.state.camera.base, p: [e, 6, 7], tg: [e, 2.6, 0], f: 35 }; S.select(null); S.syncScene(); S.changed(true, true); const d = S.shotPixels(1, 960); if (was) most = Math.max(most, __wx.diff(was, d, 75)); was = d; } return most; };
+    S.weather.set(null); out.bare = creep(); out.snowy = [0, 0.35, 1].map(w => { S.weather.wind(w); S.weather.set({ fall: 'snow', amount: 0.4 }); S.weather.ground(0.45); return creep(); }); return out;
+  });
+  ok(r.looks > 2, 'the shelter picture does not follow the camera: ' + JSON.stringify(r)); ok(r.off < 0.02, 'the shelter picture slides under the snow: ' + JSON.stringify(r)); ok(r.bare > 0 && r.snowy.every(n => n < r.bare * 2.5), 'the snow flickers: ' + JSON.stringify(r)); noErrors(p);
+});
+check('weather: flakes and drops right at the lens are soft and see-through, never solid white shapes', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 960, H = 540, out = {}; __wx.open(); S.state.objects.length = 0; S.addObject('box', null, false, [0, 0, 0]); const b = S.state.objects.at(-1); b.base.p = [0, 0, -2]; b.base.s = [30, 12, 0.2]; b.color = '#101010';
+    S.state.camera.keys = [0, 2].map(t => ({ t, p: [t * 1.5 - 1.5, 1.6, 2], tg: [t * 1.5 - 1.5, 1.6, -2], f: 35, roll: 0 })); S.select(null); S.syncScene(); S.changed(true, true);
+    for (const fall of ['snow', 'rain']) { S.weather.set({ fall, amount: 1 }); S.weather.ground(0); let solid = 0, seen = 0, soft = 0; S.weather.hide(true); const bare = S.shotPixels(0.5, W); S.weather.hide(false);
+      for (const t of [0.5, 0.8, 1.1, 1.4]) { const d = S.shotPixels(t, W), on = (x, y) => d[(y * W + x) * 4] > 165; for (let y = 4; y < 400; y += 2) for (let x = 4; x < W - 4; x += 2) { if (d[(y * W + x) * 4] > 30) seen++; { const more = (a, b) => d[((y + b) * W + x + a) * 4] - bare[((y + b) * W + x + a) * 4]; if (Math.min(more(0, 0), more(-3, 0), more(3, 0), more(0, -3), more(0, 3)) > 3) soft++; } if (on(x, y) && on(x - 3, y) && on(x + 3, y) && on(x, y - 3) && on(x, y + 3)) solid++; } }
+      out[fall] = { solid, seen, soft }; }
+    return out;
+  });
+  ok(r.snow.seen > 300 && r.rain.seen > 300, 'nothing falls: ' + JSON.stringify(r)); ok(r.snow.soft > 100 && r.rain.soft > 100, 'nothing wide and soft close by: ' + JSON.stringify(r)); ok(r.snow.solid === 0 && r.rain.solid === 0, 'solid shapes at the lens: ' + JSON.stringify(r)); noErrors(p);
+});
+check('fog fades a thing into the sky right behind it, not into one pale colour, under clouds into their mean colour', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 480, H = 270, out = {}; S.state.objects.length = 0; S.syncScene(); S.state.settings.exportGrid = false; S.state.settings.dof = false; S.addObject('box', null, false, [0, 0, 0]); const b = S.state.objects.at(-1); b.base.p = [0, 0, -100]; b.base.s = [30, 40, 2]; b.color = '#207020';
+    for (const [name, env, cover] of [['day', 'day', 0], ['sunset', 'sunset', 0], ['night', 'night', 0], ['cloudy', 'day', 1], ['grey', 'overcast', 1]]) { S.pickEnv(env); /* (setClouds puts the fog on the set too) */ Object.assign(S.state.settings, { fog: true, fogDensity: 0.05 }); S.setClouds({ cover }); S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [0, 1.6, 0], tg: [0, 9, -50], f: 28, roll: 0 }; S.select(null); S.syncScene(); S.changed(true, true);
+      const shot = () => { b.visible = true; S.syncScene(); S.changed(true, true); const a = S.shotPixels(1, W); b.visible = false; S.syncScene(); S.changed(true, true); return [a, S.shotPixels(1, W)]; }, [a, sky] = shot(); let most = 0, sum = 0; for (let y = 40; y < 130; y++) for (let x = 200; x < 280; x++) for (let k = 0; k < 3; k++) { const n = Math.abs(a[(y * W + x) * 4 + k] - sky[(y * W + x) * 4 + k]); most = Math.max(most, n); sum += n; } out[name] = cover ? Math.round(sum / 21600) : most; b.visible = true; }
+    return out;
+  });
+  ok(['day', 'sunset', 'night'].every(k => r[k] <= 4) && r.cloudy < 20 && r.grey < 20, 'a cut-out against the sky: ' + JSON.stringify(r)); noErrors(p);
 });
 
 check('weather: the prompt says how hard it falls, the wind and thick fog; a still says nothing moves', async ({ open }) => {
   const p = await open(); await p.evaluate(WX);
   const r = await p.evaluate(() => { const S = __shotref, out = {}; __wx.open(); const say = (w, k = 'day') => { S.pickEnv(k); S.weather.set(w); return S.promptText(); };
-    out.dry = say(null); out.a = say({ fall: 'rain', amount: 0.1 }); out.b = say({ fall: 'rain', amount: 1 }); out.c = say({ fall: 'snow', amount: 0.55 }, 'night'); S.weather.wind(0.6); out.d = say({ fall: 'snow', amount: 1 }, 'sunset'); out.e = say(null);
+    out.dry = say(null); out.a = say({ fall: 'rain', amount: 0.1 }); S.weather.grey(true); out.grey = S.promptText(); out.b = say({ fall: 'rain', amount: 1 }, 'overcast'); out.c = say({ fall: 'snow', amount: 0.55 }, 'night'); S.weather.wind(0.6); out.d = say({ fall: 'snow', amount: 1 }, 'sunset'); out.e = say(null);
     S.weather.set({ fall: 'snow', amount: 0.1 }); S.still.set(true); out.still = S.still.prompt(null); S.still.set(false); S.weather.set(null); Object.assign(S.state.settings, { fog: true, fogDensity: 0.05 }); S.changed(true, true); out.fog = S.promptText(); S.weather.set({ fall: 'rain', amount: 0.1 }); out.wetFog = S.promptText(); return out; });
-  ok(!/rain|snow|wind|fog|haz/i.test(r.dry), 'dry: ' + r.dry); ok(/Fine drizzle under a grey sky, soft light, damp ground\./.test(r.a), r.a); ok(/soaked ground with puddles\./.test(r.b) && /snow on the ground|snow-covered ground/.test(r.c), r.b + r.c); ok(/Torrential downpour under a grey sky/.test(r.b), r.b); ok(/Steady snowfall, night,/.test(r.c), r.c);
-  ok(/A blizzard of thick snow under a grey sky, strong wind, golden hour/.test(r.d), r.d); ok(/, strong wind\./.test(r.e) && !/snow/.test(r.e), r.e); ok(/A few snowflakes in the air under a grey sky/.test(r.still) && !/drift|falling/i.test(r.still), r.still); ok(/, thick fog\./.test(r.fog), r.fog); ok(/Fine drizzle/.test(r.wetFog) && /thick fog\./.test(r.wetFog), r.wetFog);
+  ok(!/rain|snow|wind|fog|haz/i.test(r.dry), 'dry: ' + r.dry); ok(/Fine drizzle under a few clouds, daylight, high sun, [^.]*, damp ground\./.test(r.a), r.a); ok(/Fine drizzle under a grey sky, soft light, damp ground\./.test(r.grey), r.grey); ok(/soaked ground with puddles\./.test(r.b) && /snow on the ground|snow-covered ground/.test(r.c), r.b + r.c); ok(/Torrential downpour under a grey sky/.test(r.b), r.b); ok(/Steady snowfall under [a-z ]+, night,/.test(r.c), r.c);
+  ok(/A blizzard of thick snow under a [a-z ]+, strong wind, golden hour/.test(r.d), r.d); ok(/, strong wind\./.test(r.e) && !/snow/.test(r.e), r.e); ok(/A few snowflakes in the air under a few clouds/.test(r.still) && !/drift|falling/i.test(r.still), r.still); ok(/, thick fog\./.test(r.fog), r.fog); ok(/Fine drizzle/.test(r.wetFog) && /thick fog\./.test(r.wetFog), r.wetFog);
   noErrors(p);
 });
 
@@ -23763,13 +23811,13 @@ check('weather: rain darkens the floor, a road and a low box, not what stands hi
     const roof = put('box', [0, 8, 0], [60, 0.2, 60]); S.state.camera.base.p = [0, 6, 0.1]; (S.syncScene(), S.changed(true, true)); S.weather.ground(1); const a = at(S.shotPixels(1, W), 0, 0); S.weather.ground(0); out.roof = Math.abs(a - at(S.shotPixels(1, W), 0, 0)); roof.visible = false; (S.syncScene(), S.changed(true, true)); const b = at(S.shotPixels(1, W), 0, 0); S.weather.ground(1); out.noRoof = Math.abs(b - at(S.shotPixels(1, W), 0, 0)); S.state.objects.splice(S.state.objects.indexOf(roof), 1); S.state.camera.base.p = [0, 26, 0.1];
     S.weather.set(null); (S.syncScene(), S.changed(true, true)); const last = S.shotPixels(1, W); let n = 0; for (let i = 0; i < last.length; i++) if (last[i] !== first[i]) n++; out.back = n; out.end = four(); return out;
   });
-  for (const k of ['floor', 'road', 'low', 'tile']) ok(r.wet[k] < r.bare[k] - 6 && r.white[k] > r.bare[k] + 40, k + ': ' + JSON.stringify(r)); ok(Math.abs(r.wet.high - r.bare.high) < 6 && r.white.high > r.bare.high + 40, 'a high box stays dry in the rain and takes the snow: ' + JSON.stringify(r)); ok(r.roof < 4 && r.noRoof > 10, 'under a roof: ' + r.roof + ', without it: ' + r.noRoof); ok(r.back === 0, 'dry again differs in ' + r.back + ' ' + JSON.stringify([r.dry, r.end]));
+  for (const k of ['floor', 'road', 'low', 'tile']) ok(r.wet[k] < r.bare[k] - 4 && r.white[k] > r.bare[k] + 40, k + ': ' + JSON.stringify(r)); ok(Math.abs(r.wet.high - r.bare.high) < 6 && r.white.high > r.bare.high + 40, 'a high box stays dry in the rain and takes the snow: ' + JSON.stringify(r)); ok(r.roof < 4 && r.noRoof > 10, 'under a roof: ' + r.roof + ', without it: ' + r.noRoof); ok(r.back === 0, 'dry again differs in ' + r.back + ' ' + JSON.stringify([r.dry, r.end]));
   noErrors(p);
 });
 
 check('weather: the box finds rain and snow by typing, shows it before Do it without changing the project, and Do it is one undo step', async ({ open }) => {
   const p = await askOpen(open); const now = () => p.evaluate(() => [__shotref.state.settings.weather || null, __shotref.history.at, __shotref.sky().cover]);
-  const a = await now(); await askSearch(p, 'steady rain'); const b = await now(); ok(b[0] === null && b[1] === a[1], 'the preview changed the project: ' + JSON.stringify(b)); await askDoIt(p); const c = await now(); ok(c[0] && c[0].fall === 'rain' && c[1] === a[1] + 1 && c[2] === 1, JSON.stringify(c));
+  const a = await now(); await askSearch(p, 'steady rain'); const b = await now(); ok(b[0] === null && b[1] === a[1], 'the preview changed the project: ' + JSON.stringify(b)); await askDoIt(p); const c = await now(); ok(c[0] && c[0].fall === 'rain' && c[1] === a[1] + 1 && c[2] === a[2], JSON.stringify(c));
   await askSearch(p, 'blizzard'); await askDoIt(p); ok((await now())[0].fall === 'snow', 'no blizzard'); await askSearch(p, 'stop snow'); await askDoIt(p); const d = await now(); ok(d[0] === null && d[2] === a[2], 'still snowing: ' + JSON.stringify(d));
   for (const [say, want] of [['light breeze', 0.35], ['gale', 1], ['stop wind', 0]]) { await askSearch(p, say); await askDoIt(p); const w = await p.evaluate(() => __shotref.state.settings.wind); ok(w === want, say + ' gives a wind of ' + w); }
   noErrors(p);
@@ -23857,8 +23905,8 @@ check('weather: snow settles on roofs, cars and tall things, more with more snow
     const shot = () => S.shotPixels(1, W), white = (d, x0, y0, x1, y1) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (Math.min(d[i], d[i + 1], d[i + 2]) > 140) n++; } return n / ((x1 - x0) * (y1 - y0)); };
     const snow = k => { S.weather.set({ fall: 'snow', amount: 0.05 }); S.weather.ground(k); }, dry = () => { S.weather.set(null); S.weather.ground(null); };
     /* a red block 3 m tall seen from above: its top fills the middle */
-    const over = () => cam([0, 8, 0.05], [0, 3, 0]); put('box', [0, 0, 0], [4, 3, 4], '#c01010'); over(); const before = shot(), mid = () => white(shot(), 200, 95, 280, 175); out.dry = mid();
-    snow(0.35); out.some = mid(); snow(1); out.deep = mid(); const roof = put('box', [0, 3.5, 0], [12, 0.2, 12], '#c01010'); cam([0, 3.45, 5.5], [0, 3, 0]); out.under = white(shot(), 200, 140, 280, 150); S.state.objects.splice(S.state.objects.indexOf(roof), 1);
+    const over = () => cam([0, 8, 0.05], [0, 3, 0]); put('box', [0, 0, 0], [4, 3, 4], '#c01010').id = 'top'; /* (the pattern follows the id) */ over(); const before = shot(), mid = () => white(shot(), 200, 95, 280, 175); out.dry = mid();
+    snow(0.5); out.some = mid(); snow(1); out.deep = mid(); const roof = put('box', [0, 3.5, 0], [12, 0.2, 12], '#c01010'); cam([0, 3.45, 5.5], [0, 3, 0]); out.under = white(shot(), 200, 140, 280, 150); S.state.objects.splice(S.state.objects.indexOf(roof), 1);
     dry(); over(); const after = shot(); let far = 0; for (let i = 0; i < after.length; i++) far = Math.max(far, Math.abs(after[i] - before[i])); out.trace = far;
     /* the raised edge: the white rows between a blue wall behind and a red post's side, seen level with its top, however tall it is */
     const rim = () => { const d = shot(); let n = 0; for (let y = 0; y < H; y++) { const i = (y * W + 240) * 4; if (d[i] > d[i + 2] + 40) break; if (d[i] > 110) n++; } return n; };

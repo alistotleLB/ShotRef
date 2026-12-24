@@ -7,8 +7,8 @@ import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX, ROAD_MIN, ROAD_MAX, ROAD_LEN } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
-import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
-import { cleanWeather, cleanWind, driftOfWind, cloudSpeed, fallParams, fromStrip, stripAt, treeLean, weatherLook, weatherOf, weatherPhrase, weatherWord, windOf, windOfDrift, windPhrase, windSet, windWord, cleanGround, groundOf, groundPhrase, groundSet, groundWord } from './weather.js';
+import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, fogIntoSky, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
+import { cleanWeather, cleanWind, driftOfWind, cloudSpeed, fallParams, fromStrip, stripAt, treeLean, weatherLook, weatherOf, weatherPhrase, weatherWord, windOf, windOfDrift, windPhrase, windSet, windWord, cleanGround, groundOf, groundPhrase, groundSet, groundWord, greyOver } from './weather.js';
 import { makeWeather } from './weather-draw.js';
 import { LOW as WX_LOW } from './weather-ground.js';
 import { DOORS, FIGURES } from './weather-caps.js';
@@ -310,7 +310,7 @@ const ENV = {
 /* a preset's own fields without its cloud look: that is merged into settings.clouds (setEnv) so drift, direction and seed stay */
 const envFields = ({ clouds, ...rest }) => rest;
 /* put a preset into the settings (no redraw): its light and colours, plus cover and look for the clouds */
-function setEnv(s, k) { const e = ENV[k]; Object.assign(s, envFields(e), { env: k }); s.clouds = cleanClouds({ ...s.clouds, ...e.clouds }); }
+function setEnv(s, k) { const e = ENV[k]; Object.assign(s, envFields(e), { env: k }); delete s.greySky; /* (a sky picked by hand is the one that shows) */ s.clouds = cleanClouds({ ...s.clouds, ...e.clouds }); }
 function pickEnv(k) { setEnv(state.settings, k); applyEnv(); changed(true, true); }
 const DEFAULT_SETTINGS = {
   duration: 5, fps: 24, aspect: '16:9', size: 1920, interp: 'smooth', loop: true,
@@ -1204,6 +1204,7 @@ function onTabMessage(e) {
 
 /* ============================== three.js setup ============================== */
 const canvas = $('#c');
+fogIntoSky(THREE.ShaderChunk, THREE.ShaderLib);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 /* after a graphics reset three.js rebuilds its GPU state; nothing else asks for a frame, so ask here (K1) */
@@ -1288,11 +1289,11 @@ scene.add(skyDome.mesh);
 /* the dome or the flat gradient behind the scene */
 function showDome(on) { skyDome.mesh.visible = on; scene.background = on ? null : skyTex && skyTex.tex; }
 function applyEnv() {
-  const s = weatherLook(state.settings), L = cloudLight(s); /* rain or snow greys the sky, then cloud cover softens the light, both on top of the saved values */
+  const s = weatherLook(state.settings), L = cloudLight(s); /* what falls makes haze (and a grey sky, if asked), then cloud cover softens the light, all on top of the saved values */
   if (skyTex) skyTex.tex.dispose();
   skyTex = skyTexture(s.sky); /* still the fog colour (its horizon), and the top view's background */
   placeSun();
-  skyDome.update({ sky: s.sky, clouds: s.clouds, speed: cloudSpeed(s), dull: weatherOf(s) && s.env !== 'studio' ? 1 : 0, sunDir: _sunDir, sunColor: s.sunColor, night: s.env === 'night', glow: s.env !== 'studio' });
+  skyDome.update({ sky: s.sky, clouds: s.clouds, speed: cloudSpeed(s), dull: greyOver(state.settings) ? 1 : 0, sunDir: _sunDir, sunColor: s.sunColor, night: s.env === 'night', glow: s.env !== 'studio' });
   showDome(view !== 'top');
   scene.fog = s.fog ? new THREE.FogExp2(skyTex.horizon, s.fogDensity) : null;
   hemi.color.set(s.sky).lerp(new THREE.Color('#ffffff'), 0.35); hemi.groundColor.set(s.groundColor); hemi.intensity = L.ambInt;
@@ -1302,7 +1303,7 @@ function applyEnv() {
   placeLamps();
   sun.color.set(s.sunColor); sun.intensity = L.sunInt;
   sun.castShadow = s.shadows !== false; sun.shadow.radius = 1 + L.shadowSoft * 6; /* softness 0..1 */
-  ground.material.color.set(s.groundColor); ground.visible = s.groundOn; wx.ground(groundOf(s), skyTex.horizon, s.env === 'night');
+  ground.material.color.set(s.groundColor); ground.visible = s.groundOn; wx.ground(groundOf(s), skyTex.horizon, s.env === 'night', L.ambInt + L.sunInt * Math.max(0, Math.sin(s.sunEl * D2R)));
   grid.visible = s.gridOn;
 }
 
@@ -1386,10 +1387,11 @@ function filmedAt(t) {
     prepRenderCam(t); return { view: renderCam.matrixWorld.clone().invert(), proj: renderCam.projectionMatrix.clone() };
   } finally { camState = cs; shotCam.copy(sp); shotCam.up.copy(up); renderCam.copy(keep); renderCam.updateMatrixWorld(true); }
 }
+const wxLens = () => { const L = lensNow(1, 1); return { k: L.k, S: L.S }; };
 function wxPrep(rd, still = false) { /* still: a hover preview, whose camera is not the shot's own */
   const style = state.settings.style, P = style === 'shaded' ? fallParams(state.settings) : null; if (!P) return;
   const t = posedT, cut = cutTimes().filter(c => c <= t + 1e-9).pop() || 0, t0 = Math.max(0, cut, t - P.shutter); /* never smeared across a cut */
-  wxLeaning(() => wx.prep(rd, renderCam, t, P, { was: still || pilotActive || aiPreview || t0 >= t ? null : filmedAt(t0), fog: plateActive(style) ? null : scene.fog, key: [t, stateNo(), editRev, state.shotId, views.size, modelReady.size].join(), ...wxLand(true) }));
+  wxLeaning(() => wx.prep(rd, renderCam, t, P, { was: still || pilotActive || aiPreview || t0 >= t ? null : filmedAt(t0), fog: plateActive(style) ? null : scene.fog, lens: !still && dofActive() ? wxLens() : null, key: [t, stateNo(), editRev, state.shotId, views.size, modelReady.size].join(), ...wxLand(true) }));
   wxReady = true; wxRd = rd;
 }
 /* where everyone steps and every wheel rolls over the whole shot, for splashes, spray, footprints and tyre tracks (weather-ground.js): each landing of
@@ -1530,7 +1532,7 @@ function lensViews(r, t, w, hh, still, fps) {
       finally { renderCam.position.copy(P); renderCam.updateMatrixWorld(true); renderCam.updateProjectionMatrix(); }
       dofKit.post(r, w, hh, L, dofPassOpts(style, { scale: fillScale(n), weight: 1 / n }));
     }
-  } finally { r.shadowMap.autoUpdate = keepAuto; r.setRenderTarget(null); wx.lens(0, 0, 1); }
+  } finally { r.shadowMap.autoUpdate = keepAuto; r.setRenderTarget(null); wx.lens(); }
   dofKit.accEnd(r, w, hh);
   lensLast = n;
 }
@@ -5856,6 +5858,7 @@ function paintStrip() {
 }
 function setWeather(w, commit = true) { const s = state.settings; if (w) s.weather = w; else delete s.weather; applyEnv(); changed(commit); }
 function setWind(v, commit = true) { const s = state.settings; s.wind = cleanWind(v); s.clouds = cleanClouds({ ...s.clouds, drift: driftOfWind(s.wind) }); applyEnv(); changed(commit); }
+function setGreySky(on) { const s = state.settings; if (on) s.greySky = true; else delete s.greySky; applyEnv(); changed(true); }
 function setWetGround(v, commit = true) { const s = state.settings; if (v == null) delete s.wetGround; else s.wetGround = cleanGround(v); applyEnv(); changed(commit); }
 function weatherSection() {
   const S = () => state.settings; /* read afresh each time: an undo or a refused assistant call puts another object there */
@@ -5878,10 +5881,14 @@ function weatherSection() {
   const gRow = slider('Ground', () => (groundOf(S()) || { k: 0 }).k, (v, c) => setWetGround(v, c), { min: 0, max: 1, step: 0.01, wide: true, fmt: v => { const g = groundOf(S()); return groundWord(g && { ...g, k: v }); } });
   const auto = h('button', { class: 'putback autobtn', 'data-role': 'ground-auto', title: 'On: the ground follows the weather. Moving the slider turns it off', onclick: () => setWetGround(groundSet(S()) ? null : groundOf(S()).k) }, 'Auto'); gRow.append(auto);
   { const seen = () => { putStyle(gRow, 'display', weatherOf(S()) ? '' : 'none'); auto.setAttribute('aria-pressed', String(!groundSet(S()))); }; seen(); live.push(seen); }
+  /* the person's own sky stays while it rains or snows; this lays a grey one over it */
+  const grey = check('Grey sky', () => S().greySky === true, setGreySky, 'Covers your own sky and sun with grey cloud while it rains or snows. Off, your own sky shows');
+  { const seen = () => { putStyle(grey, 'display', weatherOf(S()) && S().env !== 'studio' ? '' : 'none'); grey.firstChild.checked = S().greySky === true; }; seen(); live.push(seen); }
   wxSeen.disconnect();
   const card = sec('Weather',
     wxCard = h('div', { class: 'wxstrip' }, word, h('div', { class: 'wxbox' }, paintStrip(), r)),
     h('div', { class: 'wxends' }, end('Blizzard', -1), end('Dry', 0), end('Downpour', 1)),
+    grey,
     gRow,
     slider('Wind', () => windOf(S()), (v, c) => setWind(v, c), { min: 0, max: 1, step: 0.01, wide: true, fmt: windWord }),
     dirRow);
@@ -5891,13 +5898,13 @@ function weatherSection() {
 function skySection() {
   const by = lookByHand();
   const s = state.settings, cl = () => cleanClouds(s.clouds), cover = nearestCover(cl().cover) !== 'clear'; /* 3% reads Clear everywhere: chip, wording, rows, prompt */
-  const setC = (patch, c = true) => { s.clouds = cleanClouds({ ...cl(), ...patch }); applyEnv(); changed(c, c); if (c) { propsDirty = false; renderProps(); } }; /* rows come and go, so the panel is rebuilt now, not a frame later */
+  const setC = (patch, c = true) => { s.clouds = cleanClouds({ ...cl(), ...patch }); delete s.greySky; /* (clouds picked by hand are the ones that show) */ applyEnv(); changed(c, c); if (c) { propsDirty = false; renderProps(); } }; /* rows come and go, so the panel is rebuilt now, not a frame later */
   const set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
   const seg = (label, list, cur, pick) => h('div', { class: 'segrow' }, h('label', null, label),
     h('div', { class: 'seg' }, list.map(([k, l]) => h('button', { class: cur === k ? 'on' : '', onclick: () => pick(k) }, l))));
   const note = h('span', { class: 'note', style: 'margin:0' }), wording = () => putText(note, skyWording(cl(), s)); wording(); live.push(wording);
   const nearest = nearestCover(cl().cover);
-  const wetNote = h('div', { class: 'note keep' }), sayWet = () => { const w = weatherOf(state.settings); putStyle(wetNote, 'display', w ? '' : 'none'); putText(wetNote, w ? 'While it ' + (w.fall === 'snow' ? 'snows' : 'rains') + ', the sky is grey. Your own sky comes back when it is dry.' : ''); }; sayWet(); live.push(sayWet); /* in view: it says why the clouds picked here don't show */
+  const wetNote = h('div', { class: 'note keep' }), sayWet = () => { const on = greyOver(state.settings); putStyle(wetNote, 'display', on ? '' : 'none'); putText(wetNote, on ? 'Grey sky is on under Weather and covers this sky. Pick clouds here to show your own again.' : ''); }; sayWet(); live.push(sayWet); /* in view: it says why the clouds picked here don't show */
   const shuffleIcon = () => { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '2'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
     for (const d of ['M3 7h3.5c2 0 3.2 1 4.5 3l2 4c1.3 2 2.5 3 4.5 3H21', 'M3 17h3.5c1.6 0 2.7-.6 3.7-1.8', 'M14 8.8c1-1.2 2.1-1.8 3.7-1.8H21', 'M18 4l3 3-3 3', 'M18 14l3 3-3 3']) { const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', d); svg.append(path); }
     return svg; };
@@ -5908,12 +5915,12 @@ function skySection() {
     cover ? expert(byHand('look'), () => seg('Look', LOOKS, cl().look, k => setC({ look: k }))) : null,
     cover ? expert(byHand('seed'), () => h('div', { class: 'row' }, h('button', { class: 'shuffle', title: 'Try a different arrangement of clouds', onclick: () => {
       let n; do n = 1 + Math.floor(Math.random() * 9999); while (n === cl().seed); setC({ seed: n });
-    } }, shuffleIcon(), 'Shuffle clouds')), () => { s.clouds = { ...cl(), seed: CLOUDS_NEW.seed }; applyEnv(); }) : null,
+    } }, shuffleIcon(), 'Shuffle clouds')), () => { s.clouds = { ...cl(), seed: CLOUDS_NEW.seed }; delete s.greySky; applyEnv(); }) : null,
     h('div', { class: 'row' }, note),
     expert(byHand('amount'), () => slider('Amount', () => cl().cover, (v, c) => setC({ cover: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' })), /* (the pictures above are its way back) */
-    cover ? expert(byHand('edges'), () => slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }), () => { s.clouds = { ...cl(), soft: CLOUDS_NEW.soft }; applyEnv(); }) : null,
+    cover ? expert(byHand('edges'), () => slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }), () => { s.clouds = { ...cl(), soft: CLOUDS_NEW.soft }; delete s.greySky; applyEnv(); }) : null,
     h('hr', { class: 'div' }),
-    expert(byHand('sky'), () => colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; set('sky', v, c); }), by.base && (() => { s.sky = by.base.sky; applyEnv(); })),
+    expert(byHand('sky'), () => colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; delete s.greySky; set('sky', v, c); }), by.base && (() => { s.sky = by.base.sky; delete s.greySky; applyEnv(); })),
     check('Fog / haze', () => s.fog, v => { set('fog', v); propsDirty = true; }),
     expert(byHand('fog'), () => slider('Fog amount', () => s.fogDensity, (v, c) => set('fogDensity', v, c), { min: 0.002, max: 0.08, step: 0.001, fmt: v => v.toFixed(3) }), () => { s.fogDensity = DEFAULT_SETTINGS.fogDensity; applyEnv(); }),
     simple && !by.base ? h('p', { class: 'note keep' }, 'This scene has its own colours. A scene look above puts ready-made ones back.') : null,
@@ -9380,15 +9387,17 @@ function sceneLine(times) {
 }
 /* fog someone turned on, or thickened, by hand (a scene look's own light haze goes without saying) */
 const hazePhrase = st => (!st.fog || (ENV[st.env] && ENV[st.env].fog && st.fogDensity < 0.03) ? '' : st.fogDensity < 0.012 ? ', light haze' : st.fogDensity < 0.035 ? ', hazy air' : ', thick fog');
+const skyUnder = c => { const s = skyPhrase({ ...c, drift: 'slow' }).toLowerCase(); return !s ? 'a clear sky' : /sky$/.test(s) ? 'a ' + s : s; }; /* "rain under a partly cloudy sky" */
 /* the sky and light sentence, for the camera c0 */
 function lightLine(c0, still = false) { /* still: no "clouds drifting" (a drift is a motion) */
   const st = state.settings, w = weatherOf(st), wind = windPhrase(st);
   const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
   const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
-  const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
-  if (w) { /* the sky is grey all over: a high sun lights from no side, a low one still colours the day */
-    const low = st.env !== 'overcast' && st.sunEl < 18, plain = st.env !== 'night' && st.env !== 'studio', photo = !!(state.plate && plateAsset() && state.plate.export !== false), floor = (st.groundOn && (!photo || state.plate.ground === 'solid')) || state.objects.some(o => (o.type === 'road' || o.type === 'plane') && o.visible !== false); /* (a location photo brings its own sky) */
-    return [weatherPhrase(w) + (plain && !photo ? ' under a grey sky' : ''), wind, plain ? (low ? light.charAt(0).toLowerCase() + light.slice(1) : 'soft light') : light.charAt(0).toLowerCase() + light.slice(1), plain && !low ? '' : dir, floor ? groundPhrase(groundOf(st)) : ''].filter(Boolean).join(', ') + hazePhrase(st) + '.';
+  const dull = st.env === 'overcast' && !['clear', 'few', 'scattered'].includes(nearestCover(cleanClouds(st.clouds).cover)); /* (not once its clouds are gone) */
+  const light = st.env === 'night' ? 'Night' : dull ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
+  if (w) { /* under a sky grey all over a high sun lights from no side, a low one still colours the day; any other sky is told as it is */
+    const low = st.env !== 'overcast' && st.sunEl < 18, plain = st.env !== 'night' && st.env !== 'studio', grey = plain && (greyOver(st) || (nearestCover(cleanClouds(st.clouds).cover) === 'overcast' && st.clouds.look !== 'storm')), photo = !!(state.plate && plateAsset() && state.plate.export !== false), floor = (st.groundOn && (!photo || state.plate.ground === 'solid')) || state.objects.some(o => (o.type === 'road' || o.type === 'plane') && o.visible !== false); /* (a location photo brings its own sky) */
+    return [weatherPhrase(w) + (st.env !== 'studio' && !photo ? (grey ? ' under a grey sky' : greyOver(st) ? ' under an overcast sky' : ' under ' + skyUnder(st.clouds)) : ''), wind, grey && !low ? 'soft light' : light.charAt(0).toLowerCase() + light.slice(1), grey && !low ? '' : dir, floor ? groundPhrase(groundOf(st)) : ''].filter(Boolean).join(', ') + hazePhrase(st) + '.';
   }
   const sky = skyPhrase(still ? { ...st.clouds, drift: 'slow' } : st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
   return `${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}${wind ? ', ' + wind : ''}${hazePhrase(st)}.`;
@@ -12119,7 +12128,7 @@ function aiSceneText() {
   const st = state, se = st.settings, L = [];
   L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.' + (groundOn() ? '' : ' The ground rule is off: items keep the height they are given.'));
   L.push('Sky and sun: ' + lightLine(evalCam(0), true));
-  { const w = weatherOf(se); L.push('Weather: ' + (w ? w.fall + ', strength ' + fx(w.amount) + ', ground ' + (w.fall === 'rain' ? 'wet ' : 'white ') + fx(groundOf(se).k) + (groundSet(se) ? '' : ' (follows the strength)') : 'dry') + ', wind ' + fx(windOf(se)) + ' toward heading ' + fx(Math.round(cleanClouds(se.clouds).dir)) + '.'); }
+  { const w = weatherOf(se); L.push('Weather: ' + (w ? w.fall + ', strength ' + fx(w.amount) + ', ground ' + (w.fall === 'rain' ? 'wet ' : 'white ') + fx(groundOf(se).k) + (groundSet(se) ? '' : ' (follows the strength)') + (greyOver(se) ? ', a grey sky over the scene\'s own' : '') : 'dry') + ', wind ' + fx(windOf(se)) + ' toward heading ' + fx(Math.round(cleanClouds(se.clouds).dir)) + '.'); }
   const shotHasPhoto = x => !!(x.id === st.shotId ? st.plate : 'plate' in x ? x.plate : st.plate);
   if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + ' ' + fx(x.id === st.shotId ? se.duration : x.duration) + ' s' + (x.id === st.shotId ? ' (current)' : '') + (shotHasPhoto(x) ? ', with a location photo' : '')).join(', ') + '.' + (st.shots.some(shotHasPhoto) ? ' Each shot has its own location photo.' : ''));
   /* places in the world, as every other line gives them: a mounted (or following) camera stores its own in the mount's terms, so each key
@@ -12243,6 +12252,7 @@ function aiSetSky({ clouds, look, drift, tod, sunFrom, weather, wind, windTo, we
   if (drift != null && wind == null) wind = windOfDrift(drift); /* one wind: the clouds' word for it sets it too */
   if (wind != null) { s.wind = cleanWind(wind); drift = driftOfWind(s.wind); }
   if (windTo != null) s.clouds = cleanClouds({ ...s.clouds, dir: windTo });
+  if (clouds != null || look != null) delete s.greySky;
   if (clouds != null || look != null || drift != null) s.clouds = cleanClouds({ ...s.clouds, ...(clouds != null ? { cover: COVER.find(c => c[0] === clouds)[1] } : {}), ...(look != null ? { look } : {}), ...(drift != null ? { drift } : {}) });
   if (tod != null) { const a = todSun(tod); s.tod = r4(tod); s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; }
   if (sunFrom != null) { const d = LIGHT_FROM[sunFrom], c = evalCam(0); s.sunAz = Math.round(((Math.atan2(c.p[0] - c.tg[0], c.p[2] - c.tg[2]) * R2D + d[0]) % 360 + 360) % 360); if (tod == null && sunFrom === 'top') s.sunEl = Math.max(s.sunEl, d[1]); } /* the side only: a sunset or time of day set before keeps its low sun */
@@ -15452,7 +15462,7 @@ async function boot() {
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
   window.__shotref = { weather: { caps: (id, off) => { const v = views.get(id), turns = new Set(v.wheels ? v.wheels.list.flatMap(w => [w.piv, w.spin]) : []), L = []; if (off != null) v.noCaps = off; const walk = (n, t) => { t = t || turns.has(n); if (n.isMesh) { L.push({ mat: n.material, wheel: t, screen: !!n.userData.windscreen, indoors: arr(n.material).some(q => q.userData.noSnow), snow: !!n.geometry.getAttribute('aCap') }); } n.children.forEach(c => walk(c, t)); }; walk(v.group, false); return L; }, /* an item's parts and which of them snow settles on; off: true takes it off, false gives it back */
-    set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
+    set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, grey: setGreySky, shelter: () => wx.shelter, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
     parts: id => { const o = getObj(id), src = paintSrc(o); return src ? paintInfo(src).parts.map(p => ({ key: p.key, kind: p.kind, name: p.name, hex: p.hex, share: Math.round(p.share * 1e4) / 1e4 })) : null; },
     info: id => { const src = paintSrc(getObj(id)), i = src && paintInfo(src); return i && { n: i.parts.length, detailed: i.detailed, shape: i.shape }; },
     /* what the view draws: per mesh slot, its colour, whether it is the model's own material and whether its image is a repainted copy;
