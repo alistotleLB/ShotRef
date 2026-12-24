@@ -2,6 +2,13 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased
+
+### Real look, Check my shot, and prompts that stay with their shot (2026-12-24)
+- Real look: words and a photo for any person, vehicle, prop or model. The prompt of every shot that shows them says who they are, and Upload with this prompt lists the clip and the photos by the prompt's own numbers, in one zip.
+- Check my shot, in Export: lists what looks like a mistake, with a picture of the moment and what to do about it. It's fine takes one off that shot's list.
+- Fix: an edited video prompt showed on every shot and was lost on closing. It now belongs to its shot and is saved in the project. The assistant may switch takes with an edited prompt on screen, since nothing is lost.
+
 ## 1.17.0 (2026-12-24)
 
 What's new: A simpler Simple mode; Newer AI models; General performance and stability improvements.

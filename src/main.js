@@ -13,6 +13,8 @@ import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
 import { TOUR_COPY } from './tour-copy.js';
 import { normalizeKit, kitSig, kitSize } from './kits.js';
+import { REAL_MAX, PROMPT_MAX, FINE_MAX, isFine, lookSentence, lookName } from './look.js';
+import { sayFinding } from './shot-check.js';
 import { createEngine } from './ai/engine.js';
 import { createAgent } from './ai/agent.js';
 import { createConnector, linkTools, linkGuide } from './ai/connector.js';
@@ -69,7 +71,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * stripClickAt                   a tile drag just ended (the click that follows it is not a look): wireStrip
  * looking, lookShown, lookTry    the picture shown large (an id, or null; never saved, never in undo): lookAt, stopLooking (and every guard that
  *                                calls stopLooking); what #lookImg holds and how often drawing it failed: lookTick
- * stillEdit                      the person's own words in the Still Export prompt box (the Video box has promptEdit): cleared by lookAt, stopLooking, loadScene,
+ * stillEdit                      the person's own words in the Still Export prompt box (the Video box's are saved with the shot: ownPrompt): cleared by lookAt, stopLooking, loadScene,
  *                                replaceProject, enterPractice; kept across the mode switch
  * exStillKey                     what the Still Export panel was built for (its "not in a picture yet" line, Save all): propsExportStill, frame
  *                                (the written prompts of pictures are kept in the const stillPromptCache)
@@ -884,9 +886,9 @@ function restore(s, notes) { /* notes: another project's notes (an undo or redo 
 /* each project's assistant notes as they were when it was left (an Open or New, or an undo or redo across one), by document id: an undo
    back into that project brings them back. The notes are never in the steps themselves, so a step's text never depends on them. */
 const docNotes = new Map();
-const leaveDoc = d => { if (d != null) docNotes.set(d, { notes: state.aiNotes || null, prompt: promptEdit, still: looking === null ? stillEdit : null }); }; /* and the prompts they had written themselves (a looked-at picture's goes with the look) */
+const leaveDoc = d => { if (d != null) docNotes.set(d, { notes: state.aiNotes || null, still: looking === null ? stillEdit : null }); }; /* and the Still prompt they had written themselves (a looked-at picture's goes with the look; a video prompt is saved with its shot) */
 const docNotesOf = d => (docNotes.has(d) ? docNotes.get(d).notes : null);
-const docDrafts = d => { const x = docNotes.get(d); promptEdit = x ? x.prompt : null; stillEdit = x ? x.still : null; };
+const docDrafts = d => { const x = docNotes.get(d); stillEdit = x ? x.still : null; };
 /* in Still mode the current undo step learns the playhead as it is now, so undoing the next step (going back to a picture's setup) returns this moment */
 function stampStepTime() {
   if (!isStill() || hi < 0 || !hist[hi]) return;
@@ -940,7 +942,7 @@ function takeAssetIds(text) {
   let r = takeAssetCache.get(text);
   if (!r) {
     r = [];
-    try { const st = JSON.parse(text); r = [...usedAssetIds({ plate: st.plate, objects: st.objects, shots: st.shots })]; } catch (e) { }
+    try { const st = JSON.parse(text); r = [...usedAssetIds({ plate: st.plate, objects: st.objects, shots: st.shots, ownPrompt: st.ownPrompt })]; } catch (e) { }
     if (takeAssetCache.size > 400) takeAssetCache.clear(); /* room for every take and picture copy of a big strip */
     takeAssetCache.set(text, r);
   }
@@ -971,7 +973,8 @@ function usedAssetIds(st) {
   const ids = new Set();
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
   for (const s of st.shots || []) if (s && s.plate && s.plate.asset) ids.add(s.plate.asset); /* each shot's own location photo */
-  for (const o of st.objects || []) { const id = o.asset || (o.opts && o.opts.asset); if (id) ids.add(id); }
+  for (const o of st.objects || []) { const id = o.asset || (o.opts && o.opts.asset); if (id) ids.add(id); if (o.real && o.real.photo) ids.add(o.real.photo); }
+  for (const x of [st, ...(st.shots || [])]) if (x && x.ownPrompt) for (const p of x.ownPrompt.photos || []) ids.add(p.id); /* the photos an edited prompt names by number */
   for (const t of st.takes || []) if (t.id !== st.takeId && typeof t.snap === 'string') for (const id of takeAssetIds(t.snap)) ids.add(id); /* a photo only an inactive take uses is still part of the project */
   for (const f of st.frames || []) if (typeof f.snap === 'string') for (const id of takeAssetIds(f.snap)) ids.add(id); /* and so is one only a picture on the strip uses */
   return ids;
@@ -5510,6 +5513,7 @@ function renderProps() {
   peekHide();
   renderPropsInner();
   decorateSections($('#props'));
+  if (checkFocus) { const el = $(checkFocus); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
   if (revealSec) { /* open one section and bring it into view (the Location photo button above the picture) */
     const name = revealSec, sc = [...$$('#props .sec')].find(x => { const hd = x.querySelector(':scope > h3'); return hd && hd.firstChild && hd.firstChild.textContent.trim() === name; });
     if (sc) { revealSec = null; sc.classList.remove('closed'); sc.scrollIntoView({ block: 'start' }); }
@@ -5965,6 +5969,7 @@ function propsObject(p, o) {
       h('div', { class: 'btns' }, h('button', { onclick: duplicateSel }, 'Duplicate'), h('button', { class: 'danger', onclick: deleteSel }, 'Delete'))));
     return;
   }
+  if (canLook(o)) p.append(lookSection(o));
   if (o.type === 'person') {
     const cur = poseAt(o, T);
     /* Moves (the whole body travels) and Poses (done in place, or on top of a move); with Walk or Run picked, the poses that can't be
@@ -8260,7 +8265,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentSession = uid(); ownRecent = false; recentBefore = null; state = newState; cleanTakes(); selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
+    recentSession = uid(); ownRecent = false; recentBefore = null; state = newState; cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
@@ -8869,6 +8874,50 @@ function findModel() {
   findModelUI.el.addEventListener('pointerdown', tileDown);
   return findModelUI;
 }
+/* a photo for an item's Real look: made small enough to travel with the project, on white where it was see-through. The item may be gone,
+   or another project, take or picture may be on screen, by the time it is read: then nothing changes */
+const LOOK_SIDE = 1600;
+let lookFor = null; /* the request the file box was opened for (askLook) */
+const lookAsk = new Map(); /* item id -> the number of its last photo request: choosing another photo, or removing it, drops one still being read */
+const askLook = id => { const n = (lookAsk.get(id) || 0) + 1; lookAsk.set(id, n); return { id, n, stamp: pickStamp() }; };
+async function addLookPhoto(ask, file) { /* ask: made when the file box was opened, so a project or take opened meanwhile gets nothing */
+  if (file.type && !/^image\//.test(file.type)) { toast(NOT_IMAGE, 4500, 'bad'); return false; }
+  let c = null;
+  try {
+    const src = await decodeToCanvas(file, LOOK_SIDE); c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0);
+  } catch (e) { toast('Could not read that photo. Try a JPG or PNG.', 4500, 'bad'); return false; }
+  const o = getObj(ask.id);
+  if (!o || ask.stamp !== pickStamp() || lookAsk.get(ask.id) !== ask.n) return false;
+  const url = c.toDataURL('image/jpeg', 0.9), b64 = url.slice(url.indexOf(',') + 1);
+  let aid = Object.keys(assets).find(k => assets[k] && assets[k].kind === 'image' && assets[k].b64 === b64); /* the same photo on two items is one file, and one number */
+  if (!aid) { aid = uid(); assets[aid] = { kind: 'image', name: file.name, b64, mime: 'image/jpeg' }; }
+  setReal(o, { photo: aid }, true);
+  return true;
+}
+/* one part of an item's real look ('' or null takes it away) */
+function setReal(o, part, commit) {
+  const r = { ...(o.real || {}), ...part }; for (const k of Object.keys(r)) if (!r[k]) delete r[k];
+  if (Object.keys(r).length) o.real = r; else delete o.real;
+  changed(commit, !!commit);
+}
+const LOOK_HINT = o => o.type === 'person' ? 'Tired detective, 50s, grey wool coat' : isVehicle(o) ? 'Old taxi, dented door, dirty windows' : 'Dark oak, worn edges';
+function lookSection(o) {
+  const url = lookPhoto(o) && assetURL(o.real.photo), pick = () => { const ask = lookFor = askLook(o.id); pickImport('#fLook', f => addLookPhoto(ask, f), PLATE_FILTER); };
+  const box = h('textarea', { class: 'lookbox', maxlength: REAL_MAX, spellcheck: 'false', placeholder: LOOK_HINT(o), 'aria-label': 'What ' + o.name + ' really looks like' });
+  box.value = (o.real && o.real.text) || '';
+  box.addEventListener('input', () => { const x = getObj(o.id); if (x) { setReal(x, { text: box.value }, false); typed(); } });
+  box.addEventListener('change', () => { const x = getObj(o.id); if (x) setReal(x, { text: box.value.trim() }, true); });
+  box.addEventListener('keydown', e => e.stopPropagation());
+  const photo = h('div', { class: 'lookpic' + (url ? ' has' : '') },
+    h('button', { class: 'lookbtn', 'aria-label': url ? 'Choose another photo' : 'Add photo', onclick: pick }, url ? h('img', { src: url, alt: 'Photo for ' + o.name }) : h('span', { html: svgI('image') }), url ? null : 'Add photo'),
+    url ? h('button', { class: 'lookx', title: 'Remove the photo', 'aria-label': 'Remove the photo', onclick: () => { const x = getObj(o.id); askLook(o.id); if (x) setReal(x, { photo: null }, true); } }, '\u00d7') : null);
+  const s = sec('Real look', h('div', { class: 'lookrow' }, photo, box),
+    hasLook(o) && shotLooks().unclear.has(o.id) ? h('p', { class: 'note keep' }, o.type === 'person' ? 'Someone else in this shot looks the same. Give one of them another top colour, so the AI model can tell them apart.' : 'Something else in this shot looks the same. ' + (hasOneColour(o) ? 'Give one of them another colour, so the AI model can tell them apart.' : 'The AI model may mix them up.')) : null,
+    h('p', { class: 'note keep' }, (url ? 'The words go' : 'Goes') + ' into the prompt of every shot that shows ' + (o.type === 'person' ? 'them' : 'it') + '.' + (url ? ' Export lists the photo to upload with it.' : '')));
+  if (hasLook(o)) s.dataset.inuse = '1'; else if (STILL_TYPES.includes(o.type)) s.dataset.fold = '1';
+  return s;
+}
 async function importPlate(file) {
   if (file.type && !/^image\//.test(file.type)) { toast('Please pick an image file (JPG, PNG or WebP)', null, 'bad'); return; }
   toast('Loading photo…', 8000);
@@ -8959,6 +9008,8 @@ const hasShots = () => !!(state.shots && state.shots.length);
 function ensureShots() {
   if (!hasShots()) {
     const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration, plate: plateCopy(state.plate) }]; state.shotId = id;
+    state.shots[0].root = true; /* the shot the project had before it had a list (keepWords) */
+    for (const k of ['ownPrompt', 'fine']) if (k in state) { state.shots[0][k] = state[k]; delete state[k]; }
     for (const a of [aiAns, aiLastPin]) if (a && a.shot === '_') a.shot = a.one = id; /* an answer pinned to the one shot: it is this one now (one: an undo back to no list makes it '_' again) */
   } else if (!state.shots.some(s => s.id === state.shotId)) state.shotId = state.shots[0].id;
   return state.shots;
@@ -9067,7 +9118,7 @@ function renderShotBar() {
 
 /* ============================== the prompt for the AI model ============================== */
 /* Written from the scene in plain words: shot size, lens and angle, the camera move, who does what, the light.
-   The person can edit it freely; their words are kept in promptEdit (not saved) until they press Rewrite from scene. */
+   The person can edit it freely; their words are saved with the shot (ownPrompt, src/look.js) until they press Rewrite from scene. */
 const COLOR_NAMES = [['black', '#1d1d1f'], ['white', '#f2f2f2'], ['grey', '#8a8e94'], ['dark grey', '#45484e'], ['red', '#c0392b'], ['dark red', '#7a1f22'], ['orange', '#e67e22'], ['yellow', '#e3c034'], ['green', '#2e8b57'], ['dark green', '#2f5130'], ['teal', '#16a085'], ['blue', '#3d6fd8'], ['navy', '#25335c'], ['light blue', '#8fbbe8'], ['purple', '#7d3c98'], ['pink', '#d47a9a'], ['brown', '#6b4a32'], ['beige', '#d9c7a3'], ['tan', '#b88b5a']];
 function colorName(hex) {
   const c = new THREE.Color(hex); let best = 'grey', bd = Infinity;
@@ -9076,6 +9127,85 @@ function colorName(hex) {
 }
 const aOr = w => (/^[aeiou]/.test(w) ? 'an ' : 'a ') + w; /* "an orange top", "a red car" */
 const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : o.type === 'kit' && kitOf(o) ? kitOf(o).name.toLowerCase() : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
+/* ---- Real look (src/look.js): who or what a figure really is, in the prompt and beside the export ---- */
+const VIDEO_LINE = 'Follow Video 1 for the camera, the timing and where everyone and everything is.';
+const STILL_LINE = 'Image 1 is the layout: keep its framing and where everyone and everything is.';
+const canLook = o => o.type !== 'mark' && o.type !== 'image';
+const goodPhoto = id => { const a = Object.prototype.hasOwnProperty.call(assets, id) ? assets[id] : null; return !!a && a.kind === 'image' && /^image\//.test(a.mime || '') && typeof a.b64 === 'string'; };
+const lookPhoto = o => o.real && o.real.photo && goodPhoto(o.real.photo) ? o.real.photo : null;
+const hasLook = o => canLook(o) && !!o.real && !!((o.real.text || '').trim() || lookPhoto(o));
+/* what an AI model can tell a figure by, without its name: two with the same words are told apart by where they stand */
+const lookKind = o => o.type === 'model' ? 'model|' + o.asset : o.type === 'person' || isVehicle(o) ? o.type : kindLabel(o);
+const hasOneColour = o => o.type !== 'model' && o.type !== 'kit' && !!o.color; /* (a model's colours are its own) */
+const lookKey = o => o.type === 'person' ? kindLabel(o) + '|' + colorName(o.color) : isVehicle(o) ? describeObj(o) : lookKind(o) + (hasOneColour(o) ? '|' + colorName(o.color) : '');
+/* others: what else of its kind the shot shows (two tables: "the brown table") */
+const lookWho = (o, others) => o.type === 'model' ? 'the ' + o.name : o.type !== 'person' && !isVehicle(o) && hasOneColour(o) && others.some(x => lookKey(x) !== lookKey(o)) ? 'the ' + colorName(o.color) + ' ' + kindLabel(o) : theOf(describeObj(o));
+/* where the items of `list` are in the picture at the times ts: id -> the x (-1 to 1) of their first moment in it, and at0: in it at ts[0].
+   A thing counts by points all through its box, or by filling the middle of the picture (a wall close to the lens) */
+function lookSeen0(list, ts) {
+  const seen = new Map(), cam = renderCam.clone(), box = new THREE.Box3(), v = new THREE.Vector3(), ray = new THREE.Ray(), N = 4, pv = aiPreview;
+  aiPreview = null; /* the shot's own camera, never a pointed-at angle */
+  try {
+    ts.forEach((t, ti) => {
+      if (seen.size === list.length) return;
+      applyAll(t, true); prepRenderCam(t); cam.copy(renderCam); cam.aspect = arOf(state.settings.aspect); cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+      cam.getWorldDirection(ray.direction); ray.origin.copy(cam.position);
+      for (const o of list) {
+        const w = views.get(o.id); if (seen.has(o.id) || !w || !w.group.visible) continue;
+        w.group.updateMatrixWorld(true); box.setFromObject(w.group); if (box.isEmpty()) continue;
+        let n = 0, sx = 0;
+        for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) for (let k = 0; k <= N; k++) {
+          v.set(box.min.x + (box.max.x - box.min.x) * i / N, box.min.y + (box.max.y - box.min.y) * j / N, box.min.z + (box.max.z - box.min.z) * k / N).applyMatrix4(cam.matrixWorldInverse);
+          if (v.z > -cam.near) continue;
+          v.applyMatrix4(cam.projectionMatrix); if (Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1) { n++; sx += v.x; }
+        }
+        if (n > 1 || ray.intersectBox(box, v)) seen.set(o.id, { x: n ? sx / n : 0, at0: ti === 0 });
+      }
+    });
+  } finally { aiPreview = pv; applyAll(T); prepRenderCam(T); }
+  return seen;
+}
+/* the real looks of who and what the shot shows: { lines (sentences for the prompt), images: [{ n, id, name }] (the photos to upload, numbered
+   as in the sentences), unclear: ids of items the words can't tell from another one }. still: one moment, whose own picture is Image 1 */
+function looksAt(ts, still = false) {
+  const none = { lines: [], images: [], unclear: new Set() }, shown = o => o.visible !== false && canLook(o);
+  const looks = state.objects.filter(o => shown(o) && hasLook(o)); if (!looks.length) return none;
+  const kinds = new Set(looks.map(lookKind)), alike = state.objects.filter(o => shown(o) && kinds.has(lookKind(o))), seen = lookSeen0(alike, ts), images = [], lines = [], unclear = new Set();
+  for (const o of looks) {
+    if (!seen.has(o.id)) continue;
+    const same = alike.filter(x => seen.has(x.id) && lookKind(x) === lookKind(o)), twins = same.filter(x => lookKey(x) === lookKey(o)); let who = lookWho(o, same);
+    if (twins.length > 1) {
+      const row = twins.map(x => ({ id: x.id, ...seen.get(x.id) })).sort((a, b) => a.x - b.x), i = row.findIndex(x => x.id === o.id);
+      if (row.length <= 3 && row.every(x => x.at0) && row.every((x, j) => !j || x.x - row[j - 1].x > 0.1)) who += (i === 0 ? ' on the left' : i === row.length - 1 ? ' on the right' : ' in the middle') + (still ? '' : ' at the start');
+      else unclear.add(o.id);
+    }
+    const photo = lookPhoto(o); let im = photo && images.find(x => x.id === photo);
+    if (photo && !im) images.push(im = { n: images.length + (still ? 2 : 1), item: o.id, id: photo, name: lookName(o.real.text, o.name) });
+    lines.push(lookSentence(who, o.type === 'person' ? 'person' : isVehicle(o) ? 'vehicle' : 'thing', o.real.text, im ? im.n : 0));
+  }
+  if (images.length) lines.unshift(still ? STILL_LINE : VIDEO_LINE);
+  return { lines, images, unclear };
+}
+/* the looks of the shot on screen, worked out once per edit and camera (an answer working on another shot puts that shot's camera in for a
+   moment, without an edit): looked for every quarter second (a 160th of a long shot), at each cut and at every key of the camera and of who has a look */
+let lookCache = { rev: -1, cam: null, r: null };
+function shotLooks() {
+  if (lookCache.rev !== editRev || lookCache.cam !== state.camera) {
+    const E = lastT(), n = Math.min(160, Math.max(4, Math.ceil(E / 0.25))), at = [state.camera, ...state.objects.filter(hasLook)].flatMap(x => x.keys.map(k => k.t)).filter(t => t > 0 && t < E).slice(0, 200);
+    const ts = [...new Set([...Array(n + 1)].map((_, i) => E * i / n).concat(cutTimes(), at))].sort((a, b) => a - b);
+    lookCache = { rev: editRev, cam: state.camera, r: looksAt(ts) };
+  }
+  return lookCache.r;
+}
+/* the photos to upload beside the prompt as it is now: what the written prompt names, or, for an edited one, the photos it named when it was
+   edited (its numbers are in the person's own text). An item whose photo was changed since gives its new one */
+function uploadImages() {
+  const x = shotOwn().ownPrompt; if (!x || !x.photos) return shotLooks().images;
+  return x.photos.map((q, i) => { const o = getObj(q.item); return { n: i + 1, item: q.item, id: (o && lookPhoto(o)) || q.id, name: q.name }; }).filter(q => goodPhoto(q.id));
+}
+const photosOf = images => images.map(x => ({ item: x.item, id: x.id, name: x.name }));
+/* the photos as files for a zip: "Image 1 - Tired detective.jpg" */
+const lookFiles = images => images.map(x => ({ name: `Image ${x.n} - ${fileSafe(x.name) || 'photo'}.jpg`, data: new Uint8Array(b64ToBuf(assets[x.id].b64)) }));
 function describeObj(o) {
   if (o.type === 'person') {
     const b = kindLabel(o), e = `${b === 'man' ? 'a man' : b === 'woman' ? 'a woman' : 'a child'} in ${aOr(colorName(o.color))} top`;
@@ -9226,7 +9356,7 @@ function actStory(o, end) {
 function writePrompt() {
   const st = state.settings, cam = state.camera, end = lastT(), out = [];
   const lead = shotLead(0), { c0, subj } = lead;
-  out.push(lead.text);
+  out.push(lead.text, ...shotLooks().lines);
   /* the move, side by side of any cut inside the shot (camSections): "The camera cranes up …. At 16.0 s it cuts to a wide shot …; the camera then trucks right." */
   const secs = cam.keys.length > 1 ? camSections() : [null];
   const moveWords = (sec, t0, t1, size) => {
@@ -9326,7 +9456,7 @@ function writePrompt() {
    where they are, and doing what, at t. Runs inside withPic for a picture, or on the live set at the playhead. */
 function writeStillPrompt(t) {
   const st = state.settings, out = [], lead = shotLead(t);
-  out.push(lead.text);
+  out.push(lead.text, ...looksAt([t], true).lines);
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur' : '') + (ensureDof().anamorphic === true ? ', anamorphic oval bokeh.' : '.'));
   for (const o of state.objects) {
     if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
@@ -9353,12 +9483,18 @@ function writeStillPrompt(t) {
   return out.join(' ');
 }
 /* the written prompt is worked out again only after an edit */
-let promptEdit = null, stillEdit = null, promptCache = { rev: -1, text: '' };
+let stillEdit = null, promptCache = { rev: -1, text: '' };
 function promptText() {
   if (promptCache.rev !== editRev) promptCache = { rev: editRev, text: writePrompt() };
   return promptCache.text;
 }
-const currentPrompt = () => promptEdit != null ? promptEdit : promptText();
+/* what the shot on screen keeps of its own (src/look.js): its place in the shots list, or the state when there is no list */
+const shotOwn = () => activeShot() || state;
+const currentPrompt = () => { const x = shotOwn().ownPrompt; return x ? x.text : promptText(); };
+/* the scene says something else now than when they edited the prompt */
+const promptOld = () => { const x = shotOwn().ownPrompt; return !!x && (x.from !== promptText() || (!!x.photos && uploadImages().map(q => q.id).join() !== shotLooks().images.map(q => q.id).join())); };
+/* words being typed are kept as they come (unsaved mark, autosave); the undo step comes when the box is left */
+const typed = () => { if (!practicing) { platform.setDirty(true); autosave(); } };
 /* Copy prompt (Export panel and the finished window): the clipboard, else the prompt in `box`, shown and selected, so Ctrl+C copies it */
 async function copyPromptText(text, box) {
   const done = () => toast('Prompt copied. Paste it next to the reference clip.', null, 'ok');
@@ -9407,6 +9543,7 @@ function propsExport(p) {
   p.append(sec('Export', ch.row,
     h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
     ch.fmt));
+  p.append(checkSection());
   p.append(sec('Export video', h('div', { class: 'expgrid' },
     h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)')))); /* opens the small "Exporting video…" window by itself */
   p.append(sec('Frame pack', h('div', { class: 'expgrid' },
@@ -9416,15 +9553,104 @@ function propsExport(p) {
   h('p', { class: 'note' }, 'Frame pack: the first, middle and last frames as PNG plus the prompt as a text file, in one zip. Made for image-to-video and keyframe models.')));
   const n = hasShots() ? state.shots.length : 1;
   if (n > 1) p.append(sec('All shots', h('div', { class: 'expgrid' }, h('button', { id: 'xoAll', onclick: exportAllShots }, `Every shot (${n} videos)`), h('button', { id: 'xoSheet', onclick: makeContactSheet }, 'Contact sheet'))));
-  const box = h('textarea', { class: 'promptbox', spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
+  const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = currentPrompt();
-  box.addEventListener('input', () => { promptEdit = box.value; });
+  /* an edit is saved with the shot; typed back to the written words (or pressed Rewrite), the shot has no prompt of its own */
+  const mine = checkOwner(), setOwn = commit => { /* (the shot is looked up each time: opening a file or an undo makes new objects) */
+    if (mine !== checkOwner()) return;
+    const own = shotOwn(), was = own.ownPrompt;
+    if (!was || commit) { const text = promptText(); if (box.value === text) { delete own.ownPrompt; if (!was) return; } else if (!was) own.ownPrompt = { text: box.value, from: text, photos: photosOf(shotLooks().images) }; } /* (worked out at the first key and at the end, not at every one) */
+    if (was && own.ownPrompt) own.ownPrompt = { ...was, text: box.value };
+    changed(commit); if (commit) old.show(true); else typed();
+  };
+  box.addEventListener('input', () => setOwn(false));
+  box.addEventListener('change', () => setOwn(true));
+  /* "The scene has changed…": looked at once per finished edit, not while something is dragged */
+  const old = { at: null, el: h('p', { id: 'xoOld', class: 'note keep', style: 'margin:6px 0 0', hidden: '' }, 'The scene has changed since you edited this prompt.'),
+    show(now) {
+      if (!now && old.at === histId[hi]) return; old.at = histId[hi]; old.el.hidden = !promptOld();
+      /* the scene was edited with this panel open (hidden in the list, reframed): the written prompt and the upload list follow it */
+      if (!shotOwn().ownPrompt && document.activeElement !== box) { const text = promptText(); if (box.value !== text) box.value = text; }
+      if (listed != null && listed !== JSON.stringify(uploadImages())) { listed = null; propsDirty = true; requestRender(); }
+    } };
+  let listed = null;
+  old.show(true); live.push(() => old.show());
   box.addEventListener('keydown', e => e.stopPropagation());
-  p.append(sec('Prompt for the AI model', box,
+  p.append(sec('Prompt for the AI model', box, old.el,
     h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
-      h('button', { id: 'xoRewrite', onclick: () => { promptEdit = null; box.value = promptText(); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
-    h('p', { class: 'note' }, 'Written from the scene: framing, lens, camera move, who does what, and the light. Edit it freely; your edits stay until you press Rewrite.')));
+      h('button', { id: 'xoRewrite', onclick: () => { const own = shotOwn(), had = !!own.ownPrompt; delete own.ownPrompt; box.value = promptText(); if (had) changed(true); old.show(true); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
+    h('p', { class: 'note' }, 'Written from the scene: framing, lens, camera move, who does what, and the light. Edit it freely; your edits are saved with this shot until you press Rewrite.')));
+  const im = uploadImages(); listed = JSON.stringify(im);
+  if (im.length) p.append(uploadSection([{ label: 'Video 1', name: 'This shot', src: camThumbs().s, clip: true }, ...im.map(x => ({ label: 'Image ' + x.n, name: x.name, src: assetURL(x.id) }))],
+    'The clip, the photos and the prompt in one zip. Making the clip takes as long as Export video.', () => exportVideo({ pack: true })));
 }
+/* ---- Check my shot: the shot's scan (aiScanShot, no AI) as a list for a person (src/shot-check.js has the words) ----
+   shotCheck: the last check { owner (project, take and shot), key (what it looked at), list, every, step, samples, pics, open, all, fine } or null */
+let checkFocus = null; /* where the keyboard goes once the list is drawn again: a selector */
+let shotCheck = null, checkBusy = false, checkKeyMemo = { at: null, key: '' };
+const CHECK_FIRST = 3;
+const checkOwner = () => [state.meta && state.meta.id, recentSession, practicing ? 1 : 0, state.takeId, (activeShot() || {}).id].join('|');
+/* everything the scan looks at; worked out once per finished edit */
+function checkKey() {
+  const at = histId[hi] + '|' + state.objects.filter(o => o.type === 'model' && modelReady.has(o.asset)).length; /* (a model that has loaded since has a size now) */
+  if (checkKeyMemo.at !== at) { const s = state.settings; checkKeyMemo = { at, key: JSON.stringify([at.split('|')[1], s.aspect, s.fps, s.duration, s.interp, state.camera, state.kits, state.objects.map(o => ({ ...o, real: undefined }))]) }; }
+  return checkKeyMemo.key;
+}
+const nameOf = id => (getObj(id) || { name: 'Something' }).name;
+function runShotCheck() {
+  if (checkBusy || exporting || rec) return;
+  setPlaying(false); checkBusy = true; checkFocus = null; propsDirty = true; requestRender();
+  const owner = checkOwner();
+  setTimeout(() => { /* "Checking…" is on screen first: a long, busy shot takes a second or so */
+    checkBusy = false; propsDirty = true; requestRender();
+    if (owner !== checkOwner() || exporting) return;
+    try {
+      const r = aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
+      shotCheck = { owner, key: checkKey(), list, every: r.every, step: r.step, samples: r.samples, pics: new Map(), open: null, all: false, fine: false }; checkFocus = '#props .ckgo, #props #xoCheck';
+    } catch (e) { console.error(e); shotCheck = null; toast('The check stopped because of an error. Try again.', 4000, 'bad'); }
+  }, 40);
+}
+/* the picture at a finding's worst moment, small */
+function checkPic(c, f) {
+  let url = c.pics.get(f.t);
+  if (url === undefined && !exporting) {
+    try { const ar = arOf(state.settings.aspect), w = ar >= 1 ? 240 : Math.round(240 * ar / 2) * 2, hh = Math.max(2, Math.round(w / ar / 2) * 2), r = getExportRenderer(w, hh); renderExportFrame(r, f.t, w, hh); url = r.domElement.toDataURL('image/jpeg', 0.8); }
+    catch (e) { console.error(e); url = ''; } finally { applyAll(T); requestRender(); }
+    c.pics.set(f.t, url);
+  }
+  return url;
+}
+function checkSection() {
+  const c = shotCheck && shotCheck.owner === checkOwner() ? shotCheck : null, again = () => { propsDirty = true; requestRender(); };
+  if (checkBusy) return sec('Check my shot', h('button', { id: 'xoCheck', style: 'width:100%', disabled: '' }, 'Checking\u2026'));
+  const btn = h('button', { id: 'xoCheck', style: 'width:100%', onclick: runShotCheck }, c ? 'Check again' : 'Check for problems');
+  if (!c) return sec('Check my shot', btn, h('p', { class: 'note' }, 'Goes through the whole shot and lists what looks like a mistake: people or the camera going through things, heads cut off, jumps, feet that slide, moves that are too fast.'));
+  const fine = shotOwn().fine || [], live0 = c.list.filter(f => !isFine(fine, f.key, f.t)), hid = c.list.filter(f => isFine(fine, f.key, f.t)), rows = c.all ? live0 : live0.slice(0, CHECK_FIRST), isOld = () => c.key !== checkKey();
+  const old = h('p', { id: 'xoCheckOld', class: 'ckold', role: 'status', hidden: '' }, 'The shot has changed. Check again.');
+  const showOld = () => { const v = !isOld(); if (old.hidden !== v) old.hidden = v; }; showOld(); live.push(showOld); /* (the rows after a showing line are dimmed by CSS) */
+  const mark = (f, on) => { const x = shotOwn(), l = (x.fine || []).filter(y => !(y.k === f.key && isFine([y], f.key, f.t))); if (on) l.push({ k: f.key, t: r4(f.t) }); if (l.length) x.fine = l.slice(-FINE_MAX); else delete x.fine; if (!l.length) c.fine = false; c.open = null; checkFocus = '#props .ckgo, #props #xoCheck'; changed(true, true); };
+  const row = (f, ok) => {
+    const on = c.open === f, url = checkPic(c, f), who = f.w.cam ? null : f.w.ids.find(id => getObj(id));
+    return h('li', { class: 'ckrow' + (on ? ' on' : '') },
+      h('button', { class: 'ckgo' + (arOf(state.settings.aspect) < 1 ? ' tall' : ''), 'aria-pressed': String(on), onclick: () => { c.open = f; setPlaying(false); if (view !== 'camera' && !splitOn()) setView('camera'); setTime(snapT(clamp(f.t, 0, lastT()))); checkFocus = '#props .ckrow.on .ckgo'; again(); } },
+        url ? h('img', { src: url, alt: '' }) : h('span', { class: 'noimg' }), h('span', { class: 'cktxt' }, h('span', { class: 'ckt' }, f.t.toFixed(1) + ' s'), h('span', { class: 'cksay' }, f.w.say))),
+      h('button', { class: 'quiet ckfine', title: ok ? 'Put it back in the list' : 'Take it off this shot\u2019s list', onclick: () => mark(f, !ok) }, ok ? 'Put back' : 'It\u2019s fine'),
+      on ? h('div', { class: 'ckfix' }, h('span', null, f.w.fix), h('button', { onclick: () => { if (who) { setView('editor'); select(who); } else select('camera'); } }, who ? 'Go to ' + nameOf(who) : 'Go to the camera')) : null);
+  };
+  const how = c.every ? '' : ` It looked at ${c.samples} moments, ${c.step.toFixed(2)} s apart, so something very short can slip by.`;
+  return sec('Check my shot', old,
+    rows.length ? h('ul', { class: 'cklist' }, rows.map(f => row(f, false))) : h('p', { id: 'xoCheckNone', class: 'note keep', style: 'margin:0 0 8px' }, (hid.length ? 'No other problems found.' : 'No problems found.') + ' It looked for people, vehicles and the camera going through things, heads cut off, jumps, sliding feet and moves that are too fast.' + how),
+    live0.length > CHECK_FIRST ? h('button', { id: 'xoCheckMore', class: 'cklink', onclick: () => { c.all = !c.all; again(); } }, c.all ? 'Show fewer' : `Show ${live0.length - CHECK_FIRST} more`) : null,
+    hid.length ? h('button', { id: 'xoCheckFine', class: 'cklink', 'aria-expanded': String(!!c.fine), onclick: () => { c.fine = !c.fine; again(); } }, c.fine ? 'Hide what you marked as fine' : `Show ${hid.length} you marked as fine`) : null,
+    c.fine && hid.length ? h('ul', { class: 'cklist ckdone' }, hid.map(f => row(f, true))) : null,
+    btn, rows.length && how ? h('p', { class: 'note' }, how.trim()) : null);
+}
+/* Upload with this prompt: what goes to the AI model beside the prompt, numbered as the prompt names it */
+const uploadSection = (rows, tip, save) => sec('Upload with this prompt',
+  h('p', { class: 'note keep', style: 'margin:0 0 8px' }, 'Give these to your AI tool, in this order.'),
+  h('ol', { class: 'uplist' }, rows.map(r => h('li', { class: r.clip ? 'clip' : '' }, r.src ? h('img', { src: r.src, alt: '' }) : h('span', { class: 'noimg' }), h('b', null, r.label), h('span', { class: 'upname', title: r.name }, r.name)))),
+  h('button', { id: 'xoUpload', style: 'width:100%', onclick: save }, 'Save these files'),
+  h('p', { class: 'note' }, tip));
 
 /* ---- a zip with no compression: enough to bundle PNGs and a text file ---- */
 const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -9477,9 +9703,10 @@ async function buildFramePack() {
       if (!blob) throw new Error('no frame');
       files.push({ name: `${base} - ${label}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
     }
+    files.push(...lookFiles(uploadImages()));
   } catch (e) { console.error(e); applyAll(T); requestRender(); toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
   applyAll(T); requestRender();
-  files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') });
+  files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt().replace(VIDEO_LINE + ' ', '') + '\n') }); /* (no clip in this zip) */
   return { name: base + ' - frames.zip', blob: zipStore(files) };
 }
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
@@ -9550,7 +9777,7 @@ const hasTakes = () => !!(state.takes && state.takes.length);
 const activeTake = () => hasTakes() ? state.takes.find(t => t.id === state.takeId) || state.takes[0] : null;
 const activeTakeName = () => (activeTake() || { name: 'Take 1' }).name;
 function ensureTakes() {
-  if (!hasTakes()) { const id = uid(); state.takes = [{ id, name: 'Take 1', snap: null }]; state.takeId = id; }
+  if (!hasTakes()) { const id = uid(); state.takes = [{ id, name: 'Take 1', snap: null }]; state.takeId = id; if (state.frames) state.frames = state.frames.map(f => f.take ? f : { ...f, take: id }); }
   return state.takes;
 }
 /* a project from a file or autosave: a take that is not on screen and has no copy of its scene can't be used, so it is left out */
@@ -9589,6 +9816,26 @@ function takeState(text) { return normalizeProject({ app: 'ShotRef', state: JSON
 /* make `ns` the live scene: like opening a file, nothing is moved or settled, and the selection is cleared. No history step.
    The takes, the project name, the film strip, the mode and the custom models stay the project's own (a copy written by 1.8.0 may carry a
    strip or a mode: they are ignored; an older copy's own custom models join the project's, one of each id). `from` is the picture the scene was loaded from ("from picture 2"), null for anything else. */
+/* the words people wrote (real looks, edited prompts, findings marked fine) are not part of a picture: what the live set has is used with
+   an older picture, and stays when its setup comes back */
+function keepWords(ns, was) {
+  if (!was) return;
+  const real = new Map(was.objects.map(o => [o.id, o.real]));
+  for (const o of ns.objects) if (real.has(o.id)) { if (real.get(o.id)) o.real = clone(real.get(o.id)); else delete o.real; }
+  /* a shot by its id; a scene from before the project had a shots list, by the shot that was its only one (root). One with no match keeps the copy's own */
+  const own = x => ('camera' in x && 'name' in x ? (was.shots ? was.shots.find(s => s.id === x.id) : x.root ? was : null) : was.shots ? was.shots.find(s => s.root) : was);
+  for (const x of ns.shots || [ns]) { const w = own(x); if (w) for (const k of ['ownPrompt', 'fine']) { if (w[k]) x[k] = clone(w[k]); else delete x[k]; } }
+}
+/* the take a picture is taken in, kept with it: takes share their items' ids, so a picture's looks come from its own take (its copy, when that
+   take is gone or the picture is from before this was kept) */
+const ofTake = () => state.takeId ? { take: state.takeId } : {};
+const wordsCache = new Map(); /* a take's copy text -> { objects, shots, ... } as stored */
+function wordsFor(f) {
+  if (!hasTakes() || f.take === state.takeId) return state;
+  const t = f.take && state.takes.find(x => x.id === f.take); if (!t || typeof t.snap !== 'string') return null;
+  if (!wordsCache.has(t.snap)) { if (wordsCache.size > 20) wordsCache.clear(); let st = null; try { st = takeState(t.snap); } catch (e) { } wordsCache.set(t.snap, st); }
+  return wordsCache.get(t.snap);
+}
 function loadScene(ns, from = null) { /* the callers end an answer under way first (aiInterrupt), before they touch the takes or the history */
   setupGen++;
   setPlaying(false);
@@ -9596,11 +9843,11 @@ function loadScene(ns, from = null) { /* the callers end an answer under way fir
   if (state.aiNotes) ns.aiNotes = state.aiNotes; else delete ns.aiNotes; /* the project's, like the takes */
   if (state.frames) ns.frames = state.frames; else delete ns.frames;
   if (state.still === true) ns.still = true; else delete ns.still;
-  if (from != null) ns.fromFrame = from; else delete ns.fromFrame;
+  if (from != null) { ns.fromFrame = from; const f = (state.frames || []).find(x => x.id === from); if (f) keepWords(ns, wordsFor(f)); } else delete ns.fromFrame;
   const kits = (state.kits || []).slice();
   for (const k of Array.isArray(ns.kits) ? ns.kits : []) if (k && !kits.some(x => x.id === k.id)) kits.push(k);
   if (kits.length || state.kits) ns.kits = kits; else delete ns.kits;
-  state = ns; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; shotBarKey = '';
+  state = ns; selected = null; selIds = []; stillEdit = null; shotEditId = null; shotBarKey = '';
   migrateAll(); restore(snapshot());
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset();
   pathRev = -1; requestRender();
@@ -9876,7 +10123,7 @@ function picState(f) {
    A copy's key is its scene read back through the one loader, without the output choices, written with its object keys sorted. */
 const sortedKeys = v => Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortedKeys(v[k])])) : v;
 function sceneKey(text) {
-  try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const pl of [st.plate, ...(st.shots || []).map(x => x.plate)]) if (pl) { if (!pl.parallax) delete pl.wall; delete pl.build; } /* Build view aids, not in a picture (the wall is, when the camera films the set) */ for (const x of PIC_OUTPUT) delete st.settings[x]; return JSON.stringify(sortedKeys(st)); }
+  try { const st = takeState(text); for (const x of PIC_NOT_OWN) delete st[x]; for (const x of [st, ...(st.shots || [])]) { delete x.ownPrompt; delete x.fine; } for (const o of st.objects) delete o.real; /* (words, not in a picture) */ for (const pl of [st.plate, ...(st.shots || []).map(x => x.plate)]) if (pl) { if (!pl.parallax) delete pl.wall; delete pl.build; } /* Build view aids, not in a picture (the wall is, when the camera films the set) */ for (const x of PIC_OUTPUT) delete st.settings[x]; return JSON.stringify(sortedKeys(st)); }
   catch (e) { return null; }
 }
 const picKeyCache = new Map(); /* a picture's copy text -> its key (null when the copy can't be read); the live set's key is never kept here */
@@ -9901,7 +10148,7 @@ function liveInPicture() {
 function takePicture() {
   if (exporting || practicing) return null;
   let id; do id = uid(); while (picIndex(id) >= 0);
-  const f = { id, snap: takeSceneJSON(), t: T };
+  const f = { id, snap: takeSceneJSON(), t: T, ...ofTake() };
   if (!state.frames) state.frames = [];
   state.frames.push(f); delete state.fromFrame;
   takeChanged();
@@ -9913,7 +10160,7 @@ function takePicture() {
 function replacePicture(id) {
   if (exporting || practicing) return false;
   const i = picIndex(id); if (i < 0) return false;
-  state.frames[i] = { ...state.frames[i], snap: takeSceneJSON(), t: T }; delete state.fromFrame;
+  state.frames[i] = { ...state.frames[i], snap: takeSceneJSON(), t: T, ...ofTake() }; delete state.fromFrame;
   takeChanged();
   toast('Picture ' + (i + 1) + ' replaced', null, 'ok');
   return true;
@@ -10370,18 +10617,21 @@ let exStillKey = null;
 const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + (pics().length > 1 ? 'a' : '-') + (looking || '') : null;
 
 /* the written prompt of a picture (its id) or of the live set (null); null when that picture can't be drawn right now (its files are still loading) */
-const stillPromptCache = new Map(), stillPrepped = new Set();
+const stillPromptCache = new Map(), stillPicImages = new Map(), stillPrepped = new Set();
+let stillEditIm = null; /* the photos the Still box named when its words were first edited */
+let stillImages = []; /* the photos the last prompt from stillPrompt() names (looksAt) */
 function stillPrompt(id = null) {
   const f = id == null ? null : pics()[picIndex(id)];
   if (id != null && !f) return null;
-  const key = f ? f.snap + '|' + f.t + '|' + picAssetRev : 'live|' + editRev + '|' + T;
+  const was = f ? wordsFor(f) : null, key = f ? f.snap + '|' + f.t + '|' + picAssetRev + '|' + (was ? JSON.stringify(was.objects.filter(o => o.real).map(o => [o.id, o.real])) : '-') : 'live|' + editRev + '|' + T;
   let text = stillPromptCache.get(key);
   if (text === undefined) {
-    text = f ? withPic(f, () => writeStillPrompt(f.t)) : writeStillPrompt(T);
+    text = f ? withPic(f, () => { keepWords(state, was); stillImages = looksAt([f.t], true).images; return writeStillPrompt(f.t); }) : (stillImages = looksAt([T], true).images, writeStillPrompt(T));
     if (text == null) return null;
-    if (stillPromptCache.size > 60) stillPromptCache.clear();
-    stillPromptCache.set(key, text);
+    if (stillPromptCache.size > 60) { stillPromptCache.clear(); stillPicImages.clear(); }
+    stillPromptCache.set(key, text); stillPicImages.set(key, stillImages);
   }
+  stillImages = stillPicImages.get(key) || [];
   return text;
 }
 /* what the prompt box shows: the person's edit, else the picture on screen's written prompt (empty for a moment while its files load) */
@@ -10405,14 +10655,40 @@ function propsExportStill(p) {
     h('button', { id: 'xsSave', class: many ? '' : 'primary', onclick: () => savePicture(picOnScreen()) }, 'Save picture'),
     h('button', { id: 'xsCopy', onclick: copyPicture }, 'Copy picture'),
     many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
-  const box = h('textarea', { class: 'promptbox', spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
+  const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = stillBoxText();
-  box.addEventListener('input', () => { stillEdit = box.value; });
+  box.addEventListener('input', () => { if (stillEdit == null) stillEditIm = stillPrompt(id) == null ? [] : stillImages; stillEdit = box.value; });
   box.addEventListener('keydown', e => e.stopPropagation());
   p.append(sec('Prompt for the AI model', box,
     h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
       h('button', { id: 'xoRewrite', onclick: () => { stillEdit = null; box.value = stillBoxText(); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
     h('p', { class: 'note' }, 'Written from the picture: framing, lens, who is where, and the light. Edit it freely; your edits stay until the picture changes or you press Rewrite.')));
+  const im = stillUpload(id);
+  if (im.length) p.append(uploadSection([{ label: 'Image 1', name: 'This picture', src: f ? picThumbAt(f) : liveThumb() }, ...im.map(x => ({ label: 'Image ' + x.n, name: x.name, src: assetURL(x.id) }))],
+    'The picture, the photos and the prompt in one zip.', () => saveStillPack(id)));
+}
+/* the photos to upload beside the Still prompt in the box, numbered as it names them */
+const stillUpload = id => (stillEdit != null && stillEditIm ? stillEditIm : stillPrompt(id) == null ? [] : stillImages).filter(x => goodPhoto(x.id));
+/* the live set at the playhead, small (the Still upload list) */
+function liveThumb() {
+  if (exporting) return '';
+  try { const w = 240, hh = Math.max(2, Math.round(w / arOf(state.settings.aspect) / 2) * 2), r = getExportRenderer(w, hh); renderExportFrame(r, T, w, hh); return r.domElement.toDataURL('image/jpeg', 0.8); }
+  catch (e) { console.error(e); return ''; } finally { applyAll(T); requestRender(); }
+}
+/* the picture, the photos its prompt names and the prompt, in one zip */
+async function saveStillPack(id) {
+  if (practicing) return endPracticeFirst(() => saveStillPack(id));
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  const base = picFileName(id).replace(/\.png$/, '');
+  const zip = await whileLocked(async () => { /* (nothing can change the scene or the project meanwhile) */
+    try {
+      const f = id == null ? null : pics()[picIndex(id)], images = stillUpload(id), prompt = stillBoxText(), blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
+      return blob ? zipStore([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]) : null;
+    } catch (e) { console.error(e); return null; }
+  });
+  if (!zip) { toast(PIC_FAIL, 4000, 'bad'); return false; }
+  await saveFile(base + ' - for the AI model.zip', zip);
+  return true;
 }
 /* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
 async function picRender(f) {
@@ -10463,14 +10739,16 @@ async function saveAllPictures() {
 const skippedWords = (s, where) => s.length === 1 ? `Picture ${s[0]} could not be made, so it is not in the ${where}.` : `Pictures ${s.slice(0, -1).join(', ')} and ${s[s.length - 1]} could not be made, so they are not in the ${where}.`;
 async function buildPictureZip() {
   toast('Rendering the pictures…', 8000);
-  const list = pics().slice(), files = [], texts = [], skipped = [];
+  const list = pics().slice(), files = [], texts = [], skipped = [], photos = new Map();
   for (const [i, f] of list.entries()) {
     let r = null, prompt = null;
     let data = null;
     try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; if (r && prompt != null) data = new Uint8Array(await r.blob.arrayBuffer()); } catch (e) { console.error(e); }
     if (!data) { skipped.push(i + 1); continue; } /* named in the red message at the end */
     files.push({ name: 'picture-' + picNo(i) + '.png', data });
-    texts.push(`Picture ${i + 1}\n${prompt}\n`);
+    /* the photos its prompt names: once each in the zip, and which number each is in this picture's prompt */
+    const im = stillImages, names = im.map(x => { let e = photos.get(x.id); if (!e) { let nm = fileSafe(x.name) || 'photo'; for (let k = 2, nm0 = nm; [...photos.values()].some(y => y.toLowerCase() === (nm + '.jpg').toLowerCase()); k++) nm = nm0 + ' ' + k; /* (Windows: Man.jpg and man.jpg are one file) */ e = nm + '.jpg'; photos.set(x.id, e); files.push({ name: e, data: lookFiles([x])[0].data }); } return `Image ${x.n}: ${e}`; });
+    texts.push(`Picture ${i + 1}\n${prompt}\n` + (names.length ? `Upload: Image 1: picture-${picNo(i)}.png, ${names.join(', ')}\n` : ''));
   }
   if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
   files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
@@ -10744,7 +11022,7 @@ function exBody(k) {
 }
 function showExDone() {
   const n = exSaved.length, f0 = exSaved[0], total = exSaved.reduce((a, f) => a + f.size, 0), folder = (exSaved.find(f => f.folder) || {}).folder;
-  $('#exDoneT').textContent = n > 1 ? n + ' videos saved' : 'Video saved';
+  $('#exDoneT').textContent = n > 1 ? n + ' videos saved' : /\.zip$/i.test(f0.name) ? 'Files saved' : 'Video saved';
   const sz = b => fmtSize(b).replace(' ', ' '); /* "0.3 MB" never splits over two lines */
   putText($('#exFile'), n > 1 ? `${f0.name} and ${n - 1} more · ${sz(total)}` : `${f0.name} · ${sz(f0.size)}`);
   $('#exFile').title = exSaved.map(f => f.name).join('\n');
@@ -10786,6 +11064,9 @@ async function exportVideo(opts = {}) {
   /* the save's answer: saved, the Save dialog cancelled, or the file could not be written */
   const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return 'done'; } if (r.canceled) return 'savecancel'; failMsg = r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again."; return 'fail'; };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
+  /* what is saved: the clip, or (opts.pack) a zip with the clip, the photos the prompt names and the prompt */
+  const packed = async (base, ext, blob) => !opts.pack ? { name: base + ext, file: blob } : { name: base + ' - for the AI model.zip', file: zipStore([
+    { name: 'Video 1 - ' + base + ext, data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(uploadImages()), { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }]) };
   const saveT = T;
   let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
   const lostCheck = r => { if (exLost(r)) { const e = new Error('The graphics card reset during the export, so it stopped. Try again.'); e.plain = true; throw e; } };
@@ -10819,8 +11100,8 @@ async function exportVideo(opts = {}) {
       const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
       if (blob.size < 1024) { const e = new Error('MP4 came out empty (' + blob.size + ' bytes)'); e.mp4 = true; throw e; }
       exProgress(1, 'Done: ' + fmtSize(blob.size));
-      const name = outName() + '.mp4';
-      outcome = saved(await saveFile(name, blob, true), name, blob.size); done = outcome !== 'fail'; /* a failed save stops "Every shot" */
+      const { name, file } = await packed(outName(), '.mp4', blob);
+      outcome = saved(await saveFile(name, file, true), name, file.size); done = outcome !== 'fail'; /* a failed save stops "Every shot" */
     } else {
       // fallback: WebM in real time
       const c = r.domElement;
@@ -10843,8 +11124,8 @@ async function exportVideo(opts = {}) {
       if (exCancel) { toast('Export cancelled'); outcome = 'cancel'; return; }
       const blob = new Blob(parts, { type: 'video/webm' });
       if (blob.size < 1024) throw new Error('WebM came out empty (' + blob.size + ' bytes)');
-      const name = outName() + '.webm';
-      outcome = saved(await saveFile(name, blob, true), name, blob.size); done = outcome !== 'fail';
+      const { name, file } = await packed(outName(), '.webm', blob);
+      outcome = saved(await saveFile(name, file, true), name, file.size); done = outcome !== 'fail';
     }
   } catch (e) {
     console.error(e);
@@ -10885,14 +11166,14 @@ function enterPractice(force) {
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
     state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), hi, doc: platform.getDoc(),
-    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', promptEdit, stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
+    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
     ed: { p: edCam.position.clone(), tg: edControls.target.clone() },
     top: { init: topInit, p: topCam.position.clone(), zoom: topCam.zoom, tg: topControls.target.clone() },
   };
   platform.hold(true);
   snapHold = true; /* the undo pool must keep the real history's take copies: the practice history refers to none of them */
   try {
-    state = stage; assets = {}; selected = null; selIds = []; promptEdit = null; stillEdit = null; shotEditId = null; setTime(0); followReset();
+    state = stage; assets = {}; selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset();
     groundDirty = false; groundMigrate.clear();
     hist = [snapshot()]; histDoc = [practicing.doc]; histId = [++histSeq]; hi = 0; /* undo stops here */
     resetEditorCam(); topInit = false;
@@ -10909,7 +11190,7 @@ function leavePractice() {
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
   focusPick = false; paintPick = null; paintOpen = null; paintHi = null; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
-  state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; promptEdit = p.promptEdit; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T); followReset();
+  state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T); followReset();
   hist = p.hist; histDoc = p.histDoc; histId = p.histId; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
   edCam.position.copy(p.ed.p); edControls.target.copy(p.ed.tg);
@@ -12211,11 +12492,11 @@ const AI_SCAN_WORK = 150000, AI_SCAN_MAX = 4000, AI_CAR_GRIP = 8, AI_PAN_WIDTHS 
 const AI_NEAR_LENS = 2.5, AI_NEAR_COVER = 0.2, AI_NEAR_MID = 0.3; /* something nearer the lens than this (m), and than the people, that covers this share of the frame's middle, or spans half of it through the middle, is flagged (fills AI_NEAR_COVER or more: worded as filling the frame) */
 const AI_WHIP = [0.4, 0.8, 2.5]; /* a pan this short (s) is a whip; so is one up to this long (s) that is committed: over this many frame widths a second at its fastest */
 const AI_RANK = { camera: 0, overlap: 1, subject: 2, framing: 3, lead: 3, eyeline: 3, move: 4, cammove: 4, jump: 4, frame: 5, note: 5 };
-function aiScanShot() {
+function aiScanShot(most = 20) { /* most: how many findings to give back */
   const pv = aiPreview; aiPreview = null; /* the shot as it is, never a pointed-at angle */
-  try { return aiScanShotNow(); } finally { aiPreview = pv; if (pv) { prepRenderCam(T); requestRender(); } }
+  try { return aiScanShotNow(most); } finally { aiPreview = pv; if (pv) { prepRenderCam(T); requestRender(); } }
 }
-function aiScanShotNow() {
+function aiScanShotNow(most) {
   const E = lastT(), fps = state.settings.fps || 30, frames = Math.max(1, Math.round(E * fps));
   const stride = Math.max(1, Math.ceil(frames / Math.max(240, Math.min(AI_SCAN_MAX, Math.floor(AI_SCAN_WORK / Math.max(20, state.objects.length))))));
   const n = Math.max(2, Math.ceil(frames / stride) + 1), dt = E / (n - 1) || 1 / fps, every = stride === 1;
@@ -12232,7 +12513,7 @@ function aiScanShotNow() {
   const flag = (key, t, kind, text, need = 0, v = 0, force = Infinity, d = null) => {
     const f = open.get(key);
     if (f && t - f.t1 <= dt * 1.5) { f.t1 = t; if (v > f.v) { f.v = v; f.tp = t; f.d = d; } return f; }
-    const g = { t, t1: t, kind, text, need, v, force, d, tp: v > 0 ? t : null }; open.set(key, g); out.push(g); return g;
+    const g = { key, t, t1: t, kind, text, need, v, force, d, tp: v > 0 ? t : null }; open.set(key, g); out.push(g); return g;
   };
   const boxOf = o => B.clone().setFromObject(views.get(o.id).group);
   const shrink = (b, k) => { const c = b.getCenter(new THREE.Vector3()), sz = b.getSize(new THREE.Vector3()); return new THREE.Box3().setFromCenterAndSize(c, new THREE.Vector3(sz.x * k, sz.y, sz.z * k)); };
@@ -12412,12 +12693,12 @@ function aiScanShotNow() {
         /* in the picture at all (a close-up has the face with the chest below the frame): for who the shot never shows, and a lost subject */
         const ev = rig ? rig.eye.clone().applyMatrix4(inv) : null, eq = rig ? rig.eye.clone().project(cam) : null, vis = inF || (!!ev && ev.z < -cam.near && Math.abs(eq.x) <= 1 && Math.abs(eq.y) <= 1);
         const line = aiBodyLine(cam, o, g, b, t, rig), face = aiFacing(cam, rig ? rig.head : g), subj = aiIsSubject(o, v, ev);
-        if (vis) S.vis++;
+        if (vis) S.vis++; else if (S.out == null) S.out = t;
         list.push({ o, line, subj, still: sp < 0.3 });
         if (inF) { S.inF++; if (subj) S.subj++; if (line) S.tall += line.span; if (face.cos < -0.7) { S.back++; if (!S.free) { for (const p of fr) { const pg = views.get(p.id).group, ex = pg.position.x - m[12], ez = pg.position.z - m[14]; if (p !== o && Math.hypot(ex, ez) < 8 && ang(m[8], m[10], ex, ez) < 60) S.free = true; } } } } /* (facing someone: an over-the-shoulder shot) */
         if (sp > 0.3 || (o.opts.lookAt && o.opts.lookAt !== 'camera')) S.free = true; /* walking away, or looking at something, is a choice */
         /* a subject behind something: looked for at 16 or so moments of the shot (a ray each to the eyes and the chest) */
-        if (i % hs === 0 && vis && (subj || o.id === camSubj)) { S.chk++; const by = hiddenBy(o, rig, b, i); if (by) { S.hid++; S.by = by; if (S.h0 == null) S.h0 = t; S.h1 = t; } }
+        if (i % hs === 0 && vis && (subj || o.id === camSubj)) { S.chk++; const by = hiddenBy(o, rig, b, i); if (by) { S.hid++; if (S.h0 == null) { S.h0 = t; S.by = by; } S.h1 = t; } }
         if (afoot && was) {
           legFlags(o, t, sp, g.scale.y || 1, actLayer(o, t), S);
           /* turning faster than a full turn a second through most of a half turn (150 degrees or more at that rate): nobody spins like that.
@@ -12566,24 +12847,24 @@ function aiScanShotNow() {
   for (const o of fr) {
     const S = stat.get(o.id);
     /* a still person, big in the picture nearly all shot, never showing their face, with no one and nothing they are turned to */
-    if (!S.free && S.inF >= 0.8 * n && S.back === S.inF && S.tall / S.inF >= 0.25) out.push({ t: 0, t1: E, kind: 'eyeline', text: o.name + ' has their back to the camera for the whole shot: turn them, or move the camera round, unless that is the point' });
+    if (!S.free && S.inF >= 0.8 * n && S.back === S.inF && S.tall / S.inF >= 0.25) out.push({ key: o.id + ':back', t: 0, t1: E, kind: 'eyeline', text: o.name + ' has their back to the camera for the whole shot: turn them, or move the camera round, unless that is the point' });
     /* the subject lost: the camera's own subject out of the picture for most of the shot, or anyone who is the subject for a third of the
        shot and behind something at most of the moments looked at */
-    if (o.id === camSubj && S.vis < 0.5 * n) out.push({ t: 0, t1: E, kind: 'subject', text: o.name + ' is the camera\'s subject but is in the picture for only ' + pct(S.vis / n) + ' of the shot: move the camera back or widen the lens, so they stay in frame' });
-    else if ((o.id === camSubj || S.subj >= n / 3) && S.chk >= 3 && S.hid > S.chk / 2) out.push({ t: S.h0, t1: S.h1, kind: 'subject', text: o.name + ' is the subject but is mostly hidden behind ' + S.by + ' for most of the shot (' + S.hid + ' of the ' + S.chk + ' moments looked at): move the camera, ' + o.name + ' or ' + S.by + ', so the lens sees them' });
+    if (o.id === camSubj && S.vis < 0.5 * n) out.push({ key: o.id + ':lost', t: 0, t1: E, tp: S.out, kind: 'subject', text: o.name + ' is the camera\'s subject but is in the picture for only ' + pct(S.vis / n) + ' of the shot: move the camera back or widen the lens, so they stay in frame' });
+    else if ((o.id === camSubj || S.subj >= n / 3) && S.chk >= 3 && S.hid > S.chk / 2) out.push({ key: o.id + ':hidden', by: S.by, t: S.h0, t1: S.h1, tp: S.h0, kind: 'subject', text: o.name + ' is the subject but is mostly hidden behind ' + S.by + ' for most of the shot (' + S.hid + ' of the ' + S.chk + ' moments looked at): move the camera, ' + o.name + ' or ' + S.by + ', so the lens sees them' });
   }
   /* people the shot never shows. With no one in the picture at all it is a problem (unless the camera's subject is a thing); otherwise a note */
   const unseen = fr.filter(o => !stat.get(o.id).vis);
-  if (unseen.length && unseen.length === fr.length && !(camSubj && !stat.has(camSubj))) out.push({ t: 0, t1: E, kind: 'subject', text: 'No one is in the picture at any moment of the shot (' + names(unseen) + '): aim the camera at them, or move them into view' });
+  if (unseen.length && unseen.length === fr.length && !(camSubj && !stat.has(camSubj))) out.push({ key: 'nobody', t: 0, t1: E, kind: 'subject', text: 'No one is in the picture at any moment of the shot (' + names(unseen) + '): aim the camera at them, or move them into view' });
   else if (unseen.length) out.push({ t: 0, t1: E, kind: 'frame', text: names(unseen) + (unseen.length > 1 ? ' are' : ' is') + ' never in the picture: fine for someone off screen' });
   /* the horizon: a small tilt held all shot, or rocking from side to side while the camera hardly travels (under 0.5 m/s; a flying camera
      banks into its turns). A rock is the roll changing direction twice or more, each swing half a degree or more */
   const r0 = Math.min(...rollA), r1 = Math.max(...rollA);
-  if (r1 - r0 < 0.3 && Math.abs(r0) >= 0.5 && Math.abs(r0) < 4) out.push({ t: 0, t1: E, kind: 'framing', text: 'The horizon is tilted ' + m1(Math.abs(r0)) + '° for the whole shot: level it (roll 0), or tilt it 10° or more if a Dutch angle is meant' });
+  if (r1 - r0 < 0.3 && Math.abs(r0) >= 0.5 && Math.abs(r0) < 4) out.push({ key: 'cam:tilt', t: 0, t1: E, kind: 'framing', text: 'The horizon is tilted ' + m1(Math.abs(r0)) + '° for the whole shot: level it (roll 0), or tilt it 10° or more if a Dutch angle is meant' });
   {
     let ext = null, cand = null, dir = 0, revs = [];
     const done = () => {
-      if (revs.length >= 2) { const big = revs.reduce((a, b) => (b.swing > a.swing ? b : a)); out.push({ t: revs[0].i * dt, t1: revs[revs.length - 1].i * dt, tp: big.i * dt, kind: 'framing', text: 'The horizon rocks from side to side (the roll changes direction ' + revs.length + ' times, by up to ' + m1(big.swing) + '°): hold the roll steady between keys, or level it (roll 0)' }); }
+      if (revs.length >= 2) { const big = revs.reduce((a, b) => (b.swing > a.swing ? b : a)); out.push({ key: 'cam:rock', t: revs[0].i * dt, t1: revs[revs.length - 1].i * dt, tp: big.i * dt, kind: 'framing', text: 'The horizon rocks from side to side (the roll changes direction ' + revs.length + ' times, by up to ' + m1(big.swing) + '°): hold the roll steady between keys, or level it (roll 0)' }); }
       ext = cand = null; dir = 0; revs = [];
     };
     for (let i = 0; i < n; i++) {
@@ -12601,7 +12882,7 @@ function aiScanShotNow() {
   /* the worst kind first (the camera in or through things, people and vehicles in things, the subject lost, framing, movement, notes), in
      time order within a kind; 20 at most, and the count of the rest */
   const ranked = keep.map((f, k) => [AI_RANK[f.kind] ?? 4, f.t, k, f]).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map(x => x[3]);
-  const res = ranked.slice(0, 20).map(({ t, t1, peak, kind, text }) => ({ t, t1, peak, kind, text })), rest = ranked.slice(20);
+  const res = ranked.slice(0, most).map(({ t, t1, peak, kind, text, key, v, d, by }) => ({ t, t1, peak, kind, text, key, v, d, by })), rest = ranked.slice(most);
   return Object.assign(res, { samples: n, every, step: dt, left: rest.length, leftNotes: rest.filter(f => AI_RANK[f.kind] === 5).length });
 }
 /* a strip of the shot over time, tiled with the frames' times; people measured in each. The findings' worst moments come first, in the scan's
@@ -13178,7 +13459,7 @@ const aiEngineCore = createEngine({
   viewShot: () => aiSwapped ? aiSwapped.id : state.shotId, /* the shot on the person's screen (aiOnShot may have the answer's in its place) */
   scanShot: () => { const iss = aiScanShot(); return { issues: iss, scan: { samples: iss.samples, every: iss.every, step: iss.step, left: iss.left, leftNotes: iss.leftNotes } }; },
   /* the Video prompt worked out now (the cache is the shot on screen's), the still prompt in Still mode, and the person's hand edit when it is their shot */
-  prompt: () => { const text = writePrompt(); return { text, still: isStill() ? writeStillPrompt(T) : null, edited: !aiSwapped && promptEdit != null && promptEdit.trim() && promptEdit !== text ? promptEdit : null }; }, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
+  prompt: () => { const text = writePrompt(); return { text, still: isStill() ? writeStillPrompt(T) : null, edited: shotOwn().ownPrompt && currentPrompt().trim() && currentPrompt() !== text ? currentPrompt() : null }; }, projectKit, seat: aiSeat, poseAt: aiPoseAt, aimPoint: (o, t) => { syncScene(); return aimPoint(o, t); },
   ensureShots, syncShot, loadShot: aiLoadShot, activeShot, evalCamRaw: () => evalCamRaw(T), sceneText: aiSceneText,
   experimental: () => expOn(), /* a first photo moves like a set only with experimental features on */
   pinView: () => pinOf(evalCam(0)), /* a photo the assistant sets is pinned at once, to where this shot's camera starts */
@@ -13249,8 +13530,8 @@ const aiEngineCore = createEngine({
       return t;
     },
     rename(t, nm) { t.name = nm; $('#bTake').textContent = activeTakeName(); },
-    /* typing a take switch would drop: a hand-edited Video or Still prompt, a shot name being typed (loadScene clears them, undo can't bring them back) */
-    unsaved: () => shotEditId ? 'a shot name they are typing' : promptEdit != null && promptEdit.trim() && promptEdit !== writePrompt() ? 'the AI-video prompt they edited by hand in Export' : stillEdit != null && stillEdit.trim() ? 'the still prompt they edited by hand in Export' : null,
+    /* typing a take switch would drop: a hand-edited Still prompt (a video prompt is saved with its shot), a shot name being typed (loadScene clears them, undo can't bring them back) */
+    unsaved: () => shotEditId ? 'a shot name they are typing' : stillEdit != null && stillEdit.trim() ? 'the still prompt they edited by hand in Export' : null,
     open(t) {
       let ns; try { ns = takeState(t.snap); } catch (e) { console.error('ShotRef AI: could not open the take', e); return '"' + t.name + '" can\'t be opened: its copy of the scene is damaged.'; }
       const from = activeTake(); from.snap = takeSceneJSON(); t.snap = null; state.takeId = t.id;
@@ -13264,8 +13545,8 @@ const aiEngineCore = createEngine({
     count: () => pics().length, still: isStill,
     take(t, i) {
       const tt = clamp(snapT(t == null ? (i != null ? state.frames[i].t : T) : t), 0, lastT()), snap = takeSceneJSON(); /* a replaced picture keeps its moment unless t is given (within the shot as it is now) */
-      if (i != null) state.frames[i] = { ...state.frames[i], snap, t: tt };
-      else { let id; do id = uid(); while (picIndex(id) >= 0); if (!state.frames) state.frames = []; state.frames.push({ id, snap, t: tt }); }
+      if (i != null) state.frames[i] = { ...state.frames[i], snap, t: tt, ...ofTake() };
+      else { let id; do id = uid(); while (picIndex(id) >= 0); if (!state.frames) state.frames = []; state.frames.push({ id, snap, t: tt, ...ofTake() }); }
       delete state.fromFrame;
       return { n: i != null ? i + 1 : state.frames.length, t: tt };
     },
@@ -14599,6 +14880,7 @@ function wire() {
   $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadProjectText(await readFile(f, 'text')); };
   $('#fModel').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importModel(f); };
   $('#fImage').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importImage(f); };
+  $('#fLook').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f && lookFor) addLookPhoto(lookFor, f); };
   $('#fPlate').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPlate(f); };
   $('#cbPlate').onclick = () => { if (plateAsset()) showPhotoSettings(); else pickImport('#fPlate', importPlate, PLATE_FILTER); };
   // drag & drop

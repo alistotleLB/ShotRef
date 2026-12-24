@@ -7118,7 +7118,7 @@ check('guidance: framing happens at boot and on a scene swap, not on undo, redo 
   const moved = await p.evaluate(() => window.__shotref.editCamPos().map(v => v.toFixed(3)).join());
   await p.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
   await p.keyboard.press('Control+z'); await settle(p, 300); await p.keyboard.press('Control+y'); await settle(p, 300);
-  await p.evaluate(() => window.__shotref.newTake()); await settle(p, 300);
+  await p.evaluate(() => window.__shotref.newTake(true)); await settle(p, 300);
   ok(await p.evaluate(() => window.__shotref.editCamPos().map(v => v.toFixed(3)).join()) === moved, 'undo, redo or a take switch moved the editor view');
   noErrors(p);
 });
@@ -18026,6 +18026,8 @@ check('AI Batch 4 review fixes: a take switch never drops a hand-edited prompt, 
   await p.click('#bExport'); await settle(p, 200);
   await p.fill('.promptbox', 'My own words for the video model');
   const r1 = await p.evaluate(() => { const A = window.__shotref.ai; return A.run('manage_take', { action: 'switch', take: '1' }); });
+  const back = await p.evaluate(() => { const S = window.__shotref, A = S.ai; const r = A.run('manage_take', { action: 'switch', take: '2' }); A.finish(); return [r.ok, (S.state.ownPrompt || (S.state.shots || []).map(s => s.ownPrompt).find(Boolean) || {}).text]; });
+  await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#xoRewrite');
   await p.click('#xoRewrite');
   const r2 = await p.evaluate(async () => {
     const S = window.__shotref, A = S.ai, out = {};
@@ -18046,7 +18048,7 @@ check('AI Batch 4 review fixes: a take switch never drops a hand-edited prompt, 
   ok(r0.newB.ok && r0.btnB === 'B' && r0.btnRen === 'Second', 'the Take button follows at once: ' + JSON.stringify([r0.btnB, r0.btnRen]));
   ok(r0.rep.ok && r0.repT <= 4, 'the replaced picture stays inside the 4 s shot: ' + JSON.stringify([r0.rep.text, r0.repT]));
   ok(r0.again.ok && /already: nothing changed/.test(r0.again.text) && !r0.again.changed && r0.againAspect === '16:9' && r0.againMore.ok && r0.againMoreAspect === '16:9', 'the same photo again: ' + JSON.stringify([r0.again.text, r0.againAspect, r0.againMore.text, r0.againMoreAspect]));
-  ok(!r1.ok && /prompt they edited by hand/.test(r1.text), 'a hand-edited prompt holds the switch: ' + r1.text);
+  ok(r1.ok && back[0] && back[1] === 'My own words for the video model', 'a hand-edited prompt is saved with its take, so a switch loses nothing: ' + JSON.stringify([r1.text, back]));
   ok(r2.sw.ok && /Call look_at_scene/.test(r2.sw.text), 'after Rewrite the switch runs and asks for the new scene: ' + r2.sw.text);
   ok(r2.results.some(t => /looking at another shot/.test(t)) && !r2.takes.includes('C'), 'a new take waits while the person is on another shot: ' + JSON.stringify([r2.results, r2.takes]));
   noErrors(p);
@@ -23609,3 +23611,226 @@ check('AI models: a choice saved by an older version stays on its line (Sonnet 5
   }
   noErrors(p);
 });
+
+/* ---- Real look, Upload with this prompt, Check my shot, and prompts that stay with their shot (2026-12-24) ---- */
+/* a person in blue (left), one in red (right) and a table between them, in front of a still camera; more: extra items [type, x, z, colour] */
+const lookScene = (p, more = []) => p.evaluate(more => {
+  const S = window.__shotref; S.loadStarter('empty'); const add = (type, x, z, color, name) => { const o = S.addObject(type); o.base.p = [x, 0, z]; o.keys = []; if (color) o.color = color; if (name) o.name = name; return o.id; };
+  const ids = { a: add('person', -1.2, 0, '#3d6fd8', 'Man 1'), b: add('person', 1.2, 0, '#d03030', 'Man 2'), t: add('table', 0, -1.5, null, 'Table 1'), more: more.map(m => add(...m)) };
+  const c = S.state.camera; c.keys = []; c.mount = null; c.lookAtId = null; c.base = { ...c.base, p: [0, 1.6, 8], tg: [0, 1, 0], f: 35 }; S.changed(true, true); S.setT(0); return ids;
+}, more);
+const setLook = (p, id, real) => p.evaluate(([id, real]) => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); if (real) o.real = real; else delete o.real; S.changed(true, true); }, [id, real]);
+const words = p => p.evaluate(() => window.__shotref.promptText());
+const lookPanel = async (p, id) => { await p.evaluate(id => { window.__shotref.setPref('askTab', 'settings'); window.__shotref.select(id); }, id); await settle(p, 200); if (!await p.isVisible('.lookbox')) { await p.click('button:text-is("Settings")'); await settle(p, 200); } };
+const undoKey = async p => { await p.evaluate(() => document.activeElement && document.activeElement.blur()); await p.keyboard.press('Control+z'); await settle(p, 300); };
+const openExport = async p => { await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#props .promptbox'); await settle(p, 150); };
+
+check('own prompt: an edit belongs to its shot, is saved in the project, undoes in one step, and a new shot starts with a written one', async ({ open }) => {
+  const p = await open(); await lookScene(p); await openExport(p);
+  await p.fill('#props .promptbox', 'Words of shot 1.'); await settle(p, 100); await p.locator('#props .promptbox').blur(); await settle(p, 200);
+  ok((await p.evaluate(() => window.__shotref.state.ownPrompt || {})).text === 'Words of shot 1.', 'kept on the one shot');
+  await p.evaluate(() => window.__shotref.newShot(false)); await openExport(p);
+  ok(await p.inputValue('#props .promptbox') === await words(p), 'the new shot has its own written prompt: ' + await p.inputValue('#props .promptbox'));
+  const own = await p.evaluate(() => { const s = window.__shotref.state; return [s.shots.map(x => (x.ownPrompt || {}).text || ''), 'ownPrompt' in s]; });
+  ok(own[0].join('|') === 'Words of shot 1.|' && !own[1], 'which shot holds it: ' + JSON.stringify(own));
+  await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await openExport(p);
+  ok(await p.inputValue('#props .promptbox') === 'Words of shot 1.', 'back on shot 1'); await p.evaluate(() => window.__shotref.switchShot(window.__shotref.state.shots[1].id)); await openExport(p); await p.evaluate(() => window.__shotref.switchShot(window.__shotref.state.shots[0].id));
+  const file = await p.evaluate(() => window.__shotref.projectText());
+  await openFile(p, 'again.shotref', file); await openExport(p);
+  ok(await p.inputValue('#props .promptbox') === 'Words of shot 1.', 'after saving and opening: ' + await p.inputValue('#props .promptbox'));
+  await p.click('#xoRewrite'); await settle(p, 200); ok(await p.inputValue('#props .promptbox') === await words(p), 'rewritten');
+  await undoKey(p); await openExport(p); ok(await p.inputValue('#props .promptbox') === 'Words of shot 1.', 'Undo brings the edit back: ' + await p.inputValue('#props .promptbox'));
+  noErrors(p);
+});
+
+check('own prompt: says when the scene has changed since the edit, and not before; a take keeps its own', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p); await openExport(p); ok(await p.isHidden('#xoOld'), 'nothing edited');
+  await p.fill('#props .promptbox', 'Mine.'); await p.locator('#props .promptbox').blur(); await settle(p, 200); ok(await p.isHidden('#xoOld'), 'said at once');
+  await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).color = '#30a050'; S.changed(true); }, ids.a); await settle(p, 300);
+  ok(await p.isVisible('#xoOld') && await p.inputValue('#props .promptbox') === 'Mine.', 'not said after the scene changed');
+  await p.click('#xoRewrite'); await settle(p, 200); ok(await p.isHidden('#xoOld') && /green top/.test(await p.inputValue('#props .promptbox')), 'after Rewrite');
+  noErrors(p);
+});
+
+check('project files: real looks, own prompts and findings marked fine are checked and repaired, and a file without them is unchanged', async ({ open }) => {
+  const p = await open(); await lookScene(p);
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, raw = JSON.parse(await S.projectText()), o = raw.state.objects; const plain = JSON.stringify(raw);
+    o[0].real = { text: 'x'.repeat(900), photo: 5, other: 1 }; o[1].real = 'words'; o[2].real = { text: '   ' }; raw.state.ownPrompt = { text: 7 }; raw.state.fine = [null, { k: 'a:head', t: 1 }, { k: 3, t: 1 }, { k: 'b', t: 'x' }];
+    return { raw: JSON.stringify(raw), plain };
+  });
+  const load = async t => { await openFile(p, 'f.shotref', t); return stateOf(p); };
+  const s = await load(r.raw); ok(s.objects[0].real.text.length === 300 && Object.keys(s.objects[0].real).join() === 'text' && !s.objects[1].real && !s.objects[2].real, JSON.stringify(s.objects.map(o => o.real)));
+  ok(!('ownPrompt' in s) && JSON.stringify(s.fine) === '[{"k":"a:head","t":1}]', JSON.stringify([s.ownPrompt, s.fine]));
+  const q = await load(r.plain); ok(!JSON.stringify(q).match(/"real"|"ownPrompt"|"fine"/), 'fields appeared in a plain file'); noErrors(p);
+});
+
+check('real look: words and a photo from the panel reach the prompt, numbered, only for who the shot shows; markup in them stays text', async ({ open, fixtures }) => {
+  const p = await open(); const ids = await lookScene(p), before = await words(p); await lookPanel(p, ids.a);
+  await p.fill('.lookbox', 'Tired detective, <img src=x onerror=window.__bad=1>'); await p.locator('.lookbox').blur(); await settle(p, 200);
+  ok(/The man in a blue top should look like this: Tired detective, <img src=x onerror=window.__bad=1>\./.test(await words(p)) && !/Image 1|Video 1/.test(await words(p)), 'words only: ' + await words(p));
+  await p.setInputFiles('#fLook', path.join(fixtures, 'location.jpg')); /* (no item asked for a photo yet: nothing) */ await settle(p, 400);
+  ok(!(await stateOf(p)).objects.some(o => o.real && o.real.photo), 'a photo nobody asked for was added');
+  await p.evaluate(() => { HTMLInputElement.prototype.click = function () { }; }); await p.click('.lookbtn'); await p.setInputFiles('#fLook', path.join(fixtures, 'location.jpg')); await p.waitForSelector('.lookbtn img');
+  const t = await words(p); ok(/Follow Video 1 for the camera, the timing/.test(t) && /The man in a blue top should look like the person in Image 1: Tired detective/.test(t), t);
+  await setLook(p, ids.t, { text: 'dark oak' }); ok(/The table should look like this: dark oak\./.test(await words(p)), await words(p));
+  await openExport(p); ok(!await p.evaluate(() => window.__bad) && !await p.$('.uplist img[src=x]'), 'a look ran as page code');
+  /* out of the picture: no sentence, no number, no upload list */
+  await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).base.p = [0, 0, 40]; S.changed(true, true); }, ids.a); await settle(p, 200);
+  ok(!/detective|Image 1|Video 1/.test(await words(p)) && !await p.$('.uplist'), 'someone out of the shot: ' + await words(p));
+  await setLook(p, ids.a, null); await setLook(p, ids.t, null); await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).base.p = [-1.2, 0, 0]; S.changed(true, true); }, ids.a);
+  ok(await words(p) === before, 'with no looks the prompt is the one from before'); noErrors(p);
+});
+
+check('real look: removing the photo, Undo, Duplicate, and a photo that can\'t be read', async ({ open, fixtures }) => {
+  const p = await open(); const ids = await lookScene(p); await p.evaluate(() => { HTMLInputElement.prototype.click = function () { }; });
+  await lookPanel(p, ids.a); await p.click('.lookbtn'); await p.setInputFiles('#fLook', path.join(fixtures, 'location.jpg')); await p.waitForSelector('.lookbtn img');
+  const real = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.real || null)); const first = (await real())[0].photo;
+  await p.click('.lookbtn'); await p.setInputFiles('#fLook', { name: 'bad.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not a picture') }); await p.waitForFunction(() => /Could not read that photo/.test(document.querySelector('#toast').textContent)); ok((await real())[0].photo === first, 'a bad file changed the photo');
+  await p.click('#props button:text-is("Duplicate")'); await settle(p, 200); const l = await real(); ok(l[l.length - 1] && l[l.length - 1].photo === first, 'the copy has no look: ' + JSON.stringify(l));
+  await undoKey(p); await lookPanel(p, ids.a); await p.click('.lookx'); await settle(p, 200); ok(!(await real())[0], 'still there'); await undoKey(p); ok((await real())[0].photo === first, 'Undo did not bring it back');
+  noErrors(p);
+});
+
+check('real look: a photo that is read late never lands on another project, a deleted item or another take', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { HTMLInputElement.prototype.click = function () { }; const g = window.createImageBitmap; window.createImageBitmap = async (...a) => { await new Promise(r => { window.__go = r; }); return g(...a); }; });
+  const late = async then => { const ids = await lookScene(p); await lookPanel(p, ids.a); await p.click('.lookbtn'); await p.setInputFiles('#fLook', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__go); await p.evaluate(then, ids.a); await settle(p, 200); await p.evaluate(() => { const g = window.__go; window.__go = null; g(); }); await settle(p, 600); return p.evaluate(() => window.__shotref.state.objects.filter(o => o.real).length); };
+  ok(await late(id => { const S = window.__shotref, keep = JSON.parse(JSON.stringify(S.state.objects.find(o => o.id === id))); S.loadStarter('empty'); S.state.objects.push(keep); S.changed(true, true); }) === 0, 'it landed in another project');
+  ok(await late(id => { const S = window.__shotref; S.state.objects = S.state.objects.filter(o => o.id !== id); S.changed(true, true); }) === 0, 'it landed after the item was deleted');
+  ok(await late(() => { }) === 1, 'and a late one that is still wanted does land'); noErrors(p);
+});
+
+check('real look: two who look the same are told apart by where they stand, and the panel says so when they can\'t be', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p, [['person', 0, 1, '#3d6fd8', 'Man 3']]);
+  await p.evaluate(ids => { const S = window.__shotref, g = id => S.state.objects.find(o => o.id === id); g(ids.b).color = '#3d6fd8'; g(ids.a).real = { text: 'the detective' }; g(ids.b).real = { text: 'the thief' }; S.changed(true, true); }, ids);
+  let t = await words(p); ok(/The man in a blue top on the left at the start should look like this: the detective/.test(t) && /on the right at the start should look like this: the thief/.test(t), t);
+  await p.evaluate(ids => { const S = window.__shotref; S.state.objects.find(o => o.id === ids.b).base.p = [-1.2, 0, 0.6]; S.changed(true, true); }, ids);
+  await lookPanel(p, ids.a); ok(/Give one of them another top colour/.test(await p.textContent('#props')), 'the panel does not say they look the same');
+  await p.evaluate(ids => { const S = window.__shotref; S.state.objects.find(o => o.id === ids.b).color = '#30a050'; S.state.objects.find(o => o.id === ids.more[0]).color = '#d03030'; S.changed(true, true); }, ids); await settle(p, 200);
+  ok(!/another top colour/.test(await p.textContent('#props')) && !/at the start should/.test(await words(p)), 'after a new colour'); noErrors(p);
+});
+
+check('upload list: the clip and the photos in one zip, numbered as in the prompt; the same photo is one number; the frame pack has them too', async ({ open, fixtures, downloads }) => {
+  const p = await open(); const ids = await lookScene(p); const b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([ids, b64]) => { const S = window.__shotref, g = id => S.state.objects.find(o => o.id === id), A = S.assets; A.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; A.ph2 = { kind: 'image', name: 'b.jpg', b64, mime: 'image/jpeg' };
+    g(ids.a).real = { text: 'Detective: old/tired', photo: 'ph1' }; g(ids.b).real = { photo: 'ph2' }; g(ids.t).real = { text: 'oak', photo: 'ph1' }; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); }, [ids, b64]);
+  await openExport(p); const t = await words(p); ok(/blue top should look like the person in Image 1: Detective/.test(t) && /red top should look like the person in Image 2\./.test(t) && /table should look like Image 1: oak/.test(t), t);
+  ok((await p.$$eval('.uplist li', l => l.map(x => x.textContent))).join('|') === 'Video 1This shot|Image 1Detective: old/tired|Image 2Man 2', JSON.stringify(await p.$$eval('.uplist li', l => l.map(x => x.textContent))));
+  await p.fill('#props .promptbox', 'Mine, Image 1.'); await p.locator('#props .promptbox').blur(); await p.click('#xoUpload'); const z = await downloads(p).wait('.zip', 60000), f = readZip(z.bytes);
+  ok(f.map(x => x.name).join('|') === 'Video 1 - Untitled scene - Shot 1.mp4|Image 1 - Detective_ old_tired.jpg|Image 2 - Man 2.jpg|Prompt.txt' && z.name === 'Untitled scene - Shot 1 - for the AI model.zip', z.name + ': ' + f.map(x => x.name).join('|'));
+  ok(f[0].data.length > 1024 && f[1].data.equals(Buffer.from(b64, 'base64')) && f[3].data.toString() === 'Mine, Image 1.\n', 'what is in it'); ok(await p.textContent('#exDoneT') === 'Files saved', await p.textContent('#exDoneT'));
+  await p.click('#exDoneBtn'); await p.click('#xoRewrite'); await p.evaluate(() => { window.__dl.length = 0; }); await p.click('#xoPack'); const k = readZip((await downloads(p).wait('.zip', 40000)).bytes), txt = k[k.length - 1].data.toString();
+  ok(k.length === 6 && k.filter(x => /^Image \d - /.test(x.name)).length === 2 && !/Video 1/.test(txt) && /Image 2/.test(txt), 'frame pack: ' + k.map(x => x.name).join('|') + ' ' + txt); noErrors(p);
+}, { timeout: 120000 });
+
+check('real look, Still: the picture is Image 1 and the photos follow; a look written later is used for a picture taken before, and going back to it keeps the words', async ({ open, fixtures, downloads }) => {
+  const p = await open(); const ids = await lookScene(p); const b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.still.set(true); }); await settle(p, 300); const id = await p.evaluate(() => window.__shotref.still.take().id); await settle(p, 400);
+  await p.evaluate(([ids, b64]) => { const S = window.__shotref; S.assets.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; S.state.objects.find(o => o.id === ids.a).real = { text: 'Detective', photo: 'ph1' }; S.changed(true, true); }, [ids, b64]); await openExport(p);
+  ok(!await p.$('#xsNote'), 'a look makes the set "not in a picture yet"');
+  const live = await p.evaluate(() => window.__shotref.still.prompt(null)), pic = await p.evaluate(id => window.__shotref.still.prompt(id), id);
+  for (const t of [live, pic]) ok(/Image 1 is the layout/.test(t || '') && /blue top should look like the person in Image 2: Detective\./.test(t), 'still prompt: ' + t);
+  await p.waitForSelector('.uplist'); ok((await p.$$eval('.uplist li', l => l.map(x => x.textContent))).join('|') === 'Image 1This picture|Image 2Detective', 'the list'); await p.click('#xoUpload'); const f = readZip((await downloads(p).wait('.zip', 40000)).bytes);
+  ok(f.length === 3 && /^Image 1 - .*\.png$/.test(f[0].name) && f[1].name === 'Image 2 - Detective.jpg' && /Image 2: Detective/.test(f[2].data.toString()), f.map(x => x.name).join('|'));
+  await p.evaluate(id => window.__shotref.still.load(id), id).catch(() => { }); await settle(p, 400); ok(((await stateOf(p)).objects.find(o => o.id === ids.a).real || {}).text === 'Detective', 'going back to the picture\'s setup dropped the look'); noErrors(p);
+}, { timeout: 90000 });
+
+check('check my shot: finds a slide and a cut-off head in plain words, goes there, "It\'s fine" is saved with the shot and can be taken back, and an edit is noticed', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p);
+  await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a); o.name = 'Bo <b>'; const k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; S.changed(true, true); }, ids); await openExport(p);
+  const run = async () => { await p.click('#xoCheck'); await p.waitForFunction(() => document.querySelector('#xoCheck').textContent === 'Check again', null, { timeout: 20000 }); await settle(p, 200); }, says = () => p.$$eval('.cksay', l => l.map(x => x.textContent));
+  ok(await p.textContent('#xoCheck') === 'Check for problems' && !await p.$('.cklist'), 'nothing before the button'); await run();
+  const l = await says(); ok(l.includes('Bo <b> slides without taking steps') && l.length <= 3, JSON.stringify(l)); ok(!/looks_at|set_|pose stand/.test(await p.textContent('#props')), 'assistant wording');
+  const i = l.indexOf('Bo <b> slides without taking steps'); await p.click(`.cklist li:nth-child(${i + 1}) .ckgo`); await settle(p, 300);
+  const at = await p.evaluate(() => [window.__shotref.T ?? window.__shotref.t(), document.querySelector('.ckrow.on .ckfix').textContent]).catch(() => null); ok(at && at[0] > 0.5 && /Pick Walk or Run/.test(at[1]), 'go there: ' + JSON.stringify(at));
+  await p.click('.ckrow.on .ckfine'); await settle(p, 300); ok(!(await says()).includes('Bo <b> slides without taking steps') && (await stateOf(p)).fine.length === 1, 'It\'s fine: ' + JSON.stringify([await says(), (await stateOf(p)).fine]));
+  ok(await p.isHidden('#xoCheckOld'), '"It\'s fine" counts as a change of the shot'); await run(); ok(!(await says()).includes('Bo <b> slides without taking steps'), 'back after checking again');
+  await p.click('#xoCheckFine'); await settle(p, 200); await p.click('.ckfine:text-is("Put back")'); await settle(p, 200); ok((await says()).includes('Bo <b> slides without taking steps') && !(await stateOf(p)).fine, 'Put back');
+  await p.evaluate(ids => { const S = window.__shotref; S.state.objects.find(x => x.id === ids.a).opts.pose = 'walk'; S.changed(true); }, ids); await settle(p, 300); ok(await p.isVisible('#xoCheckOld'), 'an edit is not noticed'); await run(); ok(!(await says()).some(x => /slides/.test(x)) && await p.isHidden('#xoCheckOld'), 'after the fix: ' + JSON.stringify(await says())); noErrors(p);
+});
+
+check('check my shot: a clean shot says so and what was looked at; each shot has its own list; the button never changes the project', async ({ open }) => {
+  const p = await open(); await lookScene(p); await openExport(p); const a = await p.evaluate(() => JSON.stringify(window.__shotref.state));
+  await p.click('#xoCheck'); await p.waitForSelector('#xoCheckNone'); ok(/^No problems found\. It looked for/.test(await p.textContent('#xoCheckNone')) && !/good|perfect/i.test(await p.textContent('#xoCheckNone')), await p.textContent('#xoCheckNone'));
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === a, 'the check changed the project');
+  await p.evaluate(() => window.__shotref.newShot(false)); await openExport(p); ok(!await p.$('#xoCheckNone') && await p.textContent('#xoCheck') === 'Check for problems', 'the other shot shows this list'); noErrors(p);
+});
+
+check('check my shot: every kind of finding the scan can give has words for a person', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'), a = src.indexOf('function aiFramingNotes(list)'), b = src.indexOf('function aiLookNotes('), c = src.indexOf('function aiScanShotNow(most)'), d = src.indexOf('\n}\n', c), body = src.slice(a, b) + src.slice(c, d);
+  const { sayFinding } = await import('file:///' + path.join(ROOT, 'src', 'shot-check.js').replace(/\\/g, '/'));
+  const kinds = [...new Set([...body.matchAll(/(?:o\.id|roomy\.o\.id) \+ ':([a-z]+)'/g)].map(m => 'x:' + m[1]).concat([...body.matchAll(/'(cam:[a-z]+)'/g)].map(m => m[1])))].filter(k => !['x:f', 'x:rev', 'cam:cut'].includes(k));
+  ok(kinds.length >= 20, 'too few found in the source: ' + kinds.join()); const bad = kinds.concat(['a>b', 'a+b', 'cam>a', 'lens>a', 'headroom', 'nobody']).filter(k => { const r = sayFinding({ key: k, kind: 'move', v: 1, d: [1, 2, 3] }, id => 'Item'); return !r || !r.say || !r.fix || /undefined|NaN/.test(r.say + r.fix); });
+  ok(!bad.length, 'no words for: ' + bad.join());
+});
+
+/* two looks with photos: ph1 on Man 1, ph2 on Man 2 */
+const photoLooks = (p, ids, fixtures) => p.evaluate(([ids, b64]) => {
+  const S = window.__shotref, g = id => S.state.objects.find(o => o.id === id);
+  S.assets.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; S.assets.ph2 = { kind: 'image', name: 'b.jpg', b64, mime: 'image/jpeg' };
+  g(ids.a).real = { text: 'Detective', photo: 'ph1' }; g(ids.b).real = { text: 'Thief', photo: 'ph2' }; S.changed(true, true);
+}, [ids, fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64')]);
+const upRows = p => p.$$eval('.uplist li', l => l.map(x => x.textContent).join('|'));
+
+check('own prompt: the photos keep the numbers the edited words use, after someone leaves the shot, and after saving and opening', async ({ open, fixtures }) => {
+  const p = await open(); const ids = await lookScene(p); await photoLooks(p, ids, fixtures); await openExport(p);
+  const both = 'Video 1This shot|Image 1Detective|Image 2Thief'; ok(await upRows(p) === both, await upRows(p));
+  await p.fill('#props .promptbox', 'Image 1 chases Image 2.'); await p.locator('#props .promptbox').blur(); await settle(p, 200);
+  await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).base.p = [0, 0, 40]; S.changed(true, true); }, ids.a); await settle(p, 300);
+  ok(await upRows(p) === both && await p.isVisible('#xoOld'), 'renumbered under an edited prompt: ' + await upRows(p));
+  await openFile(p, 'again.shotref', await p.evaluate(() => window.__shotref.projectText())); await openExport(p); ok(await upRows(p) === both, 'after opening: ' + await upRows(p));
+  await p.click('#xoRewrite'); await settle(p, 200); ok(await upRows(p) === 'Video 1This shot|Image 1Thief', 'after Rewrite: ' + await upRows(p)); noErrors(p);
+});
+
+check('own prompt: words still being typed reach the autosave; the box and the upload list follow an edit made with Export open', async ({ open, fixtures }) => {
+  const p = await open(); const ids = await lookScene(p); await photoLooks(p, ids, fixtures); await openExport(p);
+  await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).visible = false; S.changed(true); }, ids.a); await settle(p, 400);
+  ok(await upRows(p) === 'Video 1This shot|Image 1Thief' && await p.inputValue('#props .promptbox') === await words(p), 'the panel shows the shot from before: ' + await upRows(p));
+  await p.focus('#props .promptbox'); await p.keyboard.type('Q'); await settle(p, 1200);
+  ok(await p.evaluate(async () => JSON.stringify(await window.__shotref.readAutosave()).includes('ownPrompt')), 'not in the autosave while typing'); noErrors(p);
+});
+
+check('own prompt: going back to a picture from before the second shot keeps shot 1\'s edit, and never copies it to another shot', async ({ open }) => {
+  const p = await open(); await lookScene(p);
+  const one = await p.evaluate(() => { const S = window.__shotref; S.still.set(true); const id = S.still.take().id; S.still.set(false); S.newShot(false); return id; }); await settle(p, 200);
+  const two = await p.evaluate(() => { const S = window.__shotref; S.state.shots[0].ownPrompt = { text: 'One.', from: 'x', photos: [] }; S.state.shots[1].ownPrompt = { text: 'Two.', from: 'x', photos: [] }; S.changed(true, true); S.still.set(true); return S.still.take().id; });
+  const got = () => p.evaluate(() => { const s = window.__shotref.state; return (s.shots || [s]).map(x => (x.ownPrompt || {}).text || '-').join('|'); });
+  await p.evaluate(id => window.__shotref.still.load(id), one); await settle(p, 400); ok(await got() === 'One.', 'back to the one-shot picture: ' + await got());
+  await p.evaluate(id => window.__shotref.still.load(id), two); await settle(p, 400); const g = await got(); ok(/^One\.\|(Two\.|-)$/.test(g), 'copied to another shot, or lost: ' + g); noErrors(p);
+});
+
+check('real look: a picture keeps the looks of the take it was taken in', async ({ open, fixtures }) => {
+  const p = await open(); const ids = await lookScene(p); await photoLooks(p, ids, fixtures);
+  const id = await p.evaluate(() => { const S = window.__shotref; S.still.set(true); return S.still.take().id; }); await settle(p, 200);
+  await p.evaluate(() => window.__shotref.newTake(true)); await settle(p, 200); await setLook(p, ids.a, { text: 'Clown' });
+  const t = await p.evaluate(id => window.__shotref.still.prompt(id), id); ok(/Detective/.test(t) && !/Clown/.test(t), 'another take\'s look: ' + t); noErrors(p);
+});
+
+check('real look: a look that names something that is no photo is left out, and the newest photo asked for wins', async ({ open, fixtures }) => {
+  const p = await open(); const ids = await lookScene(p);
+  await p.evaluate(() => { window.__shotref.assets.mod1 = { kind: 'model', name: 'm.glb', b64: 'AAAA', mime: 'model/gltf-binary' }; });
+  for (const bad of ['constructor', 'mod1', 'gone']) { await setLook(p, ids.a, { text: 'Detective', photo: bad }); const t = await words(p); ok(/should look like this: Detective/.test(t) && !/Image 1/.test(t), bad + ': ' + t); }
+  await setLook(p, ids.a, null);
+  await p.evaluate(() => { HTMLInputElement.prototype.click = function () { }; const g = window.createImageBitmap; window.__go = []; window.createImageBitmap = async (...a) => { await new Promise(r => window.__go.push(r)); return g(...a); }; });
+  await lookPanel(p, ids.a); const buffer = fs.readFileSync(path.join(fixtures, 'location.jpg'));
+  const pick = async (name, n) => { await p.click('.lookbtn'); await p.setInputFiles('#fLook', { name, mimeType: 'image/jpeg', buffer }); await p.waitForFunction(n => window.__go.length === n, n); };
+  await pick('old.jpg', 1); await pick('new.jpg', 2); await p.evaluate(() => window.__go[1]()); await settle(p, 500); await p.evaluate(() => window.__go[0]()); await settle(p, 500);
+  const nm = await p.evaluate(id => { const S = window.__shotref, r = S.state.objects.find(o => o.id === id).real; return r && S.assets[r.photo].name; }, ids.a); ok(/new/.test(nm || ''), 'the older photo won: ' + nm); noErrors(p);
+});
+
+check('real look: two things that differ in colour only are told apart by it', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p, [['table', 1.5, -1.5, '#3d6fd8', 'Table 2']]);
+  await p.evaluate(ids => { const S = window.__shotref; S.state.objects.find(o => o.id === ids.t).color = '#d03030'; S.changed(true); }, ids); await setLook(p, ids.t, { text: 'Dark oak' });
+  ok(/The red table should look like this: Dark oak/.test(await words(p)), await words(p)); noErrors(p);
+});
+
+check('check my shot: a new way of moving between keys makes the list old; everything found can be reached; the keyboard stays in the list', async ({ open }) => {
+  const p = await open(); await lookScene(p);
+  await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 24; i++) { const o = S.addObject('person'), z = -3 - i * 1.2, k = (t, x) => ({ t, p: [x, 0, z], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; } S.changed(true, true); }); await openExport(p);
+  await p.focus('#xoCheck'); await p.keyboard.press('Enter'); await p.waitForSelector('.cklist', { timeout: 30000 }); await settle(p, 200);
+  ok(await p.evaluate(() => document.activeElement.classList.contains('ckgo')), 'focus is lost after the check');
+  await p.click('#xoCheckMore'); await settle(p, 300); ok((await p.$$('.cklist .ckrow')).length >= 24, 'only ' + (await p.$$('.cklist .ckrow')).length + ' of them');
+  await p.focus('.ckrow:nth-child(2) .ckgo'); await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => !!document.activeElement.closest('.ckrow.on')), 'focus is lost after opening a row');
+  ok(await p.isHidden('#xoCheckOld'), 'old already'); await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; s.interp = s.interp === 'linear' ? 'smooth' : 'linear'; S.changed(true); }); await settle(p, 300);
+  ok(await p.isVisible('#xoCheckOld'), 'a new way of moving is not noticed'); noErrors(p);
+}, { timeout: 90000 });

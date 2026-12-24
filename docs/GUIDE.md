@@ -108,7 +108,7 @@ Press `3`.
 | **Copy frame** | The current frame on your clipboard, ready to paste |
 | **Every shot** and **Contact sheet** | Under **All shots**, shown only when you have two or more shots: every shot as its own video, or one image with every shot |
 
-The panel runs top to bottom: a one-line summary of the format (size, aspect, style) with a **Change** button, **Export video**, **Frame pack**, **All shots** (two or more shots only), then the prompt. Press **Change** to choose **Aspect** (16:9, 9:16 vertical, 1:1, 4:5, 4:3, 2.39:1, 21:9) and **Size** (720p up to 4K).
+The panel runs top to bottom: a one-line summary of the format (size, aspect, style) with a **Change** button, **Check my shot**, **Export video**, **Frame pack**, **All shots** (two or more shots only), then the prompt. Press **Change** to choose **Aspect** (16:9, 9:16 vertical, 1:1, 4:5, 4:3, 2.39:1, 21:9) and **Size** (720p up to 4K).
 
 **Motion blur** (under **Change**) makes each video frame the average of 16 moments, like a real 180 degree shutter. It takes longer to export. Stills stay sharp.
 
@@ -117,7 +117,13 @@ The panel runs top to bottom: a one-line summary of the format (size, aspect, st
 - **Clay** is plain grey, to keep the AI from copying the colours.
 - **Depth** and **Normals** are guide passes for tools that take depth or normal input.
 
-**Prompt for the AI model.** ShotRef writes a short description of the shot from your scene: lens, camera move, who is where, and the light. Edit it, then press **Copy prompt**. **Rewrite from scene** starts again from what is in the scene now.
+**Prompt for the AI model.** ShotRef writes a short description of the shot from your scene: lens, camera move, who is where, and the light. Edit it (your words are saved with this shot), then press **Copy prompt**. **Rewrite from scene** starts again from what is in the scene now.
+
+**Real look.** ShotRef's people and cars are plain models. To tell the AI who they really are, select one and fill in **Real look** in its settings: a few words ("Tired detective, 50s, grey wool coat") and, if you like, a photo. You do it once; every shot that shows them says it in its prompt.
+
+**Upload with this prompt** appears when the prompt names a photo. It lists what to give the AI tool, in order: Video 1 is the clip, Image 1 and so on are the photos. **Save these files** puts the clip, the photos and the prompt in one zip.
+
+**Check my shot.** Press **Check for problems** before you export. ShotRef goes through the shot and lists what looks like a mistake: the camera going through something, a head cut off, feet that slide. Click one to see that moment. **It's fine** takes it off the list if you meant it.
 
 ![Export step](img/04-export-and-prompt.png)
 

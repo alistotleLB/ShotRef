@@ -50,6 +50,14 @@ async function stillFour(p) {
 }
 const stillOn = p => p.evaluate(() => { const s = window.__shotref; s.select(null); s.still.set(true); s.setView('camera'); });
 
+/* the starter with one person who has a Real look: words and a made-up drawing of a face as the photo */
+const lookScene = p => p.evaluate(() => {
+  const S = window.__shotref, c = document.createElement('canvas'); c.width = 300; c.height = 360; const g = c.getContext('2d');
+  g.fillStyle = '#4b5a66'; g.fillRect(0, 0, 300, 360); g.fillStyle = '#6d6f73'; g.fillRect(40, 270, 220, 90); g.fillStyle = '#d7a982'; g.beginPath(); g.ellipse(150, 170, 72, 96, 0, 0, 7); g.fill(); g.fillStyle = '#3a2c22'; g.fillRect(80, 62, 140, 48);
+  S.assets.vlook = { kind: 'image', name: 'face.jpg', b64: c.toDataURL('image/jpeg').split(',')[1], mime: 'image/jpeg' };
+  const o = S.state.objects.find(x => x.type === 'person'); o.real = { text: 'Tired detective, 50s, grey wool coat, unshaven', photo: 'vlook' }; S.changed(true, true); S.select(o.id);
+});
+
 /* Recent projects with five projects in it. The first has seven custom models: recipes, and .glb files (dist/colourtest/ has real ones on
    Ali's PC; elsewhere the test cube stands in) */
 const GLB = n => { const f = path.join(ROOT, 'dist', 'colourtest', n + '.glb'); return fs.readFileSync(fs.existsSync(f) ? f : path.join(ROOT, 'test', 'fixtures', 'cube.glb')).toString('base64'); };
@@ -201,6 +209,12 @@ const SCREENS = [
   { name: '26-export-blur', note: 'Export panel, video settings opened with Change: Motion blur ticked', run: async p => {
     await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = true; S.changed(true, true); S.select('export', 'single'); }); await p.waitForTimeout(400);
     await p.click('#xoChange');
+  } },
+  { name: '60-real-look', note: 'a person with a Real look: photo and words under the name', run: async p => { await lookScene(p); } },
+  { name: '61-upload-list', note: 'Export panel scrolled down: the prompt naming Image 1, and Upload with this prompt', run: async p => { await lookScene(p); await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#xoUpload'); await p.evaluate(() => document.querySelector('#xoUpload').scrollIntoView({ block: 'end' })); } },
+  { name: '62-check-my-shot', note: 'Export panel after Check my shot: a person slides, the first row open with what to do', run: async p => {
+    await lookScene(p); await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'), k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.opts.seated = null; o.opts.pose = 'stand'; o.keys = [k(0, -2), k(4, 2)]; S.changed(true, true); S.select('export', 'single'); });
+    await p.click('#xoCheck'); await p.waitForSelector('.ckgo'); await p.click('.ckgo'); await p.mouse.move(500, 500);
   } },
   { name: '27-mount-pov', note: 'camera mounted on a walking man (point of view), camera view, Shot tab with the Mount section', run: async p => {
     await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); o.base.p = [-3, 0, 6]; o.base.r = [0, 160, 0]; o.keys = [{ t: 0, p: [-3, 0, 6], r: [0, 160, 0], s: [1, 1, 1] }, { t: 5, p: [-1, 0, 0], r: [0, 160, 0], s: [1, 1, 1] }]; o.opts.pose = 'walk'; S.changed(true, true); S.mountCamera(o.id); S.select('camera', 'single'); S.setView('camera'); S.setT(1.3); }); await p.waitForTimeout(400);

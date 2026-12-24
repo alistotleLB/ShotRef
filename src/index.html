@@ -313,6 +313,38 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .shotchip small{color:var(--mute);font-size:12px}
 .shotchip.add{background:transparent;border-style:dashed;color:var(--mute)}
 .promptbox{width:100%;min-height:150px;resize:vertical;background:var(--field);border:1px solid var(--line2);border-radius:7px;color:#e7e9ec;font:13px/1.5 "Segoe UI",system-ui,sans-serif;padding:8px 9px}
+.lookrow{display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px;height:92px}
+.lookpic{position:relative;min-width:0;height:92px}
+.lookbtn{width:100%;height:100%;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--ink2);overflow:hidden;border:1px dashed var(--line2);background:transparent}
+.lookpic.has .lookbtn{border-style:solid;background:var(--field)}
+.lookbtn img{width:100%;height:100%;object-fit:cover;display:block}
+.lookbtn svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.6;display:block}
+.lookx{position:absolute;top:4px;right:4px;width:22px;height:22px;padding:0;line-height:1;font-size:15px;border-radius:50%;background:rgba(14,15,18,.82);color:var(--ink);display:flex;align-items:center;justify-content:center}
+.lookbox{width:100%;height:100%;min-width:0;resize:none;background:var(--field);border:1px solid var(--line2);border-radius:7px;color:var(--ink);font:13px/1.45 "Segoe UI",system-ui,sans-serif;padding:7px 9px}
+.cklist{list-style:none;margin:0 0 6px;padding:0;display:grid;gap:6px}
+.ckrow{display:grid;grid-template-columns:minmax(0,1fr) auto;background:var(--field);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.ckrow.on{border-color:var(--ink2)}
+.ckgo{display:grid;grid-template-columns:88px minmax(0,1fr);gap:9px;align-items:center;text-align:left;padding:6px;border:0;border-radius:0;background:transparent;min-width:0;white-space:normal}
+.ckgo img,.ckgo .noimg{width:88px;height:56px;object-fit:contain;border-radius:5px;background:var(--bg);display:block}
+.ckgo.tall{grid-template-columns:54px minmax(0,1fr)}
+.ckgo.tall img,.ckgo.tall .noimg{width:54px;height:92px}
+.ckold{margin:0 0 8px;font-size:13px;color:var(--acc2)}
+.ckold:not([hidden]) ~ .cklist,.ckdone{opacity:.72}
+.ckdone:hover,.ckdone:focus-within{opacity:1}
+.cktxt{display:grid;gap:2px;min-width:0}
+.ckt{font-size:12px;color:var(--mute)}
+.cksay{font-size:13px;line-height:1.35;color:var(--ink);overflow-wrap:anywhere}
+.ckfine{align-self:stretch;border:0;border-radius:0;padding:0 9px;font-size:12px;white-space:nowrap}
+.cklink{display:block;width:100%;margin-bottom:6px;background:transparent!important;border-color:transparent!important;color:var(--ink2)}
+.cklink:hover{color:var(--ink)}
+.ckfix{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:8px 9px;border-top:1px solid var(--line);font-size:13px;color:var(--ink2)}
+.ckfix span{flex:1;min-width:0}
+.ckfix button{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uplist{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:6px}
+.uplist li{display:flex;align-items:center;gap:10px;min-width:0;font-size:13px}
+.uplist img,.uplist .noimg{flex:none;width:72px;height:48px;object-fit:contain;border-radius:5px;background:var(--field)}
+.uplist b{flex:none;font-weight:600}
+.uplist .upname{min-width:0;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .expgrid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
 .expgrid .wide{grid-column:span 2}
 .expgrid button{padding:8px 6px;white-space:normal;line-height:1.25}
@@ -1250,6 +1282,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <input type="file" id="fTpl" accept=".shotref,.json,application/json" hidden>
 <input type="file" id="fModel" accept=".glb,.gltf" hidden>
 <input type="file" id="fImage" accept="image/*" hidden>
+<input type="file" id="fLook" accept="image/jpeg,image/png,image/webp" hidden>
 <input type="file" id="fPlate" accept="image/jpeg,image/png,image/webp" hidden>
 
 <div id="mExport" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exRunT"><div class="dlg run">

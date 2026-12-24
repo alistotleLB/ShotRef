@@ -11,6 +11,7 @@
 import { cleanClouds } from './sky.js';
 import { NATURAL_MAX } from './motion.js';
 import { normalizeKitList } from './kits.js';
+import { cleanReal, cleanOwn } from './look.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
@@ -161,6 +162,7 @@ export function normalizeProject(raw, defaults = {}) {
   for (const o of st.objects) {
     if ('grp' in o) o.grp = typeof o.grp === 'string' && groups[o.grp] ? o.grp : null;
     if ('locked' in o) o.locked = o.locked === true;
+    if ('real' in o) { const r = cleanReal(o.real); if (r) o.real = r; else delete o.real; } /* who or what it really is (src/look.js) */
     if ('parent' in o) o.parent = has(ids, o.parent) && String(o.parent) !== o.id ? String(o.parent) : null;
     if ('acts' in o) {
       const acts = (Array.isArray(o.acts) ? o.acts : []).filter(a => isObj(a) && typeof a.pose === 'string' && a.pose && inTime(a.t)).map(a => {
@@ -223,10 +225,11 @@ export function normalizeProject(raw, defaults = {}) {
     const sid = new Set();
     st.shots = (Array.isArray(src.shots) ? src.shots : []).filter(x => isObj(x) && isObj(x.camera)).map(x => {
       let id = str(x.id, uid()); while (sid.has(id)) id = uid(); sid.add(id);
-      return { ...x, id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
+      return { ...cleanOwn(x), id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
         plate: cleanPlate('plate' in x ? x.plate : src.plate) }; /* its own location photo (a file from before shots had their own: the project's) */
     });
   }
+  cleanOwn(st); /* the one shot's own prompt and findings marked fine, in a project without a shots list */
   if ('shotId' in src || st.shots) st.shotId = st.shots && st.shots.length ? (st.shots.some(x => x.id === src.shotId) ? src.shotId : st.shots[0].id) : null;
 
   /* takes: snap is a JSON string of the scene (null for the active take) */
@@ -373,6 +376,7 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   for (const o of B) {
     const p = inA.get(o.id); if (same(p, o) || carted(o)) continue;
     if (!same(p.acts, o.acts)) return 'pose change for ' + (o.name || 'item');
+    if (!same(p.real, o.real)) return 'real look of ' + (o.name || 'item');
     if (!same(p.opts && p.opts.lookAt, o.opts && o.opts.lookAt)) return 'eyeline for ' + (o.name || 'item');
     return 'change ' + (o.name || 'item');
   }
@@ -384,6 +388,9 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (a.shotId !== b.shotId) return 'switch to ' + ((sb.find(x => x.id === b.shotId) || {}).name || 'another shot');
   if (sa.some((x, i) => x.name !== sb[i].name)) return 'rename shot';
   if (sa.some((x, i) => x.id !== b.shotId && !same(x.plate, sb[i].plate))) return 'location photo change'; /* the active shot's copy may be stale: its live photo is state.plate */
+  const own = (s, k) => [s[k], ...SH(s).map(x => x[k])];
+  if (!same(own(a, 'ownPrompt'), own(b, 'ownPrompt'))) return 'edit prompt';
+  if (!same(own(a, 'fine'), own(b, 'fine'))) return 'It\u2019s fine';
   if (!same(a.groups, b.groups)) return 'rename group';
   if (!same(a.meta, b.meta)) return 'rename project';
   if (!same(a.camera, b.camera)) {
