@@ -14583,6 +14583,48 @@ check('gait: starting and stopping do not snap', async ({ open }) => {
   noErrors(p);
 });
 
+/* somebody who stands first and walks later: the first step used to be there at once, 0.3 s before the first key (one foot 22 cm ahead and
+   3 cm up from one frame to the next), and somebody waiting at a key held that foot up all the while. From a second before the first key to a second after it: no jump or corner, no planted foot
+   sliding (a path that sets off at full speed, linear or at a steady pace, turns the hips' speed at the key itself, so there the rule ends at
+   the key), both feet at rest until shortly before they go, and from the first key on the very steps of the same walk started at 0 s */
+check('gait: standing first and walking later, the first step does not snap', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {}, at = 49 / 24; /* (not a whole number of the gait table's rows) */
+    for (const [pose, len, sp] of [['walk', 5, 1.25], ['run', 14, 3.5]]) for (const paced of [false, true]) for (const interp of ['linear', 'smooth']) for (const wait of [false, true]) {
+      if (wait && interp === 'smooth' && !paced) continue; /* (a smooth curve through two keys at one place is another path: it drifts past the mark) */
+      const go = shift => { K.clear(12); const w = K.walker([[0, 0], [0, len]], sp, { pose, interp }), o = S.state.objects.find(q => q.id === w.id); if (paced) o.opts.evenPace = true; o.keys.forEach(k => { k.t += shift; }); if (wait && shift) o.keys.unshift({ ...JSON.parse(JSON.stringify(o.keys[0])), t: 0 }); /* (a key at 0 s, waiting there) */ S.changed(true, true); S.syncScene(); return w.id; };
+      const zero = K.rows(go(0), 0, 2, 48).map(q => q.soles), id = go(at), late = K.rows(id, at, at + 2, 48).map(q => q.soles), rows = K.rows(id, at - 1, at + 1), rest = rows[0].soles;
+      const far = (a, b) => Math.max(...a.map((q, k) => Math.hypot(...q.map((v, j) => v - b[k][j]))));
+      const gap = Math.hypot(rest[0][0] - rest[2][0], rest[0][2] - rest[2][2]), up = Math.max(...rest.map(q => q[1])), moved = rows.find(q => far(q.soles, rest) > 0.002);
+      let same = 0; zero.forEach((q, i) => { same = Math.max(same, far(q, late[i])); });
+      let jump = 0; for (let i = 5; i < rows.length; i++) if (rows[i].t < at) jump = Math.max(jump, far(rows[i].soles, rows[i - 5].soles)); /* (5 samples: a 48 fps frame) */
+      out[pose + (paced ? ' paced ' : ' ') + interp + (wait ? ', waiting at a key' : '')] = { bad: K.continuity(id, at - 1, interp === 'smooth' && !paced ? at + 1 : at), drift: K.drift(rows), from: at - (moved ? moved.t : at), same, jump, gap, up };
+    }
+    /* a sharp turn right after setting off: the start of the first step is taken while the heading is turning (a foot once flew 1.7 m up) */
+    K.clear(); const q = K.walker([[0, 0], [0, -0.3], [-0.71, 1.95]], 2.7, { pose: 'run', interp: 'smooth' }), o = S.state.objects.find(x => x.id === q.id); o.keys.forEach(k => { k.t += 1; }); S.changed(true, true); S.syncScene();
+    const high = Math.max(...K.rows(q.id, 0, 1).map(x => Math.max(...x.soles.map(v => v[1])))), yaws = K.rows(q.id, 0, 0.6, 48).map(x => x.yaw);
+    return { out, high, turned: Math.max(...yaws) - Math.min(...yaws) };
+  }).then(v => { ok(v.high < 0.4, 'a sharp turn after setting off: a foot goes ' + v.high.toFixed(2) + ' m up while they stand'); ok(v.turned < 1, 'standing before a sharp turn they turn ' + v.turned.toFixed(1) + ' degrees'); return v.out; });
+  for (const [n, v] of Object.entries(r)) {
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    ok(v.gap < 0.3 && v.up < 0.005, n + ': a second before they go, their feet are ' + (v.gap * 100).toFixed(1) + ' cm apart, one ' + (v.up * 100).toFixed(1) + ' cm up (side by side on the floor)');
+    ok(v.jump < 0.06, n + ': before they set off, a foot moves ' + (v.jump * 100).toFixed(1) + ' cm in a 48th of a second (under 6)');
+    ok(v.drift < (n.startsWith('run') ? 0.03 : 0.015), n + ': a planted heel or toe slides ' + (v.drift * 100).toFixed(2) + ' cm');
+    ok(v.from < 0.6, n + ': their feet leave the standing pose ' + v.from.toFixed(2) + ' s before they set off (under 0.6)');
+    ok(v.same < 0.002, n + ': from the first key on, the steps are ' + (v.same * 100).toFixed(2) + ' cm from those of the same walk started at 0 s');
+  }
+  /* in a car from the start, out of it at 3 s, standing beside it for two more seconds: both feet down till shortly before they go */
+  await askLeaves(p, { type: 'car', whole: true, t0: 3, t1: 8, far: 2.5 });
+  const out = await p.evaluate(() => {
+    const S = window.__shotref, w = S.state.objects.find(o => o.id === 'w'), i = w.keys.findIndex(k => k.out), c = JSON.parse(JSON.stringify(w.keys[i + 1])), end = c.t; w.keys.slice(i + 2).forEach(k => { k.t += 2; }); c.t += 2; w.keys.splice(i + 2, 0, c); S.state.settings.interp = 'linear'; S.changed(true, true); S.syncScene();
+    let up = 0, jump = 0, prev = null; for (let f = Math.ceil(end * 48) + 1; f <= (end + 2) * 48; f++) { S.applyAll(f / 48); const s = S.soles('w'); if (f / 48 < end + 1.4) up = Math.max(up, ...s.map(q => q[1])); if (prev) jump = Math.max(jump, ...s.map((q, k) => Math.hypot(...q.map((v, j) => v - prev[k][j])))); prev = s; }
+    return { up, jump, keys: w.keys.map(k => [k.t, !!k.out]) };
+  });
+  ok(out.up < 0.005 && out.jump < 0.08, 'out of a car and waiting beside it: ' + JSON.stringify(out));
+  noErrors(p);
+});
+
 /* a fast run, and Walk and Run on the spot at Action speed 1x, 2x and 3x: no jumps or corners, no NaN, a planted knee never straighter than Stand */
 check('gait: a 5 m/s run and on-the-spot Action speeds stay continuous', async ({ open }) => {
   const p = await open(); await settle(p, 300); await gkKit(p);

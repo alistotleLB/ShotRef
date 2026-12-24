@@ -4,6 +4,11 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### Standing first, walking later (2026-12-24)
+- Somebody whose walk or run starts after 0 s no longer snaps into a step 0.3 s before they set off (one foot jumped about 23 cm ahead in one frame). They stand with both feet down and take the start of the first step over the half second before they go.
+- The same for a wait at the first key (a key at 0 s and one later at the same place): one foot was held in the air all the while.
+- Walks that start at 0 s are unchanged, and so are the steps of a later one from the moment they set off.
+
 ### Four kinds of tree (2026-12-24)
 - A tree's settings have Kind: Leafy (the one there was), Pine, Palm and Bare (no leaves). The box, the assistant and the written prompt know them. Trees in older projects stay as they are; an older ShotRef shows the new kinds as the leafy tree.
 - The Tree button's icon is now a leafy tree; the pine icon belongs to the pine.

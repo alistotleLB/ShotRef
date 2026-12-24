@@ -2548,7 +2548,7 @@ function personRawYaw(o, t, k0, k1, pos, dx, dz, direct) {
 const TURN_RATE = 536 * D2R; /* (rad/s) */
 function turnTable(o, k0, k1, pos) {
   const g = gaitTable(o); if (g.turn) return g.turn;
-  const { N, dt, T, PX, PZ } = g, Y = new Float64Array(N + 1); let last = null;
+  const { dt, early } = g, N = g.N - early, T = g.T.subarray(early), PX = g.PX.subarray(early), PZ = g.PZ.subarray(early), Y = new Float64Array(N + 1); let last = null;
   for (let i = 0; i <= N; i++) {
     if (i && T[i] > k1 + 0.05) { Y[i] = Y[i - 1]; continue; } /* (before the first key and after the last the chords no longer change: every one runs from the path's end) */
     if (i && T[i] < k0 - 0.05 && T[i - 1] < k0 - 0.05) { Y[i] = Y[i - 1]; continue; }
@@ -2584,6 +2584,7 @@ function pathYaw(o, t) {
   if (k1 - k0 < 1e-3) return null;
   let path = 0; for (let i = 1; i < o.keys.length; i++) path += Math.hypot(o.keys[i].p[0] - o.keys[i - 1].p[0], o.keys[i].p[2] - o.keys[i - 1].p[2]);
   if (path < 0.05) return null;
+  if (o.type === 'person' && path >= TURN_CHORD) t = Math.max(t, gaitTable(o).face); /* (standing first, they face the way they will set off all the while) */
   const pos = tt => evalLocal(o, tt).p;
   const a = pos(clamp(t - 0.05, k0, k1)), b = pos(clamp(t + 0.05, k0, k1));
   let dx = b[0] - a[0], dz = b[2] - a[2];
@@ -2627,7 +2628,7 @@ function personMotion(o, t) {
    and starts with the left foot planted mid-stance. A pure function of the keys, the interpolation, the person's height and their poses
    over time, cached by those (any change of them rebuilds it), never by the order of calls. ---- */
 const GAIT_N_MAX = 40 * 1200; /* steps in a walk table: 20 minutes at GAIT_DT, past any key the loader keeps */
-const GAIT_DT = 1 / 40, GAIT_PRE = 0.3, GAIT_TAIL = 3, GAIT_SOFT = 0.2, GAIT_START = 0.3, TAU_ = Math.PI * 2;
+const GAIT_DT = 1 / 40, GAIT_PRE = 0.3, GAIT_LEAD = 0.5, GAIT_TAIL = 3, GAIT_SOFT = 0.2, GAIT_START = 0.3, TAU_ = Math.PI * 2;
 const sstepJ = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
 const gaitCache = new Map(); /* person id -> table */
 /* the gait (gait.js kind) a pose walks or runs with, or null */
@@ -2651,8 +2652,13 @@ function gaitTable(o) {
   const sig = JSON.stringify([o.keys, state.settings.interp, H, o.opts.pose || 'stand', o.acts || null, o.opts.evenPace === true, state.settings.fps, o.opts.faceTravel === true]); /* (the steady pace moves them along the path differently, and how near a key's time it passes the key depends on the frame rate; the toe-offs are worked out from the heading, which Face travel direction decides: a new table, its toe-offs and heading rows) */
   const old = gaitCache.get(cacheId(o)); if (old && old.sig === sig) return old;
   /* from a little before the first key (the speed is softened across it) to GAIT_TAIL after the last (time for a last step) */
-  const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, t0 = k0 - GAIT_PRE, t1 = k1 + GAIT_TAIL;
-  const N = Math.min(GAIT_N_MAX, Math.max(1, Math.ceil((t1 - t0) / GAIT_DT - 1e-9))), dt = (t1 - t0) / N; /* (capped: keys far apart only coarsen the steps) */
+  const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, t1 = k1 + GAIT_TAIL;
+  /* when they set off: the last key still at the first one's place, if they stand still till then (a smooth path drifts between two such keys: they are
+     on the move from the first), or where they got out of a vehicle (they were carried there) */
+  let go = k0, at0 = o.keys[0].p, out = false; const there = p => Math.hypot(p[0] - at0[0], p[2] - at0[2]) < 1e-4;
+  for (let i = 1; i < o.keys.length; i++) { const k = o.keys[i]; if (k.out) { at0 = k.p; out = true; } else if (!there(k.p) || !there(evalLocal(o, (go + k.t) / 2).p)) break; go = k.t; }
+  const from = go - GAIT_PRE, N0 = Math.min(GAIT_N_MAX, Math.max(1, Math.ceil((t1 - from) / GAIT_DT - 1e-9))), dt = (t1 - from) / N0; /* (capped: keys far apart only coarsen the steps) */
+  const early = go > 0 ? Math.ceil((GAIT_LEAD - GAIT_PRE) / dt - 1e-9) : 0, N = N0 + early, t0 = from - early * dt; /* (whole rows more for the start of the first step, below: the rows of the walk itself, which the heading's turn table reads too, stay where they are) */
   const T = new Float64Array(N + 1), S = new Float64Array(N + 1), L = new Float64Array(N + 1), V = new Float64Array(N + 1), F = new Float64Array(N + 1), PH = new Float64Array(N + 1);
   const PX = new Float64Array(N + 1), PZ = new Float64Array(N + 1); /* (where they are: the heading's turn table reads it) */
   let prev = evalLocal(o, t0);
@@ -2689,9 +2695,13 @@ function gaitTable(o) {
     else if (!settled) { passed = mids(PH[i]) - mark; if (passed >= 2) settled = true; } /* (switches where unsettled() is 1: no jump) */
     F[i] = rate(i, PH[i]);
   }
+  /* a walk sets off with the right foot already half way through its step, so the left one is not left behind. Somebody seen standing first (they
+     set off after 0 s: a later first key, or a wait at it) takes that half step over the GAIT_LEAD before they go: there the phase comes up from
+     the resting one (both feet down, side by side) to the one it had anyway. From then on nothing differs from the same walk started at 0 s */
+  if (go > 0) for (let i = 0; i <= N && T[i] < go; i++) { const x = clamp((T[i] - go) / GAIT_LEAD + 1, 0, 1), d = TAU_ * (GAIT_START - gaitRestU); PH[i] -= d * (1 - sstepJ(0, 1, x)); F[i] += d * 6 * x * (1 - x) / GAIT_LEAD; }
   const row = t => Math.min(N - 1, Math.max(0, Math.floor((t - t0) / dt)));
   const g = {
-    sig, k0, k1, H, t0, t1, N, dt, T, PX, PZ, steps: new Map(), /* (steps: each step's toe-off, worked out once when first asked for) */
+    sig, k0, k1, go, early, face: early && !out ? from : -Infinity, H, t0, t1, N, dt, T, PX, PZ, steps: new Map(), /* (steps: each step's toe-off, worked out once when first asked for) */
     /* distance (parent space, like the old stride), speed (own size) and phase at time t */
     at(t) {
       if (t <= t0) return { dist: 0, v: 0, phase: PH[0] };
@@ -2746,7 +2756,7 @@ function toeOffAt(o, g, side, off, n, base, sh, rest, A, frameAt, toLocal, span)
   const lo = Math.max(g.timeAt(off + TAU_ * n), g.t0, span ? Math.min(span[0], g.t1) : g.t0), hi = Math.max(lo, Math.min(g.timeAt(off + TAU_ * (n + 1)), g.t1, span ? span[1] : g.t1)), lands = hi < g.t1;
   const leave = tt => { const r = g.at(tt), u = (r.phase - off) / TAU_ - n, d = dutyFor(kindAt(tt), r.v, sh.H); if (u >= d) return u - d;
     let x = u - d;
-    if (lands && u >= 0.1 * d) x = Math.max(x, (Math.abs(toLocal(A, frameAt(tt))[4]) - TO_TURN) * 2); /* (the body has turned away from the foot: its real heading, before any pivot) */
+    if (lands && u >= 0.1 * d && !(g.early && tt < g.go)) x = Math.max(x, (Math.abs(toLocal(A, frameAt(tt))[4]) - TO_TURN) * 2); /* (the body has turned away from the foot: its real heading, before any pivot; not while they still stand, taking the start of their first step: the phase hardly turns there yet, and a swing begun then had wild rates) */
     if (u < 0.5 * d) return x;
     const f = fs(tt); return Math.max(x, (f.need - need) * 10, (-f.alpha - f.leave) / 100); };
   let at = null, still = false;
@@ -2761,7 +2771,7 @@ function toeOffAt(o, g, side, off, n, base, sh, rest, A, frameAt, toLocal, span)
     const s0 = fs(at), h = TO_DT, ph = tt => (g.at(tt).phase - off) / TAU_ - n, u0 = still ? s0.duty : ph(at);
     rec = { t: at, u: Math.min(u0, 1 - 1e-3), a: s0.alpha, k: s0.knee, aw: 0, kw: 0, c0: s0.alpha - s0.base, cw: 0 };
     const ud = (ph(at + h) - ph(at - h)) / (2 * h), wd = ud / (1 - rec.u);
-    if (!still && wd > 1e-3) { /* (a toe-off at a standstill, or before the table starts: nothing is moving) */
+    if (!still && !(g.early && at < g.go - GAIT_SOFT) && wd > 1e-3) { /* (a toe-off at a standstill, before the table starts or in the start of a first step, before the speed picks up: nothing is moving) */
       const s1 = fs(at - h), s2 = fs(at - 2 * h), f1 = fs(at + h), f2 = fs(at + 2 * h);
       const back = k => (3 * s0[k] - 4 * s1[k] + s2[k]) / (2 * h), fwd = k => (-3 * s0[k] + 4 * f1[k] - f2[k]) / (2 * h);
       const ad = back('alpha'); rec.aw = ad / wd; rec.kw = back('knee') / wd; rec.cw = (ad - fwd('base')) / wd;
