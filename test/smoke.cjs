@@ -14592,7 +14592,6 @@ check('gait: standing first and walking later, the first step does not snap', as
   const r = await p.evaluate(() => {
     const K = window.__gk, S = window.__shotref, out = {}, at = 49 / 24; /* (not a whole number of the gait table's rows) */
     for (const [pose, len, sp] of [['walk', 5, 1.25], ['run', 14, 3.5]]) for (const paced of [false, true]) for (const interp of ['linear', 'smooth']) for (const wait of [false, true]) {
-      if (wait && interp === 'smooth' && !paced) continue; /* (a smooth curve through two keys at one place is another path: it drifts past the mark) */
       const go = shift => { K.clear(12); const w = K.walker([[0, 0], [0, len]], sp, { pose, interp }), o = S.state.objects.find(q => q.id === w.id); if (paced) o.opts.evenPace = true; o.keys.forEach(k => { k.t += shift; }); if (wait && shift) o.keys.unshift({ ...JSON.parse(JSON.stringify(o.keys[0])), t: 0 }); /* (a key at 0 s, waiting there) */ S.changed(true, true); S.syncScene(); return w.id; };
       const zero = K.rows(go(0), 0, 2, 48).map(q => q.soles), id = go(at), late = K.rows(id, at, at + 2, 48).map(q => q.soles), rows = K.rows(id, at - 1, at + 1), rest = rows[0].soles;
       const far = (a, b) => Math.max(...a.map((q, k) => Math.hypot(...q.map((v, j) => v - b[k][j]))));
@@ -14622,6 +14621,157 @@ check('gait: standing first and walking later, the first step does not snap', as
     return { up, jump, keys: w.keys.map(k => [k.t, !!k.out]) };
   });
   ok(out.up < 0.005 && out.jump < 0.08, 'out of a car and waiting beside it: ' + JSON.stringify(out));
+  noErrors(p);
+});
+
+/* a standing pose that changes to a walk or a run just as they set off (an action at that moment): both feet were together at the key, then the planted
+   heel slid about 12 cm, because the blend between the two poses hid the first half step. The legs start their step before they go, as a plain walk's do,
+   and from there on take the very steps of somebody who walks the whole time; the arms wait for the action and blend as before. The same when they set off
+   again from a stop on the way, and for an action a little before they go */
+check('gait: a standing pose that turns into a walk as they set off keeps the planted foot still', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {}, far = (a, b) => Math.max(...a.map((q, k) => Math.hypot(...q.map((v, j) => v - b[k][j]))));
+    const make = (pose, keys, acts, o) => { K.clear(12); const w = K.walker([[0, 0], [0, 5]], 1.25, { pose, interp: o.paced ? 'smooth' : 'linear' }), q = S.state.objects.find(x => x.id === w.id); q.keys = keys.map(([t, z]) => ({ t, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); if (o.paced) q.opts.evenPace = true; if (acts) q.acts = acts; S.changed(true, true); S.syncScene(); return w.id; };
+    /* the chest's way (degrees about the vertical, against the way they face) from the line between the shoulders */
+    const chest = (id, t) => { const j = S.joints(id), y = S.shownObj(id, t).r[1]; return (((Math.atan2(-(j.lSh[2] - j.rSh[2]), j.lSh[0] - j.rSh[0]) * 180 / Math.PI - y) % 360) + 540) % 360 - 180; };
+    const late = [[2, 0], [6, 5]], wait = [[0, 0], [2, 0], [6, 5]], quick = [[2, 0], [4, 7]], again = [[0, 0], [3, 3.75], [5, 3.75], [8, 7.5]];
+    for (const [name, from, to, keys, o = {}] of [
+      ['stand to walk', 'stand', 'walk', late], ['stand to walk after a wait', 'stand', 'walk', wait], ['stand to walk, steady pace', 'stand', 'walk', wait, { paced: true }], ['stand to run', 'stand', 'run', quick],
+      ['wave to walk', 'wave', 'walk', late], ['arms folded to walk carrying', 'folded', 'walkcarry', late], ['on phone to walk + wave', 'phone', 'walk+wave', late], ['stand to walk 0.1 s before they go', 'stand', 'walk', late, { act: 1.9 }],
+      ['stand to walk 0.3 s before they go', 'stand', 'walk', late, { act: 1.7 }], ['a stop on the way, stand to walk', 'walk', 'walk', again, { at: 5, mid: 3 }]]) {
+      const D = o.at || 2, act = o.act || D, plain = K.rows(make(to, keys, null, o), D, D + 1.5, 48).map(q => q.soles);
+      const id = make(from, keys, [...(o.mid ? [{ t: o.mid, pose: 'stand' }] : []), { t: act, pose: to }], o), rows = K.rows(id, D - (o.mid ? 0.6 : 1), D + 1.5), walk = K.rows(id, D, D + 1.5, 48).map(q => q.soles), K0 = K.continuity(id, rows[0].t, o.paced ? D + 1.5 : D);
+      let jump = 0; for (let i = 5; i < rows.length; i++) if (rows[i].t < D) jump = Math.max(jump, far(rows[i].soles, rows[i - 5].soles));
+      /* the arms: as they were until the action, then on the way to the walk's by the usual blend (0.45 s); the chest does not turn before the action either */
+      const arms = i => { const t = act + i, w = i <= 0 ? 0 : (u => u * u * (3 - 2 * u))(Math.min(1, i / 0.45)), at = k => { S.applyAll(t); const g = S.rig(k); return [g.lSh, g.rSh, g.lEl, g.rEl].flat(); }; return { w, t, at }; };
+      let off = 0, turn = 0; if (!/wave|phone/.test(name)) { const sid = id, seen = [-0.6, -0.3, -0.1, -1e-4, 0.1, 0.2, 0.3].map(i => { const q = arms(i); return { ...q, now: q.at(sid), ch: chest(sid, q.t) }; }); const wid = make(to, keys, null, o), walks = seen.map(q => q.at(wid)); const still = seen[0].now;
+        seen.forEach((q, i) => { q.now.forEach((v, k) => { off = Math.max(off, Math.abs(v - (still[k] + (walks[i][k] - still[k]) * q.w)) * 180 / Math.PI); }); if (!q.w) turn = Math.max(turn, Math.abs(q.ch - seen[0].ch)); }); }
+      out[name] = { drift: K.drift(rows), jump, bad: K0, same: Math.max(...walk.map((q, i) => far(q, plain[i]))), arms: o.mid ? 0 : off, chest: o.mid ? 0 : turn };
+    }
+    return out;
+  });
+  for (const [n, v] of Object.entries(r)) {
+    ok(v.drift < (/run/.test(n) ? 0.03 : 0.015), n + ': a planted heel or toe slides ' + (v.drift * 100).toFixed(1) + ' cm');
+    ok(v.jump < 0.06, n + ': before they set off, a foot moves ' + (v.jump * 100).toFixed(1) + ' cm in a 48th of a second (under 6)');
+    ok(!v.bad.length, n + ': a jump or a corner: ' + v.bad.join('; '));
+    ok(v.same < 0.01, n + ': their steps are ' + (v.same * 100).toFixed(1) + ' cm from those of somebody who walks the whole time');
+    ok(v.arms < 0.5, n + ': the arms are ' + v.arms.toFixed(1) + ' degrees from the usual blend that starts with the action');
+    ok(v.chest < 0.2, n + ': the chest turns ' + v.chest.toFixed(1) + ' degrees before the action');
+  }
+  /* several actions close together (Codex reviews, 2026-12-24): no slide, no foot or hips that jump, and a frame looks the same whatever was looked at before it */
+  const many = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {}, A = (...x) => x.map(([t, pose]) => ({ t, pose })), late = [[2, 0], [6, 5]], f24 = 1 / 24;
+    for (const [name, base, keys, acts, D, fps] of [
+      ['a run, Stand for 0.7 s, a walk', 'run', [[0, 0], [2.4, 10.8], [3.1, 10.8], [6.1, 14.55]], A([2.4, 'stand'], [3.1, 'walk']), 3.1], ['Run, then Walk a frame later', 'stand', late, A([2, 'run'], [2 + f24, 'walk']), 2],
+      ['Walk half a second before a stop ends', 'walk', [[0, 0], [3, 3.75], [5, 3.75], [8, 7.5]], A([3, 'stand'], [4.45, 'walk']), 5], ['a run, Stand for 0.7 s, back again', 'run', [[0, 0], [2, 5], [2.7, 5], [4.7, 1]], A([2, 'stand'], [2.7, 'walk']), 2.7],
+      ['Walk, then Walk + Wave a frame later at 60 fps', 'stand', late, A([2, 'walk'], [2 + 1 / 60, 'walk+wave']), 2, 60], ['Arms folded half a second before Walk', 'stand', late, A([1.5, 'folded'], [2, 'walk']), 2],
+      ['a stop held by three keys', 'walk', [[0, 0], [3, 3.75], [4.95, 3.75], [5, 3.75], [8, 7.5]], A([3, 'stand'], [5, 'walk']), 5], ['Sit, Stand, Run', 'sit', [[2, 0], [4, 7]], A([0.6, 'stand'], [2, 'run']), 2]]) {
+      const make = () => { K.clear(12); const w = K.walker([[0, 0], [0, 5]], 1.25, { pose: base }), q = S.state.objects.find(x => x.id === w.id); q.keys = keys.map(([t, z]) => ({ t, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); q.acts = acts; S.state.settings.fps = fps || 24; S.changed(true, true); S.syncScene(); return w.id; };
+      const id = make(), rows = K.rows(id, D - 0.5, D + 1.2), slide = K.drift(K.rows(id, D - 0.05, D + 1.2)); let foot = 0, hips = 0; for (let i = 1; i < rows.length; i++) { hips = Math.max(hips, Math.abs(rows[i].pel - rows[i - 1].pel)); rows[i].soles.forEach((q, k) => { foot = Math.max(foot, Math.hypot(...q.map((v, j) => v - rows[i - 1].soles[k][j]))); }); }
+      const ts = Array.from({ length: 60 }, (_, i) => D - 1 + i * f24), look = list => { const w = make(), z = {}; for (const t of list) { S.applyAll(t); z[t] = S.soles(w); } return z; }, a = look(ts), b = look([...ts].reverse());
+      out[name] = { drift: slide, foot, hips, order: Math.max(...ts.flatMap(t => a[t].map((q, k) => Math.hypot(...q.map((v, j) => v - b[t][k][j]))))) };
+    }
+    S.state.settings.fps = 24; return out;
+  });
+  for (const [n, v] of Object.entries(many)) {
+    ok(v.drift < 0.015, n + ': a planted heel or toe slides ' + (v.drift * 100).toFixed(1) + ' cm'); ok(v.foot < 0.045 && v.hips < 0.01, n + ': in 1/240 s a foot moves ' + (v.foot * 100).toFixed(1) + ' cm, the hips ' + (v.hips * 100).toFixed(2) + ' cm up or down');
+    ok(v.order < 1e-6, n + ': the same moment differs by ' + (v.order * 100).toFixed(2) + ' cm with what was looked at before it');
+  }
+  noErrors(p);
+});
+
+/* two keys at one place are a wait (Ali, 2026-12-24: "Everything"): a smooth curve used to bulge through it, so somebody slid 25 cm back before a 5 m walk, and a
+   car did too. Position, turn and size hold still between two equal keys; without such a pair the curve is the one it always was */
+check('gait: two keys at the same place are a wait: people, cars and other items stand still between them, in every kind of motion', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, out = {}, key = ([t, z, r = 0, s = 1]) => ({ t, p: [0, 0, z], r: [0, r, 0], s: [s, s, s] });
+    const put = (type, keys, interp) => { K.clear(12); const o = S.addObject(type); if (type === 'person') { o.opts.pose = 'walk'; o.opts.faceTravel = true; } else o.opts.faceTravel = false; o.keys = keys.map(key); S.state.settings.interp = interp; S.changed(true, true); S.syncScene(); return o; };
+    const waits = { 'at the start': [[0, 0], [2, 0], [6, 5]], 'on the way': [[0, 0], [3, 4], [5, 4], [8, 8]], 'at the end': [[0, 0], [3, 4], [5, 4]], 'held by three keys': [[0, 0], [3, 4], [4, 4], [5, 4], [8, 8]], 'turning and growing after it': [[0, 0, 0, 1], [2, 0, 0, 1], [6, 5, 90, 2]] };
+    for (const interp of ['smooth', 'natural', 'linear', 'ease']) for (const type of ['person', 'car', 'box']) for (const [n, keys] of Object.entries(waits)) {
+      const o = put(type, keys, interp); let off = 0, turn = 0, size = 0, back = 0, prev = null;
+      for (let t = 0; t <= keys[keys.length - 1][0]; t += 1 / 48) {
+        const q = S.evalObj(o, t), i = keys.findIndex((k, j) => j && k[1] === keys[j - 1][1] && t >= keys[j - 1][0] && t <= k[0]); if (prev != null) back = Math.max(back, prev - q.p[2]); prev = q.p[2];
+        if (i > 0) { off = Math.max(off, Math.abs(q.p[2] - keys[i][1])); turn = Math.max(turn, Math.abs(q.r[1] - (keys[i][2] || 0))); size = Math.max(size, Math.abs(q.s[0] - (keys[i][3] || 1))); }
+      }
+      out[interp + ', ' + type + ', ' + n] = { off, turn, size, back };
+    }
+    /* somebody who walks after a wait: both feet down until shortly before they go, and no planted foot slides */
+    const w = put('person', waits['at the start'], 'smooth'), rows = K.rows(w.id, 0, 6), rest = rows.filter(q => q.t < 1.4);
+    const feet = { up: Math.max(...rest.flatMap(q => q.soles.map(v => v[1]))), slide: K.drift(rows), bad: K.continuity(w.id, 0, 6) };
+    /* no pair of equal keys: exactly the curve there was (Catmull-Rom slopes, worked out here) */
+    const ks = [[0, 0], [2, 1], [3, 4], [6, 5]], c = put('box', ks, 'smooth'), m = [0, 4 / 3, 1, 0]; let curve = 0;
+    for (let t = 0; t <= 6; t += 0.05) { const i = t < 2 ? 0 : t < 3 ? 1 : 2, h = ks[i + 1][0] - ks[i][0], u = (t - ks[i][0]) / h, u2 = u * u, u3 = u2 * u; curve = Math.max(curve, Math.abs(S.evalObj(c, t).p[2] - ((2 * u3 - 3 * u2 + 1) * ks[i][1] + (u3 - 2 * u2 + u) * h * m[i] + (-2 * u3 + 3 * u2) * ks[i + 1][1] + (u3 - u2) * h * m[i + 1]))); }
+    return { out, feet, curve };
+  });
+  for (const [n, v] of Object.entries(r.out)) {
+    ok(v.off < 1e-9 && v.turn < 1e-9 && v.size < 1e-9, n + ': while waiting it moves ' + (v.off * 100).toFixed(1) + ' cm, turns ' + v.turn.toFixed(1) + ' degrees, changes size by ' + v.size.toFixed(3));
+    ok(v.back < 1e-9, n + ': it moves back ' + (v.back * 100).toFixed(2) + ' cm in a frame');
+  }
+  ok(r.feet.up < 0.005 && r.feet.slide < 0.015 && !r.feet.bad.length, 'a walk after a wait: ' + JSON.stringify(r.feet)); ok(r.curve < 1e-9, 'without a wait the curve changed by ' + r.curve);
+  noErrors(p);
+});
+
+/* what standing still in a wait uncovered (reviews, 2026-12-24): a car that faces its travel snapped to its keyed turn, a person who turned round while waiting
+   flipped a planted foot over (37 cm in 1/240 s) or threw it over their head, and a gait that changed during another pose broke the step under way */
+check('gait: waits and changes on the way: a car keeps its heading, somebody turning round steps on the spot, no foot flies or jumps, and turn and size wait on their own', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gkKit(p);
+  const r = await p.evaluate(() => {
+    const K = window.__gk, S = window.__shotref, A = (...l) => l.map(([t, pose]) => ({ t, pose })), out = { cars: {}, feet: {} };
+    const keys = l => l.map(([t, x, z, ry = 0, s = 1]) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [s, s, s] }));
+    const put = (type, l, interp, opts = {}, acts) => { K.clear(14); const o = S.addObject(type); Object.assign(o.opts, { faceTravel: true }, opts); o.keys = keys(l); if (acts) o.acts = acts; S.state.settings.interp = interp; S.changed(true, true); S.syncScene(); return o; };
+    for (const interp of ['smooth', 'natural', 'linear', 'ease']) for (const [n, l, first, last] of [['straight on', [[0, 0, 0], [2, 4, 0], [4, 4, 0], [6, 8, 0]], 90, 90], ['a corner', [[0, 0, 0], [2, 4, 0], [4, 4, 0], [6, 4, 4]], 90, 0], ['at the start', [[0, 0, 0], [2, 0, 0], [6, 8, 0]], 90, 90], ['at the end', [[0, 0, 0], [2, 4, 0], [4, 4, 0]], 90, 90]]) {
+      const o = put('car', l, interp), way = t => S.shownObj(o.id, t).r[1], apart = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180); let turn = 0;
+      for (let f = 1; f <= 7 * 24; f++) turn = Math.max(turn, apart(way(f / 24), way((f - 1) / 24)));
+      out.cars[interp + ', ' + n] = { turn, first: apart(way(0.5), first), last: apart(way(6.5), last), wait: n === 'at the start' ? 0 : Math.max(...[2.1, 2.5, 3, 3.15].map(t => apart(way(t), first))) }; /* (wait: it still looks the way it came in until 0.8 s before it leaves) */
+    }
+    /* a wait of two or three frames before it goes back: it turns in the wait, once, and not to and fro */
+    for (const w of [2 / 24, 0.1, 0.2]) { const o = put('car', [[0, 0, 0], [2, 4, 0], [2 + w, 4, 0], [4 + w, 0, 0]], 'linear'), l = []; for (let t = 1.5; t <= 2.7; t += 1 / 480) l.push(S.shownObj(o.id, t).r[1]);
+      let sum = 0, most = 0; for (let i = 1; i < l.length; i++) { const d = Math.abs(((l[i] - l[i - 1]) % 360 + 540) % 360 - 180); sum += d; most = Math.max(most, d); } out['short ' + w.toFixed(2)] = { sum, most }; }
+    const feet = (n, l, interp, pose, acts) => { const o = put('person', l, interp, { pose }, acts), rows = K.rows(o.id, 0, l[l.length - 1][0] + 1, 240); let step = 0, high = 0;
+      for (let i = 1; i < rows.length; i++) rows[i].soles.forEach((v, k) => { step = Math.max(step, Math.hypot(...v.map((c, j) => c - rows[i - 1].soles[k][j]))); high = Math.max(high, v[1]); });
+      out.feet[n + ', ' + interp] = { step, high }; return rows; };
+    for (const interp of ['smooth', 'linear', 'ease']) {
+      const back = feet('waits, then walks back', [[0, 0, 0], [2, 0, 3], [5, 0, 3], [7, 0, 0]], interp, 'walk').filter(q => q.t > 4.4 && q.t < 4.8); out['still ' + interp] = Math.max(...back.flatMap(q => q.soles.map(v => v[1]))); /* (turned round and waiting: both feet down) */
+      const turning = K.rows(S.state.objects.find(q => q.type === 'person').id, 3.1, 4.4, 240); out['steps ' + interp] = Math.max(...[[0, 1], [2, 3]].map(l => Math.max(...turning.map(q => Math.min(...l.map(k => q.soles[k][1])))))); /* (while they turn, a foot is lifted clear of the floor, heel and toe; the other may pivot) */
+      for (const [L, w] of [[0.6, 1.5], [0.3, 1], [1, 2]]) feet('goes ' + L + ' m, waits ' + w + ' s, walks back', [[0, 0, 0], [2, 0, L], [2 + w, 0, L], [4 + w, 0, 0]], interp, 'walk');
+      feet('waits, then turns a corner', [[0, 0, 0], [2, 0, 3], [5, 0, 3], [7, 3, 3]], interp, 'walk');
+    }
+    feet('walks, crouches, runs', [[0, 0, 0], [6, 0, 7.5]], 'linear', 'walk', A([2, 'crouch'], [3, 'run']));
+    feet('runs off, stands a moment later', [[2, 0, 0], [6, 0, 14]], 'linear', 'stand', A([2, 'run'], [2.02, 'stand']));
+    /* a turn and a size that wait while the item moves on */
+    const b = put('box', [[0, 0, 0, 0, 1], [2, 2, 0, 40, 2], [4, 5, 0, 40, 2], [6, 9, 0, 90, 1]], 'smooth', { faceTravel: false }); out.own = 0; for (let t = 2; t <= 4; t += 0.05) { const q = S.evalObj(b, t); out.own = Math.max(out.own, Math.abs(q.r[1] - 40), Math.abs(q.s[0] - 2)); }
+    return out;
+  });
+  for (const [n, v] of Object.entries(r.cars)) ok(v.turn < 12 && v.first < 1 && v.last < 1 && v.wait < 1, 'a car, ' + (v.wait >= 1 ? 'turning ' + v.wait.toFixed(1) + ' degrees early in the wait, ' : '') + n + ': it turns ' + v.turn.toFixed(1) + ' degrees in a frame, and is ' + v.first.toFixed(1) + ' and ' + v.last.toFixed(1) + ' off its way at the start and the end');
+  for (const [n, v] of Object.entries(r.feet)) ok(v.step < 0.055 && v.high < 0.5, n + ': a foot moves ' + (v.step * 100).toFixed(1) + ' cm in 1/240 s, and is ' + v.high.toFixed(2) + ' m up');
+  for (const w of ['0.08', '0.10', '0.20']) ok(r['short ' + w].sum < 181 && r['short ' + w].most < 12, 'a car that waits ' + w + ' s and goes back turns ' + r['short ' + w].sum.toFixed(0) + ' degrees in all (180), at most ' + r['short ' + w].most.toFixed(1) + ' in 1/480 s');
+  for (const i of ['smooth', 'linear', 'ease']) ok(r['steps ' + i] > 0.005, 'turning round, ' + i + ': no foot is lifted more than ' + (r['steps ' + i] * 100).toFixed(1) + ' cm: they do not step');
+  for (const i of ['smooth', 'linear', 'ease']) ok(r['still ' + i] < 0.012, 'turned round and waiting, ' + i + ': a foot is ' + (r['still ' + i] * 100).toFixed(1) + ' cm up');
+  ok(r.own < 1e-9, 'a turn or a size does not wait on its own: ' + r.own);
+  noErrors(p);
+});
+
+check('getting out: somebody seated from the start who walks off the moment they are out takes a clean first step, in every kind of motion', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const type of ['car', 'bicycle']) {
+    await askLeaves(p, { type, whole: true, t0: 5, t1: 10, far: 2.5 });
+    const r = await p.evaluate(() => {
+      const S = window.__shotref, w = S.state.objects.find(o => o.id === 'w'), out = {}, e = w.keys.find(k => k.out).t;
+      const last = w.keys[w.keys.length - 1], off = w.keys[w.keys.length - 2], far = [...last.p];
+      for (const run of [1, 2]) for (const m of ['smooth', 'natural', 'linear', 'ease', 'steady pace']) { /* (a run: twice as far in the time) */
+        w.acts[w.acts.length - 1].pose = run > 1 ? 'run' : 'walk'; last.p = far.map((v, j) => off.p[j] + (v - off.p[j]) * run);
+        S.state.settings.interp = m === 'steady pace' ? 'smooth' : m; w.opts.evenPace = m === 'steady pace'; S.changed(true, true); let d = 0, prev = null;
+        const at = t => { S.applyAll(t); const z = S.soles('w'); return [z[0][0], z[0][2]]; }, gone = Math.hypot(...at(last.t + 1).map((v, j) => v - at(off.t)[j])), go = Math.hypot(last.p[0] - off.p[0], last.p[2] - off.p[2]);
+        if (!(go > 2) || Math.abs(gone - go) > 0.5) throw new Error('setup: they do not walk off: ' + gone + ' of ' + go);
+        for (let t = e; t < e + 4; t += 1 / 240) { S.applyAll(t); const z = S.soles('w'); if (prev) z.forEach((v, k) => { d = Math.max(d, Math.hypot(...v.map((c, j) => c - prev[k][j]))); }); prev = z; }
+        out[(run > 1 ? 'running, ' : '') + m] = d;
+      }
+      return out;
+    });
+    for (const [m, d] of Object.entries(r)) ok(d < 0.05, type + ', ' + m + ': a foot jumps ' + (d * 100).toFixed(1) + ' cm in 1/240 s');
+  }
   noErrors(p);
 });
 
@@ -14792,11 +14942,11 @@ check('gait: a person holds their heading through a pause and turns smoothly at 
       if (Math.hypot(dx, dz) < 1e-4) { const tt = cl(t), a2 = pos(cl(tt - 0.3)), b2 = pos(cl(tt + 0.3)); dx = b2[0] - a2[0]; dz = b2[2] - a2[2]; }
       return Math.hypot(dx, dz) > 1e-5 ? Math.atan2(dx, dz) * 180 / Math.PI : null; };
     const out = {};
-    /* the pause: a smooth path through a 1.5 s hold drifts 11 cm past the mark and back */
+    /* the pause: a smooth path that stands still for 1.5 s (until 2026-12-24 it drifted 11 cm past the mark and back) */
     K.clear(10); let w = K.walker([[0, 0], [0, 3], [0, 3, 1.5], [0, 6]], 1.3, { interp: 'smooth' });
     let step = 0, at = 0; for (let t = 0; t <= w.T + 1; t += 1 / 240) { const d = Math.abs(wrap(head(w.id, t + 1 / 240) - head(w.id, t))); if (d > step) { step = d; at = t; } }
     const rows = K.rows(w.id, 0, w.T + 1);
-    out.pause = { step, at, vstep: K.step(rows, q => q.pel), low: Math.min(...rows.map(q => Math.min(...q.soles.map(s => s[1])))), planted: K.lowPlanted(rows)[1] };
+    out.pause = { step, at, vstep: K.step(rows.filter(q => q.t < w.T - 0.3), q => q.pel), /* (the pause, not the last step of the final stop, whose settling has a small tick of its own in every kind of motion) */ low: Math.min(...rows.map(q => Math.min(...q.soles.map(s => s[1])))), planted: K.lowPlanted(rows)[1] };
     /* a 90 degree corner walked at 1.4 m/s, with the default (smooth) interpolation and with a sharp (linear) one */
     const corner = interp => { K.clear(10); const c = K.walker([[0, 0], [0, 4], [4, 4]], 1.4, { interp });
       let off = 0, t0 = null, t1 = null, o0 = null, o1 = null; for (let t = 0; t <= c.T; t += 1 / 240) { const h = head(c.id, t), o = old(c.id, t); if (o != null) off = Math.max(off, Math.abs(wrap(h - o)));
@@ -15121,7 +15271,7 @@ check('pace: the walk eases in and out only at the two ends', async ({ open }) =
 });
 
 check('pace: a project without the flag keeps everybody exactly where they were', async ({ open }) => {
-  /* "where they were": the position as the build before the flag worked it out, sampleField from keys.js on the keys */
+  /* "where they were": where the keys put them, sampleField from keys.js on the keys (true: two equal keys are a wait, as everywhere in the app) */
   const src = fs.readFileSync(path.join(ROOT, 'src', 'keys.js'), 'utf8').replace(/^export /gm, '');
   const p = await open(); await settle(p, 300);
   await p.evaluate('window.__keysRef = (function () {\n' + src + '\nreturn { sampleField };\n})(); 0'); /* no script tag: the page blocks every script but its own */
@@ -15131,7 +15281,7 @@ check('pace: a project without the flag keeps everybody exactly where they were'
     for (const o of st.objects) {
       if (o.opts && 'evenPace' in o.opts) flagged++;
       if (!o.keys.length) continue;
-      for (let i = 0; i < 200; i++) { const t = -0.5 + i / 199 * (dur + 1), a = S.evalLocal(o.id, t).p, b = R.sampleField(o.keys, t, 'p', m); worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); n++; }
+      for (let i = 0; i < 200; i++) { const t = -0.5 + i / 199 * (dur + 1), a = S.evalLocal(o.id, t).p, b = R.sampleField(o.keys, t, 'p', m, true); worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])); n++; }
     }
     /* and a person given the flag and then without it again is back where they were (nothing kept from the flagged table) */
     let back = 0; const wk = st.objects.find(o => o.type === 'person' && o.keys.length > 1);

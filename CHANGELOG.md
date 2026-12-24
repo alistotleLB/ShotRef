@@ -4,6 +4,17 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### Waiting means standing still (2026-12-24)
+- With Smooth or Natural motion, people, cars and every other item stand still between two keys at the same place, turn or size, as the camera already did. Before, they drifted (about 25 cm back before a 5 m walk).
+- Older projects with such a wait play a little differently: the item sets off from rest and arrives at rest. Projects without one are unchanged, and so are walks made with Draw walk path. In the car chase sample the crates no longer creep before they are hit.
+- A car that waits keeps facing the way it was going (it used to snap round), and somebody who turns round while waiting takes small steps on the spot.
+- Somebody who walks off the moment they are out of a car no longer jumps a step.
+
+### Standing pose to walk, without a sliding foot (2026-12-24)
+- When a standing pose (Stand, Wave, Arms folded...) changes to a walk or a run just as the path starts, the planted foot no longer slides about 12 cm. The legs start their step shortly before they go; the arms still blend with the action. The same when setting off again after a stop on the way of about 0.7 s or more.
+- Several actions close together (Run then Walk, Stand then Arms folded then Walk) no longer make a foot or the hips jump as they set off, and a frame no longer depends on which moment was looked at before it.
+- Unchanged: walks that start at 0 s, getting out of vehicles, and changes from Crouch, Duck or a seat.
+
 ### Standing first, walking later (2026-12-24)
 - Somebody whose walk or run starts after 0 s no longer snaps into a step 0.3 s before they set off (one foot jumped about 23 cm ahead in one frame). They stand with both feet down and take the start of the first step over the half second before they go.
 - The same for a wait at the first key (a key at 0 s and one later at the same place): one foot was held in the air all the while.

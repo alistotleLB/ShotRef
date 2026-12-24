@@ -10,8 +10,9 @@ const halfFrame = fps => 0.5 / fps;
 const same = (a, b) => a.length === b.length && a.every((v, j) => Math.abs(v - b[j]) < 1e-6);
 /* slope of field f at key i (Catmull-Rom). Ends are flat, unless natural: then they follow the first/last segment. holds: a key beside a hold
    (the key before or after it has the same value, field by field) is flat too, so the hold stays still instead of bulging out and back. The
-   camera asks for it (two equal keys at 0 s and 4.5 s then a move dipped and drifted through the "held" part: MCP test, 2026-12-10); paths
-   do not (a walker's gait is tuned to the curve as it is, and a drawn walk path has its own hold rule in pathCubics) */
+   app always asks for it: the camera (two equal keys at 0 s and 4.5 s then a move dipped and drifted through the "held" part: MCP test,
+   2026-12-10) and every item (somebody waiting 2 s slid 25 cm back before a 5 m walk; Ali, 2026-12-24: everything stands still). A drawn walk
+   path has the same rule in pathCubics */
 export function tangent(keys, i, f, natural, holds = false) {
   const n = keys.length, a = arr(keys[i][f]);
   if (holds && ((i > 0 && same(a, arr(keys[i - 1][f]))) || (i < n - 1 && same(a, arr(keys[i + 1][f]))))) return a.map(() => 0);
@@ -42,14 +43,14 @@ export function sampleField(keys, t, f, mode, holds = false) {
 }
 
 /* an item's size at time t: like any field, but where a smooth curve would pass through zero between two keys (from 20 times to 1 it
-   did, and turned the item inside out) it stops at the smaller of the two. Any other curve plays exactly as before */
-export function sampleSize(keys, t, mode) {
-  const v = sampleField(keys, t, 's', mode), n = keys.length; if (n < 2 || t <= keys[0].t || t >= keys[n - 1].t) return v;
+   did, and turned the item inside out) it stops at the smaller of the two. Any other curve plays exactly as before. holds: see tangent */
+export function sampleSize(keys, t, mode, holds = false) {
+  const v = sampleField(keys, t, 's', mode, holds), n = keys.length; if (n < 2 || t <= keys[0].t || t >= keys[n - 1].t) return v;
   let i = 0; while (i < n - 2 && t >= keys[i + 1].t) i++;
   const lo = keys[i].s.map((x, j) => Math.min(x, keys[i + 1].s[j])); let through = null;
   return v.map((x, j) => {
     if (!(x < lo[j]) || !(lo[j] > 0)) return x;
-    if (!through) { through = lo.map(() => false); for (let q = 1; q < 32; q++) sampleField(keys, keys[i].t + (keys[i + 1].t - keys[i].t) * q / 32, 's', mode).forEach((y, n) => { if (y <= lo[n] * 0.02) through[n] = true; }); }
+    if (!through) { through = lo.map(() => false); for (let q = 1; q < 32; q++) sampleField(keys, keys[i].t + (keys[i + 1].t - keys[i].t) * q / 32, 's', mode, holds).forEach((y, n) => { if (y <= lo[n] * 0.02) through[n] = true; }); }
     return through[j] ? lo[j] : x;
   });
 }
