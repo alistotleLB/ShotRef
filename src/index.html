@@ -179,6 +179,20 @@ body:has(#tour) #emptyHint{display:none!important}
 .csw.scattered{background-image:radial-gradient(ellipse 20% 14% at 30% 34%,#fff 60%,transparent 100%),radial-gradient(ellipse 13% 11% at 24% 28%,#fff 60%,transparent 100%),radial-gradient(ellipse 20% 14% at 74% 70%,#fff 60%,transparent 100%),radial-gradient(ellipse 12% 10% at 80% 64%,#fff 60%,transparent 100%),linear-gradient(#4f90d6,#8fc0ee)}
 .csw.mostly{background-image:radial-gradient(ellipse 30% 22% at 22% 30%,#fff 62%,transparent 100%),radial-gradient(ellipse 32% 24% at 70% 26%,#fff 62%,transparent 100%),radial-gradient(ellipse 34% 22% at 34% 78%,#f1f4f8 62%,transparent 100%),radial-gradient(ellipse 30% 22% at 82% 76%,#f1f4f8 62%,transparent 100%),linear-gradient(#6fa2d4,#a9c8e6)}
 .csw.overcast{background-image:radial-gradient(ellipse 60% 40% at 30% 40%,#d8dce1 40%,transparent 100%),linear-gradient(#bfc4ca,#a9afb6)}
+.wxstrip{position:relative;padding-top:21px}
+.wxword{position:absolute;top:0;left:clamp(46px,calc(9px + (100% - 18px)*var(--at,.5)),calc(100% - 46px));transform:translateX(-50%);white-space:nowrap;color:var(--ink)}
+.wxbox{position:relative;height:72px;border-radius:7px}
+.wxpic{display:block;width:100%;height:100%;border-radius:7px}
+.wxrange{position:absolute;inset:0;margin:0;width:100%;height:100%;appearance:none;-webkit-appearance:none;background:none;cursor:ew-resize;border-radius:7px}
+.wxrange::-webkit-slider-runnable-track{height:72px;background:none}
+.wxrange::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:72px;border:0;border-radius:0;background:radial-gradient(circle at 50% 50%,var(--acc) 7px,rgba(14,15,18,.6) 7.6px 8.4px,transparent 9px),linear-gradient(90deg,transparent 6px,rgba(14,15,18,.5) 6px 7px,var(--acc) 7px 11px,rgba(14,15,18,.5) 11px 12px,transparent 12px)}
+.wxrange::-moz-range-track{height:72px;background:none}
+.wxrange::-moz-range-thumb{width:18px;height:72px;border:0;border-radius:0;background:radial-gradient(circle at 50% 50%,var(--acc) 7px,rgba(14,15,18,.6) 7.6px 8.4px,transparent 9px),linear-gradient(90deg,transparent 6px,rgba(14,15,18,.5) 6px 7px,var(--acc) 7px 11px,rgba(14,15,18,.5) 11px 12px,transparent 12px)}
+.wxends{display:grid;grid-template-columns:1fr auto 1fr;margin:3px 0 9px}
+.wxend{padding:2px 4px;font-size:12px;background:transparent;color:var(--ink2);border:0;justify-self:start;margin-left:-4px}
+.wxend:nth-child(2){margin:0}
+.wxend:last-child{justify-self:end;margin:0 -4px 0 0}
+.wxend:hover{color:var(--ink);background:var(--ctlh)}
 .segrow{display:flex;align-items:center;gap:8px;margin:0 0 7px}
 .segrow>label{width:44px;flex:none;color:var(--ink)}
 .segrow .seg{flex:1;min-width:0}
@@ -587,6 +601,7 @@ button.icon{padding:5px 8px;min-width:32px;display:inline-flex;align-items:cente
 #props .tabs{position:sticky;top:0;z-index:2;margin:0 0 8px;padding-left:0;padding-right:0}
 .morerow .tdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--acc);margin-left:6px;vertical-align:1.6px}
 .row>.putback{padding:2px 8px;flex:none}.row>input[type=color]~.putback{margin-left:auto}
+.putback.autobtn[aria-pressed="true"],.putback.autobtn[aria-pressed="true"]:hover{background:var(--sel);box-shadow:var(--ring-on);color:var(--ink)}
 .tabs .tdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--acc);margin-left:4px;vertical-align:1.6px} /* right after the label, centred on its capital letters */
 .movecard{background:var(--field);border:0;border-radius:10px;padding:10px}
 .mc-title{font-size:15px;font-weight:700;color:#ffe3c6}

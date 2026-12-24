@@ -120,6 +120,7 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
 - **A camera that feels real.** Natural motion gives the float and weight of a real rig, Operator lag lets the aim trail a moving subject, and video exports can have motion blur.
 - **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night. Clouds from clear to stormy.
+- **Make it rain or snow.** Drag one strip from blizzard to dry to downpour, and set the wind. Drops stay out of cars and roofed places.
 - **Try versions.** Takes keep alternative versions of a scene. Shots hold several camera setups on the same scene.
 - **Export what the AI needs.**
   - MP4 of the shot, from 720p up to 4K, in 16:9, vertical and other aspect ratios

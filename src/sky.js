@@ -161,13 +161,14 @@ export function makeSkyDome(THREE) {
   const mat = new THREE.ShaderMaterial({ uniforms: u, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false, toneMapped: false });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), mat);
   mesh.frustumCulled = false; mesh.renderOrder = -1; mesh.raycast = () => {}; mesh.name = 'skyDome';
-  let clouds = cleanClouds(null), time = 0;
-  const drift = () => { const k = (DRIFT_SPEED[clouds.drift] || 0) * time; u.uDrift.value.copy(u.uWind.value).multiplyScalar(k); };
+  let clouds = cleanClouds(null), time = 0, speed = null;
+  const drift = () => { const k = (speed ?? DRIFT_SPEED[clouds.drift] ?? 0) * time; u.uDrift.value.copy(u.uWind.value).multiplyScalar(k); };
   return {
     mesh,
     uniforms: u,
-    /* any subset of { sky, clouds, sunDir, sunColor, night, glow } (glow 0 hides the sun disc and halo) */
+    /* any subset of { sky, clouds, speed, sunDir, sunColor, night, glow } (speed: the wind's, how fast the clouds slide; dull 1: a rain sky, one even grey with hardly a cloud's edge in it; glow 0 hides the sun disc and halo) */
     update(o) {
+      if (o.speed != null) speed = o.speed;
       if (o.sky != null) {
         const base = C(o.sky);
         u.uMid.value.copy(base); u.uTop.value.copy(base).multiplyScalar(0.72); u.uHor.value.copy(base).lerp(C('#ffffff'), 0.32);
@@ -179,6 +180,7 @@ export function makeSkyDome(THREE) {
         if (o.sunColor != null) u.uSunCol.value.set(o.sunColor);
         u.uLit.value.copy(night ? C('#2a3142').multiplyScalar(1.5) : C('#ffffff').lerp(u.uSunCol.value, 0.35));
         u.uShade.value.copy(night ? C('#2a3142') : u.uMid.value.clone().multiplyScalar(0.75));
+        if (o.dull && !night) { u.uLit.value.lerp(u.uMid.value, 0.8 * o.dull); u.uShade.value.lerp(u.uMid.value, 0.6 * o.dull); u.uTop.value.lerp(u.uMid.value, 0.7 * o.dull); }
       }
       if (o.sunDir) u.uSunDir.value.copy(o.sunDir).normalize();
       if (o.clouds) {

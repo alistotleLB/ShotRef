@@ -6295,12 +6295,12 @@ check('sky: simple mode has no cloud sliders', async ({ open }) => {
   if (!(await p.locator('#props').getByText('Shuffle clouds').count())) throw new Error('setup: the Sky panel is not showing the cloud rows');
   await p.evaluate(() => __shotref.setSimple(true));
   await settle();
-  for (const t of ['Wind', 'Amount', 'Edges', 'Look', 'Drift', 'Shuffle clouds', 'Fog amount', 'Sky colour']) if (await p.locator('#props').getByText(t, { exact: true }).count()) throw new Error(t + ' slider in simple mode');
+  for (const t of ['Wind direction', 'Amount', 'Edges', 'Look', 'Drift', 'Shuffle clouds', 'Fog amount', 'Sky colour']) if (await p.locator('#props').getByText(t, { exact: true }).count()) throw new Error(t + ' slider in simple mode');
   await p.evaluate(() => __shotref.setSimple(false));
   await settle();
   if (!(await p.locator('#props').getByText('Amount', { exact: true }).count())) throw new Error('Advanced mode should show the Amount slider');
 });
-check('sky: the note names the sky and the shadows, and look and drift chips set the clouds', async ({ open }) => {
+check('sky: the note names the sky and the shadows, and the look chips set the clouds', async ({ open }) => {
   const p = await open(); await goAdvanced(p);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
   await sky.getByRole('button', { name: 'Clear', exact: true }).click();
@@ -6309,26 +6309,26 @@ check('sky: the note names the sky and the shadows, and look and drift chips set
   await sky.getByRole('button', { name: 'Full cover', exact: true }).click();
   if (!/Overcast/.test(await sky.innerText())) throw new Error('overcast note missing');
   await sky.getByRole('button', { name: 'Wispy', exact: true }).click();
-  await sky.getByRole('button', { name: 'Breezy', exact: true }).click();
   const c = await p.evaluate(() => __shotref.state.settings.clouds);
-  if (c.look !== 'wispy' || c.drift !== 'breezy' || c.cover !== 1) throw new Error(JSON.stringify(c));
+  if (c.look !== 'wispy' || c.cover !== 1) throw new Error(JSON.stringify(c));
   const on = await sky.locator('button.on').allInnerTexts();
-  if (!['Full cover', 'Wispy', 'Breezy'].every(t => on.some(o => o.trim() === t))) throw new Error('active chips: ' + on);
+  if (!['Full cover', 'Wispy'].every(t => on.some(o => o.trim() === t))) throw new Error('active chips: ' + on);
 });
 check('sky: advanced adds amount, edges and direction, and one sky section holds the colours', async ({ open }) => {
   const p = await open();
   await p.evaluate(() => { __shotref.setSimple(false); __shotref.setClouds({ cover: 0.5, drift: 'slow' }); });
   await p.waitForTimeout(300);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
-  for (const t of ['Amount', 'Edges', 'Wind', 'Fog / haze', 'Fog amount', 'Sky colour'])
+  for (const t of ['Amount', 'Edges', 'Fog / haze', 'Fog amount', 'Sky colour'])
     if (!(await sky.getByText(t).count())) throw new Error('missing in Advanced: ' + t);
   if (await p.locator('#props h3', { hasText: /^Sky & ground$/ }).count()) throw new Error('old Sky & ground section still there');
   /* the chip for 50% is the nearest one, Scattered */
   const on = await sky.locator('button.on').allInnerTexts();
   if (!on.some(o => o.trim() === 'Scattered')) throw new Error('nearest chip not active: ' + on);
+  if (!(await hasRow(p, 'Wind direction'))) throw new Error('no wind direction in Advanced');
   await p.evaluate(() => __shotref.setClouds({ drift: 'still' }));
   await p.waitForTimeout(300);
-  if (await sky.getByText('Wind', { exact: true }).count()) throw new Error('wind shown with Still');
+  if (await p.locator('#right').getByText('Wind direction', { exact: true }).isVisible()) throw new Error('a direction is shown for no wind');
 });
 check('sky: the Sun panel has no Sky section, only a link to the Scene panel that has it', async ({ open }) => {
   const p = await open();
@@ -8338,7 +8338,7 @@ check('still: Still mode hides every time control and Video mode shows them agai
   ok(kd.any && kd.shown === 0, 'the Items list shows key counts in Still mode (or setup: none exist): ' + JSON.stringify(kd));
   /* the sky panel */
   await goAdvanced(p); await p.evaluate(() => { const S = window.__shotref; S.select(null); S.setClouds({ cover: 0.5 }); }); await settle(p, 400);
-  ok(!/Drift|frozen sky/.test(await panel()), 'the sky panel names Drift in Still mode');
+  ok(!/The wind moves|frozen sky/.test(await panel()), 'the sky panel says the clouds move in Still mode');
   /* back to Video: everything is shown again and the Move tab is back */
   await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.setView('camera'); S.setPref('camTab', 'move'); S.select('camera'); }); await settle(p, 500);
   s = await shownNow(); ok(hidden.every(k => s[k]), 'Video mode does not show them again: ' + hidden.filter(k => !s[k]).join());
@@ -8346,7 +8346,7 @@ check('still: Still mode hides every time control and Video mode shows them agai
   ok(await pills() === 'Add and place people and props (1) | Frame the shot and set the camera move (2) | Video, frames and images to export (3)', 'Video pill tips: ' + await pills());
   await camTab('lens'); ok(/Handheld/.test(await panel()), 'Handheld did not come back in Video');
   await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 400);
-  ok(/Drift/.test(await panel()), 'Drift did not come back in Video');
+  ok(/Wind/.test(await panel()), 'the wind did not come back in Video');
   await p.evaluate(i => window.__shotref.select(i), ids.person); await settle(p, 400);
   ok(/Draw walk path|Redraw walk/.test(await panel()), 'Draw walk path did not come back in Video');
   noErrors(p);
@@ -19742,7 +19742,7 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
   const h = await p.evaluate(() => ({ title: document.querySelector('#mHelpT').textContent, tabs: [...document.querySelectorAll('#helpTabs button')].map(b => b.textContent), on: document.querySelector('#helpTabs .on').textContent,
     rows: [...document.querySelectorAll('#howList .howrow')].map(r => r.querySelector('span').textContent + '|' + r.querySelector('button').textContent), how: !document.querySelector('#helpHow').hidden }));
   ok(h.title === 'Help' && h.tabs.join() === 'How do I…,Shortcuts,Tour' && h.on === 'How do I…' && h.how, 'Help window: ' + JSON.stringify(h));
-  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Take a picture of one moment', 'Export a video for the AI model', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
+  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Make it rain or snow', 'Take a picture of one moment', 'Export a video for the AI model', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
   await p.click('#htTour'); await settle(p, 100);
   ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelectorAll('#helpQuick ol.steps li').length === 7 && document.querySelector('#helpTourQuick').offsetWidth > 0), 'the Tour tab has no tour button or Quick start steps');
   const show = async (k, sel, what) => {
@@ -22965,7 +22965,7 @@ check('simple and advanced: a fresh scene in Simple shows none of the Advanced c
   for (const look of ['studio', 'day', 'overcast', 'sunset', 'night']) {
     await p.evaluate(k => window.__shotref.pickEnv(k), look); await settle(p, 250);
     ok(!(await p.$('#props [data-role=put-back], #props .morerow .tdot')), look + ' shows a way back');
-    const t = await panelRows(p); ok(!t.some(x => /Amount|Edges|Wind|Look|Drift|Fog amount|Sky colour|Colour|Softness|Shadow depth|Sun strength|Sun colour/.test(x)), look + ': ' + t.join(' | '));
+    const t = await panelRows(p); ok(!t.some(x => /Amount|Edges|Wind direction|Look|Drift|Fog amount|Sky colour|Colour|Softness|Shadow depth|Sun strength|Sun colour/.test(x)), look + ': ' + t.join(' | '));
     ok(t.includes('Sky/Fog / haze'), look + ' has no Fog / haze');
   }
   await camTab(p, 'Lens');
@@ -22993,11 +22993,11 @@ check('simple and advanced: light and sky set by hand show in Simple, with a dot
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; S.pickEnv('day'); S.setPref('sceneMore', true); Object.assign(s, { fog: true, fogDensity: 0.06, groundColor: '#224466', sunInt: 4.4, sunColor: '#00ff88', ambInt: 0.3, shadowSoft: 0.9 }); s.clouds = { cover: 0.55, look: 'storm', drift: 'fast', dir: 200, soft: 0.9, seed: 5 }; S.changed(true, true); S.select(null); }); await settle(p, 300);
   ok(await p.$('#props .morerow .tdot'), 'no dot on More');
-  for (const l of ['Look', 'Drift']) ok(await p.locator('#props').getByText(l, { exact: true }).count() === 1, l + ' is hidden');
+  ok(await p.locator('#props').getByText('Look', { exact: true }).count() === 1, 'Look is hidden');
   ok(await hasRow(p, 'Amount'), 'Amount is hidden');
   await p.evaluate(() => [...document.querySelectorAll('#props .row')].find(r => r.querySelector('.shuffle')).querySelector('[data-role=put-back]').click()); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.clouds.seed) === 1 && !(await p.$('#props .shuffle')), 'the shuffled clouds stay');
-  for (const l of ['Edges', 'Wind', 'Fog amount', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
-  await p.locator('#props').getByRole('button', { name: 'Fluffy', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Slow', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Few', exact: true }).click(); await settle(p, 250);
+  for (const l of ['Edges', 'Wind direction', 'Fog amount', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
+  await p.locator('#props').getByRole('button', { name: 'Fluffy', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Few', exact: true }).click(); await settle(p, 250);
   ok(!(await p.$('#props .morerow .tdot')) && !(await p.$('#props [data-role=put-back]')), 'something is still marked: ' + (await panelRows(p)).join(' | '));
   /* a little cloud still reads Clear, but it is drawn: its amount shows */
   await p.evaluate(() => window.__shotref.setClouds({ cover: 0.09 })); await settle(p, 250); ok(await hasRow(p, 'Amount'), '9% cloud is hidden'); await p.evaluate(() => window.__shotref.setClouds({ cover: 0.2 }));
@@ -23608,4 +23608,243 @@ check('AI models: a choice saved by an older version stays on its line (Sonnet 5
     ok(r[0] === now && r[1] === now, old + ' became ' + JSON.stringify(r));
   }
   noErrors(p);
+});
+
+/* ======================= weather: rain, snow and the one wind ======================= */
+const WX = `window.__wx = {
+  diff: (a, b, lim = 12) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > lim) n++; return n; },
+  open() { const S = __shotref; S.state.objects.length = 0; S.changed(true, true); S.pickEnv('day'); S.setClouds({ drift: 'still' }); S.state.camera.base = { ...S.state.camera.base, p: [0, 1.6, 6], tg: [0, 1.5, 0], f: 28 }; S.changed(true, true); },
+};`;
+const stripAtX = async (p, v) => { const b = await p.locator('.wxrange').boundingBox(); return [b.x + 9 + (b.width - 18) * (v + 1) / 2, b.y + b.height / 2]; };
+
+check('weather: the loader repairs rain, snow and wind, an old file has none, and undo names them', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, load = x => { const st = JSON.parse(JSON.stringify(S.state)); Object.assign(st.settings, x); const s = S.normalize({ app: 'ShotRef', version: 2, state: st }).state.settings; return [s.weather || null, 'wind' in s ? s.wind : null]; };
+    const say = f => { const a = JSON.stringify(S.state), b = JSON.parse(a); f(b.settings); return S.describeChange(a, JSON.stringify(b)); };
+    return { old: load({}), good: load({ weather: { fall: 'snow', amount: 0.4 }, wind: 0.5 }), big: load({ weather: { fall: 'rain', amount: 9 }, wind: -3 }), bad: [{ weather: { fall: 'frogs', amount: 1 } }, { weather: 'rain' }, { weather: { fall: 'rain', amount: 0 } }, { weather: { fall: 'rain' }, wind: 'x' }].map(load),
+      word: S.normalize({ app: 'ShotRef', version: 2, state: { ...JSON.parse(JSON.stringify(S.state)), settings: { ...S.state.settings, wind: 0, clouds: { ...S.state.settings.clouds, drift: 'fast' } } } }).state.settings.clouds.drift,
+      names: [say(s => { s.weather = { fall: 'rain', amount: 0.5 }; }), say(s => { s.wind = 0.4; s.clouds.drift = 'breezy'; }), say(s => { s.clouds.dir = 10; }), say(s => { s.clouds.cover = 1; })] };
+  });
+  ok(JSON.stringify(r.old) === '[null,null]' && JSON.stringify(r.good) === '[{"fall":"snow","amount":0.4},0.5]' && JSON.stringify(r.big) === '[{"fall":"rain","amount":1},0]', JSON.stringify(r));
+  ok(r.bad.every(x => JSON.stringify(x) === '[null,null]'), 'bad: ' + JSON.stringify(r.bad)); ok(r.word === 'still', 'the clouds keep a wind of their own: ' + r.word); ok(r.names.join() === 'weather,wind,wind,clouds', r.names.join());
+  noErrors(p);
+});
+
+check('weather: the strip is dragged from dry to rain to snow, catches on Dry, works from the keyboard, and each drag is one undo step that brings the light back', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { __shotref.setPref('rightTab', 'settings'); __shotref.setView('editor'); __shotref.select(null); }); await settle(p, 300);
+  const now = () => p.evaluate(() => { const S = __shotref; return { w: S.state.settings.weather || null, word: document.querySelector('.wxword').textContent, h: S.history.at, light: JSON.stringify([S.lights(), S.sky(), S.weather.look().sky]), saved: JSON.stringify({ ...S.state.settings, weather: 0 }) }; });
+  const drag = async (a, b) => { await p.mouse.move(...await stripAtX(p, a)); await p.mouse.down(); await p.mouse.move(...await stripAtX(p, (a + b) / 2), { steps: 3 }); await p.mouse.move(...await stripAtX(p, b), { steps: 3 }); await p.mouse.up(); await settle(p, 200); };
+  const dry = await now(); ok(dry.w === null && dry.word === 'No rain or snow', JSON.stringify(dry));
+  await drag(0, 0.55); const rain = await now(); ok(rain.w.fall === 'rain' && Math.abs(rain.w.amount - 0.55) < 0.06 && rain.word === 'Steady rain' && rain.h === dry.h + 1 && rain.light !== dry.light, JSON.stringify(rain));
+  ok(rain.saved === dry.saved, 'rain wrote over the saved light');
+  await drag(rain.w.amount, -1); const snow = await now(); ok(snow.w.fall === 'snow' && snow.w.amount === 1 && snow.word === 'Blizzard' && snow.h === dry.h + 2, JSON.stringify(snow));
+  await drag(-1, 0.04); const back = await now(); ok(back.w === null && back.light === dry.light, 'near the middle: ' + JSON.stringify(back));
+  await p.focus('.wxrange'); for (let i = 0; i < 3; i++) await p.keyboard.press('ArrowRight'); await settle(p, 200); const key = await now(); ok(key.w && key.w.fall === 'rain' && key.w.amount === 0.15 && key.word === 'Drizzle', 'keys: ' + JSON.stringify(key));
+  ok(await p.getAttribute('.wxrange', 'aria-valuetext') === 'Drizzle', 'no words for a screen reader');
+  await p.click('.wxend:text-is("Downpour")'); await settle(p, 200); ok((await now()).w.amount === 1, 'the word Downpour does nothing'); await p.click('.wxend:text-is("Dry")'); await settle(p, 200); const d2 = await now(); ok(d2.w === null && d2.light === dry.light, 'the word Dry: ' + JSON.stringify(d2));
+  await p.evaluate(() => __shotref.undo()); await settle(p, 200); ok((await now()).word === 'Downpour' && await p.inputValue('.wxrange') === '100', 'undo does not move the handle');
+  /* with the sky's own rows open the keyboard keeps its place, and the playhead stays */
+  await p.evaluate(() => { __shotref.setSimple(false); __shotref.weather.wind(0); }); await settle(p, 200); if (!await p.locator('#right :text-is("Shuffle clouds")').count()) await p.locator('#right :text("More: sky, clouds")').first().click(); await settle(p, 300); ok(await p.locator('#right :text-is("Shuffle clouds")').count() > 0, 'More did not open'); ok(/While it rains, the sky is grey/.test(await p.innerText('#props')), 'the sky section does not say why it is grey');
+  await p.focus('.wxrange'); const t0 = await p.evaluate(() => __shotref.T ?? 0); for (let i = 0; i < 3; i++) { await p.keyboard.press('ArrowLeft'); await settle(p, 80); }
+  ok((await now()).w.amount === 0.85 && await p.evaluate(() => document.activeElement.className) === 'wxrange' && await p.evaluate(() => __shotref.T ?? 0) === t0, 'the keyboard loses the strip: ' + JSON.stringify(await now()));
+  ok(await p.locator('#right input[aria-label="Wind"]').count() === 1 && await p.getAttribute('#right input[aria-label="Wind"]', 'aria-valuetext') === 'Still', 'the Wind slider has no name or words');
+  noErrors(p);
+});
+
+check('weather: a frame always shows the same drops, they move with shot time, stronger rain has more of them, and depth and normals exports have none', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => {
+    const S = __shotref, D = __wx.diff, px = t => S.shotPixels(t, 480), out = {}; __wx.open(); const dry = px(1);
+    S.weather.set({ fall: 'rain', amount: 0.6 }); const a = px(1); S.setT(0); px(2.4); S.setT(3); out.same = D(a, px(1), 0); out.moves = D(a, px(1.5)); out.falls = D(a, dry);
+    const n = S.weather.count(); S.weather.set({ fall: 'rain', amount: 0.1 }); px(1); out.fewer = S.weather.count() < n / 3;
+    S.weather.set({ fall: 'rain', amount: 0.6 }); S.weather.hide(true); out.hidden = D(a, px(1)); S.weather.hide(false); out.preview = (() => { const k = S.weather.drawn(); S.shotPixels(1, 480); return S.weather.drawn() - k; })();
+    S.weather.set({ fall: 'snow', amount: 0.6 }); out.snow = D(px(1), px(1.5));
+    out.style = {}; for (const k of ['depth', 'normal', 'clay']) { S.state.settings.style = k; S.changed(true, true); const n0 = S.weather.drawn(); out.style[k] = D(px(1), px(1.5), 0) + S.weather.drawn() - n0; } S.state.settings.style = 'shaded';
+    S.weather.set(null); S.changed(true, true); out.back = D(dry, px(1), 0); return out;
+  });
+  ok(r.hidden > 800 && r.preview >= 1 && r.same === 0 && r.moves > 800 && r.falls > 800 && r.fewer && r.snow > 300, JSON.stringify(r)); ok(Object.values(r.style).every(n => n === 0), 'drops in ' + JSON.stringify(r.style)); ok(r.back === 0, 'dry again is not the same picture: ' + r.back);
+  noErrors(p);
+});
+
+check('weather: nothing falls under a roof, and rain keeps showing in a motion-blurred frame', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => {
+    const S = __shotref, D = __wx.diff, out = {}; __wx.open(); S.weather.set({ fall: 'rain', amount: 0.7 });
+    const move = o => D(S.shotPixels(1, 480, o), S.shotPixels(1.5, 480, o)); out.open = move(); out.blur = move({ blur: true });
+    S.addObject('box', null, false, [0, 8, 0]); const b = S.state.objects.at(-1); b.base.p = [0, 8, 0]; b.base.s = [80, 0.2, 80]; S.changed(true, true); out.roof = move(); const a = S.shotPixels(1, 480); S.weather.hide(true); out.under = D(a, S.shotPixels(1, 480)); S.weather.hide(false); return out;
+  });
+  ok(r.open > 800 && r.roof < r.open * 0.02 && r.under < r.open * 0.02, 'under a roof: ' + JSON.stringify(r)); ok(r.blur > r.open * 0.5, 'motion blur loses the rain: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('weather: one wind: older projects keep their clouds and still trees until it is set; then the clouds, the drops and the trees follow it, and saved places never move', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => {
+    const S = __shotref, out = {}; __wx.open(); S.setClouds({ drift: 'fast', cover: 0.6 }); S.addObject('tree', null, false, [0, 0, 0]); const id = S.state.objects.at(-1).id, lean = t => S.weather.lean(id, t)[0];
+    out.still = [lean(0), lean(1.3)].every(m => m[4] === 0 && m[6] === 0); out.wordOnly = 'wind' in S.state.settings;
+    S.addObject('box', null, false, [0, 6, 0]); const b = S.state.objects.at(-1); S.changed(true, true); const places = () => JSON.stringify(S.state.objects.map(o => [o.base, o.keys])), was = places();
+    S.weather.wind(0.75); out.word = S.state.settings.clouds.drift; const [a, rest] = S.weather.lean(id, 1), c = lean(1.4); const L = [0, 0.4, 0.8, 1.2, 1.6, 2].map(t => lean(t)[4]); out.leans = Math.max(...L) > 0.03 && Math.max(...L) - Math.min(...L) > 0.005 && a[4] !== c[4]; out.foot = a[12] === 0 && a[13] === 0 && a[5] === 1 && a[1] === 0; out.pure = JSON.stringify(lean(1)) === JSON.stringify(a); out.rest = rest[4] === 0 && rest[6] === 0;
+    S.weather.wind(1); S.changed(true, true); out.kept = places() === was;
+    S.state.objects.length = 0; S.setClouds({ cover: 0.6 }); S.state.camera.base.tg = [0, 6, 0]; S.changed(true, true); const D = __wx.diff, clouds = () => D(S.shotPixels(0, 480), S.shotPixels(4, 480), 6); out.windy = clouds();
+    S.weather.set({ fall: 'rain', amount: 0.6 }); const v = S.weather.vel(); out.slant = Math.hypot(v[0], v[2]) > 1; S.weather.set(null);
+    S.weather.wind(0); out.calm = S.state.settings.clouds.drift; const d = lean(1); out.none = d[4] === 0 && d[6] === 0; out.calmClouds = clouds(); return out;
+  });
+  ok(r.still && !r.wordOnly && r.word === 'fast' && r.leans && r.foot && r.pure && r.calm === 'still' && r.none, JSON.stringify(r));
+  ok(r.rest && r.kept, 'the wind moved something saved: ' + JSON.stringify(r)); ok(r.windy > 300 && r.calmClouds === 0 && r.slant, 'the clouds or the drops do not follow the wind: ' + JSON.stringify(r));
+  noErrors(p);
+});
+
+check('weather: a hovered camera move shows its own rain, a rolled or blurred picture keeps it, and the exact lens draws it', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => {
+    const S = __shotref, D = __wx.diff, out = {}; __wx.open(); S.weather.set({ fall: 'rain', amount: 0.7 });
+    const both = o => { const a = S.shotPixels(1, 480, o); S.weather.hide(true); const b = S.shotPixels(1, 480, o); S.weather.hide(false); return D(a, b); };
+    out.sharp = both(); S.state.camera.base.roll = 90; S.changed(true, true); out.roll = both(); S.state.camera.base.roll = 0;
+    S.state.camera.keys = [{ t: 0, ...S.state.camera.base, f: 24 }, { t: 2, ...S.state.camera.base, f: 85 }]; S.changed(true, true); out.zoom = both({ blur: true }); S.state.camera.keys = []; S.state.camera.dof = { ...(S.state.camera.dof || {}), on: true }; S.changed(true, true); out.lens = both({ lens: 'still' }); return out;
+  });
+  ok(r.sharp > 800 && r.roll > 800 && r.zoom > 400 && r.lens > 200, JSON.stringify(r));
+  await p.evaluate(() => { const S = __shotref; S.addObject('person', null, false, [0, 0, 0]); S.state.camera.keys = []; S.select('camera'); S.setView('camera'); S.setPref('rightTab', 'settings'); }); await settle(p, 400);
+  const tab = p.locator('#right button:text-is("Move")').first(); if (await tab.count()) await tab.click(); await settle(p, 200);
+  const n0 = await p.evaluate(() => __shotref.weather.drawn()); await p.locator('#right button:has-text("Dolly in")').first().hover();
+  await p.waitForFunction(() => { const k = __shotref.peek(); return k.open && k.frames > 3; }, null, { timeout: 8000 }); ok(await p.evaluate(() => __shotref.weather.drawn()) > n0 + 2, 'no rain in the hover preview');
+  noErrors(p);
+});
+
+check('weather: the sky goes grey by day, stays dark at night, and a studio keeps its backdrop; a scene look picked in the rain keeps the rain', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => { const S = __shotref, out = {}; for (const k of ['studio', 'day', 'sunset', 'night']) { S.weather.set({ fall: 'rain', amount: 0.6 }); S.pickEnv(k); const L = S.weather.look(), s = S.state.settings; out[k] = { sky: L.sky, own: s.sky, cover: L.clouds.cover, was: s.clouds.cover, rain: !!s.weather }; } return out; });
+  const lum = h => [1, 3, 5].reduce((n, i, k) => n + parseInt(h.slice(i, i + 2), 16) * [0.3, 0.59, 0.11][k], 0), sat = h => { const c = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); return Math.max(...c) - Math.min(...c); };
+  ok(Object.values(r).every(x => x.rain), JSON.stringify(r)); ok(r.studio.sky === r.studio.own && r.studio.cover === r.studio.was, 'studio: ' + JSON.stringify(r.studio)); ok(r.day.cover === 1 && lum(r.day.sky) < lum(r.day.own) && sat(r.sunset.sky) < 40, JSON.stringify(r)); ok(lum(r.night.sky) <= lum(r.night.own) + 2, 'night: ' + JSON.stringify(r.night));
+  noErrors(p);
+});
+
+check('weather: the prompt says how hard it falls, the wind and thick fog; a still says nothing moves', async ({ open }) => {
+  const p = await open(); await p.evaluate(WX);
+  const r = await p.evaluate(() => { const S = __shotref, out = {}; __wx.open(); const say = (w, k = 'day') => { S.pickEnv(k); S.weather.set(w); return S.promptText(); };
+    out.dry = say(null); out.a = say({ fall: 'rain', amount: 0.1 }); out.b = say({ fall: 'rain', amount: 1 }); out.c = say({ fall: 'snow', amount: 0.55 }, 'night'); S.weather.wind(0.6); out.d = say({ fall: 'snow', amount: 1 }, 'sunset'); out.e = say(null);
+    S.weather.set({ fall: 'snow', amount: 0.1 }); S.still.set(true); out.still = S.still.prompt(null); S.still.set(false); S.weather.set(null); Object.assign(S.state.settings, { fog: true, fogDensity: 0.05 }); S.changed(true, true); out.fog = S.promptText(); S.weather.set({ fall: 'rain', amount: 0.1 }); out.wetFog = S.promptText(); return out; });
+  ok(!/rain|snow|wind|fog|haz/i.test(r.dry), 'dry: ' + r.dry); ok(/Fine drizzle under a grey sky, soft light, damp ground\./.test(r.a), r.a); ok(/soaked ground with puddles\./.test(r.b) && /snow on the ground|snow-covered ground/.test(r.c), r.b + r.c); ok(/Torrential downpour under a grey sky/.test(r.b), r.b); ok(/Steady snowfall, night,/.test(r.c), r.c);
+  ok(/A blizzard of thick snow under a grey sky, strong wind, golden hour/.test(r.d), r.d); ok(/, strong wind\./.test(r.e) && !/snow/.test(r.e), r.e); ok(/A few snowflakes in the air under a grey sky/.test(r.still) && !/drift|falling/i.test(r.still), r.still); ok(/, thick fog\./.test(r.fog), r.fog); ok(/Fine drizzle/.test(r.wetFog) && /thick fog\./.test(r.wetFog), r.wetFog);
+  noErrors(p);
+});
+
+check('weather: the assistant sets rain, snow and wind with set_scene, reads them back, and wrong values change nothing', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => { const A = __shotref.ai, s = () => __shotref.state.settings, line = () => A.sceneText().split('\n').find(l => l.startsWith('Weather:')), out = { l0: line() };
+    out.a = A.run('set_scene', { weather: 'rain', weather_strength: 0.9, wind: 0.6, wind_toward: 380 }); out.s1 = JSON.stringify([s().weather, s().wind, s().clouds.dir, s().clouds.drift]); out.l1 = line();
+    out.b = A.run('set_scene', { weather_strength: 0.2049 }); out.s2 = JSON.stringify(s().weather); out.c = A.run('set_scene', { weather: 'snow' }); out.s3 = JSON.stringify(s().weather); out.d = A.run('set_scene', { cloud_drift: 'slow' }); out.w = s().wind;
+    const keep = JSON.stringify(s()); out.bad = [{ weather: 'hail' }, { weather_strength: 3 }, { wind: 2 }, { wind: 0.2, cloud_drift: 'fast' }, { wind_toward: 'north' }, { weather: 'dry', weather_strength: 0.5 }].map(f => { const x = A.run('set_scene', f); return [x.ok === false || !!x.error || x.is_error === true || /^(Error|weather|wind|Give|Not done)/i.test(typeof x === 'string' ? x : x.text || x.content || ''), JSON.stringify(s()) === keep]; }); out.e = A.run('set_scene', { weather: 'dry' }); out.gone = 'weather' in s(); A.finish(); return out; });
+  ok(/ground wet 0.93 \(follows the strength\), wind/.test(r.l1), r.l1); ok(/^Weather: dry, wind 0.15 toward heading 90/.test(r.l0) && r.s1 === '[{"fall":"rain","amount":0.9},0.6,20,"fast"]' && /^Weather: rain, strength 0.9, .*wind 0.6 toward heading 20/.test(r.l1), JSON.stringify(r)); ok(r.s2 === '{"fall":"rain","amount":0.2}' && r.s3 === '{"fall":"snow","amount":0.55}' && r.w === 0.15 && !r.gone, JSON.stringify(r)); ok(r.bad.every(x => x[0] && x[1]), 'bad values: ' + JSON.stringify(r.bad));
+  noErrors(p);
+});
+
+check('weather: the ground follows the strip until its own slider moves, Auto gives it back, and dry leaves no trace', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = __shotref; S.setPref('rightTab', 'settings'); S.setView('editor'); S.select(null); }); await settle(p, 300);
+  const row = p.locator('#right input[aria-label="Ground"]'), word = () => row.getAttribute('aria-valuetext'), set = () => p.evaluate(() => __shotref.state.settings.wetGround ?? null), auto = p.locator('#right [data-role=ground-auto]');
+  ok(!await row.isVisible(), 'a Ground slider while it is dry');
+  await p.evaluate(() => __shotref.weather.set({ fall: 'rain', amount: 1 })); await settle(p, 200); ok(await row.isVisible() && await word() === 'Soaked' && await set() === null && await auto.getAttribute('aria-pressed') === 'true', 'after a downpour: ' + await word());
+  await p.evaluate(() => __shotref.weather.set({ fall: 'snow', amount: 0.1 })); await settle(p, 200); ok(await word() === 'Dusting', 'a few flakes: ' + await word());
+  const h0 = await p.evaluate(() => __shotref.history.at); await row.focus(); await p.keyboard.press('End'); await settle(p, 200); ok(await word() === 'Deep' && await set() === 1 && await auto.getAttribute('aria-pressed') === 'false', 'by hand: ' + await word());
+  await p.evaluate(() => __shotref.weather.set({ fall: 'snow', amount: 0.3 })); await settle(p, 200); ok(await set() === 1, 'the strip moved a ground set by hand'); await auto.click(); await settle(p, 200); ok(await set() === null && await word() !== 'White', 'Auto does not give it back'); ok(await p.evaluate(() => __shotref.history.at) === h0 + 3, 'undo steps');
+  const r = await p.evaluate(() => { const S = __shotref, load = v => { const st = JSON.parse(JSON.stringify(S.state)); st.settings.wetGround = v; return S.normalize({ app: 'ShotRef', version: 2, state: st }).state.settings.wetGround ?? null; }; const a = JSON.stringify(S.state), b = JSON.parse(a); b.settings.wetGround = 0.3; return { v: [0.4, 7, -1, 'x', null].map(load), name: S.describeChange(a, JSON.stringify(b)), ai: S.ai.run('set_scene', { wet_ground: 0.2 }).ok, now: S.state.settings.wetGround, back: S.ai.run('set_scene', { wet_ground: -1 }).ok && !('wetGround' in S.state.settings), half: S.ai.run('set_scene', { wet_ground: -0.5 }).ok, dry: S.ai.run('set_scene', { weather: 'dry', wet_ground: 0.5 }).ok }; });
+  ok(JSON.stringify(r.v) === '[0.4,1,0,null,null]' && r.name === 'ground' && r.ai && r.now === 0.2 && r.back && !r.half && !r.dry, JSON.stringify(r)); noErrors(p);
+});
+
+check('weather: rain darkens the floor, a road and a low box, snow whitens them, not what stands higher, not under a roof, and dry again is the same picture', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, out = {}; S.state.objects.length = 0; (S.syncScene(), S.changed(true, true)); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.groundOn = true;
+    const put = (type, p, s, color) => { const o = S.addObject(type, null, false, p); o.base.p = p; if (s) o.base.s = s; if (color) o.color = color; return o; };
+    put('road', [-8, 0, 0]); put('plane', [12, 0, -7], null, '#8a6a50'); put('box', [8, 0, 0], [6, 0.15, 6], '#8a6a50'); put('box', [0, 0, -9], [4, 1.2, 4], '#8a6a50'); S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [0, 26, 0.1], tg: [0, 0, 0], f: 24, roll: 0 }; (S.syncScene(), S.changed(true, true));
+    const W = 480, H = 270, at = (d, x, z) => { const k = (24 / 36) * W / 26, X = Math.round(W / 2 + x * k), Y = Math.round(H / 2 + z * k); let n = 0; for (let j = -3; j < 4; j++) for (let i = -3; i < 4; i++) { const q = ((Y + j) * W + X + i) * 4; n += d[q] + d[q + 1] + d[q + 2]; } return Math.round(n / 147); };
+    const four = () => { const d = S.shotPixels(1, W); return { tile: at(d, 12, -7), floor: at(d, 0, 4), road: at(d, -10, 0), low: at(d, 8, 0), high: at(d, 0, -8.5) }; }, first = S.shotPixels(1, W); out.dry = four();
+    S.weather.set({ fall: 'rain', amount: 0.05 }); S.weather.ground(0); out.bare = four(); S.weather.ground(1); out.wet = four(); S.weather.set({ fall: 'snow', amount: 0.05 }); out.white = four();
+    const roof = put('box', [0, 8, 0], [60, 0.2, 60]); S.state.camera.base.p = [0, 6, 0.1]; (S.syncScene(), S.changed(true, true)); S.weather.ground(1); const a = at(S.shotPixels(1, W), 0, 0); S.weather.ground(0); out.roof = Math.abs(a - at(S.shotPixels(1, W), 0, 0)); roof.visible = false; (S.syncScene(), S.changed(true, true)); const b = at(S.shotPixels(1, W), 0, 0); S.weather.ground(1); out.noRoof = Math.abs(b - at(S.shotPixels(1, W), 0, 0)); S.state.objects.splice(S.state.objects.indexOf(roof), 1); S.state.camera.base.p = [0, 26, 0.1];
+    S.weather.set(null); (S.syncScene(), S.changed(true, true)); const last = S.shotPixels(1, W); let n = 0; for (let i = 0; i < last.length; i++) if (last[i] !== first[i]) n++; out.back = n; out.end = four(); return out;
+  });
+  for (const k of ['floor', 'road', 'low', 'tile']) ok(r.wet[k] < r.bare[k] - 6 && r.white[k] > r.bare[k] + 40, k + ': ' + JSON.stringify(r)); ok(Math.abs(r.wet.high - r.bare.high) < 6 && Math.abs(r.white.high - r.bare.high) < 25, 'a high box took it: ' + JSON.stringify(r)); ok(r.roof < 4 && r.noRoof > 10, 'under a roof: ' + r.roof + ', without it: ' + r.noRoof); ok(r.back === 0, 'dry again differs in ' + r.back + ' ' + JSON.stringify([r.dry, r.end]));
+  noErrors(p);
+});
+
+check('weather: the box finds rain and snow by typing, shows it before Do it without changing the project, and Do it is one undo step', async ({ open }) => {
+  const p = await askOpen(open); const now = () => p.evaluate(() => [__shotref.state.settings.weather || null, __shotref.history.at, __shotref.sky().cover]);
+  const a = await now(); await askSearch(p, 'steady rain'); const b = await now(); ok(b[0] === null && b[1] === a[1], 'the preview changed the project: ' + JSON.stringify(b)); await askDoIt(p); const c = await now(); ok(c[0] && c[0].fall === 'rain' && c[1] === a[1] + 1 && c[2] === 1, JSON.stringify(c));
+  await askSearch(p, 'blizzard'); await askDoIt(p); ok((await now())[0].fall === 'snow', 'no blizzard'); await askSearch(p, 'stop snow'); await askDoIt(p); const d = await now(); ok(d[0] === null && d[2] === a[2], 'still snowing: ' + JSON.stringify(d));
+  for (const [say, want] of [['light breeze', 0.35], ['gale', 1], ['stop wind', 0]]) { await askSearch(p, say); await askDoIt(p); const w = await p.evaluate(() => __shotref.state.settings.wind); ok(w === want, say + ' gives a wind of ' + w); }
+  noErrors(p);
+});
+
+check('weather: the Build view shows the rain as long as the Weather card is on screen, and not with an item selected; Help points at the strip', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = __shotref; S.setPref('rightTab', 'settings'); S.setView('editor'); S.select(null); S.weather.set({ fall: 'rain', amount: 0.7 }); }); await settle(p, 2200);
+  const grab = async () => { const b = await p.locator('#gl, canvas').first().boundingBox(); return (await p.screenshot({ clip: { x: b.x + b.width * 0.1, y: b.y + b.height * 0.15, width: b.width * 0.4, height: b.height * 0.35 } })).toString('base64'); };
+  const inBuild = () => p.evaluate(() => __shotref.weather.inBuild()), a = await grab(); await p.evaluate(() => { __shotref.weather.hide(true); }); await settle(p, 300); ok(await grab() !== a, 'no rain in the Build view with the card open'); await p.evaluate(() => __shotref.weather.hide(false)); await settle(p, 300);
+  ok(await inBuild(), 'card open'); await p.evaluate(() => { const S = __shotref; S.weather.set({ fall: 'rain', amount: 0.9 }); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await settle(p, 400); ok(!await inBuild(), 'rain in front of a selected person');
+  await p.evaluate(() => __shotref.select(null)); await settle(p, 400); ok(await inBuild(), 'not back with the card'); await p.evaluate(() => { const S = __shotref; S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); S.ai.run('set_scene', { weather: 'snow' }); }); await settle(p, 300); ok(await inBuild(), 'weather from the assistant does not show for a moment'); await settle(p, 1900); ok(!await inBuild(), 'and stays');
+  await p.evaluate(() => { __shotref.select(__shotref.state.objects[0].id, 'single'); __shotref.tour.openHelp(); }); await waitOpen(p, 'mHelp'); await p.click('#howList [data-how=weather]'); await settle(p, 500); ok(await framed(p, '#right .wxstrip'), 'Show me does not point at the strip');
+  noErrors(p);
+});
+
+check('weather: wet ground mirrors what stands on it, in its place and with a rolled camera, only while it is wet, never over a location photo or in clay, and a big export gives its memory back', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = __shotref, W = 480, H = 270, out = {}; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.dof = false;
+    const put = (x, c) => { const o = S.addObject('box', null, false, [x, 0, 0]); o.base.p = [x, 0, 0]; o.base.s = [1.6, 3, 0.4]; o.color = c; }; put(-1.6, '#ff1010'); put(1.6, '#1010ff'); S.state.camera.keys = [];
+    const cam = roll => { S.state.camera.base = { ...S.state.camera.base, p: [0, 1.2, 9], tg: [0, 0.6, 0], f: 24, roll }; S.syncScene(); S.changed(true, true); }; cam(0);
+    const tint = (x0, x1, y0, y1) => { const d = S.shotPixels(1, W); let r = 0, b = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; r += d[i]; b += d[i + 2]; } return Math.round((r - b) / ((x1 - x0) * (y1 - y0))); }; /* + red, - blue */
+    const both = () => [tint(165, 215, 170, 210), tint(265, 315, 170, 210)]; /* the floor in front of the red box, and of the blue one */
+    const m0 = S.weather.mirrors(); out.dry = both(); S.weather.set({ fall: 'snow', amount: 0.5 }); both(); out.none = S.weather.mirrors() - m0;
+    S.weather.set({ fall: 'rain', amount: 0.3 }); S.weather.ground(0); out.bare = both(); const m1 = S.weather.mirrors(); S.weather.ground(1); out.wet = both(); out.one = S.weather.mirrors() - m1;
+    cam(180); out.upside = [tint(265, 315, 60, 100), tint(165, 215, 60, 100)]; cam(0);
+    const m2 = S.weather.mirrors(); S.state.settings.style = 'clay'; S.changed(true, true); both(); out.clay = S.weather.mirrors() - m2; S.state.settings.style = 'shaded';
+    out.held = S.weather.held(); S.weather.release(); out.after = S.weather.held(); S.weather.set(null); out.again = both(); S.weather.set({ fall: 'rain', amount: 0.3 });
+    const c = document.createElement('canvas'); c.width = 64; c.height = 36; const x = c.getContext('2d'); x.fillStyle = '#777'; x.fillRect(0, 0, 64, 36); S.assets.ph1 = { kind: 'plate', name: 'p.png', b64: c.toDataURL('image/png').split(',')[1], mime: 'image/png', aspect: 16 / 9 }; S.state.plate = { asset: 'ph1', overlay: 0, export: true, ground: 'solid' }; S.changed(true, true); for (let i = 0; i < 40 && !S.dofLens.photo(); i++) await new Promise(r => setTimeout(r, 100));
+    out.photoOn = S.dofLens.photo(); const m3 = S.weather.mirrors(); both(); out.photo = S.weather.mirrors() - m3; return out;
+  });
+  ok(r.photoOn && r.photo === 0, 'a location photo is mirrored: ' + JSON.stringify(r)); ok(r.wet[0] > r.bare[0] + 6 && r.wet[1] < r.bare[1] - 6, 'no reflections in their places: ' + JSON.stringify(r)); ok(r.upside[0] > 4 && r.upside[1] < -4, 'wrong with a rolled camera: ' + JSON.stringify(r));
+  ok(r.none === 0 && r.one === 2 && r.clay === 0 && String(r.again) === String(r.dry), JSON.stringify(r)); ok(r.held > 0 && r.after === 0, 'memory kept: ' + JSON.stringify(r)); noErrors(p);
+});
+
+check('weather: footprints are where the feet stand, wheels mark the ground from the moment they pass, also turned, stretched or carried, and not in the air', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 480, out = {}; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.dof = false; S.setDuration ? S.setDuration(6) : (S.state.settings.duration = 6);
+    const go = (type, a, b, t, turn) => { const o = S.addObject(type, null, false, a); o.base.p = a.slice(); o.keys = [{ t: 0, p: a.slice(), r: [0, 0, 0], s: [1, 1, 1] }, { t, p: b.slice(), r: [0, turn || 0, 0], s: [1, 1, 1] }]; o.opts.faceTravel = !turn; return o; };
+    const man = go('person', [-2, 0, -4], [-2, 0, 4], 5), car = go('car', [3, 0, -14], [3, 0, 14], 5); man.opts.pose = 'walk'; S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [0, 14, 0.1], tg: [0, 0, 0], f: 24, roll: 0 };
+    const redo = () => { S.syncScene(); S.changed(true, true); return S.weather.trails(); }; S.weather.set({ fall: 'snow', amount: 0.6 }); S.weather.ground(1); let T = redo();
+    /* every footprint against the drawn foot, a moment after it lands */
+    const st = T.steps.at, n = st.length / 4; out.n = n; out.miss = 0; for (let i = 0; i < n; i++) { const t = Math.min(4.9, st[i * 4 + 3] + 0.12); S.applyAll(t); const f = S.soles(man.id); out.miss = Math.max(out.miss, ...(st[i * 4 + 3] > 4.7 ? [0] : [Math.min(...[0, 2].map(h => Math.hypot((f[h][0] + f[h + 1][0]) / 2 - st[i * 4], (f[h][2] + f[h + 1][2]) / 2 - st[i * 4 + 2])))])); }
+    const wheels = T => { const a = T.marks.a0, b = T.marks.a1, x = []; for (let i = 0; i < b.length / 4; i++) if (b[i * 4 + 3] === 1) x.push(a[i * 4 + 2]); return [Math.min(...x), Math.max(...x), x.length].map(v => +v.toFixed(2)); };
+    out.wheels = wheels(T); car.keys.forEach(k => { k.s = [2, 1, 1]; }); out.wide = wheels(redo()); car.keys.forEach(k => { k.s = [1, 1, 1]; }); const key = redo().key; S.weather.set({ fall: 'snow', amount: 0.61 }); out.kept = S.weather.trails().key === key;
+    /* the picture: the track is there behind the car, not ahead of it */
+    const px = (t, o) => S.shotPixels(t, W, o), rough = (d, z0, z1) => { const k = (24 / 36) * W / 14, v = []; for (let z = z0; z < z1; z += 0.08) for (let x = 2; x < 4; x += 0.05) { const i = (Math.round(135 + z * k) * W + Math.round(240 + x * k)) * 4; v.push(d[i]); } const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length); };
+    S.weather.set({ fall: 'snow', amount: 0.05 }); const none = (car.visible = false, redo(), rough(px(3.4), -3, 0)); car.visible = true; redo(); const mid = px(3.4), at = S.evalObj(car, 3.4).p[2]; out.at = +at.toFixed(1); out.behind = [none, rough(mid, -3, 0)].map(x => +x.toFixed(1)); const early = px(0.2); out.before = +rough(early, -3, 0).toFixed(1);
+    car.keys.forEach(k => { k.p[1] = 0.3; }); redo(); out.air = +rough(px(4.9), -3, 2).toFixed(1); car.keys.forEach(k => { k.p[1] = 0; }); redo(); out.landed = +rough(px(4.9), -3, 2).toFixed(1);
+    /* carried: a car with no keys of its own, on something that moves */
+    const before = redo().marks.a0.length, cart = go('box', [-6, 0, -5], [-6, 0, 5], 5), kid = S.addObject('car', null, false, [-6, 0, -5]); kid.base.p = [0, 0, 0]; kid.parent = cart.id; out.carried = redo().marks.a0.length > before + 400;
+    /* any frame is the same however it is reached, blurred too */
+    const diff = (a, b) => { let k = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 6) k++; return k; };
+    for (const w of [{ fall: 'snow', amount: 0.6 }, { fall: 'rain', amount: 0.6 }]) for (const o of [undefined, { blur: true }]) { S.weather.set(w); const one = px(3, o); px(0.5); px(5, o); const k = w.fall + (o ? 'Blur' : ''); out[k] = diff(one, px(3, o)); }
+    const s0 = S.weather.stamps(); px(3, { blur: true }); out.stamps = S.weather.stamps() - s0; return out;
+  });
+  ok(r.n >= 8 && r.n <= 20 && r.miss < 0.03, 'footprints: ' + JSON.stringify(r)); ok(Math.abs(r.wheels[0] - 2.16) < 0.03 && Math.abs(r.wheels[1] - 3.84) < 0.03 && Math.abs(r.wide[0] - 1.32) < 0.03 && Math.abs(r.wide[1] - 4.68) < 0.03 && r.carried && r.kept, 'wheels: ' + JSON.stringify(r));
+  ok(r.behind[1] > r.behind[0] + 2 && r.before < r.behind[0] + 1 && r.landed > r.air + 2, 'tyre tracks: ' + JSON.stringify(r)); ok(r.snow === 0 && r.rain === 0 && r.snowBlur === 0 && r.rainBlur === 0 && r.stamps >= 8, 'the same frame differs: ' + JSON.stringify(r)); noErrors(p);
+});
+
+check('weather: deep snow stands up around things, not under roofs, on a hidden floor or in cars, and never swallows a low camera', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(() => {
+    const S = __shotref, W = 480, H = 270, out = {}; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('overcast'); S.setClouds({ drift: 'still' }); S.state.settings.exportGrid = false; S.state.settings.dof = false;
+    const put = (type, q, s, c) => { const o = S.addObject(type, null, false, q); o.base.p = q; if (s) o.base.s = s; if (c) o.color = c; return o; }, post = put('box', [0, 0, 0], [0.5, 1.5, 0.5], '#ff1010'); S.state.camera.keys = [];
+    const cam = (q, tg, f = 35) => { S.state.camera.base = { ...S.state.camera.base, p: q, tg, f, roll: 0 }; S.syncScene(); S.changed(true, true); }; cam([0, 0.6, 5], [0, 0.6, 0]);
+    const red = () => { const d = S.shotPixels(1, W); let n = 0; for (let y = 0; y < H; y++) { const i = (y * W + 240) * 4; if (d[i] > d[i + 1] + 40) n++; } return n; }; /* how much of the post shows */
+    S.weather.set({ fall: 'snow', amount: 0.05 }); S.weather.ground(0); out.bare = red(); S.weather.ground(1); out.deep = red(); S.state.settings.groundOn = false; cam([0, 0.6, 5], [0, 0.6, 0]); out.noFloor = red(); S.state.settings.groundOn = true;
+    const roof = put('box', [0, 5, 0], [30, 0.2, 30]); cam([0, 0.6, 5], [0, 0.6, 0]); out.roof = red(); S.state.objects.splice(S.state.objects.indexOf(roof), 1); cam([0, 0.1, 5], [0, 0.6, 0]); out.low = red();
+    const slab = put('box', [0, 0, 4], [12, 0.2, 12]); cam([0, 0.3, 5], [0, 0.6, 0]); out.slab = red(); S.state.objects.splice(S.state.objects.indexOf(slab), 1);
+    /* a low, long car turned a quarter: seen from the side, under its floor no snow comes up through its body */
+    post.base.p = [0, 0, -200]; const car = put('car', [0, 0, 0]); car.base.r = [0, 90, 0]; car.base.s = [1, 0.35, 1]; car.opts.convertible = true; car.color = '#ff1010'; cam([0, 5, 0.1], [0, 0, 0]);
+    const inside = () => { const d = S.shotPixels(1, W), k = (35 / 36) * W / 4.8; let n = 0; for (let z = -0.6; z < 0.6; z += 0.05) for (let x = -0.9; x < 0.9; x += 0.05) { const i = (Math.round(135 + z * k) * W + Math.round(240 + x * k)) * 4; if (Math.min(d[i], d[i + 1], d[i + 2]) > 150) n++; } return n; };
+    out.inCar = inside(); S.weather.ground(0); out.inCarBare = inside(); return out;
+  });
+  ok(r.deep < r.bare - 6, 'the post stands on top of the snow: ' + JSON.stringify(r)); ok(Math.abs(r.roof - r.bare) < 3, 'deep under a roof: ' + JSON.stringify(r)); ok(Math.abs(r.noFloor - r.bare) < 3, 'snow on no floor: ' + JSON.stringify(r)); ok(r.low > 60 && r.slab > 60, 'a low camera is buried: ' + JSON.stringify(r)); ok(r.inCar <= r.inCarBare + 4, 'snow in the car: ' + JSON.stringify(r)); noErrors(p);
 });
