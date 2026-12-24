@@ -7,7 +7,11 @@ import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX, ROAD_MIN, ROAD_MAX, ROAD_LEN } from './project.js';
 import * as K from './keys.js';
 import { platform } from './platform.js';
-import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
+import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, fogIntoSky, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
+import { cleanWeather, cleanWind, driftOfWind, cloudSpeed, fallParams, fromStrip, stripAt, treeLean, weatherLook, weatherOf, weatherPhrase, weatherWord, windOf, windOfDrift, windPhrase, windSet, windWord, cleanGround, groundOf, groundPhrase, groundSet, groundWord, greyOver } from './weather.js';
+import { makeWeather } from './weather-draw.js';
+import { LOW as WX_LOW } from './weather-ground.js';
+import { DOORS, FIGURES } from './weather-caps.js';
 import { NATURAL_MAX, floatOffsets, tremor, weightOffsets, lagOffset, springKernel, rideOffsets } from './motion.js';
 import { runTour, tourActive, tourTick } from './tour.js';
 import { TILE_PICS } from './tile-pics.js';
@@ -307,7 +311,7 @@ const ENV = {
 /* a preset's own fields without its cloud look: that is merged into settings.clouds (setEnv) so drift, direction and seed stay */
 const envFields = ({ clouds, ...rest }) => rest;
 /* put a preset into the settings (no redraw): its light and colours, plus cover and look for the clouds */
-function setEnv(s, k) { const e = ENV[k]; Object.assign(s, envFields(e), { env: k }); s.clouds = cleanClouds({ ...s.clouds, ...e.clouds }); }
+function setEnv(s, k) { const e = ENV[k]; Object.assign(s, envFields(e), { env: k }); delete s.greySky; /* (a sky picked by hand is the one that shows) */ s.clouds = cleanClouds({ ...s.clouds, ...e.clouds }); }
 function pickEnv(k) { setEnv(state.settings, k); applyEnv(); changed(true, true); }
 const DEFAULT_SETTINGS = {
   duration: 5, fps: 24, aspect: '16:9', size: 1920, interp: 'smooth', loop: true,
@@ -1220,10 +1224,11 @@ function onTabMessage(e) {
 
 /* ============================== three.js setup ============================== */
 const canvas = $('#c');
+fogIntoSky(THREE.ShaderChunk, THREE.ShaderLib);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 /* after a graphics reset three.js rebuilds its GPU state; nothing else asks for a frame, so ask here (K1) */
-canvas.addEventListener('webglcontextrestored', () => requestRender());
+canvas.addEventListener('webglcontextrestored', () => { wx.release(renderer); requestRender(); });
 function configureRenderer(r) {
   r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap;
   r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0;
@@ -1304,11 +1309,11 @@ scene.add(skyDome.mesh);
 /* the dome or the flat gradient behind the scene */
 function showDome(on) { skyDome.mesh.visible = on; scene.background = on ? null : skyTex && skyTex.tex; }
 function applyEnv() {
-  const s = state.settings, L = cloudLight(s); /* cloud cover softens the light on top of the saved values */
+  const s = weatherLook(state.settings), L = cloudLight(s); /* what falls makes haze (and a grey sky, if asked), then cloud cover softens the light, all on top of the saved values */
   if (skyTex) skyTex.tex.dispose();
   skyTex = skyTexture(s.sky); /* still the fog colour (its horizon), and the top view's background */
   placeSun();
-  skyDome.update({ sky: s.sky, clouds: s.clouds, sunDir: _sunDir, sunColor: s.sunColor, night: s.env === 'night', glow: s.env !== 'studio' });
+  skyDome.update({ sky: s.sky, clouds: s.clouds, speed: cloudSpeed(s), dull: greyOver(state.settings) ? 1 : 0, sunDir: _sunDir, sunColor: s.sunColor, night: s.env === 'night', glow: s.env !== 'studio' });
   showDome(view !== 'top');
   scene.fog = s.fog ? new THREE.FogExp2(skyTex.horizon, s.fogDensity) : null;
   hemi.color.set(s.sky).lerp(new THREE.Color('#ffffff'), 0.35); hemi.groundColor.set(s.groundColor); hemi.intensity = L.ambInt;
@@ -1318,7 +1323,7 @@ function applyEnv() {
   placeLamps();
   sun.color.set(s.sunColor); sun.intensity = L.sunInt;
   sun.castShadow = s.shadows !== false; sun.shadow.radius = 1 + L.shadowSoft * 6; /* softness 0..1 */
-  ground.material.color.set(s.groundColor); ground.visible = s.groundOn;
+  ground.material.color.set(s.groundColor); ground.visible = s.groundOn; wx.ground(groundOf(s), skyTex.horizon, s.env === 'night', L.ambInt + L.sunInt * Math.max(0, Math.sin(s.sunEl * D2R)));
   grid.visible = s.gridOn;
 }
 
@@ -1388,8 +1393,126 @@ function lensNow(pxW, pxH) {
 }
 const dofOval = () => (ensureDof().anamorphic === true ? ANAMORPHIC : null);
 const dofPassOpts = (style, extra) => ({ near: renderCam.near, far: renderCam.far, bg: plateActive(style), oval: dofOval(), ...extra });
+/* rain and snow (weather.js, weather-draw.js): got ready before a picture, shown only while one is drawn in the shaded style (withShotStyle) */
+const wx = makeWeather({ scene, hideForShelter: () => { const L = [skyDome.mesh, ground, grid, helpers, gizmoHelper, setFloor, setBack, setSky, ...[...views.values()].filter(v => v.isMark).map(v => v.group)], was = L.map(x => x.visible); L.forEach(x => { x.visible = false; }); return () => L.forEach((x, i) => { x.visible = was[i]; }); },
+  hideForMirror: () => { const L = [grid, helpers, gizmoHelper, setFloor, setBack, setSky, ...[...views.values()].filter(v => v.isMark).map(v => v.group)], was = L.map(x => x.visible); L.forEach(x => { x.visible = false; }); return () => L.forEach((x, i) => { x.visible = was[i]; }); } });
+wx.groundCloth(ground.material);
+let wxRd = null, wxMany = false; /* the renderer the drops were got ready for; a picture put together from many (motion blur, the exact lens) */
+let wxHeld = false, wxReady = false, wxHide = false; /* held: a motion-blurred frame's moments share the drops got ready at its own time; ready: they fit the picture being drawn; hide: tests */
+/* the camera as the picture has it (roll, Handheld, Natural motion, lag, the ride) at another moment; everything is put back */
+function filmedAt(t) {
+  const keep = renderCam.clone(), cs = camState, sp = shotCam.clone(), up = shotCam.up.clone();
+  try {
+    const c = evalCam(t); camState = c; shotCam.position.fromArray(c.p); shotCam.up.set(0, 1, 0); shotCam.lookAt(c.tg[0], c.tg[1], c.tg[2]); shotCam.setFocalLength(c.f);
+    prepRenderCam(t); return { view: renderCam.matrixWorld.clone().invert(), proj: renderCam.projectionMatrix.clone() };
+  } finally { camState = cs; shotCam.copy(sp); shotCam.up.copy(up); renderCam.copy(keep); renderCam.updateMatrixWorld(true); }
+}
+const wxLens = () => { const L = lensNow(1, 1); return { k: L.k, S: L.S }; };
+function wxPrep(rd, still = false) { /* still: a hover preview, whose camera is not the shot's own */
+  const style = state.settings.style, P = style === 'shaded' ? fallParams(state.settings) : null; if (!P) return;
+  const t = posedT, cut = cutTimes().filter(c => c <= t + 1e-9).pop() || 0, t0 = Math.max(0, cut, t - P.shutter); /* never smeared across a cut */
+  wxLeaning(() => wx.prep(rd, renderCam, t, P, { was: still || pilotActive || aiPreview || t0 >= t ? null : filmedAt(t0), fog: plateActive(style) ? null : scene.fog, lens: !still && dofActive() ? wxLens() : null, key: [t, stateNo(), editRev, state.shotId, views.size, modelReady.size].join(), ...wxLand(true) }));
+  wxReady = true; wxRd = rd;
+}
+/* where everyone steps and every wheel rolls over the whole shot, for splashes, spray, footprints and tyre tracks (weather-ground.js): each landing of
+   the gait's own feet, and each wheel's place on the ground 24 times a second. Kept for each item until something that moves it changes; while something is
+   dragged the last ones stay (an export always makes its own) */
+let wxTrailNo = 0; const wxTrailOf = new WeakMap(), wxMarksOf = new WeakMap();
+const wxMoves = (o, n = 0) => (!o || n > 20 ? '' : JSON.stringify([o.id, o.type, o.visible, o.keys, o.base, o.acts, o.opts]) + wxMoves(parentOf(o), n + 1) + (n ? '' : (actList(o) || []).map(a => (a.at && a.at.on ? wxMoves(getObj(a.at.on), 1) : '')).join()));
+const wxGoes = (o, n = 0) => !!o && n < 20 && ((o.keys && o.keys.length > 1) || wxGoes(parentOf(o), n + 1));
+function wxTrails() {
+  const was = wxTrailOf.get(state), now = [editRev, state.objects.length, views.size, modelReady.size, lastT(), state.shotId].join();
+  if (was && (was.now === now || ((dragActive || gizmo.dragging) && !exportingRender))) return was;
+  const about = [lastT(), state.settings.fps, state.settings.interp].join(), parts = [];
+  for (const o of state.objects) {
+    if (o.visible === false || !((o.type === 'person' && o.keys && o.keys.length > 1) || (isVehicle(o) && wxGoes(o)))) continue;
+    const v = views.get(o.id); if (!v) continue;
+    const sig = about + wxMoves(o); let p = wxMarksOf.get(v); if (!p || p.sig !== sig) wxMarksOf.set(v, p = { sig, no: ++wxTrailNo, ...(o.type === 'person' ? wxSteps(o, v) : wxWheels(o, v)) }); parts.push(p);
+  }
+  const key = parts.map(p => p.no).join(); if (was && was.key === key) { was.now = now; return was; }
+  const all = k => { const l = parts.map(p => p[k] || []), out = new Float32Array(l.reduce((n, a) => n + a.length, 0)); let i = 0; for (const a of l) { out.set(a, i); i += a.length; } return out; };
+  const T = { key, now, steps: { at: all('stepAt'), more: all('stepMore') }, spray: { at: all('sprayAt'), more: all('sprayMore') }, marks: { a0: all('a0'), a1: all('a1'), a2: all('a2') } };
+  wxTrailOf.set(state, T); return T;
+}
+const wxRnd = o => { let n = [...o.id].reduce((a, c) => (Math.imul(a, 31) + c.charCodeAt(0)) >>> 0, 7); return () => { n = (Math.imul(n, 1664525) + 1013904223) >>> 0; return n / 4294967296; }; };
+function wxSteps(o, v) {
+  const at = [], more = [], a0 = [], a1 = [], a2 = [], P = v.person, end = lastT(), rnd = wxRnd(o), last = [null, null]; if (!P) return {};
+  const g = gaitTable(o), sh = gaitShapeOf(P), n1 = Math.floor(g.at(end).phase / Math.PI + 1e-9);
+  for (let n = 0; n <= n1 && n < 20000; n++) { /* the left foot lands at whole turns of the gait, the right half a turn on */
+    const real = g.timeAt(n * Math.PI), t = Math.max(0, real), kind = gaitMixAt(o, t); if (t > end || kind == null) continue;
+    const span = afoot(o, t); if (span && (t < span[0] || t > span[1])) continue;
+    const l = localShown(o, t), fr = { p: l.p, yaw: l.r[1] * D2R, sx: l.s[0] || 1, sz: l.s[2] || 1 }, def = POSES[poseAt(o, t)]; if (!def || !def.gait) continue; fr.rel = gaitTurn(o, t, fr);
+    const side = n % 2 ? -1 : 1, w = gaitLanding(o, g, real, fr, side, sh, fullPose(def.rest ? def.rest() : {})), p = new THREE.Vector3(w[0] + Math.sin(w[2] + w[3]) * 0.06 * fr.sz, l.p[1], w[1] + Math.cos(w[2] + w[3]) * 0.06 * fr.sz), d = new THREE.Vector3(Math.sin(w[2] + w[3]), 0, Math.cos(w[2] + w[3])), f = parentFrame(o, t);
+    if (f) { p.applyQuaternion(f.q).add(f.p); d.applyQuaternion(f.q); } if (p.y > 0.45) continue;
+    const b = last[n % 2]; if (b && Math.hypot(b[0] - p.x, b[1] - p.z) < 0.04) continue; last[n % 2] = [p.x, p.z]; /* (a foot set down where it stood) */
+    const yaw = Math.atan2(d.x, d.z), sp = Math.max(g.speedAt(t), g.speedAt(Math.min(end, t + 0.2)));
+    at.push(p.x, p.y + 0.02, p.z, t); more.push(d.x, d.z, sp, rnd()); a0.push(p.x, p.z, yaw, t); a1.push(side, 0, 0, 0); a2.push(p.y, t, 0, 0);
+  }
+  return { stepAt: at, stepMore: more, a0, a1, a2 };
+}
+function wxWheels(o, v) {
+  const at = [], more = [], a0 = [], a1 = [], a2 = [], W = v.wheels, end = lastT(), rnd = wxRnd(o); if (!W) return {};
+  const G = isBike(o) && BIKE_GEO[o.type], list = G ? [[0, G.rear], [0, G.front]] : W.list.map(w => [w.piv.position.x, w.piv.position.z]), rear = Math.min(...list.map(w => w[1])), half = G ? 0.03 : 0.12, wide = Math.max(...list.map(w => Math.abs(w[0]))), dt = 1 / 24;
+  const all = G ? list : [...list, [0, rear]], run = all.map(() => 0); /* (last: the body between the wheels, which brushes the snow) */
+  const places = t => { const p = shownObj(o, t), q = eulerQ(p.r); return { s: Math.abs(p.s[0]) || 1, l: all.map(w => new THREE.Vector3(w[0] * p.s[0], 0, w[1] * p.s[2]).applyQuaternion(q).add(new THREE.Vector3().fromArray(p.p))) }; };
+  let A = places(0), from = all.map(() => 0);
+  for (let i = 1; ; i++) {
+    const t = Math.min(i * dt, end), B = places(t);
+    all.forEach((w, n) => {
+      const a = A.l[n], b = B.l[n], d = Math.hypot(b.x - a.x, b.z - a.z), t0 = from[n]; if (d < 0.004) { from[n] = t; return; }
+      const y = (a.y + b.y) / 2, body = !G && n === all.length - 1; from[n] = t; run[n] += d; if (y > 0.45) return;
+      a0.push(a.x, a.z, b.x, b.z); a1.push(t, (body ? wide : half) * B.s, run[n] - d, body ? 2 : 1); a2.push(y, t0, 0, 0);
+      const sp = d / Math.max(1e-6, t - t0); if (!body && w[1] === rear && sp > 2.5) for (const f of [0.15, 0.4, 0.65, 0.9]) { at.push(a.x + (b.x - a.x) * f, y, a.z + (b.z - a.z) * f, t0 + (t - t0) * f); more.push((b.x - a.x) / d, (b.z - a.z) / d, sp, rnd()); }
+    });
+    A = { s: B.s, l: A.l.map((a, n) => (Math.hypot(B.l[n].x - a.x, B.l[n].z - a.z) < 0.004 ? a : B.l[n])) }; /* (a slow roll adds up) */
+    if (t >= end - 1e-9) break;
+  }
+  return { sprayAt: at, sprayMore: more, a0, a1, a2 };
+}
+/* changes when the ground itself does: an edit, or where a tile, a road or a low box that moves is now (one up on a car or a wall never lies on the floor) */
+const wxLandKey = () => [stateNo(), editRev, views.size, modelReady.size, ...state.objects.filter(o => ['road', 'plane', 'box', 'kit'].includes(o.type) && wxGoes(o)).map(o => { const v = views.get(o.id); if (!v) return ''; v.group.updateWorldMatrix(true, false); const e = v.group.matrixWorld.elements; return e[13] > 0.35 ? '' : e.map(x => Math.round(x * 500)).join(' '); })].join();
+/* snow settles on what is there: every item in sight wears its snow while fn draws (weather-caps.js). Not people, marks, glass or what turns; a model whose
+   licence allows no changes keeps its own look. What someone sits on, and roads and floor tiles, only turn white: a seat must not rise through them */
+const wxTravels = (o, n = 0) => !!o && n < 20 && ((o.keys || []).some(k => k.p && o.keys[0].p && Math.hypot(...k.p.map((q, i) => q - o.keys[0].p[i])) > 0.05 || (n && k.r && Math.abs(k.r[1] - o.keys[0].r[1]) > 5)) || wxTravels(parentOf(o), n + 1)); /* (n: what carries it may also turn) */
+function withCaps(fn) {
+  const g = weatherOf(state.settings) && groundOf(state.settings); if (!g || g.fall !== 'snow' || g.k <= 0.04) return fn();
+  const items = [], sat = new Set(), none = new Set(); for (const o of state.objects) if (o.type === 'person') { sat.add(o.opts.seated); for (const a of o.acts || []) if (a.at) sat.add(a.at.on); }
+  for (const o of state.objects) {
+    const v = views.get(o.id); if (!v || !v.group.visible || v.person || v.isMark || v.noCaps || (o.type === 'model' && paintLocked(o))) continue;
+    const car = isVehicle(o); let h = 0; for (const c of String(o.id)) h = (h * 31 + c.charCodeAt(0)) % 9973;
+    items.push({ v, keep: car ? (wxTravels(o) ? 0.4 : 0.7) : 1, seed: h * 0.37, rise: o.type !== 'road' && o.type !== 'plane' && !(sat.has(o.id) && (!car || isBike(o))), skip: v.wheels ? new Set([...v.wheels.list.flatMap(w => [w.piv, w.spin]), v.steer, v.wheels.crank]) : none });
+  }
+  const off = wx.caps.dress(items); try { return fn(); } finally { off(); }
+}
+/* the vehicles as they are drawn now: snow lies no higher than their floor under them */
+function wxCars() {
+  const out = [], e = new THREE.Euler(0, 0, 0, 'YXZ');
+  for (const o of state.objects) { const v = isVehicle(o) && !isBike(o) && views.get(o.id); if (!v || !v.wheels || !v.group.visible) continue;
+    v.group.updateWorldMatrix(true, false); const M = v.group.matrixWorld, y = M.elements[13]; if (y > 0.4) continue; e.setFromRotationMatrix(new THREE.Matrix4().extractRotation(M)); const s = v.group.scale, l = v.wheels.list.map(w => w.piv.position);
+    out.push({ x: M.elements[12], z: M.elements[14], yaw: e.y, w: Math.max(...l.map(p => Math.abs(p.x))) * Math.abs(s.x), l: (Math.max(...l.map(p => Math.abs(p.z))) + 0.75) * Math.abs(s.z), h: 0.06 * Math.abs(s.y) }); }
+  return out;
+}
+/* what the ground needs to know. In a picture a location photo may stand in for the floor: no snow is laid on it */
+const wxLand = shot => { const style = state.settings.style, photo = shot && plateActive(style) && (state.plate.ground || 'shadow') !== 'solid'; return { amount: weatherOf(state.settings).amount, trails: wxTrails, cars: wxCars, landKey: wxLandKey, floor: !!state.settings.groundOn && !photo }; };
+/* the ground of a picture made of many draws, at the moment being drawn */
+function wxMoment(rd) { if (wxReady && weatherOf(state.settings)) wxLeaning(() => wx.moment(rd, posedT, { ...wxLand(true), moves: windSet(state.settings) || state.objects.some(o => o.keys && o.keys.length > 1) })); }
+/* fn with the trees leaning as they will in the picture, so that their snow does not lie under where their leaves were (rain keeps the plain shelter) */
+function wxLeaning(fn) { if (weatherOf(state.settings).fall !== 'snow') return fn(); leanTrees(true); try { return fn(); } finally { leanTrees(false); } }
+/* one picture with its own drops (or, inside a motion-blurred frame, the frame's) */
+function withWx(rd, fn, still) { if (!wxHeld) wxPrep(rd, still); else wxMoment(rd); try { return wxReady ? withCaps(fn) : fn(); } finally { if (!wxHeld) wxReady = false; } }
+/* the Build view shows the weather while the Weather card is open (Ali, 2026-12-24): with an item selected the card is away, so nothing falls in
+   front of the work. Scrolled out of sight still counts as open. Weather set from elsewhere (the box, the assistant) shows for a moment too */
+let wxCard = null, wxPeek = 0, wxPeekOf = null, wxPeekTimer = 0, wxWas = false; /* wxWas: what the Build view last drew */
+const wxPeeking = () => (!!wxCard && wxCard.isConnected && wxCard.offsetParent !== null) || (wxPeekOf === state && performance.now() < wxPeek);
+function wxPeekNow() { wxPeekOf = state; wxPeek = performance.now() + 1500; clearTimeout(wxPeekTimer); wxPeekTimer = setTimeout(() => requestRender(), 1520); }
+/* the panel is built after the picture, and a tab or a fold hides the card without a picture: draw again when that changes what the Build view shows */
+const wxSeen = new IntersectionObserver(() => { if (view === 'editor' && fallParams(state.settings) && wxPeeking() !== wxWas) requestRender(); });
+/* pictures and templates are drawn by swapping their scene in, without an edit: each scene has a number of its own */
+const stateNos = new WeakMap(); let stateNoLast = 0;
+function stateNo() { let n = stateNos.get(state); if (!n) stateNos.set(state, n = ++stateNoLast); return n; }
 // renders the shot into the renderer's current viewport (pxW x pxH device pixels)
-function shotPass(rd, pxW, pxH) {
+function shotPass(rd, pxW, pxH) { withWx(rd, () => shotDraw(rd, pxW, pxH)); }
+function shotDraw(rd, pxW, pxH) {
   const style = state.settings.style;
   if (!dofActive()) { withShotStyle(style, () => rd.render(scene, renderCam)); return; }
   pxW = Math.max(2, Math.round(pxW)); pxH = Math.max(2, Math.round(pxH));
@@ -1408,7 +1531,8 @@ function lensReady(r) { /* asked as an export would (a location photo left out o
   try { ensurePlate(); return dofActive() && !plateActive(state.settings.style) && !lensForce && blurForce !== 'incomplete' && dofKit.canSum(r); } finally { exportingRender = k; }
 }
 let lensForce = false; /* tests: true draws exports with the live pass, to compare */
-function lensFrame(r, t, w, hh, still, fps) {
+function lensFrame(r, t, w, hh, still, fps) { const k = wxMany; wxMany = true; try { withWx(r, () => lensViews(r, t, w, hh, still, fps)); } finally { wxMany = k; } }
+function lensViews(r, t, w, hh, still, fps) {
   const style = state.settings.style;
   let L = lensNow(w, hh);
   const n = Math.max(lensSamples(L.k, still), fps ? BLUR_N : 0), pts = lensPoints(n, L.round, dofOval());
@@ -1421,13 +1545,14 @@ function lensFrame(r, t, w, hh, still, fps) {
       if (tk !== cur) { applyAll(tk); prepRenderCam(tk); placeSun(); L = lensNow(w, hh); cur = tk; r.shadowMap.needsUpdate = true; }
       r.shadowMap.autoUpdate = k === 0 || r.shadowMap.needsUpdate; /* the same moment: the sun's shadows are already drawn */
       const ox = pts[k][0] * L.aperture, oy = pts[k][1] * L.aperture, pm = renderCam.projectionMatrix.elements;
-      P.copy(renderCam.position); renderCam.translateX(ox); renderCam.translateY(oy); renderCam.updateMatrixWorld(true);
+      P.copy(renderCam.position); renderCam.translateX(ox); renderCam.translateY(oy); renderCam.updateMatrixWorld(true); wx.lens(ox, oy, L.S);
       pm[8] -= pm[0] * ox / L.S; pm[9] -= pm[5] * oy / L.S; renderCam.projectionMatrixInverse.copy(renderCam.projectionMatrix).invert();
+      if (k || tk !== t) wxMoment(r); /* (else the first view has prep's) */
       try { withShotStyle(style, () => { r.setRenderTarget(rt); r.clear(); r.render(scene, renderCam); r.setRenderTarget(null); }); }
       finally { renderCam.position.copy(P); renderCam.updateMatrixWorld(true); renderCam.updateProjectionMatrix(); }
       dofKit.post(r, w, hh, L, dofPassOpts(style, { scale: fillScale(n), weight: 1 / n }));
     }
-  } finally { r.shadowMap.autoUpdate = keepAuto; r.setRenderTarget(null); }
+  } finally { r.shadowMap.autoUpdate = keepAuto; r.setRenderTarget(null); wx.lens(); }
   dofKit.accEnd(r, w, hh);
   lensLast = n;
 }
@@ -1503,7 +1628,7 @@ const kitScale = pt => pt.shape === 'capsule' ? [pt.size[0] * 2, pt.size[1], pt.
 function kitParts(g, kit) {
   const glass = [];
   for (const pt of kit.parts) {
-    const mat = pt.glass ? new THREE.MeshStandardMaterial({ color: pt.color, roughness: 0.05, metalness: 0.2, transparent: true, opacity: GLASS_OPACITY, depthWrite: false }) : M(pt.color);
+    const mat = pt.glass ? new THREE.MeshStandardMaterial({ color: pt.color, roughness: 0.05, metalness: 0.2, transparent: true, opacity: GLASS_OPACITY, depthWrite: false }) : wx.groundCloth(M(pt.color));
     const m = mk(kitGeo(pt.shape), mat, ...pt.p);
     m.scale.set(...kitScale(pt)); m.rotation.order = 'YXZ'; m.rotation.set(pt.r[0] * D2R, pt.r[1] * D2R, pt.r[2] * D2R);
     if (pt.glass) { seeThrough(m); m.userData.noShadow = true; glass.push(m); }
@@ -1530,7 +1655,7 @@ function mergeAll(g, map) {
    own meshes, so a street of parked cars costs nothing more to draw. hinge: [x, z] and how far it turns (radians); slide: [x, z] instead */
 function doorSet(parts, { hinge, max = 0, slide }) {
   const at = { 1: 0, [-1]: 0 };
-  for (const p of parts) { const { position: P, normal: N } = p.geo.attributes, cut = A => A.array.slice(p.from * 3, (p.from + p.n) * 3); p.P = cut(P); p.N = cut(N); if (!p.geo.boundingBox) p.geo.computeBoundingBox(); if (!p.geo.userData.roomy) { p.geo.computeBoundingSphere(); p.geo.boundingSphere.radius += 1.2; p.geo.userData.roomy = true; } } /* (measured shut: an open door never moves what the vehicle stands on) */
+  for (const p of parts) { const { position: P, normal: N } = p.geo.attributes, cut = A => A.array.slice(p.from * 3, (p.from + p.n) * 3); p.P = cut(P); p.N = cut(N); DOORS.set(p.geo, [...(DOORS.get(p.geo) || []), p]); if (!p.geo.boundingBox) p.geo.computeBoundingBox(); if (!p.geo.userData.roomy) { p.geo.computeBoundingSphere(); p.geo.boundingSphere.radius += 1.2; p.geo.userData.roomy = true; } } /* (measured shut: an open door never moves what the vehicle stands on) */
   return { get open() { return { ...at }; }, set(side, k) {
     if (at[side] === k) return; at[side] = k; const a = hinge ? -side * k * max : 0, c = Math.cos(a), s = Math.sin(a), hx = hinge ? side * hinge[0] : 0, hz = hinge ? hinge[1] : 0, dx = slide ? side * slide[0] * Math.min(1, k * 4) : 0, dz = slide ? slide[1] * k : 0;
     for (const p of parts) { if (p.side !== side) continue; const { position: P, normal: N } = p.geo.attributes;
@@ -1729,13 +1854,13 @@ const BUILD = {
     m.rotation.x = -Math.PI / 2; m.renderOrder = 2; g.add(m);
     return { root: g, aimY: 0, isMark: true };
   },
-  box: o => { const g = new THREE.Group(); g.add(mk(BOX(1, 1, 1), M(o.color), 0, 0.5, 0)); return { root: g }; },
+  box: o => { const g = new THREE.Group(); g.add(mk(BOX(1, 1, 1), wx.groundCloth(M(o.color)), 0, 0.5, 0)); return { root: g }; }, /* (a low one is a pavement) */
   sphere: o => { const g = new THREE.Group(); g.add(mk(new THREE.SphereGeometry(0.5, 40, 24), M(o.color), 0, 0.5, 0)); return { root: g }; },
   cylinder: o => { const g = new THREE.Group(); g.add(mk(new THREE.CylinderGeometry(0.5, 0.5, 1, 40), M(o.color), 0, 0.5, 0)); return { root: g }; },
   cone: o => { const g = new THREE.Group(); g.add(mk(new THREE.ConeGeometry(0.5, 1, 40), M(o.color), 0, 0.5, 0)); return { root: g }; },
   torus: o => { const g = new THREE.Group(); const m = mk(new THREE.TorusGeometry(0.4, 0.14, 20, 56), M(o.color), 0, 0.14, 0); m.rotation.x = -Math.PI / 2; g.add(m); return { root: g }; },
   capsule: o => { const g = new THREE.Group(); g.add(mk(new THREE.CapsuleGeometry(0.3, 1, 8, 24), M(o.color), 0, 0.8, 0)); return { root: g }; },
-  plane: o => { const g = new THREE.Group(); const m = mk(new THREE.PlaneGeometry(4, 4), M(o.color, { r: 0.95 }), 0, 0.01, 0); m.rotation.x = -Math.PI / 2; g.add(m); return { root: g }; },
+  plane: o => { const g = new THREE.Group(); const m = mk(new THREE.PlaneGeometry(4, 4), wx.groundCloth(M(o.color, { r: 0.95 })), 0, 0.01, 0); m.rotation.x = -Math.PI / 2; g.add(m); return { root: g }; },
   wall: o => { const g = new THREE.Group(); g.add(mk(BOX(4, 3, 0.2), M(o.color, { r: 0.9 }), 0, 1.5, 0)); return { root: g }; },
   stairs: o => {
     const g = new THREE.Group(), m = M(o.color);
@@ -1778,6 +1903,7 @@ const BUILD = {
        round, a rear bench and a cabin sealed underneath (a camera inside sees a surface or a window in every direction). A closed car
        is drawn many times in a street, so its parts are merged into one mesh per material */
     const dark = M('#2a2c30', { r: 0.9 }), trim = M('#1b1d21', { r: 0.5, m: 0.4 }), seat = conv ? M('#e6dfcd', { r: 0.8 }) : M('#9b958a', { r: 0.85 });
+    if (!conv) dark.userData.noSnow = seat.userData.noSnow = true; /* no snow inside a closed car (weather-caps.js) */
     const front = conv ? 0.45 : 0.62, back = conv ? -1.0 : C.boot ?? -1.38, top = conv ? 0.7 : C.seat, wheel = conv ? CAR_WHEEL : closedWheel(C);
     const merge = new Map(); /* closed: material -> geometries, baked into one mesh each at the end */
     let glass = null;
@@ -1868,13 +1994,13 @@ const BUILD = {
   van: o => { /* a delivery van, cab at +Z: a high cargo box, a cab with a raked windscreen, side windows, bumpers and lights (the bus and the truck are kinds of van: VEHICLE_KINDS) */
     if (vehicleKind(o) === 'bus') return buildBus(o);
     if (vehicleKind(o) === 'truck') return buildTruck(o);
-    const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 });
+    const g = new THREE.Group(), body = M(o.color, { r: 0.4, m: 0.2 }), dark = M('#23262b', { r: 0.7, m: 0.3 }), glass = M('#2c3a48', { r: 0.1, m: 0.4 }); glass.userData.noSnow = true;
     g.add(mk(BOX(1.8, 0.4, 5.4), dark, 0, 0.45, 0)); /* the dark underside the wheels sit in */
     g.add(mk(BOX(2.0, 1.85, 3.4), body, 0, 1.575, -1.1)); /* cargo box */
     g.add(mk(BOX(2.0, 0.8, 2.1), body, 0, 1.05, 1.65)); /* cab and bonnet */
     const sh = new THREE.Shape(); sh.moveTo(0.6, 1.45); sh.lineTo(2.2, 1.45); sh.lineTo(1.5, 2.35); sh.lineTo(0.6, 2.35); sh.lineTo(0.6, 1.45);
     const cg = new THREE.ExtrudeGeometry(sh, { depth: 1.94, bevelEnabled: false }); cg.translate(0, 0, -0.97); cg.rotateY(-Math.PI / 2); /* the cab roof line, seen from the side */
-    g.add(mk(cg, body));
+    cg.userData.noRise = true; g.add(mk(cg, body));
     const ws = mk(BOX(1.8, 1.0, 0.03), glass, 0, 1.912, 1.891); ws.rotation.x = -0.627; ws.userData.windscreen = true; g.add(ws); /* windscreen on the slope from (z 2.2, y 1.45) to (z 1.5, y 2.35); left out of a dashcam's shot (mountHidden) */
     for (const x of [-0.975, 0.975]) { g.add(mk(BOX(0.03, 0.62, 0.8), glass, x, 1.92, 1.1)); g.add(mk(BOX(0.12, 0.3, 0.08), dark, x * 1.14, 1.8, 2.0)); } /* side windows and mirrors */
     g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, 2.74)); g.add(mk(BOX(2.0, 0.3, 0.12), dark, 0, 0.55, -2.74)); /* bumpers */
@@ -1914,8 +2040,8 @@ const BUILD = {
   },
   road: o => { /* an asphalt strip, 8 across and opts.length long (20 if none), a dashed centre line (2 m dashes every 4 m) and solid edge lines */
     const L = roadLen(o), hl = L / 2;
-    const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, L), M(o.color, { r: 0.95 }), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
-    const paintMat = M('#ecece6', { r: 0.7 }); paintMat.polygonOffset = true; paintMat.polygonOffsetFactor = -2; paintMat.polygonOffsetUnits = -4; /* wins the depth test against the asphalt, even from far away */
+    const g = new THREE.Group(), top = mk(new THREE.PlaneGeometry(8, L), wx.groundCloth(M(o.color, { r: 0.95 })), 0, 0.012, 0); top.rotation.x = -Math.PI / 2; g.add(top);
+    const paintMat = wx.groundCloth(M('#ecece6', { r: 0.7 })); paintMat.polygonOffset = true; paintMat.polygonOffsetFactor = -2; paintMat.polygonOffsetUnits = -4; /* wins the depth test against the asphalt, even from far away */
     const paint = [[-3.82, -hl, -3.68, hl], [3.68, -hl, 3.82, hl]]; for (let z = -hl + 1; z + 2 <= hl - 1 + 1e-6; z += 4) paint.push([-0.07, z, 0.07, z + 2]);
     const lines = mk(flatQuads(paint, 0.016), paintMat); lines.renderOrder = 1; g.add(lines);
     return { root: g };
@@ -2110,7 +2236,7 @@ function applyPaint(v, o) {
   const paint = (!paintLocked(o) && o.opts.paint) || null, hi = paintHi && paintHi.id === o.id && !picSwap ? paintHi.key : null;
   const sig = (paint ? JSON.stringify(paint) : '') + '|' + (hi || '');
   if (v.paintSig === sig) return;
-  v.paintSig = sig;
+  v.paintSig = sig; wx.caps.drop(v);
   if (!paint && !hi && !(v.paintOwn && v.paintOwn.size)) return; /* its own colours: nothing to work out (a detailed model's parts take a while) */
   const info = paintInfo(src, !!paint), want = new Map(); /* part -> colour */
   if (paint) for (const [k, hex] of Object.entries(paint)) { const p = paintPart(info, k); if (p) want.set(p, hex); }
@@ -2162,7 +2288,7 @@ function setPaintHi(id, key) {
   if ((was && was.id) === (paintHi && paintHi.id) && (was && was.key) === (paintHi && paintHi.key)) return;
   for (const oid of new Set([was && was.id, paintHi && paintHi.id])) { const o = oid && getObj(oid); if (o) applyPaint(views.get(oid), o); }
 }
-function dropPaint(v) { if (v.paintOwn) for (const e of v.paintOwn.values()) { e.mat.dispose(); if (e.tex) e.tex.dispose(); } v.paintOwn = null; v.paintSig = null; }
+function dropPaint(v) { wx.caps.drop(v); if (v.paintOwn) for (const e of v.paintOwn.values()) { e.mat.dispose(); if (e.tex) e.tex.dispose(); } v.paintOwn = null; v.paintSig = null; }
 function endPaintPick() {
   if (!paintPick) return; const id = paintPick; paintPick = null; canvas.style.cursor = ''; if (paintHi && paintHi.id === id) setPaintHi(null); propsDirty = true;
   const t = $('#toast'); if (t.classList.contains('show') && t.textContent.startsWith(PICK_TIP)) { clearTimeout(toastTimer); t.classList.remove('show'); } /* its how-to goes with it */
@@ -2305,7 +2431,7 @@ function pruneModelCache() {
 function stillPose(root) {
   const rigged = [], swapIn = (m, still) => { const home = m.parent; home.children[home.children.indexOf(m)] = still; still.parent = home; m.parent = null; for (const c of [...m.children]) still.add(c); };
   const loose = []; root.traverse(m => { if (m.isSkinnedMesh && !m.skeleton && m.parent) loose.push(m); }); /* a rigged mesh used without its skeleton: measuring it would throw */
-  for (const m of loose) { const still = new THREE.Mesh(m.geometry, m.material); THREE.Object3D.prototype.copy.call(still, m, false); if (m.morphTargetInfluences) { still.morphTargetInfluences = m.morphTargetInfluences.slice(); still.morphTargetDictionary = m.morphTargetDictionary; } swapIn(m, still); }
+  for (const m of loose) { FIGURES.add(m.geometry); const still = new THREE.Mesh(m.geometry, m.material); THREE.Object3D.prototype.copy.call(still, m, false); if (m.morphTargetInfluences) { still.morphTargetInfluences = m.morphTargetInfluences.slice(); still.morphTargetDictionary = m.morphTargetDictionary; } swapIn(m, still); }
   root.traverse(m => { if (m.isSkinnedMesh && m.skeleton && m.parent && m.geometry.attributes.position && m.geometry.attributes.skinIndex && m.geometry.attributes.skinWeight) rigged.push(m); });
   if (!rigged.length) return root;
   root.updateMatrixWorld(true);
@@ -2331,7 +2457,7 @@ function stillPose(root) {
     for (const [k, a] of Object.entries(A)) if (!['position', 'normal', 'tangent', 'skinIndex', 'skinWeight'].includes(k)) g.setAttribute(k, a);
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); if (tan) g.setAttribute('tangent', new THREE.BufferAttribute(tan, 4)); if (col) g.setAttribute('color', new THREE.BufferAttribute(col, A.color.itemSize));
     g.setIndex(old.index); for (const r of old.groups) g.addGroup(r.start, r.count, r.materialIndex); g.setDrawRange(old.drawRange.start, old.drawRange.count); g.name = old.name; g.userData = old.userData;
-    const still = new THREE.Mesh(g, m.material), home = m.parent; THREE.Object3D.prototype.copy.call(still, m, false);
+    FIGURES.add(g); const still = new THREE.Mesh(g, m.material), home = m.parent; THREE.Object3D.prototype.copy.call(still, m, false);
     if (flat) { still.position.set(0, 0, 0); still.quaternion.identity(); still.scale.set(1, 1, 1); home.remove(m); root.add(still); for (const c of [...m.children]) home.add(c); }
     else swapIn(m, still);
   }
@@ -2888,6 +3014,17 @@ const pivotCap = x => { const a = Math.abs(x); return a <= PIVOT_SAFE ? x : Math
 /* how far a foot turns from the body's facing toward the line of a path running rel from it: along the line's nearer end, softly no
    further than FOOT_TURN, and back to none as the line comes square across the body (where its two ends are as near: no jump) */
 const footTurn = rel => { if (!rel) return 0; const h = rel - Math.PI * Math.round(rel / Math.PI), c = Math.cos(h); return FOOT_TURN * Math.tanh(h / FOOT_TURN) * c * c; };
+/* the way they go against the way they face (gaitFeet, steer), at a frame { yaw } */
+function gaitTurn(o, t, fr) { if (o.opts.faceTravel) return 0; const y = pathYaw(o, t); if (y == null) return 0; const d = y - fr.yaw; return d - TAU_ * Math.round(d / TAU_); }
+/* where the foot of side lands at moment tl, in the parent's space, from the person's frame fr then: [x, z, the way they went, the foot's real heading less that, side] */
+function gaitLanding(o, g, tl, fr, side, sh, rest) {
+  const st = footPlace(g.kindAt(tl), g.speedAt(tl), sh, rest); /* (each landing as the gait of its own moment had it: a walk's, a run's or a mix of the two) */
+  let x = side * st[0], z = st[1];
+  if (fr.rel) { const cr = Math.cos(fr.rel), sr = Math.sin(fr.rel), px = side * sh.hipX, u = x - px; x = px + u * cr + z * sr; z = -u * sr + z * cr; } /* (turned by rel about its hip's line) */
+  x *= fr.sx; z *= fr.sz;
+  const c = Math.cos(fr.yaw), s = Math.sin(fr.yaw);
+  return [fr.p[0] + x * c + z * s, fr.p[2] - x * s + z * c, fr.yaw + fr.rel, fr.rel ? footTurn(fr.rel) - fr.rel : 0, side];
+}
 function gaitFeet(o, t, sh, rest, info) {
   /* in a seat that carries them, and while they get into or out of it, they are not where their own path is: a stance from before or after is taken
      where they last, or next, stood on foot (afoot), never in the seat (the hips came down to reach a foot left in the car) */
@@ -2898,7 +3035,7 @@ function gaitFeet(o, t, sh, rest, info) {
      straight ahead in a frame turned by rel about each hip's line and turns each ankle back (solveLegs): a walk sideways is side-steps,
      one backwards back-steps. The feet point from the body's facing toward the path's line only as far as a leg turns (footTurn) */
   const steer = !o.opts.faceTravel;
-  const relAt = (tt, fr) => { if (!steer) return 0; const y = pathYaw(o, tt); if (y == null) return 0; const d = y - fr.yaw; return d - TAU_ * Math.round(d / TAU_); };
+  const relAt = (tt, fr) => gaitTurn(o, tt, fr);
   /* a world placement w = [x, z, the way they went, the foot's real heading less that, side] in o's own space at frame fr: [x, z,
      heading] as gait.js takes it (in the frame turned by rel, about that foot's hip line), [3] the foot's real heading against the body
      (the short way round: a heading that crosses 180 degrees is not a turn of the foot), [4] the same before a pivot, and steered [5] the
@@ -2916,12 +3053,7 @@ function gaitFeet(o, t, sh, rest, info) {
   const now = { p: here.p, yaw, sx, sz }; now.rel = relAt(foot(t), now);
   /* the world (parent space) placement of a landing at phase ph */
   const landing = (ph, side) => {
-    const tl = g.timeAt(ph), fr = frameAt(tl), st = footPlace(g.kindAt(tl), g.speedAt(tl), sh, rest); /* (each landing as the gait of its own moment had it: a walk's, a run's or a mix of the two) */
-    let x = side * st[0], z = st[1];
-    if (fr.rel) { const cr = Math.cos(fr.rel), sr = Math.sin(fr.rel), px = side * sh.hipX, u = x - px; x = px + u * cr + z * sr; z = -u * sr + z * cr; } /* (turned by rel about its hip's line) */
-    x *= fr.sx; z *= fr.sz;
-    const c = Math.cos(fr.yaw), s = Math.sin(fr.yaw);
-    return [fr.p[0] + x * c + z * s, fr.p[2] - x * s + z * c, fr.yaw + fr.rel, fr.rel ? footTurn(fr.rel) - fr.rel : 0, side];
+    const tl = g.timeAt(ph); return gaitLanding(o, g, tl, frameAt(tl), side, sh, rest);
   };
   const out = steer && now.rel ? { rel: now.rel, straight: footTurn(now.rel) } : {}; /* (straight: the real heading of a foot pointing the way they go) */
   for (const [side, off, name] of [[1, 0, 'l'], [-1, Math.PI, 'r']]) {
@@ -3292,6 +3424,19 @@ function syncScene(prune = true) {
 let camState = evalCam(0);
 let pilotActive = false;
 let posedT = 0, posedLean = false; /* the time (and leanness) applyAll last posed the scene at: setDepth puts it back after measuring */
+/* trees give with the wind, in pictures only: leaned just before a view is drawn and stood up again after it, so picking, measuring and
+   what rests on them never see it. A shear: the foot and the height stay where they are */
+function leanTrees(on) {
+  if (!windSet(state.settings)) return;
+  for (const o of state.objects) {
+    if (o.type !== 'tree') continue;
+    const v = views.get(o.id), root = v && v.group.children[0]; if (!root) continue;
+    if (!on) { root.matrixAutoUpdate = true; root.updateMatrix(); root.updateMatrixWorld(true); continue; }
+    let n = 0; for (const c of o.id) n = (n * 31 + c.charCodeAt(0)) % 997;
+    const k = treeLean(state.settings, posedT, n / 997), a = cleanClouds(state.settings.clouds).dir * D2R, d = new THREE.Vector3(Math.sin(a), 0, Math.cos(a)).applyQuaternion(v.group.quaternion.clone().invert());
+    root.matrixAutoUpdate = false; root.matrix.set(1, k * d.x, 0, 0, 0, 1, 0, 0, 0, k * d.z, 1, 0, 0, 0, 0, 1); root.matrixWorldNeedsUpdate = true;
+  }
+}
 function poseView(o, v, t, camPos, lean) {
   const tr = shownObj(o, t), g = v.group; /* in the world: what it rides on, a walking turn and a seat from a pose change are all in it */
   g.position.fromArray(tr.p);
@@ -4076,7 +4221,7 @@ function fitPlate() {
    them to SHOT_HIDE, a layer the shot camera does not draw but the sun's shadow camera does, so their shadow stays; the editor and top
    view draw them as always */
 const SHOT_HIDE = 1;
-sun.shadow.camera.layers.enable(SHOT_HIDE);
+sun.shadow.camera.layers.enable(SHOT_HIDE); sun.shadow.camera.layers.enable(WX_LOW); /* (a low box is left out of the puddles' picture, not its shadow) */
 const HEAD_NEAR = 0.14; /* times the person's height (x their scale): the lens counts as at their head within this of the head joint (0.25 m for 1.78 m; the eyes are 0.13 m from it) */
 /* the van's cab in its own space: between the doors, from the cab floor to the roof, behind the windscreen (its slope runs from z 2.2,
    y 1.45 up to z 1.5, y 2.35) and in front of the cargo box */
@@ -4118,9 +4263,13 @@ function withShotStyle(style, fn) {
   const setVis = [setFloor.visible, setBack.visible, setSky.visible];
   setFloor.visible = setBack.visible = setSky.visible = false;
   if (usePlate && style === 'shaded' && placePhotoSet('shot') && state.plate.ground === 'solid') setFloor.visible = false;
-  let leftOut = []; shotLeftOut = [];
-  try { leftOut = mountHidden(renderCam); shotLeftOut = leftOut.map(m => m.uuid); leftOut.forEach(m => m.layers.set(SHOT_HIDE)); fn(); } finally {
-    leftOut.forEach(m => m.layers.set(0));
+  let leftOut = []; shotLeftOut = []; const keepAuto = wxRd && wxRd.shadowMap.autoUpdate;
+  try { wx.show(wxReady && !wxHide && style === 'shaded', wxReady && style === 'shaded'); leanTrees(true); leftOut = mountHidden(renderCam); shotLeftOut = leftOut.map(m => m.uuid); leftOut.forEach(m => m.layers.set(SHOT_HIDE));
+    /* the wet shows the scene (not a location photo, which is only a picture). Its shadows are this picture's: they are not drawn twice */
+    const mirrored = wxReady && style === 'shaded' && !usePlate && wx.mirror(wxRd, renderCam, exportingRender && !wxMany ? 1 : 0.5, SHOT_HIDE); if (mirrored && keepAuto) wxRd.shadowMap.autoUpdate = false;
+    fn(); } finally {
+    if (wxRd) wxRd.shadowMap.autoUpdate = keepAuto;
+    leftOut.forEach(m => m.layers.set(0)); wx.show(false); leanTrees(false);
     ground.material = gMat; ground.visible = gVis; setFloor.visible = setVis[0]; setBack.visible = setVis[1]; setSky.visible = setVis[2];
     scene.overrideMaterial = null; scene.background = bg; scene.fog = fog; skyDome.mesh.visible = dv;
     marks.forEach(v => { v.group.visible = true; }); glass.forEach(m => { m.visible = true; });
@@ -4156,11 +4305,18 @@ function draw() {
   if (view === 'editor') {
     edCam.aspect = o.w / o.h; edCam.updateProjectionMatrix();
     camRig.visible = true; camBody.visible = edCam.position.distanceTo(_v3.fromArray(camState.p)) > 0.6; /* hidden while the view stands in it (Look from the shot camera) */
-    placePhotoSet('editor'); renderer.render(scene, edCam);
+    placePhotoSet('editor');
+    /* the weather is thinner here than in the picture: people and cars stay readable to work with */
+    const wet = fallParams(state.settings), peek = !!wet && wxPeeking() && !wxHide, fog = scene.fog, own = state.settings.fog ? state.settings.fogDensity : 0, thick = fog && fog.density; wxWas = !!wet && wxPeeking(); const auto = renderer.shadowMap.autoUpdate;
+    try {
+      if (wet && fog) fog.density = own + Math.max(0, thick - own) * 0.4;
+      if (wet) wxLeaning(() => wx.prep(renderer, edCam, posedT, { ...wet, alpha: wet.alpha * 0.7 }, { was: null, fog, key: [posedT, stateNo(), editRev, views.size, modelReady.size].join(), slot: 'build', marks: peek, ...wxLand(false) }));
+      wx.show(peek, !!wet, peek); leanTrees(true); if (peek && pref('quality') !== 'low' && wx.mirror(renderer, edCam, 0.4) && auto) renderer.shadowMap.autoUpdate = false; const draw = () => renderer.render(scene, edCam); if (wet) withCaps(draw); else draw(); /* (the mirror drew this moment's shadows) */
+    } finally { renderer.shadowMap.autoUpdate = auto; wx.show(false); leanTrees(false); if (fog) fog.density = thick; }
   } else {
     camBody.visible = true;
     const half = TOP_HALF; topCam.left = -half * o.w / o.h; topCam.right = half * o.w / o.h; topCam.top = half; topCam.bottom = -half; topCam.updateProjectionMatrix();
-    const gv = grid.visible; grid.visible = true;
+    const gv = grid.visible; grid.visible = true; { const w = weatherOf(state.settings); if (w) wx.clock(posedT, w.amount); }
     placePhotoSet('top'); renderer.render(scene, topCam);
     grid.visible = gv;
   }
@@ -5024,7 +5180,7 @@ function peekCamFrame(s, t, rt) {
     run(() => { applyAll(t); prepRenderCam(t); placeSun(); });
     rd.shadowMap.needsUpdate = true; /* the next main draw renews the shadows for the playhead again */
     rd.setRenderTarget(rt); rd.clear();
-    withShotStyle(state.settings.style, () => rd.render(scene, renderCam)); /* no depth of field in the preview */
+    withWx(rd, () => withShotStyle(state.settings.style, () => rd.render(scene, renderCam)), true); /* no depth of field in the preview */
   } finally { applyAll(T); prepRenderCam(T); placeSun(); }
 }
 const FEELS = [['constant', 'Constant'], ['gentle', 'Gentle'], ['strong', 'Strong']];
@@ -5064,7 +5220,7 @@ const PEEK_SRC = {
         prepRenderCam(T);
         renderCam.setFocalLength(s.from + (s.to - s.from) * e); renderCam.updateProjectionMatrix();
         rd.setRenderTarget(rt); rd.clear();
-        withShotStyle(state.settings.style, () => rd.render(scene, renderCam)); /* no depth of field in the preview */
+        withWx(rd, () => withShotStyle(state.settings.style, () => rd.render(scene, renderCam)), true); /* no depth of field in the preview */
       } finally { prepRenderCam(T); }
     },
   },
@@ -5085,7 +5241,7 @@ const PEEK_SRC = {
         renderCam.position.fromArray(mix(s.p0, s.p1)); renderCam.up.set(0, 1, 0); renderCam.lookAt(tg[0], tg[1], tg[2]);
         renderCam.rotateZ((camState.roll || 0) * D2R); renderCam.updateMatrixWorld(true);
         rd.setRenderTarget(rt); rd.clear();
-        withShotStyle(state.settings.style, () => rd.render(scene, renderCam)); /* no depth of field in the preview */
+        withWx(rd, () => withShotStyle(state.settings.style, () => rd.render(scene, renderCam)), true); /* no depth of field in the preview */
       } finally { prepRenderCam(T); }
     },
   },
@@ -5479,9 +5635,10 @@ function vecRow(label, get, set, o = {}) {
 }
 function slider(label, get, set, { min = 0, max = 1, step = 0.01, fmt = v => v.toFixed(2), wide = false } = {}) { /* wide: room for a two-word label on one line */
   const val = h('span', { class: 'sval' });
-  const r = h('input', { type: 'range', min, max, step, class: 'grow' });
-  const show = () => { if (document.activeElement !== r) r.value = get(); val.textContent = fmt(+get()); };
-  r.addEventListener('input', () => { set(+r.value, false); val.textContent = fmt(+r.value); });
+  const r = h('input', { type: 'range', min, max, step, class: 'grow', 'aria-label': label });
+  const say = t => { val.textContent = t; if (r.getAttribute('aria-valuetext') !== t) r.setAttribute('aria-valuetext', t); };
+  const show = () => { if (document.activeElement !== r) r.value = get(); say(fmt(+get())); };
+  r.addEventListener('input', () => { set(+r.value, false); say(fmt(+r.value)); });
   r.addEventListener('change', () => set(+r.value, true));
   show(); live.push(show);
   return h('div', { class: wide ? 'row wide' : 'row' }, h('label', null, label), r, val);
@@ -5687,6 +5844,7 @@ function propsScene(p) {
     h('button', { style: 'margin-top:8px', onclick: () => openHelp('tour') }, 'Help'))); /* (the gear item's name since UX 1.13; Quick start is gone) */
   if (!state.objects.length) p.append(sec('Start from a set', h('p', { class: 'note', style: 'margin:0 0 6px' }, 'Ready-made layouts for common blocking situations.'),
     h('button', { style: 'width:100%', onclick: () => openStarters() }, 'Templates…')));
+  p.append(weatherSection());
   /* the weather and light detail, folded behind one row (pref sceneMore) */
   const more = !!getPref('sceneMore', false);
   p.append(h('button', { class: 'morerow', 'data-role': 'scene-more', 'aria-expanded': String(more), onclick: () => { setPref('sceneMore', !more); propsDirty = true; requestRender(); } },
@@ -5822,44 +5980,94 @@ function lookByHand() {
     sunInt: !suns.some(e => near(e.sunInt, s.sunInt)), sunColor: !suns.some(e => same(e.sunColor, s.sunColor)),
     depth: !from.some(e => near(e.ambInt, s.ambInt)), soft: s.shadows !== false && typeof s.shadowSoft === 'number' && !near(s.shadowSoft, 0.3),
     fog: !!s.fog && Math.abs(s.fogDensity - DEFAULT_SETTINGS.fogDensity) > 0.0004,
-    look: cloudy && !from.some(e => e.clouds.look === c.look), drift: cloudy && c.drift !== D.drift, amount: !COVER.some(e => near(e[1], c.cover)), /* (3% too: it reads Clear, but it is drawn) */
-    seed: cloudy && c.seed !== D.seed, edges: cloudy && !near(c.soft, D.soft), wind: cloudy && c.drift !== 'still' && !isStill() && Math.abs(c.dir - D.dir) > 0.5 };
+    look: cloudy && !from.some(e => e.clouds.look === c.look), amount: !COVER.some(e => near(e[1], c.cover)), /* (3% too: it reads Clear, but it is drawn) */
+    seed: cloudy && c.seed !== D.seed, edges: cloudy && !near(c.soft, D.soft) };
   r.any = Object.values(r).some(v => v === true);
   return r;
 }
 const byHand = k => () => lookByHand()[k];
+/* "Weather": one strip to drag, blizzard to dry to downpour (Ali picked it from three pictures, 2026-12-24), and the one wind: it slants what
+   falls, moves the clouds and leans the trees. The strip is a range input laid over its picture, so the keyboard and screen readers work */
+const STRIP_SNAP = 5; /* the handle catches on Dry this close to the middle (of 100) while the mouse drags it */
+let stripPic = null;
+function paintStrip() {
+  if (stripPic) return stripPic;
+  const c = stripPic = h('canvas', { class: 'wxpic', width: 640, height: 168, 'aria-hidden': 'true' }), g = c.getContext('2d'), W = 640, H = 168; let s = 7;
+  const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  const sky = g.createLinearGradient(0, 0, W, 0); [[0, '#8d99a8'], [0.5, '#7d8794'], [1, '#4d5662']].forEach(([k, col]) => sky.addColorStop(k, col)); g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#fff'; for (let i = 0; i < 1500; i++) { const k = rnd(), x = 0.45 - 0.45 * Math.sqrt(k), r = 0.8 + rnd() * 1.5 * (1.15 - x); if (rnd() < 0.45 + (0.45 - x)) { g.globalAlpha = 0.45 + 0.5 * rnd(); g.beginPath(); g.arc(x * W, rnd() * H, r, 0, 7); g.fill(); } }
+  g.strokeStyle = '#eef3f8'; g.lineWidth = 1.3; for (let i = 0; i < 620; i++) { const k = rnd(), x = 0.55 + 0.45 * Math.sqrt(k), y = rnd() * (H + 40) - 30, n = 12 + rnd() * 22; g.globalAlpha = 0.25 + 0.45 * rnd(); g.beginPath(); g.moveTo(x * W, y); g.lineTo(x * W - n * 0.22, y + n); g.stroke(); }
+  return c;
+}
+function setWeather(w, commit = true) { const s = state.settings; if (w) s.weather = w; else delete s.weather; applyEnv(); changed(commit); }
+function setWind(v, commit = true) { const s = state.settings; s.wind = cleanWind(v); s.clouds = cleanClouds({ ...s.clouds, drift: driftOfWind(s.wind) }); applyEnv(); changed(commit); }
+function setGreySky(on) { const s = state.settings; if (on) s.greySky = true; else delete s.greySky; applyEnv(); changed(true); }
+function setWetGround(v, commit = true) { const s = state.settings; if (v == null) delete s.wetGround; else s.wetGround = cleanGround(v); applyEnv(); changed(commit); }
+function weatherSection() {
+  const S = () => state.settings; /* read afresh each time: an undo or a refused assistant call puts another object there */
+  const word = h('output', { class: 'wxword' }), r = h('input', { type: 'range', class: 'wxrange', min: -100, max: 100, step: 1, 'aria-label': 'Weather, from blizzard through dry to downpour', 'data-role': 'weather' });
+  let held = false;
+  const show = () => {
+    const at = stripAt(S()), w = weatherWord(weatherOf(S())); if (!held) r.value = Math.round(at * 100);
+    putText(word, w); if (r.getAttribute('aria-valuetext') !== w) r.setAttribute('aria-valuetext', w); word.style.setProperty('--at', String((1 + at) / 2));
+  };
+  r.addEventListener('pointerdown', () => { held = true; }); for (const e of ['pointerup', 'pointercancel', 'blur']) r.addEventListener(e, () => { held = false; });
+  const read = commit => { if (Math.abs(+r.value) <= STRIP_SNAP) r.value = 0; setWeather(fromStrip(+r.value / 100), commit); show(); };
+  r.addEventListener('input', () => read(false)); r.addEventListener('change', () => read(true));
+  r.addEventListener('keydown', e => { const d = { ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5 }[e.key]; if (!d || e.ctrlKey || e.altKey || e.metaKey) return; e.preventDefault(); e.stopPropagation(); setWeather(fromStrip(clamp(+r.value + d, -100, 100) / 100)); show(); });
+  show(); live.push(show);
+  const end = (label, v) => h('button', { class: 'wxend', onclick: () => { setWeather(fromStrip(v)); show(); } }, label);
+  const dirOf = () => cleanClouds(S().clouds).dir, turn = v => { const s = S(); s.clouds = cleanClouds({ ...s.clouds, dir: v }); applyEnv(); };
+  const dirRow = expert(() => Math.abs(dirOf() - CLOUDS_NEW.dir) > 0.5, () => slider('Wind direction', dirOf, (v, c) => { wxPeekNow(); turn(v); changed(c); }, { min: 0, max: 360, step: 1, wide: true, fmt: v => v.toFixed(0) + '°' }), () => turn(CLOUDS_NEW.dir));
+  if (dirRow) { const seen = () => putStyle(dirRow, 'display', windOf(S()) > 0 ? '' : 'none'); seen(); live.push(seen); } /* no wind, no direction; hidden in place, so the Wind slider keeps the keyboard */
+  /* the ground follows the strip until the person moves its own slider; Auto gives it back */
+  const gRow = slider('Ground', () => (groundOf(S()) || { k: 0 }).k, (v, c) => setWetGround(v, c), { min: 0, max: 1, step: 0.01, wide: true, fmt: v => { const g = groundOf(S()); return groundWord(g && { ...g, k: v }); } });
+  const auto = h('button', { class: 'putback autobtn', 'data-role': 'ground-auto', title: 'On: the ground follows the weather. Moving the slider turns it off', onclick: () => setWetGround(groundSet(S()) ? null : groundOf(S()).k) }, 'Auto'); gRow.append(auto);
+  { const seen = () => { putStyle(gRow, 'display', weatherOf(S()) ? '' : 'none'); auto.setAttribute('aria-pressed', String(!groundSet(S()))); }; seen(); live.push(seen); }
+  /* the person's own sky stays while it rains or snows; this lays a grey one over it */
+  const grey = check('Grey sky', () => S().greySky === true, setGreySky, 'Covers your own sky and sun with grey cloud while it rains or snows. Off, your own sky shows');
+  { const seen = () => { putStyle(grey, 'display', weatherOf(S()) && S().env !== 'studio' ? '' : 'none'); grey.firstChild.checked = S().greySky === true; }; seen(); live.push(seen); }
+  wxSeen.disconnect();
+  const card = sec('Weather',
+    wxCard = h('div', { class: 'wxstrip' }, word, h('div', { class: 'wxbox' }, paintStrip(), r)),
+    h('div', { class: 'wxends' }, end('Blizzard', -1), end('Dry', 0), end('Downpour', 1)),
+    grey,
+    gRow,
+    slider('Wind', () => windOf(S()), (v, c) => setWind(v, c), { min: 0, max: 1, step: 0.01, wide: true, fmt: windWord }),
+    dirRow);
+  wxSeen.observe(wxCard); return card;
+}
 /* "Sky": how cloudy it is, and fog. Advanced adds the clouds' look, drift and exact amounts, the fog's thickness and the sky colour */
 function skySection() {
   const by = lookByHand();
   const s = state.settings, cl = () => cleanClouds(s.clouds), cover = nearestCover(cl().cover) !== 'clear'; /* 3% reads Clear everywhere: chip, wording, rows, prompt */
-  const setC = (patch, c = true) => { s.clouds = cleanClouds({ ...cl(), ...patch }); applyEnv(); changed(c, c); if (c) { propsDirty = false; renderProps(); } }; /* rows come and go, so the panel is rebuilt now, not a frame later */
+  const setC = (patch, c = true) => { s.clouds = cleanClouds({ ...cl(), ...patch }); delete s.greySky; /* (clouds picked by hand are the ones that show) */ applyEnv(); changed(c, c); if (c) { propsDirty = false; renderProps(); } }; /* rows come and go, so the panel is rebuilt now, not a frame later */
   const set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
   const seg = (label, list, cur, pick) => h('div', { class: 'segrow' }, h('label', null, label),
     h('div', { class: 'seg' }, list.map(([k, l]) => h('button', { class: cur === k ? 'on' : '', onclick: () => pick(k) }, l))));
   const note = h('span', { class: 'note', style: 'margin:0' }), wording = () => putText(note, skyWording(cl(), s)); wording(); live.push(wording);
   const nearest = nearestCover(cl().cover);
+  const wetNote = h('div', { class: 'note keep' }), sayWet = () => { const on = greyOver(state.settings); putStyle(wetNote, 'display', on ? '' : 'none'); putText(wetNote, on ? 'Grey sky is on under Weather and covers this sky. Pick clouds here to show your own again.' : ''); }; sayWet(); live.push(sayWet); /* in view: it says why the clouds picked here don't show */
   const shuffleIcon = () => { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '2'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
     for (const d of ['M3 7h3.5c2 0 3.2 1 4.5 3l2 4c1.3 2 2.5 3 4.5 3H21', 'M3 17h3.5c1.6 0 2.7-.6 3.7-1.8', 'M14 8.8c1-1.2 2.1-1.8 3.7-1.8H21', 'M18 4l3 3-3 3', 'M18 14l3 3-3 3']) { const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', d); svg.append(path); }
     return svg; };
   return sec('Sky',
     h('div', { class: 'lbl', style: 'width:auto;margin:2px 0 6px' }, 'Clouds'),
     h('div', { class: 'pictiles skytiles' }, COVER.map(e => { const lab = e[0] === 'mostly' ? 'Cloudy' : e[0] === 'overcast' ? 'Full cover' : e[2]; return h('button', { class: nearest === e[0] ? 'on' : '', title: lab, 'aria-label': lab, onclick: () => setC({ cover: e[1] }) }, h('i', { class: 'csw tpic ' + e[0] }), h('span', null, lab)); })),
-    cover && (!simple || by.look || by.drift || by.seed) ? h('hr', { class: 'div', style: 'margin:0 0 8px' }) : null,
+    cover && (!simple || by.look || by.seed) ? h('hr', { class: 'div', style: 'margin:0 0 8px' }) : null,
     cover ? expert(byHand('look'), () => seg('Look', LOOKS, cl().look, k => setC({ look: k }))) : null,
-    cover && !isStill() ? expert(byHand('drift'), () => seg('Drift', DRIFTS, cl().drift, k => setC({ drift: k }))) : null, /* Drift moves the clouds during a shot */
     cover ? expert(byHand('seed'), () => h('div', { class: 'row' }, h('button', { class: 'shuffle', title: 'Try a different arrangement of clouds', onclick: () => {
       let n; do n = 1 + Math.floor(Math.random() * 9999); while (n === cl().seed); setC({ seed: n });
-    } }, shuffleIcon(), 'Shuffle clouds')), () => { s.clouds = { ...cl(), seed: CLOUDS_NEW.seed }; applyEnv(); }) : null,
+    } }, shuffleIcon(), 'Shuffle clouds')), () => { s.clouds = { ...cl(), seed: CLOUDS_NEW.seed }; delete s.greySky; applyEnv(); }) : null,
     h('div', { class: 'row' }, note),
     expert(byHand('amount'), () => slider('Amount', () => cl().cover, (v, c) => setC({ cover: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => Math.round(v * 100) + '%' })), /* (the pictures above are its way back) */
-    cover ? expert(byHand('edges'), () => slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }), () => { s.clouds = { ...cl(), soft: CLOUDS_NEW.soft }; applyEnv(); }) : null,
-    cover && cl().drift !== 'still' && !isStill() ? expert(byHand('wind'), () => slider('Wind', () => cl().dir, (v, c) => setC({ dir: v }, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '°' }), () => { s.clouds = { ...cl(), dir: CLOUDS_NEW.dir }; applyEnv(); }) : null,
+    cover ? expert(byHand('edges'), () => slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }), () => { s.clouds = { ...cl(), soft: CLOUDS_NEW.soft }; delete s.greySky; applyEnv(); }) : null,
     h('hr', { class: 'div' }),
-    expert(byHand('sky'), () => colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; set('sky', v, c); }), by.base && (() => { s.sky = by.base.sky; applyEnv(); })),
+    expert(byHand('sky'), () => colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; delete s.greySky; set('sky', v, c); }), by.base && (() => { s.sky = by.base.sky; delete s.greySky; applyEnv(); })),
     check('Fog / haze', () => s.fog, v => { set('fog', v); propsDirty = true; }),
     expert(byHand('fog'), () => slider('Fog amount', () => s.fogDensity, (v, c) => set('fogDensity', v, c), { min: 0.002, max: 0.08, step: 0.001, fmt: v => v.toFixed(3) }), () => { s.fogDensity = DEFAULT_SETTINGS.fogDensity; applyEnv(); }),
     simple && !by.base ? h('p', { class: 'note keep' }, 'This scene has its own colours. A scene look above puts ready-made ones back.') : null,
-    h('p', { class: 'note' }, isStill() ? 'Clouds also soften the sun.' : 'Clouds also soften the sun.' + (simple ? '' : ' Drift moves them during the shot; set Still for a frozen sky.')));
+    wetNote, h('p', { class: 'note' }, 'Clouds also soften the sun.' + (isStill() ? '' : ' The wind moves them during the shot.')));
 }
 /* "Sun & shadows": light the shot from a side, time of day, direction and height, shadows on or off, softness and depth */
 function sunSection() {
@@ -6583,7 +6791,7 @@ function tickUI() {
   putStyle($('#tlHead'), 'left', (168 + T / L * W) + 'px');
   putText($('#tcode'), fmtTime(T));
   if (isStill()) { /* the Moment slider shows only for a set that changes over time */
-    const on = anyKeys(), mr = $('#momentRange'); putStyle($('#stillMoment'), 'display', on ? '' : 'none');
+    const on = movesInTime(), mr = $('#momentRange'); putStyle($('#stillMoment'), 'display', on ? '' : 'none');
     if (on) { const fr = String(frames() - 1), at = String(Math.round(T * state.settings.fps)); if (mr.max !== fr) mr.max = fr; if (mr.value !== at) mr.value = at; putText($('#momentTxt'), clockText(T, true)); } /* whole frames: a fractional step can stop one frame short of the end */
   }
   { const id = barKeysTarget(), own = id === 'camera' ? state.camera : id && getObj(id), no = !own || keyIndexAt(own.keys, T) < 0, b = $('#bUnkey'); if (b.disabled !== no) b.disabled = no; }
@@ -6657,6 +6865,8 @@ function goStep(s) {
    itself, so nothing above the timeline moves when a camera move or a key is added (UX 1.13) */
 let tracksMode = null, tracksAuto = false;
 let keySel = [];
+/* does the picture change with the playhead? Rain and snow do that with no key at all */
+const movesInTime = () => anyKeys() || !!weatherOf(state.settings);
 const anyKeys = () => state.camera.keys.length > 0 || state.objects.some(o => o.keys.length > 0 || actList(o));
 const tracksOpen = () => tracksMode ? tracksMode === 'open' : tracksAuto;
 function syncTracks() { const open = tracksOpen(); if (!open) clearKeySel(); /* keys that can't be seen are not picked */ $('#tl').classList.toggle('closed', !open); syncTlFade(); putText($('#bTracks'), open ? 'Tracks ▾' : 'Tracks ▴'); }
@@ -8942,7 +9152,7 @@ function itemPicsFor(ids, ms = 8) {
     const o = getObj(id), v = o && views.get(id); if (!v || (o.asset && modelFailed.has(o.asset))) continue;
     if (v.pending || (paintHi && paintHi.id === id)) { wait = wait || 300; continue; } /* its model is still being read (or one of its parts is lit up by the colour panel) */
     const k = itemLook(o);
-    if (!itemPics.has(k)) { if (performance.now() >= end) { wait = 20; continue; } let url = null; try { url = drawItemPic(o, v); } catch { url = null; } itemPics.set(k, url); if (itemPics.size > 400) itemPics.delete(itemPics.keys().next().value); itemPics.made = (itemPics.made || 0) + 1; }
+    if (!itemPics.has(k)) { if (performance.now() >= end) { wait = 20; continue; } let url = null; try { url = wx.dryly(() => drawItemPic(o, v)); } catch { url = null; } itemPics.set(k, url); if (itemPics.size > 400) itemPics.delete(itemPics.keys().next().value); itemPics.made = (itemPics.made || 0) + 1; }
     const url = itemPics.get(k); if (url) got.set(id, url);
   }
   return { got, wait };
@@ -9332,14 +9542,22 @@ function sceneLine(times) {
   const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
   return props.length ? 'In the scene: ' + props.join(', ') + '.' : '';
 }
+/* fog someone turned on, or thickened, by hand (a scene look's own light haze goes without saying) */
+const hazePhrase = st => (!st.fog || (ENV[st.env] && ENV[st.env].fog && st.fogDensity < 0.03) ? '' : st.fogDensity < 0.012 ? ', light haze' : st.fogDensity < 0.035 ? ', hazy air' : ', thick fog');
+const skyUnder = c => { const s = skyPhrase({ ...c, drift: 'slow' }).toLowerCase(); return !s ? 'a clear sky' : /sky$/.test(s) ? 'a ' + s : s; }; /* "rain under a partly cloudy sky" */
 /* the sky and light sentence, for the camera c0 */
 function lightLine(c0, still = false) { /* still: no "clouds drifting" (a drift is a motion) */
-  const st = state.settings;
+  const st = state.settings, w = weatherOf(st), wind = windPhrase(st);
   const az = Math.atan2(c0.p[0] - c0.tg[0], c0.p[2] - c0.tg[2]) * R2D, rel = ((st.sunAz - az) % 360 + 540) % 360 - 180;
   const dir = Math.abs(rel) < 45 ? 'front light' : Math.abs(rel) > 135 ? 'backlight' : `side light from the ${rel > 0 ? 'right' : 'left'}`;
-  const light = st.env === 'night' ? 'Night' : st.env === 'overcast' ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
+  const dull = st.env === 'overcast' && !['clear', 'few', 'scattered'].includes(nearestCover(cleanClouds(st.clouds).cover)); /* (not once its clouds are gone) */
+  const light = st.env === 'night' ? 'Night' : dull ? 'Overcast, soft light' : st.env === 'studio' ? 'Studio lighting' : st.sunEl < 8 ? 'Sun on the horizon' : st.sunEl < 18 ? 'Golden hour' : st.sunEl < 40 ? 'Low sun' : 'Daylight, high sun';
+  if (w) { /* under a sky grey all over a high sun lights from no side, a low one still colours the day; any other sky is told as it is */
+    const low = st.env !== 'overcast' && st.sunEl < 18, plain = st.env !== 'night' && st.env !== 'studio', grey = plain && (greyOver(st) || (nearestCover(cleanClouds(st.clouds).cover) === 'overcast' && st.clouds.look !== 'storm')), photo = !!(state.plate && plateAsset() && state.plate.export !== false), floor = (st.groundOn && (!photo || state.plate.ground === 'solid')) || state.objects.some(o => (o.type === 'road' || o.type === 'plane') && o.visible !== false); /* (a location photo brings its own sky) */
+    return [weatherPhrase(w) + (st.env !== 'studio' && !photo ? (grey ? ' under a grey sky' : greyOver(st) ? ' under an overcast sky' : ' under ' + skyUnder(st.clouds)) : ''), wind, grey && !low ? 'soft light' : light.charAt(0).toLowerCase() + light.slice(1), grey && !low ? '' : dir, floor ? groundPhrase(groundOf(st)) : ''].filter(Boolean).join(', ') + hazePhrase(st) + '.';
+  }
   const sky = skyPhrase(still ? { ...st.clouds, drift: 'slow' } : st.clouds), skyOver = sky.startsWith('Overcast') && st.env === 'overcast';
-  return `${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}.`;
+  return `${sky ? sky + (skyOver ? '' : ', ' + light.charAt(0).toLowerCase() + light.slice(1)) : light}, ${dir}${st.shadows === false ? ', no hard shadows' : st.sunEl < 18 ? ', long shadows' : ''}${wind ? ', ' + wind : ''}${hazePhrase(st)}.`;
 }
 /* ", looking into the camera", ", looking at the man in a red top", or (facing: no eyeline set) ", facing the man in a red top" for a person at time t */
 function faceWords(o, t, facing) {
@@ -10008,7 +10226,7 @@ function setStill(on) {
   if (on !== isStill()) {
     setPlaying(false); if (pathMode) cancelPath(); stopLooking(); clearKeySel();
     if (on) state.still = true; else delete state.still;
-    if (on && !anyKeys() && T !== 0) setTime(0); /* a set that never changes over time is one moment, 0 s, whatever the playhead was left at in Video */
+    if (on && !movesInTime() && T !== 0) setTime(0); /* a set that never changes over time is one moment, 0 s, whatever the playhead was left at in Video */
     { const t = $('#toast'); if (t.classList.contains('show') && !t.classList.contains('bad')) { clearTimeout(toastTimer); t.classList.remove('show'); } } /* the other mode's message goes; a problem message stays */
     uiDirty = true; propsDirty = true; requestRender(); autosave();
   }
@@ -10509,7 +10727,7 @@ function picFileName(id) {
     if (!isStill()) return nameFrom([sceneWord(), picShotName(null), momentWord(T)]) + '.png';
     const k = liveInPicture(); if (k >= 0) return picFileName(pics()[k].id);
     const m = momentWord(T), num = 'Picture ' + (pics().length + 1), shot = picShotName(null);
-    if (!anyKeys()) return nameFrom([sceneWord(), shot, num]) + '.png';
+    if (!movesInTime()) return nameFrom([sceneWord(), shot, num]) + '.png';
     const shared = pics().some(g => momentWord(g.t) === m && picShotName(picState(g)) === shot);
     return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
   }
@@ -10519,8 +10737,8 @@ function picFileName(id) {
   const shared = pics().some(g => g !== f && momentWord(g.t) === m && picShotName(picState(g)) === shot);
   return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
 }
-/* does this saved state change over time (keys or actions)? the same test as anyKeys(), on a picture's own state */
-const stateMoves = s => !!((s.camera && Array.isArray(s.camera.keys) && s.camera.keys.length) || (s.objects || []).some(o => (Array.isArray(o.keys) && o.keys.length) || actList(o)));
+/* does this saved state change over time (keys or actions)? the same test as movesInTime(), on a picture's own state */
+const stateMoves = s => !!weatherOf(s.settings || {}) || !!((s.camera && Array.isArray(s.camera.keys) && s.camera.keys.length) || (s.objects || []).some(o => (Array.isArray(o.keys) && o.keys.length) || actList(o)));
 /* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
 const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
 let exStillKey = null;
@@ -10689,7 +10907,7 @@ function releaseExportMemory() {
   exReleaseTimer = null;
   if (!exRenderer) return;
   if (exporting) { exReleaseTimer = setTimeout(releaseExportMemory, 3000); return; }
-  dofKit.release(exRenderer);
+  dofKit.release(exRenderer); wx.release(exRenderer);
   exRenderer.setSize(2, 2, false);
 }
 /* true once the export renderer's graphics context was lost, even if the browser has already restored it: three.js lost everything it had
@@ -10772,6 +10990,10 @@ function makeBlur(r, w, hh) {
       if (lensReady(r)) { renderExportFrame(r, t, w, hh, { lens: 'video', fps }); blurLast = 'lens'; return; }
       make();
       const times = blurTimes(t, fps);
+      if (weatherOf(state.settings)) { applyAll(t); prepRenderCam(t); const was = exportingRender; exportingRender = true; try { wxPrep(r); } finally { exportingRender = was; } wxHeld = true; } /* (as an export: a photo left out of exports hides no fog) */
+      wxMany = true; try { this.moments(r, times); } finally { wxHeld = wxReady = wxMany = false; }
+    },
+    moments(r, times) {
       if (gpu) {
         const keepC = r.getClearColor(new THREE.Color()), keepA = r.getClearAlpha(), keepAuto = r.autoClear;
         r.setRenderTarget(acc); r.setClearColor(0x000000, 0); r.clear(true, false, false); r.setClearColor(keepC, keepA); r.setRenderTarget(null);
@@ -11269,6 +11491,7 @@ const SHOW_ME = {
   },
   move: () => { if (isStill()) setStill(false); goStep('frame'); if (boxOffers()) return inBox(['camera'], 'move'); return revealing(() => $('#right .movegrid')); },
   lens: () => { goStep('frame'); setPref('camTab', 'lens'); propsDirty = true; return revealing(() => $('#right [data-role=lens]')); },
+  weather: () => { goStep('build'); select(null); return revealing(() => $('#right .wxstrip')); },
   picture: () => isStill() ? ['#cbTake', '#stripTake'] : '#modeSeg [data-mode=still]',
   export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoVideo')); },
   /* the web File button; the Windows app opens its own File menu instead (no pointer) */
@@ -12062,6 +12285,7 @@ function aiSceneText() {
   const st = state, se = st.settings, L = [];
   L.push('Shot length ' + fx(se.duration) + ' s at ' + se.fps + ' fps, frame ' + se.aspect + ', light ' + se.env + '. Floor at y 0; +Y up; turn 0 faces +Z.' + (groundOn() ? '' : ' The ground rule is off: items keep the height they are given.'));
   L.push('Sky and sun: ' + lightLine(evalCam(0), true));
+  { const w = weatherOf(se); L.push('Weather: ' + (w ? w.fall + ', strength ' + fx(w.amount) + ', ground ' + (w.fall === 'rain' ? 'wet ' : 'white ') + fx(groundOf(se).k) + (groundSet(se) ? '' : ' (follows the strength)') + (greyOver(se) ? ', a grey sky over the scene\'s own' : '') : 'dry') + ', wind ' + fx(windOf(se)) + ' toward heading ' + fx(Math.round(cleanClouds(se.clouds).dir)) + '.'); }
   const shotHasPhoto = x => !!(x.id === st.shotId ? st.plate : 'plate' in x ? x.plate : st.plate);
   if (hasShots() && st.shots.length > 1) L.push('Shots: ' + st.shots.map((x, i) => (i + 1) + '. ' + JSON.stringify(x.name) + ' id ' + x.id + ' ' + fx(x.id === st.shotId ? se.duration : x.duration) + ' s' + (x.id === st.shotId ? ' (current)' : '') + (shotHasPhoto(x) ? ', with a location photo' : '')).join(', ') + '.' + (st.shots.some(shotHasPhoto) ? ' Each shot has its own location photo.' : ''));
   /* places in the world, as every other line gives them: a mounted (or following) camera stores its own in the mount's terms, so each key
@@ -12178,8 +12402,15 @@ function aiSeat(p, item, pose) {
 /* the sky and the sun over the light preset (set_scene), as the Sky and Sun panels set them: cloud cover, look and drift, the time of day
    (sun height, colour and strength), and the side the sun stands on as the shot's camera sees it at 0 s (with a time of day given, that
    keeps the sun's height). Only fields that exist; no redraw (the engine's show() does that) */
-function aiSetSky({ clouds, look, drift, tod, sunFrom }) {
+function aiSetSky({ clouds, look, drift, tod, sunFrom, weather, wind, windTo, wetGround }) {
   const s = state.settings;
+  if (wetGround != null) { if (wetGround < 0) delete s.wetGround; else s.wetGround = cleanGround(wetGround); }
+  if (weather !== undefined || wind != null || drift != null || wetGround != null) wxPeekNow();
+  if (weather !== undefined) { if (weather) s.weather = weather; else delete s.weather; }
+  if (drift != null && wind == null) wind = windOfDrift(drift); /* one wind: the clouds' word for it sets it too */
+  if (wind != null) { s.wind = cleanWind(wind); drift = driftOfWind(s.wind); }
+  if (windTo != null) s.clouds = cleanClouds({ ...s.clouds, dir: windTo });
+  if (clouds != null || look != null) delete s.greySky;
   if (clouds != null || look != null || drift != null) s.clouds = cleanClouds({ ...s.clouds, ...(clouds != null ? { cover: COVER.find(c => c[0] === clouds)[1] } : {}), ...(look != null ? { look } : {}), ...(drift != null ? { drift } : {}) });
   if (tod != null) { const a = todSun(tod); s.tod = r4(tod); s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; }
   if (sunFrom != null) { const d = LIGHT_FROM[sunFrom], c = evalCam(0); s.sunAz = Math.round(((Math.atan2(c.p[0] - c.tg[0], c.p[2] - c.tg[2]) * R2D + d[0]) % 360 + 360) % 360); if (tod == null && sunFrom === 'top') s.sunEl = Math.max(s.sunEl, d[1]); } /* the side only: a sunset or time of day set before keeps its low sun */
@@ -13707,6 +13938,8 @@ function askStep(s) {
     case 'blur': return askCall('set_focus', { on: true, fstop: 2, ...(o ? { focus_on: o.id } : {}) });
     case 'shake': return askCall('camera_feel', { handheld: 0.6 });
     case 'env': return askCall('set_scene', { light: s.env });
+    case 'weather': return askCall('set_scene', { weather: s.fall, ...(s.fall === 'dry' ? {} : { weather_strength: s.amount }) });
+    case 'wind': return askCall('set_scene', { wind: s.wind });
     case 'set': { const b = starterBuilt(s.kind); if (viewHold) { for (const v of views.values()) scene.remove(v.group); views.clear(); } /* figures of its own: a template of this very project has the same ids, and the real ones must not change (askTrial puts them back) */ for (const [id, a] of Object.entries(b.assets)) if (!assets[id]) { assets[id] = a; picAssetRev++; } for (const k of Object.keys(state)) delete state[k]; Object.assign(state, b.state); editRev++; return; } /* the preview only: askRun opens it as a new scene (startFrom) */
     case 'length': { const v = r4(clamp(s.s, 1, 120)); if (isFinite(v)) ask.scaled = retimeShot(v); return askCall('set_scene', { duration: s.s }); } /* what is in the shot is fitted to the new length, as the timeline's Length field does (setDuration) */
   }
@@ -13791,6 +14024,7 @@ function askAlready(m) {
   if (s.op === 'shake') return 'The camera is already handheld.';
   if (s.op === 'cam') return 'The camera already has this move.';
   if (s.op === 'env') return 'The light is already like that.';
+  if (s.op === 'weather' || s.op === 'wind') return 'The weather is already like that.';
   if (s.op === 'length') return say.replace(' is ', ' is already ') + '.';
   if (s.op === 'blur') return 'The background is already blurred.';
   if (say.startsWith('Camera: ')) return 'The camera already ' + (s.op === 'pov' ? 'looks ' : '') + say.slice(8) + '.';
@@ -13872,7 +14106,7 @@ function askPreview(m, opt = {}) {
   askGhostClear(true);
   if (m.full) { const who = getObj((askAct(m) || {}).id), n = Math.min(120, Math.max(Math.ceil(m.full.last + m.full.need + 0.4), Math.floor(state.settings.duration) + 1)); /* no room after the last thing they do: said, not done from 0 over what is there */
     return { why: 'The shot is full. Make it longer, or ' + (m.full.walk ? 'replace the ' + (who && isVehicle(who) ? 'drive' : 'walk') : 'pick a time') + '.', longer: n > state.settings.duration ? n : null, lines: askLines() }; }
-  const op = k => m.steps.find(s => k.includes(s.op)), cam = op(['cam', 'size', 'follow', 'keep', 'pov', 'still', 'shake', 'blur']), set = op(['set']), env = op(['env', 'set']), act = askAct(m), was = new Map(state.objects.map(o => [o.id, JSON.stringify(o)]));
+  const op = k => m.steps.find(s => k.includes(s.op)), cam = op(['cam', 'size', 'follow', 'keep', 'pov', 'still', 'shake', 'blur']), set = op(['set']), env = op(['env', 'weather', 'wind', 'set']), act = askAct(m), was = new Map(state.objects.map(o => [o.id, JSON.stringify(o)]));
   let out = null, span = null;
   const who = act && getObj(act.id), pre = who && who.type === 'person' ? { last: askLast(who), ran: act.op === 'sit' && act.t != null && gaitKind(poseAt(who, act.t - 0.05)) === 'run', rise: (askIn(who, act.op === 'walk' ? act.t0 + 0.002 : act.t || 0) || {}).rise || 0 } : null;
   /* the shot length that would give a move of `need` seconds room after the last thing they do now; null when the shot is long enough already */
@@ -15385,7 +15619,8 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (!reloadAnyway && leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { dofLens: { force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
+  window.__shotref = { weather: { caps: (id, off) => { const v = views.get(id), turns = new Set(v.wheels ? v.wheels.list.flatMap(w => [w.piv, w.spin]) : []), L = []; if (off != null) v.noCaps = off; const walk = (n, t) => { t = t || turns.has(n); if (n.isMesh) { L.push({ mat: n.material, wheel: t, screen: !!n.userData.windscreen, indoors: arr(n.material).some(q => q.userData.noSnow), snow: !!n.geometry.getAttribute('aCap') }); } n.children.forEach(c => walk(c, t)); }; walk(v.group, false); return L; }, /* an item's parts and which of them snow settles on; off: true takes it off, false gives it back */
+    set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, grey: setGreySky, shelter: () => wx.shelter, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
     parts: id => { const o = getObj(id), src = paintSrc(o); return src ? paintInfo(src).parts.map(p => ({ key: p.key, kind: p.kind, name: p.name, hex: p.hex, share: Math.round(p.share * 1e4) / 1e4 })) : null; },
     info: id => { const src = paintSrc(getObj(id)), i = src && paintInfo(src); return i && { n: i.parts.length, detailed: i.detailed, shape: i.shape }; },
     /* what the view draws: per mesh slot, its colour, whether it is the model's own material and whether its image is a repainted copy;

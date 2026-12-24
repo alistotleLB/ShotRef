@@ -9,6 +9,7 @@
  * Only ever adds or repairs fields, so files stay readable by older ShotRef builds.
  */
 import { cleanClouds } from './sky.js';
+import { cleanGround, cleanWeather, cleanWind, driftOfWind } from './weather.js';
 import { NATURAL_MAX } from './motion.js';
 import { normalizeKitList } from './kits.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
@@ -285,6 +286,13 @@ export function normalizeProject(raw, defaults = {}) {
   /* clouds: read from the raw file, so an old file opens clear instead of taking the new-scene Few */
   ss.clouds = cleanClouds(isObj(src.settings) ? src.settings.clouds : undefined);
 
+  /* rain or snow, and the wind: absent when dry, and until someone sets a wind */
+  const wet = cleanWeather(ss.weather), wind = cleanWind(ss.wind);
+  if (wet) ss.weather = wet; else delete ss.weather;
+  if (ss.greySky !== true) delete ss.greySky; /* absent: the person's own sky stays while it rains or snows */
+  { const g = cleanGround(ss.wetGround); if (g != null) ss.wetGround = g; else delete ss.wetGround; } /* absent: the ground follows the weather */
+  if (wind != null) { ss.wind = wind; ss.clouds.drift = driftOfWind(wind); } else delete ss.wind; /* one wind: the clouds' word for it follows */
+
   /* custom models (kits.js): the project's own recipes; an item that names a recipe that is gone keeps its id and draws a stand-in */
   if ('kits' in src) st.kits = normalizeKitList(src.kits);
 
@@ -393,8 +401,13 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   }
   if (!same(a.settings, b.settings)) {
     const sa = a.settings || {}, sb = b.settings || {}, diff = k => !same(sa[k], sb[k]);
+    const only = (...ks) => ks.some(diff) && !Object.keys({ ...sa, ...sb }).some(k => !ks.includes(k) && diff(k));
+    if (only('weather')) return 'weather';
+    if (only('wetGround')) return 'ground';
+    if (only('greySky')) return 'grey sky';
+    if (only('wind', 'clouds') && (diff('wind') || same({ ...sa.clouds, dir: 0 }, { ...sb.clouds, dir: 0 }))) return 'wind';
     if (diff('tod')) return 'time of day';
-    if (diff('clouds') && !Object.keys({ ...sa, ...sb }).some(k => k !== 'clouds' && diff(k))) return 'clouds';
+    if (diff('clouds') && only('clouds', 'greySky')) return 'clouds'; /* (clouds picked by hand switch the grey sky off) */
     if (diff('shadows') || diff('shadowSoft')) return 'shadows';
     const sun = ['sunAz', 'sunEl', 'sunInt', 'sunColor'].some(diff), rest = Object.keys({ ...sa, ...sb }).some(k => !['sunAz', 'sunEl', 'sunInt', 'sunColor', 'ambInt', 'tod', 'shadows', 'shadowSoft', 'clouds'].includes(k) && diff(k));
     if (sun && !rest) return 'sun';

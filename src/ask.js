@@ -12,7 +12,7 @@
  *            walk { id, to | dir, m, t0, t1, run } · sit { id, on, t, go } (t null: the whole shot; go: when they set off, if it was chosen; leave: the same worked out, for the strip only) · body { id, body } · pose { id, pose, t } · face { id, at }
  *            add { type, kind, n, body, color, next, side } · remove { id } · place { id, next, side } · color { id, color }
  *            cam { preset, strength } · still · size { size, id } · follow { id } · keep { id } · pov { id } · blur { id } · shake
- *            env { env } · length { s } · app { cmd } · path { id, run, t0 } (the person clicks the floor: the walk step then has spot [x, z])
+ *            env { env } · weather { fall, amount } · wind { wind } · length { s } · app { cmd } · path { id, run, t0 } (the person clicks the floor: the walk step then has spot [x, z])
  *            a done with full { last, need, walk } has no room after the last thing they do (need: the seconds it wants): the box says so instead of starting at 0
  *   ctx: { items: [{ id, name, type, kind, person, body, vehicle, vk (its kind), tk (a tree's kind), seat, seated, inside: { id, t } | null (the vehicle they end up in, and
  *          from when they sit in it), locked, path: { t0, t1 } | null, acts: [seconds], last (when the last thing they do is done: sitting down counted),
@@ -47,6 +47,7 @@ export const CAM_SAYS = { ...Object.fromEntries(MOVES.map(m => [m[1].toLowerCase
 const SIZES = [['cu', 'Close-up', 'face closeup head tight'], ['mcu', 'Medium close-up', 'closeup chest'], ['medium', 'Medium shot', 'waist'], ['full', 'Full shot', 'body head toe whole'], ['wide', 'Wide shot', 'far whole scene'], ['ecu', 'Extreme close-up', 'eyes closeup tight'],
   ['ots', 'Over the shoulder', 'ots behind'], ['two', 'Two-shot', 'both together'], ['low', 'Low angle', 'below'], ['high', 'High angle', 'above'], ['top', 'Overhead', 'above top down bird']];
 const LIGHT = [['day', 'Daylight', 'day daytime sunny noon morning bright'], ['sunset', 'Sunset', 'sunrise golden hour evening dusk warm'], ['night', 'Night', 'dark moon'], ['overcast', 'Overcast', 'cloudy grey gray clouds'], ['studio', 'Studio', 'plain']];
+const WEATHER = [['rain', 0.3, 'Light rain', 'drizzle raining wet'], ['rain', 0.55, 'Steady rain', 'raining wet'], ['rain', 1, 'Downpour', 'heavy rain raining pouring storm wet'], ['snow', 0.3, 'Light snow', 'snowing flakes winter'], ['snow', 0.55, 'Steady snow', 'snowing winter'], ['snow', 1, 'Blizzard', 'heavy snow snowing storm winter']];
 const COLOURS = { red: '#c0392b', blue: '#2a63b8', green: '#2e8b57', yellow: '#e3b92f', orange: '#e67e22', black: '#1d1d1f', white: '#f2f2f2', grey: '#8a8e94', brown: '#7a4a2a', pink: '#e08bb0', purple: '#7a4fb0' };
 /* what can be added: [key, type, label, more than one, body, other words, kind] */
 const THINGS = [
@@ -222,6 +223,11 @@ function sceneNode(ctx) {
   const app = (cmd, label, words, typed) => node(cmd, label, { words, typed, now: true, done: () => ({ say: label, steps: [{ op: 'app', cmd }] }) });
   return node('scene', 'Shot settings…', { tok: 'The shot', words: 'scene video project light length more', lead: 'What do you want to change?', kids: () => [
     node('light', 'Light…', { tok: 'is lit like', words: 'sky sun weather time look mood', quiet: true, lead: 'Like what?', kids: () => LIGHT.map(([k, label, words]) => node(k, label, { icon: k === 'day' ? 'light' : null, tok: label.toLowerCase(), short: k === 'day' ? label : label + ' light', words, done: () => ({ say: 'Light: ' + label.toLowerCase(), steps: [{ op: 'env', env: k }] }) })) }),
+    node('weather', 'Weather…', { tok: 'has', words: 'sky storm', quiet: true, lead: 'What is it like?', kids: () => [
+      ...WEATHER.map(([fall, amount, label, words]) => node(fall + Math.round(amount * 100), label, { icon: fall + (amount < 0.5 ? 1 : amount < 1 ? 2 : 3), tok: label.toLowerCase(), words, done: () => ({ say: 'Weather: ' + label.toLowerCase(), steps: [{ op: 'weather', fall, amount }] }) })),
+      node('dry', 'Dry', { tok: 'no rain or snow', words: 'stop rain snow clear none', done: () => ({ say: 'No rain or snow', steps: [{ op: 'weather', fall: 'dry' }] }) }),
+      ...[['breeze', 'Breeze', 'a breeze', 0.35, 'light wind windy'], ['wind', 'Strong wind', 'a strong wind', 0.65, 'windy'], ['gale', 'Gale', 'a gale', 1, 'strong wind windy storm'], ['calm', 'No wind', 'no wind', 0, 'stop calm still windless']].map(([k, label, tok, wind, words]) => node(k, label, { icon: k === 'calm' ? k : 'wind', tok, words, done: () => ({ say: wind ? 'Weather: ' + tok : label, steps: [{ op: 'wind', wind }] }) })),
+    ] }),
     node('length', 'Length…', { tok: 'lasts', words: 'duration long longer shorter shot seconds', length: true, lead: 'How long?', kids: () => [5, 8, 10, 15].map(len), dyn: k => { const m = /^s:(\d+(?:\.\d+)?)$/.exec(k); return m ? len(Math.max(1, Math.min(120, +m[1]))) : null; } }),
     app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish', true),
   ] });

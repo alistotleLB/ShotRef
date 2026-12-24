@@ -51,6 +51,7 @@ export const TOUR_COPY = {
       ['follow', 'Make the camera follow a person'],
       ['move', 'Give the camera a move'],
       ['lens', 'Change the lens'],
+      ['weather', 'Make it rain or snow'],
       ['picture', 'Take a picture of one moment'],
       ['export', 'Export a video for the AI model'],
       ['save', 'Save and reopen my work'],
