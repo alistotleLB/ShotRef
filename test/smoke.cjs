@@ -23918,13 +23918,14 @@ check('web updates: Reload to update asks first when the work could not be store
   const n = (await stateOf(p)).objects.length; await p.evaluate(() => sessionStorage.removeItem('slowLink')); await Promise.all([p.waitForNavigation(), go()]); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 900); ok((await stateOf(p)).objects.length === n, 'the work is lost');
 }, { timeout: 60000 });
 
-check('web assistant: undo or redo into another project ends the answer at once', async ({ open }) => {
+check('web assistant: undo or redo into another project ends the answer at once', async ({ open, ctx }) => {
+  await ctx.addInitScript(() => { const si = window.setInterval.bind(window); window.__looks = 0; window.setInterval = (f, ms, ...x) => si(ms === 500 ? () => { if (window.__hold) { window.__held = f; return; } f(); window.__looks++; } : f, ms, ...x); }); /* counts the chat's looks, every half second, for another project */
   const p = await open(); await p.evaluate(k => localStorage.setItem('shotref.aiKey', k), WEB_KEY); await p.evaluate(WEB_AI, { hang: true }); await dirtyEdit(p); const st = await stateOf(p);
   await openFile(p, 'Second.shotref', projText(st, 1)); ok((await stateOf(p)).objects.length === 1, 'the second project is open');
   const during = async way => { await p.evaluate(() => { window.__r = window.__shotref.ai.agent().ask('Build'); }); await p.waitForFunction(k => window.__ai.streams === k, way === 'undo' ? 1 : 2);
     const a = await p.evaluate(w => { const b = window.__ai.aborted; window.__shotref[w](); return window.__ai.aborted - b; }, way); return [a, await p.evaluate(async () => (await window.__r).code)]; };
   const u = await during('undo'); ok(u[0] === 1 && u[1] === 'cancelled' && (await stateOf(p)).objects.length === st.objects.length, 'undo: ' + JSON.stringify(u));
-  await p.evaluate(async () => { for (let i = 0; i < 5; i++) await new Promise(r => requestAnimationFrame(r)); }); await settle(p, 400); /* the chat sees the other project on the next frame and stops any answer then: a new one starts after that */
+  const looks = await p.evaluate(() => window.__looks); await p.waitForFunction(n => window.__looks > n, looks); /* the chat sees the other project at its next look and stops any answer then: a new one starts after that */
   const r = await during('redo'); ok(r[0] === 1 && r[1] === 'cancelled' && (await stateOf(p)).objects.length === 1, 'redo: ' + JSON.stringify(r)); noErrors(p);
 });
 
