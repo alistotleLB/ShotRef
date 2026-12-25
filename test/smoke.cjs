@@ -12426,15 +12426,16 @@ check('closed car: seen from inside, every direction has a surface or a window',
 
 check('closed car: the right-click menu offers Sit here, and the styles still render', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  const { car } = await rideClosed(p, { police: true });
+  const { car, woman } = await rideClosed(p, { police: true });
   ok(await p.evaluate(i => window.__shotref.viewOf(i).glass, car) >= 1, 'the closed car has no see-through glass');
   const meshes = await p.evaluate(i => window.__shotref.viewOf(i).meshes, car);
   ok(meshes <= 45, 'a police car is ' + meshes + ' meshes (45 at most: a street draws many cars)');
   const lone = await mkObj(p, 'person', [3, 0, 3]);
   await p.evaluate(i => window.__shotref.select(i), lone); await settle(p, 300);
   const xy = await proj3(p, 0, 0.6, 1.4);
-  await rightClick(p, ...xy); await settle(p, 200);
-  ok((await menuLabels(p) || []).some(l => /^Sit /.test(l)), 'a closed car has no Sit item: ' + JSON.stringify(await menuLabels(p)));
+  await rightClick(p, ...xy); await settle(p, 200); ok(!(await menuLabels(p) || []).some(l => /^Sit /.test(l)), 'a full car offers a seat: ' + JSON.stringify(await menuLabels(p))); await p.keyboard.press('Escape');
+  await p.evaluate(([w, l]) => { const S = window.__shotref; S.standPerson(S.state.objects.find(o => o.id === w)); S.select(l); }, [woman, lone]); await settle(p, 300); await rightClick(p, ...xy); await settle(p, 200);
+  ok((await menuLabels(p) || []).some(l => /^Sit .* in a passenger seat$/.test(l)) && !(await menuLabels(p)).some(l => /at the wheel/.test(l)), 'a closed car has no Sit item: ' + JSON.stringify(await menuLabels(p)));
   await p.keyboard.press('Escape');
   await p.evaluate(i => { const S = window.__shotref; S.state.objects = S.state.objects.filter(o => o.id !== i); S.changed(true, true); }, lone); await settle(p, 200);
   /* the riders show through the glass, and the glass goes back to see-through */
@@ -22561,10 +22562,10 @@ check('templates: the first guide after a template is watch it, change it in the
    low: the lowest her hips come (in her heights) once her feet are on the ground; jump: the furthest she moves in one frame */
 const askLeaves = (p, a) => p.evaluate(a => {
   const S = window.__shotref, it = (id, type, x, z, opts, keys = []) => ({ id, type, name: id, base: { p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }, keys, opts, visible: true }), K = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1] });
-  const N = S.normalize({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 12, fps: 24 }, camera: { base: { p: [3, 2, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [it('w', 'person', 4, 3, { body: 'woman', pose: 'stand', height: 1.7 }), it('k', a.type, 0, 0, { cockpit: 1, ...a.opts }, a.moves ? [K(0, -6), K(4, 6)] : [])] }, assets: {} });
+  const N = S.normalize({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 12, fps: 24 }, camera: { base: { p: [3, 2, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [it('w', 'person', a.moves ? -2 : (a.opts || {}).kind === 'bus' ? -4 : 4, a.moves ? -3 : 3, { body: 'woman', pose: 'stand', height: 1.7 }), it('k', a.type, 0, 0, { cockpit: 1, ...a.opts }, a.moves ? [K(0, -6), K(4, 6)] : [])] }, assets: {} }); /* (near enough to the door to be there at 1 s) */
   const fresh = () => { S.state.objects = JSON.parse(JSON.stringify(N.state.objects)); Object.assign(S.state.settings, N.state.settings); S.syncScene(); S.changed(true, true); S.setT(0); }, W = () => S.state.objects.find(o => o.id === 'w');
   const go = spot => [S.ask.step({ op: 'sit', id: 'w', on: 'k', t: a.whole ? null : 1 }), S.ask.step({ op: 'walk', id: 'w', spot, t0: a.t0, t1: a.t1 })];
-  fresh(); go([9, 9]); const e = W().keys.find(k => k.out).p, sd = e[0] < 0 ? -1 : 1; fresh(); const did = go([e[0] + sd * a.far, e[2] + a.far]);
+  fresh(); const got = go([9, 9]); if (!W().keys.some(k => k.out)) throw new Error('never got in and out: ' + JSON.stringify([a.type, a.opts, a.moves, got])); const e = W().keys.find(k => k.out).p, sd = e[0] < 0 ? -1 : 1; fresh(); const did = go([e[0] + sd * a.far, e[2] + a.far]);
   let low = [9], jump = [0], prev = null, down = false;
   for (let f = Math.round((a.t0 - 0.2) * 48); f <= Math.round((a.t1 + 1) * 48); f++) {
     const t = f / 48; S.applyAll(t); const y = S.joints('w').pelvis[1], q = S.shownObj('w', t).p; if (t > a.t0 && q[1] < 0.005) down = true;
@@ -24699,4 +24700,55 @@ check('getting in: to the seat on the far side they walk round the car, not thro
   const a = await way(); ok(a.in && a.end[0] > 1.1 && !a.through && a.by >= 1 && a.pose === 'drive', 'round it to the driver\'s door: ' + JSON.stringify(a));
   await p.evaluate(() => { const S = window.__shotref, k = S.state.objects.find(o => o.id === 'k'); k.base.p[2] += 2.5; S.changed(true, true); }); const b = await way(); ok(b.end[0] > 1.1 && !b.through && b.by <= 2, 'and round it where it stands now: ' + JSON.stringify(b));
   await p.evaluate(() => { const S = window.__shotref; S.setWheelSide(S.state.objects.find(o => o.id === 'k'), 'right'); S.changed(true, true); }); const c = await way(); ok(c.end[0] < -1.1 && !c.through && c.by === 0, 'the wheel on her side: straight to it: ' + JSON.stringify(c)); noErrors(p);
+});
+/* what the reviews of the steering wheel found (2026-12-25) */
+const wheelScene = (p, fn, arg) => p.evaluate(([src, arg]) => {
+  const S = window.__shotref, O = (id, type, x, z, more = {}) => ({ id, type, name: id, base: { p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true, ...more }), get = id => S.state.objects.find(o => o.id === id);
+  const load = (objects, dur = 12) => { const N = S.normalize({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: dur, fps: 24 }, camera: { base: { p: [3, 2, 9], tg: [0, 1, 0], f: 35 }, keys: [] }, objects }, assets: {} }); S.state.objects = N.state.objects; Object.assign(S.state.settings, N.state.settings); S.syncScene(); S.changed(true, true); S.setT(0); };
+  const through = (id, car, a, b, W = 0.9, L = 2.2) => { let n = 0; for (let t = a; t <= b; t += 0.04) { const q = S.shownObj(id, t).p, c = S.shownObj(car, t).p; if (Math.abs(q[0] - c[0]) < W && Math.abs(q[2] - c[2]) < L) n++; } return n; };
+  const man = (id, x, z) => O(id, 'person', x, z, { opts: { body: 'man', pose: 'stand' } }), acts = id => (get(id).acts || []).map(a => [a.pose, Math.round(a.t * 100) / 100, a.at ? a.at.on : '', a.at && a.at.seat ? a.at.seat[0] : null]);
+  return new Function('S', 'O', 'get', 'load', 'through', 'man', 'acts', 'arg', 'return (' + src + ')()')(S, O, get, load, through, man, acts, arg);
+}, [fn.toString(), arg]);
+check('wheel: changing sides never sends somebody through the car: who stood by the door walks round, who gets out walks round from there', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await wheelScene(p, () => {
+    load([man('m', 1.32, -0.63), O('k', 'car', 0, 0)]); const did = S.ask.step({ op: 'sit', id: 'm', on: 'k', t: 5 }); S.changed(true, true); S.setWheelSide(get('k'), 'right'); S.changed(true, true); const a = { did, through: through('m', 'k', 0, 4.95), acts: acts('m'), in: get('m').keys.some(k => k.in) };
+    load([man('m', 4, 0), O('k', 'car', 0, 0)], 20); S.ask.step({ op: 'sit', id: 'm', on: 'k', t: 4 }); S.ask.step({ op: 'walk', id: 'm', spot: [6, 0], t0: 9, t1: 16 }); S.changed(true, true); const out = get('m').keys.find(k => k.out).t; S.setWheelSide(get('k'), 'right'); S.changed(true, true);
+    const o2 = get('m').keys.find(k => k.out); return { a, b: { out, x: o2.p[0], through: through('m', 'k', 11.5, 16), end: S.shownObj('m', 16).p } };
+  });
+  ok(r.a.did === true && !r.a.through && r.a.in && r.a.acts.slice(-1)[0][0] === 'drive', 'in: ' + JSON.stringify(r.a)); ok(r.b.x < -1 && !r.b.through && Math.abs(r.b.end[0] - 6) < 0.1, 'out: ' + JSON.stringify(r.b)); noErrors(p);
+});
+check('seats: two people never share one: later riders of a bus that becomes a car, a wheel somebody takes later, a copy, a deleted car; a seat grows with its car', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await wheelScene(p, () => {
+    const R = {}; load([man('a', -4, 3), man('b', -4, 5), man('c', -4, 7), O('k', 'van', 0, 0, { opts: { kind: 'bus' } })]); for (const [i, t] of [['a', 5], ['b', 6], ['c', 7]]) S.ask.step({ op: 'sit', id: i, on: 'k', t }); S.changed(true, true); S.switchKind(get('k'), 'sedan'); S.syncScene(); S.changed(true, true); R.bus = ['a', 'b', 'c'].map(i => acts(i).slice(-1)[0]);
+    load([man('a', 4, 3), man('b', 4, 5), O('k', 'car', 0, 0)]); S.ask.step({ op: 'sit', id: 'a', on: 'k', t: 5, seat: 'driver' }); S.changed(true, true); R.free = [S.freeSeat(get('k'), get('b'), 'driver'), S.freeSeat(get('k'), get('b')).i];
+    get('k').base.s = [2, 2, 2]; S.changed(true, true); R.big = [acts('a').slice(-1)[0][3]]; S.setWheelSide(get('k'), 'right'); S.syncScene(); S.changed(true, true); R.big.push(acts('a').slice(-1)[0][3], S.viewOf('k').steer.c[0]);
+    const size = v => { const j = JSON.parse(JSON.stringify(S.state)); j.objects.find(o => o.id === 'a').acts.find(q => q.at).at.size = v; return S.normalize({ app: 'ShotRef', version: 2, state: j, assets: {} }).state.objects.find(o => o.id === 'a').acts.find(q => q.at).at.size; }; R.size = [size([2, 2, 2]), size([0, 2, 2]), size('x')]; S.select('a', 'single'); return R;
+  });
+  ok(r.bus.map(a => a[0]).sort().join() === 'drive,sit,stand' && r.bus[0][3] !== r.bus[1][3], 'three from a bus into two seats: ' + JSON.stringify(r.bus)); ok(r.free[0] === null && r.free[1] === 1, 'the wheel is taken later: ' + JSON.stringify(r.free)); ok(Math.abs(r.big[0] - 0.8) < 0.01 && Math.abs(r.big[1] + 0.8) < 0.01 && Math.abs(r.big[2] + 0.4) < 0.05, 'twice the size (the wheel itself is in the car\u2019s own measure): ' + r.big);
+  ok(JSON.stringify(r.size) === '[[2,2,2],null,null]', 'the size a seat was kept at is saved, a broken one is dropped: ' + JSON.stringify(r.size));
+  await p.evaluate(() => document.activeElement && document.activeElement.blur()); await p.keyboard.press('Control+d'); await settle(p, 300); const c = await p.evaluate(() => { const o = window.__shotref.state.objects.slice(-1)[0]; return [o.type, (o.acts || []).some(a => a.at), o.keys.some(k => k.in)]; }); ok(c.join() === 'person,false,false', 'the copy leaves the seat to the original: ' + c);
+  await p.evaluate(() => window.__shotref.select('k', 'single')); await p.keyboard.press('Delete'); await settle(p, 300); const d = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'a'); S.applyAll(8); return [S.state.objects.some(x => x.id === 'k'), o.acts.some(a => a.at), S.poseAt(o, 8), S.shownObj('a', 8).p[1]]; }); ok(d.join() === 'false,false,stand,0', 'no car, nobody sits in the air: ' + d); noErrors(p);
+});
+check('Words: another seat in the same car keeps the time, and what comes after', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 14; s.objects = [s.objects.find(o => o.id === 'w'), O('k', 'car', 'Car 1', 0, 0, { base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } })]; s.objects[0].base.p = [4, 0, 0]; }, 'w');
+  await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 5); await askDoIt(p); await askPick(p, 'Get out'); await askTime(p, 10); await askDoIt(p); const acts = () => p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 'w').acts.filter(a => a.pose !== 'walk').map(a => a.pose + '@' + a.t.toFixed(1) + (a.at ? (a.at.seat[0] > 0 ? 'L' : 'R') : '')).join());
+  ok(await acts() === 'drive@5.0L,stand@10.0', 'she drives, then gets out: ' + await acts());
+  for (const [re, want, res] of [[/gets in Car 1/, /passenger seat/, 'sit@5.0R,stand@10.0'], [/sits on|sits in|Woman 1 sits/, /driver.s seat/, 'drive@5.0L,stand@10.0']]) { await p.locator('.wl', { hasText: re }).locator('.ed', { hasText: 'Car 1' }).first().click(); await settle(p, 250); await p.locator('#ctxMenu button', { hasText: want }).first().click(); await settle(p, 400); ok(await acts() === res, re + ': ' + await acts() + ' ' + await askWords(p)); }
+  noErrors(p);
+});
+check('getting in: the end of the walk and getting in are dragged together on the timeline; a corner that is deleted comes back; a time nobody can make is refused', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 12; s.objects = [s.objects.find(o => o.id === 'w'), O('k', 'car', 'Car 1', 0, 0, { base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } })]; s.objects[0].base.p = [-4, 0, 0]; }, 'w'); await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 7); await askDoIt(p);
+  const st = () => p.evaluate(() => { const o = window.__shotref.state.objects.find(x => x.id === 'w'), k = o.keys.find(q => q.in), a = o.acts.find(q => q.at); return { k: k && k.t, a: a.t, by: o.keys.filter(q => q.by).length, order: o.keys.every((q, i) => !i || q.t > o.keys[i - 1].t) }; }), s0 = await st(); ok(Math.abs(s0.k - 7) < 0.03 && s0.by > 0, 'setup: ' + JSON.stringify(s0));
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'); o.keys = o.keys.filter((q, i, l) => q !== l.find(z => z.by)); S.changed(true, true); }); const s1 = await st(), thr = await p.evaluate(() => { const S = window.__shotref; let n = 0; for (let t = 0; t < 7; t += 0.04) { const q = S.shownObj('w', t).p; if (Math.abs(q[0]) < 0.9 && Math.abs(q[2]) < 2.2) n++; } return n; }); ok(s1.by > 0 && !thr, 'still round it: ' + JSON.stringify([s1, thr]));
+  const no = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === 'w'); o.keys = []; delete o.acts; o.base.p = [-9, 0, 0]; o.opts.pose = 'stand'; S.changed(true, true); return S.ask.why(S.ask.at(['#w', 'getin', '#k', 'seat:driver', 't:0.5']).done); }); ok(/^Not enough time: Woman 1 can get to Car 1 by [\d.]+ s/.test(no || ''), 'half a second is not enough: ' + no); noErrors(p);
+});
+check('ask box: a seat that is taken at first and free later is offered for later; a seat change keeps when they sit, also with no walk; a typed sentence says its time once', async ({ open }) => {
+  const p = await askOpen(open);
+  await askLoad(p, (s, O) => { s.settings.duration = 14; const m = s.objects.find(o => o.id === 'm'), w = s.objects.find(o => o.id === 'w'); s.objects = [m, w, O('k', 'car', 'Car 1', 0, 0, { base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } })]; m.base.p = [4, 0, 2]; w.base.p = [-1.32, 0, -0.63]; }, 'm');
+  const at = (...k) => p.evaluate(k => { const a = window.__shotref.ask.at(k), d = a.done; return { steps: d && d.steps, say: d && d.say, seats: a.seats && a.seats.map(s => [s.label, !!s.off, s.picks]) }; }, k);
+  const a = await at('#w', 'getin', '#k', 'seat:driver', 't:0-7'), pass = a.seats[1][2], b = await at(...pass); ok(Math.abs(a.steps[0].t - 7) < 0.03 && Math.abs(b.steps[0].t - 7) < 0.03, 'both at 7 s: ' + JSON.stringify([a.steps, b.steps]));
+  await p.evaluate(() => { const S = window.__shotref; S.ask.step({ op: 'sit', id: 'm', on: 'k', t: 4, seat: 'driver' }); S.ask.step({ op: 'pose', id: 'm', pose: 'stand', t: 8 }); S.changed(true, true); }); const c = await at('#w', 'getin', '#k', 'seat:driver'); ok(!c.seats[0][1] && (c.steps[0].t == null || c.steps[0].t > 8), 'free after he gets out: ' + JSON.stringify(c));
+  await p.evaluate(() => window.__shotref.select(null)); const f = await askFinds(p, [], 'Woman 1 gets in Car 1 at 11 s'); ok(f.l[0].split('at the wheel').length === 2 && f.l[0].split(' s').length <= 3 && /11 s$/.test(f.l[0]), 'said once: ' + f.l.slice(0, 2)); noErrors(p);
 });

@@ -42,7 +42,7 @@ function mirrored(P) {
 /* the way from a to b ([x, z]) round a box of half width W and half length L about the origin, for somebody on foot: the corners to pass (two at most), the
    shortest way; none when the straight line is clear of it, or when they start or end inside it */
 export function aroundBox(a, b, W, L, off = 0.6) {
-  const out = q => Math.max(Math.abs(q[0]) - W, Math.abs(q[1]) - L), r = Math.min(0.3, out(a) - 0.02, out(b) - 0.02); if (r <= 0) return [];
+  const out = q => Math.max(Math.abs(q[0]) - W, Math.abs(q[1]) - L), near = Math.min(out(a), out(b)), r = Math.max(0, Math.min(0.3, near - 0.02)); if (near < 0) return [];
   const hits = (p, q) => { let u = 0, v = 1; for (const [i, h] of [[0, W + r], [1, L + r]]) { const d = q[i] - p[i]; if (Math.abs(d) < 1e-9) { if (Math.abs(p[i]) >= h) return false; continue; } const s = (-h - p[i]) / d, e = (h - p[i]) / d; u = Math.max(u, Math.min(s, e)); v = Math.min(v, Math.max(s, e)); } return u < v - 1e-6; };
   if (!hits(a, b)) return []; const C = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([x, z]) => [x * (W + off), z * (L + off)]), ways = [...C.map(c => [c]), ...C.flatMap(c => C.filter(d => d !== c).map(d => [c, d]))];
   let best = [], len = Infinity; for (const w of ways) { const l = [a, ...w, b]; let n = 0; for (let i = 1; i < l.length; i++) { if (hits(l[i - 1], l[i])) { n = Infinity; break; } n += Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1]); } if (n < len) { len = n; best = w; } }

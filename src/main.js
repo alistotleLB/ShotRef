@@ -3144,18 +3144,50 @@ function roundVehicle(x, p, spot, t) {
   return aroundBox(own(p), own(spot), d.W * Math.abs(tr.s[0]), d.L * Math.abs(tr.s[2])).map(world);
 }
 const wayLong = l => l.slice(1).reduce((a, q, i) => a + Math.hypot(q[0] - l[i][0], q[1] - l[i][1]), 0);
-/* a walk that ends at a vehicle's door (its key m, in: true) goes round the vehicle: corner keys (by: true) between it and the key before, at an even pace. They are worked out again whenever the door moves */
+/* corner keys (by: true) round vehicle x between o.keys[i] and o.keys[j], in place of the ones that were there, at an even pace; at: when the vehicle is looked at */
+function cornerKeys(o, i, j, x, at) {
+  const a = o.keys[i], k = o.keys[j], w = q => { const p = toWorldPose(o, q, q.t).p; return [p[0], p[2]]; }; o.keys.splice(i + 1, j - i - 1);
+  const from = w(a), to = w(k), via = roundVehicle(x, from, to, at); if (!via.length) return; const way = [from, ...via, to], all = wayLong(way);
+  const made = via.map((q, n) => { const t = r4(a.t + (k.t - a.t) * wayLong(way.slice(0, n + 2)) / all), l = toLocalPose(o, { p: [q[0], 0, q[1]], r: [0, 0, 0], s: [1, 1, 1] }, t).p; return { ...clone(k), t, p: [r4(l[0]), r4(lerp(a.p[1], k.p[1], (t - a.t) / (k.t - a.t))), r4(l[2])], by: true }; }); for (const q of made) { delete q.in; delete q.out; }
+  o.keys.splice(i + 1, 0, ...made);
+  if (!o.opts.faceTravel) for (let n = i + 1; n < i + made.length + 2; n++) { const q = o.keys[n], b = o.keys[n - 1]; q.r = [b.r[0], r4(unwrap(Math.atan2(q.p[0] - b.p[0], q.p[2] - b.p[2]) / D2R, b.r[1])), b.r[2]]; } /* turned by hand: each stretch the way it goes */
+}
+const boardAct = (o, k) => (o.acts || []).find(a => a.at && a.at.seat && sitPose(a.pose) && Math.abs(a.t - k.t) < 0.03);
+/* a walk that ends at a vehicle's door (its key m, in: true) goes round the vehicle. Worked out again whenever the door moves or a leg would go through it */
 function walkRound(o, m) {
-  const k = o.keys[m]; let n = m; while (n > 0 && o.keys[n - 1].by) n--; o.keys.splice(n, m - n); if (!n) return; const a = o.keys[n - 1], w = q => { const p = toWorldPose(o, q, q.t).p; return [p[0], p[2]]; };
-  const act = (o.acts || []).find(q => q.at && q.at.seat && Math.abs(q.t - k.t) < 0.03), x = act && getObj(act.at.on); if (!x) return;
-  const from = w(a), to = w(k), via = roundVehicle(x, from, to, k.t); if (!via.length) return; const way = [from, ...via, to], all = wayLong(way);
-  const made = via.map((q, i) => { const t = r4(a.t + (k.t - a.t) * wayLong(way.slice(0, i + 2)) / all), l = toLocalPose(o, { p: [q[0], 0, q[1]], r: [0, 0, 0], s: [1, 1, 1] }, t).p; return { ...clone(k), t, p: [r4(l[0]), r4(lerp(a.p[1], k.p[1], (t - a.t) / (k.t - a.t))), r4(l[2])], by: true }; }); for (const q of made) delete q.in;
-  o.keys.splice(n, 0, ...made);
-  if (!o.opts.faceTravel) for (let i = n; i < n + made.length + 1; i++) { const q = o.keys[i], b = o.keys[i - 1]; q.r = [b.r[0], r4(unwrap(Math.atan2(q.p[0] - b.p[0], q.p[2] - b.p[2]) / D2R, b.r[1])), b.r[2]]; } /* turned by hand: each stretch the way it goes */
+  const k = o.keys[m], act = boardAct(o, k), x = act && getObj(act.at.on); let n = m - 1; while (n >= 0 && o.keys[n].by) n--;
+  if (x && n >= 0) cornerKeys(o, n, m, x, k.t);
+}
+/* does the way from key i to key j go through vehicle x (as it stands at time at)? */
+function goesThrough(o, i, j, x, at) {
+  const w = o.keys.slice(i, j + 1).map(q => { const p = toWorldPose(o, q, q.t).p; return [p[0], p[2]]; }); return w.some((q, n) => n > 0 && roundVehicle(x, w[n - 1], q, at).length > 0);
+}
+/* a seat action with no walk to its door (they stood beside it, and the door is on the other side now): gives them one, from where they are */
+function walkToDoor(o, a) {
+  const B = a.start ? null : boardOf(o, a); if (!B || o.keys.some(k => k.in && Math.abs(k.t - a.t) < 0.03) || a.t < 0.2) return;
+  const before = (o.acts || []).filter(q => q.t < a.t - 0.02), prev = before[before.length - 1]; if (prev && prev.at) return; /* (straight out of another seat) */
+  const s = onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0), here = clone(evalLocal(o, a.t - 0.01)); if (Math.hypot(s.p[0] - here.p[0], s.p[2] - here.p[2]) < 1) return;
+  const past = o.keys.filter(k => k.t < a.t - 0.02), w = toWorldPose(o, here, a.t).p, e = toWorldPose(o, { ...here, p: s.p }, a.t).p, far = wayLong([[w[0], w[2]], ...roundVehicle(B.x, [w[0], w[2]], [e[0], e[2]], a.t), [e[0], e[2]]]);
+  const free = Math.max(0, past.length ? past[past.length - 1].t : 0, prev ? prev.t : 0), t0 = snapT(Math.max(free, a.t - far / 1.4)), run = far / Math.max(0.2, a.t - t0) > 2.4 ? 'run' : 'walk', pose = poseAt(o, t0 + 0.001);
+  const from = { ...clone(here), t: t0 }, k = { ...clone(here), t: a.t, p: [r4(s.p[0]), here.p[1], r4(s.p[2])], in: true }, later = o.keys.filter(q => q.t >= a.t - 0.02);
+  for (const q of later) if (!q.out && Math.hypot(q.p[0] - here.p[0], q.p[2] - here.p[2]) < 0.05) { q.p[0] = k.p[0]; q.p[2] = k.p[2]; } else break; /* (standing there until they get out) */
+  o.keys = [...(past.length || t0 < 0.02 ? past : [{ ...clone(o.base), t: 0 }]), ...(past.some(q => Math.abs(q.t - t0) < 0.02) ? [] : [from]), k, ...later.filter(q => Math.abs(q.t - a.t) >= 0.02)];
+  if (!gaitKind(pose)) { if (t0 < 0.02) o.opts.pose = run; else setActs(o, [...o.acts.filter(q => Math.abs(q.t - t0) > 0.01), { t: t0, pose: run }]); }
+  if (t0 < 0.02 && o.opts.faceTravel == null) o.opts.faceTravel = true;
+  walkRound(o, o.keys.indexOf(k));
+}
+/* the walk's last key and the seat action go together on the timeline: one was dragged, the other follows, and the corners are worked out again. was: when they were; by: the corners it had */
+const boardLink = (o, t) => { const i = o && o.acts ? o.keys.findIndex(k => k.in && Math.abs(k.t - t) < 0.03) : -1, a = i >= 0 && boardAct(o, o.keys[i]); if (!a) return null; let n = i; while (n > 0 && o.keys[n - 1].by) n--; return { k: o.keys[i], a, by: o.keys.slice(n, i) }; };
+function boardMoved(o, l, t) {
+  l.k.t = l.a.t = t; o.keys = o.keys.filter(k => k === l.k || (!l.by.includes(k) && Math.abs(k.t - t) > 0.5 / state.settings.fps)).sort((a, b) => a.t - b.t); setActs(o, o.acts.filter(a => a === l.a || Math.abs(a.t - t) > 0.5 / state.settings.fps)); walkRound(o, o.keys.indexOf(l.k));
+}
+/* the seats they were to take in vehicles that are gone (a test on the id): they walk there and stand */
+function unseat(o, gone) {
+  for (const a of o.acts || []) if (a.at && a.at.seat && gone(a.at.on)) { for (const k of o.keys) if (k.in && Math.abs(k.t - a.t) < 0.03) delete k.in; delete a.at; if (sitPose(a.pose)) a.pose = 'stand'; }
 }
 /* the corners the path was given round that vehicle when it was made (set_path's own way round things) are its corner keys too: true when there are any. t0: when the walk starts */
 function roundKeys(o, m, t0) {
-  const k = o.keys[m], act = o.acts.find(q => q.at && q.at.seat && Math.abs(q.t - k.t) < 0.03), x = act && getObj(act.at.on); if (!x || isBike(x)) return false;
+  const k = o.keys[m], act = boardAct(o, k), x = act && getObj(act.at.on); if (!x || isBike(x)) return false;
   const d = doorway(vehicleKind(x)), tr = shownObj(x, k.t), y = tr.r[1] * D2R, c = Math.cos(y), s = Math.sin(y), first = o.keys.find(q => q.t > t0 - 0.03) || o.keys[0]; let any = false;
   for (let i = m - 1; i > 0 && o.keys[i].t > t0 + 0.03 && dist3(o.keys[i].p, first.p) > 0.05; i--) {
     const p = toWorldPose(o, o.keys[i], o.keys[i].t).p, a = p[0] - tr.p[0], b = p[2] - tr.p[2]; if (Math.max(Math.abs(a * c - b * s) - d.W * Math.abs(tr.s[0]), Math.abs(a * s + b * c) - d.L * Math.abs(tr.s[2])) > 1) break;
@@ -3231,17 +3263,24 @@ function actSpot(o, a, t) {
 function followExits() {
   const late = [];
   for (const o of state.objects) {
+    for (const a of o.acts || []) { /* a seat is kept as a place in the vehicle: it grows and shrinks with it (at.size: the size it was kept at) */
+      const x = a.at && a.at.seat ? getObj(a.at.on) : null; if (!carriesRiders(x)) continue; const k = shownObj(x, a.t).s, was = a.at.size, m = a.at.seat;
+      if (was && k.some((v, i) => Math.abs(v - was[i]) > 1e-4)) { const h = 0.21 * (o.opts.height || 1.75) * evalObj(o, a.t).s[1]; m[0] = r4(m[0] * k[0] / was[0]); m[1] = r4((m[1] + h) * k[1] / was[1] - h); m[2] = r4(m[2] * k[2] / was[2]); }
+      a.at.size = k.map(r4);
+    }
     if (!o.acts || !o.keys.some(k => k.out || k.in)) continue;
     for (const k of o.keys.slice()) { const m = o.keys.indexOf(k); if (m < 0) continue;
       if (k.in) {
-        const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) continue;
+        const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) { if (s) { let i = m - 1; while (i >= 0 && o.keys[i].by) i--; if (i >= 0 && !o.keys[i].out && goesThrough(o, i, m, B.x, k.t)) walkRound(o, m); } continue; } /* (a corner deleted, or the start moved) */
         for (const g of o.opts.goals || []) if (Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05) g.p = [r4(s.p[0]), r4(s.p[2])]; /* (opts.goals: Words still says where they walk to) */ k.p[0] = r4(s.p[0]); k.p[2] = r4(s.p[2]);
         walkRound(o, m); const n = o.keys.indexOf(k), b = n && o.keys[n - 1], v = b ? Math.hypot(k.p[0] - b.p[0], k.p[2] - b.p[2]) / Math.max(0.04, k.t - b.t) : 0; if (v > (gaitKind(poseAt(o, k.t - 0.05)) === 'run' ? 7 : 2.6)) late.push(o.name + ' can\u2019t get to ' + B.x.name + ' in time now.');
         continue;
       }
       if (!k.out) continue; let j = o.acts.length - 1; while (j >= 0 && !(o.acts[j].at && o.acts[j].t < k.t - 0.02)) j--;
       const n = j >= 0 && o.acts[j + 1], s = n && n.t < k.t + 0.02 ? seatLeft(o, o.acts[j], leftAt(o, j)) : null; if (!s) continue;
-      if (Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) > 0.002) { const was = k.p.slice(); for (const q of o.keys.slice(m, m + 2)) if (q === k || Math.hypot(q.p[0] - was[0], q.p[2] - was[2]) < 0.002) { q.p[0] = r4(s.p[0]); q.p[2] = r4(s.p[2]); } } /* (the wait while they get out goes with it) */
+      if (Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) > 0.002) { const was = k.p.slice(); for (const q of o.keys.slice(m, m + 2)) if (q === k || Math.hypot(q.p[0] - was[0], q.p[2] - was[2]) < 0.002) { q.p[0] = r4(s.p[0]); q.p[2] = r4(s.p[2]); }
+        const x = getObj(o.acts[j].at.on); let i = m; while (i + 1 < o.keys.length && Math.hypot(o.keys[i + 1].p[0] - k.p[0], o.keys[i + 1].p[2] - k.p[2]) < 0.002) i++; let e = i + 1; while (e < o.keys.length && o.keys[e].by) e++; if (x && e < o.keys.length && goesThrough(o, i, e, x, o.keys[i].t)) cornerKeys(o, i, e, x, o.keys[i].t); /* out on the other side: round it from there */
+      } /* (the wait while they get out goes with it) */
     }
   }
   return late;
@@ -6585,7 +6624,7 @@ function keyDrag(d, id, k, laneEl) {
     if (playing) setPlaying(false);
     d.setPointerCapture(e.pointerId);
     const sx = e.clientX; let moved = false;
-    const keys = id === 'camera' ? state.camera.keys : getObj(id).keys;
+    const keys = id === 'camera' ? state.camera.keys : getObj(id).keys, link = id !== 'camera' && k.in ? boardLink(getObj(id), k.t) : null; /* the walk's last key and getting in go together */
     const mv = ev => {
       if (Math.abs(ev.clientX - sx) > 3) { if (!moved) clearKeySel(); moved = true; }
       if (!moved) return;
@@ -6597,7 +6636,7 @@ function keyDrag(d, id, k, laneEl) {
       d.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) d.removeEventListener(ev, up);
       if (moved) {
         const dup = keys.filter(x => x !== k && Math.abs(x.t - k.t) < 0.5 / state.settings.fps);
-        for (const x of dup) keys.splice(keys.indexOf(x), 1);
+        for (const x of dup) keys.splice(keys.indexOf(x), 1); if (link) boardMoved(getObj(id), link, k.t);
         changed(true, true);
       } else { setTime(k.t); if (selected !== id) select(id); }
     };
@@ -6611,7 +6650,7 @@ function actDrag(tag, o, act, laneEl) {
     if (e.button !== 0) return;
     e.stopPropagation(); if (rec) return; if (playing) setPlaying(false);
     tag.setPointerCapture(e.pointerId);
-    const sx = e.clientX; let moved = false;
+    const sx = e.clientX, link = act.at ? boardLink(o, act.t) : null; let moved = false;
     const mv = ev => {
       if (Math.abs(ev.clientX - sx) > 3) moved = true;
       if (!moved) return;
@@ -6622,7 +6661,7 @@ function actDrag(tag, o, act, laneEl) {
       tag.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) tag.removeEventListener(ev, up);
       if (moved) {
         /* two tags on one frame: the one just moved wins */
-        setActs(o, o.acts.filter(x => x === act || Math.abs(x.t - act.t) > 0.5 / state.settings.fps));
+        setActs(o, o.acts.filter(x => x === act || Math.abs(x.t - act.t) > 0.5 / state.settings.fps)); if (link && link.a === act) boardMoved(o, link, act.t);
         changed(true, true);
       } else { setTime(act.t); if (selected !== o.id) select(o.id); }
     };
@@ -7226,7 +7265,7 @@ function ctxItems(hit, floor) {
         const who = persons().length ? (selP && selP !== o ? selP : persons().find(q => q.opts.seated !== o.id) || persons()[0]) : null;
         const front = who && [['driver', 'at the wheel'], ['passenger', 'in a passenger seat']].map(([k, w]) => [k, w, freeSeat(o, who, k)]).filter(x => x[2]);
         if (who && driverSeat(o) >= 0 && front.length) for (const [k, w] of front) items.push({ label: `Sit ${who.name} ${w}`, fn: () => sitPerson(who, freeSeat(o, who, k)) });
-        else if (who) items.push({ label: `Sit ${who.name} here`, fn: () => sitPerson(who, freeSeat(o, who)) });
+        else if (who && (!carriesRiders(o) || freeSeat(o, who))) items.push({ label: `Sit ${who.name} here`, fn: () => sitPerson(who, freeSeat(o, who)) });
       }
       items.push({ label: 'Point the camera here', fn: () => keepCameraOn(o) });
       if (state.camera.mount === o.id) items.push({ label: 'Unmount camera', fn: () => mountCamera(null) });
@@ -7764,15 +7803,15 @@ function nearestSeat(x, z, exceptId, radius = 0.55, t = T) {
 /* the first seat on this item nobody is sitting in (a vehicle's driver's seat first, a bus's last; which: 'driver' or 'passenger' for one of those only, null when it is taken) */
 function freeSeat(item, person, which = null) {
   const taken = persons().filter(q => q !== person && q.opts.seated === item.id).map(q => shownObj(q, T).p);
-  const all = seatsOf(item).map((s, i) => ({ o: item, i, w: seatSpot(item, s) })), free = all.filter(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3));
+  const all = seatsOf(item).map((s, i) => ({ o: item, i, w: seatSpot(item, s) })), free = all.filter(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3) && !(carriesRiders(item) && seatHeld(item, seatsOf(item)[s.i], T, Infinity, person)));
   if (which) return free.find(s => atWheel(s) === (which === 'driver')) || null;
-  return (vehicleKind(item) === 'bus' && free.find(s => !atWheel(s))) || free[0] || all[0];
+  return (vehicleKind(item) === 'bus' && free.find(s => !atWheel(s))) || free[0] || (carriesRiders(item) ? null : all[0]); /* (nobody sits on somebody else in a vehicle, also not on who gets in later) */
 }
 /* feet stay on the floor unless the seat is high (a bed's edge is still low enough to sit with feet down) */
 const seatHeight = (o, seat, sy) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * sy; return y < 0.25 && !carriesRiders(seat.o) ? 0 : y; }; /* a car seat (or a bike's) is always sat on: a tall rider does not drop to the car's floor */
 const seatY = (o, seat) => seatHeight(o, seat, evalObj(o, T).s[1]);
 function sitPerson(o, seat) {
-  o = getObj(o.id); if (!o || !seat) return;
+  o = getObj(o.id); if (!o) return; if (!seat) { toast('Every seat there is taken.', null, 'bad'); return; }
   const cur = clone(evalObj(o, T));
   cur.p = [r4(seat.w.x), r4(seatY(o, seat)), r4(seat.w.z)]; cur.r[1] = r4(seat.w.yaw);
   o.opts.pose = isBike(seat.o) ? 'ride' : atWheel(seat) ? 'drive' : 'sit'; o.opts.seated = seat.o.id; o.opts.faceTravel = false;
@@ -7839,7 +7878,7 @@ function switchKind(o, kind, side = wheelSide(o)) {
     if (!a.at || !sitPose(a.pose)) continue;
     const named = a.at.seat && a.at.on; if (named && named !== o.id) continue; /* it says whose seat it is: another item's stays, however near */
     const z = shownObj(o, a.t).s, w = q.parent ? toWorldPose(q, { p: a.at.p, r: [0, a.at.yaw, 0], s: [1, 1, 1] }, a.t).p : a.at.p;
-    const i = named ? was.findIndex(st => Math.hypot(a.at.seat[0] - st.x * z[0], a.at.seat[2] - st.z * z[2]) < 0.3) /* (at.p goes stale when the path changes later) */ : was.findIndex(st => { const ws = seatSpot(o, st, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; });
+    const i = named ? was.findIndex(st => Math.hypot(a.at.seat[0] - st.x * z[0], a.at.seat[2] - st.z * z[2]) < 0.3 * Math.max(1, z[0])) /* (at.p goes stale when the path changes later) */ : was.findIndex(st => { const ws = seatSpot(o, st, a.t); return Math.hypot(ws.x - w[0], ws.z - w[2]) < 0.3; });
     if (i >= 0) later.push({ q, a, i, from: seatSpot(o, was[i], a.t), local: q.parent === o.id });
   }
   /* police lights added to a convertible, coupe or SUV stay on when it becomes another of those (the sedan with lights is the Police car kind) */
@@ -7865,7 +7904,7 @@ function switchKind(o, kind, side = wheelSide(o)) {
         if (Math.hypot(p[0] - a.x, p[2] - a.z) < 0.45) { p[0] = r4(p[0] + b.x - a.x); p[1] = r4(p[1] + b.top - a.top); p[2] = r4(p[2] + b.z - a.z); }
       };
       mv(q.base.p, T); for (const k of q.keys) mv(k.p, k.t);
-      if (sitPose(q.opts.pose) && !(ns.drive) && q.opts.pose === 'drive') q.opts.pose = 'sit'; /* only the driver drives */
+      if (!ns.drive && q.opts.pose === 'drive') q.opts.pose = 'sit'; else if (ns.drive && !os.drive && q.opts.pose === 'sit') q.opts.pose = 'drive'; /* only the driver drives */
       continue;
     }
     /* no seat for them: out beside the vehicle, on the floor, standing */
@@ -7877,13 +7916,17 @@ function switchKind(o, kind, side = wheelSide(o)) {
     if (!q.parent) { mv(q.base.p); for (const k of q.keys) mv(k.p); }
     q.opts.seated = null; q.opts.pose = 'stand';
   }
-  for (const { q, a, i, from, local } of later) {
-    const j = was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive ? i : now.findIndex(st => !st.drive);
+  for (const { q, a, i, from, local } of later.sort((a, b) => +!!was[b.i].drive - +!!was[a.i].drive || a.a.t - b.a.t)) {
+    if (!a.at) continue; /* (put out with an earlier one) */
+    let j = to.has(i) ? to.get(i) : was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive && !taken.has(i) ? i : now.findIndex((st, n) => !st.drive && !taken.has(n)); if (j < 0 && driverSeat(o) >= 0 && !taken.has(driverSeat(o))) j = driverSeat(o);
+    if (j < 0 && now.length && a.at.seat && a.at.on === o.id) { unseat(q, id => id === o.id); continue; } /* every seat is somebody else's: they walk to it and stand */
+    if (j >= 0) { taken.add(j); to.set(i, j); if (!now[j].drive && a.pose === 'drive') a.pose = 'sit'; else if (now[j].drive && !was[i].drive && a.pose === 'sit') a.pose = 'drive'; }
     if (j < 0 || (local && q.parent !== o.id)) { delete a.at; continue; } /* no seat for it now, or its rider got out (its point was in the vehicle's space): they sit where they are */
     if (a.at.seat && a.at.on === o.id) { const k = shownObj(o, a.t).s, d = [(now[j].x - was[i].x) * k[0], (now[j].top - was[i].top) * k[1], (now[j].z - was[i].z) * k[2]]; d.forEach((v, n) => { a.at.seat[n] = r4(a.at.seat[n] + v); }); }
     if (q.parent === o.id) { const s = shownObj(o, a.t).s, d = [(now[j].x - was[i].x) * s[0], (now[j].top - was[i].top) * s[1], (now[j].z - was[i].z) * s[2]]; a.at.p = a.at.p.map((v, k) => r4(v + d[k])); }
     else if (!q.parent) { const b = seatSpot(o, now[j], a.t); a.at.p = [r4(a.at.p[0] + b.x - from.x), r4(a.at.p[1] + b.top - from.top), r4(a.at.p[2] + b.z - from.z)]; }
   }
+  if (was[0] && now[0] && was[0].x * now[0].x < 0) for (const { q, a } of later) if (a.at) walkToDoor(q, a); /* the door is on the other side now */
   if (auto && K.name !== oldLabel) { o.name = ''; o.name = nextName(K.name); } /* (its own old name does not count) */
   return out;
 }
@@ -7927,7 +7970,7 @@ function setPoseAt(o, pose, t = T) {
   if (t < eps) { o.opts.pose = pose; if (!sitPose(pose)) o.opts.seated = null; changed(true, true); return; }
   const list = (o.acts || []).filter(a => Math.abs(a.t - t) > eps), act = { t, pose };
   if (sitPose(pose)) { /* sitting as an action goes to the nearest seat */
-    const tr = shownObj(o, t), seat = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t);
+    const tr = shownObj(o, t), near = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t), seat = (pose === 'drive' && near && driverSeat(near.o) >= 0 && !atWheel(near) && seatOn(near.o, o, t, 'driver')) || near; if (pose === 'drive' && seat && driverSeat(seat.o) >= 0 && !atWheel(seat)) act.pose = 'sit'; /* Drive takes the driver's seat; taken: beside them, hands off the wheel */
     if (seat) { /* stored in the parent's own frame, like the item's keys (the same as the world when it has no parent) */
       if (isBike(seat.o)) act.pose = 'ride'; /* on a bike, sitting is riding */
       const l = toLocalPose(o, { p: [seat.w.x, seatHeight(o, seat, tr.s[1]), seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
@@ -8357,7 +8400,7 @@ function removeObjs(gone) {
   keepCamerasPut(gone);
   releaseRiders(gone); /* what rode on a deleted item stays where it stood */
   state.objects = state.objects.filter(x => !gone.has(x.id));
-  for (const q of state.objects) { for (const a of q.acts || []) if (gone.has(a.look)) delete a.look; if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
+  for (const q of state.objects) { unseat(q, id => gone.has(id)); for (const a of q.acts || []) if (gone.has(a.look)) delete a.look; if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } } /* nobody looks at or sits on what is gone */
   selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null;
   pruneGroups();
 }
@@ -8389,6 +8432,7 @@ function duplicateObjs(off, commit) {
       delete c.acts;
     }
     for (const x of c.acts || []) if (x.at && idMap.has(x.at.on)) x.at.on = idMap.get(x.at.on); /* (and so is one taken part way through) */
+    unseat(c, id => { const x = getObj(id); return carriesRiders(x) && ![...idMap.values()].includes(id); }); /* the vehicle was not copied: its seats stay with the original */
     for (const x of c.acts || []) if (idMap.has(x.look)) x.look = idMap.get(x.look); /* (who they talk to, copied with them, is the copy) */
     if (o.grp) {
       if (!gmap[o.grp]) { gmap[o.grp] = 'g' + uid(); state.groups = state.groups || {}; state.groups[gmap[o.grp]] = { name: groupName(o.grp) + ' copy' }; }
@@ -12751,7 +12795,7 @@ function aiPoseAt(o, pose, t, on = null) { /* on: the item whose nearest free se
   const list = (o.acts || []).filter(a => Math.abs(a.t - t) > eps), act = { t, pose };
   if (sitPose(pose)) {
     const tr = shownObj(o, t), seat = on ? seatOn(on, o, t, pose === 'drive' ? 'driver' : 'passenger') || seatOn(on, o, t) : nearestSeat(tr.p[0], tr.p[2], o.id, 1, t);
-    if (seat && isBike(seat.o)) act.pose = 'ride';
+    if (seat && isBike(seat.o)) act.pose = 'ride'; else if (seat && pose === 'drive' && driverSeat(seat.o) >= 0 && !atWheel(seat)) act.pose = 'sit';
     if (seat) { const l = toLocalPose(o, { p: [seat.w.x, seatHeight(o, seat, tr.s[1]), seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t); act.at = { p: l.p.map(r4), yaw: r4(l.r[1]), on: seat.o.id, seat: seatIn(seat.o, toWorldPose(o, l, t), t) }; }
   }
   list.push(act); setActs(o, list);
@@ -13935,7 +13979,7 @@ const aiEngineCore = createEngine({
   removeObjects(gone) {
     keepCamerasPut(gone); releaseRiders(gone);
     state.objects = state.objects.filter(x => !gone.has(x.id));
-    for (const q of state.objects) { for (const a of q.acts || []) if (gone.has(a.look)) delete a.look; if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } }
+    for (const q of state.objects) { unseat(q, id => gone.has(id)); for (const a of q.acts || []) if (gone.has(a.look)) delete a.look; if (gone.has(q.opts.lookAt)) delete q.opts.lookAt; if (gone.has(q.opts.seated)) { q.opts.seated = null; if (sitPose(q.opts.pose)) q.opts.pose = 'stand'; } }
     selIds = selIds.filter(id => !gone.has(id)); selected = selIds[selIds.length - 1] || null; pruneGroups();
   },
   /* the whole scene, for all-or-nothing calls: a take switch replaces all of it, and the location photo, the takes and the pictures are tools'
@@ -14223,8 +14267,12 @@ function askStep(s) {
   switch (s.op) {
     case 'walk': return askWalk(o, s);
     case 'sit': {
-      const item = getObj(s.on), free = item && seatOn(item, o, s.t, s.seat); if (!item) throw new Error('That seat is gone.'); if (!free) throw new Error(s.seat === 'driver' ? 'Somebody else is at the wheel of ' + item.name + ' then.' : s.seat ? 'Every passenger seat in ' + item.name + ' is taken.' : 'Every seat on ' + item.name + ' is taken.');
-      const pose = atWheel(free) ? 'drive' : 'sit'; if (s.t == null) return askCall('seat_person', { person: o.id, on: item.id, pose });
+      const item = getObj(s.on), here = s.swap && s.t != null && (o.acts || []).find(a => a.at && a.at.on === s.on && a.at.seat && Math.abs(a.t - s.t) < 0.03), free = item && seatOn(item, o, s.t, s.seat); if (!item) throw new Error('That seat is gone.'); if (!free) throw new Error(s.seat === 'driver' ? 'Somebody else is at the wheel of ' + item.name + ' then.' : s.seat ? 'Every passenger seat in ' + item.name + ' is taken.' : 'Every seat on ' + item.name + ' is taken.');
+      const pose = atWheel(free) ? 'drive' : 'sit';
+      if (here) { /* the same vehicle, another seat (Words): only the seat changes; the walk, the time and what comes after stay */
+        const tr = shownObj(o, s.t), l = toLocalPose(o, { p: [free.w.x, seatHeight(o, free, tr.s[1]), free.w.z], r: [0, free.w.yaw, 0], s: tr.s }, s.t); here.pose = isBike(item) ? 'ride' : pose; here.at = { p: l.p.map(r4), yaw: r4(l.r[1]), on: item.id, seat: seatIn(item, toWorldPose(o, l, s.t), s.t) }; walkToDoor(o, here); return;
+      }
+      if (s.t == null) return askCall('seat_person', { person: o.id, on: item.id, pose });
       const was = askIn(o, s.t), out = was && was.x !== item; let go = s.go != null ? snapT(s.go) : s.t - free.d / 1.4, walks = free.d > 1;
       if (out) { /* in another vehicle then: out of it first, then over, then in, one after the other; when there is no time for that it says so */
         const far = u => { const p = shownObj(o, u).p, q = free.by || [free.w.x, free.w.z]; return wayLong([[p[0], p[2]], ...(free.by ? roundVehicle(item, [p[0], p[2]], q, s.t) : []), q]); }, d0 = far(Math.max(was.lo, s.t - was.rise - far(s.t) / 1.4)), first = was.lo + was.rise + d0 / 1.4;
@@ -14234,6 +14282,7 @@ function askStep(s) {
       } else {
         if (s.go == null && go < 0.4) go = 0; askAboard(o, walks ? go : s.t); /* (off at once: nothing to ride first) */
         if (o.opts.seated) askCall('add_action', { id: o.id, t: 0, pose: 'stand' }); /* out of the seat they had all shot */
+        if (walks && s.t - go > 0 && free.d / (s.t - go) > 7) throw askShort('Not enough time: ' + o.name + ' can get to ' + item.name + ' by ' + Math.ceil((go + free.d / 4.5) * 10) / 10 + ' s at the earliest.', Math.ceil(go + free.d / 4.5 + (free.by ? free.by[2] : 0) + 0.4));
         if (walks) askWalk(o, { t0: go, t1: s.t, to: item.id, spot: free.by, run: free.d / Math.max(0.2, s.t - go) > 2.4 }); /* they go there first, and arrive as they sit: they leave when a walk needs them to, and run when there is no time to walk */
       }
       askCall('add_action', { id: o.id, t: s.t, pose, on: item.id });
@@ -14641,7 +14690,7 @@ function askLines() {
     if (person) {
       const sp = splitPose(o.opts.pose), seat = o.opts.seated && getObj(o.opts.seated), who = (x, w) => (x === 'camera' ? w + 'the camera' : x ? w + x.name : ''), look = who(lookSeen(o), ', looking at '), l = o.acts || [], on = x => (isVehicle(x) && !isBike(x) ? ' in ' : ' on ');
       /* "sits in Car 1", "drives Car 1", "rides Bike 1": the time in a seat, with what can be done there behind the verb */
-      const inSeat = (x, pose) => [name, ' ', { text: pose === 'drive' ? (onTheMove(x) ? 'drives' : 'sits at the wheel') : pose === 'ride' ? 'rides' : 'sits', menu: 'ride' }, pose === 'drive' && !onTheMove(x) ? ' of ' : pose === 'drive' || pose === 'ride' ? ' ' : on(x), { text: x.name, menu: 'seat' }];
+      const travels = (x, n = 0) => !!x && n < 20 && (x.keys.some(k => dist3(k.p, x.keys[0].p) > 0.4) || travels(parentOf(x), n + 1)), inSeat = (x, pose) => [name, ' ', { text: pose === 'drive' ? (travels(x) ? 'drives' : 'sits at the wheel') : pose === 'ride' ? 'rides' : 'sits', menu: 'ride' }, pose === 'drive' && !travels(x) ? ' of ' : pose === 'drive' || pose === 'ride' ? ' ' : on(x), { text: x.name, menu: 'seat' }];
       const does = (k, a) => { const w = theirs(SAYS[k] || poseLabel(k).toLowerCase(), bodyOf(o)), x = k === 'talk' || k === 'point' ? lookSeen(o, a) : null; return [{ text: w, menu: 'pose' }, x ? who(x, k === 'talk' ? ' to ' : ' at ') : a && a.look != null ? who(lookSeen(o, a), ', looking at ') : '']; };
       const aims = k => k === 'talk' || k === 'point';
       if (seat) ev.push({ kind: 'start', t0: 0, ride: seat.id, parts: [...inSeat(seat, o.opts.pose), look] });
@@ -14702,7 +14751,7 @@ function askLineMenu(l, part) {
   }
   if (part === 'pose') return Object.keys(SAYS).filter(k => !['walk', 'run', 'sit', 'drive', 'ride'].includes(k)).map(k => ({ label: k === 'stand' ? 'Stand' : poseLabel(k), check: splitPose(poseAt(o, t + 0.001)).pose === k, fn: doIt(o.name + ' ' + theirs(SAYS[k], bodyOf(o)), { op: 'pose', id: o.id, pose: k, t }) }));
   if (part === 'gait') return [['walk', 'Walk'], ['run', 'Run']].map(([k, label]) => ({ label, check: run() === (k === 'run'), fn: () => { const q = getObj(o.id); if (!q || askHeld(q)) return; const act = (q.acts || []).filter(a => a.t <= mid + 1e-6).pop(), sp = splitPose(act ? act.pose : q.opts.pose), to = comboKey(k, sp.pose); if (act) act.pose = to; else q.opts.pose = to; changed(true, true); } }));
-  if (part === 'seat') return state.objects.filter(x => x.visible !== false && seatsOf(x).length).flatMap(x => (driverSeat(x) < 0 ? [[null, '', ' sits on ' + x.name]] : [['driver', ': driver\u2019s seat', ' sits at the wheel of ' + x.name], ['passenger', ': passenger seat', ' sits in ' + x.name]]).map(([seat, more, says]) => ({ label: x.name + more, fn: doIt(o.name + says, { op: 'sit', id: o.id, on: x.id, t: l.kind === 'start' ? null : l.t0, ...(seat ? { seat } : {}) }) })));
+  if (part === 'seat') return state.objects.filter(x => x.visible !== false && seatsOf(x).length).flatMap(x => (driverSeat(x) < 0 ? [[null, '', ' sits on ' + x.name]] : [['driver', ': driver\u2019s seat', ' sits at the wheel of ' + x.name], ['passenger', ': passenger seat', ' sits in ' + x.name]]).map(([seat, more, says]) => ({ label: x.name + more, fn: doIt(o.name + says, { op: 'sit', id: o.id, on: x.id, t: l.kind === 'start' ? null : l.kind === 'in' ? l.at : l.t0, ...(seat ? { seat } : {}), swap: true }) })));
   if (part === 'to') return state.objects.filter(x => x !== o && x.visible !== false && !['road', 'plane', 'image'].includes(x.type)).slice(0, 24).map(x => ({ label: x.name, fn: doIt(o.name + ' goes to ' + x.name, { op: 'walk', id: o.id, to: x.id, t0: l.t0, t1: Math.min(lastT(), l.t1), run: run() }) }));
   return [];
 }
