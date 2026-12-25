@@ -132,6 +132,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * keySel                          the keys picked on the timeline, [{id, t}] (id is an object id or 'camera'; never saved, never in undo): toggleKeySel, keyBoxOn, clearKeySel (showState, loadShot, setDuration, setStill, enterPractice, syncTracks, Esc, a lane press, a retime drag), removeSelectedKeys
  * placing, pathMode, pathFit, rec  click-to-place, path drawing (pathMode.cam: the camera's), path fit option, live recording: their start/commit/cancel functions
  * lineTool, lineSel, lineHot  the camera path tool: open, its selected stop, the stretch under the pointer (lineOpen, lineClose, lineTick)
+ * rowOpen, rowShown  its row of stop pictures: asked for (the Stops button), on screen (syncRow)
  * shotPerson                     person picked for shot sizes: propsCamera
  * menuBtn, menuClosedAt           button whose menu is open, when a menu last closed: showMenu, hideMenu, menuButton
  * ttKey                          history entries the undo/redo titles were last worked out for: undoTitles
@@ -4128,7 +4129,7 @@ const LINE_MANY = 14; /* more stops than this (a recorded move): small dots, no 
 const LINE_COLOURS = [[43, 98, 224], [34, 184, 176], [255, 242, 168]]; /* slow, normal, fast: the same three as the bar's scale (index.html) */
 let lineTool = false, lineSel = -1, lineHot = -1, lineHotTimer = 0, lineMemo = null;
 const touring = () => tourActive() && !pointerOnly();
-const lineOn = () => lineTool && !touring() && view !== 'camera' && !isStill() && !exporting && looking === null && !practicing;
+const lineOn = () => lineTool && !touring() && view !== 'camera' && !isStill() && !exporting && looking === null && !practicing && !rec;
 const lineOpen = () => { if (practicing || isStill()) return; lineTool = true; requestRender(); }; /* (a tour's own steps use the plain handles) */
 function lineClose() { if (pathMode && pathMode.cam) cancelPath(); lineTool = false; lineSel = lineHot = -1; requestRender(); }
 /* Edit path: into the build view, with the camera's line showing */
@@ -4151,6 +4152,8 @@ function lineInfo() {
   return (lineMemo = { rev: editRev, cam, secs, stops, ways });
 }
 const lineStopOf = i => lineInfo().stops.findIndex(s => i >= s.i0 && i <= s.i1);
+/* the playhead for stop n: when the camera is really there. In an older move, which eases over its whole length, that is not the key's own time */
+const stopTime = n => { const inf = lineInfo(), q = inf.stops[n], s = inf.secs[q.sec]; return clamp(snapT(q.t), s.t0, s.t1); }; /* (never on the other side of a cut) */
 const lineWayAt = t => lineInfo().ways.findIndex(w => t >= w.t0 - 1e-6 && t <= w.t1 + 1e-6);
 /* the moment of a hit on the path's line */
 function lineTimeAt(hit) {
@@ -4193,16 +4196,19 @@ function updateLine(stops) {
 function lineLay(at, list) {
   const ks = CP.retime(CP.lookAhead(list), at.t0, at.t1, lineOpts()); if (!ks) return false;
   for (const k of ks) { k.p = k.p.map(r4); k.tg = k.tg.map(r4); }
-  state.camera.keys.splice(at.i0, at.n, ...ks); at.n = ks.length; editRev++; return true;
+  const keys = state.camera.keys, parts = camSections(keys).length, was = keys.splice(at.i0, at.n, ...ks);
+  if (camSections(keys).length !== parts) { keys.splice(at.i0, ks.length, ...was); return false; } /* a cut beside it is told by the speeds around it: it must stay one */
+  at.n = ks.length; editRev++; return true;
 }
 const lineList = s => CP.open(state.camera.keys.slice(s.i0, s.i0 + s.n), lineOpts());
-/* writes a pose of the camera at time t: over the whole stop where there is one (a wait is two keys), else as a new key */
-function putCamKey(t, cur) {
-  const keys = state.camera.keys, fps = state.settings.fps;
-  if (CP.isPaced(keys)) {
-    const q = CP.stopsOf(keys), j = CP.stopAt(q, t, fps);
-    if (j >= 0) { for (let i = q[j].i0; i <= q[j].i1; i++) { const k = keys[i]; if (k.ah && dist3(k.tg, cur.tg) > 1e-3) delete k.ah; const { t: _t, sp: _s, ah: _a, ...v } = clone(cur); Object.assign(k, v); } return; }
-  }
+/* writes a pose of the camera at time t: over the whole stop where there is one (a wait is two keys), else as a new key. only: the fields that were
+   changed (a stop keeps its other ones to the digit); left out, all of them */
+function putCamKey(t, cur, only) {
+  const keys = state.camera.keys, fps = state.settings.fps, half = 0.5 / fps;
+  const into = (i0, i1) => { for (let i = i0; i <= i1; i++) { const k = keys[i], { t: _t, sp: _s, ah: _a, ...v } = clone(cur); for (const f of only || Object.keys(v)) { if (f === 'tg' && k.ah && dist3(k.tg, v.tg) > 1e-3) delete k.ah; k[f] = v[f]; } } };
+  /* the picked stop first: in an older move the camera is there at another time than its key's, and a key beside it would be a second stop */
+  const q = lineTool && lineSel >= 0 && lineInfo().stops[lineSel]; if (q && Math.abs(t - stopTime(lineSel)) < half) { into(q.i0, q.i1); return; }
+  if (CP.isPaced(keys)) { const st = CP.stopsOf(keys), j = CP.stopAt(st, t, fps); if (j >= 0) { into(st[j].i0, st[j].i1); return; } }
   setKey(keys, t, cur);
 }
 /* Before a change is saved: a paced path whose line changed (whoever changed it: a stop pulled, Set end, the camera flown somewhere, the shot's
@@ -4255,14 +4261,14 @@ function setWait(n, sec) {
   const s = inf.secs[q.sec], list = lineList(s), fps = state.settings.fps, most = CP.waitRoom(list, q.j, s.t0, s.t1, fps);
   const v = clamp(sec, 0, most); if (sec > most + 1e-6) toast('The camera needs the rest of the shot to get along the path', null, 'bad');
   if (Math.abs(v - list[q.j].wait) < 0.5 / fps) return;
-  list[q.j].wait = v; if (!lineLay(s, list)) return;
+  list[q.j].wait = v; if (!lineLay(s, list)) { toast('That wait does not fit beside the cut', null, 'bad'); return; }
   setTime(snapT(lineInfo().stops[n].t)); changed(true, true);
 }
 const lineSecs = () => (state.settings.duration % 1 ? state.settings.duration.toFixed(1) : state.settings.duration) + ' s';
 function setSpeed(w, word) {
   const inf = lineInfo(), x = inf.ways[w]; if (!x || x.still) return;
   const s = inf.secs[x.sec], list = lineList(s); list[x.j].sp = CP.SPEEDS[word]; const one = CP.level(list);
-  const T0 = lineSel >= 0; if (!lineLay(s, list)) return;
+  const T0 = lineSel >= 0; if (!lineLay(s, list)) { toast('That speed does not fit beside the cut', null, 'bad'); return; }
   if (T0 && lineInfo().stops[lineSel]) setTime(snapT(lineInfo().stops[lineSel].t));
   changed(true, true); if (one && word !== 'normal') toast('Now every stretch goes at the same speed: the shot stays ' + lineSecs() + ' long, so that is normal.', 5000);
 }
@@ -4354,25 +4360,35 @@ function finishLine() {
 
 /* ---- on the screen: the numbers, the speed words on the line, the selected stop's card and the bar ---- */
 const lineEls = { stops: [], ways: [], bar: '', card: '' }; let lineShotCache = { key: null, url: '', at: 0 };
-/* what the camera sees at time t, small; while a stop is dragged a new one at most every 0.15 s */
+const shotKeyAt = t => [editRev, t.toFixed(3), state.settings.aspect, state.settings.style, plateKey].join('|');
+/* what the camera sees at time t, small (with a location photo that is left out of exports: this is the CAMERA picture, not an export); '' when it can't be drawn */
+function drawStop(t) {
+  let url = ''; plateAlways = true; try { const ar = arOf(state.settings.aspect), w = ar >= 1 ? 320 : Math.round(240 * ar / 2) * 2, hh = Math.max(2, Math.round(w / ar / 2) * 2), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); url = r.domElement.toDataURL('image/jpeg', 0.82); } catch (err) { console.error(err); } finally { plateAlways = false; }
+  applyAll(T); scene.updateMatrixWorld(); return url; /* (everything back at the playhead, also for picking: the 3D view itself has not changed) */
+}
+/* the card's picture; while a stop is dragged a new one at most every 0.15 s */
 function lineShot(t) {
-  const key = [editRev, t.toFixed(3), state.settings.aspect, state.settings.style, plateKey].join('|'), now = performance.now(); if (lineShotCache.key === key || exporting) return lineShotCache.url;
+  const key = shotKeyAt(t), now = performance.now(); if (lineShotCache.key === key || exporting) return lineShotCache.url;
   if (dragActive && now - lineShotCache.at < 150) { setTimeout(requestRender, 160); return lineShotCache.url; }
-  try { const ar = arOf(state.settings.aspect), w = ar >= 1 ? 320 : Math.round(240 * ar / 2) * 2, hh = Math.max(2, Math.round(w / ar / 2) * 2), r = getExportRenderer(w, hh); renderExportFrame(r, t, w, hh); lineShotCache = { key, url: r.domElement.toDataURL('image/jpeg', 0.82), at: now }; }
-  catch (err) { console.error(err); lineShotCache = { key, url: '', at: now }; }
-  applyAll(T); requestRender(); return lineShotCache.url;
+  lineShotCache = { key, url: drawStop(t), at: now }; requestRender(); return lineShotCache.url;
 }
 function lineHover(w) {
   if (w >= 0) { clearTimeout(lineHotTimer); lineHotTimer = 0; if (lineHot !== w) { lineHot = w; requestRender(); } }
   else if (lineHot >= 0 && !lineHotTimer) lineHotTimer = setTimeout(() => { lineHotTimer = 0; lineHot = -1; requestRender(); }, 700); /* time to reach the word */
 }
+/* a stop's number looks and reads the same on the line and on its picture: green first, red last, orange selected */
+const stopCls = (i, n, s, on) => 'pstop' + (on && i === lineSel ? ' sel' : i === 0 ? ' first' : i === n - 1 ? ' last' : '') + (s && s.wait > 0.01 ? ' waits' : '');
+const stopSay = (i, s) => 'Stop ' + (i + 1) + (s ? ', ' + s.t.toFixed(1) + ' seconds' + (s.wait > 0.01 ? ', waits ' + s.wait.toFixed(1) + ' seconds' : '') : '');
+const WAY_SAY = { slow: 'Slow', normal: 'Normal', fast: 'Fast' }, waySay = w => WAY_SAY[CP.speedWord(w.sp)] + (simple ? '' : ' · ' + w.v.toFixed(1) + ' m/s');
+/* the − and + of a wait: half a second */
+const stepWait = (n, d) => { const x = lineInfo().stops[n]; if (x) setWait(n, Math.round((x.wait + d) * 2) / 2); };
 const lineShotKey = () => (state.shotId || '') + '|' + (state.takeId || ''); let lineShotNow = '';
 function lineTick() {
   { const key = lineShotKey(); if (key !== lineShotNow) { lineShotNow = key; lineSel = -1; if (pathMode && pathMode.cam && pathMode.shot !== key) cancelPath(); } } /* a line half drawn, or a picked stop, is of the shot it was in */
   if (lineTool && ((selected !== 'camera' && selected !== 'target') || isStill() || practicing || touring())) lineClose();
   if (state.camera.keys.length && !lineSeen.has(state.camera) && CP.isPaced(state.camera.keys)) lineSeen.set(state.camera, lineSigOf(state.camera));
   const on = lineOn(), pm = pathMode && pathMode.cam ? pathMode : null, W = vpEl.clientWidth, H = vpEl.clientHeight, R = viewRects(W, H).work || { x: 0, y: 0, w: W, h: H }, box = $('#lineMarks');
-  const pts = camPointsOn() || pm, inf = pts && !pm ? lineInfo() : null, few = inf && inf.stops.length <= LINE_MANY; if (lineSel >= 0 && !(inf && lineSel < inf.stops.length)) lineSel = -1;
+  const pts = camPointsOn() || pm, inf = pts && !pm ? lineInfo() : null, few = inf && inf.stops.length <= LINE_MANY; if (lineSel >= 0 && !(inf ? lineSel < inf.stops.length : lineTool && view === 'camera' && lineSel < lineInfo().stops.length)) lineSel = -1; /* (Camera view keeps it: what is changed there goes into that stop) */
   const cam = view === 'top' ? topCam : edCam; if (pts) cam.updateMatrixWorld();
   const pf = $('#pipFrame'), pr = pts && pf.style.display === 'block' ? { x0: pf.offsetLeft, y0: pf.offsetTop, x1: pf.offsetLeft + pf.offsetWidth, y1: pf.offsetTop + pf.offsetHeight } : null;
   const at = p => { const v = _ckPos.fromArray(p).project(cam); if (v.z > 1 || v.z < -1) return null; const x = R.x + (v.x * 0.5 + 0.5) * R.w, y = R.y + (-v.y * 0.5 + 0.5) * R.h; return x < R.x || x > R.x + R.w || y < 0 || y > H || (pr && x > pr.x0 - 12 && x < pr.x1 + 12 && y > pr.y0 - 12 && y < pr.y1 + 12) ? null : [x, y]; };
@@ -4381,8 +4397,8 @@ function lineTick() {
   while (lineEls.stops.length < marks.length) { const i = lineEls.stops.length, el = h('button', { class: 'pstop', onclick: () => pickStop(i) }, String(i + 1)); lineEls.stops.push(el); box.append(el); }
   lineEls.stops.forEach((el, i) => {
     const q = spots[i]; putStyle(el, 'display', q ? '' : 'none'); if (!q) return;
-    const s = inf && inf.stops[i], cls = 'pstop' + (on && !pm && i === lineSel ? ' sel' : i === 0 ? ' first' : !pm && i === marks.length - 1 ? ' last' : '') + (s && s.wait > 0.01 ? ' waits' : ''); if (el.className !== cls) el.className = cls;
-    const say = 'Stop ' + (i + 1) + (s ? ', ' + s.t.toFixed(1) + ' seconds' + (s.wait > 0.01 ? ', waits ' + s.wait.toFixed(1) + ' seconds' : '') : ''); if (el.getAttribute('aria-label') !== say) el.setAttribute('aria-label', say);
+    const s = inf && inf.stops[i], cls = stopCls(i, pm ? -1 : marks.length, s, on && !pm); if (el.className !== cls) el.className = cls;
+    const say = stopSay(i, s); if (el.getAttribute('aria-label') !== say) el.setAttribute('aria-label', say);
     el.style.transform = `translate(${q[0].toFixed(1)}px,${q[1].toFixed(1)}px) translate(-50%,-50%)`;
   });
   /* the speed words */
@@ -4390,26 +4406,26 @@ function lineTick() {
   while (lineEls.ways.length < ways.length) { const i = lineEls.ways.length, el = h('button', { class: 'pway', 'aria-haspopup': 'menu', onpointerenter: () => lineHover(i), onpointerleave: () => lineHover(-1), onfocus: () => requestRender(), onpointerdown: e => { if (e.button === 0) pullWord(e, i); }, onclick: e => { if (!e.detail) speedMenu(i); } }, h('i'), h('span'), h('b', { html: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>' })); lineEls.ways.push(el); box.append(el); }
   lineEls.ways.forEach((el, i) => {
     const w = ways[i], q = w && !w.still ? at(evalCam((w.t0 + w.t1) / 2).p) : null; putStyle(el, 'display', q ? '' : 'none'); if (!q) return;
-    const word = CP.speedWord(w.sp), A = spots[w.a], B = spots[w.a + 1], tight = A && B && Math.hypot(A[0] - B[0], A[1] - B[1]) < 96, cls = 'pway ' + word + ((word === 'normal' || tight) && lineHot !== i && menuBtn !== el ? ' quiet' : '') + (dragActive ? ' off' : ''); if (el.className !== cls) el.className = cls; if (!cls.includes('quiet')) words.push([...q, el.offsetWidth / 2, 0.4]);
-    const say = { slow: 'Slow', normal: 'Normal', fast: 'Fast' }[word]; putText(el.children[1], say + (simple ? '' : ' · ' + w.v.toFixed(1) + ' m/s'));
-    const al = 'Speed from stop ' + (w.a + 1) + ' to ' + (w.a + 2) + ': ' + say; if (el.getAttribute('aria-label') !== al) el.setAttribute('aria-label', al);
+    const word = CP.speedWord(w.sp), A = spots[w.a], B = spots[w.a + 1], tight = A && B && Math.hypot(A[0] - B[0], A[1] - B[1]) < 96, cls = 'pway ' + word + ((word === 'normal' || tight || rowShown) && lineHot !== i && menuBtn !== el ? ' quiet' : '') + (dragActive ? ' off' : ''); if (el.className !== cls) el.className = cls; if (!cls.includes('quiet')) words.push([...q, el.offsetWidth / 2, 0.4]);
+    putText(el.children[1], waySay(w)); /* (with the row open the speeds stand there: here only under the pointer) */
+    const al = 'Speed from stop ' + (w.a + 1) + ' to ' + (w.a + 2) + ': ' + WAY_SAY[word]; if (el.getAttribute('aria-label') !== al) el.setAttribute('aria-label', al);
     el.style.transform = `translate(${q[0].toFixed(1)}px,${q[1].toFixed(1)}px) translate(-50%,-50%)`;
   });
   const aim = on && !pm && lineSel >= 0 && lineStopPose() ? at(lineStopPose().tg) : null, keep = [...(aim ? [[...aim, 14, 1.2]] : []), ...spots.flatMap((q, i) => (q && i !== lineSel ? [[...q, 14, 0.5]] : [])), ...words];
-  lineCard(on && !pm && !playing && lineSel >= 0 && few ? inf.stops[lineSel] : null, spots.length, spots[lineSel], R, H, pr, keep);
+  rowTick(inf);
+  lineCard(on && !pm && !playing && !rowShown && lineSel >= 0 && few ? inf.stops[lineSel] : null, spots.length, spots[lineSel], R, H, pr, keep);
   lineBar(on, pm, inf, R);
 }
 function speedMenu(i) { const el = lineEls.ways[i], r = el.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, [{ head: 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) }, ...speedItems(i)], el); }
 /* a press on the word: let go there and its menu opens; pulled, the line under it bends (the word sits in the middle, where a hand goes first) */
 let pullWord = () => { }; /* set where the drags are (wire) */
-function pickStop(n) { const s = lineInfo().stops[n]; if (!s) return; select('camera'); lineOpen(); lineSel = n; setTime(state.camera.keys[s.i0].t); requestRender(); }
+function pickStop(n) { const s = lineInfo().stops[n]; if (!s) return; select('camera'); lineOpen(); lineSel = n; setTime(stopTime(n)); requestRender(); }
 function lineCard(s, n, q, R, H, pr, dots) {
   const el = $('#lineCard'); if (!s || !q) { putStyle(el, 'display', 'none'); return; }
   if (!el.firstChild) {
-    const go = d => { const x = lineInfo().stops[lineSel]; if (x) setWait(lineSel, Math.round((x.wait + d) * 2) / 2); };
-    el.append(h('i', { class: 'stem' }), h('button', { class: 'pic', title: 'Look through the camera here', onclick: () => { const x = lineInfo().stops[lineSel]; if (x) { setTime(state.camera.keys[x.i0].t); navView('camera'); } } }, h('img', { alt: 'What the camera sees at this stop' })),
+    el.append(h('i', { class: 'stem' }), h('button', { class: 'pic', title: 'Look through the camera here', onclick: () => { const x = lineInfo().stops[lineSel]; if (x) { setTime(stopTime(lineSel)); navView('camera'); } } }, h('img', { alt: 'What the camera sees at this stop' })),
       h('div', { class: 'ttl' }, h('b'), h('span'), h('button', { class: 'quiet bin', 'aria-label': 'Delete this stop', title: 'Delete this stop (Del)', html: svgI('trash'), onclick: () => deleteStop(lineSel) })),
-      h('div', { class: 'wait' }, h('span', null, 'Wait here'), h('button', { 'aria-label': 'Wait less', onclick: () => go(-0.5) }, '−'), h('output'), h('button', { 'aria-label': 'Wait longer', onclick: () => go(0.5) }, '+')));
+      h('div', { class: 'wait' }, h('span', null, 'Wait here'), h('button', { 'aria-label': 'Wait less', onclick: () => stepWait(lineSel, -0.5) }, '−'), h('output'), h('button', { 'aria-label': 'Wait longer', onclick: () => stepWait(lineSel, 0.5) }, '+')));
   }
   const [stem, pic, ttl, wait] = el.children, url = lineShot(s.t), img = pic.firstChild; if (url && img.getAttribute('src') !== url) img.src = url;
   putText(ttl.children[0], lineSel === 0 ? 'Start' : lineSel === n - 1 ? 'End' : 'Stop ' + (lineSel + 1)); putText(ttl.children[1], ' · ' + s.t.toFixed(1) + ' s · ' + evalCam(s.t).p[1].toFixed(1) + ' m high'); putText(wait.children[2], s.wait.toFixed(1) + ' s'); if (wait.children[1].disabled !== s.wait < 0.01) wait.children[1].disabled = s.wait < 0.01;
@@ -4421,10 +4437,12 @@ function lineCard(s, n, q, R, H, pr, dots) {
   const ex = clamp(q[0], x + 10, x + w - 10), ey = clamp(q[1], y + 10, y + hh - 10), dx = q[0] - ex, dy = q[1] - ey, l = Math.hypot(dx, dy) - 13;
   putStyle(stem, 'display', l > 4 ? '' : 'none'); stem.style.cssText += `;left:${(ex - x).toFixed(1)}px;top:${(ey - y).toFixed(1)}px;width:${Math.max(0, l).toFixed(1)}px;transform:rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`;
 }
+function stopsBtn(b, n) { const on = rowOpen && n <= LINE_MANY; if (b.classList.contains('on') !== on) b.classList.toggle('on', on); if (b.getAttribute('aria-expanded') !== String(on)) b.setAttribute('aria-expanded', String(on)); }
 function lineBar(on, pm, inf, R) {
-  const el = $('#lineBar'), n = inf ? inf.stops.length : 0, tight = R.w < (pm ? 690 : 540), key = !on ? '' : (tight ? 't' : 'w') + (pm ? 'draw' + (pm.pts.length ? pm.pts.length > 1 ? 2 : 1 : 0) + lineLooks().map(x => x.join()).join() : 'edit' + (n > 1 ? n > LINE_MANY ? 'M' : 'P' : '') + (inf && inf.ways.filter(w => !w.still).length > 1 ? 's' : ''));
+  const el = $('#lineBar'), n = inf ? inf.stops.length : 0, tight = R.w < (pm ? 690 : 660), key = !on ? '' : (tight ? R.w < 500 && !pm ? 'n' : 't' : 'w') + (pm ? 'draw' + (pm.pts.length ? pm.pts.length > 1 ? 2 : 1 : 0) + lineLooks().map(x => x.join()).join() : 'edit' + (n > 1 ? n > LINE_MANY ? 'M' : 'P' : '') + (inf && inf.ways.filter(w => !w.still).length > 1 ? 's' : ''));
   putStyle(el, 'display', on ? 'flex' : 'none'); if (!on) { lineEls.bar = ''; return; }
   putStyle(el, 'left', (R.x + R.w / 2) + 'px'); putStyle(el, 'maxWidth', (R.w - 24) + 'px');
+  const st = lineEls.bar === key && el.querySelector('.stops'); if (st) stopsBtn(st, n);
   if (lineEls.bar === key) return; lineEls.bar = key; el.innerHTML = ''; el.classList.toggle('tight', tight); /* a narrow view: the same buttons, less around them */
   const sep = () => h('span', { class: 'sep' });
   if (pm) {
@@ -4435,9 +4453,104 @@ function lineBar(on, pm, inf, R) {
     el.append(h('button', { class: 'quiet', onclick: () => cancelPath() }, 'Cancel')); return;
   }
   el.append(h('button', { class: 'primary', onclick: startLine, title: n > 1 ? 'Draw a new path in place of this one' : '' }, h('span', { class: 'ico', html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18c5 0 4-11 9-11 3.5 0 3 5 7 5"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="12" r="1.6"/></svg>' }), 'Draw path'));
-  if (n > 1 && n <= LINE_MANY) { el.append(sep(), h('span', { class: 'scale', title: 'The colour of the path: how fast the camera goes there' }, 'Slow', h('i'), 'Fast')); if (key.endsWith('s')) el.append(h('button', { class: 'quiet', onclick: evenSpeed, title: 'The same speed all the way. Waits stay' }, 'Same speed')); }
+  if (n > 1 && n <= LINE_MANY) { if (key[0] !== 'n') el.append(sep(), h('span', { class: 'scale', title: 'The colour of the path: how fast the camera goes there' }, 'Slow', h('i'), 'Fast')); if (key.endsWith('s')) el.append(h('button', { class: 'quiet', onclick: evenSpeed, title: 'The same speed all the way. Waits stay' }, 'Same speed')); }
   else if (n > 1) el.append(sep(), h('span', { class: 'say' }, 'A recorded move: draw a new path to set speeds and waits'));
+  if (n > 1) { const b = h('button', { class: 'stops', disabled: n > LINE_MANY, 'aria-controls': 'stopRow', title: n > LINE_MANY ? 'A recorded move has too many points for a row of pictures' : 'A picture of every stop, in a row', onclick: () => { rowOpen = !rowOpen; if (rowOpen && playing) setPlaying(false); requestRender(); } }, h('span', { class: 'ico', html: '<svg viewBox="0 0 34 24" aria-hidden="true"><rect x="1.5" y="7" width="8.5" height="10" rx="1.5"/><rect x="12.8" y="7" width="8.5" height="10" rx="1.5"/><rect x="24" y="7" width="8.5" height="10" rx="1.5"/></svg>' }), 'Stops'); stopsBtn(b, n); el.append(b); }
   el.append(sep(), h('button', { onclick: lineClose }, 'Done'));
+}
+
+/* ---- the row of stop pictures under the 3D view (#stopRow, step 2 of the tool): one picture per stop, the speeds between them, Add a stop.
+   Everything goes through the line's own functions (pickStop, setWait, setSpeed, deleteStop), so the two never disagree ---- */
+let rowOpen = false, rowShown = false;
+const rowEls = { cards: [], gaps: [], add: null, sel: -1 }, rowPics = { list: [], rev: 0, still: '', at: 0, made: '', keys: [], full: '', seen: '', n: 0 };
+let ptrHeld = false; /* a mouse button or finger is down anywhere: a slider, a key on the timeline, the view */
+/* opens or closes the row before the frame is drawn (the 3D view changes size with it), never under a hand that is dragging in the view */
+function syncRow() {
+  if (!rowOpen && !rowShown) return; const on = rowOpen && lineOn() && !pathMode && camPathLoud(), n = on ? lineInfo().stops.length : 0, want = n > 1 && n <= LINE_MANY;
+  if (want === rowShown || ptrHeld || dragActive || gizmo.dragging) return;
+  const el = $('#stopRow'), had = el.contains(document.activeElement); rowShown = want; el.hidden = !want; rowEls.sel = -1; propsDirty = true; requestRender(); /* (the Camera move card has no pictures of its own while the row is there) */
+  if (had) canvas.focus(); /* keyboard focus never falls out with the row */
+}
+function rowCard(i) {
+  const wait = d => { if (lineSel !== i) pickStop(i); stepWait(i, d); }, pic = h('button', { class: 'pic', onclick: () => pickStop(i) }, h('img', { alt: '', draggable: 'false' }), h('span', { class: 'pstop' }, String(i + 1)));
+  return h('div', { class: 'scard', role: 'group' }, pic, h('button', { class: 'bin', 'aria-label': 'Delete stop ' + (i + 1), title: 'Delete this stop (Del)', html: svgI('trash'), onclick: () => deleteStop(i) }),
+    h('div', { class: 'foot' }, h('b'), h('span', null, 'Wait'), h('button', { 'aria-label': 'Wait less at stop ' + (i + 1), onclick: () => wait(-0.5) }, '−'), h('output'), h('button', { 'aria-label': 'Wait longer at stop ' + (i + 1), onclick: () => wait(0.5) }, '+')));
+}
+function rowGap(i) {
+  const way = () => lineInfo().ways.findIndex(w => w.a === i), b = h('button', { 'aria-haspopup': 'menu' }, h('span'), h('b', { html: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>' }));
+  menuButton(b, () => [{ head: 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) }, ...speedItems(way())], true);
+  return h('div', { class: 'sgap' }, h('i', { html: '<svg viewBox="0 0 48 12" aria-hidden="true"><path d="M1 6h44M40 1.5L45.5 6 40 10.5"/></svg>' }), b, h('span', { class: 'say' }));
+}
+function rowTick(inf) {
+  if (!rowShown || !inf) return; const run = $('#stopRow'), had = run.contains(document.activeElement) ? document.activeElement : null, st = inf.stops, n = st.length, E = rowEls;
+  if (!E.add) { E.add = h('button', { class: 'sadd', onclick: addEndStop }, h('span', { html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>' }), h('b')); run.append(E.add); run.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && run.scrollWidth > run.clientWidth) { e.preventDefault(); run.scrollLeft += e.deltaY; } }, { passive: false }); }
+  while (E.cards.length < n) { const i = E.cards.length; if (i) { const g = rowGap(i - 1); E.gaps.push(g); run.insertBefore(g, E.add); } const c = rowCard(i); E.cards.push(c); run.insertBefore(c, E.add); }
+  const ar = arOf(state.settings.aspect).toFixed(4); if (run.style.getPropertyValue('--ar') !== ar) run.style.setProperty('--ar', ar);
+  /* a picture goes with its stop: after an edit it is found again by where the camera stands there, else by its number, and shows until the new one is drawn */
+  if (rowPics.rev !== editRev || rowPics.list.length !== n) {
+    rowPics.rev = editRev; const old = rowPics.list.slice(), keys = state.camera.keys, same = old.length === n, shot = lineShotKey() + '|' + histDoc[hi], left = new Set(old);
+    const now = st.map(s => { const k = keys[s.i0], sig = shot + JSON.stringify([k.p, k.tg, k.f, k.roll]), o = [...left].find(p => p.sig === sig); if (o) left.delete(o); return { sig, shot, key: o ? o.key : '', url: o ? o.url : '', bad: 0 }; });
+    now.forEach((p, i) => { if (!p.url && same && old[i].shot === shot) p.url = old[i].url; }); rowPics.list = now;
+  }
+  E.cards.forEach((el, i) => {
+    const s = st[i]; putStyle(el, 'display', s ? '' : 'none'); if (!s) return; const [pic, , foot] = el.children, [img, num] = pic.children, on = i === lineSel, url = rowPics.list[i].url;
+    if (el.classList.contains('sel') !== on) el.classList.toggle('sel', on); if (pic.getAttribute('aria-pressed') !== String(on)) pic.setAttribute('aria-pressed', String(on));
+    const say = stopSay(i, s); if (pic.getAttribute('aria-label') !== say) { pic.setAttribute('aria-label', say); el.setAttribute('aria-label', 'Stop ' + (i + 1)); }
+    const cls = stopCls(i, n, null, true); if (num.className !== cls) num.className = cls; /* (the wait stands under the picture) */
+    if (url ? img.getAttribute('src') !== url : img.hasAttribute('src')) { if (url) img.src = url; else img.removeAttribute('src'); }
+    putText(foot.children[0], s.t.toFixed(1) + ' s'); putText(foot.children[3], s.wait.toFixed(1) + ' s'); const no = s.wait < 0.01; if (foot.children[2].disabled !== no) { foot.children[2].disabled = no; foot.classList.toggle('none', no); }
+  });
+  E.gaps.forEach((el, i) => {
+    putStyle(el, 'display', i < n - 1 ? '' : 'none'); if (i >= n - 1) return; const w = inf.ways.find(x => x.a === i), [, b, note] = el.children, cls = 'sgap ' + (!w ? 'cut' : w.still ? 'stay' : CP.speedWord(w.sp)); if (el.className !== cls) el.className = cls;
+    if (w && !w.still) { putText(b.children[0], waySay(w)); const al = 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) + ': ' + WAY_SAY[CP.speedWord(w.sp)]; if (b.getAttribute('aria-label') !== al) b.setAttribute('aria-label', al); }
+    else putText(note, w ? 'In place' : 'Cut');
+  });
+  const full = n >= LINE_MANY; putText(E.add.children[1], full ? LINE_MANY + ' stops is the most' : 'Add a stop'); if (E.add.disabled !== full) { E.add.disabled = full; E.add.title = full ? 'A path has at most ' + LINE_MANY + ' stops' : 'The path goes on past its last stop'; } else if (!E.add.title) E.add.title = 'The path goes on past its last stop';
+  if (E.sel !== lineSel) { E.sel = lineSel; const c = E.cards[lineSel]; if (c && lineSel < n) { const a = c.offsetLeft - 12, z = c.offsetLeft + c.offsetWidth + 20 + E.add.offsetWidth - run.clientWidth, x = run.scrollLeft; if (x > a || x < z) run.scrollTo({ left: x > a ? a : z, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } }
+  if (had && had !== run && (had.disabled || !had.getClientRects().length)) { const c = had.closest('.scard'), i = c ? E.cards.indexOf(c) : n - 1; (c && had.disabled ? c.querySelector('.foot button:last-child') : E.cards[Math.min(i, n - 1)].firstChild).focus({ preventScroll: true }); } /* the button in use went away (no wait left, a stop deleted, 14 stops): the keyboard stays in the row */
+}
+/* the pictures: only those in sight that would look different, one a frame, and only once nothing moves any more (no play, no drag, no slider in hand) */
+function rowPicTick(now) {
+  if (!rowShown || !lineOn()) return; const R = rowPics, still = editRev + '|' + plateKey;
+  if (playing || rec || ptrHeld || dragActive || gizmo.dragging || pilotActive || flyKeys.size || R.rev !== editRev || R.still !== still) { R.still = still; R.at = now; return; }
+  if (now - R.at < 150) return; if (R.made !== still) { R.made = still; R.keys = picKeys(); }
+  const run = $('#stopRow'), x0 = run.scrollLeft, x1 = x0 + run.clientWidth, st = lineInfo().stops;
+  for (let i = 0; i < R.list.length; i++) {
+    const p = R.list[i], c = rowEls.cards[i]; if (!st[i] || !c || p.key === R.keys[i] || p.bad > 2 || c.offsetLeft > x1 || c.offsetLeft + c.offsetWidth < x0) continue;
+    const url = drawStop(st[i].t); if (!url) { p.bad++; R.at = now + 1000; return; } /* (tried again a little later, three times) */
+    p.key = R.keys[i]; p.url = url; p.bad = 0; c.querySelector('img').src = url; rowEls.drawn = (rowEls.drawn || 0) + 1; return;
+  }
+}
+/* what each picture depends on: its moment, the camera's pose there, and the scene (n counts its changes). An edit that shows in no picture (Loop,
+   another stop's aim) leaves them; one that leaves the saved state as it was (a model or photo that finished loading) draws them all again */
+function picKeys() {
+  const R = rowPics, { keys, base, ...cam } = state.camera, own = cam.natural || cam.lag || cam.shake || cam.follow ? [keys, base] : 0; /* (these layers look at the camera's way before and after) */
+  const { loop, ...set } = state.settings, seen = JSON.stringify([state.objects, set, cam, own, state.plate, plateKey, [...views.values()].filter(v => v.pending).length]), full = JSON.stringify(state);
+  if (seen !== R.seen || full === R.full) R.n++; R.seen = seen; R.full = full;
+  return lineInfo().stops.map(q => R.n + '|' + q.t.toFixed(3) + JSON.stringify(evalCamRaw(q.t)));
+}
+/* Add a stop: the path goes on past its last one, the same way and at the same speed, looking where it looked; the shot keeps its length */
+function addEndStop() {
+  const inf = lineInfo(), n = inf.stops.length, q = inf.stops[n - 1]; if (!q || n >= LINE_MANY) return;
+  const s = inf.secs[q.sec], list = lineList(s), last = list[list.length - 1], prev = list[list.length - 2], p0 = last.k.p, tg0 = last.k.tg, at = { i0: s.i0, n: s.n, t0: s.t0, t1: s.t1 > s.t0 ? s.t1 : snapT(lastT()) };
+  const look = new THREE.Vector3(tg0[0] - p0[0], 0, tg0[2] - p0[2]), side = look.lengthSq() > 1e-6 ? look.normalize().cross(new THREE.Vector3(0, 1, 0)).toArray() : [1, 0, 0], way = CP.wayAt(s.tab, q.j) || side, step = clamp(prev ? dist3(prev.k.p, p0) || 1 : 1, 0.8, 2.5);
+  /* straight on where that is free, else a shorter step, else round what is in the way, else back a little; never into the floor */
+  const up = p => { const w = camToWorld(p, q.off); if (w[1] < 0.1) { w[1] = 0.1; p = camToLocal(w, q.off); } return p.map(r4); }, l = Math.hypot(way[0], way[2]), flat = l > 0.2 ? [way[0] / l, way[1], way[2] / l] : [side[0], 0, side[2]];
+  const on = d => up(p0.map((v, i) => v + way[i] * d)), turn = (deg, d) => { const c = Math.cos(deg * D2R), z = Math.sin(deg * D2R); return up([p0[0] + (flat[0] * c + flat[2] * z) * d, p0[1] + flat[1] * d, p0[2] + (flat[2] * c - flat[0] * z) * d]); };
+  const ways = [on(step), on(step / 2), ...[0, 45, -45, 90, -90, 135, -135].map(a => turn(a, step)), turn(180, 0.5)].filter(p => dist3(p, p0) > 0.3), to = ways[stopFree(p0, ways, q.off)] || ways[0];
+  const kept = !prev || dist3(prev.k.tg, tg0) < 0.3, k = { ...clone(last.k), p: to, tg: kept ? tg0.slice() : tg0.map((v, i) => r4(v + to[i] - p0[i])) }; if (ensureDof().auto) k.fd = r4(dist3(k.p, k.tg));
+  const was = clone(state.camera.keys); last.sp = prev ? prev.sp : 1; list.push({ k, wait: 0, sp: 1, dur: 0 });
+  if (!lineLay(at, list) || lineInfo().stops.length !== n + 1) { if (state.camera.keys.length !== was.length) { state.camera.keys = was; editRev++; } toast('No room for another stop in a shot this short. Make the shot longer or a wait shorter.', null, 'bad'); return; }
+  clearKeySel(); lineOpen(); lineSel = n; setTime(stopTime(n)); changed(true, true); toast('Stop ' + (n + 1) + ' added at the end. Drag it to where you want the camera.', 3500);
+}
+/* the first of these places (as the camera's keys say them) it can go to from a at time t: past what it looks at, and into nothing that stands there; -1: none */
+function stopFree(a, places, t) {
+  applyAll(t); /* the items where they are then */
+  try {
+    const A = camToWorld(a, t), aim = evalCam(t).tg, near = Math.min(0.6, dist3(A, aim) * 0.9), pt = new THREE.Vector3(), boxes = [];
+    for (const o of state.objects) { const v = views.get(o.id); if (!v || !v.group.visible || v.isMark || ['road', 'plane'].includes(o.type) || o.id === state.camera.mount) continue; const b = new THREE.Box3().setFromObject(v.group); if (!b.isEmpty() && !b.containsPoint(pt.fromArray(A))) boxes.push(b); }
+    return places.findIndex(q => { const B = camToWorld(q, t); for (let i = 1; i <= 8; i++) { const p = A.map((v, m) => lerp(v, B[m], i / 8)); if (dist3(p, aim) < near || boxes.some(b => b.containsPoint(pt.fromArray(p)))) return false; } return true; });
+  } finally { applyAll(T); requestRender(); }
 }
 
 /* ---- the floating toolbar over the selection ---- */
@@ -4570,7 +4683,7 @@ function writeCam(fields, commit) {
   if (fields.roll != null) cur.roll = r4(fields.roll);
   if (fields.fd != null) { cur.fd = r4(Math.max(0.05, fields.fd)); for (const k of c.keys) if (typeof k.fd !== 'number') k.fd = r4(dist3(k.p, k.tg)); }
   const nk = c.keys.length;
-  if (c.keys.length) putCamKey(T, cur); else c.base = cur;
+  if (c.keys.length) putCamKey(T, cur, ['p', 'tg', 'f', 'roll', 'fd'].filter(f => fields[f] != null && !(f === 'tg' && subject()))); else c.base = cur;
   quietChange(commit, c.keys.length !== nk);
 }
 
@@ -4660,7 +4773,7 @@ function depthRange() {
   return depthCache;
 }
 /* ---- location photo (background plate) ---- */
-let plateTex = null, plateKey = null, plateURL = null, plateBusy = null, exportingRender = false;
+let plateTex = null, plateKey = null, plateURL = null, plateBusy = null, exportingRender = false, plateAlways = false;
 const shadowMat = new THREE.ShadowMaterial({ opacity: 0.38, depthWrite: false }); /* no depth: the location photo under it stays the photo for depth of field (never blurred or tone-mapped) */
 function plateAsset() { const pl = state.plate; return pl && assets[pl.asset] ? assets[pl.asset] : null; }
 // Decodes an image without object URLs (they can be blocked inside sandboxed viewers) and scales it down.
@@ -4721,7 +4834,7 @@ async function plateReady() {
 }
 function plateActive(style) {
   const pl = state.plate;
-  return !!(pl && plateTex && plateKey === pl.asset && plateTex.image && plateTex.image.width && (style === 'shaded' || style === 'clay') && (!exportingRender || pl.export !== false));
+  return !!(pl && plateTex && plateKey === pl.asset && plateTex.image && plateTex.image.width && (style === 'shaded' || style === 'clay') && (!exportingRender || plateAlways || pl.export !== false));
 }
 function fitPlate() {
   const img = plateTex.image, ia = img.width / img.height, fa = arOf(state.settings.aspect);
@@ -5486,7 +5599,7 @@ function frame(now) {
   const dt = Math.min(0.1, (now - lastNow) / 1000); lastNow = now;
   if (exporting) { wasExporting = true; peekHide(); if (tourActive()) tourTick(); return; } // the export owns the scene and the renderers until it finishes (a tour only hides: the export window pauses it)
   if (wasExporting) { wasExporting = false; needsRender = true; followReset(); } /* the export stopped play and put the playhead back: that is not a Pause */
-  syncFold(); /* before the draw: a fold or unfold re-sizes the 3D view in this same frame */
+  syncFold(); syncRow(); /* before the draw: a fold or unfold re-sizes the 3D view in this same frame */
   if (tourActive()) tourTick();
   if (rec && rec.phase === 'count') { const left = Math.ceil((rec.until - now) / 1000); $('#countdown').textContent = left > 0 ? left : ''; if (now >= rec.until) { rec.phase = 'rec'; setTime(0, false); setPlaying(true); $('#countdown').textContent = ''; recSample(); showModeBar('● Recording camera move', [['Stop & keep', stopRecord], ['Discard', cancelRecord]]); } }
   const played = playing; /* for followTick: did this frame's play block run */
@@ -5528,6 +5641,7 @@ function frame(now) {
   if (propsDirty) { propsDirty = false; renderProps(); }
   if (go) tickUI();
   peekTick(now); /* the move preview draws after the main view, offscreen */
+  rowPicTick(now); /* the camera path's row of stop pictures, one a frame */
   picTick(); /* Still mode: the film strip's small pictures, a few per frame */
   lookTick(); /* the picture being looked at, drawn large */
 }
@@ -6468,13 +6582,13 @@ function camThumbs() {
   return thumbCache;
 }
 function moveCard() {
-  const ends = camEnds(), mv = detectMove(), th = camThumbs(), keyed = state.camera.keys.length > 0;
+  const ends = camEnds(), mv = detectMove(), th = rowShown ? null : camThumbs(), keyed = state.camera.keys.length > 0;
   const barUp = view === 'camera' || splitOn(); /* Set start / Set end live above the picture (#camBar); the card has its own pair only while no pane shows the camera */
   const thumb = (label, src, on, t) => h('button', { class: 'mthumb' + (on ? ' ok' : ''), title: 'Go to the ' + label.toLowerCase() + ' frame', onclick: () => setTime(t) },
     src ? h('img', { src, alt: label + ' frame' }) : h('div', { class: 'noimg' }), h('span', null, (on ? '✓ ' : '') + label));
   return sec('Camera move', h('div', { class: 'movecard' },
     h('div', { class: 'mc-title' }, mv.title), h('div', { class: 'mc-sub' }, mv.sub),
-    h('div', { class: 'mc-thumbs' }, thumb('Start', th.s, ends.s, 0), h('span', { class: 'mc-arrow' }, '→'), thumb('End', th.e, ends.e, lastT())),
+    th && h('div', { class: 'mc-thumbs' }, thumb('Start', th.s, ends.s, 0), h('span', { class: 'mc-arrow' }, '→'), thumb('End', th.e, ends.e, lastT())),
     barUp ? null : h('div', { class: 'btns big2' },
       h('button', { class: ends.s ? 'on' : '', onclick: () => setShotEnd('start'), title: 'Save what the camera sees now as the first frame' }, 'Set start'),
       h('button', { class: ends.e ? 'on' : '', onclick: () => setShotEnd('end'), title: 'Save what the camera sees now as the last frame' }, 'Set end')),
@@ -7140,7 +7254,7 @@ function selKeysTarget() {
 function barKeysTarget() { return !splitOn() ? selKeysTarget() : selected === 'sun' || selected === 'export' ? null : !selected || selected === 'target' ? 'camera' : selected; }
 function addKeySel(id = selKeysTarget()) {
   if (!id) { toast('Select something first (or switch to Camera view to key the camera)', null, 'bad'); return; }
-  if (id === 'camera') { const cur = clone(evalCamRaw(T)); putCamKey(T, cur); }
+  if (id === 'camera') { const cur = clone(evalCamRaw(T)); putCamKey(T, cur, []); }
   else { const o = getObj(id); setKey(o.keys, T, clone(evalLocal(o, T))); } /* keys are stored relative to the parent */
   changed(true, true); toast('◆ Key added at ' + fmtTime(snapT(T)));
 }
@@ -7295,7 +7409,7 @@ function updateLabels() {
     let el = pathLbls[key]; if (!el) { el = pathLbls[key] = h('div', { class: 'lbl3d pathlbl' }, txt); box.append(el); }
     const m = ckPts[i], pt = on && m && m.visible ? m.position.clone().project(cam) : null;
     const sx = pt ? (pt.x * 0.5 + 0.5) * w : 0, sy = pt ? (-pt.y * 0.5 + 0.5) * hh : 0;
-    const vis = !!pt && !(lineOn() && lineSel === i) && pt.z < 1 && pt.z > -1 && !(pr && sx > pr.x0 - 50 && sx < pr.x1 && sy > pr.y0 - 10 && sy < pr.y1); /* never over the corner preview */
+    const vis = !!pt && !(lineOn() && !rowShown && lineSel === i) && pt.z < 1 && pt.z > -1 && !(pr && sx > pr.x0 - 50 && sx < pr.x1 && sy > pr.y0 - 10 && sy < pr.y1); /* never over the corner preview */
     putStyle(el, 'display', vis ? 'block' : 'none');
     if (vis) el.style.transform = `translate(${(sx + (i && nk <= LINE_MANY ? 24 : 18)).toFixed(1)}px, ${sy.toFixed(1)}px) translate(0,-50%)`;
   });
@@ -7454,10 +7568,10 @@ function showMenu(x, y, items, opener = null) {
   return true;
 }
 /* a button that opens a dropdown below itself; clicking it again closes the menu */
-function menuButton(btn, itemsFn) {
+function menuButton(btn, itemsFn, up = false) { /* up: near the bottom of the window, so it opens above the button */
   btn.addEventListener('click', () => {
     if (menuBtn === btn && performance.now() - menuClosedAt < 250) { menuBtn = null; return; }
-    const r = btn.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, itemsFn(), btn);
+    const r = btn.getBoundingClientRect(); if (showMenu(r.left, r.bottom + 4, itemsFn(), btn) && up) { const m = $('#ctxMenu'); m.style.top = Math.max(4, r.top - 4 - m.offsetHeight) + 'px'; }
   });
 }
 const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
@@ -7684,7 +7798,7 @@ function ctxItems(hit, floor) {
   }
   if (hit && hit.id.startsWith('ck:')) {
     const i = +hit.id.slice(3), k = state.camera.keys[i], n = lineStopOf(i), q = lineInfo().stops[n]; select('camera');
-    return k && q ? [{ head: 'Stop ' + (n + 1) + ' · ' + q.t.toFixed(1) + ' s' }, { label: 'Go to this moment', fn: () => setTime(k.t) }, { label: 'Look through the camera here', fn: () => { setTime(k.t); navView('camera'); } }, '-',
+    return k && q ? [{ head: 'Stop ' + (n + 1) + ' · ' + q.t.toFixed(1) + ' s' }, { label: 'Go to this moment', fn: () => setTime(stopTime(n)) }, { label: 'Look through the camera here', fn: () => { setTime(stopTime(n)); navView('camera'); } }, '-',
       { label: 'Delete this stop', danger: true, disabled: state.camera.keys.length < 2, fn: () => deleteStop(n) }] : [];
   }
   if (hit && hit.id === 'cpath') {
@@ -15951,7 +16065,7 @@ function wire() {
   $$('#leftTabs button').forEach(b => b.onclick = () => setLeftTab(b.dataset.lt));
   $('#stripAdd').onclick = () => openLeft('add'); $('#stripItems').onclick = () => openLeft('scene'); $('#bFold').onclick = foldLeft;
   /* a press in the 3D view holds the left panel's fold where it is until the button comes up (syncFold) */
-  vpEl.addEventListener('pointerdown', () => { vpDown = true; }, true);
+  vpEl.addEventListener('pointerdown', () => { vpDown = true; }, true); window.addEventListener('pointerdown', () => { ptrHeld = true; }, true);
   /* the shot camera's own view shows the preview, not the scene: a press or the wheel there would move what is not on the screen */
   const askGuard = e => {
     if (e.type === 'pointerdown' && e.target === canvas && performance.now() < (ask.hush || 0)) { e.stopImmediatePropagation(); e.preventDefault(); return; }
@@ -15974,7 +16088,7 @@ function wire() {
   vpEl.addEventListener('pointerleave', () => { clearTimeout(askLook); if (askHot) { askHot = false; canvasTipHide(); canvas.style.cursor = ''; } });
   vpEl.addEventListener('pointerdown', askGuard, true); vpEl.addEventListener('wheel', askGuard, { capture: true, passive: false });
   /* 'blur' on window only: the capture listener also hears an element losing focus (canvas.focus() in the press itself) */
-  for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, e => { if (ev === 'blur' && e.target !== window) return; if (vpDown) { vpDown = false; requestRender(); } }, true);
+  for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, e => { if (ev === 'blur' && e.target !== window) return; ptrHeld = false; if (vpDown) { vpDown = false; requestRender(); } }, true);
   menuButton($('#bAspect'), aspectMenuItems); menuButton($('#bGuides'), guidesMenuItems);
   $$('#stepSeg button').forEach(b => b.onclick = () => goStep(b.dataset.step));
   $$('#modeSeg button').forEach(b => b.onclick = () => setStill(b.dataset.mode === 'still'));
@@ -16163,7 +16277,7 @@ function wire() {
     if (hit.id.startsWith('ck:')) {
       /* a stop of the camera path: drag along the floor (Alt: up and down) */
       const i = +hit.id.slice(3), k = state.camera.keys[i]; if (!k) return;
-      select('camera'); lineOpen(); lineSel = lineStopOf(i); setTime(k.t);
+      select('camera'); lineOpen(); lineSel = lineStopOf(i); setTime(lineSel < 0 ? k.t : stopTime(lineSel));
       drag = stopDrag(lineSel, rc); ckHot = i;
     } else if (hit.id === 'cpath') {
       drag = { kind: 'bend', id: 'camera', t: lineTimeAt(hit), rc: { ray: rc.ray.clone() }, items: [] }; /* pulled: a stop is made there and goes with the pointer */
@@ -16529,7 +16643,7 @@ function wire() {
     }
     if (steersCam() && 'wasdqe'.includes(k) && k.length === 1) { if (ask.cur && (ask.cur.set || !ask.cur.env)) { e.preventDefault(); toast('This is a preview. Click Do it or Cancel first.', 2500); return; } flyKeys.add(k); if (e.shiftKey) flyKeys.add('shift'); e.preventDefault(); return; }
     if (k === 'escape' && (rec || placing || pathMode)) { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else cancelPath(); return; }
-    if ((k === ' ' || k === 'enter') && e.target.closest && e.target.closest('#lineBar button, #lineCard button, #lineMarks button') && e.target.matches(':focus-visible')) return; /* a path control reached with Tab is pressed, not Play or Finish */
+    if ((k === ' ' || k === 'enter') && e.target.closest && e.target.closest('#lineBar button, #lineCard button, #lineMarks button, #stopRow button') && e.target.matches(':focus-visible')) return; /* a path control reached with Tab is pressed, not Play or Finish */
     if (pathMode && (k === 'enter')) { finishPath(); return; }
     if (pathMode && (k === 'backspace' || k === 'delete')) { e.preventDefault(); removePathPoint(); return; }
     if (rec && k === 'r' && !e.altKey) { if (!e.repeat) stopRecord(); return; } /* R again stops */
@@ -16795,7 +16909,7 @@ async function boot() {
       return { grips: [1, -1].map(sd => piv.localToWorld(new THREE.Vector3(sd * G.grip[0], G.grip[1], G.grip[2]).applyMatrix4(unturn)).toArray()), steer: piv.rotation.y, feet: [1, -1].map(sd => G.crank ? W([sd * G.crank.px, G.crank.y - G.crank.len * Math.cos(a + (sd > 0 ? 0 : Math.PI)), G.crank.z - G.crank.len * Math.sin(a + (sd > 0 ? 0 : Math.PI))]) : W([sd * G.feet[0], G.feet[1], G.feet[2]])), crank: v.wheels && v.wheels.crank ? v.wheels.crank.rotation.x : null, angle: a }; },
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
-    line: { open: editLine, close: lineClose, start: startLine, on: lineOn, info: lineInfo, sel: n => { if (n !== undefined) { lineSel = n; requestRender(); } return lineSel; }, add: addStopAt, del: deleteStop, wait: setWait, speed: setSpeed, even: evenSpeed, tab: () => pacedTab(state.camera.keys), drawing: () => (pathMode && pathMode.cam ? pathMode.pts.length : null), finish: finishLine, length: setDuration, lift: () => { const v = liftPick.getWorldPosition(new THREE.Vector3()); return { on: liftGrp.visible, at: v.toArray() }; } },
+    line: { open: editLine, close: lineClose, start: startLine, on: lineOn, info: lineInfo, sel: n => { if (n !== undefined) { lineSel = n; requestRender(); } return lineSel; }, add: addStopAt, addEnd: addEndStop, row: () => ({ shown: rowShown, drawn: rowEls.drawn || 0, fresh: rowPics.list.map((p, i) => rowPics.made === editRev + '|' + plateKey && p.key === rowPics.keys[i]) }), del: deleteStop, wait: setWait, speed: setSpeed, even: evenSpeed, tab: () => pacedTab(state.camera.keys), drawing: () => (pathMode && pathMode.cam ? pathMode.pts.length : null), finish: finishLine, length: setDuration, lift: () => { const v = liftPick.getWorldPosition(new THREE.Vector3()); return { on: liftGrp.visible, at: v.toArray() }; } },
     drawPath: (id, pts, fit = false, mode) => { const o = getObj(id); if (mode === 'new') setTime(0); const c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null, mode: o.type === 'person' ? mode : undefined }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
     evalLocal: (id, t) => evalLocal(getObj(id), t),
     walkToMark: (id, markId, arrive) => walkToMark(getObj(id), markId, arrive),

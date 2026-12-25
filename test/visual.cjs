@@ -269,10 +269,16 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); for (const [x, side] of [[1.6, 'left'], [-1.6, 'right']]) { const c = S.addObject('car', null, false, [x, 0, 0]); c.opts.convertible = true; S.setWheelSide(c, side); S.syncScene(); const m = S.addPerson('man', false, [x, 0, 4]); S.sitPerson(m, S.freeSeat(c, m, 'driver')); } S.changed(true, true); S.state.camera.keys = []; S.state.camera.base = { p: [0, 3.4, -5.4], tg: [0, 0.8, 0.4], f: 30, roll: 0, fd: 6 }; S.changed(true, true); S.setView('camera'); S.setPref('rightTab', 'settings'); S.select(S.state.objects.filter(o => o.type === 'car')[1].id, 'single'); });
     await p.waitForTimeout(900);
   } },
+  { name: '69-stop-row', note: 'the camera path with its row of stop pictures open, stop 2 picked: same colours on the line and in the row, one wait, three speeds, Add a stop in reach, no card at the stop', run: async p => { await stopRow(p, [[-4, 1.6, 4], [-1, 1.4, 5.5], [2.5, 1.7, 4.5], [3, 1.8, 1.5]], 1); } },
+  { name: '70-stop-row-night-tall', note: 'the row at night with an upright 9:16 picture and 14 stops, stop 12 picked: pictures whole, not cropped, the row scrolled to it', run: async p => { await p.evaluate(() => { const S = window.__shotref; S.pickEnv('night'); S.state.settings.aspect = '9:16'; }); await stopRow(p, Array.from({ length: 14 }, (_, i) => { const a = i / 13 * 4.5; return [Math.cos(a) * 5, 1.5, Math.sin(a) * 5]; }), 11); } },
   /* the bottom of the timeline, cut to the footer (crop): every row shown ends with room under the last; more rows than fit fade out */
   { name: '37-tracks-end', note: 'two keyed people, tracks open: the list ends with room under the last row, no fade', crop: '#tl', run: async p => { await tracksWith(p, 2); } },
   { name: '38-tracks-more', note: 'nine keyed people, tracks open: rows hidden below fade out (scroll for more)', crop: '#tl', run: async p => { await tracksWith(p, 9); } },
 ];
+async function stopRow(p, pts, n) {
+  await p.evaluate(pts => { const S = window.__shotref, c = S.state.camera; S.state.settings.duration = 8; c.lookAtId = S.state.objects.find(o => o.type === 'person').id; c.keys = pts.map((q, i) => ({ t: i * 7.9 / (pts.length - 1), p: q, tg: [0, 1.1, 0], f: 35, roll: 0, fd: 4, sp: 1 })); S.setView('editor'); S.changed(true, true); S.select('camera'); S.line.open(); if (pts.length === 4) { S.line.speed(0, 'fast'); S.line.speed(2, 'slow'); S.line.wait(2, 1); } }, pts);
+  await p.waitForTimeout(300); await p.click('#lineBar .stops'); await p.waitForTimeout(300); await p.evaluate(n => { const b = [...document.querySelectorAll('.scard .pic')][n]; b.click(); }, n); await p.waitForTimeout(5000);
+}
 async function askScene(p) {
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); const m = S.addPerson('man', false, [-1.5, 0, 0]); S.addPerson('woman', false, [1.6, 0, -0.6]); S.addObject('car', null, false, [3.5, 0, -4]); S.addObject('table', null, false, [0.2, 0, 1.2]); S.changed(true, true); S.setView('editor'); S.select((m && m.id) || S.state.objects[0].id, 'single'); });
   await p.waitForTimeout(1200);
