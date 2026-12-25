@@ -13416,7 +13416,9 @@ check('motion blur: Cancel in the middle of an export leaves the page usable and
   ok(head === 'Video saved' && blur.live === 0 && (blur.path === 'gpu' || blur.path === 'cpu'), 'the next, blurred export: ' + JSON.stringify({ head, blur }));
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = false; S.changed(true, true); });
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
-  ok(await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160)).join(',')) === before, 'a sharp frame changed after the cancelled export');
+  const was = before.split(','), now = await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160))), off = now.map((v, i) => Math.abs(v - was[i])).filter(d => d);
+  /* (after an export the graphics card rounds one value in 57,600 the other way, about one run in eight, long before the weather too: measured 2026-12-25) */
+  ok(now.length === was.length && off.length <= 3 && Math.max(0, ...off) <= 1, 'a sharp frame changed after the cancelled export: ' + off.length + ' of ' + was.length + ' values, by up to ' + Math.max(0, ...off) + ' of 255');
   noErrors(p);
 }, { serial: true, timeout: 180000 });
 
@@ -23266,7 +23268,7 @@ check('export: Every shot saves each shot\'s own picture, movement and length (t
 }, { timeout: 150000 });
 
 /* the runner itself, in a process of its own (async: the other checks go on meanwhile) */
-if (process.env.SHOTREF_SELFTEST) check('runner self-test: passes, but the page throws', async ({ open }) => { const p = await open(); await p.evaluate(() => { setTimeout(() => { throw new Error('thrown on purpose'); }, 0); }); await settle(p, 200); });
+if (process.env.SHOTREF_SELFTEST) check('runner self-test: passes, but the page throws', async ({ open }) => { const p = await open(), told = p.waitForEvent('pageerror', { timeout: 20000 }); await p.evaluate(() => { setTimeout(() => { throw new Error('thrown on purpose'); }, 0); }); await told; }); /* (on the first page of a new browser the news takes up to a second) */
 const runSelf = (file, only, env = {}) => new Promise(res => require('child_process').execFile(process.execPath, [path.join(__dirname, file), '--only', only], { env: { ...process.env, ...env }, timeout: 50000 }, (e, out, err) => res({ code: e ? e.code : 0, text: String(out) + String(err) })));
 check('runner: an --only that matches nothing is not a pass, and an uncaught page error fails a check that never looks for one', async () => {
   const none = await runSelf('smoke.cjs', 'no check is called this'); ok(none.code === 2 && /nothing was run/.test(none.text), 'browser checks: ' + JSON.stringify(none));
