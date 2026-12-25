@@ -4662,6 +4662,16 @@ check('settings: the date stamp and video quality reach the exports; an old file
   ok(/^Untitled scene - Shot 1 - 0\.00s - \d{8}-\d{4}\.png$/.test(d.name), 'file name: ' + d.name);
   noErrors(p);
 });
+/* the view at speed 1: for checks that count wheel turns, or pixels of a turn (the standard is slower) */
+const speedOne = async p => { await openSettings(p); await setPrefUI(p, 'orbitSpeed', 1); await setPrefUI(p, 'zoomSpeed', 1); await p.keyboard.press('Escape'); await settle(p, 300); };
+check('settings: the standard speeds are 0.40x for turning and zooming and 1.5 m/s for flying, and the first two can go lower', async ({ open }) => {
+  const p = await open(); await openSettings(p);
+  const v = await p.evaluate(() => ['orbitSpeed', 'zoomSpeed', 'flySpeed'].map(k => { const e = document.querySelector('#setBody [data-pref="' + k + '"]'); return [+e.value, +e.min]; }));
+  ok(JSON.stringify(v) === '[[0.4,0.1],[0.4,0.1],[1.5,0.5]]', 'speeds: ' + JSON.stringify(v));
+  const c = await p.evaluate(() => [window.__shotref.controlSpeeds(), window.__shotref.flySpeedNow(false)]);
+  ok(Math.abs(c[0].orbit - 0.4) < 1e-9 && Math.abs(c[0].zoom - 0.3) < 1e-9 && Math.abs(c[0].cam - 0.24) < 1e-9 && c[1] === 1.5, 'in use: ' + JSON.stringify(c));
+  noErrors(p);
+});
 check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are used', async ({ open }) => {
   const p = await open(); await openSettings(p);
   await setPrefUI(p, 'snapStep', 0.5); await setPrefUI(p, 'rotSnap', 45); await setPrefUI(p, 'orbitSpeed', 2); await setPrefUI(p, 'zoomSpeed', 1.5); await setPrefUI(p, 'flySpeed', 4); await setPrefUI(p, 'walkSpeed', 2);
@@ -4669,7 +4679,7 @@ check('settings: snap step, turn snap, orbit, zoom, fly and walking speed are us
   const r = await p.evaluate(() => { const S = window.__shotref; return { snap: S.snapValue(1.3, true), off: S.snapValue(1.3, false), rot: S.rotSnapDeg(), c: S.controlSpeeds(), fly: S.flySpeedNow(false), flyShift: S.flySpeedNow(true), walk: S.walkSpeedNow() }; });
   ok(r.snap === 1.5 && r.off === 1.3, 'snap: ' + JSON.stringify(r));
   ok(r.rot === 45, 'turn snap ' + r.rot);
-  ok(r.c.orbit === 2 && r.c.zoom === 1.5 && Math.abs(r.c.cam - 1.2) < 1e-9, 'controls ' + JSON.stringify(r.c));
+  ok(r.c.orbit === 2 && Math.abs(r.c.zoom - 1.125) < 1e-9 && Math.abs(r.c.cam - 1.2) < 1e-9, 'controls ' + JSON.stringify(r.c));
   ok(r.fly === 4 && r.flyShift === 12, 'fly ' + r.fly + ' ' + r.flyShift);
   ok(r.walk === 2, 'walk speed ' + r.walk);
   noErrors(p);
@@ -11219,7 +11229,7 @@ check('follow: a camera rising at a view that looks straight down makes it back 
 });
 
 check('follow: after a climb the orbit pivot is not under the floor, so orbiting back down keeps the view above it', async ({ open }) => {
-  const p = await open(); await settle(p, 300);
+  const p = await open(); await speedOne(p); await settle(p, 300);
   /* the pivot 20 m beyond the camera: turned rigidly with the view, a climb takes it far under the floor */
   await climbScene(p, [[0, [10, 1.6, 0]]], [['building', [10, 0, 12]]], [10, 10, 30], [10, 1, -20], { duration: 6 }); await settle(p, 400);
   const r = await climbRun(p, Array(600).fill(0), true);
@@ -11232,9 +11242,9 @@ check('follow: after a climb the orbit pivot is not under the floor, so orbiting
   await settle(p, 300);
   const a = await p.evaluate(() => { const S = window.__shotref, i = S.follow.info(), c = document.querySelector('#vp canvas'); return { n: i.n, pitch: i.pitch, h: c.clientHeight }; });
   ok(Math.abs(a.n[0] - r.info.n[0]) <= 1e-6 && Math.abs(a.n[1] - r.info.n[1]) <= 1e-6, 'the view turned once the controls took the pivot: ' + JSON.stringify([r.info.n, a.n]));
-  /* orbit back down by hand, to about 8 degrees (a drag of the whole height turns the view a full circle) */
+  /* orbit back down by hand, to about 8 degrees (0.3 degrees a pixel) */
   const vp = await p.evaluate(() => { const r = document.querySelector('#vp').getBoundingClientRect(); return [r.left + r.width * 0.04, r.top + r.height * 0.08]; });
-  const dy = (a.pitch - 8) / 360 * a.h;
+  const dy = (a.pitch - 8) / 0.3;
   await p.mouse.move(vp[0], vp[1] + dy + 4); await p.mouse.down(); await p.mouse.move(vp[0], vp[1] + 4, { steps: 12 }); await p.mouse.up(); await settle(p, 2500);
   const b = await p.evaluate(() => { const S = window.__shotref; return { pitch: S.follow.info().pitch, pos: S.editCamPos(), tg: S.editTarget() }; });
   ok(b.pitch > 2 && b.pitch < 15, 'setup: the orbit brought the view to ' + b.pitch.toFixed(2) + ' degrees');
@@ -11838,7 +11848,7 @@ check('editor view: the wheel cannot zoom out until the scene is lost, and zoomi
 /* Ali, 2026-11-28: "please make it so zooming with the scroll wheel zooms towards the mouse pointer." The point of the scene under the
    pointer stays under the pointer while the wheel turns, in the editor view (alone and in split view) and in the top view. */
 check('wheel zoom: the point under the pointer stays under it, in and out, in the editor, split and top views', async ({ open }) => {
-  const p = await open(); await settle(p, 400);
+  const p = await open(); await speedOne(p); await settle(p, 400);
   let W = [6, 0, -4]; /* a point on the floor, well away from the middle of the picture */
   ok(await p.evaluate(w => { const S = window.__shotref, xy = S.project(...w); return !S.pickAtScreen(xy[0], xy[1]); }, W), 'setup: an item stands between the view and the floor point');
   const at = () => p.evaluate(w => { const S = window.__shotref, e = S.editCamPos(); return { xy: S.project(...w), eye: e, d: Math.hypot(e[0] - w[0], e[1] - w[1], e[2] - w[2]), zoom: S.topZoom(), r: Math.hypot(...e.map((v, i) => v - S.editCamTarget()[i])) }; }, W);
@@ -11873,7 +11883,7 @@ check('wheel zoom: the point under the pointer stays under it, in and out, in th
 
 /* an item under the pointer is the thing zoomed towards (not the floor behind it), and the far limit still holds with the pointer anywhere */
 check('wheel zoom: an item under the pointer is zoomed towards, and the view still cannot be lost', async ({ open }) => {
-  const p = await open(); await settle(p, 400);
+  const p = await open(); await speedOne(p); await settle(p, 400);
   await p.evaluate(() => { const S = window.__shotref, o = S.addObject('building'); o.base.p = [20, 0, -30]; o.base.r = [0, 0, 0]; S.changed(true, true); S.select(null); S.setView('editor'); S.setEditCam([0, 9, 30], [0, 1, 0]); }); await settle(p, 500);
   const Wp = [20, 12, -25]; /* on the building's near face (10 x 18 x 10 m, centred at x 20, z -30) */
   const at = () => p.evaluate(w => { const S = window.__shotref, e = S.editCamPos(); return { xy: S.project(...w), eye: e, len: Math.hypot(...e), d: Math.hypot(...e.map((v, i) => v - w[i])), r: Math.hypot(...e.map((v, i) => v - S.editCamTarget()[i])) }; }, Wp);
@@ -24777,4 +24787,110 @@ check('seats, second round: on the page: Words changes the seat in one undo step
   await drag(6.5); const s1 = (await st()).split(',').map(Number); ok(Math.abs(s1[0] - 6.5) < 0.2 && Math.abs(s1[0] - s1[1]) < 0.03 && s1.slice(2).join() === s0.split(',').slice(2).join(), 'both moved: ' + s1); await drag(11.5); ok(await st() === s1.join(), 'over getting out: it goes back: ' + await st()); await p.evaluate(() => window.__shotref.undo()); await settle(p, 300); ok(await st() === s0, 'one undo: ' + await st());
   const full = await p.evaluate(() => { const S = window.__shotref, load = JSON.parse(JSON.stringify(S.state)); const w = load.objects.find(o => o.id === 'w'); const mk = (id, x) => ({ ...JSON.parse(JSON.stringify(w)), id, name: id, keys: [], acts: undefined, opts: { body: 'man', pose: 'stand' }, base: { p: [x, 0, 1], r: [0, 0, 0], s: [1, 1, 1] } }); load.objects = [load.objects.find(o => o.id === 'k'), mk('m', 6), mk('a', 1.32), mk('b', -1.32)]; const N = S.normalize({ app: 'ShotRef', version: 2, state: load, assets: {} }); S.state.objects = N.state.objects; S.syncScene(); S.changed(true, true); for (const [i, seat] of [['a', 'driver'], ['b', 'passenger']]) { S.ask.step({ op: 'sit', id: i, on: 'k', t: 2, seat }); S.ask.step({ op: 'pose', id: i, pose: 'stand', t: 9 }); } S.changed(true, true); const d = S.ask.at(['#m', 'getin', '#k', 'seat:driver']); return d && d.done && d.done.steps[0].t; });
   ok(full > 9, 'both seats are free after they get out: ' + full); noErrors(p);
+});
+
+/* ---- moving around in the build view (Ali, 2026-12-25: "it moves too fast or crosses huge distances", and a left-drag on an item moves the item) ---- */
+const navAt = p => p.evaluate(() => { const S = window.__shotref; return { e: S.editCamPos(), t: S.editCamTarget(), objs: JSON.stringify(S.state.objects.map(o => o.base)), sel: S.selected }; });
+const nav3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const navLook = q => { const d = q.t.map((v, i) => v - q.e[i]), l = Math.hypot(...d); return d.map(v => v / l); };
+const navDrag = async (p, at, by, button = 'middle') => { await p.mouse.move(at[0], at[1]); await p.mouse.down({ button }); await p.mouse.move(at[0] + by[0], at[1] + by[1], { steps: 12 }); await p.mouse.up({ button }); await settle(p, 900); };
+/* one person at the middle, nothing else, and the view put where the check wants it */
+const navScene = async (p, eye, tg) => { await p.evaluate(([e, t]) => { const S = window.__shotref; S.state.objects.length = 0; S.addObject('person'); S.state.objects[0].base.p = [0, 0, 0]; S.changed(true, true); S.select(null); S.setView('editor'); S.setEditCam(e, t); }, [eye, tg]); await settle(p, 500); };
+const navXY = (p, w) => p.evaluate(q => window.__shotref.project(...q), w);
+
+const navLen = q => nav3(q.e, q.t);
+/* drags without letting go, and says where the world point w is on screen after the first pixel and at the end, while the button is still held */
+const navHeld = async (p, at, by, button, w) => { await p.mouse.move(at[0], at[1]); await p.mouse.down({ button }); await p.mouse.move(at[0] + 1, at[1]); await p.waitForTimeout(120); const first = await navXY(p, w); await p.mouse.move(at[0] + by[0], at[1] + by[1], { steps: 12 }); await p.waitForTimeout(120); const held = await navXY(p, w); await p.mouse.up({ button }); await settle(p, 900); return { first, held, after: await navXY(p, w) }; };
+
+check('build view: a middle-drag that starts on a person turns the view and leaves them alone; with Shift it slides; in the top view it slides', async ({ open }) => {
+  const p = await open(); await speedOne(p); await settle(p, 300);
+  await navScene(p, [0, 2, 6], [0, 1, 0]);
+  const xy = await navXY(p, [0, 1.1, 0]);
+  ok(await p.evaluate(q => window.__shotref.pickAtScreen(q[0], q[1]) === window.__shotref.state.objects[0].id, xy), 'setup: the press is not on the person');
+  const a = await navAt(p); await navDrag(p, xy, [100, 0]); const b = await navAt(p);
+  const yaw = q => Math.atan2(navLook(q)[0], navLook(q)[2]) * 180 / Math.PI, turned = Math.abs(((yaw(b) - yaw(a)) % 360 + 540) % 360 - 180);
+  ok(Math.abs(turned - 30) < 1.5, 'a 100 px drag turned the view ' + turned.toFixed(1) + ' degrees, want 30');
+  ok(b.objs === a.objs && b.sel === a.sel, 'the person moved or was selected');
+  await p.keyboard.down('Shift'); await navDrag(p, xy, [120, 0]); await p.keyboard.up('Shift'); const c = await navAt(p);
+  ok(nav3(navLook(b), navLook(c)) < 5e-3 /* the last of the turn's glide */ && nav3(b.e, c.e) > 0.3 && Math.abs(navLen(b) - navLen(c)) < 0.01, 'Shift and a middle-drag did not slide the view: ' + JSON.stringify([b, c]));
+  ok(c.objs === a.objs && c.sel === a.sel, 'with Shift the person moved or was selected');
+  /* the plan: the point under the pointer comes along, with and without Shift, alone and in split view */
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400);
+  for (const how of ['top', 'Shift', 'split']) {
+    if (how === 'split') { await p.click('#bSplit'); await settle(p, 500); }
+    const z0 = await p.evaluate(() => window.__shotref.topZoom()), q0 = await navXY(p, [0, 1.1, 0]);
+    if (how === 'Shift') await p.keyboard.down('Shift'); await navDrag(p, q0, [70, 40]); if (how === 'Shift') await p.keyboard.up('Shift');
+    const q1 = await navXY(p, [0, 1.1, 0]);
+    ok(Math.hypot(q1[0] - q0[0] - 70, q1[1] - q0[1] - 40) < 3 && await p.evaluate(() => window.__shotref.topZoom()) === z0, how + ': the plan moved by ' + JSON.stringify([q1[0] - q0[0], q1[1] - q0[1]]) + ' px, the pointer by 70, 40');
+    await navDrag(p, [q0[0] + 70, q0[1] + 40], [-70, -40]);
+  }
+  noErrors(p);
+});
+
+check('build view: turning goes round what is in the middle of the picture, however far off the pivot was left, and the picture does not jump', async ({ open }) => {
+  const p = await open(); await speedOne(p); await settle(p, 300);
+  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return [r.left + r.width * 0.25, r.top + r.height * 0.3]; });
+  for (const [what, tg] of [['far behind', [0, -7, -72]], ['right at the eye', [0, 1.94, 7.4]]]) {
+    await navScene(p, [0, 2, 8], tg); /* the same line of sight, onto the person about 8 m away */
+    const a = await navAt(p), q0 = await navXY(p, [0, 1.1, 0]), m = await navHeld(p, box, [200, 0], 'middle', [0, 1.1, 0]), b = await navAt(p), d = Math.hypot(b.e[0], b.e[2]);
+    ok(Math.hypot(m.first[0] - q0[0], m.first[1] - q0[1]) < 6, what + ': the picture jumped when the drag began: ' + JSON.stringify([q0, m.first]));
+    ok(nav3(navLook(a), navLook(b)) > 0.3, what + ': setup: the view did not turn');
+    ok(d > 7 && d < 9 && nav3(a.e, b.e) > 1.5 && Math.abs(m.after[0] - q0[0]) < 25, what + ': the view did not circle the person 8 m away: now ' + d.toFixed(1) + ' m, on screen ' + JSON.stringify([q0, m.after]));
+  }
+  /* very high up nothing is further than the zoom's own limit: no jump there either */
+  await navScene(p, [0, 150, 250], [0, 120, 150]); const h0 = await navAt(p); await navDrag(p, box, [2, 0]); const h1 = await navAt(p);
+  ok(nav3(h0.e, h1.e) < 8, 'high up a 2 px turn moved the view ' + nav3(h0.e, h1.e).toFixed(0) + ' m');
+  await navDrag(p, box, [50, 0]); const h2 = await navAt(p), arc = nav3(h1.e, h2.e); ok(nav3(navLook(h1), navLook(h2)) > 0.2 && arc > 20 && arc < 400 * 0.36, 'high up a 15 degree turn moved the view ' + arc.toFixed(0) + ' m');
+  /* F on somebody at the side of the picture, then a turn: round them, also with something in front of them */
+  await navScene(p, [3, 3, 8], [4, 1, 0]); await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await p.keyboard.press('f'); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref, e = S.editCamPos(), t = S.editCamTarget(), o = S.addObject('box'); o.base.p = [t[0] + (e[0] - t[0]) * 0.6, Math.max(0, t[1] + (e[1] - t[1]) * 0.6 - 0.5), t[2] + (e[2] - t[2]) * 0.6]; S.changed(true, true); S.select(null); }); await settle(p, 300);
+  const f0 = await navAt(p); await navDrag(p, await navXY(p, [0, 1.1, 0]), [200, 0]); const f1 = await navAt(p);
+  ok(Math.hypot(f0.t[0], f0.t[2]) < 0.3, 'setup: F did not centre on the person: ' + JSON.stringify(f0));
+  ok(nav3(f0.t, f1.t) < 0.02 && Math.abs(navLen(f0) - navLen(f1)) < 0.02 && nav3(f0.e, f1.e) > 0.5, 'after F the turn does not circle the person: ' + JSON.stringify([f0, f1]));
+  noErrors(p);
+});
+
+check('build view: a right-drag keeps the pressed point under the pointer while it moves, and near the horizon neither a drag nor the wheel crosses the set', async ({ open }) => {
+  const p = await open(); await speedOne(p); await settle(p, 300);
+  for (const tg of [[0, -7, -72], [0, 1.94, 7.4]]) {
+    await navScene(p, [0, 2, 8], tg);
+    const w = [2, 0, 1], q0 = await navXY(p, w); ok(!(await p.evaluate(q => window.__shotref.pickAtScreen(q[0], q[1]), q0)), 'setup: an item is in front of the floor point');
+    const m = await navHeld(p, q0, [90, -20], 'right', w);
+    for (const k of ['held', 'after']) ok(Math.hypot(m[k][0] - q0[0] - 90, m[k][1] - q0[1] + 20) < 3, k + ': the floor point moved by ' + JSON.stringify([m[k][0] - q0[0], m[k][1] - q0[1]]) + ' px, the pointer by 90, -20');
+  }
+  /* a slide straight after a turn, while that still glides: no jump */
+  await navScene(p, [0, 2, 8], [0, 1, 0]); const g0 = await navXY(p, [2, 0, 1]);
+  await p.mouse.move(g0[0], g0[1]); await p.mouse.down({ button: 'middle' }); await p.mouse.move(g0[0] + 100, g0[1]); await p.mouse.up({ button: 'middle' });
+  await p.mouse.down({ button: 'right' }); const s0 = await navAt(p); await p.mouse.move(g0[0] + 101, g0[1]); const s1 = await navAt(p); await p.mouse.up({ button: 'right' }); await settle(p, 300);
+  ok(nav3(navLook(s0), navLook(s1)) < 0.2, 'the rest of the turn came at once with the slide: ' + JSON.stringify([navLook(s0), navLook(s1)]));
+  /* slid down to the floor the view stops there and does not tip over */
+  await navScene(p, [0, 1, 10], [0, 0.95, 9.5]); const t0 = await navAt(p); const mid = await navXY(p, [0, 1.1, 0]); await navDrag(p, mid, [0, -150], 'right'); const t1 = await navAt(p);
+  ok(nav3(navLook(t0), navLook(t1)) < 0.01 && t1.e[1] >= 0.099 && t1.e[1] < 0.9, 'a slide down to the floor tipped the view: ' + JSON.stringify([t0, t1]));
+  /* 2 m up, looking level, the pivot left 300 m away; a floor point 250 m away */
+  const F = [30, 0, -240];
+  await navScene(p, [0, 2, 8], [0, 1.9, -292]); const b = await navAt(p); await navDrag(p, await navXY(p, F), [300, 0], 'right'); const c = await navAt(p);
+  ok(nav3(b.e, c.e) > 1 && nav3(b.e, c.e) < 20, 'a 300 px slide moved the view ' + nav3(b.e, c.e).toFixed(1) + ' m');
+  await p.evaluate(() => window.__shotref.setEditCam([0, 2, 8], [0, 1.9, 0])); await settle(p, 500);
+  const far = await navXY(p, F), dF = q => nav3(q.e, F); await p.mouse.move(far[0], far[1]); const steps = []; let q = await navAt(p);
+  for (let i = 0; i < 30; i++) { await p.mouse.wheel(0, -100); await p.waitForTimeout(60); const n = await navAt(p); steps.push(dF(q) - dF(n)); q = n; }
+  await settle(p, 300); const f1 = await navXY(p, F);
+  ok(steps[0] > 1 && Math.max(...steps) < 6, 'a wheel notch towards a point 250 m away moved the view ' + Math.max(...steps).toFixed(1) + ' m');
+  ok(steps[29] > 1.5, 'a run of notches stalls on the way: the last one moved ' + steps[29].toFixed(2) + ' m');
+  ok(Math.hypot(f1[0] - far[0], f1[1] - far[1]) < 4, 'the far point slid away from the pointer: ' + JSON.stringify([far, f1]));
+  /* a click changes nothing about the view, nor does the next move of the pointer */
+  await p.evaluate(() => window.__shotref.setEditCam([0, 2, 8], [0, -7, -72])); await settle(p, 900);
+  const k0 = await navAt(p), at = await navXY(p, [2, 0, 1]); await p.mouse.click(at[0], at[1]); await p.mouse.move(at[0] + 40, at[1]); await settle(p, 300); const k1 = await navAt(p);
+  ok(nav3(k0.e, k1.e) < 0.01 && nav3(k0.t, k1.t) < 0.01, 'a click moved the view or its pivot');
+  noErrors(p);
+});
+
+check('build view: a middle-drag that comes back to where it began does not change the lens focus', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await navScene(p, [0, 2, 6], [0, 1, 0]);
+  const xy = await navXY(p, [0, 1.1, 0]), cam = () => p.evaluate(() => JSON.stringify([window.__shotref.state.camera.dof, window.__shotref.state.camera.base, window.__shotref.state.camera.keys])), a = await cam();
+  await p.mouse.move(xy[0], xy[1]); await p.mouse.down({ button: 'middle' }); await p.mouse.move(xy[0] + 60, xy[1], { steps: 5 }); await p.mouse.move(xy[0], xy[1], { steps: 5 }); await p.mouse.up({ button: 'middle' }); await p.waitForFunction(() => { const e = window.__shotref.editCamPos().join(), same = e === window.__navWas; window.__navWas = e; return same; }, null, { polling: 250, timeout: 15000 }); /* the glide is over, also on a busy computer */
+  ok(await cam() === a, 'the focus changed: ' + await cam());
+  const v0 = await navAt(p); await p.mouse.down({ button: 'middle' }); await p.mouse.move(xy[0] + 3, xy[1]); await p.mouse.up({ button: 'middle' }); await settle(p, 500);
+  ok(nav3(v0.e, (await navAt(p)).e) < 0.01 && await cam() !== a, 'a click with a 3 px shake turned the view, or did not focus: ' + JSON.stringify([v0.e, (await navAt(p)).e]));
+  noErrors(p);
 });

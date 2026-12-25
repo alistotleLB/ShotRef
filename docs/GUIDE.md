@@ -203,6 +203,8 @@ The file `ShotRef.html` doesn't update itself: download the new one from the [Re
 | `Ctrl S` · `Ctrl O` | Save · open |
 | `P` · `Ctrl C` | Save the current frame as PNG · copy it |
 | Right-click | A menu for what is under the pointer |
+| Middle-drag | Turn the build view, even when the pointer is on a person or a thing (with Shift: slide it). In the top view it slides; in the camera view it moves the camera in or out |
+| Right-drag | Slide the view |
 | Middle-click | Focus the lens on it (**Pull focus here** in the right-click menu) |
 
 ## Advanced mode

@@ -4,6 +4,14 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### Moving around in the build view (2026-12-25)
+- Middle-drag turns the build view wherever the pointer is, also on an item that a left-drag would move; Shift and middle-drag slides it. In the top view it slides. It no longer zooms there (the wheel does); in the camera view it still dollies the shot camera.
+- One turn of the wheel no longer jumps across the set when the pointer is on something far away.
+- A right-drag keeps the spot you pressed under the pointer (far-off ground moves less) and stops when you let go. Turning goes round what is in the middle of the picture, or what F centred on. Both used to go by a point that zooming could leave far away.
+- Turning, zooming and flying are much calmer from the start: Orbit speed and Zoom speed begin at 0.40× and Fly speed at 1.5 m/s, in the build and camera views. All three are in Settings, Mouse and keys, and the first two now go down to 0.10×.
+- The same mouse movement turns the build view by the same amount at any window size; with the timeline open it used to turn further.
+- Fix: in split view a drag in the top view moved the plan only part of the way. Fix: a middle-drag that ended where it began changed the lens focus.
+
 ### The steering wheel is on the left, or on the right, and you choose the seat (2026-12-25)
 - Steering wheels are on the left now, in every car, the truck and the bus, and the bus door is on the right. They were on the right since November. Under Kind, Steering puts the wheel of one vehicle on the right: its driver, passenger and bus door change sides with it. A change of kind keeps the side, and the assistant can set it (`wheel`).
 - Get in... asks which seat, beside the times: Driver's seat or Passenger seat. Not chosen, the first one in drives (on a bus, a passenger seat). Somebody in the driver's seat holds the wheel. Right-click on a vehicle offers both seats, and so does the Words list.

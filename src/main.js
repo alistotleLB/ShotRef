@@ -115,7 +115,9 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * lastNow                        time of the previous animation frame: frame
  * follow                         the editor and top views following the shot camera in play: its speeds, grip, pull ramp, settle clock, the playhead it last saw, the starting distance (depth0), the fetch-back latch (behind), the view's pose and the edit counter as following last left it (pose), the half sizes the speeds are in (half), the climb (climbTo, aimTo, tiltVel, tiltEase, the sight check's job and clock), the jump debt (pay), the camera's place at the last step (lastCam) and the lap's starting framing (v0, v0Pending): followTick, followPlayStart, followStep, followSlide, followClimb, followWork, followJump, followTakeV0, followReset, followDrop, climbReset; depth0, v0 and pay also focusSel, resetEditorCam, frameEditorView, the wheel listener (and frame() for depth0)
  * needsRender...wasExporting     render on demand: requestRender, pokeRender, frame
+ * pivotKept                      the build view's turning centre put on purpose: keepPivot (F, Reset view, a new scene, Look from the shot camera)
  * wheelAim, wheelLast            the wheel zooming towards the pointer: the point aimed at for the turn being handled, and the last one (kept while the pointer stays put): zoomAim, zoomToAim, the two wheel listeners in wire
+ * navPress                       the press that may become a drag of the editor view (its distance is set on the first move): the canvas pointer listeners in wire, holdView
  * moveAmt                        one-click move strength: propsCamera
  * peekRT, peekBuf, peekImg,      the hover preview's offscreen target, read-back pixels, example scene and pose stage (built once):
  *   peekDemo, peekPose           peekDraw, demoScene, posePeekStage (its open/src/arg/source state live in the const `peek`: peekShow, peekHide, peekTick; sources: PEEK_SRC)
@@ -188,14 +190,14 @@ const PREF_DEFAULTS = {
   newDuration: 5, newFps: 24, newAspect: '16:9', newSize: 1920, walkSpeed: 1.4, autoSit: true, ground: true,
   videoQuality: 'high', dateStamp: false, quality: 'high', layout: 'single', liveShadows: true, pipDefault: true,
   showLabels: true, showArrows: true, get showHints() { return (+getPref('launchCount', 1) || 1) <= HINT_LAUNCHES; }, showSun: true, selBar: true, camPoints: true,
-  orbitSpeed: 1, zoomSpeed: 1, flySpeed: 2, snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
+  orbitSpeed: 0.4, zoomSpeed: 0.4, flySpeed: 1.5, /* (the three speeds: Ali's own settings, 2026-12-25) */ snapStep: 0.25, rotSnap: 15, autosave: true, recentOn: true, keepRecent: 12,
   followCam: true, aiModel: AI_DEFAULT_MODEL, aiEffort: 'adaptive', experimental: false, askBox: true, rightTab: 'words',
 };
 const PREF_LISTS = {
   newDuration: [5, 8, 10, 15], newFps: [24, 25, 30, 50, 60], newSize: [1280, 1920, 2560, 3840], videoQuality: ['standard', 'high', 'max'],
   quality: ['low', 'balanced', 'high'], layout: ['single', 'split'], rightTab: ['words', 'settings'], aiModel: AI_MODELS.map(m => m.id), aiEffort: ['medium', 'adaptive', 'high', 'xhigh'], snapStep: [0.1, 0.25, 0.5, 1], rotSnap: [5, 15, 45, 90], keepRecent: [5, 12, 25, 50],
 };
-const PREF_RANGES = { walkSpeed: [0.6, 2.5], orbitSpeed: [0.3, 2.5], zoomSpeed: [0.3, 2.5], flySpeed: [0.5, 10] };
+const PREF_RANGES = { walkSpeed: [0.6, 2.5], orbitSpeed: [0.1, 2.5], zoomSpeed: [0.1, 2.5], flySpeed: [0.5, 10] };
 function pref(k) {
   const d = PREF_DEFAULTS[k], v = getPref(k, d);
   if (typeof v !== typeof d) return d;
@@ -1247,6 +1249,7 @@ const edCam = new THREE.PerspectiveCamera(50, 1, 0.05, 3000);
 edCam.position.set(7, 5, 10);
 const edControls = new OrbitControls(edCam, canvas);
 edControls.target.set(0, 1, 0); edControls.enableDamping = true; edControls.dampingFactor = 0.12;
+edControls.mouseButtons.MIDDLE = THREE.MOUSE.ROTATE; /* a middle-drag turns the view wherever the pointer is, also on an item a left-drag would move (Shift: slides it); the wheel zooms (Ali, 2026-12-25) */
 edControls.maxDistance = 400; /* the wheel stops while the 600 m floor still fills the picture: further out the scene shrinks to a dot, and past the far plane it is gone, so zooming back in showed nothing for many turns */
 
 const shotCam = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 2000);
@@ -1257,7 +1260,9 @@ const topCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 600);
 topCam.up.set(0, 0, -1); topCam.position.set(0, 120, 0); topCam.lookAt(0, 0, 0);
 const topControls = new OrbitControls(topCam, canvas);
 topControls.enableRotate = false; topControls.screenSpacePanning = true; topControls.enabled = false;
-topControls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+topControls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+/* in split view the plan has only part of the canvas the controls measure by: without this a slide covers half the way */
+{ const left = topControls._panLeft; topControls._panLeft = function (d, m) { const R = viewRects(canvas.clientWidth, canvas.clientHeight); left.call(this, R.work && R.work.w > 0 ? d * canvas.clientWidth / R.work.w : d, m); }; }
 topControls.minZoom = 0.12; topControls.maxZoom = 15;
 let topInit = false;
 const TOP_HALF = 5.5; /* the top view shows this many metres up from the middle at zoom 1 (draw and the follow maths) */
@@ -1339,7 +1344,7 @@ function applyPrefs() {
   const sh = pref('liveShadows');
   if (renderer.shadowMap.enabled !== sh) { renderer.shadowMap.enabled = sh; scene.traverse(o => { if (o.material) for (const m of arr(o.material)) m.needsUpdate = true; }); } /* exports always render with shadows */
   const o = pref('orbitSpeed'), z = pref('zoomSpeed');
-  edControls.rotateSpeed = o; edControls.zoomSpeed = z; topControls.zoomSpeed = z; camControls.rotateSpeed = 0.6 * o; camControls.zoomSpeed = 0.6 * z;
+  edControls.rotateSpeed = o; edControls.zoomSpeed = topControls.zoomSpeed = 0.75 * z; /* a notch covers about 4% of the way at Zoom speed 1 (Ali, 2026-12-25: a bit slower) */ camControls.rotateSpeed = 0.6 * o; camControls.zoomSpeed = 0.6 * z;
   updateGizmo(); requestRender();
 }
 
@@ -5066,7 +5071,7 @@ function frame(now) {
   followTick(dt, played);
   fly(dt);
   let moving = false;
-  if (view === 'editor') { keepAboveFloor(); moving = edControls.update(); keepAboveFloor(true); } /* true while damping still moves the view */
+  if (view === 'editor') { keepAboveFloor(true); keepAboveFloor(); moving = edControls.update(); keepAboveFloor(true); } /* true while damping still moves the view */
   if (follow.wheel) { follow.wheel = false; follow.depth0 = null; follow.v0 = null; } /* a wheel turn has landed: the new distance is measured on the next step */
   if (view === 'top') moving = topControls.update();
   askFilm(now);
@@ -6924,14 +6929,15 @@ function tickUI() {
       : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + (getObj(selected) ? ' · Shift-drag: move it' : ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly' + (vpEl.clientWidth * (splitOn() ? 0.5 : 1) >= 680 ? ' · Middle-click: focus' : ''))); /* the focus tip only where the line has room (Help and the menu say it too) */ /* an item picked in the picture: how to move it */ /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
     const more = askBoxOn() && vpEl.clientWidth < 600 ? '' : ' · Right-click: more'; /* the box sends this line to the top, beside the view buttons: less room there */
-    const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : 'Drag: orbit · Right-drag: pan · Scroll: zoom';
+    const roomy = vpEl.clientWidth * (splitOn() ? 0.5 : 1) >= 740, mid = roomy ? ' · Middle-drag: ' + (view === 'top' ? 'pan' : 'orbit') : ''; /* over an item a left-drag moves it: this is the way to turn the view there */
+    const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : (roomy ? 'Drag the floor or middle-drag' : 'Drag') + ': orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || pathMode ? pathMode ? pathMode.ask ? 'Click the floor · <kbd>Esc</kbd>: cancel' : 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
       : askBoxOn() && ask.ui.asks() ? 'Click: pick · Drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: stop' /* the box asks who or what */
       : isMulti() ? 'Drag: move all · Orange ring: turn'
       : selected === 'export' ? 'Choose what to export on the right'
       : selected === 'sun' ? 'Drag the sun to turn the light'
       : selected && selected !== 'camera' && selected !== 'target'
-        ? (liftGrp.visible ? 'Drag to move · Ring: turn · Arrow: raise' : 'Drag to move · Orange ring: turn' + more)
+        ? (liftGrp.visible ? 'Drag to move · Ring: turn · Arrow: raise' + mid : 'Drag to move · Orange ring: turn' + mid + more)
         : selected === 'camera' ? (view === 'top' ? 'Drag to move · Dot: aim' + more : 'Drag to move · Arrow: raise · Dot: aim')
         : selected ? 'Drag the dot to aim the camera' + more
           : nav);
@@ -7336,10 +7342,15 @@ function rayFromEvent(e) {
 }
 /* ---- the wheel zooms towards what is under the pointer (editor and top views). The orbit controls zoom about their pivot; around their
    wheel listener we note the point aimed at (zoomAim, before) and slide the view and its pivot together so that point is under the pointer
-   again (zoomToAim, after). Each turn then closes a share of the distance to that point, whatever the pivot's distance. ---- */
+   again (zoomToAim, after). Each turn then closes a share of the distance to that point, whatever the pivot's distance; far away the share
+   gets smaller (zoomReach), so one notch never jumps across the set. ---- */
 let wheelAim = null, wheelLast = null; /* wheelLast: the point last aimed at, kept while the pointer stays put, so a run of turns costs one raycast */
 const ZOOM_AIM_FAR = 400; /* an item or a floor point further than this is not aimed at: the turn then works at the pivot's distance along the pointer's ray */
 const ZOOM_EYE_FAR = 1200; /* zooming towards the pointer never takes the view further than this from the middle of the stage */
+const ZOOM_REACH = 30, ZOOM_REACH_H = 6; /* up to this far (metres, or this many times the eye's height, the larger) a wheel notch covers its full share of the distance */
+const zoomLimit = () => Math.max(ZOOM_REACH, ZOOM_REACH_H * Math.abs(edCam.position.y));
+const zoomReach = d => { const lim = zoomLimit(); return d > lim ? Math.sqrt(lim * d) : d; }; /* further away it grows slower: 300 m from low down counts as 95 m */
+const ZOOM_SKY_NEAR = 10; /* pointing at the sky, a notch works at the pivot's distance, but never as if it were nearer than this */
 const ZOOM_OUT_NEAR = 2; /* zooming out from something nearer than this works as if it were this far along the pointer's ray: backing off a wall a hand's width away is not a crawl */
 function zoomAim(e) {
   if (view === 'editor') edCam.updateMatrixWorld(); /* an earlier turn in this same frame has moved the view */
@@ -7351,12 +7362,11 @@ function zoomAim(e) {
   /* the same spot in a run of turns, and the view is where the last turn left it: that point is still under the pointer */
   if (L && now - L.t < 400 && Math.abs(L.x - e.clientX) <= 2 && Math.abs(L.y - e.clientY) <= 2 && L.eye.distanceToSquared(eye) < 1e-12) P = L.P.clone();
   else {
-    const hit = rc.intersectObjects([...views.values()].filter(v => v.group.visible).map(v => v.group), true)[0];
-    if (hit && hit.distance <= ZOOM_AIM_FAR) P = hit.point.clone();
-    if (!P) { const g = planeHit(rc, 0); if (g && g.distanceTo(eye) <= ZOOM_AIM_FAR) P = g; }
-    if (!P) P = rc.ray.at(r0, new THREE.Vector3());
+    const hit = navHit(rc); if (hit && hit.P.distanceTo(eye) <= ZOOM_AIM_FAR) P = hit.P;
+    if (!P) P = rc.ray.at(Math.max(r0, ZOOM_SKY_NEAR), new THREE.Vector3());
   }
-  wheelLast = { t: now, x: e.clientX, y: e.clientY, P: P.clone(), eye };
+  wheelLast = { t: now, x: e.clientX, y: e.clientY, P: P.clone(), eye }; /* the real point: how much of the way counts is worked out for every turn */
+  { const v = P.clone().sub(eye), dist = v.length(), reach = zoomReach(dist); if (reach < dist) P = eye.clone().addScaledVector(v, reach / dist); } /* nearer on the same ray: it stays under the pointer all the same */
   return { eye, O, r0, P };
 }
 function zoomToAim(a) {
@@ -7381,6 +7391,46 @@ function zoomToAim(a) {
   if (r1 < 0.5) { const look = edControls.target.clone().sub(edCam.position).normalize(); edControls.target.copy(edCam.position).addScaledVector(look, 0.5); } /* the pivot never closes to nothing (the picture is the same) */
   edCam.updateMatrixWorld(); requestRender();
   if (wheelLast) wheelLast.eye = edCam.position.clone();
+}
+/* ---- a drag in the editor view works at the distance of what is on the screen, not of the pivot, which zooming leaves behind far away or
+   right at the eye (Ali, 2026-12-25: "it moves too fast or crosses huge distances"). holdView runs once a press on the view starts to move.
+   A slide keeps the pressed point under the pointer (panSpeed, no glide), as far away as zoomReach's full share goes; beyond that it moves
+   less than the pointer. A turn goes round what is in the middle of the picture (the pivot slides along the line of sight, so the picture
+   does not change), at most TURN_REACH away on bare floor, unless the pivot was put somewhere on purpose (F, Reset view, Look from the shot camera). ---- */
+let navPress = null; /* the press that may become a drag of the editor view: {id, clientX, clientY, turns, middle} */
+let pivotKept = edControls.target.clone(); /* where the pivot was put on purpose: it holds until a slide, a zoom or following moves it */
+const keepPivot = () => { pivotKept = edControls.target.clone(); };
+const TURN_REACH = 15, TURN_REACH_H = 4; /* metres, or this many times the eye's height, the larger */
+const TURN_DEG = 0.3; /* degrees a turn makes for each pixel at Orbit speed 1, whatever the size of the picture */
+/* the meshes the live view shows: the scene's own items, or what a preview from the box has in their place; no hidden parts */
+function navMeshes() {
+  const L = ask.cur, gone = L && new Set(L.gone), l = [], put = ob => { for (const c of ob.children) if (c.visible) add(c); }, add = ob => { if (!(ob.isMesh && ob.material && ob.material.visible === false)) l.push(ob); put(ob); };
+  for (const [id, v] of views) if (v.group.visible && !(L && (gone.has(id) || L.views.has(id)))) add(v.group);
+  if (L) { const off = new Set(L.state.objects.filter(o => o.visible === false).map(o => o.id)); for (const [id, v] of L.views) if (!off.has(id)) add(v.group); }
+  return l;
+}
+/* the first thing on the ray in the build view's picture, an item or the floor: { P, item }; null: only sky */
+function navHit(rc) {
+  const g = planeHit(rc, 0), near = rc.near, far = rc.far; let hit;
+  rc.near = edCam.near; rc.far = g ? g.distanceTo(rc.ray.origin) : Infinity; try { hit = rc.intersectObjects(navMeshes(), false)[0]; } finally { rc.near = near; rc.far = far; }
+  return hit ? { P: hit.point.clone(), item: true } : g ? { P: g, item: false } : null;
+}
+function holdView(h) {
+  if (view !== 'editor' || camPane() || !edControls.enabled) return;
+  edCam.updateMatrixWorld();
+  const eye = edCam.position.clone(), look = edControls.target.clone().sub(eye), r = look.length(); if (!(r > 1e-6)) return;
+  look.divideScalar(r);
+  const rc = rayFromEvent(h); if (!rc) return;
+  if (h.turns) {
+    if (edControls.target.distanceToSquared(pivotKept) < 1e-6) return;
+    rc.ray.set(eye, look); const at = navHit(rc), lim = at && at.item ? zoomLimit() : Math.max(TURN_REACH, TURN_REACH_H * Math.abs(eye.y)); /* an item may be further off than bare floor */
+    edControls.target.copy(eye).addScaledVector(look, clamp(at ? at.P.distanceTo(eye) : r, at ? 0.1 : 1, Math.min(edControls.maxDistance, lim)));
+    keepAboveFloor(); /* the lowest angle depends on the pivot */
+  } else {
+    const at = navHit(rc), d = at ? at.P.sub(eye).dot(look) : Math.max(r, 1);
+    edControls._sphericalDelta.set(0, 0, 0); /* what is left of a turn's glide ends here: without damping it would come all at once */
+    edControls.panSpeed = clamp(d, 0.05, zoomLimit()) / r; edControls.enableDamping = false;
+  }
 }
 function planeHit(rc, y = 0) { const pt = new THREE.Vector3(); return rc.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), pt) ? pt : null; }
 function pickAt(rc, noRing = false) {
@@ -8377,7 +8427,7 @@ function setView(v) {
 function editorViewToCam() {
   const p = new THREE.Vector3().fromArray(camState.p), tg = new THREE.Vector3().fromArray(camState.tg);
   if (p.distanceTo(tg) < 0.05) tg.copy(p).add(new THREE.Vector3(0, 0, -1).applyEuler(shotCam.rotation)); /* no aim to speak of: look the way the camera faces */
-  edCam.position.copy(p); edCam.up.set(0, 1, 0); edControls.target.copy(tg); edControls.update();
+  edCam.position.copy(p); edCam.up.set(0, 1, 0); edControls.target.copy(tg); keepAboveFloor(); edControls.update(); keepPivot();
   follow.depth0 = null; follow.v0 = null; followDrop(); requestRender();
   toast('The build view now looks from the shot camera');
 }
@@ -8480,7 +8530,7 @@ function focusSel() {
   else if (selected && views.get(selected)) { const bb = new THREE.Box3().setFromObject(views.get(selected).group); const sph = bb.getBoundingSphere(new THREE.Sphere()); c = sph.center; rad = Math.max(0.6, sph.radius); }
   if (!c) return;
   const dir = edCam.position.clone().sub(edControls.target).normalize();
-  edControls.target.copy(c); edCam.position.copy(c).addScaledVector(dir, rad * 3.2);
+  edControls.target.copy(c); edCam.position.copy(c).addScaledVector(dir, rad * 3.2); keepPivot();
   follow.depth0 = null; follow.v0 = null; followDrop(); /* the user chose a new view: the keep-up measures its distance afresh, and a jump owed and the starting framing are dropped */
 }
 /* Everything there is to start from, in the Start window and (all but Blocking practice and the empty stage) in the "What do you want to do?" box:
@@ -8887,6 +8937,7 @@ function seedScene() {
 /* the editor view never goes below the floor: orbiting stops at EYE_MIN above it, and a pan or zoom that would take it lower
    lifts the view (after: the camera has moved this frame) */
 const EYE_MIN = 0.1;
+/* (called before every edControls.update(), or a new view is held to the lowest angle of the old one) */
 function keepAboveFloor(after = false) {
   if (!after) { const r = edCam.position.distanceTo(edControls.target); edControls.maxPolarAngle = r > 1e-6 ? Math.acos(clamp((EYE_MIN - edControls.target.y) / r, -1, 1)) : Math.PI; return; }
   const lo = EYE_MIN - edCam.position.y;
@@ -8894,7 +8945,7 @@ function keepAboveFloor(after = false) {
 }
 /* Reset view (Home, the view toolbar): the editor and top views go back to the default angle a scene opens with (frameEditorView) */
 function resetView() { if (view === 'camera' && !splitOn()) return; frameEditorView(); requestRender(); }
-function resetEditorCam() { edCam.position.set(7, 5, 10); edControls.target.set(0, 1, 0); follow.depth0 = null; follow.v0 = null; followDrop(); /* a new view: the keep-up measures its distance afresh, and a jump owed is dropped */ }
+function resetEditorCam() { edCam.position.set(7, 5, 10); edControls.target.set(0, 1, 0); keepPivot(); follow.depth0 = null; follow.v0 = null; followDrop(); /* a new view: the keep-up measures its distance afresh, and a jump owed is dropped */ }
 /* A scene that was just swapped in (a starter set, Open, Recent projects, a dropped file) or restored at boot is framed on the next
    drawn frame, when the view has its size: never on undo, redo or a take or shot switch. */
 let edFramePending = true;
@@ -8963,7 +9014,7 @@ function frameEditorView() {
   for (const up of [15, 25, 40]) { if (eye || late()) break; const s = M.clone().addScaledVector(back, 8); s.y += up; const e = fitFrom(s); if (clear(e)) eye = e; }
   if (!eye) fitFrom(startAt0()); /* nothing clear from anywhere (or out of time): the plain start, pulled back to fit */
   frameStats.ms = performance.now() - t0; frameStats.clear = !!eye;
-  edControls.target.copy(M); edControls.update(); follow.depth0 = null; follow.v0 = null; followDrop();
+  edControls.target.copy(M); keepAboveFloor(); edControls.update(); keepPivot(); follow.depth0 = null; follow.v0 = null; followDrop();
   topInit = true; topControls.target.set(M.x, 0, M.z); topCam.position.set(M.x, 120, M.z); topCam.zoom = 1; topCam.updateProjectionMatrix();
   updateSunGizmo(); requestRender();
   return M.toArray();
@@ -12147,8 +12198,8 @@ function setViewPage() {
 function setKeysPage() {
   return [
     sec('Speed',
-      prefRange('orbitSpeed', 'Orbit speed', { min: 0.3, max: 2.5, step: 0.05, fmt: v => (+v).toFixed(2) + '×' }),
-      prefRange('zoomSpeed', 'Zoom speed', { min: 0.3, max: 2.5, step: 0.05, fmt: v => (+v).toFixed(2) + '×' }),
+      prefRange('orbitSpeed', 'Orbit speed', { min: 0.1, max: 2.5, step: 0.05, fmt: v => (+v).toFixed(2) + '×' }),
+      prefRange('zoomSpeed', 'Zoom speed', { min: 0.1, max: 2.5, step: 0.05, fmt: v => (+v).toFixed(2) + '×' }),
       prefRange('flySpeed', 'Fly speed', { min: 0.5, max: 10, step: 0.1, fmt: v => (+v).toFixed(1) + ' m/s' }),
       h('p', { class: 'note' }, 'Shift while flying is 3× faster.')),
     sec('Snap',
@@ -14548,7 +14599,7 @@ function askPreview(m, opt = {}) {
   if (!L) { if (out && out.longer) out.lines = askLines(); return out; } /* (no time for it: the strip shows what fills the shot) */
   Object.assign(L, { key, sig, out, hover: !!opt.hover, at: T, seen: T, ran: playing }); ask.cur = L; if (ask.over) ask.calm = 1;
   if (L.set && viewRects(vpEl.clientWidth, vpEl.clientHeight).work) { /* the build views stand where they will stand when it opens; a Cancel brings the old view back */
-    const E = [edCam.position, edControls.target, topCam.position, topControls.target], at = E.map(v => v.clone()), zoom = topCam.zoom; L.unframe = () => { E.forEach((v, i) => v.copy(at[i])); topCam.zoom = zoom; topCam.updateProjectionMatrix(); edCam.lookAt(edControls.target); follow.depth0 = null; follow.v0 = null; followDrop(); };
+    const E = [edCam.position, edControls.target, topCam.position, topControls.target], at = E.map(v => v.clone()), zoom = topCam.zoom, kept = pivotKept; L.unframe = () => { E.forEach((v, i) => v.copy(at[i])); pivotKept = kept; topCam.zoom = zoom; topCam.updateProjectionMatrix(); edCam.lookAt(edControls.target); follow.depth0 = null; follow.v0 = null; followDrop(); };
     askWith(L, 0, frameEditorView);
   }
   for (const id of L.ids) {
@@ -15548,6 +15599,17 @@ function wire() {
     gizmo.enabled = false;
     try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
   }, { capture: true });
+  /* a press the handler above left to the orbit controls: the first move sets the drag's distance (a click changes nothing) */
+  canvas.addEventListener('pointerdown', e => {
+    const mod = e.shiftKey || e.ctrlKey || e.metaKey; /* it swaps turning and sliding in the orbit controls */
+    edControls.panSpeed = 1; edControls.enableDamping = true; edControls.rotateSpeed = pref('orbitSpeed') * TURN_DEG * canvas.clientHeight / 360;
+    topControls.mouseButtons.MIDDLE = mod ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN; /* the plan can't turn: a middle-drag slides it, with Shift too */
+    navPress = e.isPrimary ? { id: e.pointerId, clientX: e.clientX, clientY: e.clientY, turns: (e.button === 2) === mod, middle: e.button === 1 } : null; /* a second finger: a pinch, as the controls have it */
+  }, { capture: true });
+  canvas.addEventListener('pointermove', e => { const h = navPress; if (!h || e.pointerId !== h.id || (e.clientX === h.clientX && e.clientY === h.clientY)) return;
+    if (h.middle && e.buttons && Math.hypot(e.clientX - h.clientX, e.clientY - h.clientY) <= 4) { e.stopImmediatePropagation(); return; } /* still a click, which focuses the lens: the view (or the shot camera) stays put */
+    navPress = null; if (e.buttons && !dragActive) holdView(h); }, { capture: true });
+  for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, () => { navPress = null; }, true);
   canvas.addEventListener('pointermove', e => { if (aiming && pdown && Math.hypot(e.clientX - pdown.x, e.clientY - pdown.y) > 4) aiming.far = true; }); /* out and back is a drag as well */
   canvas.addEventListener('pointermove', cutLabelTip); canvas.addEventListener('pointerleave', () => askAimHover(null));
   canvas.addEventListener('pointermove', e => {
@@ -15747,11 +15809,12 @@ function wire() {
     setPane(paneOf(e));
     if (pathMode) finishPath();
   });
-  /* a middle click (press and release in place; a middle drag still dollies) focuses the lens on what is under it. It selects
+  /* a middle click (press and release in place; a middle drag turns the build view, and dollies in the camera view) focuses the lens on what is under it. It selects
      nothing, so the panel stays where it is (Ali, 2026-12-16: a double-click's first click opened the item's panel) */
   let mdown = null;
   canvas.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }); /* no browser auto-scroll cursor */
   canvas.addEventListener('pointerdown', e => { mdown = e.button === 1 ? { x: e.clientX, y: e.clientY } : null; });
+  canvas.addEventListener('pointermove', e => { if (mdown && Math.hypot(e.clientX - mdown.x, e.clientY - mdown.y) > 4) mdown = null; }); /* out and back is a drag as well */
   canvas.addEventListener('pointerup', e => {
     if (e.button !== 1 || !mdown) return;
     const moved = Math.hypot(e.clientX - mdown.x, e.clientY - mdown.y) > 4; mdown = null;
@@ -16095,7 +16158,7 @@ async function boot() {
     tpls: { save: saveMyTemplate, rename: renameMyTemplate, drop: dropMyTemplate, add: addTemplateFile, file: id => tplFileText(myTpl(MY + id)), read: readMyTemplates, list: () => myTpls.map(({ text, ...t }) => ({ ...t, size: text.length })), aside: () => asideAssets.size,
       clip: async (id, n) => { const c = clipFor(MY + id); for (let i = 0; i < 400 && c.frames.length < Math.min(n, c.n) && !c.bad; i++) { clipDraw(c, 20); await sleep(10); } return { frames: c.frames.map(f => f.toDataURL()), n: c.n, bad: !!c.bad }; }, dropClips },
     clips: () => ({ playing: clipPlay && clipPlay.kind, shown: clipPlay ? clipPlay.shown : -1, kept: [...starterClips].map(([k, c]) => [k, c.frames.length, c.n]), canvas: document.querySelectorAll('#startGrid canvas.clip').length, sceneKids: scene.children.length }),
-    frameEditorView, frameStats, newShot, switchShot, deleteShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
+    frameEditorView, frameStats, newShot, switchShot, deleteShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); keepAboveFloor(); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
     editCamPos: () => edCam.position.toArray(), editCamTarget: () => edControls.target.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
     handles: () => {
       const hex = m => '#' + m.material.color.getHexString(), kind = m => m.geometry === ckGeo ? 'arrow' : 'dot';

@@ -89,7 +89,7 @@ export const TOUR_COPY = {
     },
     'b-picture': {
       title: 'The picture',
-      text: 'Drag to orbit, right-drag to pan and scroll to zoom. Right-click anything for its menu.',
+      text: 'Drag to orbit, right-drag to pan and scroll to zoom. In the build view, a middle-drag orbits even over a person or a prop. Right-click anything for its menu.',
     },
     'b-view': {
       title: 'Three ways to look',
