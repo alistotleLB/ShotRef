@@ -2336,7 +2336,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       } else if (u.pathname.startsWith('/v1.1/model/')) {
         const id = decodeURIComponent(u.pathname.split('/').pop());
         if (id === 'goneModel1') { res.writeHead(404); res.end('{}'); return; }
-        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(model(id, id.includes('CC0'))));
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ...model(id, id.includes('CC0')), ...(id.startsWith('dog') ? { Title: 'Dog', Category: 'Animals', Animated: true } : {}) }));
       } else if (/^\/static\/\w+\.webp$/.test(u.pathname)) { res.writeHead(200, { 'Content-Type': 'image/webp' }); res.end(Buffer.from('RIFFfakewebp')); }
       else if (/^\/static\/\w+\.glb$/.test(u.pathname)) setTimeout(() => { res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Content-Length': GLB.length }); res.end(GLB); }, opts.glbDelay || 0);
       else { res.writeHead(404); res.end('no'); }
@@ -2683,6 +2683,15 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.evaluate(() => window.__shotref.ai.finish(true));
       const left = await page.evaluate(() => Object.values(window.__shotref.assets).filter(a => a.kind === 'model').map(a => a.source && a.source.id));
       ok(p3.ok && had === 2 && left.join() === 'chairCC0a', 'an unused download stays after the answer: ' + JSON.stringify([p3.text, had, left]));
+      /* a pick shows the model from two sides, says it moves in one piece, and a downloaded animal faces where it goes; a chair doesn't */
+      const dog = await run('find_model', { pick: 'dogCC0aa', height: 0.6 }), pic = (dog.content || []).find(b => b.type === 'image');
+      ok(dog.ok && pic && pic.source.media_type === 'image/jpeg' && Buffer.from(pic.source.data, 'base64').readUInt16BE(0) === 0xffd8 && /one piece/.test(dog.text) && /front 90/.test(dog.text), 'the pick shows which end is its front: ' + dog.text);
+      if (pic) { fs.mkdirSync(path.join(__dirname, '..', 'dist'), { recursive: true }); fs.writeFileSync(path.join(__dirname, '..', 'dist', 'pick-views.jpg'), Buffer.from(pic.source.data, 'base64')); }
+      await run('add_items', { items: [{ type: 'custom', model_id: 'pp:dogCC0aa', name: 'Rex', x: 0, z: 4 }] });
+      const go = (id, z) => run('set_path', { id, points: [{ t: 0, x: 0, z }, { t: 2, x: 6, z }] }), g1 = await go('Rex', 4), g2 = await go(objs[0].name, 0);
+      const turned = await page.evaluate(names => names.map(n => !!window.__shotref.state.objects.find(o => o.name === n).opts.faceTravel), ['Rex', objs[0].name]);
+      ok(g1.ok && g2.ok && turned[0] && !turned[1] && /face_travel true if/.test(g2.text), 'the dog faces where it goes, the chair keeps its turn: ' + JSON.stringify([turned, g1.text, g2.text]));
+      await run('remove_items', { ids: ['Rex'] }); await page.evaluate(() => window.__shotref.ai.finish(true));
       const n = glbs(), p2 = await run('find_model', { pick: 'chairCC0a' });
       ok(p2.ok && /in this project already/.test(p2.text) && glbs() === n, 'the same model again needs no second download: ' + p2.text);
       ok(/Poly Pizza model pp:chairCC0a/.test(await page.evaluate(() => window.__shotref.ai.sceneText())), 'the scene text names it, so the assistant can add more');

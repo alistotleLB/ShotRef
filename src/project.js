@@ -43,7 +43,7 @@ const lens = (v, d) => clampN(v, LENS_MIN, LENS_MAX, d);
 const goodAsset = a => isObj(a) && typeof a.b64 === 'string' && a.b64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(a.b64);
 /* where a downloaded model came from (Find a model): only its known fields, each a plain string, number or true/false; anything else goes,
    so a hand-edited file with an odd title can't stop the project opening */
-const SOURCE_KEYS = ['site', 'id', 'title', 'creator', 'licence', 'free', 'credit', 'page', 'height'];
+const SOURCE_KEYS = ['site', 'id', 'title', 'creator', 'licence', 'free', 'credit', 'page', 'height', 'cat'];
 function cleanAsset(a) {
   if (!('source' in a)) return a;
   const out = { ...a }, s = a.source;
@@ -184,6 +184,7 @@ export function normalizeProject(raw, defaults = {}) {
     for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
     if ('kind' in op && (typeof op.kind !== 'string' || !op.kind)) delete op.kind; /* a vehicle's kind (coupe, suv, bus, truck): one this build doesn't know is kept, and drawn as its type's plain kind */
     if ('wheel' in op && (op.wheel !== 'right' || (o.type !== 'car' && o.type !== 'van'))) delete op.wheel; /* a vehicle's steering wheel on the right; none: on the left */
+    if ('front' in op) { const f = o.type === 'model' && typeof op.front === 'number' && Number.isFinite(op.front) ? Math.round(((op.front % 360) + 360) % 360) % 360 : 0; if (f) op.front = f; else delete op.front; } /* an imported model whose own front isn't +Z: the way it faces in its file, in degrees */
     if ('evenPace' in op && op.evenPace !== true) delete op.evenPace; /* a steady pace on a drawn walk path: kept only when exactly true */
     if ('paint' in op) { /* an imported model's part colours: { part key ('m:' or 't:' + material name + ':' + its own colour): '#rrggbb' } (src/paint.js) */
       const out = {};

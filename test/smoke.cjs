@@ -16439,7 +16439,7 @@ check('AI prompt and tools: the standing instructions cover looking good and mat
   for (const f of ['clouds', 'cloud_look', 'time_of_day', 'sun_from']) ok(sc[f] && sys.includes(f), 'set_scene has no ' + f);
   ok(JSON.stringify(sc.clouds.enum) === '["clear","few","scattered","mostly","overcast"]' && JSON.stringify(sc.cloud_look.enum) === '["fluffy","wispy","flat","storm"]', 'cloud words: ' + JSON.stringify([sc.clouds, sc.cloud_look]));
   ok(/which way they face/.test(tool('look_through_camera').description) && /eyelines/.test(tool('look_through_camera').description) && /nose first/.test(tool('set_path').description), 'tool descriptions do not say what the looks now measure');
-  ok(sys.length < 17000, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 18500, /* (17000 until the rules for movements ShotRef can't show, 2026-12-25) */ 'the prompt grew to ' + sys.length + ' characters');
   noErrors(p);
 });
 
@@ -18306,7 +18306,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     await ag.ask('hello');
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
-  ok(sys.length < 17000, 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 18500, /* (17000 until the rules for movements ShotRef can't show, 2026-12-25) */ 'the prompt grew to ' + sys.length + ' characters');
   ok(/carry, walkcarry \(moving\)/.test(sys) && /walk\+<pose> or run\+<pose>/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
@@ -21278,7 +21278,7 @@ check('assistant: find_model on the web page says to use make_model, and changes
   const r = await p.evaluate(async () => { const S = window.__shotref, before = S.ai.sceneText(); const x = await Promise.resolve(S.ai.run('find_model', { search: 'horse' })); return { x, same: before === S.ai.sceneText() }; });
   ok(!r.x.ok && /desktop app/.test(r.x.text) && /make_model/.test(r.x.text) && r.same, 'it points to make_model: ' + JSON.stringify(r));
   const t = await p.evaluate(() => { const S = window.__shotref; return S.ai.run('add_items', { items: [{ type: 'custom', model_id: 'pp:abcd1234' }] }); });
-  ok(!t.ok && /find_model/.test(t.text), 'a pp: id it never downloaded is refused: ' + t.text);
+  ok(!t.ok && !/find_model/.test(t.text) && /make_model/.test(t.text), 'a pp: id it never downloaded is refused, in words that fit the web page: ' + t.text);
   noErrors(p);
 });
 check('connector: only find_model is marked as reaching outside this computer (openWorld)', async ({ open }) => {
@@ -24893,4 +24893,118 @@ check('build view: a middle-drag that comes back to where it began does not chan
   const v0 = await navAt(p); await p.mouse.down({ button: 'middle' }); await p.mouse.move(xy[0] + 3, xy[1]); await p.mouse.up({ button: 'middle' }); await settle(p, 500);
   ok(nav3(v0.e, (await navAt(p)).e) < 0.01 && await cam() !== a, 'a click with a 3 px shake turned the view, or did not focus: ' + JSON.stringify([v0.e, (await navAt(p)).e]));
   noErrors(p);
+});
+
+/* ---- movements ShotRef can't show: motion words in the prompt, a model's front, facing the way it goes (2026-12-25) ---- */
+const CAT = [{ shape: 'box', size: [0.12, 0.16, 0.4], position: [0, 0.2, 0], color: '#d08030' }, { shape: 'sphere', size: [0.12, 0.12, 0.12], position: [0, 0.32, 0.24], color: '#d08030' }];
+/* a cat after a dog, left to right in front of a still camera, as the assistant builds it; give: extra fields for both */
+const chase = (p, words = true) => p.evaluate(([CAT, words]) => {
+  const S = window.__shotref; S.loadStarter('empty'); const A = S.ai, out = {}, id = t => /model_id (\w+)/.exec(t)[1];
+  const cat = id(A.run('make_model', { name: 'Cat', category: 'Nature', parts: CAT }).text), dog = id(A.run('make_model', { name: 'Dog', category: 'Nature', parts: CAT }).text);
+  A.run('add_items', { items: [{ type: 'custom', model_id: cat, x: -5, z: 0 }, { type: 'custom', model_id: dog, x: -3, z: 0, scale: 2 }] });
+  const name = k => S.state.objects.find(o => o.name.startsWith(k));
+  A.run('change_items', { items: [{ id: name('Cat').id, name: 'Cat', ...(words ? { motion_words: 'Gallops flat out, ears back.' } : {}) }, { id: name('Dog').id, name: 'Dog', ...(words ? { motion_words: 'running with its tongue out' } : {}) }] });
+  A.run('set_camera', { position: [0, 1.5, 9], aim: [0, 0.4, 0], lens: 24 });
+  out.path = A.run('set_path', { paths: [{ id: name('Cat').id, face_travel: true, speed: 3, points: [{ t: 0, x: -5, z: 0 }, { x: 3, z: 0 }] }, { id: name('Dog').id, speed: 3, points: [{ t: 0, x: -3, z: 0 }, { x: 5, z: 0 }] }] });
+  A.finish(true); out.cat = name('Cat').id; out.dog = name('Dog').id; out.scene = A.sceneText(); return out;
+}, [CAT, words]);
+/* the way an item is drawn facing at t, in whole degrees */
+const facing = (p, id, t) => p.evaluate(([id, t]) => { const S = window.__shotref; return Math.round(((S.shownObj(id, t).r[1] % 360) + 360) % 360); }, [id, t]);
+
+check('motion words: a movement ShotRef can\'t show goes into the prompt with who and which way, only for who the shot shows, and into the still\'s', async ({ open }) => {
+  const p = await open(), r = await chase(p), w = await words(p);
+  ok(r.path.ok, 'the paths: ' + r.path.text);
+  ok(w.includes('The cat gallops flat out, ears back, from ') && w.includes('The dog is running with its tongue out, from '), 'who does what, and which way: ' + w);
+  ok(w.includes('something moving stiffly') && !/In the scene:[^.]*\b(cat|dog)\b/.test(w), 'the clip\'s limit is said, and they are not props as well: ' + w);
+  ok(r.scene.includes('motion words "Gallops flat out, ears back."'), 'the assistant reads them back: ' + r.scene);
+  const still = await p.evaluate(() => { const S = window.__shotref; S.setT(1); S.still.set(true); const t = S.ai.run('get_prompt', {}).text; S.still.set(false); return t; });
+  ok(/The cat gallops flat out, ears back, (in|on|at) /.test(still.split('at the playhead:')[1]) && !/moving stiffly/.test(still.split('at the playhead:')[1] || 'moving stiffly'), 'the still\'s prompt has them, with a place and no word about a clip: ' + still);
+  await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).visible = false; S.changed(true, true); }, r.cat);
+  ok(!(await words(p)).includes('gallops'), 'a hidden cat still gallops in the prompt');
+  await p.evaluate(id => { const S = window.__shotref; const o = S.state.objects.find(o => o.id === id); o.visible = true; o.base.p = [0, 0, 60]; o.keys = []; S.changed(true, true); }, r.cat);
+  ok(!(await words(p)).includes('gallops'), 'a cat behind the camera still gallops in the prompt');
+  const gone = await p.evaluate(id => { const S = window.__shotref, x = S.ai.run('change_items', { items: [{ id, motion_words: '' }] }); S.ai.finish(true); return [x.ok, 'real' in S.state.objects.find(o => o.id === id)]; }, r.dog);
+  ok(gone[0] && !gone[1] && !(await words(p)).includes('stiffly'), '"" takes them away, and the line about stiff things with them: ' + JSON.stringify(gone));
+  const p2 = await open(); await chase(p2, false); ok(!/stiffly|gallop/.test(await words(p2)), 'without motion words the prompt says nothing new');
+  noErrors(p);
+});
+check('motion words: a person\'s and a car\'s follow their own sentence; two alike are told apart; bad ones are refused and markup stays text', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p);
+  const r = await p.evaluate(ids => { const S = window.__shotref, A = S.ai, run = (id, w) => A.run('change_items', { items: [{ id, motion_words: w }] });
+    const out = [run(ids.a, 'climbs <img src=x onerror="window.__x=1"> a ladder'), run(ids.b, 'x'.repeat(161)), run(ids.b, 5)]; A.finish(true); S.select(ids.a); return out.map(x => [x.ok, x.text]); }, ids);
+  const w = await words(p); await settle(p, 300);
+  ok(r[0][0] && !r[1][0] && /160/.test(r[1][1]) && !r[2][0], 'too long, or no text, is refused: ' + JSON.stringify(r));
+  ok(w.includes('A man in a blue top climbs <img') && !/blue top[^.]*stands/.test(w) && !await p.evaluate(() => window.__x), 'the words take the place of "stands", as text: ' + w);
+  const cars = await p.evaluate(ids => { const S = window.__shotref; for (const id of [ids.a, ids.b, ids.t]) S.state.objects.find(o => o.id === id).visible = false;
+    for (const [n, x, d] of [['Car 1', -2.5, 'flips over'], ['Car 2', 2.5, 'skids!']]) { const o = S.addObject('car'); o.name = n; o.color = '#2050c0'; o.base.p = [x, 0, -4]; o.keys = []; o.real = { does: d }; } S.changed(true, true); return S.promptText(); }, ids);
+  ok(/car flips over, in the left/.test(cars) && /car skids, in the right/.test(cars) && !/parked/.test(cars), 'two alike are told apart by where they are, and neither is parked: ' + cars);
+  noErrors(p);
+});
+check('motion words: a quick crossing in a long shot and a face-only shot keep theirs', async ({ open }) => {
+  const p = await open(), r = await chase(p);
+  const go = f => p.evaluate(([r, f]) => { const S = window.__shotref, get = id => S.state.objects.find(o => o.id === id), c = S.state.camera; get(r.cat).visible = false; const d = get(r.dog); c.keys = []; c.mount = null; c.lookAtId = null; S.state.settings.duration = 24;
+    if (f === 'quick') { d.keys = [[0.4, -4], [1.4, 4]].map(([t, x]) => ({ ...JSON.parse(JSON.stringify(d.keys[0])), t, p: [x, 0, 0] })); c.base = { ...c.base, p: [0, 0.8, 4], tg: [0, 0.5, 0], f: 50 }; }
+    S.changed(true, true); return S.promptText(); }, [r, f]);
+  const quick = await go('quick'); ok(quick.includes('The dog is running with its tongue out, from the left of frame to the right of frame'), 'a moment in a 24-second shot: ' + quick);
+  const p2 = await open(), ids = await lookScene(p2);
+  const face = await p2.evaluate(ids => { const S = window.__shotref, c = S.state.camera, a = S.state.objects.find(o => o.id === ids.a); a.real = { does: 'sings an aria' }; c.base = { ...c.base, p: [-1.2, 1.62, 1.2], tg: [-1.2, 1.62, 0], f: 100 }; S.changed(true, true); S.still.set(true); const st = S.ai.run('get_prompt', {}).text; S.still.set(false); return [S.promptText(), st]; }, ids);
+  ok(/sings an aria/.test(face[0]) && /sings an aria/.test(face[1].split('at the playhead:')[1]), 'only his face is in frame: ' + JSON.stringify(face)); noErrors(p); noErrors(p2);
+});
+check('motion words: "What it does" in the panel shows for a model, writes the prompt, undoes in one step and is saved; a prop has no such box', async ({ open }) => {
+  const p = await open(), r = await chase(p, false); await lookPanel(p, r.cat);
+  await p.fill('[data-role=does]', 'Flaps its wings'); await p.keyboard.press('Tab'); await settle(p, 300);
+  ok((await words(p)).includes('The cat flaps its wings, from '), 'typed by hand: ' + await words(p));
+  const back = await p.evaluate(async id => { const S = window.__shotref, n = S.normalize(JSON.parse(await S.projectText())); return (n.state || n).objects.find(o => o.id === id).real; }, r.cat);
+  ok(back && back.does === 'Flaps its wings', 'it is in the file: ' + JSON.stringify(back));
+  await undoKey(p); ok(!(await words(p)).includes('flaps'), 'one Undo takes it away');
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.addObject('table').id); }); await settle(p, 300);
+  ok(await p.locator('[data-role=does]').count() === 0, 'a table asks what it does');
+  noErrors(p);
+});
+check('set_path: a made animal faces where it goes with face_travel, a door keeps its turn and the answer says so, a made vehicle drives nose first, given turns win', async ({ open }) => {
+  const p = await open(), r = await chase(p);
+  ok(await facing(p, r.cat, 1) === 90 && await facing(p, r.dog, 1) === 0, 'the cat faces +X, the dog (not asked) keeps its turn: ' + [await facing(p, r.cat, 1), await facing(p, r.dog, 1)]);
+  ok(/face_travel true if it should/.test(r.path.text), 'and the answer says how to turn it: ' + r.path.text);
+  const v = await p.evaluate(CAT => { const S = window.__shotref, A = S.ai, id = /model_id (\w+)/.exec(A.run('make_model', { name: 'Boat', category: 'Vehicles', parts: CAT }).text)[1];
+    A.run('add_items', { items: [{ type: 'custom', model_id: id, name: 'Boat', x: 0, z: 0 }, { type: 'custom', model_id: id, name: 'Raft', x: 0, z: 2 }] });
+    const a = A.run('set_path', { id: 'Boat', speed: 12, points: [{ t: 0, x: 0, z: 0 }, { x: 20, z: 0 }] }), b = A.run('set_path', { id: 'Raft', points: [{ t: 0, x: 0, z: 2, turn: 45 }, { t: 2, x: 9, z: 2, turn: 45 }] }), c = A.run('set_path', { id: 'Boat', face_travel: 'yes', points: [{ t: 0, x: 0, z: 0 }] });
+    A.finish(true); const g = n => S.state.objects.find(o => o.name === n); return { a: a.text, bad: c.ok, boat: g('Boat').id, raft: g('Raft').id, end: g('Boat').keys[1].t }; }, CAT);
+  ok(await facing(p, v.boat, 1) === 90 && await facing(p, v.raft, 1) === 45 && !v.bad, 'the boat goes nose first, the raft keeps the turns given: ' + JSON.stringify(v));
+  ok(Math.abs(v.end - 20 / 12) < 0.06, 'and 12 m/s is not cut to a person\'s 8: ' + JSON.stringify(v));
+  noErrors(p);
+});
+check('a model\'s front: turned in its item, kept in the file, cleaned on open, and Turn it 90 degrees steps through the four sides', async ({ open, fixtures }) => {
+  const p = await open(), b64 = fs.readFileSync(path.join(fixtures, 'hatchback.glb')).toString('base64');
+  const id = await p.evaluate(async b64 => { const S = window.__shotref; S.loadStarter('empty'); S.assets.hb = { kind: 'model', name: 'h.glb', b64, mime: 'model/gltf-binary' }; const o = S.addObject('model', { asset: 'hb' }); for (let i = 0; i < 80 && !S.modelParsed('hb'); i++) await new Promise(r => setTimeout(r, 50)); await new Promise(r => setTimeout(r, 200)); S.changed(true, true); return o.id; }, b64);
+  const size = () => p.evaluate(id => { const S = window.__shotref; S.syncScene(); return S.sizeOf(id); }, id), dims = s => (Array.isArray(s) ? s : [s.x, s.y, s.z]);
+  const a = dims(await size()); ok(Math.abs(a[0] - a[2]) > 0.2, 'the sample car is longer than it is wide: ' + a);
+  const x = await p.evaluate(id => { const S = window.__shotref, r = S.ai.run('change_items', { items: [{ id, front: 90 }] }), t = S.ai.sceneText(); S.ai.finish(true); return [r.ok, r.text, /front 90/.test(t)]; }, id), b = dims(await size());
+  ok(x[0] && x[2] && Math.abs(a[0] - b[2]) < 0.01 && Math.abs(a[2] - b[0]) < 0.01, 'front 90 turns it a quarter in its place: ' + JSON.stringify([x, a, b]));
+  const mids = f => p.evaluate(([id, f]) => { const S = window.__shotref, o = S.state.objects.find(o => o.id === id); o.opts.front = f; S.changed(true, true); return S.drawnParts(id).map(b => [(b[0] + b[3]) / 2 - o.base.p[0], (b[2] + b[5]) / 2 - o.base.p[2]]); }, [id, f]);
+  const m0 = await mids(0), m1 = await mids(90), far = m0.map((m, i) => [Math.hypot(...m), i]).sort((a, b) => b[0] - a[0])[0]; /* the part furthest off centre: what pointed to +X must point to +Z */
+  ok(far[0] > 0.1 && Math.hypot(m1[far[1]][1] - m0[far[1]][0], m1[far[1]][0] + m0[far[1]][1]) < 0.02, 'the way it turns: +X in the file becomes the front, +Z: ' + JSON.stringify([m0[far[1]], m1[far[1]]]));
+  const kept = await p.evaluate(id => { const S = window.__shotref, one = f => { const st = JSON.parse(JSON.stringify(S.state)); st.objects.find(o => o.id === id).opts.front = f; const n = S.normalize(JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: S.assets }))); return (n.state || n).objects.find(o => o.id === id).opts.front; }; return [one(90), one(-90), one(360), one('x')]; }, id);
+  ok(JSON.stringify(kept) === JSON.stringify([90, 270, null, null]), 'in the file, cleaned: ' + JSON.stringify(kept));
+  await p.evaluate(id => { const S = window.__shotref; S.setPref('askTab', 'settings'); S.select(id); }, id); await settle(p, 300);
+  if (!await p.isVisible('[data-role=turn-front]')) { await p.evaluate(() => { const b = document.querySelector('[data-role=turn-front]'), s = b && b.closest('.sec'); if (s) s.querySelector('button, h3, .sech').click(); }); await settle(p, 200); }
+  const at = () => p.evaluate(id => window.__shotref.state.objects.find(o => o.id === id).opts.front, id), seen = [];
+  for (let i = 0; i < 4; i++) { await p.evaluate(() => document.querySelector('[data-role=turn-front]') && document.querySelector('[data-role=turn-front]').click()); await settle(p, 200); seen.push(await at() || 0); }
+  ok(seen.slice(0, 3).join() === '180,270,0', 'the button steps round: ' + seen);
+  await p.evaluate(id => { const S = window.__shotref; S.state.objects.find(o => o.id === id).opts.front = 300; S.changed(true, true); }, id); await settle(p, 200); await p.evaluate(() => document.querySelector('[data-role=turn-front]').click()); ok(!await at(), 'and from an odd angle it finds a side again: ' + await at());
+  const person = await p.evaluate(() => { const S = window.__shotref; const o = S.addObject('person'); const r = S.ai.run('change_items', { items: [{ id: o.id, front: 90 }] }); S.ai.finish(true); return [r.ok, r.text]; });
+  ok(!person[0] && /models only/.test(person[1]), 'a person has no front to set: ' + person[1]);
+  noErrors(p);
+});
+check('a model turned while it is still loading keeps its painted parts', async ({ open, fixtures }) => {
+  const p = await open(), b64 = fs.readFileSync(path.join(fixtures, 'hatchback.glb')).toString('base64');
+  const r = await p.evaluate(async b64 => { const S = window.__shotref, nap = ms => new Promise(r => setTimeout(r, ms)); S.loadStarter('empty'); S.assets.one = { kind: 'model', name: 'h.glb', b64, mime: 'model/gltf-binary' }; const a = S.addObject('model', { asset: 'one' }); S.changed(true, true);
+    for (let i = 0; i < 100 && !(S.modelParsed('one') && S.paint.parts(a.id)); i++) await nap(50); const key = S.paint.parts(a.id)[0].key;
+    S.assets.two = { ...S.assets.one }; const b = S.addObject('model', { asset: 'two' }); b.opts.paint = { [key]: '#00ff00' }; S.changed(true, true); S.syncScene(); b.opts.front = 90; S.changed(true, true); S.syncScene();
+    for (let i = 0; i < 100 && !S.modelParsed('two'); i++) await nap(50); await nap(500); return S.paint.view(b.id); }, b64);
+  ok(r.length > 1 && r.some(m => !m.own && (m.hex === '#00ff00' || m.painted)), 'the colour is on the real model: ' + JSON.stringify(r)); noErrors(p);
+});
+check('assistant: its instructions say what ShotRef can\'t move and what to do then; on the web they never name find_model', async ({ open }) => {
+  const p = await open(), s = await p.evaluate(() => window.__shotref.ai.system());
+  ok(/When ShotRef can't show a movement/.test(s) && /motion_words/.test(s) && /before you build/.test(s), 'the rules are in: ' + s.slice(0, 200));
+  ok(!/find_model/.test(s), 'the web page\'s assistant hears of find_model');
 });

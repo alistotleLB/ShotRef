@@ -4,6 +4,14 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### When the assistant is asked for a movement ShotRef doesn't have (2026-12-25)
+- The assistant knows what ShotRef can't move (an animal's legs, wings, a downloaded model's own animation). It says so in a line before it builds, builds the path, speed and camera anyway, and writes the missing movement into the video prompt.
+- What it does: a line under Real look for any 3D or custom model ("gallops with its ears back"). The prompt says it with who it is and which way it goes. The assistant writes it too (`motion_words`), also for people and vehicles; it shows there whenever it is set.
+- Downloaded animals and vehicles, and custom models made as vehicles, face the way they go on a path from the assistant (`face_travel` on `set_path`). Anything else keeps its turn, and the answer says how to change that.
+- A model whose front points the wrong way can be turned for good: Turn it 90° under Move & face, or `front` from the assistant, which now sees each downloaded model from two sides.
+- Paths of animals and things may go up to 30 m/s (they stopped at a person's 8).
+- The prompt calls a 3D model by its name, not "the 3d model".
+
 ### Moving around in the build view (2026-12-25)
 - Middle-drag turns the build view wherever the pointer is, also on an item that a left-drag would move; Shift and middle-drag slides it. In the top view it slides. It no longer zooms there (the wheel does); in the camera view it still dollies the shot camera.
 - One turn of the wheel no longer jumps across the set when the pointer is on something far away.

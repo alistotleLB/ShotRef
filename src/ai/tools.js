@@ -11,7 +11,8 @@ const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', prop
   side: { type: 'string', description: 'With to: which side of that item, as next_to takes it (front, back, left, right, the diagonals, screen-left, screen-right, nearer, farther).' },
   gap: { type: 'number', description: 'With to: clear metres from its edge (default 0.3).' }, offset: { type: 'number', description: 'With to and side: metres along that side.' } } } };
 const PATH_AVOID = { type: 'boolean', description: 'Route each leg round the items that stay still (furniture, parked cars, people standing), adding corner points. Default true for people, false for vehicles and other items.' };
-const PATH_SPEED = { type: 'number', description: 'Metres a second: one steady speed, and ShotRef works out every time from the distances (a walk 1.4, a stroll 0.8, a run 3 to 6, a car 8 to 14, a chase up to 30). Give t on the first point only.' };
+const PATH_FACE = { type: 'boolean', description: 'true: it turns to face where its path goes, whatever turn its points have (people and vehicles do by themselves; give it for an animal). false: it keeps its turn (a sliding door, a box on a belt, walking backwards).' };
+const PATH_SPEED = { type: 'number', description: 'Metres a second: one steady speed, and ShotRef works out every time from the distances (a walk 1.4, a stroll 0.8, a run 3 to 6, a car 8 to 14, a chase up to 30; a cat or dog trots at 2 to 3 and runs at 6 to 9, a horse gallops at 12 to 15). Give t on the first point only.' };
 
 /* the fields an item can be given when it is added or changed */
 const ITEM_FIELDS = {
@@ -35,6 +36,8 @@ const ITEM_FIELDS = {
   convertible: { type: 'boolean', description: 'Cars only: open top (the same as kind convertible).' },
   police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof (kind police is the police car).' },
   light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },
+  front: { type: 'number', description: '3D model items (downloaded or imported) only, when one goes sideways or backwards: the way its head or nose points in its own file (find_model\'s picture), in degrees: 0 towards +Z (the usual), 90 +X, 180 -Z, 270 -X. ShotRef turns it so that end is its front. Always measured on the file, not on how it stands now.' },
+  motion_words: { type: 'string', description: 'A movement ShotRef cannot show, for the AI-video prompt: the words after its name, in the present tense ("gallops flat out, ears back", "flaps its wings slowly", "climbs the ladder"), at most 160 characters. ShotRef adds who it is and which way it goes. The picture does not change. "" takes it away.' },
   length: { type: 'number', description: 'Roads only: length in metres (4 to 400, new roads are 20). One long road instead of several placed end to end; it grows from its middle, both ways.' },
 };
 
@@ -159,7 +162,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Vehicles and bikes drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse); a bike\'s rider rides along. Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid }, one per person or item, all in one call.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Vehicles and bikes drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse); a bike\'s rider rides along. An animal or anything else with a front needs face_travel true. Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid, face_travel }, one per person or item, all in one call.',
     input_schema: {
       type: 'object',
       properties: {
@@ -167,8 +170,8 @@ export const AI_TOOLS = [
         points: PATH_POINTS,
         pose: { type: 'string', description: 'People only: the pose while moving, usually walk or run.' },
         even_pace: { type: 'boolean', description: 'People only: one steady speed between points (default true).' },
-        speed: PATH_SPEED, avoid: PATH_AVOID,
-        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' }, speed: PATH_SPEED, avoid: PATH_AVOID }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
+        speed: PATH_SPEED, avoid: PATH_AVOID, face_travel: PATH_FACE,
+        paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' }, speed: PATH_SPEED, avoid: PATH_AVOID, face_travel: PATH_FACE }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
       },
     },
   },
@@ -209,7 +212,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'find_model',
-    description: 'Free 3D models from Poly Pizza (desktop app only), for a real thing the catalogue lacks: an animal, a horse, a helicopter, a boat, a statue, a piano. First search (a word or two in English, optional category): you get up to 8 models with their ids. Then pick one by id: ShotRef downloads it into the project (no item yet) and answers with model_id "pp:<id>"; add it with add_items type "custom" and that model_id, as often as needed. Give height (its real height in metres: a horse 1.6, a helicopter 3.5) with pick. Search only for what the scene needs, at most a few searches and picks per answer. If it says it cannot search, or nothing fits, make the model with make_model.',
+    description: 'Free 3D models from Poly Pizza (desktop app only), for a real thing the catalogue lacks: an animal, a horse, a helicopter, a boat, a statue, a piano. First search (a word or two in English, optional category): you get up to 8 models with their ids. Then pick one by id: ShotRef downloads it into the project (no item yet) and answers with model_id "pp:<id>"; add it with add_items type "custom" and that model_id, as often as needed. Give height (its real height in metres: a horse 1.6, a dog 0.6, a cat 0.3, a helicopter 3.5) with pick; the answer has a picture that shows which end is its front. No model\'s own animation plays: it moves in one piece. Search only for what the scene needs, at most a few searches and picks per answer. If it says it cannot search, or nothing fits, make the model with make_model.',
     input_schema: {
       type: 'object',
       properties: {
@@ -350,5 +353,5 @@ export const AI_TOOL_NAMES = AI_TOOLS.map(t => t.name);
 
 /* the tools as this copy of ShotRef can carry them out: without Find a model (web, claude.ai) the model never hears of find_model,
    rather than calling it and being refused. With it, the list is AI_TOOLS itself */
-const PP_WORDS = ' (or find_model\'s pp:...)';
-export const toolsFor = ({ models }) => (models ? AI_TOOLS : JSON.parse(JSON.stringify(AI_TOOLS.filter(t => t.name !== 'find_model')).split(PP_WORDS).join('')));
+const PP_WORDS = ' (or find_model\'s pp:...)', PP_PIC = ' (find_model\'s picture)';
+export const toolsFor = ({ models }) => (models ? AI_TOOLS : JSON.parse(JSON.stringify(AI_TOOLS.filter(t => t.name !== 'find_model')).split(PP_WORDS).join('').split(PP_PIC).join('')));
