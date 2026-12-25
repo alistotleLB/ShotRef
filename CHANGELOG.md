@@ -4,6 +4,13 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### A cat, a dog and a horse that move (2026-12-25)
+- Three built-in animals in the Add panel, under Animals: smooth clay figures that stand, sit, walk and run. A horse lies down where the others sit, and gallops where they run.
+- Give one a path and its legs follow its real speed: a walk, a trot, then a run or gallop. Paws stay where they land, and it stands when it stops. With Sit picked, it sits before it sets off and after it arrives. With no path, Walk and Run move on the spot.
+- Walk and Run in the panel set the path to that animal's own pace, as far as the shot's length allows.
+- The "What do you want to do?" box, the Words list, the assistant and the video prompt all know them: "A tan dog enters from the left at about 0.5 s, running…". The assistant uses the built-in ones instead of a downloaded model for a cat, dog or horse.
+- Other animals are still downloaded or custom models: they glide along in one piece, with their movement written into the prompt. Riding a horse isn't there yet.
+
 ### When the assistant is asked for a movement ShotRef doesn't have (2026-12-25)
 - The assistant knows what ShotRef can't move (an animal's legs, wings, a downloaded model's own animation). It says so in a line before it builds, builds the path, speed and camera anyway, and writes the missing movement into the video prompt.
 - What it does: a line under Real look for any 3D or custom model ("gallops with its ears back"). The prompt says it with who it is and which way it goes. The assistant writes it too (`motion_words`), also for people and vehicles; it shows there whenever it is set.

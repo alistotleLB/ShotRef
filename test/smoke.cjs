@@ -2195,15 +2195,15 @@ check('step bar: 1 Build, 2 Frame, 3 Export, with keys 1 2 3', async ({ open }) 
   ok(await p.evaluate(() => window.__shotref.view) === v, 'typing 1 2 3 in the name field changed the step');
 }, { serial: true });
 
-check('left panel: Add and Scene tabs with a count, remembered; the four groups before Shapes; fewer shapes until More shapes, in both modes', async ({ open }) => {
-  const p = await open();
+check('left panel: Add and Scene tabs with a count, remembered; its groups before Shapes; fewer shapes until More shapes, in both modes', async ({ open }) => {
+  const p = await open(); await p.waitForFunction(() => document.querySelector('#sceneCnt').textContent, null, { timeout: 5000 }); /* (written with the first drawn frame) */
   const vis = sel => p.evaluate(s => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0; }, sel);
   ok(await vis('#addArea') && !(await vis('#outliner')), 'Add tab should show first');
   ok(await p.evaluate(() => document.querySelector('#sceneCnt').textContent) === '3', 'scene count is ' + await p.evaluate(() => document.querySelector('#sceneCnt').textContent));
   const cats = await p.evaluate(() => [...document.querySelectorAll('#addArea .addcat')].map(e => e.textContent));
-  ok(cats.join() === 'Furniture,City,Buildings,Nature,Shapes,Import', 'the groups: ' + cats.join());
+  ok(cats.join() === 'Animals,Furniture,City,Buildings,Nature,Shapes,Import', 'the groups: ' + cats.join());
   const inside = await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('#addArea .addcat')].map(e => [e.textContent, [...e.nextElementSibling.querySelectorAll('button')].map(b => b.textContent.trim()).join()])));
-  ok(inside.Furniture === 'Table,Chair,Sofa,Bed' && inside.City === 'Vehicle,Bike,Road,Street lamp,Traffic light' && inside.Buildings === 'House,Building' && inside.Nature === 'Tree,Cactus,Rock', 'what is in each group: ' + JSON.stringify(inside));
+  ok(inside.Animals === 'Cat,Dog,Horse' && inside.Furniture === 'Table,Chair,Sofa,Bed' && inside.City === 'Vehicle,Bike,Road,Street lamp,Traffic light' && inside.Buildings === 'House,Building' && inside.Nature === 'Tree,Cactus,Rock', 'what is in each group: ' + JSON.stringify(inside));
   const shapes = () => p.evaluate(() => { const c = [...document.querySelectorAll('#addArea .addcat')].find(e => e.textContent === 'Shapes'); return [...c.nextElementSibling.querySelectorAll('button')].map(b => b.textContent.trim()); });
   const s1 = await shapes();
   ok(s1.length === 6 && s1.includes('More shapes') && !s1.includes('Sphere'), 'Simple shapes: ' + s1.join());
@@ -15947,7 +15947,7 @@ check('AI engine: bad input gets a plain answer the model can act on, and locked
     return { res, n: S.state.objects.length, n0, h: S.history.at, h0, locked: o.base.p, pwned: !!window.__pwned };
   });
   for (const k of ['type', 'far', 'nokit', 'who', 'locked', 'lockedDel', 'late', 'pose', 'seatless', 'parts', 'cam', 'tool']) ok(!r.res[k].ok && r.res[k].text.length > 10, k + ' should fail with a message: ' + JSON.stringify(r.res[k]));
-  ok(/dragon/.test(r.res.type.text) && /person, box/.test(r.res.type.text), 'unknown type should list the types: ' + r.res.type.text);
+  ok(/dragon/.test(r.res.type.text) && /person, animal, box/.test(r.res.type.text), 'unknown type should list the types: ' + r.res.type.text);
   ok(/locked/.test(r.res.locked.text) && r.locked[0] !== 5, 'a locked item moved: ' + JSON.stringify(r));
   ok(r.res.script.ok && r.n === r.n0 + 1 && r.h === r.h0 + 1, 'only the good box should be added, as one step: ' + JSON.stringify(r));
   await settle(p, 300);
@@ -16439,7 +16439,7 @@ check('AI prompt and tools: the standing instructions cover looking good and mat
   for (const f of ['clouds', 'cloud_look', 'time_of_day', 'sun_from']) ok(sc[f] && sys.includes(f), 'set_scene has no ' + f);
   ok(JSON.stringify(sc.clouds.enum) === '["clear","few","scattered","mostly","overcast"]' && JSON.stringify(sc.cloud_look.enum) === '["fluffy","wispy","flat","storm"]', 'cloud words: ' + JSON.stringify([sc.clouds, sc.cloud_look]));
   ok(/which way they face/.test(tool('look_through_camera').description) && /eyelines/.test(tool('look_through_camera').description) && /nose first/.test(tool('set_path').description), 'tool descriptions do not say what the looks now measure');
-  ok(sys.length < 18500, /* (17000 until the rules for movements ShotRef can't show, 2026-12-25) */ 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 19200, /* (17000 until the rules for movements ShotRef can't show and for its animals, 2026-12-25) */ 'the prompt grew to ' + sys.length + ' characters');
   noErrors(p);
 });
 
@@ -18306,7 +18306,7 @@ check('Carry and Walk carrying: forearms level in front at tray height, the walk
     await ag.ask('hello');
     return typeof req.system === 'string' ? req.system : JSON.stringify(req.system);
   });
-  ok(sys.length < 18500, /* (17000 until the rules for movements ShotRef can't show, 2026-12-25) */ 'the prompt grew to ' + sys.length + ' characters');
+  ok(sys.length < 19200, /* (17000 until the rules for movements ShotRef can't show and for its animals, 2026-12-25) */ 'the prompt grew to ' + sys.length + ' characters');
   ok(/carry, walkcarry \(moving\)/.test(sys) && /walk\+<pose> or run\+<pose>/.test(sys) && /in pose carry or walkcarry: hands 0.35 m ahead/.test(sys), 'the assistant is not told about Carry: ' + JSON.stringify([(sys.match(/Poses: [^\n]*/) || [''])[0], sys.indexOf('walkcarry'), sys.indexOf('The catalogue')]));
   noErrors(p);
 });
@@ -25007,4 +25007,155 @@ check('assistant: its instructions say what ShotRef can\'t move and what to do t
   const p = await open(), s = await p.evaluate(() => window.__shotref.ai.system());
   ok(/When ShotRef can't show a movement/.test(s) && /motion_words/.test(s) && /before you build/.test(s), 'the rules are in: ' + s.slice(0, 200));
   ok(!/find_model/.test(s), 'the web page\'s assistant hears of find_model');
+});
+
+/* ---- the built-in animals: a cat, a dog and a horse (src/animals.js) (2026-12-25) ---- */
+const animalEq = (a, b, what) => { const A = JSON.stringify(a), B = JSON.stringify(b); if (A !== B) throw new Error(what + ': ' + A + ', not ' + B); };
+const eq0 = bad => animalEq(bad, [], 'the tools');
+/* items by the assistant's own tools, then an edit: { name: item } */
+const beasts = (p, items, paths) => p.evaluate(([items, paths]) => {
+  const S = window.__shotref, bad = []; S.loadStarter('empty');
+  for (const [n, a] of [['set_scene', { duration: 6 }], ['add_items', { items }], ...(paths ? [['set_path', { paths }]] : [])]) { const r = S.ai.run(n, a); if (!r.ok) bad.push(n + ': ' + r.text); }
+  S.ai.finish(true); S.changed(true, true); return { bad, ids: Object.fromEntries(S.state.objects.map(o => [o.name, o.id])) };
+}, [items, paths || null]);
+
+check('animals: each body is whole, the same on both sides, on the floor, and every pose is finite', async () => {
+  const A = await import('../src/animals.js');
+  for (const k of Object.keys(A.SPECS)) {
+    const G = A.animalGeometry(k), n = G.pos.length / 3, S = A.specOf(k); let lo = 1e9, hi = -1e9, left = 0, right = 0;
+    for (let i = 0; i < n; i++) { for (let j = 0; j < 3; j++) ok(Number.isFinite(G.pos[i * 3 + j]) && Number.isFinite(G.normal[i * 3 + j]), k + ': a corner is not a number'); lo = Math.min(lo, G.pos[i * 3 + 1]); hi = Math.max(hi, G.pos[i * 3 + 1]); left = Math.max(left, G.pos[i * 3]); right = Math.min(right, G.pos[i * 3]); const w = [0, 1, 2, 3].reduce((a, j) => a + G.skinWeight[i * 4 + j], 0); ok(Math.abs(w - 1) < 0.01, k + ': a corner follows its bones by ' + w); }
+    ok(n > 3000 && n < 20000 && G.index.every(i => i < n), k + ': ' + n + ' corners'); ok(Math.abs(lo) < S.height * 0.03, k + ' stands ' + lo + ' m off the floor'); ok(Math.abs(left + right) < S.height * 0.02, k + ' is lopsided: ' + left + ' and ' + right); ok(hi > S.height, k + ' is only ' + hi + ' m tall');
+    for (const speed of [0, 0.3, S.walk, 2, 3, S.run, 18]) for (const sit of [0, 0.4, 1]) for (let i = 0; i < 12; i++) { const P = A.animalPose(k, { phase: i / 12, speed, sit, t: i * 0.7, seed: 2 }); ok(P.length === A.BONE_COUNT && P.every(b => [...b.p, b.rx, b.ry, b.rz].every(Number.isFinite)), k + ' at ' + speed + ' m/s, sitting ' + sit + ': a bone is not a number'); }
+  }
+});
+
+check('animals: a sitting cat and dog keep all four paws on the floor; a horse lies down', async () => {
+  const A = await import('../src/animals.js');
+  for (const k of Object.keys(A.SPECS)) { const S = A.SPECS[k], P = A.animalPose(k, { sit: 1 }), feet = P.slice(-16).filter((_, i) => i % 4 === 3).map(b => b.p[1]), hip = P[P.length - 8].p[1], sh = P[P.length - 16].p[1]; ok(hip < S.height * 0.3, k + ': its hips are ' + hip + ' m up'); if (k === 'horse') ok(sh < S.height * 0.3, 'the horse is still up on its front legs: ' + sh); else ok(feet.every(y => Math.abs(y - S.front.at[3][1]) < S.height * 0.02) && sh > hip * 2, k + ': paws at ' + feet); }
+});
+
+/* an animal's corners in a pose, as the card draws them: [x, y, z, x, ...] */
+const beastSkin = (A, k, P) => { const G = A.animalGeometry(k), B = A.bindPivots(k), out = new Float64Array(G.pos.length); const R = P.map(b => { const [cx, sx, cy, sy, cz, sz] = [b.rx, b.ry, b.rz].flatMap(a => [Math.cos(a), Math.sin(a)]); return [cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx, cx * sz, cx * cz, -sx, -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx]; });
+  for (let i = 0; i < G.pos.length / 3; i++) for (let j = 0; j < 4; j++) { const w = G.skinWeight[i * 4 + j]; if (!w) continue; const b = G.skinIndex[i * 4 + j], q = [0, 1, 2].map(a => G.pos[i * 3 + a] - B[b][a]), r = R[b]; for (let a = 0; a < 3; a++) out[i * 3 + a] += w * (r[a * 3] * q[0] + r[a * 3 + 1] * q[1] + r[a * 3 + 2] * q[2] + P[b].p[a]); } return out; };
+check('animals: no pose sinks into the floor, corners and all', async () => {
+  const A = await import('../src/animals.js');
+  for (const k of Object.keys(A.SPECS)) { const S = A.SPECS[k]; for (const how of [{}, { sit: 0.5 }, { sit: 1 }, ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap(i => [S.walk, S.gaits[1] + 0.4, S.run].map(speed => ({ speed, phase: i / 8 })))]) { const v = beastSkin(A, k, A.animalPose(k, how)); let lo = 1e9; for (let i = 1; i < v.length; i += 3) lo = Math.min(lo, v[i]); ok(lo > -S.height * 0.05, k + ' ' + JSON.stringify(how) + ' goes ' + lo.toFixed(3) + ' m into the floor'); } }
+});
+
+check('animals: setting off, speeding up, a stop on the way and braking: a paw comes down once and stays there, and all four end where they stand', async () => {
+  const A = await import('../src/animals.js'), dt = 1 / 60, ease = u => (u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2);
+  for (const k of Object.keys(A.SPECS)) for (const [name, legs] of [['eased', [[ease, 2, 1]]], ['at once', [[u => u, 1.2, 1.2]]], ['with a stop', [[ease, 1.5, 0.6], [() => 0, 1, 0], [u => u, 1, 0.5]]], ['crawling', [[u => u, 6, 0.02]]]]) {
+    const S = A.SPECS[k], d = Array(10).fill(0); for (const [f, T, far] of legs) { const from = d.at(-1), n = Math.round(T / dt); for (let i = 1; i <= n; i++) d.push(from + S.run * far * f(i / n)); } for (let i = 0; i < 50; i++) d.push(d.at(-1));
+    const F = A.footPlan(k, d, dt), end = (d.length - 1) * dt; let was = null, slide = 0, held = 0, jump = 0;
+    for (let t = 0; t < end; t += dt / 4) { const m = F.at(t), P = A.animalPose(k, { ...m, t }), D = F.dist(t), f = [0, 1, 2, 3].map(j => { const b = P[P.length - 16 + j * 4 + 3].p; return { y: b[1], z: b[2] + D, down: m.feet[j].q == null && b[1] < (j < 2 ? S.front : S.hind).at[3][1] + 1e-6 }; }); if (was) f.forEach((q, j) => { const w = was[j]; if (q.down && w.down) { held++; slide = Math.max(slide, Math.abs(q.z - w.z)); } jump = Math.max(jump, Math.hypot(q.z - w.z, q.y - w.y)); }); was = f; }
+    const at = k + ', ' + name + ': '; ok(held > 200, at + 'paws hardly touch the floor (' + held + ')'); ok(slide < S.height * 1e-4, at + 'a planted paw moves ' + slide); ok(jump < S.run * dt, at + 'a paw jumps ' + jump + ' m in a 240th of a second'); ok(F.feet.every(l => l.length > 1), at + 'a leg never steps'); ok(F.at(end).feet.every(q => Math.abs(q.z) < S.height * 0.02), at + 'it ends with its legs apart: ' + F.at(end).feet.map(q => q.z));
+  }
+});
+
+check('animals: paws on the floor stay where they are while the body goes over them, at a walk, a trot and a run', async () => {
+  const A = await import('../src/animals.js');
+  for (const k of Object.keys(A.SPECS)) for (const v of [A.SPECS[k].walk, A.SPECS[k].gaits[1] + 0.4, A.SPECS[k].run]) {
+    const cad = A.cadenceOf(k, v), dt = 1 / 240, H = A.SPECS[k].height; let worst = 0, held = 0, low = 1e9, was = null;
+    for (let i = 0; i < 480; i++) {
+      const t = i * dt, P = A.animalPose(k, { phase: t * cad, speed: v, t }), feet = P.map(b => [b.p[1], b.p[2] + v * t]); low = Math.min(low, ...feet.map(f => f[0]));
+      if (was) feet.forEach((f, j) => { const w = was[j]; if (f[0] < H * 0.12 && w[0] < H * 0.12 && Math.abs(f[0] - w[0]) < 1e-5) { held++; worst = Math.max(worst, Math.abs(f[1] - w[1]) / dt); } });
+      was = feet;
+    }
+    ok(held > 100, k + ' at ' + v + ' m/s: no paw is ever still (' + held + ')'); ok(worst < v * 0.12, k + ' at ' + v + ' m/s: a paw on the floor slides at ' + worst.toFixed(2) + ' m/s'); ok(low > -H * 0.02, k + ' at ' + v + ' m/s goes ' + low + ' m into the floor');
+  }
+});
+
+check('animals: the Add panel has a cat, a dog and a horse; each is one undo step, with a name and a colour of its own', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty'));
+  for (const [k, name] of [['cat', 'Cat 1'], ['dog', 'Dog 1'], ['horse', 'Horse 1']]) {
+    const n = await p.evaluate(() => window.__shotref.state.objects.length); await p.click('[data-animal=' + k + ']');
+    const o = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.at(-1); return { n: S.state.objects.length, name: o.name, kind: o.opts.kind, color: o.color, want: S.ANIMAL_KINDS[o.opts.kind].color }; });
+    ok(o.n === n + 1 && o.name === name && o.kind === k && o.color === o.want, 'the ' + k + ' tile added ' + JSON.stringify(o));
+  }
+  const names = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.name).join());
+  await p.keyboard.press('Escape'); animalEq(await names(), 'Cat 1,Dog 1', 'Escape puts the horse still in hand away'); await p.keyboard.press('Control+z'); animalEq(await names(), 'Cat 1', 'undo takes the dog away, and only it'); await p.keyboard.press('Control+y'); animalEq(await names(), 'Cat 1,Dog 1', 'redo');
+});
+
+check('animals: legs follow the real speed on a path; sit is before it sets off and after it arrives; a stop stands', async ({ open }) => {
+  const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'dog', x: -4, z: 0, turn: 90, pose: 'sit' }], [{ id: 'Dog 1', points: [{ x: -4, z: 0, t: 1.5 }, { x: 3, z: 0, t: 3 }] }]); animalEq(r.bad, [], 'the tools');
+  const m = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(o => o.id === id); return [0.2, 2.2, 5].map(t => S.animalMotion(o, t)); }, r.ids['Dog 1']);
+  ok(m[0].sit === 1 && m[0].speed < 0.05, 'it sits first: ' + JSON.stringify(m[0])); ok(m[1].sit === 0 && m[1].speed > 3, 'then runs: ' + JSON.stringify(m[1])); ok(m[2].sit === 1 && m[2].speed < 0.05, 'and sits again: ' + JSON.stringify(m[2]));
+  const w = await p.evaluate(() => window.__shotref.ai.run('get_prompt', {}).text); ok(/A \w+( \w+)? dog sits .*, then at 1\.5 s runs .*, then at \d\.\d s sits down\./.test(w), 'the prompt tells it in order: ' + w);
+});
+
+check('animals: the prompt says who walks, trots, runs or gallops, and which way; a named one keeps its name; they are not props too', async ({ open }) => {
+  const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'dog', x: -2, z: 0, color: '#1d1d1f' }, { type: 'animal', kind: 'cat', name: 'Milo', x: -2, z: 1 }, { type: 'animal', kind: 'horse', x: -6, z: -8 }, { type: 'animal', kind: 'cat', name: 'Cat 7', x: 1, z: 1, pose: 'sit' }],
+    [{ id: 'Dog 1', points: [{ x: -2, z: 0 }, { x: 2.6, z: 0 }], pose: 'walk' }, { id: 'Milo', points: [{ x: -2, z: 1 }, { x: 2, z: 1 }], speed: 2 }, { id: 'Horse 1', points: [{ x: -6, z: -8 }, { x: 7, z: -8 }], pose: 'run' }]); animalEq(r.bad, [], 'the tools');
+  await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_camera', { position: [0, 1.5, 9], aim: [0, 0.6, 0], lens: 24 }); S.ai.finish(true); S.changed(true, true); });
+  const w = await p.evaluate(() => window.__shotref.ai.run('get_prompt', {}).text);
+  ok(/A black dog walks from/.test(w), 'the dog: ' + w); ok(/Milo \(an? \w+ cat\) trots from/.test(w), 'Milo: ' + w); ok(/horse gallops from/.test(w), 'the horse: ' + w); ok(/An? \w+ cat sits in the/.test(w), 'the sitting cat: ' + w); ok(!/In the scene:[^.]*(cat|dog|horse|animal)/i.test(w) && !/stiffly/.test(w), 'said once: ' + w);
+  const still = await p.evaluate(() => { const S = window.__shotref; S.setT(1); S.still.set(true); const t = S.ai.run('get_prompt', {}).text.split('at the playhead:')[1]; S.still.set(false); return t; }); ok(/dog walks in the/.test(still) && /horse gallops in the/.test(still) && /cat sits in the/.test(still), 'the still: ' + still);
+  await p.evaluate(id => { const S = window.__shotref; S.ai.run('change_items', { items: [{ id, motion_words: 'Rolls on its back' }] }); S.ai.finish(true); }, r.ids['Cat 7']); const w2 = await p.evaluate(() => window.__shotref.ai.run('get_prompt', {}).text); ok(/cat rolls on its back, in the/.test(w2) && !/cat sits/.test(w2), 'its own words come instead: ' + w2);
+});
+
+check('animals: the assistant sets kind, pose and path; what they can\'t do is refused in plain words', async ({ open }) => {
+  const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'horse', x: 0, z: 0 }, { type: 'chair', x: 3, z: 0 }], [{ id: 'Horse 1', points: [{ x: 0, z: 0 }, { x: 6, z: 0 }], pose: 'walk' }]); animalEq(r.bad, [], 'the tools');
+  const q = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], say = (n, a) => { const x = S.ai.run(n, a); return (x.ok ? 'ok ' : 'no ') + x.text; }; const out = { face: o.opts.faceTravel, keys: o.keys.length, scene: S.ai.run('look_at_scene', {}).text, cat: say('change_items', { items: [{ id: o.id, kind: 'cat' }] }), name: S.state.objects[0].name, bad: [say('change_items', { items: [{ id: o.id, pose: 'wave' }] }), say('change_items', { items: [{ id: o.id, kind: 'pine' }] }), say('change_items', { items: [{ id: o.id, height: 2 }] }), say('add_action', { id: o.id, t: 1, pose: 'sit' })] }; S.ai.finish(true); return out; });
+  ok(q.face === true && q.keys > 2, 'it faces where it goes and goes round the chair: ' + q.keys + ' keys'); ok(/kind horse, pose walk, walks on its path/.test(q.scene), 'the scene text: ' + q.scene); ok(q.cat.startsWith('ok') && q.name === 'Cat 1', 'it becomes a cat, name and all: ' + q.name); ok(q.bad.every(x => x.startsWith('no ')), 'refused: ' + q.bad.join(' | ')); ok(/stand, sit, walk, run/.test(q.bad[0]) && /cat, dog, horse/.test(q.bad[1]) && /scale/.test(q.bad[2]), 'with what does work: ' + q.bad.join(' | '));
+});
+
+check('animals: the box offers walk, run and sit, does them, and the Words list says so', async ({ open }) => {
+  const p = await open(); await beasts(p, [{ type: 'animal', kind: 'horse', x: 0, z: 0 }]);
+  const r = await p.evaluate(() => { const S = window.__shotref, A = S.ask, id = '#' + S.state.objects[0].id, l = A.at([id]).options.map(o => o.label), d = A.at([id, 'run', 'left']).done, sit = A.at([id, 'sit']).done; return { l, d, sit, runs: A.at([id, 'run']).options.map(o => [o.label, o.picks]), add: ['cat', 'dog', 'horse'].map(k => { const f = A.find([], 'add a ' + k), d = f.options[0] && A.at(f.options[0].picks).done; return d && d.steps[0].type + ' ' + d.steps[0].kind; }) }; });
+  ok(['Walk…', 'Gallop…', 'Lie down'].every(x => r.l.includes(x)), 'the choices: ' + r.l); ok(/Horse 1 gallops to the left/.test(r.d.say), r.d.say); animalEq(r.sit.steps[0].op, 'animal', 'sit'); animalEq(r.add, ['animal cat', 'animal dog', 'animal horse'], 'typing finds each'); ok(/lies down/.test(r.sit.say), r.sit.say);
+  const done = await p.evaluate(d => { const S = window.__shotref; d.steps.forEach(x => S.ask.step(x)); const o = S.state.objects[0]; return { keys: o.keys.length, gait: S.animalMotion(o, (o.keys[0].t + o.keys.at(-1).t) / 2).speed, says: S.ask.lines().map(l => l.parts.map(x => x.text || x).join('')).join(' | ') }; }, r.d);
+  await p.evaluate(() => { const S = window.__shotref; S.changed(true, true); }); const n0 = await p.evaluate(() => window.__shotref.history.at); const lies = await p.evaluate(s => { const S = window.__shotref; S.ask.step(s); return [S.state.objects[0].opts.pose, S.history.at]; }, r.sit.steps[0]); ok(lies[0] === 'sit' && lies[1] === n0 + 1, 'Lie down is one undo step: ' + JSON.stringify(lies)); await p.keyboard.press('Control+z'); ok(await p.evaluate(() => window.__shotref.state.objects[0].opts.pose) !== 'sit', 'undo takes it back');
+  ok(done.keys === 2 && done.gait > 6.5, 'it gallops: ' + JSON.stringify(done)); ok(/Horse 1 gallops/.test(done.says), 'the list: ' + done.says);
+});
+
+check('animals: Walk and Run retime a path and stay inside the shot; Stand and Sit leave it alone', async ({ open }) => {
+  const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'dog', x: -3, z: 0 }], [{ id: 'Dog 1', points: [{ x: -3, z: 0, t: 0 }, { x: 3, z: 0, t: 4 }] }]); animalEq(r.bad, [], 'the tools');
+  const q = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], end = () => o.keys.at(-1).t, out = []; for (const k of ['stand', 'sit', 'run', 'walk']) out.push([k, S.setAnimalPose(o, k), end()]); o.keys.at(-1).p = [60, 0, 0]; out.push(['far', S.setAnimalPose(o, 'walk'), end()]); return out; });
+  ok(q[0][2] === 4 && q[1][2] === 4, 'stand and sit: ' + JSON.stringify(q)); ok(Math.abs(q[2][2] - 6 / 7) < 0.1, 'run: ' + JSON.stringify(q)); ok(Math.abs(q[3][2] - 6 / 1.3) < 0.15, 'walk: ' + JSON.stringify(q)); ok(q[4][2] <= 6 && /faster than a walk/.test(q[4][1]), 'too far to walk: ' + JSON.stringify(q[4]));
+});
+
+check('animals: saved and opened the same; a damaged one still opens; an unknown kind is kept and drawn as a dog', async ({ open }) => {
+  const p = await open(); await beasts(p, [{ type: 'animal', kind: 'cat', x: 0, z: 0, pose: 'sit' }]);
+  const r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], doc = o2 => ({ app: 'ShotRef', version: 2, state: { ...JSON.parse(JSON.stringify(S.state)), objects: [o2] }, assets: {} }), back = o2 => { const n = S.normalize(doc(o2)); return (n.state || n.doc?.state || n).objects?.[0]; }; const a = back(JSON.parse(JSON.stringify(o))), odd = JSON.parse(JSON.stringify(o)); odd.opts.kind = 'lion'; const b = back(odd), bad = JSON.parse(JSON.stringify(o)); bad.opts = { kind: 7, pose: { a: 1 } }; const c = back(bad); const poses = [a, b, c].map(x => { S.state.objects = [x]; S.changed(true, true); S.setT(1); return [S.animalKind(x), S.animalMotion(x, 1)]; }); return { a, b: b.opts.kind, poses }; });
+  ok(r.a.opts.kind === 'cat' && r.a.opts.pose === 'sit' && r.a.type === 'animal', 'the same: ' + JSON.stringify(r.a)); animalEq(r.b, 'lion', 'the kind stays in the file'); animalEq(r.poses.map(x => x[0]).join(), 'cat,dog,dog', 'drawn as'); ok(r.poses[2][1].speed === 0, 'a broken pose stands');
+});
+
+check('animals: the depth and normal styles bend them as the shaded picture does', async ({ open }) => {
+  const p = await open(); await beasts(p, [{ type: 'animal', kind: 'horse', x: 0, z: 0, turn: 90 }]);
+  const r = await p.evaluate(async () => { const S = window.__shotref, o = S.state.objects[0]; S.ai.run('set_camera', { position: [0, 1.2, 6], aim: [0, 1, 0], lens: 35 }); S.ai.finish(true); const out = {};
+    for (const st of ['depth', 'normal']) { S.state.settings.style = st; const px = []; for (const pose of ['stand', 'sit']) { S.setAnimalPose(o, pose); S.changed(true, true); const i = new Image(); i.src = S.testFrame(0, 320, 180); await i.decode(); const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d'); x.drawImage(i, 0, 0); px.push(x.getImageData(0, 0, 320, 180).data); } let n = 0; for (let i = 0; i < px[0].length; i += 4) if (Math.abs(px[0][i] - px[1][i]) + Math.abs(px[0][i + 1] - px[1][i + 1]) > 40) n++; out[st] = n; } return out; });
+  ok(r.depth > 400 && r.normal > 400, 'standing and sitting look the same: ' + JSON.stringify(r));
+});
+
+check('animals: the box plays an animal\'s preview where it will go, on bones of its own, and deleting one frees its body', async ({ open }) => {
+  const p = await askOpen(open); await beasts(p, [{ type: 'animal', kind: 'dog', x: 0, z: 0 }]); await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 400);
+  await askPick(p, 'Run…', 'To the left'); await settle(p, 700); const g = await p.evaluate(() => window.__shotref.ask.ghost());
+  ok(g.figures === 1 && g.bones[0] && g.bones[0].own && g.bones[0].twin, 'one figure with its own bones, its depth twin on the same: ' + JSON.stringify(g.bones)); ok(g.bones[0].off < 0.2 && g.bones[0].turn > 0.5, 'its body is where the figure is, mid stride: ' + JSON.stringify(g.bones)); await p.keyboard.press('Escape');
+  const n = await p.evaluate(async () => { const S = window.__shotref, two = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))), tex = () => S.renderStats(); S.loadStarter('empty'); await two(); const a = tex(); for (let i = 0; i < 4; i++) S.addAnimal('cat', false, [i, 0, 0]); await two(); const b = tex(); S.loadStarter('empty'); await two(); const c = tex(); return [a, b, c].map(x => [x.geometries, x.textures]); });
+  ok(n[1][0] >= n[0][0] + 4 && n[1][1] >= n[0][1] + 4, 'four cats use the card: ' + JSON.stringify(n)); ok(n[2][0] <= n[0][0] + 1 && n[2][1] <= n[0][1] + 1, 'and give it back: ' + JSON.stringify(n));
+});
+
+check('animals: its own size counts, also along its path and from its keys; the box round it holds its nose and tail', async ({ open }) => {
+  const p = await open(); await beasts(p, [{ type: 'animal', kind: 'dog', x: -4, z: 0 }], [{ id: 'Dog 1', points: [{ x: -4, z: 0, t: 0 }, { x: 4, z: 0, t: 4 }] }]);
+  const r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], at = () => S.animalMotion(o, 2).speed, a = at(); o.keys.forEach(k => { k.s = [1, 1, 2]; }); const b = at(); o.keys.forEach(k => { k.s = [2, 2, 2]; }); const c = at(); o.keys = []; o.base.p = [0, 0, 0]; o.base.r = [0, 0, 0]; S.changed(true, true); S.setT(0); S.syncScene(); const box = S.animalBox(o.id); return { a, b, c, box }; });
+  ok(Math.abs(r.b - r.a / 2) < 0.05 && Math.abs(r.c - r.a / 2) < 0.05, 'twice as big, half as fast for its size: ' + JSON.stringify(r)); ok(r.box.min[1] === 0 && r.box.max[2] > 0.6 && r.box.min[2] < -0.63 && r.box.max[2] < 0.85 && r.box.max[1] < 1.05, 'the box: ' + JSON.stringify(r.box));
+});
+
+check('animals: nothing rests on one; odd keys and a broken pose still open and draw', async ({ open }) => {
+  const p = await open(); await beasts(p, [{ type: 'animal', kind: 'cat', x: 0, z: 0 }, { type: 'plane', name: 'Tile', x: 0, z: 0 }]);
+  const y = await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 4; i++) { S.changed(true, true); S.setT(0); } return S.state.objects.find(o => o.name === 'Tile').base.p[1]; }); await settle(p, 400); ok(y < 0.05 && await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Tile').base.p[1]) < 0.05, 'the cat lifts the floor: ' + y);
+  const w = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], k = (t, z) => ({ t, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); o.keys = [k(0, 0), k(1, 0.0008), k(2, 0.0016)]; o.opts.pose = JSON.parse('{"toString":0}'); S.select(o.id); S.changed(true, true); S.setT(1); return [S.animalMotion(o, 1).speed, S.ai.run('look_at_scene', {}).text.includes('pose stand')]; }); ok(Number.isFinite(w[0]) && w[1], 'odd keys: ' + JSON.stringify(w));
+});
+
+check('animals: Walk keeps a stop on the way as long as it was; the assistant hears when a walk is too slow, and what clearing a path leaves', async ({ open }) => {
+  const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'dog', x: -2, z: 0 }], [{ id: 'Dog 1', points: [{ x: -2, z: 0, t: 0 }, { x: -1, z: 0, t: 0.4 }, { x: -1, z: 0, t: 2.4 }, { x: 0, z: 0, t: 2.8 }] }]); eq0(r.bad);
+  const q = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], say = (n, a) => S.ai.run(n, a).text; S.setAnimalPose(o, 'walk'); const t = o.keys.map(k => k.t), id = o.id; o.keys.at(-1).p = [60, 0, 0]; const late = say('change_items', { items: [{ id, pose: 'walk' }] }), clear = say('set_path', { paths: [{ id, points: [] }] }), pose = S.state.objects[0].opts.pose, go = say('set_path', { paths: [{ id, points: [], pose: 'run' }] }), lines = S.ask.lines().map(l => l.parts.map(x => x.text || x).join('')); return { t, late, clear, pose, go, lines }; });
+  ok(Math.abs(q.t[1] - 1 / 1.3) < 0.08 && Math.abs(q.t[2] - q.t[1] - 2) < 0.05, 'the stop: ' + q.t); ok(/faster than a walk/.test(q.late), 'too far to walk: ' + q.late); ok(q.pose === 'stand' && /stays still/.test(q.clear), 'cleared: ' + q.clear); ok(/on the spot/.test(q.go) && q.lines.some(l => /Dog 1 runs on the spot/.test(l)), 'on the spot: ' + q.go + ' ' + q.lines);
+});
+
+check('animals: the prompt keeps a short run a run, says nothing after the end, and tells a second start with its own words too', async ({ open }) => {
+  const p = await open(), go = async (points, words) => { const r = await beasts(p, [{ type: 'animal', kind: 'horse', x: -3, z: 0, ...(words ? { motion_words: words } : {}) }], [{ id: 'Horse 1', points }]); eq0(r.bad); return p.evaluate(() => { const S = window.__shotref; S.ai.run('set_camera', { position: [0, 1.5, 16], aim: [0, 1, 0], lens: 24 }); S.ai.finish(true); S.changed(true, true); return S.ai.run('get_prompt', {}).text; }); };
+  const a = await go([{ x: -3, z: 0, t: 1 }, { x: 2.5, z: 0, t: 1.5 }]); ok(/then at 1\.0 s gallops/.test(a) && !/horse[^.]*walks/.test(a), 'a short run: ' + a);
+  const b = await go([{ x: -4, z: 0, t: 0 }, { x: -1, z: 0, t: 1.5 }, { x: -1, z: 0, t: 3.5 }, { x: 2, z: 0, t: 5 }], 'tosses its head'); ok(/tosses its head/.test(b) && /stops and stands/.test(b) && /at 3\.\d s sets off again/.test(b), 'two starts: ' + b);
+  const c = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; delete o.real; o.keys = [{ t: 7, p: [-3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, { t: 9, p: [3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }]; S.changed(true, true); return S.ai.run('get_prompt', {}).text; }); ok(/horse stands in/.test(c) && !/7\.0 s/.test(c), 'after the end: ' + c);
 });

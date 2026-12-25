@@ -40,6 +40,7 @@ import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMov
 import { createDofKit, lensBlur, lensSamples, lensPoints, fillScale, ANAMORPHIC } from './dof.js';
 import { analyzeTexture, paintTexture, partName, hexDist, PAINT_SIZE, PAINT_SMALL } from './paint.js';
 import { treeParts } from './trees.js';
+import { SPECS as ANIMALS, specOf, isAnimalKind, animalGeometry, animalPose, bindPivots, boneBoxes, footPlan, cadenceOf, gaitAt, BONE_COUNT } from './animals.js';
 import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, restU as gaitRestU, footPlace, dutyFor, footStance } from './gait.js';
 
 /* ---- shared values: every module-level `let`, what it holds, and what changes it ----
@@ -358,6 +359,9 @@ const IC = {
   pine: '<path d="M12 21v-5M12 3l6 9h-3l4 4H5l4-4H6z"/>',
   palm: '<path d="M10 21c1.6-4 2.2-7.500 2-12M12 9c-1-3-4-4.500-7-3.500 2.500.5 5 1.500 7 3.500M12 9C9 8 5.500 9.500 4.500 13c2-2 4.500-3.500 7.500-4M12 9c.5-3 3-5 6.500-4.500-2.500 1-4.500 2.500-6.500 4.500M12 9c3-1 6.500.5 7.500 4-2-2-4.500-3.500-7.500-4"/>',
   bare: '<path d="M12 21V11M12 15L7 10M7 10V5.500M7 10L3.500 8.500M12 11l-1.500-8M12 13l5-4.500M17 8.500V4M17 8.500l3.500-1"/>',
+  cat: '<path d="M7 21v-6c0-2.600 1-4 2.500-5.500M17 21c.5-5-.5-8.500-3-11.500M7 21h10M10.500 21v-4.500M17 21c2.500 0 3.500-1.500 3.500-3.500s-1-2.500-1-4"/><path d="M7.500 3l1.800 1.700h3.400L14.500 3v4.200a3.500 3.500 0 01-7 0z"/>',
+  dog: '<path d="M3 10.500c1 1.500 2 2 4 2h7l2-5.500V5l1.500 1.500H20l1.500 1.700-.8 1.300H18.500V20M7 12.500c-1 1.500-1.500 2.500-1 4L5.500 20M9.500 16v4M9 16h6.500M15.500 15.500V20"/>',
+  horse: '<path d="M3 16c0-4 .5-6 3-6h7l4-6.500.5 1.700 3 3.800-1.200 1.700-2.800-1L15.500 13v8M6 10.500l1.500 4L6 21M9 14.500V21M7.500 14.500c2 .8 5 .8 7.500 0M13 15v6"/>',
   cactus: '<path d="M12 21V4a2 2 0 014 0v17M12 13H8a2 2 0 01-2-2V8M16 15h2a2 2 0 002-2v-2M8 21h12"/>',
   house: '<path d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-5h4v5"/>',
   building: '<path d="M6 21V3h12v18M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2M4 21h16"/>',
@@ -433,8 +437,11 @@ const TREE_KINDS = {
   bare: { label: 'Bare', name: 'Bare tree', word: 'bare tree', color: '#7d6753' },
 };
 const treeKind = o => !o || o.type !== 'tree' ? null : o.opts && typeof o.opts.kind === 'string' && Object.hasOwn(TREE_KINDS, o.opts.kind) ? o.opts.kind : 'leafy';
-const kindsOf = o => vehicleKind(o) ? VEHICLE_KINDS : isBike(o) ? BIKE_KINDS : treeKind(o) ? TREE_KINDS : null;
-const kindOf = o => vehicleKind(o) || (isBike(o) ? o.type : treeKind(o));
+/* the built-in animals (src/animals.js): one type, its kind in opts.kind. A kind this build doesn't know is drawn as a dog and kept in the file */
+const ANIMAL_KINDS = Object.fromEntries(Object.entries(ANIMALS).map(([k, a]) => [k, { label: a.label, name: a.label, word: a.word, color: a.color }]));
+const animalKind = o => !o || o.type !== 'animal' ? null : o.opts && isAnimalKind(o.opts.kind) ? o.opts.kind : 'dog';
+const kindsOf = o => vehicleKind(o) ? VEHICLE_KINDS : isBike(o) ? BIKE_KINDS : treeKind(o) ? TREE_KINDS : animalKind(o) ? ANIMAL_KINDS : null;
+const kindOf = o => vehicleKind(o) || (isBike(o) ? o.type : treeKind(o) || animalKind(o));
 /* a car's body: sedan (the closed car), convertible, coupe or suv; the police car is a sedan, its lights are opts.police */
 const carBody = o => { const k = vehicleKind(o); return k === 'police' ? 'sedan' : k; };
 /* the people who sit in it go along with it (a car's, a bus's or a bike's seats; a sofa's do not) */
@@ -443,6 +450,8 @@ const carriesRiders = o => !!o && isVehicle(o);
    mounted on it, see MOUNT_SPOTS). A new type has to say. */
 const CATALOG = {
   person: { label: 'Person', cat: 'People', mountable: true, color: '#3d6fd8', opts: { pose: 'stand', height: 1.75, skin: '#c98e6b', pants: '#2d3340', hair: '#2a1d14', speed: 1, faceTravel: true } },
+  /* a cat, a dog or a horse: the Add panel has a tile for each (ANIMAL_KINDS). pose: stand, sit, walk or run (animalMotion) */
+  animal: { label: 'Animal', cat: 'Animals', mountable: false, noTile: true, color: ANIMALS.dog.color, opts: { kind: 'dog', pose: 'stand', faceTravel: true } },
   box: { label: 'Box', cat: 'Shapes', mountable: false, color: '#d6d0c4' },
   sphere: { label: 'Sphere', cat: 'Shapes', mountable: false, color: '#d9cbb7' },
   cylinder: { label: 'Cylinder', cat: 'Shapes', mountable: false, color: '#c9d3d6' },
@@ -516,10 +525,10 @@ function nextName(label) {
   return label + ' ' + n;
 }
 /* the label an item's automatic name uses: a person's body, a vehicle's kind ("Bus 2"), else its type's */
-const itemLabel = o => o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].name : treeKind(o) ? TREE_KINDS[treeKind(o)].name : catalogOf(o.type).label;
+const itemLabel = o => o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].name : treeKind(o) ? TREE_KINDS[treeKind(o)].name : animalKind(o) ? ANIMAL_KINDS[animalKind(o)].name : catalogOf(o.type).label;
 function makeObject(type, pos, extra = {}) {
   const c = CATALOG[type];
-  return { id: uid(), type, name: nextName(type === 'person' ? BODIES.man.label : c.label), color: c.color, opts: clone(c.opts || {}), base: { p: pos || [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true, ...extra };
+  return { id: uid(), type, name: nextName(type === 'person' ? BODIES.man.label : type === 'animal' ? ANIMAL_KINDS.dog.name : c.label), color: c.color, opts: clone(c.opts || {}), base: { p: pos || [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], visible: true, ...extra };
 }
 
 /* ---- keyframes & interpolation ---- */
@@ -664,7 +673,7 @@ function focusDist(cs) {
 const subject = () => state.camera.lookAtId ? getObj(state.camera.lookAtId) : null;
 function aimPoint(o, t) {
   const tr = shownObj(o, t), v = views.get(o.id);
-  const ay = (v && v.aimY != null ? v.aimY : 1) * tr.s[1];
+  const ay = (animalKind(o) ? animalAim(o, t) : v && v.aimY != null ? v.aimY : 1) * tr.s[1];
   return [tr.p[0], tr.p[1] + ay, tr.p[2]];
 }
 function followOffset(t) {
@@ -1376,14 +1385,16 @@ const tileRow = items => h('div', { class: 'pictiles' }, items.map(t => h('butto
 /* ---- materials for render styles ---- */
 const clayMat = new THREE.MeshStandardMaterial({ color: 0xd9d9d9, roughness: 0.9 });
 const clayBg = new THREE.Color('#9c9fa3');
+/* (the skinning lines bend an animal's legs in these two styles as well) */
+const SKIN_PARS = '#include <common>\n#include <skinning_pars_vertex>\n', SKIN_POS = '\nvec3 transformed = position;\n#include <skinbase_vertex>\n#include <skinning_vertex>\n';
 const depthMat = new THREE.ShaderMaterial({
   uniforms: { uNear: { value: 0.5 }, uFar: { value: 25 } }, side: THREE.DoubleSide,
-  vertexShader: 'varying float vD; void main(){ vec4 mv = modelViewMatrix*vec4(position,1.0); vD = -mv.z; gl_Position = projectionMatrix*mv; }',
+  vertexShader: SKIN_PARS + 'varying float vD; void main(){' + SKIN_POS + 'vec4 mv = modelViewMatrix*vec4(transformed,1.0); vD = -mv.z; gl_Position = projectionMatrix*mv; }',
   fragmentShader: 'uniform float uNear; uniform float uFar; varying float vD; void main(){ float d = clamp((vD-uNear)/(uFar-uNear),0.0,1.0); gl_FragColor = vec4(vec3(1.0-d),1.0); }',
 });
 const normalMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
-  vertexShader: 'varying vec3 vN; void main(){ vN = normalize(normalMatrix*normal); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+  vertexShader: SKIN_PARS + 'varying vec3 vN; void main(){ vec3 objectNormal = normal;' + SKIN_POS + '#include <skinnormal_vertex>\nvN = normalize(normalMatrix*objectNormal); gl_Position = projectionMatrix*modelViewMatrix*vec4(transformed,1.0); }',
   fragmentShader: 'varying vec3 vN; void main(){ vec3 n = normalize(vN); if(!gl_FrontFacing) n = -n; gl_FragColor = vec4(n*0.5+0.5,1.0); }',
 });
 const black = new THREE.Color(0, 0, 0), normalBg = new THREE.Color().setRGB(0.5, 0.5, 1.0, THREE.SRGBColorSpace);
@@ -1852,7 +1863,63 @@ function buildMotorbike(o) {
   const fender = new THREE.Mesh(new THREE.CylinderGeometry(G.r + 0.03, G.r + 0.03, 0.12, 20, 1, true, 0.5, 1.9), body); fender.rotation.z = Math.PI / 2; fender.position.set(0, G.r, G.front); fender.material.side = THREE.DoubleSide; front.push(fender);
   return { root: g, wheels: bikeRun(g, G, front, 0.055, false) };
 }
+/* ---- the built-in animals ---- one soft body per kind (animalGeometry), on its bones */
+function buildAnimal(o) {
+  const kind = animalKind(o), G = animalGeometry(kind), g = new THREE.Group(), geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(G.pos, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(G.normal, 3)); geo.setAttribute('color', new THREE.BufferAttribute(G.color, 3));
+  geo.setAttribute('skinIndex', new THREE.BufferAttribute(G.skinIndex, 4)); geo.setAttribute('skinWeight', new THREE.BufferAttribute(G.skinWeight, 4)); geo.setIndex(new THREE.BufferAttribute(G.index, 1));
+  const mat = M(o.color, { r: 0.85 }); mat.vertexColors = true;
+  const piv = bindPivots(kind), bones = piv.map(p => { const b = new THREE.Bone(); b.position.fromArray(p); b.rotation.order = 'YXZ'; g.add(b); return b; });
+  const m = new THREE.SkinnedMesh(geo, mat); m.frustumCulled = false; g.add(m);
+  m.bind(new THREE.Skeleton(bones, piv.map(p => new THREE.Matrix4().makeTranslation(-p[0], -p[1], -p[2]))), new THREE.Matrix4());
+  m.boundingBox = new THREE.Box3(); m.boundingSphere = new THREE.Sphere();
+  const A = { mesh: m, bones, kind, fat: specOf(kind).height * 0.17 }; poseAnimal(A, {});
+  return { root: g, animal: A, aimY: specOf(kind).height * 0.85 };
+}
+/* the bones where animalPose puts them; its box goes along, for picking, framing and measuring: every corner stands inside the boxes of the bones
+   it follows. The box always reaches down to the floor, so a gallop in the air doesn't settle lower */
+const _bv = new THREE.Vector3();
+function poseAnimal(A, how) {
+  const P = animalPose(A.kind, how), bb = A.mesh.boundingBox.makeEmpty(), B = boneBoxes(A.kind);
+  P.forEach((q, i) => {
+    const b = A.bones[i], k = B[i]; b.position.fromArray(q.p); b.rotation.set(q.rx, q.ry, q.rz, 'YXZ'); if (!k) return;
+    for (let c = 0; c < 8; c++) bb.expandByPoint(_bv.set(k[c & 1 ? 3 : 0], k[c & 2 ? 4 : 1], k[c & 4 ? 5 : 2]).applyQuaternion(b.quaternion).add(b.position));
+  });
+  bb.min.y = 0; bb.getBoundingSphere(A.mesh.boundingSphere);
+}
+/* how it moves: its legs go by its real speed (walk, trot, gallop), and where it stands still it stands, or sits (pose 'sit': down after it
+   arrives, up again before it sets off). With no path, 'walk' and 'run' move on the spot. A pure function of shot time; the way it has
+   gone so far is worked out once per edit */
+const ANIMAL_DT = 1 / 60, ANIMAL_PRE = 10, ANIMAL_POST = 50, SIT_DOWN = 0.75, SIT_UP = 0.6, SIT_WAIT = 0.12, animalCache = new Map();
+function animalTable(o) {
+  const kind = animalKind(o), sig = JSON.stringify([kind, o.keys, o.base.s, state.settings.interp, o.opts.pathSpeed || 0, !!o.opts.evenPace, state.settings.fps]);
+  const old = animalCache.get(cacheId(o)); if (old && old.sig === sig) return old;
+  /* how far it has gone, in its own size (a big cat's strides are bigger), at every step and through every key between two steps */
+  const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, n = Math.max(1, Math.ceil((k1 - k0) / ANIMAL_DT)), d = new Float64Array(n + 1 + ANIMAL_PRE + ANIMAL_POST); let prev = evalLocal(o, k0), at = k0, ki = 1, off = null, on = k0;
+  for (let i = 1; i <= n; i++) {
+    const t = Math.min(k1, k0 + i * ANIMAL_DT); let go = 0; const to = u => { const q = evalLocal(o, u), m = Math.hypot(q.p[0] - prev.p[0], q.p[2] - prev.p[2]) / Math.max(0.05, (Math.abs(q.s[2]) + Math.abs(prev.s[2])) / 2); go += m; prev = { p: q.p.slice(), s: q.s.slice() }; if (m > 5e-5) { if (off == null) off = at; on = u; } at = u; };
+    while (ki < o.keys.length && o.keys[ki].t < t - 1e-6) { if (o.keys[ki].t > at + 1e-6) to(o.keys[ki].t); ki++; } to(t);
+    d[i + ANIMAL_PRE] = d[i + ANIMAL_PRE - 1] + go;
+  }
+  for (let i = n + ANIMAL_PRE + 1; i < d.length; i++) d[i] = d[i - 1];
+  const plan = footPlan(kind, d, ANIMAL_DT), tab = { sig, off: off == null ? k0 : off, on, at: t => plan.at(t - k0 + ANIMAL_PRE * ANIMAL_DT) }; /* off, on: when it sets off and when it has arrived */
+  animalCache.set(cacheId(o), tab); if (animalCache.size > 256) for (const id of animalCache.keys()) if (!getObj(id)) animalCache.delete(id);
+  return tab;
+}
+/* its pose; one that isn't known stands */
+const animalPoseOf = o => (typeof o.opts.pose === 'string' && Object.hasOwn(ANIMAL_POSES, o.opts.pose) ? o.opts.pose : 'stand');
+const animalMoves = o => o.keys.length > 1 && !!travelOf(o);
+/* tab: its table, when many moments are asked for in a row */
+function animalMotion(o, t, tab = animalMoves(o) ? animalTable(o) : null) {
+  const kind = animalKind(o), pose = animalPoseOf(o), S = specOf(kind);
+  if (!tab) { const speed = pose === 'walk' ? S.walk : pose === 'run' ? S.run : 0; return { speed, phase: t * cadenceOf(kind, speed), sit: pose === 'sit' ? 1 : 0 }; }
+  return { ...tab.at(t), sit: pose !== 'sit' ? 0 : t <= tab.off ? clamp((tab.off - t) / SIT_UP, 0, 1) : t >= tab.on ? clamp((t - tab.on - SIT_WAIT) / SIT_DOWN, 0, 1) : 0 };
+}
+/* the height of its middle, for the camera's aim and "is it in shot": lower when it sits or lies */
+const animalAim = (o, t) => { const S = specOf(animalKind(o)); return S.height * (0.85 - (S.sit.lie ? 0.45 : 0.12) * animalMotion(o, t).sit); };
+const seedOf = o => { let h = 7; for (const c of String(o.id)) h = (h * 31 + c.charCodeAt(0)) % 6283; return h / 1000; }; /* two dogs never wag in step */
 const BUILD = {
+  animal: buildAnimal,
   mark: o => {
     const g = new THREE.Group(), c = document.createElement('canvas'); c.width = c.height = 128;
     const x = c.getContext('2d');
@@ -3385,7 +3452,7 @@ function lookPoint(o, t, camPos, id = o.opts.lookAt) {
   const tr = shownObj(s, t); /* where it is drawn in the world, including what it rides on */
   if (s.type === 'person') return _lookV.set(tr.p[0], tr.p[1] + (s.opts.height || 1.75) * tr.s[1] * (sitPose(poseAt(s, t)) ? 0.66 : 0.93), tr.p[2]);
   const v = views.get(s.id);
-  return _lookV.set(tr.p[0], tr.p[1] + (v && v.aimY != null ? v.aimY : 0.5) * tr.s[1], tr.p[2]);
+  return _lookV.set(tr.p[0], tr.p[1] + (animalKind(s) ? animalAim(s, t) : v && v.aimY != null ? v.aimY : 0.5) * tr.s[1], tr.p[2]);
 }
 const scaleBoard = (q, k) => k === 1 ? q : { ...q, x: q.x * k, y: q.y * k, z: q.z * k, hip: q.hip * k, feet: { l: q.feet.l.map(v => v * k), r: q.feet.r.map(v => v * k) }, hands: Object.fromEntries(Object.entries(q.hands).map(([s, h]) => [s, [h[0] * k, h[1] * k, h[2] * k, h[3]]])) };
 function posePerson(P, o, t, info, camPos) {
@@ -3470,6 +3537,7 @@ let picSwap = null; /* while withPic shows a picture's scene: { models, images, 
 function disposeTree(root) {
   root.traverse(m => {
     if (!m.isMesh || m.userData.shared) return;
+    if (m.isSkinnedMesh && m.skeleton) m.skeleton.dispose(); /* an animal's bones hold a small texture on the graphics card */
     m.geometry && m.geometry.dispose();
     for (const mt of arr(m.material)) { if (mt) { mt.map && mt.map.dispose(); mt.dispose(); } }
   });
@@ -3497,7 +3565,7 @@ function syncScene(prune = true) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
       dropPaint(v);
       const b = buildVisual(o);
-      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.doors = b.doors || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
+      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.doors = b.doors || null; v.animal = b.animal || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
     }
     v.group.visible = o.visible !== false;
     if (o.type === 'model') applyPaint(v, o); /* part colours: changed in place, no rebuild (undo, a colour being dragged) */
@@ -3527,6 +3595,7 @@ function poseView(o, v, t, camPos, lean) {
   g.position.fromArray(tr.p);
   g.rotation.set(tr.r[0] * D2R, tr.r[1] * D2R, tr.r[2] * D2R, 'YXZ');
   g.scale.fromArray(tr.s);
+  if (v.animal) poseAnimal(v.animal, { ...animalMotion(o, t), t, seed: seedOf(o) });
   if (v.person || (v.wheels && !lean)) {
     const info = personMotion(o, t);
     if (v.person) posePerson(v.person, o, t, info, camPos);
@@ -5481,6 +5550,7 @@ function addPerson(body, place = true, at = null) {
     o.color = n ? SHIRTS[(n + 2) % SHIRTS.length] : b.color; o.name = nextName(b.label);
   });
 }
+function addAnimal(kind, place = true, at = null) { return addObject('animal', null, place, at, o => { const K = ANIMAL_KINDS[kind] || ANIMAL_KINDS.dog; o.opts.kind = ANIMAL_KINDS[kind] ? kind : 'dog'; o.color = K.color; o.name = nextName(K.name); }); }
 /* the Add | Items tabs on the left; the last one is remembered */
 function setLeftTab(t, save = true) {
   if (t !== 'scene') t = 'add';
@@ -5554,6 +5624,7 @@ function buildAddPanel() {
     dndTile(h('button', { class: 'tile pic', title: 'Add "' + m.name + '": click, then click where it goes, or drag it onto the view', onclick: () => addKeptModel(m) }, m.thumb ? h('img', { class: 'tpic in', src: m.thumb, alt: '', draggable: 'false' }) : h('span', { html: svgI('kit') }), h('span', { class: 'tname' }, m.name)), act),
     h('button', { class: 'setdel', title: 'Remove from My models', 'aria-label': 'Remove ' + m.name + ' from My models', onclick: e => { e.stopPropagation(); removeKeptModel(m); } }, '×')); };
   if (lib.length || keptModels.length) area.append(h('div', { class: 'addcat' }, 'My models'), h('div', { class: 'addgrid' }, lib.map(k => kitTile(k, true)), keptModels.map(keptTile)));
+    area.append(h('div', { class: 'addcat' }, 'Animals'), h('div', { class: 'addgrid' }, Object.entries(ANIMAL_KINDS).map(([k, a]) => dndTile(h('button', { class: 'tile', 'data-animal': k, title: 'Add a ' + a.word + ': click, then click where it goes, or drag it onto the view', onclick: () => addAnimal(k) }, h('span', { html: svgI(k) }), a.label), () => addAnimal(k)))));
   for (const cat of ['Furniture', 'City', 'Buildings', 'Nature', 'Shapes']) {
     const fewer = cat === 'Shapes' && !getPref('moreShapes', false);
     const list = fewer ? cats[cat].filter(k => SIMPLE_SHAPES.includes(k)) : cats[cat];
@@ -5570,11 +5641,11 @@ function buildAddPanel() {
   ));
 }
 /* the Items list sorts objects under these headings, in this order (empty ones are not shown) */
-const OL_CATS = ['People', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Custom models', 'Floor marks', 'Imported'];
-const OL_TYPE = { person: 'People', car: 'Vehicles', van: 'Vehicles', bicycle: 'Vehicles', scooter: 'Vehicles', motorbike: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
+const OL_CATS = ['People', 'Animals', 'Vehicles', 'Buildings', 'Street lamps', 'Road items', 'Furniture', 'Nature', 'Shapes', 'Custom models', 'Floor marks', 'Imported'];
+const OL_TYPE = { person: 'People', animal: 'Animals', car: 'Vehicles', van: 'Vehicles', bicycle: 'Vehicles', scooter: 'Vehicles', motorbike: 'Vehicles', trafficlight: 'Road items', tcone: 'Road items', barrier: 'Road items', road: 'Road items', building: 'Buildings', house: 'Buildings', lamp: 'Street lamps', table: 'Furniture', chair: 'Furniture', sofa: 'Furniture', bed: 'Furniture', tree: 'Nature', cactus: 'Nature', rock: 'Nature', mark: 'Floor marks', image: 'Imported', model: 'Imported' };
 const KIT_OL = { Furniture: 'Furniture', Vehicles: 'Vehicles', Nature: 'Nature', Buildings: 'Buildings', Shapes: 'Shapes' };
 const olCat = o => o.type === 'kit' ? KIT_OL[(kitOf(o) || {}).cat] || 'Custom models' : OL_TYPE[o.type] || 'Shapes';
-function iconFor(o) { const k = treeKind(o); return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : k && k !== 'leafy' ? k : o.type); }
+function iconFor(o) { const k = treeKind(o) || animalKind(o); return svgI(o.type === 'person' ? (bodyOf(o) === 'man' ? 'person' : bodyOf(o)) : k && k !== 'leafy' ? k : o.type); }
 /* Shift/Ctrl-click toggles a row in the selection; Alt-click picks one inside a group */
 const rowClick = id => e => select(id, id === 'camera' || id === 'sun' ? undefined : e.shiftKey || e.ctrlKey || e.metaKey ? 'toggle' : e.altKey ? 'single' : undefined);
 function renderOutliner() {
@@ -6386,7 +6457,7 @@ function propsObject(p, o) {
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
-  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : treeKind(o) ? TREE_KINDS[treeKind(o)].name : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
+  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : treeKind(o) ? TREE_KINDS[treeKind(o)].name : animalKind(o) ? ANIMAL_KINDS[animalKind(o)].name : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
     o.locked ? h('div', { class: 'lockline' }, h('span', { html: svgI('lock') }), 'Locked: it will not move when dragged. ', h('button', { onclick: () => lockObjs([o], false) }, 'Unlock')) : null,
     o.grp ? h('div', { class: 'note' }, 'Part of ' + groupName(o.grp) + '. ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(o.id); } }, 'Select the whole group')) : null);
   p.append(head);
@@ -6433,12 +6504,17 @@ function propsObject(p, o) {
         h('p', { class: 'note' }, 'Drag the blue tags on the timeline to retime them. Middle-click a tag to remove it, or right-click it for a menu. Changes blend over about half a second.')));
     }
   }
+  if (o.type === 'animal') {
+    const on = animalPoseOf(o), goes = !still && animalMoves(o);
+    p.append(sec('Pose', h('div', { class: 'posegrid', style: 'grid-template-columns:repeat(4,1fr)' }, Object.entries(ANIMAL_POSES).map(([k, label]) => h('button', { class: on === k ? 'on' : '', 'data-pose': k, 'aria-pressed': String(on === k), onclick: () => { const q = getObj(o.id); if (!q) return; if (q.locked && animalMoves(q) && (k === 'walk' || k === 'run')) { toast(LOCKED_KEYS, 4000, 'bad'); return; } const say = setAnimalPose(q, k); changed(true, true); if (say) toast(say, 5000); } }, animalKind(o) === 'horse' ? { run: 'Gallop', sit: 'Lie down' }[k] || label : label))),
+      still ? null : h('p', { class: 'note' }, goes ? (on === 'sit' ? 'It ' + animalWord(o, 'sit') + (animalKind(o) === 'horse' ? ' down' : '') + ' before it sets off and after it arrives. ' : '') + 'Its legs follow its speed on the path: a walk, a trot or a gallop.' : on === 'walk' || on === 'run' ? 'Moving on the spot. Draw a path below to make it travel.' : 'Draw a path below to make it walk or run somewhere.')));
+  }
   // ---- movement
   const who = o.type === 'person' ? 'walk ' : '';
   const moveKids = still ? [] : o.type === 'person' ? walkKids(o) : [
     h('div', { class: 'btns' }, h('button', { class: o.type === 'person' ? 'primary' : '', onclick: () => startPath(o.id), title: 'Click points on the floor; ' + (o.type === 'person' ? 'they walk' : 'it moves') + ' through them' }, h('span', { html: svgI('path'), class: 'bi' }), 'Draw ' + who + 'path')),
     ...travelRows(o, isVehicle(o) ? 'Drive' : 'Move'),
-    expert(() => paceByHand(o), () => slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }), () => { delete o.opts.pathSpeed; }),
+    expert(() => paceByHand(o), () => slider('Speed', () => pathSpeedOf(o), (v, cm) => { o.opts.pathSpeed = v; changed(cm); }, { min: 0.3, max: isVehicle(o) ? 30 : o.type === 'animal' ? 18 : 8, step: 0.1, fmt: v => v.toFixed(1) + ' m/s' }), () => { delete o.opts.pathSpeed; }),
     expert(() => pathFit, () => check('Fit path to shot length', () => pathFit, v => { pathFit = v; propsDirty = true; }, 'Ignore the speed: arrive exactly on the last frame')),
     h('p', { class: 'note' }, 'A new path starts at the playhead (' + snapT(T).toFixed(2) + ' s).' + (simple ? '' : ' Walking ≈ ' + pref('walkSpeed') + ' m/s, jogging ≈ 3 m/s.')),
   ];
@@ -6455,11 +6531,11 @@ function propsObject(p, o) {
   const fsel = h('select', { class: 'grow' }, h('option', { value: '' }, 'Face…'), others.map(x => h('option', { value: x.id }, x.name)));
   fsel.onchange = () => { const t = getObj(fsel.value); if (t) faceToward(o, evalObj(t, T).p, t.name); };
   moveKids.push(h('div', { class: 'row' }, h('button', { onclick: () => faceToward(o, camState.p, 'the camera') }, 'Turn to the camera'), fsel));
-  if (!still && (o.keys.length > 1 || o.type === 'person' || isVehicle(o))) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
+  if (!still && (o.keys.length > 1 || o.type === 'person' || o.type === 'animal' || isVehicle(o))) moveKids.push(check('Face travel direction', () => o.opts.faceTravel, v => { o.opts.faceTravel = v; changed(true); }));
   if (o.type === 'model' && !still && (o.keys.length > 1 || modelFront(o))) moveKids.push(h('div', { class: 'row' }, h('label', { style: 'flex:1' }, 'Goes sideways or backwards?'), h('button', { 'data-role': 'turn-front', onclick: () => { const q = getObj(o.id); if (!q) return; const f = (Math.floor(modelFront(q) / 90) * 90 + 90) % 360; if (f) q.opts.front = f; else delete q.opts.front; syncScene(); updateGizmo(); changed(true, true); } }, 'Turn it 90\u00b0')));
   if (isVehicle(o) && !still) moveKids.push(h('p', { class: 'note' }, 'Wheels roll with the distance driven and the front wheels steer into the curves.'));
   if (o.type === 'person') moveKids.push(h('div', { class: 'btns' }, h('button', { 'data-role': 'frame-cam', title: 'Opens the shot camera, ready to frame ' + o.name, onclick: () => frameWithCamera(o) }, 'Frame with camera…')));
-  const moveSec = sec(still ? (o.type === 'person' ? 'Face & frame' : 'Face') : 'Move & face', ...moveKids), staticProp = o.type !== 'person' && !isVehicle(o);
+  const moveSec = sec(still ? (o.type === 'person' ? 'Face & frame' : 'Face') : 'Move & face', ...moveKids), staticProp = o.type !== 'person' && o.type !== 'animal' && !isVehicle(o);
   if (STILL_TYPES.includes(o.type)) { moveSec.dataset.fold = '1'; if (o.keys.length) moveSec.dataset.inuse = '1'; }
   if (!staticProp) p.append(moveSec);
   if (o.type === 'person') {
@@ -7636,6 +7712,7 @@ function travelRows(o, word) {
 function defaultPace(o) {
   if (o.type === 'person') return gaitKind(o.opts.pose) === 'run' ? 3.5 : pref('walkSpeed');
   if (isVehicle(o)) return 8;
+  if (animalKind(o)) return ANIMALS[animalKind(o)][o.opts.pose === 'run' ? 'run' : 'walk'] * (Math.abs(o.base.s[1]) || 1);
   return 1.5;
 }
 const paceByHand = o => !!o.opts.pathSpeed && !o.opts.pathAuto && Math.abs(o.opts.pathSpeed - defaultPace(o)) > 0.01; /* a speed someone chose: the next path uses it */
@@ -7651,7 +7728,8 @@ function travelOf(o) {
   if (o.type !== 'person') { /* a car or a thing: its whole move, a turn on the spot before or after it too; only keys that just hold it are left out */
     const same = (a, b) => ['p', 'r', 's'].every(f => a[f].every((v, i) => Math.abs(v - b[f][i]) <= 1e-3)), K = o.keys;
     if (!K.some(k => Math.hypot(k.p[0] - K[0].p[0], k.p[2] - K[0].p[2]) > 1e-3)) return null;
-    let i = 0, j = K.length - 1; while (same(K[i], K[i + 1])) i++; while (same(K[j], K[j - 1])) j--;
+    let i = 0, j = K.length - 1; while (i < j && same(K[i], K[i + 1])) i++; while (j > i && same(K[j], K[j - 1])) j--;
+    if (i === j) { i = 0; j = K.length - 1; } /* (steps so small that each looks like a hold) */
     return { t0: K[i].t, t1: K[j].t };
   }
   const k0 = o.keys[0], moved = o.keys.findIndex(k => Math.hypot(k.p[0] - k0.p[0], k.p[2] - k0.p[2]) > 1e-3);
@@ -7676,7 +7754,11 @@ const lateText = (o, w) => o.name + ' starts walking at ' + w.t0.toFixed(1) + " 
 function retimeWalk(o, a, b) {
   const w = travelOf(o); if (!w) return;
   if (o.locked) { toast(LOCKED_KEYS, 4000, 'bad'); propsDirty = true; return; } /* (and the typed time goes back) */
-  const d0 = w.t1 - w.t0; if (d0 <= 1e-6) return;
+  if (!retimeKeys(o, w, a, b)) return;
+  clearKeySel(); changed(true, true);
+}
+function retimeKeys(o, w, a, b) {
+  const d0 = w.t1 - w.t0; if (d0 <= 1e-6) return false;
   a = Math.max(0, a); b = Math.max(a + 0.1, b);
   const k = (b - a) / d0, eps = 0.5 / state.settings.fps, map = t => r4(t > w.t1 ? t + (a + d0 * k) - w.t1 : a + (t - w.t0) * k); /* (after the walk: moved with its end) */
   o.keys = o.keys.filter(key => key.t >= w.t0 - 1e-6 || key.t < a - eps);
@@ -7684,7 +7766,7 @@ function retimeWalk(o, a, b) {
   if (o.keys.some((key, i) => i && key.t - o.keys[i - 1].t < 1.9 * eps)) resnapKeys(o.keys, t => t); /* squeezed: a frame each */
   if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.min(lastT(), Math.max(r4(1 / state.settings.fps), map(x.t))) } : x)); /* (never at 0 s: that is the starting pose) */
   if (o.type === 'person') { o.opts.pathSpeed = Math.max(0.01, Math.round(pathSpeedOf(o) / k * 1e4) / 1e4); o.opts.pathAuto = true; }
-  clearKeySel(); changed(true, true);
+  return true;
 }
 /* Start at 0:00: the walk starts at the beginning, sped up only if it still can't finish */
 function startWalkAtZero(o) { const w = travelOf(o); if (w) retimeWalk(o, 0, Math.min(w.t1 - w.t0, lastT())); }
@@ -7719,7 +7801,7 @@ function askPath(s) {
   const back = view === 'camera' ? view : null; if (back) setView('top');
   const p = evalObj(o, snapT(s.t0 || 0)).p;
   pathMode = { id: s.id, pts: [[p[0], p[2]]], y: p[1], cursor: null, ask: true, back };
-  canvas.style.cursor = 'crosshair'; showModeBar('Click on the floor where ' + o.name + ' should ' + (o.type !== 'person' ? 'drive' : s.run ? 'run' : 'walk') + ' to.', [['Cancel', cancelPath]]);
+  canvas.style.cursor = 'crosshair'; showModeBar('Click on the floor where ' + o.name + ' should ' + (o.type !== 'person' && !animalKind(o) ? 'drive' : s.run && animalKind(o) === 'horse' ? 'gallop' : s.run ? 'run' : 'walk') + ' to.', [['Cancel', cancelPath]]);
 }
 function askPathAt(g) {
   const pm = pathMode, at = [snapV(g.x), snapV(g.z)];
@@ -7931,6 +8013,7 @@ function kindFields(kind) {
    the assistant make those. Returns how many got out, or -1 when nothing changed */
 function switchKind(o, kind, side = wheelSide(o)) {
   if (treeKind(o)) return switchTree(o, kind);
+  if (animalKind(o)) return switchAnimal(o, kind);
   if (kind === 'sedan' && o.opts && o.opts.police === true && vehicleKind(o) !== 'police') kind = 'police'; /* lights on: the closed car with lights is the Police car */
   const kinds = kindsOf(o), K = kinds && Object.hasOwn(kinds, kind) ? kinds[kind] : null; if (!K || (kindOf(o) === kind && side === wheelSide(o))) return -1;
   for (const q of persons()) keepSizes(q); /* (made bigger in the same change) */
@@ -8012,12 +8095,32 @@ function switchTree(o, kind) {
   if (auto) { o.name = ''; o.name = nextName(B.name); }
   return 0;
 }
+/* an animal's kind: its colour, unless it was changed by hand, and an automatic name follow */
+function switchAnimal(o, kind) {
+  const was = animalKind(o); if (!Object.hasOwn(ANIMAL_KINDS, kind) || (kind === was && o.opts.kind === kind)) return -1;
+  const A = ANIMAL_KINDS[was], B = ANIMAL_KINDS[kind], auto = o.name.startsWith(A.name + ' ') && /^\d+$/.test(o.name.slice(A.name.length + 1));
+  if (o.color === A.color) o.color = B.color; o.opts.kind = kind; if (auto) { o.name = ''; o.name = nextName(B.name); }
+  return 0;
+}
+/* Stand, Sit, Walk or Run. With a path, Walk and Run change how fast it goes along it (never past the end of the shot), and Stand and Sit are
+   what it does before and after. Returns a sentence when it had to go faster than asked */
+const ANIMAL_POSES = { stand: 'Stand', sit: 'Sit', walk: 'Walk', run: 'Run' };
+function setAnimalPose(o, pose) {
+  if (!Object.hasOwn(ANIMAL_POSES, pose)) return '';
+  o.opts.pose = pose; const w = travelOf(o); if (!w || (pose !== 'walk' && pose !== 'run')) return '';
+  delete o.opts.pathSpeed; const eps = 1 / state.settings.fps, K = o.keys.filter(k => k.t >= w.t0 - 1e-6 && k.t <= w.t1 + 1e-6), pace = defaultPace(o), parts = K.slice(1).map((k, i) => { const go = Math.hypot(k.p[0] - K[i].p[0], k.p[2] - K[i].p[2]) > 1e-3; return { go, d: go ? Math.max(eps, animalWay(o, { t0: K[i].t, t1: k.t }) / pace) : k.t - K[i].t }; });
+  const sum = go => parts.reduce((a, q) => a + (q.go === go ? q.d : 0), 0), moves = sum(true), stops = sum(false), room = Math.max(0.1, lastT() - w.t0), least = Math.min(moves, room * 0.5), stopK = stops > 0 ? Math.min(1, Math.max(0, room - least) / stops) : 1, goK = Math.min(1, (room - stops * stopK) / moves);
+  const was = w.t1; let t = w.t0; const times = parts.map(q => (t += q.d * (q.go ? goK : stopK))); K.slice(1).forEach((k, i) => { k.t = r4(times[i]); }); for (const k of o.keys) if (k.t > was + 1e-6 && !K.includes(k)) k.t = r4(k.t + t - was);
+  resnapKeys(o.keys, x => x);
+  return goK < 0.95 && pose === 'walk' ? o.name + ' has to go faster than a walk to arrive before the shot ends.' : '';
+}
+const animalWay = (o, w) => { let d = 0, p = evalLocal(o, w.t0).p.slice(); for (let i = 1; i <= 60; i++) { const q = evalLocal(o, w.t0 + (w.t1 - w.t0) * i / 60).p; d += Math.hypot(q[0] - p[0], q[2] - p[2]); p = q.slice(); } return d; };
 /* the panel's Kind choice: one undo step and one message */
 function setVehicleKind(o, kind) {
   o = getObj(o.id); if (!o) return;
   const out = switchKind(o, kind); if (out < 0) return;
   syncScene(); updateGizmo(); changed(true, true);
-  toast(o.name + ' is now ' + aOr(treeKind(o) ? TREE_KINDS[kind].word : kindsOf(o)[kind].label.toLowerCase().replace('suv', 'SUV')) + (out ? '. ' + out + (out > 1 ? ' people' : ' person') + ' got out: it has fewer seats.' : ''));
+  toast(o.name + ' is now ' + aOr(treeKind(o) ? TREE_KINDS[kind].word : animalKind(o) ? ANIMAL_KINDS[kind].word : kindsOf(o)[kind].label.toLowerCase().replace('suv', 'SUV')) + (out ? '. ' + out + (out > 1 ? ' people' : ' person') + ' got out: it has fewer seats.' : ''));
 }
 const isSeated = o => o.type === 'person' && !!o.opts.seated && sitPose(o.opts.pose);
 /* the seat a person would take if asked to sit: nearest free one in the scene */
@@ -8079,8 +8182,8 @@ function rideIds(o) { const set = new Set([o.id]); for (const q of state.objects
 /* an item that rides on others when they go: it stays where it is in the world and stops riding */
 function releaseRiders(gone) { for (const q of state.objects) if (!gone.has(q.id) && q.parent && gone.has(q.parent)) attachTo(q, null); }
 const _gr = new THREE.Raycaster(), _down = new THREE.Vector3(0, -1, 0), _gn = new THREE.Vector3(), _gb = new THREE.Box3();
-/* what an item can rest on: everything visible that is not a mark or a person (and not the item itself or what rides on it) */
-const restTargets = skip => [...views.values()].filter(v => v.group.visible && !v.isMark && !v.person && !v.pending && !skip.has(v.group.userData.objId)).map(v => v.group);
+/* what an item can rest on: everything visible that is not a mark, a person or an animal (and not the item itself or what rides on it) */
+const restTargets = skip => [...views.values()].filter(v => v.group.visible && !v.isMark && !v.person && !v.animal && !v.pending && !skip.has(v.group.userData.objId)).map(v => v.group);
 function firstUpFace(hits) {
   for (const h of hits) if (h.face) { _gn.copy(h.face.normal).transformDirection(h.object.matrixWorld); if (_gn.y > 0.5) return h.point; }
   return null;
@@ -9345,6 +9448,7 @@ function drawItemPic(o, v) {
   else { const from = [], c = []; v.group.children[0].traverse(q => from.push(q)); const notes = from.map(q => q.userData); let k; try { from.forEach(q => { q.userData = {}; }); k = v.group.children[0].clone(true); } finally { from.forEach((q, i) => { q.userData = notes[i]; }); } g.add(k); }
   try {
     if (b && b.person) { const p = { id: '#pic', type: 'person', color: o.color, base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { ...o.opts, pose: 'stand', look: null, lookAt: null, seated: null }, visible: true }; posePerson(b.person, p, 0, personMotion(p, 0), [0, 1.5, 9]); }
+    if (b && b.animal) poseAnimal(b.animal, { speed: 0, phase: 0, sit: 0, t: 0, seed: 0 });
     g.updateMatrixWorld(true);
     /* the camera looks from in front, a little from the left and above; what can be seen of it fills the frame */
     const dir = (person ? new THREE.Vector3(0.5, 0.12, 1) : new THREE.Vector3(0.95, 0.6, 1)).normalize(), cam = new THREE.OrthographicCamera(); cam.position.copy(dir).multiplyScalar(500); cam.lookAt(0, 0, 0); cam.updateMatrixWorld(true);
@@ -9444,7 +9548,7 @@ function setReal(o, part, commit) {
   if (Object.keys(r).length) o.real = r; else delete o.real;
   changed(commit, !!commit);
 }
-const LOOK_HINT = o => o.type === 'person' ? 'Tired detective, 50s, grey wool coat' : isBike(o) ? 'Old delivery bike, rusty, front basket' : isVehicle(o) ? 'Old taxi, dented door, dirty windows' : treeKind(o) ? 'Old olive tree, twisted trunk' : 'Dark oak, worn edges';
+const LOOK_HINT = o => o.type === 'person' ? 'Tired detective, 50s, grey wool coat' : isBike(o) ? 'Old delivery bike, rusty, front basket' : isVehicle(o) ? 'Old taxi, dented door, dirty windows' : animalKind(o) ? { cat: 'Ginger tabby, white paws, red collar', dog: 'Old golden retriever, muddy paws', horse: 'Black stallion, long mane, worn saddle' }[animalKind(o)] : treeKind(o) ? 'Old olive tree, twisted trunk' : 'Dark oak, worn edges';
 function lookSection(o) {
   const url = lookPhoto(o) && assetURL(o.real.photo), pick = () => { const ask = lookFor = askLook(o.id); pickImport('#fLook', f => addLookPhoto(ask, f), PLATE_FILTER); };
   const box = h('textarea', { class: 'lookbox', maxlength: REAL_MAX, spellcheck: 'false', placeholder: LOOK_HINT(o), 'aria-label': 'What ' + o.name + ' really looks like' });
@@ -9677,7 +9781,7 @@ function colorName(hex) {
   return best;
 }
 const aOr = w => (/^[aeiou]/.test(w) ? 'an ' : 'a ') + w; /* "an orange top", "a red car" */
-const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : o.type === 'kit' && kitOf(o) ? kitOf(o).name.toLowerCase() : treeKind(o) ? TREE_KINDS[treeKind(o)].word : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
+const kindLabel = o => o.type === 'person' ? o.opts.body || 'man' : o.type === 'kit' && kitOf(o) ? kitOf(o).name.toLowerCase() : treeKind(o) ? TREE_KINDS[treeKind(o)].word : animalKind(o) ? ANIMAL_KINDS[animalKind(o)].word : ((CATALOG[o.type] || {}).label || o.type).toLowerCase();
 /* ---- Real look (src/look.js): who or what a figure really is, in the prompt and beside the export ---- */
 const VIDEO_LINE = 'Follow Video 1 for the camera, the timing and where everyone and everything is.';
 const STILL_LINE = 'Image 1 is the layout: keep its framing and where everyone and everything is.';
@@ -9692,7 +9796,7 @@ const lookKey = o => o.type === 'person' ? kindLabel(o) + '|' + colorName(o.colo
 /* a tree beside other kinds of tree: the plain one is "the leafy tree"; beside one of its own kind in another colour: "the red pine tree" */
 const lookTree = (o, others) => { const k = treeKind(o), own = others.filter(x => treeKind(x) === k); return 'the ' + (own.some(x => lookKey(x) !== lookKey(o)) ? colorName(o.color) + ' ' : '') + (k === 'leafy' && own.length < others.length ? 'leafy tree' : kindLabel(o)); };
 /* others: what else of its kind the shot shows (two tables: "the brown table") */
-const lookWho = (o, others) => treeKind(o) ? lookTree(o, others) : o.type === 'model' ? describeObj(o) : o.type !== 'person' && !isVehicle(o) && hasOneColour(o) && others.some(x => lookKey(x) !== lookKey(o)) ? 'the ' + colorName(o.color) + ' ' + kindLabel(o) : theOf(describeObj(o));
+const lookWho = (o, others) => treeKind(o) ? lookTree(o, others) : o.type === 'model' ? describeObj(o) : o.type !== 'person' && o.type !== 'animal' && !isVehicle(o) && hasOneColour(o) && others.some(x => lookKey(x) !== lookKey(o)) ? 'the ' + colorName(o.color) + ' ' + kindLabel(o) : theOf(describeObj(o));
 /* where the items of `list` are in the picture at the times ts: id -> the x (-1 to 1) of their first moment in it, and at0: in it at ts[0].
    A thing counts by points all through its box, or by filling the middle of the picture (a wall close to the lens) */
 function lookSeen0(list, ts) {
@@ -9768,6 +9872,7 @@ function describeObj(o) {
     return /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? e : `${o.name} (${e})`;
   }
   if (isVehicle(o)) { const w = vehicleWord(o); return o.opts.police && o.type === 'car' ? (w === 'police car' ? 'a police car' : 'a police ' + w) : `${aOr(colorName(o.color))} ${w}`; } /* "a red SUV", "a police convertible" */
+  if (animalKind(o)) { const A = ANIMAL_KINDS[animalKind(o)], e = aOr(colorName(o.color)) + ' ' + A.word; return Object.values(ANIMAL_KINDS).some(K => o.name.startsWith(K.name + ' ') && /^\d+$/.test(o.name.slice(K.name.length + 1))) ? e : `${o.name} (${e})`; } /* "a brown dog", "Rex (a brown dog)" */
   if (o.type === 'model') { /* "the Dog"; one of two: "the Dog 2". Only a number ShotRef gave it goes: a "Porsche 911" keeps its own */
     const base = x => { const a = assets[x.asset], own = a ? String((a.source && a.source.title) || a.name || '').replace(/\.(glb|gltf)$/i, '') : '', m = / \d+$/.exec(x.name); return m && x.name.slice(0, m.index) === own ? own : x.name; }, b = base(o);
     return 'the ' + (state.objects.some(x => x !== o && x.visible !== false && x.type === 'model' && base(x) === b) ? o.name : b);
@@ -9788,11 +9893,50 @@ function wayWords(o, seenAt, end) {
   let far = t0; for (let i = 1; i < 24; i++) { const t = t0 + (t1 - t0) * i / 24; if (d(t) > d(far)) far = t; }
   return d(far) > 0.4 ? travelWords(o, t0, far, false) + ' and back' : null;
 }
+/* ---- the built-in animals in words: "A brown dog sits in the centre of frame, then at 1.0 s runs from left to right, then at 4.2 s stops and sits down." ---- */
+const ANIMAL_DOES = { stand: ['stands', 'standing', 'stops and stands'], sit: ['sits', 'sitting', 'sits down'], walk: ['walks', 'walking', 'starts walking'], trot: ['trots', 'trotting', 'breaks into a trot'], run: ['runs', 'running', 'breaks into a run'] };
+const HORSE_DOES = { run: ['gallops', 'galloping', 'breaks into a gallop'], sit: ['lies', 'lying', 'lies down'] }; /* a horse doesn't sit */
+const GAIT_RANK = { sit: 0, stand: 0, walk: 1, trot: 2, run: 3 };
+/* its gait as a word: 0 "gallops", 1 "galloping", 2 (from another gait) "breaks into a gallop" */
+const animalWord = (o, g, i = 0) => (animalKind(o) === 'horse' && HORSE_DOES[g] || ANIMAL_DOES[g])[i];
+const animalGaitAt = (o, t, tab) => { const m = animalMotion(o, t, tab); return m.sit > 0.5 ? 'sit' : gaitAt(animalKind(o), m.speed); };
+/* what it does over the shot, [{ t, g }]. A stop shorter than 0.4 s is none; of each stretch it moves, the gaits it keeps for 0.8 s or more (setting
+   off and slowing down belong to what is beside them), or else the one it keeps longest */
+function animalGaits(o, end) {
+  const l = [], n = Math.max(1, Math.round(end * 30)), tab = animalMoves(o) ? animalTable(o) : undefined, lasts = (a, i, e) => (i + 1 < a.length ? a[i + 1].t : e) - a[i].t;
+  for (let i = 0; i <= n; i++) { const t = end * i / n, g = animalGaitAt(o, t, tab); if (!l.length || l[l.length - 1].g !== g) l.push({ t, g }); }
+  const blocks = []; l.forEach((q, i) => { const go = !!GAIT_RANK[q.g], b = blocks[blocks.length - 1]; if (b && b.go === go) b.l.push({ ...q }); else blocks.push({ go, t: q.t, l: [{ ...q }] }); });
+  for (let i = blocks.length - 2; i > 0; i--) if (!blocks[i].go && blocks[i + 1].t - blocks[i].t < 0.4) { blocks[i - 1].l.push(...blocks[i + 1].l); blocks.splice(i, 2); }
+  if (blocks.length > 1 && !blocks[0].go && blocks[1].t < 0.3) { blocks[1].t = blocks[1].l[0].t = 0; blocks.shift(); }
+  const out = []; blocks.forEach((b, k) => {
+    const e = k + 1 < blocks.length ? blocks[k + 1].t : end; let a = b.l;
+    if (!b.go) a = a.some(q => q.g === 'sit') ? [{ t: a[0].t, g: k ? 'sit' : a[0].g }] : [a[0]]; /* (it stops and sits down: one thing) */
+    else for (;;) { a = a.filter((q, i) => !i || q.g !== a[i - 1].g); let x = -1; for (let i = 0; i < a.length; i++) if (a.length > 1 && lasts(a, i, e) < 0.8 && (x < 0 || lasts(a, i, e) < lasts(a, x, e))) x = i; if (x < 0) break; if (x === 0) { a[1].t = a[0].t; a = a.slice(1); } else a = a.filter((q, i) => i !== x); }
+    for (const q of a) if (!out.length || out[out.length - 1].g !== q.g) out.push(q);
+  });
+  return out;
+}
+/* the gait it keeps longest from t0 to t1, while it moves */
+function animalGo(o, t0, t1) { const c = {}, tab = animalMoves(o) ? animalTable(o) : undefined; for (let i = 1; i < 40; i++) { const g = animalGaitAt(o, t0 + (t1 - t0) * i / 40, tab); if (GAIT_RANK[g]) c[g] = (c[g] || 0) + 1; } return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || 'walk'; }
+/* dw: its own movement words, in place of the gait's */
+function animalStory(o, end, dw, spotX) {
+  const d = describeObj(o), again = d.startsWith(o.name + ' (') ? o.name : theOf(d), f0 = frameOf(bodyPoint(o, 0), 0), place = f0.inFrame ? ' in ' + placeWord(f0.x) : spotX != null ? ' in ' + placeWord(spotX) : ' just out of frame', par = parentOf(o), l = animalGaits(o, end), w = animalMoves(o) ? travelOf(o) : null;
+  let s = d[0].toUpperCase() + d.slice(1); const with_ = par ? (isVehicle(par) && !isBike(par) ? ' in ' : par.type === 'person' ? ' with ' : ' on ') + theOf(describeObj(par)) : '';
+  if (!w || w.t0 > end - 0.1 || !askMoves(o)) return [s + ' ' + (dw ? dw + ',' : animalWord(o, l[0].g)) + (with_ || place) + '.'];
+  const L = w.t0, G = Math.min(w.t1, end), x = frameCrossings(o, end, L, G), far = dist3(shownObj(o, L).p, shownObj(o, G).p) > 0.4, way = (far ? travelWords(o, L, G, !x.leave) : wayWords(o, L, end) || 'a short way') + with_, waits = L > 0.3, first = l.findIndex(q => GAIT_RANK[q.g]), g = first < 0 ? 'walk' : l[first].g;
+  if (x.enter) s += ` enters${x.enter.side ? ' from the ' + x.enter.side : ''} at about ${aboutT(x.enter.t)} s${dw ? ' and ' + dw : ', ' + animalWord(o, g, 1)}`;
+  else s += (waits ? ` ${animalWord(o, animalGaitAt(o, 0) === 'sit' ? 'sit' : 'stand')}${place}, then at ${L.toFixed(1)} s` : '') + ` ${dw ? dw + ',' : animalWord(o, g)} ${way}`;
+  let was = g; if (first >= 0) for (const q of l.slice(first + 1)) { /* what changes on the way, while it is in the picture */
+    if (x.leave && q.t > x.leave.t) break; if (dw && GAIT_RANK[q.g]) { if (!GAIT_RANK[was]) s += `, then at ${q.t.toFixed(1)} s sets off again`; was = q.g; continue; }
+    const slower = GAIT_RANK[q.g] < GAIT_RANK[was]; s += `, then at ${q.t.toFixed(1)} s ` + (GAIT_RANK[q.g] && slower ? 'slows to a ' + q.g : animalWord(o, q.g, 2)); was = q.g;
+  }
+  return [s + '.', ...(x.leave ? [`${again[0].toUpperCase() + again.slice(1)} ${dw ? 'goes' : animalWord(o, animalGo(o, Math.max(L, x.leave.t - 0.6), x.leave.t))} out of frame${x.leave.side ? ' on the ' + x.leave.side : ''} at about ${aboutT(x.leave.t)} s.`] : [])];
+}
 /* one sentence for each thing (a person's and a vehicle's words are in their own sentence, in place of "walks" or "is parked") */
 function doesLines(seen, end, still = false) {
   const out = [];
   for (const o of state.objects) {
-    const at = seen.get(o.id); if (!at || o.type === 'person' || isVehicle(o)) continue;
+    const at = seen.get(o.id); if (!at || o.type === 'person' || o.type === 'animal' || isVehicle(o)) continue;
     const who = doesWho(o), way = still ? null : wayWords(o, at.t, end);
     out.push(who[0].toUpperCase() + who.slice(1) + ' ' + doesOf(o) + ', ' + (way || 'in ' + placeWord(at.x)) + '.');
   }
@@ -9829,7 +9973,7 @@ function frameOf(pt, t) {
 }
 /* the middle of a person or thing, for "is it in shot" (frac: a point at that share of a person's height instead) */
 function bodyPoint(o, t, frac = 0.55) {
-  const tr = shownObj(o, t), v = views.get(o.id), k = o.type === 'person' ? (o.opts.height || 1.75) * frac : v && v.aimY != null ? v.aimY : 0.5;
+  const tr = shownObj(o, t), v = views.get(o.id), k = o.type === 'person' ? (o.opts.height || 1.75) * frac : animalKind(o) ? animalAim(o, t) : v && v.aimY != null ? v.aimY : 0.5;
   return [tr.p[0], tr.p[1] + k * tr.s[1], tr.p[2]];
 }
 const placeWord = x => x < -0.35 ? 'the left of frame' : x > 0.35 ? 'the right of frame' : 'the centre of frame';
@@ -9883,7 +10027,7 @@ function shotLead(t) {
 function sceneLine(times) {
   const counts = {};
   for (const o of state.objects) {
-    if (o.visible === false || ['person', 'mark', 'plane', 'road', 'image', 'model'].includes(o.type) || isVehicle(o) || doesOf(o) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
+    if (o.visible === false || ['person', 'animal', 'mark', 'plane', 'road', 'image', 'model'].includes(o.type) || isVehicle(o) || doesOf(o) || !times.some(t => frameOf(bodyPoint(o, t), t).inFrame)) continue;
     const k = kindLabel(o); counts[k] = (counts[k] || 0) + 1;
   }
   const props = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => pluralWord(k, n));
@@ -9923,7 +10067,7 @@ function trackWords(o, t0, t1) {
   const a = shownObj(o, t0).p, b = shownObj(o, t1).p, dx = b[0] - a[0], dz = b[2] - a[2]; if (Math.hypot(dx, dz) < 0.4) return null;
   const c = evalCam(t0), f = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize(), deep = dx * f.x + dz * f.z, side = -dx * f.z + dz * f.x, who = theOf(describeObj(o)), b1 = bodyOf(o);
   if (Math.abs(side) > Math.abs(deep)) return 'moves alongside ' + who; if (deep > 0) return 'follows behind ' + who;
-  const run = o.type === 'person' && gaitKind(poseAt(o, (t0 + t1) / 2)) === 'run', does = o.type === 'person' ? (parentOf(o) ? 'ride' : run ? 'run' : 'walk') : isBike(o) ? 'travel' : isVehicle(o) ? 'drive' : 'move';
+  const run = o.type === 'person' && gaitKind(poseAt(o, (t0 + t1) / 2)) === 'run', does = o.type === 'person' ? (parentOf(o) ? 'ride' : run ? 'run' : 'walk') : isBike(o) ? 'travel' : isVehicle(o) ? 'drive' : animalKind(o) ? animalWord(o, animalGo(o, t0, t1)).slice(0, -1) : 'move';
   return 'moves back ahead of ' + who + ' as ' + (o.type !== 'person' ? 'it ' + does + 's' : b1 === 'man' ? 'he ' + does + 's' : b1 === 'woman' ? 'she ' + does + 's' : 'they ' + does) + ' toward it';
 }
 /* somebody who gets into or out of a vehicle, or walks there and back, told in the order it happens: "sits in the dark grey SUV, then at 1.0 s
@@ -9990,7 +10134,7 @@ function writePrompt() {
   }
   for (const [place, two] of standers) if (two.length === 2 && Math.abs(two[0].x - two[1].x) > 0.04 && shortOf(two[0].o, true) !== shortOf(two[1].o, true)) { /* only when one is clearly left of the other, and the two can be told apart */ paired.set(two[0].o.id, { place, two }); paired.set(two[1].o.id, null); }
   for (const o of state.objects) {
-    if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
+    if (o.visible === false || (o.type !== 'person' && o.type !== 'animal' && !isVehicle(o))) continue;
     if (paired.has(o.id)) {
       const pr = paired.get(o.id); if (!pr) continue; /* the second of a pair is in the first one's sentence */
       const [p1, p2] = pr.two, [L, R] = p1.x <= p2.x ? [p1.o, p2.o] : [p2.o, p1.o], twin = kindLabel(L) === kindLabel(R);
@@ -10002,6 +10146,7 @@ function writePrompt() {
     const a = frameOf(bodyPoint(o, 0), 0), b = frameOf(bodyPoint(o, end), end);
     const dw = dwOf(o), spot = () => (a.inFrame ? 'in ' + placeWord(a.x) : 'in ' + placeWord(saw.get(o.id).x));
     if (!dw && !a.inFrame && !b.inFrame && !(o.keys.length > 1) && !(o.acts && o.acts.length)) continue;
+    if (o.type === 'animal') { out.push(...animalStory(o, end, dw, dw ? saw.get(o.id).x : null)); continue; }
     const d = describeObj(o), par = parentOf(o), goes = x => !isVehicle(x) || askMoves(x);
     let s = d[0].toUpperCase() + d.slice(1), leaves = '';
     const moves = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
@@ -10058,7 +10203,7 @@ function writeStillPrompt(t) {
   if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur' : '') + (ensureDof().anamorphic === true ? ', anamorphic oval bokeh.' : '.'));
   const saw = doesSeen(true, t);
   for (const o of state.objects) {
-    if (o.visible === false || (o.type !== 'person' && !isVehicle(o))) continue;
+    if (o.visible === false || (o.type !== 'person' && o.type !== 'animal' && !isVehicle(o))) continue;
     const a = frameOf(bodyPoint(o, t), t);
     const dw = saw.has(o.id) ? doesOf(o) : '';
     if (!dw && !a.inFrame && !(o.type === 'person' && [0.08, 0.2, 0.35, 0.7, 0.85, 0.97].some(k => frameOf(bodyPoint(o, t, k), t).inFrame))) continue; /* a still shows only what is in shot: a tight crop of a chest or a face has no middle point in it, but is still the person */
@@ -10066,6 +10211,7 @@ function writeStillPrompt(t) {
     let s = d[0].toUpperCase() + d.slice(1);
     if (dw && !par) s += ' ' + dw + ', in ' + placeWord(a.inFrame ? a.x : saw.get(o.id).x) + faceWords(o, t, false);
     else if (isVehicle(o)) s += (o.keys.length > 1 ? ' is' : ' is parked') + ' in ' + placeWord(a.x);
+    else if (o.type === 'animal') s += ' ' + (dw || animalWord(o, animalGaitAt(o, t))) + ' in ' + placeWord(a.inFrame ? a.x : saw.has(o.id) ? saw.get(o.id).x : a.x) + (par ? (isVehicle(par) && !isBike(par) ? ', in ' : ', on ') + theOf(describeObj(par)) : '');
     else {
       const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
       if (par) s += isBike(par) ? ` rides ${theOf(describeObj(par))}` : ` sits in ${theOf(describeObj(par))}`, dw ? s += ' and ' + dw : 0;
@@ -12842,9 +12988,10 @@ function aiSceneText() {
       if (o.opts.lookAt) bits.push('looks at ' + (o.opts.lookAt === 'camera' ? 'camera' : getObj(o.opts.lookAt) ? JSON.stringify(getObj(o.opts.lookAt).name) : '?'));
       if (vehicleKind(o)) { bits.push('kind ' + vehicleKind(o)); if (wheelSide(o) < 0) bits.push('steering wheel on the right'); if (o.opts.police && vehicleKind(o) !== 'police') bits.push('police lights'); }
       if (treeKind(o)) bits.push('kind ' + treeKind(o));
+      if (animalKind(o)) bits.push('kind ' + animalKind(o), 'pose ' + animalPoseOf(o), ...(animalMoves(o) ? [animalWord(o, animalGo(o, travelOf(o).t0, travelOf(o).t1)) + ' on its path'] : []));
       if (o.type === 'road') bits.push(Math.round(roadLen(o) * (Math.abs(evalObj(o, 0).s[2]) || 1)) + ' m long');
       if (o.opts.free && !o.parent && !o.opts.seated && o.type !== 'mark') bits.push('floats');
-      if (o.keys.length > 1 && (o.type === 'person' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
+      if (o.keys.length > 1 && (o.type === 'person' || o.type === 'animal' || isVehicle(o)) !== !!o.opts.faceTravel) bits.push(o.opts.faceTravel ? 'faces where it goes' : 'face travel off');
       if (o.type === 'model' && modelFront(o)) bits.push('front ' + modelFront(o));
       if (o.real && o.real.does) bits.push('motion words ' + JSON.stringify(o.real.does));
       if (o.type === 'person' && typeof o.opts.speed === 'number' && Math.abs(o.opts.speed - 1) > 1e-3) bits.push('action speed ' + fx(o.opts.speed) + 'x');
@@ -12862,9 +13009,9 @@ function aiSceneText() {
 /* what never changes in this build: item types, their sizes and the poses. It goes at the end of the system prompt (aiSystem), so it is
    cached once for every chat instead of riding along with each scene text */
 function aiCatalogText() {
-  return ['Catalogue types: ' + offeredTypes().filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k === 'car' ? 'car (vehicle: set its kind)' : k === 'tree' ? 'tree (set its kind: ' + Object.keys(TREE_KINDS).join(', ') + ')' : k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
+  return ['Catalogue types: ' + offeredTypes().filter(k => !['kit', 'model', 'image'].includes(k)).map(k => k === 'car' ? 'car (vehicle: set its kind)' : k === 'tree' ? 'tree (set its kind: ' + Object.keys(TREE_KINDS).join(', ') + ')' : k === 'animal' ? 'animal (set its kind: ' + Object.keys(ANIMAL_KINDS).join(', ') + ')' : k + ' (' + CATALOG[k].label + ')').join(', ') + '.',
     'Sizes at scale 1 (width x depth x height, metres; the front faces +Z): ' + catalogSizes() + '.',
-    'Poses: ' + Object.entries(POSES).filter(([k]) => !k.includes('+')).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '; walk+<pose> or run+<pose> moves doing a pose (not seated, crouch or duck).'].join('\n');
+    'Poses: ' + Object.entries(POSES).filter(([k]) => !k.includes('+')).map(([k, p]) => k + (p.seat ? ' (seated)' : p.loco ? ' (moving)' : '')).join(', ') + '; walk+<pose> or run+<pose> moves doing a pose (not seated, crouch or duck). Animals: ' + Object.keys(ANIMAL_POSES).join(', ') + '.'].join('\n');
 }
 let aiSystemText = null;
 const aiSystem = () => aiSystemText || (aiSystemText = systemFor({ models: platform.models.available() }) + '\n\nThe catalogue (fixed)\n' + aiCatalogText());
@@ -12876,7 +13023,7 @@ function catalogSizes() {
   for (const k of offeredTypes()) {
     if (['person', 'kit', 'model', 'image', 'mark'].includes(k)) continue;
     try {
-      for (const [label, o] of k === 'car' ? Object.keys(VEHICLE_KINDS).filter(kind => !['police', 'convertible', 'coupe'].includes(kind)).map(kind => { const f = kindFields(kind), o = makeObject(f.type, [0, 0, 0]); Object.assign(o.opts, f.opts); return [kind, o]; }) : k === 'van' ? [] : k === 'tree' ? Object.keys(TREE_KINDS).map(kind => { const o = makeObject('tree', [0, 0, 0]); switchTree(o, kind); return [kind === 'leafy' ? 'tree' : kind + ' tree', o]; }) : [[k, makeObject(k, [0, 0, 0])]]) {
+      for (const [label, o] of k === 'car' ? Object.keys(VEHICLE_KINDS).filter(kind => !['police', 'convertible', 'coupe'].includes(kind)).map(kind => { const f = kindFields(kind), o = makeObject(f.type, [0, 0, 0]); Object.assign(o.opts, f.opts); return [kind, o]; }) : k === 'van' ? [] : k === 'tree' ? Object.keys(TREE_KINDS).map(kind => { const o = makeObject('tree', [0, 0, 0]); switchTree(o, kind); return [kind === 'leafy' ? 'tree' : kind + ' tree', o]; }) : k === 'animal' ? Object.keys(ANIMAL_KINDS).map(kind => { const o = makeObject('animal', [0, 0, 0]); switchAnimal(o, kind); return [kind, o]; }) : [[k, makeObject(k, [0, 0, 0])]]) {
         const r = (BUILD[o.type] || BUILD.box)(o); r.root.updateMatrixWorld(true);
         const z = new THREE.Box3().setFromObject(r.root).getSize(new THREE.Vector3()); disposeTree(r.root);
         out.push(label + ' ' + [z.x, z.z, z.y].map(v => fx(Math.round(v * 10) / 10)).join(' x '));
@@ -14102,7 +14249,8 @@ const aiEngineCore = createEngine({
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
   reseatSpot, seatsOf, reseatRiders,
   /* a vehicle's kind (VEHICLE_KINDS): switchKind moves the riders and the dashcam with the seats, no undo step or message */
-  VEHICLE_KINDS, vehicleKind, switchKind, setWheelSide, TREE_KINDS, treeKind, /* (switchKind does a tree's kind too) */
+  VEHICLE_KINDS, vehicleKind, switchKind, setWheelSide, TREE_KINDS, treeKind, ANIMAL_KINDS, animalKind, ANIMAL_POSES, setAnimalPose, /* (switchKind does a tree's and an animal's kind too) */
+  animalPace: (o, pose) => beastPace(o, pose === 'run' ? 'run' : 'walk'),
   /* the camera rig (engine.js checks every input before calling these; none commits or shows a message) */
   rig: {
     isMountable, spotOf: o => { const sp = mountSpotFor(o); return sp ? sp.spot : null; }, mountOn: mountOnSpot, ride: id => setMount(id),
@@ -14304,6 +14452,7 @@ function askDone(o, j) { const l = o.acts, a = l[j], B = a.at ? boardOf(o, a) : 
 function askLast(o) { const l = o.acts || []; return Math.max(askMoves(o) ? o.keys[o.keys.length - 1].t : 0, ...l.map((a, j) => (a.t > 0.05 ? askDone(o, j) : 0))); }
 /* who gets into a vehicle part way through the shot, and when they are in: it should not set off before */
 function askBoards(x) { return persons().filter(q => q.visible !== false).flatMap(q => (q.acts || []).map((a, j) => (a.at && a.at.on === x.id && !a.start && boardStep(q, q.acts, j) ? { name: q.name, t: snapT(askDone(q, j)), on: isBike(x) } : null)).filter(Boolean)); }
+const beastPace = (o, pose) => ANIMALS[animalKind(o)][pose] * (Math.abs(o.base.s[1]) || 1); /* an animal's own walk or run, metres a second */
 const askMoves = o => { if (o.keys.length < 2) return false; const a = evalLocal(o, o.keys[0].t).p; return o.keys.some(k => dist3(a, evalLocal(o, k.t).p) > 0.3); }; /* (there and back is a walk too) */
 /* the vehicle they end up in, and from when they sit in it; null when they are out of it again, or in none */
 function askInside(o) {
@@ -14313,7 +14462,7 @@ function askInside(o) {
 function askCtx() {
   const once = f => { const m = new Map(); return (...a) => { const k = a.join('|'); if (!m.has(k)) m.set(k, f(...a)); return m.get(k); }; }; /* (the choices ask the same distances over and over) */
   const size = once(id => { const v = views.get(id), o = getObj(id); if (!v) return null; if (AI_ON_A_POLE.has(o.type)) { const F = aiFootprint(o), p = shownObj(o, 0).p, c = Math.abs(Math.cos(F.yaw * D2R)), s = Math.abs(Math.sin(F.yaw * D2R)), x = F.hw * c + F.hd * s, z = F.hw * s + F.hd * c, X = F.c[0] - p[0], Z = F.c[1] - p[2]; return [X - x, X + x, Z - z, Z + z]; } /* (a tree by its foot, as the walk measures it) */ const b = new THREE.Box3().setFromObject(v.group), g = v.group.getWorldPosition(new THREE.Vector3()); return b.isEmpty() ? null : [b.min.x - g.x, b.max.x - g.x, b.min.z - g.z, b.max.z - g.z]; });
-  const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o), seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0, inside: o.type === 'person' ? askInside(o) : null,
+  const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o) || animalKind(o), animal: animalKind(o) ? { walk: beastPace(o, 'walk'), run: beastPace(o, 'run'), gallops: animalKind(o) === 'horse', sits: o.opts.pose === 'sit' } : null, seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0, inside: o.type === 'person' ? askInside(o) : null,
     seated: o.type === 'person' && !!o.opts.seated, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
   return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')], sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
     dist: once((a, b, t, which) => { const A = getObj(a), B = getObj(b); if (!A || !B) return 99; const s = A.type === 'person' && seatsOf(B).length ? (which && seatOn(B, A, t, which)) || askSeats(A, t, B)[0] : null; if (s) return s.d; const p = shownObj(A, t).p, q = shownObj(B, t).p, z = B.type === 'person' ? null : size(B.id); if (!z) return Math.hypot(p[0] - q[0], p[2] - q[2]);
@@ -14352,6 +14501,7 @@ function askWalk(o, s) { /* to an item or in a direction, from where they are at
     if (gone.length) setActs(o, o.acts.filter((a, i, l) => !gone.includes(a) && !(i && gone.includes(l[i - 1]) && !a.at && a.pose === 'stand'))); /* (and getting up from it) */
   }
   askCall('set_path', { id: o.id, points: pts, ...(person && !late ? { pose: gait } : {}) });
+  if (o.type === 'animal' && o.opts.pose !== 'sit') getObj(o.id).opts.pose = gait;
   const q = getObj(o.id), fresh = q.keys; if (off && late) fresh[0].out = true;
   if (late) {
     for (const k of fresh) { k.s = here.s.slice(); if (q.opts.free) k.p[1] = here.p[1]; }
@@ -14404,6 +14554,7 @@ function askStep(s) {
   if (o && (s.op === 'walk' || s.op === 'pose')) askAboard(o, s.op === 'walk' ? s.t0 : s.t);
   switch (s.op) {
     case 'walk': return askWalk(o, s);
+    case 'animal': aiEngineCore.touch(); setAnimalPose(o, s.pose); return;
     case 'sit': {
       const item = getObj(s.on), here = s.swap && s.t != null && (o.acts || []).find(a => a.at && a.at.on === s.on && a.at.seat && Math.abs(a.t - s.t) < 0.03), free = item && seatOn(item, o, s.t, s.seat); if (!item) throw new Error('That seat is gone.'); if (!free) throw new Error(s.seat === 'driver' ? 'Somebody else is at the wheel of ' + item.name + ' then.' : s.seat ? 'Every passenger seat in ' + item.name + ' is taken.' : 'Every seat on ' + item.name + ' is taken.');
       const pose = atWheel(free) ? 'drive' : 'sit';
@@ -14504,11 +14655,11 @@ function askRest() {
   const key = [editRev, T, views.size].join('|');
   if (!restPose || restPose.key !== key || restPose.cur !== ask.cur) {
     applyAll(T); prepRenderCam(T); const q = []; for (const v of views.values()) v.group.traverse(x => q.push(x)); const d = new Float64Array(q.length * 10);
-    q.forEach((x, i) => { x.position.toArray(d, i * 10); x.quaternion.toArray(d, i * 10 + 3); x.scale.toArray(d, i * 10 + 7); }); restPose = { key, cur: ask.cur, q, d, cam: renderCam.clone(), lit: state.objects.map(o => views.get(o.id)).filter(v => v && v.lights) };
+    q.forEach((x, i) => { x.position.toArray(d, i * 10); x.quaternion.toArray(d, i * 10 + 3); x.scale.toArray(d, i * 10 + 7); }); restPose = { key, cur: ask.cur, q, d, cam: renderCam.clone(), lit: state.objects.map(o => views.get(o.id)).filter(v => v && v.lights), soft: state.objects.map(o => views.get(o.id)).filter(v => v && v.animal).map(v => { const m = v.animal.mesh; return [m, m.boundingBox.clone(), m.boundingSphere.clone()]; }) };
   }
   const R = restPose, c = camState, lean = posedLean, at = skyDome.time;
   return () => {
-    R.q.forEach((x, i) => { x.position.fromArray(R.d, i * 10); x.quaternion.fromArray(R.d, i * 10 + 3); x.scale.fromArray(R.d, i * 10 + 7); }); R.lit.forEach(v => flashLights(v, T)); for (const o of state.objects) { const v = views.get(o.id); if (v && v.doors) swingDoors(v, o, T); } posedT = T; posedLean = lean; camState = c; skyDome.setTime(at);
+    R.q.forEach((x, i) => { x.position.fromArray(R.d, i * 10); x.quaternion.fromArray(R.d, i * 10 + 3); x.scale.fromArray(R.d, i * 10 + 7); }); R.lit.forEach(v => flashLights(v, T)); R.soft.forEach(([m, b, c]) => { m.boundingBox.copy(b); m.boundingSphere.copy(c); }); for (const o of state.objects) { const v = views.get(o.id); if (v && v.doors) swingDoors(v, o, T); } posedT = T; posedLean = lean; camState = c; skyDome.setTime(at);
     if (!pilotActive) { shotCam.position.fromArray(c.p); shotCam.up.set(0, 1, 0); shotCam.lookAt(c.tg[0], c.tg[1], c.tg[2]); camControls.target.fromArray(c.tg); } shotCam.aspect = arOf(state.settings.aspect); shotCam.setFocalLength(c.f); renderCam.copy(R.cam); renderCam.updateMatrixWorld(true); renderer.shadowMap.needsUpdate = true;
   };
 }
@@ -14530,13 +14681,15 @@ function askPose(L, t) {
     f.mats.forEach((m, j) => { m.opacity = f.full[j] * k; }); f.from.forEach((q, j) => { const d = f.to[j]; d.position.copy(q.position); d.quaternion.copy(q.quaternion); d.scale.copy(q.scale); });
   }
 }
+/* a cloned animal still hangs on the first one's bones: give the copy its own (from, to: every part of the first and of the copy, in order) */
+function ownBones(from, to) { to.forEach(x => { if (x.isSkinnedMesh) { const b = new THREE.Skeleton(x.skeleton.bones.map(q => to[from.indexOf(q)] || q), x.skeleton.boneInverses); x.bind(b, x.bindMatrix); x.boundingBox = x.boundingSphere = null; } }); }
 /* a copy of a figure in one material (mat(m) for each of its own), drawn over a depth-only twin, so its parts never show through each other */
 function askFigure(v, mat, order, shadow) {
   const from = [], to = [], mesh = []; v.group.traverse(q => from.push(q)); const notes = from.map(q => q.userData); let g;
   try { from.forEach(q => { q.userData = {}; }); g = v.group.clone(true); } finally { from.forEach((q, i) => { q.userData = notes[i]; }); } /* (a copy would write out whatever they hold: a model's pictures) */
   g.traverse(q => to.push(q));
-  to.forEach(x => { x.userData = {}; x.raycast = () => {}; if (x.isMesh) mesh.push(x); });
-  for (const x of mesh) { x.material = Array.isArray(x.material) ? x.material.map(mat) : mat(x.material); x.castShadow = shadow && x.castShadow; x.receiveShadow = false; x.renderOrder = order + 1; const d = new THREE.Mesh(x.geometry, ask.deep); d.renderOrder = order; d.raycast = () => {}; x.add(d); }
+  ownBones(from, to); to.forEach(x => { x.userData = {}; x.raycast = () => {}; if (x.isMesh) mesh.push(x); });
+  for (const x of mesh) { x.material = Array.isArray(x.material) ? x.material.map(mat) : mat(x.material); x.castShadow = shadow && x.castShadow; x.receiveShadow = false; x.renderOrder = order + 1; const d = x.isSkinnedMesh ? new THREE.SkinnedMesh(x.geometry, ask.deep) : new THREE.Mesh(x.geometry, ask.deep); if (x.isSkinnedMesh) { d.bind(x.skeleton, x.bindMatrix); d.frustumCulled = false; } d.renderOrder = order; d.raycast = () => {}; x.add(d); }
   g.visible = true; return { from, to, g };
 }
 /* Who a camera move is about, and when they leave the picture: { o, t }, or null when they stay in it (or nobody was in it to begin with). id: the
@@ -14764,7 +14917,7 @@ function askGhostClear(soon = false) {
   ask.cur = ask.play = ask.eye = null; askFade(1); if (L.unframe) L.unframe(); if (!soon) ask.kept = null; if (!ask.over) { ask.calm = performance.now() + 500; setTimeout(requestRender, 520); }
   for (const f of ask.fades) f.mats.forEach(m => m.dispose()); if (ask.route) { ask.route.geometry.dispose(); ask.route = null; } /* the figures share the scene's shapes */
   for (const v of L.views.values()) { scene.remove(v.group); disposeTree(v.group); dropPaint(v); }
-  ask.figs = []; ask.fades = []; ask.grp.clear(); restPose = null; requestRender();
+  ask.grp.traverse(m => { if (m.isSkinnedMesh) m.skeleton.dispose(); }); ask.figs = []; ask.fades = []; ask.grp.clear(); restPose = null; requestRender();
 }
 /* when somebody gets into and out of vehicles, for the time strip: [{ id, t0, t1, text }] */
 function askBoarding(o) {
@@ -14828,7 +14981,7 @@ function askLines() {
   const out = [], end = state.settings.duration, last = lastT(), upTo = t => (t >= last - 0.06 ? end : t);
   for (const o of state.objects) {
     if (o.visible === false || o.type === 'image') continue;
-    const legs = askMoves(o) ? askLegs(o) : [], moves = legs.length > 0, person = o.type === 'person'; if (!person && !moves) continue; /* (tiny steps that never add up to a walk are none) */
+    const legs = askMoves(o) ? askLegs(o) : [], moves = legs.length > 0, person = o.type === 'person'; if (!person && !moves && !animalKind(o)) continue; /* (tiny steps that never add up to a walk are none) */
     const L = moves ? o.keys[0].t : 0, G = moves ? o.keys[o.keys.length - 1].t : 0, par = parentOf(o), ev = [], name = { text: o.name };
     const path = verb => legs.forEach((g, i) => { /* only the last leg can be changed: a change to an earlier one would move every later one */
       const end = i === legs.length - 1, way = askWay(o, shownObj(o, g.t0).p, shownObj(o, g.t1).p, g.t0, g.on, g.dir, g.t1).map(x => (end || typeof x === 'string' ? x : x.text));
@@ -14860,7 +15013,10 @@ function askLines() {
         ev.push({ kind: 'act', t0: a.t, lead: out ? takes : 0, parts: [name, ' ', ...(a.pose === 'stand' ? [{ text: 'stops and stands', menu: 'pose' }] : does(k.pose !== 'stand' ? k.pose : k.move || k.pose, a))] });
       });
       for (const e of ev) if (e.lead) { e.at = e.t0; e.t0 += e.lead; }
-    } else path(() => (isVehicle(o) ? 'drives' : 'moves'));
+    } else {
+      if (animalKind(o) && (!moves || L > 0.25)) { const p = animalPoseOf(o), go = p === 'walk' || p === 'run'; ev.push({ kind: 'start', t0: 0, parts: [name, ' ' + (moves && go ? 'stands' : animalWord(o, p) + (go ? ' on the spot' : p === 'sit' && animalKind(o) === 'horse' ? ' down' : '')), par ? ' on ' + par.name : ''] }); }
+      path((end, g) => (isVehicle(o) ? 'drives' : animalKind(o) ? animalWord(o, animalGo(o, g.t0, g.t1)) : 'moves'));
+    }
     ev.sort((a, b) => a.t0 - b.t0); for (let i = ev.length - 1; i >= 0; i--) if (ev[i].kind === 'in' && ev.some(x => x.kind !== 'in' && x.t0 > ev[i].at && x.t0 < ev[i].t0 + 0.1 && (x.t1 == null || x.t1 > ev[i].t0 + 0.1))) ev.splice(i, 1); /* (no "stands" where the next thing starts at once) */
     ev.forEach((e, i) => {
       const next = e.t1 != null ? null : ev.slice(i + 1).find(x => x.t0 > e.t0 + 0.01);
@@ -16219,7 +16375,7 @@ async function boot() {
     normalize: raw => normalizeProject(raw, projectDefaults()), describeChange, lights: () => ({ sun: sun.intensity, amb: hemi.intensity, lamps: lampLights.filter(l => l.visible && l.intensity > 0).length, radius: sun.shadow.radius }), pickEnv, setClouds: patch => { state.settings.clouds = cleanClouds({ ...state.settings.clouds, ...patch }); applyEnv(); changed(true, true); },
     sky: () => ({ visible: skyDome.mesh.visible, cover: skyDome.uniforms.uCover.value, time: skyDome.time }),
     keySel: () => keySel.map(s => ({ ...s })),
-    ask: { made: () => (ask.cur ? ask.cur.made.map(id => { const o = ask.cur.state.objects.find(x => x.id === id), p = new THREE.Vector3(); new THREE.Box3().setFromObject(ask.cur.views.get(id).group).getCenter(p); const at = [p.x, p.y, p.z], R = viewRects(vpEl.clientWidth, vpEl.clientHeight), r = camPane() && R.frame ? R.frame : R.work, c = canvas.getBoundingClientRect(); p.project(camPane() ? renderCam : view === 'top' ? topCam : edCam); return { p: o.base.p.slice(), r: o.base.r.slice(), mid: at, x: c.left + r.x + (p.x * 0.5 + 0.5) * r.w, y: c.top + r.y + (0.5 - p.y * 0.5) * r.h }; }) : []), pics: { for: (ids, ms) => itemPicsFor(ids, ms), cache: itemPics }, step: s => { const r = aiEngineCore.attempt(() => askStep(s)); aiEngine.finish(true); return r === true || String(r); }, walk: s => { askWalk(getObj(s.id), s); aiEngine.finish(true); }, at: picks => askAt(askCtx(), picks), find: (picks, s) => askFind(askCtx(), picks, s), why: d => { let w = null; askTrial(() => { try { for (const x of d.steps) askStep(x); } catch (e) { w = askWhy(e); } }); return w; }, lines: askLines, retime: askRetime, remove: askRemove, ghost: () => ({ gone: ask.cur ? ask.cur.gone : [], mine: ask.fades.length ? ask.figs.map(f => f.id) : [], look: !!ask.cur && !ask.figs.length && !ask.cur.gone.length, names: [...ask.names], figures: ask.figs.length, hidden: !ask.grp.visible, trials: ask.trials, fade: ask.fade, play: ask.play && { on: ask.play.on, t: ask.play.t, t0: ask.play.t0, t1: ask.play.t1, fast: ask.play.fast, eye: ask.eye, at: ask.figs.map(f => (f.to ? f.to[0] : f.v.group).position.toArray()) } }), icons: ASK_ICONS },
+    ask: { made: () => (ask.cur ? ask.cur.made.map(id => { const o = ask.cur.state.objects.find(x => x.id === id), p = new THREE.Vector3(); new THREE.Box3().setFromObject(ask.cur.views.get(id).group).getCenter(p); const at = [p.x, p.y, p.z], R = viewRects(vpEl.clientWidth, vpEl.clientHeight), r = camPane() && R.frame ? R.frame : R.work, c = canvas.getBoundingClientRect(); p.project(camPane() ? renderCam : view === 'top' ? topCam : edCam); return { p: o.base.p.slice(), r: o.base.r.slice(), mid: at, x: c.left + r.x + (p.x * 0.5 + 0.5) * r.w, y: c.top + r.y + (0.5 - p.y * 0.5) * r.h }; }) : []), pics: { for: (ids, ms) => itemPicsFor(ids, ms), cache: itemPics }, step: s => { const r = aiEngineCore.attempt(() => askStep(s)); aiEngine.finish(true); return r === true || String(r); }, walk: s => { askWalk(getObj(s.id), s); aiEngine.finish(true); }, at: picks => askAt(askCtx(), picks), find: (picks, s) => askFind(askCtx(), picks, s), why: d => { let w = null; askTrial(() => { try { for (const x of d.steps) askStep(x); } catch (e) { w = askWhy(e); } }); return w; }, lines: askLines, retime: askRetime, remove: askRemove, ghost: () => ({ gone: ask.cur ? ask.cur.gone : [], mine: ask.fades.length ? ask.figs.map(f => f.id) : [], look: !!ask.cur && !ask.figs.length && !ask.cur.gone.length, names: [...ask.names], figures: ask.figs.length, bones: ask.figs.filter(f => f.to).map(f => { const m = f.to.find(x => x.isSkinnedMesh); if (!m) return null; ask.grp.updateMatrixWorld(true); const p = new THREE.Vector3().setFromMatrixPosition(m.skeleton.bones[0].matrixWorld), g = f.to[0].getWorldPosition(new THREE.Vector3()); return { off: Math.hypot(p.x - g.x, p.z - g.z), own: f.to.includes(m.skeleton.bones[0]), twin: m.children.some(d => d.isSkinnedMesh && d.skeleton === m.skeleton), x: g.x, turn: m.skeleton.bones.reduce((a, b) => a + Math.abs(b.rotation.x), 0) }; }), hidden: !ask.grp.visible, trials: ask.trials, fade: ask.fade, play: ask.play && { on: ask.play.on, t: ask.play.t, t0: ask.play.t0, t1: ask.play.t1, fast: ask.play.fast, eye: ask.eye, at: ask.figs.map(f => (f.to ? f.to[0] : f.v.group).position.toArray()) } }), icons: ASK_ICONS },
     pushHistory, get history() { return { at: hi, length: hist.length, bytes: hist[hi].length }; },
     /* batch F (camera UX and light) hooks for the smoke test */
     doorsOpen: id => { const v = views.get(id); return v && v.doors ? v.doors.open : null; }, /* how far a vehicle's doors stand open as drawn: { 1 (its left side), -1 }, 0 to 1 */
@@ -16241,7 +16397,7 @@ async function boot() {
     blurInfo: () => ({ path: blurLast, live: blurLive }), blurPath: force => { blurForce = force; },
     shotPixels: (t, w = 240, o = {}) => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); if (o.blur) { const b = makeBlur(r, w, hh); try { b.frame(t, state.settings.fps); } finally { b.dispose(); } } else renderExportFrame(r, t, w, hh, { lens: o.lens }); const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d'); g.drawImage(r.domElement, 0, 0); const d = g.getImageData(0, 0, w, hh).data; applyAll(T); return d; },
     /* batch D (people) hooks for the smoke test */
-    addPerson, sitPerson, standPerson, switchKind, setWheelSide, setVehicleKind, vehicleKind, VEHICLE_KINDS, treeKind, TREE_KINDS, seatsOf, seatSpot, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
+    testFrame: (t, w, h) => { const r = getExportRenderer(w, h); renderExportFrame(r, t, w, h); return r.domElement.toDataURL('image/jpeg', 0.9); }, addPerson, addAnimal, setAnimalPose, animalMotion, animalKind, animalBox: id => { const b = views.get(id).animal.mesh.boundingBox; return { min: b.min.toArray(), max: b.max.toArray() }; }, ANIMAL_KINDS, sitPerson, standPerson, switchKind, setWheelSide, setVehicleKind, vehicleKind, VEHICLE_KINDS, treeKind, TREE_KINDS, seatsOf, seatSpot, setLookAt, setPoseAt, nearestSeat, freeSeat, actLayer, poseAt, applyAll: t => applyAll(t),
     rig: id => { const v = views.get(id), P = v && v.person; if (!P) return null; const r = j => [j.rotation.x, j.rotation.y, j.rotation.z]; return { H: P.H, neck: r(P.neck), spine: r(P.spine), head: r(P.head), lSh: r(P.lSh), rSh: r(P.rSh), lEl: r(P.lEl), rEl: r(P.rEl), lHip: r(P.lHip), rHip: r(P.rHip), lKnee: r(P.lKnee), rKnee: r(P.rKnee), shoulderX: P.lSh.position.x, hipX: P.lHip.position.x, headScale: P.head.scale.x, headParts: P.head.children.length, pelvisY: P.pelvis.position.y, group: { p: v.group.position.toArray(), yaw: v.group.rotation.y } }; },
     joints: id => { const v = views.get(id), P = v && v.person; if (!P) return null; v.group.updateMatrixWorld(true); const w = (j, y = 0) => j.localToWorld(new THREE.Vector3(0, y, 0)).toArray(); return { H: P.H, pelvis: w(P.pelvis), head: w(P.head), lSh: w(P.lSh), rSh: w(P.rSh), lEl: w(P.lEl), rEl: w(P.rEl), lHand: w(P.lEl, -0.18 * P.H), rHand: w(P.rEl, -0.18 * P.H), lKnee: w(P.lKnee), rKnee: w(P.rKnee), lAnk: w(P.lAnk), rAnk: w(P.rAnk) }; }, /* world positions of the main joints; the hands are the ball at the end of each forearm */
     /* a bike's grips and the points its rider's feet rest on (the bicycle's pedals at time t), in the world: [left, right] each */

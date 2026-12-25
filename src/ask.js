@@ -12,9 +12,9 @@
  *            walk { id, to | dir, m, t0, t1, run } · sit { id, on, t, go, seat ('driver' or 'passenger', in a vehicle with a wheel) } (t null: the whole shot; go: when they set off, if it was chosen; leave: the same worked out, for the strip only) · body { id, body } · pose { id, pose, t } · face { id, at }
  *            add { type, kind, n, body, color, next, side } · remove { id } · place { id, next, side } · color { id, color }
  *            cam { preset, strength } · still · size { size, id } · follow { id } · keep { id } · pov { id } · blur { id } · shake
- *            env { env } · weather { fall, amount } · wind { wind } · length { s } · app { cmd } · path { id, run, t0 } (the person clicks the floor: the walk step then has spot [x, z])
+ *            env { env } · weather { fall, amount } · wind { wind } · length { s } · app { cmd } · animal { id, pose } (an animal sits or stands) · path { id, run, t0 } (the person clicks the floor: the walk step then has spot [x, z])
  *            a done with full { last, need, walk } has no room after the last thing they do (need: the seconds it wants): the box says so instead of starting at 0
- *   ctx: { items: [{ id, name, type, kind, person, body, vehicle, wheel (it has a driver's seat), vk (its kind), tk (a tree's kind), seat, seated, inside: { id, t } | null (the vehicle they end up in, and
+ *   ctx: { items: [{ id, name, type, kind, person, body, vehicle, wheel (it has a driver's seat), vk (its kind), tk (a tree's or an animal's kind), animal: { walk, run (its paces), gallops, sits } | null, seat, seated, inside: { id, t } | null (the vehicle they end up in, and
  *          from when they sit in it), locked, path: { t0, t1 } | null, acts: [seconds], last (when the last thing they do is done: sitting down counted),
  *          boards: [{ name, t, on }] (a vehicle: who gets into it part way, and when they are in; on: a bike) }], kinds: [{ k, label, type }] (of vehicle), fps,
  *          pic (the camera view is up: sides are the picture's), sel (id, 'camera' or null),
@@ -52,6 +52,7 @@ const COLOURS = { red: '#c0392b', blue: '#2a63b8', green: '#2e8b57', yellow: '#e
 /* what can be added: [key, type, label, more than one, body, other words, kind] */
 const THINGS = [
   ['man', 'person', 'man', 'men', 'man', 'person people guy actor someone somebody'], ['woman', 'person', 'woman', 'women', 'woman', 'person people lady girl actor someone somebody'], ['child', 'person', 'child', 'children', 'child', 'person people kid boy girl'],
+  ['cat', 'animal', 'cat', 'cats', null, 'animal pet kitten', 'cat'], ['dog', 'animal', 'dog', 'dogs', null, 'animal pet puppy hound', 'dog'], ['horse', 'animal', 'horse', 'horses', null, 'animal pony ride', 'horse'],
   ['chair', 'chair', 'chair', 'chairs', null, 'seat'], ['table', 'table', 'table', 'tables', null, 'desk'], ['sofa', 'sofa', 'sofa', 'sofas', null, 'couch seat'], ['bed', 'bed', 'bed', 'beds', null, ''],
   ['car', 'car', 'car', 'cars', null, 'vehicle'], /* (every kind of vehicle takes this row's place: things()) */ ['bicycle', 'bicycle', 'bicycle', 'bicycles', null, 'bike cycle'], ['scooter', 'scooter', 'scooter', 'scooters', null, 'bike'], ['motorbike', 'motorbike', 'motorbike', 'motorbikes', null, 'motorcycle bike'],
   ['road', 'road', 'road', 'roads', null, 'street'], ['tree', 'tree', 'tree', 'trees', null, 'plant leafy oak'], ['pine', 'tree', 'pine tree', 'pine trees', null, 'plant evergreen fir spruce conifer christmas', 'pine'], ['palm', 'tree', 'palm tree', 'palm trees', null, 'plant tropical coconut', 'palm'], ['bare', 'tree', 'bare tree', 'bare trees', null, 'plant dead winter leafless', 'bare'], ['house', 'house', 'house', 'houses', null, 'home'], ['building', 'building', 'building', 'buildings', null, 'tower office'], ['lamp', 'lamp', 'street lamp', 'street lamps', null, 'light post'],
@@ -59,7 +60,7 @@ const THINGS = [
   ['wall', 'wall', 'wall', 'walls', null, ''], ['stairs', 'stairs', 'set of stairs', 'sets of stairs', null, 'steps'], ['box', 'box', 'box', 'boxes', null, 'cube crate'], ['ball', 'ball', 'ball', 'balls', null, 'football'],
 ];
 const KIND_WORDS = { sedan: 'taxi', convertible: 'cabriolet open', coupe: 'sports', suv: 'jeep 4x4', van: 'minibus delivery', bus: 'coach', police: 'cop', truck: 'lorry' };
-const rowOf = o => { const l = THINGS.filter(t => t[1] === o.type); return l.find(t => t[6] === o.tk) || l[0]; }; /* an item's own row (tk: a tree's kind) */
+const rowOf = o => { const l = THINGS.filter(t => t[1] === o.type); return l.find(t => t[6] === o.tk) || l[0]; }; /* an item's own row (tk: a tree's or an animal's kind) */
 const things = ctx => THINGS.flatMap(t => (t[0] !== 'car' || !ctx.kinds ? [t] : ctx.kinds.map(v => { const one = v.k === 'sedan' ? 'car' : /^[A-Z]+$/.test(v.label) ? v.label : v.label.toLowerCase(); return [v.k === 'sedan' ? 'car' : v.k, v.type, one, one + (/s$/.test(one) ? 'es' : 's'), null, 'vehicle ' + (KIND_WORDS[v.k] || ''), v.k]; })));
 const a1 = w => (/^(?:[aeiou]|SUV)/.test(w) ? 'an ' : 'a ') + w;
 /* the sides of a thing: [key, its tile, how the sentence says it (n: the thing's name), other words, the side for the engine (else the key)].
@@ -73,7 +74,7 @@ const sideOf = s => s[4] || s[0], isBike = x => ['bicycle', 'scooter', 'motorbik
 const node = (k, label, o = {}) => ({ k, label, tok: label.replace(/…$/, '').toLowerCase(), words: '', lead: '', kids: null, dyn: null, done: null, ...o });
 const kidsOf = n => (n.list || (n.list = n.kids ? n.kids().filter(Boolean) : []));
 const itemWords = o => (o.person ? (o.body === 'woman' ? 'woman lady girl person' : o.body === 'child' ? 'child kid boy girl person' : 'man guy person') : o.kind + ' ' + o.type + ' ' + ((o.vk && o.vk + ' vehicle ' + KIND_WORDS[o.vk]) || (rowOf(o) || [])[5] || ''));
-const item = (o, more) => node('#' + o.id, o.name, { tok: o.name, words: itemWords(o), icon: 'i:' + (o.person ? o.body : o.type), sub: true, ...more });
+const item = (o, more) => node('#' + o.id, o.name, { tok: o.name, words: itemWords(o), icon: 'i:' + (o.person ? o.body : o.animal ? o.tk : o.type), sub: true, ...more });
 const flat = o => ['road', 'plane', 'building', 'wall'].includes(o.type);
 
 /* "when": make(t0, t1) gives the finished sentence; t null means no time was chosen. make.from(t): the same, setting off at t (a seat they walk to).
@@ -160,14 +161,14 @@ function personNode(ctx, o) {
 const standNode = (ctx, o) => node('stand', o.seated ? 'Stand up' : 'Stop and stand', { tok: o.seated ? 'stands up' : 'stops and stands', words: 'stop wait still get up', ...timed(ctx, o, t => { const s = snap(ctx, t == null ? (o.seated ? 0 : Math.max(0.5, (o.path.t0 + o.path.t1) / 2)) : t); return { say: o.name + (o.seated ? ' stands ' : ' stops and stands ') + at(s), when: at(s), steps: [{ op: 'pose', id: o.id, pose: 'stand', t: s }] }; }) });
 const bodyNode = o => node('body', 'Change to…', { tok: 'becomes', words: 'swap body', lead: 'Who should it be?', kids: () => THINGS.filter(t => t[1] === 'person' && t[4] !== o.body).map(t => node(t[0], t[2][0].toUpperCase() + t[2].slice(1), { icon: 'i:' + t[4], tok: 'a ' + t[2], words: t[5], done: () => ({ say: 'Make ' + o.name + ' a ' + t[2], steps: [{ op: 'body', id: o.id, body: t[4] }] }) })) });
 function goNode(ctx, o, run, others) {
-  const verb = o.vehicle ? 'drives' : run ? 'runs' : 'walks', speed = o.vehicle ? 8 : run ? 3.6 : 1.4, up = upAt(ctx, o);
+  const verb = o.vehicle ? 'drives' : run ? (o.animal && o.animal.gallops ? 'gallops' : 'runs') : 'walks', speed = o.vehicle ? 8 : o.animal ? (run ? o.animal.run : o.animal.walk) : run ? 3.6 : 1.4, up = upAt(ctx, o);
   const go = (more, to, dist) => ((a, b) => {
-    const next = afterOf(ctx, o), full = a == null && fullOf(ctx, o), t0 = snap(ctx, a == null ? (full ? Math.max(0, ctx.end - 0.5) : more.spot || dist(next) > 0.7 ? next : 0) : a), d = dist(t0), /* (full: shown where it would go, at the end, and not done) */ t1 = snap(ctx, Math.max(Math.min(t0 + 0.5, ctx.end), Math.min(b != null ? b : t0 + Math.max(0.8, d / speed) + (ctx.rises ? ctx.rises(o.id, t0) : 0), ctx.end))), when = secs(t0) + ' to ' + secs(t1) + ' s';
+    const next = afterOf(ctx, o), full = a == null && fullOf(ctx, o), t0 = snap(ctx, a == null ? (full ? Math.max(0, ctx.end - 0.5) : more.spot || dist(next) > 0.7 ? next : 0) : a), d = dist(t0), /* (full: shown where it would go, at the end, and not done) */ t1 = snap(ctx, Math.max(Math.min(t0 + 0.5, ctx.end), Math.min(b != null ? b : t0 + Math.max(o.animal ? 0.5 : 0.8, d / speed) + (ctx.rises ? ctx.rises(o.id, t0) : 0), ctx.end))), when = secs(t0) + ' to ' + secs(t1) + ' s';
     return { say: o.name + up(t0) + ' ' + verb + ' ' + to + ', ' + when, when, steps: [{ op: 'walk', id: o.id, t0, t1, run, ...more }], ...(full ? fullFor(ctx, o, Math.max(0.8, d / speed) + (ctx.rises ? ctx.rises(o.id, t0) : 0)) : {}) };
   });
-  const far = o.vehicle ? 12 : run ? 5 : 3, dirs = [['camera', 'Towards the camera', 'closer'], ['away', 'Away from the camera', 'back'], ['left', 'To the left', ''], ['right', 'To the right', ''], ['ahead', 'Straight ahead', 'forward off']];
-  return node(run ? 'run' : 'walk', o.vehicle ? 'Drive…' : run ? 'Run…' : 'Walk…', {
-    tok: verb, icon: o.vehicle ? 'drive' : null, dyn: k => { const m = /^at:(-?[\d.]+),(-?[\d.]+)$/.exec(k); return m && node(k, 'The spot you clicked', { icon: 'spot', tok: 'to the spot you clicked', ...timed(ctx, o, go({ spot: [+m[1], +m[2]] }, 'to the spot you clicked', t => Math.max(0.5, ctx.reach(o.id, +m[1], +m[2], t))), false) }); }, words: o.vehicle ? 'go move drives' : run ? 'running jog sprint hurry rush go' : 'go move come cross enter approach step storm stroll' + (o.inside ? '' : ' leave'), lead: 'Where to?',
+  const far = o.vehicle ? 12 : o.animal && run ? Math.max(5, Math.round(speed * 1.5)) : run ? 5 : 3, dirs = [['camera', 'Towards the camera', 'closer'], ['away', 'Away from the camera', 'back'], ['left', 'To the left', ''], ['right', 'To the right', ''], ['ahead', 'Straight ahead', 'forward off']];
+  return node(run ? 'run' : 'walk', o.vehicle ? 'Drive…' : run ? (o.animal && o.animal.gallops ? 'Gallop…' : 'Run…') : 'Walk…', {
+    tok: verb, icon: o.vehicle ? 'drive' : o.animal ? (run ? 'arun' : 'awalk') : null, dyn: k => { const m = /^at:(-?[\d.]+),(-?[\d.]+)$/.exec(k); return m && node(k, 'The spot you clicked', { icon: 'spot', tok: 'to the spot you clicked', ...timed(ctx, o, go({ spot: [+m[1], +m[2]] }, 'to the spot you clicked', t => Math.max(0.5, ctx.reach(o.id, +m[1], +m[2], t))), false) }); }, words: o.vehicle ? 'go move drives' : run ? 'running jog sprint hurry rush go' : 'go move come cross enter approach step storm stroll' + (o.inside ? '' : ' leave'), lead: 'Where to?',
     kids: () => [node('spot', 'A spot I click', { tok: 'where I click', words: 'place floor there here', now: true, done: () => ({ say: o.name + ' ' + verb + ' where you click', steps: [{ op: 'path', id: o.id, run, t0: afterOf(ctx, o) }] }) }),
       ...others(afterOf(ctx, o)).filter(x => !flat(x) && (!o.vehicle || !x.person) && [0, afterOf(ctx, o)].some(t => ctx.dist(o.id, x.id, t) > 1.3)).map(x => item(x, { tok: 'to ' + x.name, ...timed(ctx, o, go({ to: x.id }, 'to ' + x.name, t => Math.max(0.5, ctx.dist(o.id, x.id, t) - 0.6)), false, t => ctx.dist(o.id, x.id, t) > 1.3) })), /* (not to what they are already beside) */
       ...dirs.map(([k, label, words]) => node(k, label, { words, icon: k === 'camera' ? 'towards' : null, ...timed(ctx, o, go({ dir: k, m: far }, label.toLowerCase(), () => far)) }))],
@@ -189,15 +190,18 @@ function thingNode(ctx, o) {
   const far = p => kidsOf(goNode(ctx, p, false, () => [o])).find(x => x.k === '#' + o.id);
   return item(o, {
     lead: 'What about it?', kids: () => { const helpers = flat(o) ? [] : people.map(p => [p, far(p)]).filter(x => x[1]); /* (not who is beside it already) */ return [
-      o.vehicle && goNode(ctx, o, false, others), helpers.length ? node('send', 'Someone walks here…', { tok: '', shallow: true, words: 'send walk go person', lead: 'Who walks here?', kids: () => helpers.map(([p, x]) => ({ ...x, k: '#' + p.id, label: p.name, tok: p.name + ' walks to', words: itemWords(p) })) }) : null,
-      o.vehicle && node('follow', 'Camera follows it', { tok: 'is followed by the camera', words: 'track chase', done: () => ({ say: 'Camera: follows ' + o.name, steps: [{ op: 'follow', id: o.id }] }) }),
+      (o.vehicle || o.animal) && goNode(ctx, o, false, others), o.animal && goNode(ctx, o, true, others),
+      o.animal && (o.animal.sits ? node('stand', 'Stand', { icon: 'i:' + (o.tk || 'dog'), tok: 'stands', words: 'up get', done: () => ({ say: o.name + ' stands' + (o.path ? ' before and after it moves' : ''), steps: [{ op: 'animal', id: o.id, pose: 'stand' }] }) })
+        : node('sit', o.animal.gallops ? 'Lie down' : 'Sit', { icon: o.animal.gallops ? 'alie' : 'asit', tok: o.animal.gallops ? 'lies down' : 'sits', words: 'sit lie down rest', done: () => ({ say: o.name + (o.animal.gallops ? ' lies down' : ' sits') + (o.path ? ' before and after it moves' : ''), steps: [{ op: 'animal', id: o.id, pose: 'sit' }] }) })),
+      helpers.length ? node('send', 'Someone walks here…', { tok: '', shallow: true, words: 'send walk go person', lead: 'Who walks here?', kids: () => helpers.map(([p, x]) => ({ ...x, k: '#' + p.id, label: p.name, tok: p.name + ' walks to', words: itemWords(p) })) }) : null,
+      (o.vehicle || o.animal) && node('follow', 'Camera follows it', { tok: 'is followed by the camera', words: 'track chase', done: () => ({ say: 'Camera: follows ' + o.name, steps: [{ op: 'follow', id: o.id }] }) }),
       ctx.items.length > 1 && node('place', 'Move it…', { tok: 'goes', words: 'put place beside behind', lead: 'Next to what?', kids: () => beside(ctx, o.id, (x, s) => ({ say: o.name + ' goes ' + s[2](x.name), steps: [{ op: 'place', id: o.id, next: x.id, side: sideOf(s) }] })) }),
       o.type === 'model' ? null : colourNode(o), t ? node('again', 'Add another ' + t[2], { tok: 'gets another one', words: 'copy duplicate more', put: ['add', t[0]], done: () => ({ say: 'Add another ' + t[2], steps: [{ op: 'add', type: t[1], ...(t[6] ? { kind: t[6] } : {}), body: null, n: 1, color: null, next: o.id, side: 'right' }] }) }) : null, deleteNode(o),
     ]; },
   });
 }
 function cameraNode(ctx) {
-  const people = ctx.items.filter(x => x.person), goers = ctx.items.filter(x => x.person || x.vehicle), cam = (say, steps) => () => ({ say: 'Camera: ' + say, steps });
+  const people = ctx.items.filter(x => x.person), goers = ctx.items.filter(x => x.person || x.animal || x.vehicle), cam = (say, steps) => () => ({ say: 'Camera: ' + say, steps });
   return node('camera', 'Camera…', { icon: 'i:camera',
     tok: 'Camera', words: 'shot view', lead: 'What should it do?', kids: () => [
       node('move', 'Move…', { tok: '', words: 'movement dolly', quiet: true, lead: 'How should it move?', kids: () => MOVES.map(([k, label, says, words]) => { const say = (p, s) => cam(says + p, [{ op: 'cam', preset: k, strength: s }]); return node(k, label, { tok: says, words, lead: 'How fast?', done: say('', 1), kids: () => [['slow', 'Slow', 'slowly gentle gently', 0.6], ['normal', 'Normal', 'medium', 1], ['fast', 'Fast', 'quick quickly', 1.7]].map(p => node(p[0], p[1], { sub: true, tok: p[0] === 'normal' ? 'at normal speed' : p[0] === 'slow' ? 'slowly' : 'fast', words: p[2], done: say(p[0] === 'normal' ? '' : p[0] === 'slow' ? ' slowly' : ' fast', p[3]) })) }); }) }),
@@ -218,7 +222,7 @@ function dragged(ctx, k, make) {
 function addNode(ctx) {
   const thing = ([k, type, one, many, body, words, kind], n = 1) => {
     const what = n > 1 ? n + ' ' + many : a1(one), make = (x, s) => ({ say: 'Add ' + what + (x ? ' ' + s[2](x.name) : ''), steps: [{ op: 'add', type, ...(kind ? { kind } : {}), body, n, color: null, next: x ? x.id : null, side: x ? sideOf(s) : null }] }), key = n > 1 ? k + '*' + n : k;
-    return node(n > 1 ? k + '*' + n : k, n > 1 ? n + ' ' + many : one[0].toUpperCase() + one.slice(1), { icon: ['bus', 'truck', 'convertible', 'coupe', 'suv', 'police'].includes(kind) ? kind : 'i:' + (kind && type === 'tree' ? kind : body || type), tok: what, words: words + ' ' + many, lead: 'Where? Drag it into place, or pick a spot.', put: ['add', key], dyn: q => dragged(ctx, q, make), done: () => make(null), kids: () => [node('open', 'An open spot', { tok: '', words: 'anywhere', done: () => make(null) }), ...beside(ctx, null, make, type === 'person' || n > 1)] });
+    return node(n > 1 ? k + '*' + n : k, n > 1 ? n + ' ' + many : one[0].toUpperCase() + one.slice(1), { icon: ['bus', 'truck', 'convertible', 'coupe', 'suv', 'police'].includes(kind) ? kind : 'i:' + (kind && (type === 'tree' || type === 'animal') ? kind : body || type), tok: what, words: words + ' ' + many, lead: 'Where? Drag it into place, or pick a spot.', put: ['add', key], dyn: q => dragged(ctx, q, make), done: () => make(null), kids: () => [node('open', 'An open spot', { tok: '', words: 'anywhere', done: () => make(null) }), ...beside(ctx, null, make, type === 'person' || n > 1)] });
   };
   const can = t => ctx.types.includes(t[1]) || ctx.items.some(o => o.type === t[1]); /* a type no longer offered (a traffic cone) is still found by typing, and copied, where the scene has one */
   return node('add', 'Add…', { icon: 'adds', tok: 'Add', words: 'something new create put place bring insert', lead: 'What?', kids: () => things(ctx).filter(can).map(t => ({ ...thing(t), typed: !ctx.types.includes(t[1]) })), dyn: k => { const m = /^(\w+)\*(\d+)$/.exec(k), t = m && things(ctx).find(x => x[0] === m[1]); return t && can(t) ? thing(t, Math.max(2, Math.min(12, +m[2]))) : null; } });

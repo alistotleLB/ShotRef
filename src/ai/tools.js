@@ -11,7 +11,7 @@ const PATH_POINTS = { type: 'array', maxItems: 40, items: { type: 'object', prop
   side: { type: 'string', description: 'With to: which side of that item, as next_to takes it (front, back, left, right, the diagonals, screen-left, screen-right, nearer, farther).' },
   gap: { type: 'number', description: 'With to: clear metres from its edge (default 0.3).' }, offset: { type: 'number', description: 'With to and side: metres along that side.' } } } };
 const PATH_AVOID = { type: 'boolean', description: 'Route each leg round the items that stay still (furniture, parked cars, people standing), adding corner points. Default true for people, false for vehicles and other items.' };
-const PATH_FACE = { type: 'boolean', description: 'true: it turns to face where its path goes, whatever turn its points have (people and vehicles do by themselves; give it for an animal). false: it keeps its turn (a sliding door, a box on a belt, walking backwards).' };
+const PATH_FACE = { type: 'boolean', description: 'true: it turns to face where its path goes, whatever turn its points have (people, vehicles and built-in animals do by themselves; give it for a model of an animal). false: it keeps its turn (a sliding door, a box on a belt, walking backwards).' };
 const PATH_SPEED = { type: 'number', description: 'Metres a second: one steady speed, and ShotRef works out every time from the distances (a walk 1.4, a stroll 0.8, a run 3 to 6, a car 8 to 14, a chase up to 30; a cat or dog trots at 2 to 3 and runs at 6 to 9, a horse gallops at 12 to 15). Give t on the first point only.' };
 
 /* the fields an item can be given when it is added or changed */
@@ -25,13 +25,13 @@ const ITEM_FIELDS = {
   color: COLOR,
   body: { type: 'string', enum: ['man', 'woman', 'child'], description: 'People only.' },
   height: { type: 'number', description: 'People only: height in metres (0.8 to 2.2).' },
-  pose: { type: 'string', description: 'People only: one of the poses in the catalogue at the end of your instructions (stand, walk, run, sit, drive, talk, point, ...). Seated poses need seat_person.' },
+  pose: { type: 'string', description: 'People: one of the poses in the catalogue at the end of your instructions (stand, walk, run, sit, drive, talk, point, ...); seated poses need seat_person. Animals: stand, sit, walk or run (sit needs no seat, and a horse lies down instead; on a path it sits before it sets off and after it arrives).' },
   shirt: { ...COLOR, description: 'People only: top colour.' },
   trousers: { ...COLOR, description: 'People only: trousers colour.' },
   hair: { ...COLOR, description: 'People only: hair colour.' },
   skin: { ...COLOR, description: 'People only: skin colour.' },
   looks_at: { type: 'string', description: 'People only: id or name of what they look at, "camera", or "" to look ahead.' },
-  kind: { type: 'string', enum: ['sedan', 'convertible', 'coupe', 'suv', 'van', 'bus', 'police', 'truck', 'leafy', 'pine', 'palm', 'bare'], description: 'Vehicles (type car or van) and trees only: what kind it is. Trees: leafy (the usual one), pine, palm, bare (no leaves; its colour is the bark). Vehicles: truck is a box lorry, police a police car; convertible, coupe and police are sedan-sized. Riders keep their seats where the new kind has them.' },
+  kind: { type: 'string', enum: ['sedan', 'convertible', 'coupe', 'suv', 'van', 'bus', 'police', 'truck', 'leafy', 'pine', 'palm', 'bare', 'cat', 'dog', 'horse'], description: 'Vehicles (type car or van), trees and animals only: what kind it is. Trees: leafy (the usual one), pine, palm, bare (no leaves; its colour is the bark). Vehicles: truck is a box lorry, police a police car; convertible, coupe and police are sedan-sized. Riders keep their seats where the new kind has them.' },
   wheel: { type: 'string', enum: ['left', 'right'], description: 'Vehicles only: which side the steering wheel is on, seen by the driver: left (the usual one) or right (as in Britain or Japan). The driver goes along with it.' },
   convertible: { type: 'boolean', description: 'Cars only: open top (the same as kind convertible).' },
   police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof (kind police is the police car).' },
@@ -162,13 +162,13 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_path',
-    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Vehicles and bikes drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse); a bike\'s rider rides along. An animal or anything else with a front needs face_travel true. Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid, face_travel }, one per person or item, all in one call.',
+    description: 'Move an item over time through points (it passes each point at its time t, in seconds from the start of the shot). People walking or running should get pose "walk" or "run"; they face where they go. Vehicles and bikes drive nose first along the path (leave turn out; with turn values a car keeps them, for a slide or a reverse); a bike\'s rider rides along. A built-in animal (cat, dog, horse) faces where it goes and its legs follow its speed; give pose "walk" or "run" without speed or times for its own natural pace. Any other thing with a front needs face_travel true. Give speed instead of times when it moves at one steady speed (ShotRef measures the path); give t on every point when the timing matters (a stop, a wait, speeding up). A point may be an item instead of x and z (to: "walk to the door", with side for a waypoint: "round the back of the table"). People\'s paths go round still furniture and people by themselves (avoid), and the answer says what each path goes round, what it still touches and who moving it passes close to. Give one point to just hold a place; an empty list removes the path. For a crowd, give paths instead: a list of { id, points, pose, even_pace, speed, avoid, face_travel }, one per person or item, all in one call.',
     input_schema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
         points: PATH_POINTS,
-        pose: { type: 'string', description: 'People only: the pose while moving, usually walk or run.' },
+        pose: { type: 'string', description: 'People: the pose while moving, usually walk or run. Animals: walk or run (with no speed and no times it moves at its own pace), or sit (it sits before and after).' },
         even_pace: { type: 'boolean', description: 'People only: one steady speed between points (default true).' },
         speed: PATH_SPEED, avoid: PATH_AVOID, face_travel: PATH_FACE,
         paths: { type: 'array', maxItems: 60, items: { type: 'object', properties: { id: { type: 'string' }, points: PATH_POINTS, pose: { type: 'string' }, even_pace: { type: 'boolean' }, speed: PATH_SPEED, avoid: PATH_AVOID, face_travel: PATH_FACE }, required: ['id', 'points'] }, description: 'Many paths at once (instead of id and points).' },
@@ -212,7 +212,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'find_model',
-    description: 'Free 3D models from Poly Pizza (desktop app only), for a real thing the catalogue lacks: an animal, a horse, a helicopter, a boat, a statue, a piano. First search (a word or two in English, optional category): you get up to 8 models with their ids. Then pick one by id: ShotRef downloads it into the project (no item yet) and answers with model_id "pp:<id>"; add it with add_items type "custom" and that model_id, as often as needed. Give height (its real height in metres: a horse 1.6, a dog 0.6, a cat 0.3, a helicopter 3.5) with pick; the answer has a picture that shows which end is its front. No model\'s own animation plays: it moves in one piece. Search only for what the scene needs, at most a few searches and picks per answer. If it says it cannot search, or nothing fits, make the model with make_model.',
+    description: 'Free 3D models from Poly Pizza (desktop app only), for a real thing the catalogue lacks: an animal other than a cat, dog or horse, a helicopter, a boat, a statue, a piano. First search (a word or two in English, optional category): you get up to 8 models with their ids. Then pick one by id: ShotRef downloads it into the project (no item yet) and answers with model_id "pp:<id>"; add it with add_items type "custom" and that model_id, as often as needed. Give height (its real height in metres: a horse 1.6, a dog 0.6, a cat 0.3, a helicopter 3.5) with pick; the answer has a picture that shows which end is its front. No model\'s own animation plays: it moves in one piece. Search only for what the scene needs, at most a few searches and picks per answer. If it says it cannot search, or nothing fits, make the model with make_model.',
     input_schema: {
       type: 'object',
       properties: {

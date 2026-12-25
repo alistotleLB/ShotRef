@@ -123,6 +123,7 @@ export function createEngine(host) {
   /* fn changes o's build (height, body, size, a car's top): a camera on o's mount spot moves with that spot */
   const reseat = (o, fn) => { if (host.reseatSpot) host.reseatSpot(o, fn); else fn(); };
   /* the look and pose fields shared by add_items and change_items */
+  const lookNotes = []; /* what applyLook has to add to the answer (said once, by change_items) */
   function applyLook(o, it, fresh = false) { /* fresh: a new item (add_items), whose name is made free instead of refused */
     const person = o.type === 'person';
     if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
@@ -151,13 +152,17 @@ export function createEngine(host) {
         else if (it.looks_at === 'camera') o.opts.lookAt = 'camera';
         else { const t = find(it.looks_at, 'thing to look at'); if (t.id === o.id) bad('A person cannot look at themselves.'); o.opts.lookAt = t.id; }
       }
-    } else for (const k of ['body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + ' is for people only.');
+    } else for (const k of ['body', 'height', ...(host.animalKind && host.animalKind(o) ? [] : ['pose']), 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + (k === 'pose' ? ' is for people and animals only.' : ' is for people only.' + (k === 'height' && o.type === 'animal' ? ' Make an animal bigger or smaller with scale.' : '')));
     if (it.kind != null) { /* the Vehicle's kind: the type and flags, riders seat to seat and the dashcam, as the panel's Kind does */
-      const tree = !!(host.treeKind && host.treeKind(o)), kinds = tree ? host.TREE_KINDS : host.VEHICLE_KINDS;
-      if (!tree && (!host.vehicleKind || !host.vehicleKind(o))) bad('kind is for vehicles (type car or van) and trees.');
-      if (!own(kinds, it.kind)) bad((tree ? 'A tree\'s' : 'A vehicle\'s') + ' kind is one of ' + Object.keys(kinds).join(', ') + '.');
+      const beast = !!(host.animalKind && host.animalKind(o)), tree = beast || !!(host.treeKind && host.treeKind(o)), kinds = beast ? host.ANIMAL_KINDS : tree ? host.TREE_KINDS : host.VEHICLE_KINDS;
+      if (!tree && (!host.vehicleKind || !host.vehicleKind(o))) bad('kind is for vehicles (type car or van), trees and animals.');
+      if (!own(kinds, it.kind)) bad((beast ? 'An animal\'s' : tree ? 'A tree\'s' : 'A vehicle\'s') + ' kind is one of ' + Object.keys(kinds).join(', ') + '.');
       host.switchKind(o, it.kind);
       if (tree && it.color != null) o.color = it.color.trim().toLowerCase(); /* the colour asked for wins over the kind's own */
+    }
+    if (it.pose != null && !person) { /* an animal: stand, sit, walk or run (after its kind: each has its own pace) */
+      if (!own(host.ANIMAL_POSES, it.pose)) bad('An animal\'s pose is one of ' + Object.keys(host.ANIMAL_POSES).join(', ') + '.');
+      const late = host.setAnimalPose(o, it.pose); if (late) lookNotes.push(late);
     }
     if (it.wheel != null) { /* which side the steering wheel is on: the driver goes along */
       if (!host.vehicleKind || !host.vehicleKind(o)) bad('wheel is for vehicles (type car or van) only.');
@@ -280,13 +285,16 @@ export function createEngine(host) {
     if (avoid != null && typeof avoid !== 'boolean') bad('avoid is true or false.');
     if (points.length) standUp(o); /* a path gets a seated person up first */
     const end = host.duration(), fps = host.fps(), w0 = host.worldPose(o, 0);
-    if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; return { name: o.name, say: o.name + ' stays in place', text: o.name + ' stays still now.' }; }
+    const beast = !!(host.animalKind && host.animalKind(o));
+    if (beast && pose != null && !own(host.ANIMAL_POSES, pose)) bad('An animal\'s pose is one of ' + Object.keys(host.ANIMAL_POSES).join(', ') + '.');
+    if (!points.length) { o.keys = []; delete o.opts.evenPace; dirty = true; if (beast) { if (pose != null) o.opts.pose = pose; else if (o.opts.pose === 'walk' || o.opts.pose === 'run') o.opts.pose = 'stand'; } const spot = beast && (o.opts.pose === 'walk' || o.opts.pose === 'run'); return { name: o.name, say: o.name + ' stays in place', text: o.name + (spot ? ' stays where it is now and moves on the spot (pose ' + o.opts.pose + '; stand or sit keeps it still).' : ' stays still now.') }; }
     if (points.length > 40) bad('At most 40 points in one path: leave out points on straight stretches.');
+    if (beast && speed == null && (pose === 'walk' || pose === 'run') && points.length > 1 && !o.parent && points.every((q, i) => isObj(q) && (!i || q.t == null))) speed = host.animalPace(o, pose); /* its own walk or run */
     const paced = speed != null;
     if (paced && (!fin(speed) || speed <= 0)) bad('speed is metres a second, more than 0.');
     if (paced && points.length < 2) bad('speed needs at least two points.');
     if (paced && o.parent) bad(o.name + ' rides with another item: give each point its t instead of speed.');
-    const routeOn = avoid != null ? avoid : o.type === 'person' && !o.parent; /* a rider's path is in its carrier's terms: not routed */
+    const routeOn = avoid != null ? avoid : (o.type === 'person' || beast) && !o.parent; /* a rider's path is in its carrier's terms: not routed */
     if (routeOn && o.parent && avoid === true) bad(o.name + ' rides with another item, so its path is not routed: give avoid false or leave it out.');
     let pts = points.map((q, i) => {
       if (!isObj(q)) bad('Each point needs t (seconds), and x and z or to (an item).');
@@ -373,12 +381,12 @@ export function createEngine(host) {
       if (even_pace === false) delete o.opts.evenPace; else o.opts.evenPace = true;
       o.opts.faceTravel = face_travel !== false;
     } else {
-      if (pose != null) bad('pose is for people only.');
+      if (pose != null) { if (!beast) bad('pose is for people and animals only.'); o.opts.pose = pose; }
       /* a car drives nose first along its path; given turns, it keeps them (a slide, a reverse) */
       const turned = points.some(q => isObj(q) && fin(q.turn));
       if (points.length > 1) { /* one point only parks it: a hand-set heading stays */
         if (face_travel != null) o.opts.faceTravel = face_travel;
-        else if (host.isVehicle(o)) o.opts.faceTravel = !turned;
+        else if (host.isVehicle(o) || beast) o.opts.faceTravel = !turned;
         else if (turned) { if (o.opts.faceTravel) o.opts.faceTravel = false; }
         else if (o.opts.faceTravel == null && host.facesTravel && host.facesTravel(o)) o.opts.faceTravel = true; /* a downloaded animal, a made vehicle */
         if ((o.type === 'model' || o.type === 'kit') && !turned && face_travel == null) notes.push(o.opts.faceTravel ? 'It turns to face where it goes (face_travel false keeps its turn).' : 'It keeps its turn all the way: give face_travel true if it should face where it goes (an animal, a vehicle, a bird).');
@@ -448,12 +456,12 @@ export function createEngine(host) {
   let pathBatch = null; /* set_path with paths: { ids (the items given paths in this call), later (their measuring), cache } */
   function walkSpace(o, w0, win) { /* win: [from, to] seconds the walk takes (an item standing still then is in the way, even if it moves later) */
     host.commitViews();
-    const me = fpOf(o), rad = o.type === 'person' || host.isVehicle(o) ? me.hw : Math.max(me.hw, me.hd);
+    const me = fpOf(o), rad = o.type === 'person' || o.type === 'animal' || host.isVehicle(o) ? me.hw : Math.max(me.hw, me.hd);
     const head = o.type === 'person' ? w0.p[1] + (o.opts.height || 1.75) * (o.base.s[1] || 1) : w0.p[1] + Math.max(0.3, me.y1 - me.y0);
     const obs = [], movers = [];
     for (const x of S().objects) {
       if (x === o || x.type === 'mark' || x.visible === false || tiedTo(o, x)) continue;
-      if (o.type === 'person' && WALK_ON.has(x.type)) continue; /* people walk on floors, roads and stairs (the ground rule), not round them */
+      if ((o.type === 'person' || o.type === 'animal') && WALK_ON.has(x.type)) continue; /* people and animals walk on floors, roads and stairs (the ground rule), not round them */
       const others = pathBatch && pathBatch.ids.has(x.id); /* another path of the same call: it moves (its keys may not be set yet) */
       if (others || !stays(x, win)) { const F = fpOf(x); movers.push({ o: x, r: x.type === 'person' ? F.hw : Math.hypot(F.hw, F.hd), box: x.type !== 'person' }); continue; }
       for (const F of (host.obstacles ? host.obstacles(x, head - 0.05, win[0]) : [fpOf(x)])) obs.push({ o: x, F, R: ROUTE.grow(F, rad + CLEAR) });
@@ -956,7 +964,7 @@ export function createEngine(host) {
         if (o.locked) bad(o.name + ' is locked by the user: ask before changing it.');
         const moves = it.x != null || it.z != null || it.next_to != null || it.between != null;
         if (moves) standUp(o); /* moved somewhere else: they get up first (a seated person can only sit where the seat is) */
-        applyLook(o, it); /* before placing: a new size, body or height changes the footprint */
+        lookNotes.length = 0; applyLook(o, it); const looks = lookNotes.splice(0); /* before placing: a new size, body or height changes the footprint */
         const rp = relPlace(o, it); /* next_to, between, facing: worked out into a place and a turn in the world */
         const X = rp && rp.x != null ? rp.x : it.x, Z = rp && rp.x != null ? rp.z : it.z, TURN = rp ? rp.turn : it.turn, onY = rp && rp.y != null ? rp.y : null;
         if (X != null || Z != null || it.y != null || onY != null || fin(TURN)) {
@@ -974,6 +982,7 @@ export function createEngine(host) {
         const steer = (it.facing != null || it.faced === true) && o.keys.length > 1 && o.opts.faceTravel && it.face_travel == null;
         if (steer) o.opts.faceTravel = false;
         const notes = moveFields(o, it); /* after the place and the pose: riding, the floor, turning and speeds */
+        notes.push(...looks.map(x => x.replace(/\.$/, '')));
         if (it.motion_words && ownWords()) notes.push(OWN_WORDS);
         if (steer) notes.push('it keeps that turn along its path now (face_travel false; true turns it along the path again)');
         if (X != null || Z != null || it.y != null || onY != null || fin(TURN)) placed.push(o);
