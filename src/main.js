@@ -1890,9 +1890,9 @@ function poseAnimal(A, how) {
 /* how it moves: its legs go by its real speed (walk, trot, gallop), and where it stands still it stands, or sits (pose 'sit': down after it
    arrives, up again before it sets off). With no path, 'walk' and 'run' move on the spot. A pure function of shot time; the way it has
    gone so far is worked out once per edit */
-const ANIMAL_DT = 1 / 60, ANIMAL_PRE = 10, ANIMAL_POST = 50, SIT_DOWN = 0.75, SIT_UP = 0.6, SIT_WAIT = 0.12, animalCache = new Map();
+const ANIMAL_DT = 1 / 60, ANIMAL_PRE = 120, ANIMAL_POST = 120, SIT_DOWN = 0.75, SIT_UP = 0.6, SIT_WAIT = 0.12, animalCache = new Map();
 function animalTable(o) {
-  const kind = animalKind(o), sig = JSON.stringify([kind, o.keys, o.base.s, state.settings.interp, o.opts.pathSpeed || 0, !!o.opts.evenPace, state.settings.fps]);
+  const kind = animalKind(o), sig = JSON.stringify([kind, o.keys, o.base.s, state.settings.interp, o.opts.pathSpeed || 0, !!o.opts.evenPace, state.settings.fps, state.settings.duration]);
   const old = animalCache.get(cacheId(o)); if (old && old.sig === sig) return old;
   /* how far it has gone, in its own size (a big cat's strides are bigger), at every step and through every key between two steps */
   const k0 = o.keys[0].t, k1 = o.keys[o.keys.length - 1].t, n = Math.max(1, Math.ceil((k1 - k0) / ANIMAL_DT)), d = new Float64Array(n + 1 + ANIMAL_PRE + ANIMAL_POST); let prev = evalLocal(o, k0), at = k0, ki = 1, off = null, on = k0;
@@ -1902,6 +1902,10 @@ function animalTable(o) {
     d[i + ANIMAL_PRE] = d[i + ANIMAL_PRE - 1] + go;
   }
   for (let i = n + ANIMAL_PRE + 1; i < d.length; i++) d[i] = d[i - 1];
+  /* already on the move when the shot starts, or still when it ends: it comes from, or goes on, out of the shot, so it is in full stride there */
+  const least = specOf(kind).walk * 0.3 * ANIMAL_DT, A = ANIMAL_PRE, Z = A + n, go0 = n > 1 ? d[A + 1] - d[A] : 0, go1 = n > 2 ? d[Z - 1] - d[Z - 2] : 0; /* (the last step can be a short one) */
+  if (k0 <= 1e-3 && go0 > least) for (let i = 0; i < A; i++) d[i] = (i - A) * go0;
+  if (k1 >= state.settings.duration - 1.5 / state.settings.fps && go1 > least) for (let i = Z; i < d.length; i++) d[i] = d[Z - 1] + (i - Z + 1) * go1;
   const plan = footPlan(kind, d, ANIMAL_DT), tab = { sig, off: off == null ? k0 : off, on, at: t => plan.at(t - k0 + ANIMAL_PRE * ANIMAL_DT) }; /* off, on: when it sets off and when it has arrived */
   animalCache.set(cacheId(o), tab); if (animalCache.size > 256) for (const id of animalCache.keys()) if (!getObj(id)) animalCache.delete(id);
   return tab;

@@ -185,15 +185,18 @@ function gaitOf(kind, v) {
 /* a paw between two footprints: z0, z1 are where they lie from the body as it lifts and as it lands, go how far the body goes meanwhile */
 const swingZ = (q, z0, z1, go) => { const m = -0.42 * go, q2 = q * q, q3 = q2 * q; return (2 * q3 - 3 * q2 + 1) * z0 + (q3 - 2 * q2 + q) * m + (3 * q2 - 2 * q3) * z1 + (q3 - q2) * m; };
 /* the footprints along a path. d: how far it has gone (in its own size) at every dt seconds. A paw comes down once and stays exactly there while the
-   body goes over it, also while it sets off, speeds up or slows down; when the body stops, a paw left behind takes one more step. The last 0.75 s
-   of d must be still. Gives { at(t) }: { speed, phase, feet }, feet for animalPose, t from the start of d */
+   body goes over it, also while it sets off, speeds up or slows down; when the body stops, a paw left behind takes one more step. d goes on for
+   0.75 s or more after the last moment asked for (standing still, or running on out of the shot). Gives { at(t) }: { speed, phase, feet }, feet for animalPose, t from the start of d */
 export function footPlan(kind, d, dt) {
   const n = d.length, W = 7, v = new Float64Array(n), ph = new Float64Array(n), STILL = 0.03, H = specOf(kind).height, go = i => (i < 1 || i >= n ? 0 : (d[i] - d[i - 1]) / dt);
   for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let j = -W; j <= W; j++) { const w = W + 1 - Math.abs(j); s += w * (go(i + j) + go(i + j + 1)) / 2; c += w; } v[i] = s / c; if (i) ph[i] = ph[i - 1] + cadenceOf(kind, (v[i] + v[i - 1]) / 2) * dt; }
-  const G = Array.from(v, x => gaitOf(kind, x)), feet = [0, 1, 2, 3].map(f => {
-    const p = new Float64Array(n), l = [{ on: -Infinity, off: Infinity, s: d[0], w: 1 }]; for (let i = 0; i < n; i++) p[i] = Math.max(i ? p[i - 1] : -Infinity, ph[i] - G[i].off[f]);
+  const G = Array.from(v, x => gaitOf(kind, x));
+  /* one leg's footprints from step a to step b, standing at a */
+  const own = [0, 1, 2, 3].map(() => new Float64Array(n)); /* how far each leg is ahead of the shared rhythm, in strides */
+  const leg = (f, a, b) => {
+    const p = new Float64Array(n), l = [{ on: -Infinity, off: Infinity, s: d[a], w: 1 }]; for (let i = a; i < n && i <= b + 2 / dt; i++) p[i] = Math.max(i > a ? p[i - 1] : -Infinity, ph[i] + own[f][i] - G[i].off[f]);
     let c = l[0], quiet = 0; const late = 2 + 5 * [0, 2, 1, 3][f];
-    for (let i = 1; i < n; i++) {
+    for (let i = a + 1; i < b; i++) {
       const moving = v[i] > STILL, g = G[i], fr = p[i] - Math.floor(p[i]); quiet = moving ? 0 : quiet + 1; let j = 0;
       if (moving && (fr >= g.duty || d[i] + g.lean - c.s > 0.75 * g.reach + 0.05 * H)) { const next = Math.floor(p[i]) + 1, least = i + Math.max(3, Math.round(0.45 * (1 - g.duty) / Math.max(0.2, cadenceOf(kind, v[i])) / dt)); j = i + 1; while (j < n - 1 && p[j] < next && v[j] > STILL) j++; j = Math.min(n - 1, Math.max(j, least)); }
       else if (quiet >= late && Math.abs(d[i] - c.s) > 0.015 * H) j = Math.min(n - 1, i + Math.round(0.2 / dt));
@@ -202,7 +205,17 @@ export function footPlan(kind, d, dt) {
       const q = { on: j * dt, off: Infinity, s: Math.min(d[m], d[j] + 0.75 * Math.max(G[j].reach, G[m].reach) + 0.02 * H) + G[m].lean, w: G[m].w }; c.off = i * dt; q.a = clamp((q.s - c.s) / strideOf(kind, specOf(kind).walk * 0.7), 0.25, 1); l.push(q); c = q; i = j; quiet = 0;
     }
     return l;
-  });
+  };
+  /* setting off: the body leaves all four paws behind at once, so with one rhythm for all some leg would miss a whole step and hang in the air like a
+     limp one. Each leg starts at the point of the stride where its first steps last as long as they should, and falls into the shared rhythm over
+     the next strides */
+  for (let i = 1; i < n; i++) if (v[i] > STILL && v[i - 1] <= STILL) {
+    let end = i; while (end < n && end < i + 1.6 / dt && v[end] > STILL) end++;
+    const was = own.map(o => o[i - 1]), set = (f, q) => { const B = Math.ceil(was[f] - q - 1e-9), o = own[f]; for (let j = i; j < n; j++) { o[j] = B + q * (1 - smooth(ph[j] - ph[i], 0, 2.5)); if (j > end && ph[j] - ph[i] > 2.5) { o.fill(B, j); break; } } };
+    const bad = f => { const l = leg(f, i - 1, end); let b = 0; for (let m = 1; m < l.length; m++) { const j = Math.min(n - 1, Math.round(l[m].on / dt)); if (j >= end) break; const r = (l[m].on - l[m - 1].off) * cadenceOf(kind, v[j]) / (1 - G[j].duty); b = Math.max(b, r, 0.7 / Math.max(0.1, r)); } return b; };
+    for (let f = 0; f < 4; f++) { let best = 0, low = Infinity; for (let k = -9; k <= 9; k++) { const q = k / 20; set(f, q); const b = bad(f) + 0.2 * Math.abs(q); if (b < low - 1e-6) { low = b; best = q; } } set(f, best); }
+  }
+  const feet = [0, 1, 2, 3].map(f => leg(f, 0, n));
   const lerp = (a, x) => { const i = Math.min(n - 1, Math.floor(x)), j = Math.min(n - 1, i + 1); return a[i] + (a[j] - a[i]) * (x - i); };
   return { feet, dist: t => lerp(d, clamp(t / dt, 0, n - 1)), at: t => {
     const x = clamp(t / dt, 0, n - 1), D = lerp(d, x);

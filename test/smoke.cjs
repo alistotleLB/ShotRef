@@ -25159,3 +25159,18 @@ check('animals: the prompt keeps a short run a run, says nothing after the end, 
   const b = await go([{ x: -4, z: 0, t: 0 }, { x: -1, z: 0, t: 1.5 }, { x: -1, z: 0, t: 3.5 }, { x: 2, z: 0, t: 5 }], 'tosses its head'); ok(/tosses its head/.test(b) && /stops and stands/.test(b) && /at 3\.\d s sets off again/.test(b), 'two starts: ' + b);
   const c = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; delete o.real; o.keys = [{ t: 7, p: [-3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, { t: 9, p: [3, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }]; S.changed(true, true); return S.ai.run('get_prompt', {}).text; }); ok(/horse stands in/.test(c) && !/7\.0 s/.test(c), 'after the end: ' + c);
 });
+
+check('animals: no leg hangs limp: setting off, in the middle and braking, every paw is back on the floor about as soon as its speed asks', async () => {
+  const A = await import('../src/animals.js'), dt = 1 / 60, ease = u => (u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2);
+  for (const k of Object.keys(A.SPECS)) { const S = A.SPECS[k]; for (const [name, f, T] of [['run at once', t => S.run * t, 2], ['trot at once', t => S.gaits[1] * 1.2 * t, 2], ['walk at once', t => S.walk * t, 3], ['quick ramp', t => (t < 0.4 ? S.run * t * t / 0.8 : S.run * (t - 0.2)), 2], ['eased', t => S.run * 1.6 * ease(t / 2), 2]]) {
+    const d = Array(10).fill(0); for (let i = 1; i <= T / dt; i++) d.push(f(i * dt)); for (let i = 0; i < 50; i++) d.push(d.at(-1));
+    const airAt = v => { const l = A.footPlan(k, Array.from({ length: 900 }, (_, i) => v * i * dt), dt).feet[0]; return l[6].on - l[5].off; }, F = A.footPlan(k, d, dt); let n = 0; /* its time in the air at a steady speed: the slowest it goes meanwhile */
+    F.feet.forEach((l, j) => { for (let m = 1; m < l.length; m++) { if (l[m].on > 10 * dt + 0.85 * T) break; n++; const v = (F.dist(l[m].on + dt) - F.dist(l[m].on - dt)) / (2 * dt), x = (l[m].on - l[m - 1].off) / airAt(Math.max(S.walk * 0.5, v)); ok(x < 1.4, k + ', ' + name + ': leg ' + j + ' is in the air ' + x.toFixed(2) + ' times as long as it should be, from ' + l[m - 1].off.toFixed(2) + ' s'); } }); ok(n >= 8, k + ', ' + name + ': only ' + n + ' steps looked at');
+  } }
+});
+
+check('animals: on the move as the shot starts and ends, it is in full stride on the first and the last frame', async ({ open }) => {
+  const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'dog', x: -8, z: 0 }]); eq0(r.bad); const end = await p.evaluate(() => window.__shotref.state.settings.duration);
+  const q = await p.evaluate(end => { const S = window.__shotref, o = S.state.objects[0], v = 6, set = (a, b) => { o.keys = [a, b].map(t => ({ t, p: [v * t, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })); S.state.settings.interp = 'linear'; S.changed(true, true); return [0, 0.02, a + 0.3, end - 0.02, end].map(t => S.animalMotion(o, t).speed); }; o.opts.pose = 'run'; return { through: set(0, end), inside: set(1, end - 1) }; }, end);
+  ok(q.through.every(x => Math.abs(x - 6) < 0.05), 'running through: ' + q.through); ok(q.inside[0] === 0 && q.inside[4] === 0 && Math.abs(q.inside[2] - 6) < 0.05, 'from standing to standing: ' + q.inside);
+});
