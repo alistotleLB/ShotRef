@@ -9,6 +9,12 @@ Developer notes on each milestone, newest first. What users see after an update 
 - Check my shot, in Export: lists what looks like a mistake, with a picture of the moment and what to do about it. It's fine takes one off that shot's list.
 - Fix: an edited video prompt showed on every shot and was lost on closing. It now belongs to its shot and is saved in the project. The assistant may switch takes with an edited prompt on screen, since nothing is lost.
 
+### Where the new parts meet (2026-12-25)
+- The shot scan (Check my shot and the assistant) measures a pine, palm or bare tree by its limbs, not by one box round its crown: standing beside a bare tree no longer counts as going through it.
+- The prompt says that somebody waits before they set off when they have two keys at the same place ("waits, then at 2.0 s walks"), and a still taken during a wait says they stand.
+- Real look: a leafy tree beside another kind is "the leafy tree"; a tree is looked for where the wind has it, and so is what hides a person; bikes and trees have their own hint.
+- Check my shot's pictures follow the weather and the light; a change of wind makes the list old when there is a tree.
+
 ### Escape closes the window in front (2026-12-25)
 - Opening Settings right after the assistant could leave the keyboard in the assistant behind it on a busy computer: Escape then closed the assistant and left Settings open. The assistant no longer takes the keyboard while a window is open over it.
 

@@ -9507,11 +9507,13 @@ const goodPhoto = id => { const a = Object.prototype.hasOwnProperty.call(assets,
 const lookPhoto = o => o.real && o.real.photo && goodPhoto(o.real.photo) ? o.real.photo : null;
 const hasLook = o => canLook(o) && !!o.real && !!((o.real.text || '').trim() || lookPhoto(o));
 /* what an AI model can tell a figure by, without its name: two with the same words are told apart by where they stand */
-const lookKind = o => o.type === 'model' ? 'model|' + o.asset : o.type === 'person' || isVehicle(o) ? o.type : kindLabel(o);
+const lookKind = o => treeKind(o) ? 'tree' : o.type === 'model' ? 'model|' + o.asset : o.type === 'person' || isVehicle(o) ? o.type : kindLabel(o);
 const hasOneColour = o => o.type !== 'model' && o.type !== 'kit' && !!o.color; /* (a model's colours are its own) */
-const lookKey = o => o.type === 'person' ? kindLabel(o) + '|' + colorName(o.color) : isVehicle(o) ? describeObj(o) : lookKind(o) + (hasOneColour(o) ? '|' + colorName(o.color) : '');
+const lookKey = o => o.type === 'person' ? kindLabel(o) + '|' + colorName(o.color) : isVehicle(o) ? describeObj(o) : (treeKind(o) || lookKind(o)) + (hasOneColour(o) ? '|' + colorName(o.color) : '');
+/* a tree beside other kinds of tree: the plain one is "the leafy tree"; beside one of its own kind in another colour: "the red pine tree" */
+const lookTree = (o, others) => { const k = treeKind(o), own = others.filter(x => treeKind(x) === k); return 'the ' + (own.some(x => lookKey(x) !== lookKey(o)) ? colorName(o.color) + ' ' : '') + (k === 'leafy' && own.length < others.length ? 'leafy tree' : kindLabel(o)); };
 /* others: what else of its kind the shot shows (two tables: "the brown table") */
-const lookWho = (o, others) => o.type === 'model' ? 'the ' + o.name : o.type !== 'person' && !isVehicle(o) && hasOneColour(o) && others.some(x => lookKey(x) !== lookKey(o)) ? 'the ' + colorName(o.color) + ' ' + kindLabel(o) : theOf(describeObj(o));
+const lookWho = (o, others) => treeKind(o) ? lookTree(o, others) : o.type === 'model' ? 'the ' + o.name : o.type !== 'person' && !isVehicle(o) && hasOneColour(o) && others.some(x => lookKey(x) !== lookKey(o)) ? 'the ' + colorName(o.color) + ' ' + kindLabel(o) : theOf(describeObj(o));
 /* where the items of `list` are in the picture at the times ts: id -> the x (-1 to 1) of their first moment in it, and at0: in it at ts[0].
    A thing counts by points all through its box, or by filling the middle of the picture (a wall close to the lens) */
 function lookSeen0(list, ts) {
@@ -9521,7 +9523,7 @@ function lookSeen0(list, ts) {
     ts.forEach((t, ti) => {
       if (seen.size === list.length) return;
       applyAll(t, true); prepRenderCam(t); cam.copy(renderCam); cam.aspect = arOf(state.settings.aspect); cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
-      cam.getWorldDirection(ray.direction); ray.origin.copy(cam.position);
+      cam.getWorldDirection(ray.direction); ray.origin.copy(cam.position); leanTrees(true); /* (as the picture is drawn) */
       for (const o of list) {
         const w = views.get(o.id); if (seen.has(o.id) || !w || !w.group.visible) continue;
         w.group.updateMatrixWorld(true); box.setFromObject(w.group); if (box.isEmpty()) continue;
@@ -9533,8 +9535,9 @@ function lookSeen0(list, ts) {
         }
         if (n > 1 || ray.intersectBox(box, v)) seen.set(o.id, { x: n ? sx / n : 0, at0: ti === 0 });
       }
+      leanTrees(false);
     });
-  } finally { aiPreview = pv; applyAll(T); prepRenderCam(T); }
+  } finally { leanTrees(false); aiPreview = pv; applyAll(T); prepRenderCam(T); }
   return seen;
 }
 /* the real looks of who and what the shot shows: { lines (sentences for the prompt), images: [{ n, id, name }] (the photos to upload, numbered
@@ -9799,7 +9802,8 @@ function writePrompt() {
          a later seated action is them getting in (MCP test, 2026-12-10: "rides in the convertible, then at 1.0 s starts walking") */
       if (par && !(moves && !sitPose(pose) && !(o.opts && o.opts.seated))) s += isBike(par) ? ` ${par.type === 'bicycle' && personMotion(par, 0).moving ? 'pedals' : 'rides'} ${theOf(describeObj(par))}` : ' ' + (pose === 'drive' && isVehicle(par) ? (goes(par) ? 'drives' : 'sits at the wheel of') : goes(par) ? 'rides in' : 'sits in') + ' ' + theOf(describeObj(par));
       else if (moves) {
-        const L = o.keys[0].t, G = o.keys[o.keys.length - 1].t, mid = poseAt(o, (L + G) / 2);
+        const ks = o.keys, still = (a, b) => Math.hypot(...a.p.map((v, i) => v - b.p[i])) < 0.02; let i0 = 0, i1 = ks.length - 1; while (i0 < i1 - 1 && still(ks[i0], ks[i0 + 1])) i0++; while (i1 > i0 + 1 && still(ks[i1], ks[i1 - 1])) i1--; /* (keys at one place: a wait before they set off, or after they arrive) */
+        const L = ks[i0].t, G = ks[i1].t, mid = poseAt(o, (L + G) / 2);
         const sp = splitPose(poseAt(o, L)), on = sp.pose !== 'stand' && WHILE_DOES[sp.pose] && atWho(WHILE_DOES[sp.pose], sp.pose, o); /* (a pose done on the move from the start: "walks …, waving"; one taken up later is its own "then at …") */
         const verb = gaitKind(mid) === 'run' ? 'runs' : 'walks', x = frameCrossings(o, end, L, G); /* who enters or leaves the picture, and roughly when */
         if (x.enter) s += ` enters${x.enter.side ? ' from the ' + x.enter.side : ''} at about ${aboutT(x.enter.t)} s${verb === 'runs' ? ', running' : ''}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
@@ -9849,7 +9853,7 @@ function writeStillPrompt(t) {
       const mo = personMotion(o, t), walking = !par && mo.moving && mo.speed > 0.2, pose = poseAt(o, t);
       if (par) s += isBike(par) ? ` rides ${theOf(describeObj(par))}` : ` sits in ${theOf(describeObj(par))}`;
       else {
-        const sp = splitPose(pose), on = walking && sp.pose !== 'stand' && WHILE_DOES[sp.pose], k = !walking && sp.move && sp.pose !== 'stand' ? sp.pose : pose; /* (walk+wave: "walks …, waving"; stopped, "waves") */
+        const sp = splitPose(pose), on = walking && sp.pose !== 'stand' && WHILE_DOES[sp.pose], k = !walking && sp.move && (sp.pose !== 'stand' || mo.moving) ? sp.pose : pose; /* (walk+wave: "walks …, waving"; stopped, "waves"; waiting on a path: "stands") */
         s += ' ' + (walking ? (gaitKind(pose) === 'run' ? 'runs' : 'walks') : (DOES[k] || 'stands').replace(/something$/, () => carriedWord(o))) + ' in ' + placeWord(a.x) + (on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : '');
       }
       s += faceWords(o, t, !walking && !par);
@@ -9973,7 +9977,7 @@ const checkOwner = () => [state.meta && state.meta.id, recentSession, practicing
 /* everything the scan looks at; worked out once per finished edit */
 function checkKey() {
   const at = histId[hi] + '|' + state.objects.filter(o => o.type === 'model' && modelReady.has(o.asset)).length; /* (a model that has loaded since has a size now) */
-  if (checkKeyMemo.at !== at) { const s = state.settings; checkKeyMemo = { at, key: JSON.stringify([at.split('|')[1], s.aspect, s.fps, s.duration, s.interp, state.camera, state.kits, state.objects.map(o => ({ ...o, real: undefined }))]) }; }
+  if (checkKeyMemo.at !== at) { const s = state.settings; checkKeyMemo = { at, key: JSON.stringify([at.split('|')[1], s.aspect, s.fps, s.duration, s.interp, windSet(s) && state.objects.some(o => o.type === 'tree') ? [windOf(s), cleanClouds(s.clouds).dir] : 0, state.camera, state.kits, state.objects.map(o => ({ ...o, real: undefined }))]) }; }
   return checkKeyMemo.key;
 }
 const nameOf = id => (getObj(id) || { name: 'Something' }).name;
@@ -9992,6 +9996,7 @@ function runShotCheck() {
 }
 /* the picture at a finding's worst moment, small */
 function checkPic(c, f) {
+  const look = JSON.stringify(state.settings); if (c.look !== look) { c.look = look; c.pics.clear(); } /* (weather, light or style changed: not part of what was checked, but of the picture) */
   let url = c.pics.get(f.t);
   if (url === undefined && !exporting) {
     try { const ar = arOf(state.settings.aspect), w = ar >= 1 ? 240 : Math.round(240 * ar / 2) * 2, hh = Math.max(2, Math.round(w / ar / 2) * 2), r = getExportRenderer(w, hh); renderExportFrame(r, f.t, w, hh); url = r.domElement.toDataURL('image/jpeg', 0.8); }
@@ -12927,7 +12932,8 @@ function aiScanShotNow(most) {
      box. An arch, a doorway or a room is hollow where its parts are not, so a point counts as inside only when it is inside one of them */
   const partsOf = s => s.parts || (s.parts = (() => {
     const L = []; s.g.updateMatrixWorld(true); s.gi.copy(s.g.matrixWorld).invert();
-    s.g.traverse(m => { if (!m.isMesh || !m.geometry || !seen(m)) return; const bb = m.geometry.boundingBox; if (!bb || bb.isEmpty()) return; L.push({ glass: !!m.userData.seeThrough, inv: new THREE.Matrix4().multiplyMatrices(s.gi, m.matrixWorld).invert(), box: new THREE.Box3().setFromCenterAndSize(bb.getCenter(new THREE.Vector3()), bb.getSize(new THREE.Vector3()).multiplyScalar(0.9)) }); });
+    s.g.traverse(m => { if (!m.isMesh || !m.geometry || !seen(m)) return; const bb = m.geometry.boundingBox; if (!bb || bb.isEmpty()) return;
+      for (const { m: at, box } of m.geometry.userData.solids || [{ m: null, box: bb }]) { const w = new THREE.Matrix4().multiplyMatrices(s.gi, m.matrixWorld); if (at) w.multiply(at); L.push({ glass: !!m.userData.seeThrough, inv: w.invert(), box: new THREE.Box3().setFromCenterAndSize(box.getCenter(new THREE.Vector3()), box.getSize(new THREE.Vector3()).multiplyScalar(0.9)) }); } }); /* (solids: a tree's limbs, trees.js) */
     return L;
   })());
   const inside = (s, w) => {
@@ -13029,7 +13035,12 @@ function aiScanShotNow(most) {
   /* is a person hidden from the lens: something else nearer than both their eyes and their chest (as one look measures it)? Returns that thing's name */
   const groups = [...views.values()].filter(v => v.group.visible && !v.isMark).map(v => v.group), ray = new THREE.Raycaster();
   let skip = null, skipAt = -1, near = null; /* near: each thing with its box at this moment, so a ray only looks inside the ones it passes through */
-  const hiddenBy = (o, rig, b, i) => {
+  const windy = windSet(state.settings) ? state.objects.filter(o => o.type === 'tree' && views.get(o.id)) : [];
+  const hiddenBy = (...a) => { /* (trees hide what they hide in the picture: leaned with the wind) */
+    if (!windy.length) return hiddenNow(...a);
+    leanTrees(true); try { for (const o of windy) views.get(o.id).group.updateMatrixWorld(); return hiddenNow(...a); } finally { leanTrees(false); }
+  };
+  const hiddenNow = (o, rig, b, i) => {
     if (skipAt !== i) { scene.updateMatrixWorld(); skip = new Set(mountHidden(renderCam)); skipAt = i; near = groups.map(g => ({ g, box: new THREE.Box3().setFromObject(g) })); }
     const ctr = b.getCenter(new THREE.Vector3()), hgt = b.max.y - b.min.y, pts = rig ? [rig.eye, rig.chest] : [new THREE.Vector3(ctr.x, b.max.y - hgt * 0.07, ctr.z), new THREE.Vector3(ctr.x, b.min.y + hgt * 0.68, ctr.z)];
     let by = null;

@@ -24576,7 +24576,7 @@ check('joined: a look stays when a tree or bike becomes another kind, and is tol
   for (const [id, hint] of [[ids.a, /detective/], [ids.t, /oak/], [tree, /tree/], [bike, /bike/]]) { await lookPanel(p, id); ok(hint.test(await p.getAttribute('.lookbox', 'placeholder')), 'hint: ' + await p.getAttribute('.lookbox', 'placeholder')); }
   await setLook(p, tree, { text: 'an old umbrella pine' }); await setLook(p, bike, { text: 'a scratched delivery bike' });
   let t = await words(p); ok(/The tree should look like this: an old umbrella pine\./.test(t) && /bicycle should look like this: a scratched delivery bike\./.test(t), 'before: ' + t);
-  await p.evaluate(([a, b]) => { const S = window.__shotref, g = id => S.state.objects.find(o => o.id === id); S.switchKind(g(a), 'pine'); S.switchKind(g(b), 'motorbike'); S.changed(true, true); S.weather.set({ fall: 'rain', amount: 0.6 }); }, [tree, bike]); await settle(p, 300);
+  await p.evaluate(([a, b]) => { const S = window.__shotref, g = id => S.state.objects.find(o => o.id === id); S.switchKind(g(a), 'pine'); S.switchKind(g(b), 'motorbike'); S.syncScene(); S.changed(true, true); S.weather.set({ fall: 'rain', amount: 0.6 }); }, [tree, bike]); await settle(p, 300);
   t = await words(p); ok(/The [a-z ]*pine[a-z ]* should look like this: an old umbrella pine\./.test(t) && /motorbike should look like this: a scratched delivery bike\./.test(t), 'after the switch: ' + t);
   ok(/rain/i.test(t.replace(/should look like this:[^.]*\./g, '')), 'no rain in the prompt: ' + t);
   const file = await p.evaluate(() => window.__shotref.projectText()); await p.evaluate(() => window.__shotref.loadStarter('empty')); await openFile(p, 'joined.shotref', file); await settle(p, 300);
@@ -24594,9 +24594,61 @@ check('joined: check my shot finds nothing wrong with somebody who waits and the
   const run = async () => { await openExport(p); await checkShot(p); return p.$$eval('.cksay', l => l.map(x => x.textContent)); };
   for (const interp of ['linear', 'smooth', 'natural']) {
     await p.evaluate(([ids, interp]) => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a), k = (t, x) => ({ t, p: [x, 0, 1.2], r: [0, 90, 0], s: [1, 1, 1], ease: 'auto' }); S.state.settings.interp = interp; o.keys = [k(0, -2), k(2, -2), k(4.4, 1)]; o.opts.pose = 'walk'; S.changed(true, true); }, [ids, interp]); await settle(p, 200);
+    const at = await p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id); return [0, 0.7, 1.4, 1.9].map(t => S.evalObj(o, t).p[0]); }, ids.a); ok(at.every(x => Math.abs(x + 2) < 1e-6), interp + ': the wait moves ' + at);
+    ok(/waits, then at 2\.0 s walks from/.test(await words(p)), 'the prompt leaves the wait out: ' + await words(p));
     const l = await run(); ok(!l.some(x => /slides|jumps|spins|too fast|too slowly/.test(x)), interp + ': ' + JSON.stringify(l));
   }
-  await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a); o.opts.pose = 'stand'; S.changed(true, true); }, ids); const dry = await run(); ok(dry.length > 0, 'nothing to compare');
-  for (const fall of ['rain', 'snow']) { await p.evaluate(fall => { const S = window.__shotref; S.weather.set({ fall, amount: 1 }); S.changed(true, true); }, fall); await settle(p, 400); const l = await run(); ok(JSON.stringify(l) === JSON.stringify(dry), fall + ': ' + JSON.stringify([dry, l])); }
+  await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a); o.opts.pose = 'stand'; S.changed(true, true); }, ids); const all = () => p.evaluate(() => window.__shotref.ai.scan().map(f => [f.key, f.t, f.t1])), shown = await run(), dry = await all(); ok(shown.some(x => /slides without taking steps/.test(x)) && dry.length >= shown.length, 'the slide is not found: ' + JSON.stringify(shown));
+  for (const fall of ['rain', 'snow']) { await p.evaluate(fall => { const S = window.__shotref; S.weather.set({ fall, amount: 1 }); S.changed(true, true); }, fall); await settle(p, 400); const l = await run(), a = await all(); ok(JSON.stringify([l, a]) === JSON.stringify([shown, dry]), fall + ': ' + JSON.stringify([shown, l, dry, a])); }
   noErrors(p);
 }, { timeout: 90000 });
+
+check('joined: check my shot measures a tree by its trunk and branches, not by the box round them: beside a bare tree or a palm is not inside it, through the trunk is', async ({ open }) => {
+  const p = await open(); await lookScene(p);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, out = {}; S.state.objects.length = 0; const tree = S.addObject('tree', null, false, [0, 0, 0]), man = S.addObject('person', null, false, [0, 0, 0]); man.name = 'Bo'; S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [0, 1.6, 12], tg: [0, 1.5, 0], f: 28 };
+    const scan = () => S.ai.scan().filter(f => f.key.includes(tree.id)).map(f => f.key.replace(tree.id, 'T').replace(man.id, 'M'));
+    for (const kind of ['leafy', 'pine', 'palm', 'bare']) { S.switchKind(tree, kind); S.syncScene(); const o = out[kind] = {};
+      for (const [n, x, z] of [['in', 0.05, 0], ['by', 0.9, 0.5], ['far', 1.4, -0.9]]) { man.base.p = [x, 0, z]; S.changed(true, true); S.syncScene(); o[n] = scan(); }
+      man.base.p = [6, 0, 0]; const c = S.state.camera.base, keep = [c.p, c.tg]; c.p = [1.7, 1.7, 1.7]; c.tg = [6, 1.5, 0]; S.changed(true, true); S.syncScene(); o.cam = scan(); [c.p, c.tg] = keep; }
+    return out;
+  });
+  for (const k of ['leafy', 'pine', 'palm', 'bare']) ok(r[k].in.includes('M>T'), k + ': walking through the trunk is missed ' + JSON.stringify(r[k]));
+  for (const k of ['leafy', 'palm', 'bare']) ok(!r[k].by.length && !r[k].far.length && !r[k].cam.includes('cam>T'), k + ': beside it counts as inside ' + JSON.stringify(r[k])); noErrors(p);
+});
+
+check('joined: the pictures in the shot check follow the weather, a wind with trees makes the list old, and a look finds a tree the wind brings into the picture', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p, [['tree', -3, -3, null, 'Tree 1']]);
+  await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a), k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; S.changed(true, true); }, ids);
+  await openExport(p); await checkShot(p); const pic = () => p.getAttribute('.cklist .ckgo img', 'src'), dry = await pic(); ok(/^data:image/.test(dry), 'no picture');
+  await p.evaluate(() => { const S = window.__shotref; S.weather.set({ fall: 'snow', amount: 1 }); S.changed(true, true); }); await settle(p, 500); ok(await pic() !== dry, 'the picture stays dry in the snow'); ok(await p.isHidden('#xoCheckOld'), 'snow alone makes the list old');
+  await p.evaluate(() => { const S = window.__shotref; S.weather.wind(1); S.changed(true, true); }); await settle(p, 500); ok(await p.isVisible('#xoCheckOld'), 'the wind in the tree is not noticed');
+  /* a palm just out of the frame: found by its crown once a gale leans it in, and it stands straight again afterwards */
+  const r = await p.evaluate(id => {
+    const S = window.__shotref, o = S.state.objects.find(x => x.id === id), c = S.state.camera; S.state.objects = [o]; S.switchKind(o, 'palm'); o.real = { text: 'a date palm' }; S.syncScene(); c.base = { ...c.base, p: [0, 1.6, 8], tg: [0, 3, 0], f: 35 };
+    const found = x => { o.base.p = [x, 0, 0]; S.changed(true, true); S.syncScene(); return /date palm/.test(S.promptText()); }; const out = [];
+    for (const on of [false, true]) { S.weather.wind(on ? 1 : 0); let far = 0; for (let x = 0; x < 14; x += 0.1) if (found(x)) far = x; let near = 0; for (let x = 0; x > -14; x -= 0.1) if (found(x)) near = x; out.push([near, far]); }
+    S.weather.wind(0); found(0); const a = JSON.stringify(S.boxOf(id)); S.weather.wind(1); found(0); return { out, before: a, after: JSON.stringify(S.boxOf(id)) };
+  }, ids.more[0]);
+  ok(Math.max(Math.abs(r.out[0][0] - r.out[1][0]), Math.abs(r.out[0][1] - r.out[1][1])) > 0.15, 'the wind changes nothing: ' + JSON.stringify(r)); ok(r.before.length > 10 && r.before === r.after, 'the tree stays leaned: ' + r.before + r.after); noErrors(p);
+}, { timeout: 90000 });
+
+check('joined: a look on a tree names it so it can be told from the other trees', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p, [['tree', -3, -3, '#c03030', 'Tree 1'], ['tree', 3, -3, null, 'Tree 2']]), [a, b] = ids.more; await setLook(p, a, { text: 'an old oak' });
+  ok(/The red tree should look like this: an old oak/.test(await words(p)), 'two of one kind: ' + await words(p));
+  await p.evaluate(id => { const S = window.__shotref; S.switchKind(S.state.objects.find(o => o.id === id), 'palm'); S.syncScene(); S.changed(true, true); }, b); ok(/The leafy tree should look like this: an old oak/.test(await words(p)), 'beside a palm: ' + await words(p));
+  await setLook(p, b, { text: 'a date palm' }); ok(/The palm tree should look like this: a date palm/.test(await words(p)), 'the palm: ' + await words(p)); noErrors(p);
+});
+
+check('joined: a still picture of somebody who waits on their path says they stand, on the move that they walk; someone hidden by a tree is judged as the wind has it', async ({ open }) => {
+  const p = await open(); const ids = await lookScene(p);
+  const r = await p.evaluate(ids => {
+    const S = window.__shotref, out = [], o = S.state.objects.find(x => x.id === ids.a), k = (t, x) => ({ t, p: [x, 0, 1.2], r: [0, 90, 0], s: [1, 1, 1], ease: 'auto' }); S.still.set(true); S.state.settings.interp = 'smooth';
+    const say = t => { S.setT(t); S.changed(true, true); return (/A man in a blue top (\w+)/.exec(S.still.prompt(null)) || [])[1]; };
+    for (const pose of ['walk', 'run', 'walk+wave']) { o.opts.pose = pose; o.keys = [k(0, -2), k(2, -2), k(4.4, 1)]; out.push([1, 3.2, 5].map(say).join()); } o.keys = []; o.opts.pose = 'walk'; out.push(say(1)); S.still.set(false);
+    S.state.objects.length = 0; const tr = S.addObject('tree', null, false, [0, 0, 3]), m = S.addObject('person', null, false, [0, 0, 0]), c = S.state.camera; S.switchKind(tr, 'palm'); c.keys = [];
+    for (const x of [0, 0.3]) for (const w of [0, 1]) { m.base.p = [x, 0, 0]; c.base = { ...c.base, p: [x, 1.6, 7], tg: [x, 1.3, 0], f: 35 }; S.weather.wind(w); S.changed(true, true); S.syncScene(); out.push(S.ai.scan().some(f => f.key === m.id + ':hidden')); }
+    return out;
+  }, ids);
+  ok(JSON.stringify(r) === JSON.stringify(['stands,walks,stands', 'stands,runs,stands', 'waves,walks,waves', 'walks', true, false, false, true]), JSON.stringify(r)); noErrors(p);
+});

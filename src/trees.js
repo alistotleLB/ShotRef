@@ -7,11 +7,15 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 const V = (x, y, z) => new THREE.Vector3(x, y, z), UP = V(0, 1, 0);
 /* a fixed row of numbers from 0 to 1, so a tree never changes shape between two drawings of it */
 const numbers = seed => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-const merged = list => { const g = mergeGeometries(list); for (const x of list) x.dispose(); return g; };
+/* userData.solids: the pieces a merged shape is made of, each { m, box } (its own box, and where that box stands): the shot scan measures those,
+   since one box round a whole crown is mostly air */
+const solidOf = g => { if (g.userData.solids) return g.userData.solids; g.computeBoundingBox(); return [{ m: new THREE.Matrix4(), box: g.boundingBox.clone() }]; };
+const merged = list => { const g = mergeGeometries(list); g.userData.solids = list.flatMap(solidOf); for (const x of list) x.dispose(); return g; };
 /* a tapering piece of wood from a to b */
 function limb(a, b, r0, r1, sides) {
   const d = b.clone().sub(a), g = new THREE.CylinderGeometry(r1, r0, d.length(), sides, 1);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.clone().normalize())); const m = a.clone().addScaledVector(d, 0.5); g.translate(m.x, m.y, m.z); return g;
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.clone().normalize())); const m = a.clone().addScaledVector(d, 0.5); g.translate(m.x, m.y, m.z);
+  const q = new THREE.Quaternion().setFromUnitVectors(UP, d.clone().normalize()), r = (r0 + r1) / 2, h = d.length() / 2; g.userData.solids = [{ m: new THREE.Matrix4().compose(m, q, V(1, 1, 1)), box: new THREE.Box3(V(-r, -h, -r), V(r, h, r)) }]; return g;
 }
 /* triangles (three points each) as a shape with the same fields as three's own, so they can be merged */
 function facets(points) {
