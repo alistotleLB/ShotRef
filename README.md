@@ -113,13 +113,14 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 - **Start from a template.** 11 finished shots, such as Walk to camera, Orbit, Conversation, Car drive and Product, plus simple sets and an empty stage. Swap the person, the car or the light and export.
 - **Keep your own templates.** Save any project as a template and start from it again.
 - **Video or stills.** Make a moving shot, or switch to **Still** and keep a film strip of still setups, each with its own prompt.
-- **Place people and props.** Men, women and children, tables, chairs, sofas, vehicles (sedan, convertible, coupe, SUV, van, bus, police car, truck), bicycles, scooters and motorbikes people can ride, roads of any length up to 400 m, traffic lights, cones and barriers, trees, buildings, and basic shapes. People get in and out by the door. Make anything up to 20 times bigger or smaller, or type its exact size. Bring in your own `.glb` models and a location photo.
+- **Place people and props.** Men, women and children, tables, chairs, sofas, vehicles (sedan, convertible, coupe, SUV, van, bus, police car, truck), bicycles, scooters and motorbikes people can ride, roads of any length up to 400 m, traffic lights, street lamps, trees (leafy, pine, palm, bare), rocks, buildings, and basic shapes. People get in and out by the door. Make anything up to 20 times bigger or smaller, or type its exact size. Bring in your own `.glb` models and a location photo.
 - **Find a model** (Windows app). Search thousands of free 3D models and drag one into your scene, at a real-world size: simple ones from Poly Pizza, detailed ones from Sketchfab (with your own free Sketchfab account).
 - **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
 - **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points. Mount the camera at a person's eyes or on a car's dashboard.
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
 - **A camera that feels real.** Natural motion gives the float and weight of a real rig, Operator lag lets the aim trail a moving subject, and video exports can have motion blur.
 - **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night. Clouds from clear to stormy.
+- **Make it rain or snow.** Drag one strip from blizzard to dry to downpour, and set the wind. Drops stay out of cars and roofed places.
 - **Try versions.** Takes keep alternative versions of a scene. Shots hold several camera setups on the same scene.
 - **Export what the AI needs.**
   - MP4 of the shot, from 720p up to 4K, in 16:9, vertical and other aspect ratios

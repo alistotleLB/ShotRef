@@ -9,6 +9,51 @@ Developer notes on each milestone, newest first. What users see after an update 
 - Check my shot, in Export: lists what looks like a mistake, with a picture of the moment and what to do about it. It's fine takes one off that shot's list.
 - Fix: an edited video prompt showed on every shot and was lost on closing. It now belongs to its shot and is saved in the project. The assistant may switch takes with an edited prompt on screen, since nothing is lost.
 
+### Escape closes the window in front (2026-12-25)
+- Opening Settings right after the assistant could leave the keyboard in the assistant behind it on a busy computer: Escape then closed the assistant and left Settings open. The assistant no longer takes the keyboard while a window is open over it.
+
+### Waiting means standing still (2026-12-24)
+- With Smooth or Natural motion, people, cars and every other item stand still between two keys at the same place, turn or size, as the camera already did. Before, they drifted (about 25 cm back before a 5 m walk).
+- Older projects with such a wait play a little differently: the item sets off from rest and arrives at rest. Projects without one are unchanged, and so are walks made with Draw walk path. In the car chase sample the crates no longer creep before they are hit.
+- A car that waits keeps facing the way it was going (it used to snap round), and somebody who turns round while waiting takes small steps on the spot.
+- Somebody who walks off the moment they are out of a car no longer jumps a step.
+
+### Standing pose to walk, without a sliding foot (2026-12-24)
+- When a standing pose (Stand, Wave, Arms folded...) changes to a walk or a run just as the path starts, the planted foot no longer slides about 12 cm. The legs start their step shortly before they go; the arms still blend with the action. The same when setting off again after a stop on the way of about 0.7 s or more.
+- Several actions close together (Run then Walk, Stand then Arms folded then Walk) no longer make a foot or the hips jump as they set off, and a frame no longer depends on which moment was looked at before it.
+- Unchanged: walks that start at 0 s, getting out of vehicles, and changes from Crouch, Duck or a seat.
+
+### Standing first, walking later (2026-12-24)
+- Somebody whose walk or run starts after 0 s no longer snaps into a step 0.3 s before they set off (one foot jumped about 23 cm ahead in one frame). They stand with both feet down and take the start of the first step over the half second before they go.
+- The same for a wait at the first key (a key at 0 s and one later at the same place): one foot was held in the air all the while.
+- Walks that start at 0 s are unchanged, and so are the steps of a later one from the moment they set off.
+
+### Right-click on a key opens a menu (2026-12-24)
+- Right-clicking a key on the timeline, or a blue pose tag, used to delete it at once. It now opens a small menu with Delete (on one of several picked keys: all of them). Middle-click deletes at once.
+
+### Four kinds of tree (2026-12-24)
+- A tree's settings have Kind: Leafy (the one there was), Pine, Palm and Bare (no leaves). The box, the assistant and the written prompt know them. Trees in older projects stay as they are; an older ShotRef shows the new kinds as the leafy tree.
+- The Tree button's icon is now a leafy tree; the pine icon belongs to the pine.
+
+### Add panel: Furniture, City, Buildings, Nature (2026-12-24)
+- Props and Bikes are now four groups (Ali's request): Furniture, City (vehicles, bikes, road, traffic light, street lamp), Buildings, Nature. Shapes stay last.
+- The bikes are one Bike button, like Vehicle: it adds a bicycle, and Kind in its settings makes it a scooter or motorbike. The rider, the handlebar camera and an automatic name follow, in one undo step.
+- Traffic cone, Road barrier and Ball are no longer offered (Add panel, the box, the assistant). Projects that have them, and the car chase demo, still show them.
+- Changing a vehicle's or bike's Kind moves only what is on its seats: people who get on later, share a seat at different times or walk off afterwards keep their places, also while the vehicle changes size; someone on a chair in the same spot is left alone. Undo names the vehicle (two Codex reviews found these; they were in the vehicles' Kind before).
+
+### Rain, snow and wind (2026-12-24)
+- The Scene panel has a Weather strip: drag it left for snow, up to a blizzard, right for rain, up to a downpour, back to the middle for dry (Ali picked it from three pictures). Your own sky, clouds and sun stay while something falls; Grey sky in the same card covers them with grey cloud, and the saved sky and light are never changed.
+- Drops and flakes are thin at every strength, stay out of roofed places and cars, and are the same in every export of a frame, also with motion blur. Clay, Depth and Normals leave them out.
+- The ground takes the weather: damp to soaked with puddles in rain, a dusting to all white in snow, on the floor, roads, floor tiles and low boxes. It follows the strip until its own Ground slider is moved.
+- Wet ground mirrors people, cars, buildings and lamps: soft on damp ground, clear in puddles, trembling where drops land. Drops splash on the ground, roofs and bonnets, wheels throw up spray and steps splash.
+- Heavy snow has depth: feet and wheels stand in it and leave footprints and tyre tracks.
+- Snow settles on roofs, cars, trees, lamps, furniture and walls, thicker as Ground goes up. Glass, wheels, people and whatever is under a roof stay clear, and a car that moves keeps less.
+- Snow on trees and roofs stands still while the camera moves (it flickered). Drops and flakes right at the lens are soft and see-through instead of hard white shapes, or missing.
+- Fog fades things into the sky behind them, so far trees melt away at sunset instead of standing out as pale shapes.
+- The Build view shows the weather while the Weather card is open.
+- One Wind setting slants what falls, moves the clouds and sways the trees. It replaces the clouds' Drift; its direction is in Advanced. Older projects keep their clouds as they were, and their trees stand still until a wind is set.
+- The prompt names the weather, a wind someone set, and fog. The assistant sets them (`weather`, `weather_strength`, `wind`, `wind_toward` in set_scene), the "What do you want to do?" box offers them, and Help has "Make it rain or snow".
+
 ## 1.17.0 (2026-12-24)
 
 What's new: A simpler Simple mode; Newer AI models; General performance and stability improvements.

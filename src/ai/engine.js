@@ -12,7 +12,7 @@
  *
  * host: { state (getter), CATALOG, BODIES, POSES: {key: {label, seat?, loco?}}, ENVS: [keys], ASPECTS: [keys], SHIRTS,
  *         makeObject(type, p), nextName(label), uid(), clone, sitPose(p), fps(), duration(),
- *         setEnv(k), setSky({ clouds, look, drift, tod, sunFrom }) (the sky and sun over the preset, see set_scene), SKY: { covers, looks, drifts, sides } (the words set_scene takes), isVehicle(o),
+ *         setEnv(k), setSky({ clouds, look, drift, tod, sunFrom, weather, wind, windTo, wetGround }) (the sky and sun over the preset, see set_scene), SKY: { covers, looks, drifts, sides } (the words set_scene takes), isVehicle(o),
  *         OUTPUT: { styles, interps, fps, sizes } (the render styles, interpolations, frame rates and export sizes set_scene takes), setFps(n) (the rate, every key
  *         and action moved to the nearest frame, as the FPS menu does), viewShot() (optional: the shot on the person's screen), scanShot() -> { issues, scan } (the
  *         shot scan, check_shot), prompt() -> { text, still, edited } (the AI-video prompt, get_prompt),
@@ -125,15 +125,6 @@ export function createEngine(host) {
   /* the look and pose fields shared by add_items and change_items */
   function applyLook(o, it, fresh = false) { /* fresh: a new item (add_items), whose name is made free instead of refused */
     const person = o.type === 'person';
-    if (it.name != null) {
-      if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.');
-      const nm = it.name.trim().slice(0, 60);
-      if (nm !== o.name && nameTaken(nm, o)) {
-        if (!fresh) bad('Another item is already named "' + nm + '": choose a different name.');
-        let n = 2; while (nameTaken(nm.slice(0, 56) + ' ' + n, o)) n++; /* a new item gets a free name instead: "Chair 2" */
-        o.name = nm.slice(0, 56) + ' ' + n;
-      } else o.name = nm;
-    }
     if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
     if (it.scale != null) { const sc = scaleOf(it.scale); reseat(o, () => { o.base.s = sc; for (const k of o.keys) k.s = sc.slice(); }); }
     if (person) {
@@ -162,9 +153,11 @@ export function createEngine(host) {
       }
     } else for (const k of ['body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at']) if (it[k] != null) bad(k + ' is for people only.');
     if (it.kind != null) { /* the Vehicle's kind: the type and flags, riders seat to seat and the dashcam, as the panel's Kind does */
-      if (!host.vehicleKind || !host.vehicleKind(o)) bad('kind is for vehicles (type car or van).');
-      if (!own(host.VEHICLE_KINDS, it.kind)) bad('kind is one of ' + Object.keys(host.VEHICLE_KINDS).join(', ') + '.');
+      const tree = !!(host.treeKind && host.treeKind(o)), kinds = tree ? host.TREE_KINDS : host.VEHICLE_KINDS;
+      if (!tree && (!host.vehicleKind || !host.vehicleKind(o))) bad('kind is for vehicles (type car or van) and trees.');
+      if (!own(kinds, it.kind)) bad((tree ? 'A tree\'s' : 'A vehicle\'s') + ' kind is one of ' + Object.keys(kinds).join(', ') + '.');
       host.switchKind(o, it.kind);
+      if (tree && it.color != null) o.color = it.color.trim().toLowerCase(); /* the colour asked for wins over the kind's own */
     }
     if (it.convertible != null || it.police != null) {
       if (o.type !== 'car') bad('convertible and police are for cars only.');
@@ -181,6 +174,15 @@ export function createEngine(host) {
       if (!fin(it.length)) bad('length must be metres.');
       const along = Math.abs(host.worldPose(o, 0).s[2]) || 1; /* as it is drawn at 0 s (a scale key there wins over the base) */
       o.opts.length = r4(clamp(it.length / along, ROAD_MIN, ROAD_MAX)); /* the limits are on its own length (roadLen), so the scale comes off first */
+    }
+    if (it.name != null) { /* after the kind: a name asked for is never taken for an automatic one (switchKind) */
+      if (typeof it.name !== 'string' || !it.name.trim()) bad('name must be text.');
+      const nm = it.name.trim().slice(0, 60);
+      if (nm !== o.name && nameTaken(nm, o)) {
+        if (!fresh) bad('Another item is already named "' + nm + '": choose a different name.');
+        let n = 2; while (nameTaken(nm.slice(0, 56) + ' ' + n, o)) n++; /* a new item gets a free name instead: "Chair 2" */
+        o.name = nm.slice(0, 56) + ' ' + n;
+      } else o.name = nm;
     }
   }
 
@@ -867,7 +869,7 @@ export function createEngine(host) {
           else kit = (S().kits || []).find(k => k.id === it.model_id);
           if (!kit) bad('No custom model "' + it.model_id + '". make_model returns the model_id; My models are listed in the scene text as my:....');
           type = 'kit';
-        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k)).join(', ') + ', or custom.');
+        } else if (!own(host.CATALOG, type) || ['kit', 'model', 'image'].includes(type)) bad('Unknown type "' + type + '". For anything not in the list, make it with make_model first. Types: ' + Object.keys(host.CATALOG).filter(k => !['kit', 'model', 'image'].includes(k) && !host.CATALOG[k].retired).join(', ') + ', or custom.');
         const byRel = it.next_to != null || it.between != null || arrange != null; /* placed by another item or the arrangement: x and z come below */
         const o = host.makeObject(type, place(byRel ? 0 : it.x, byRel ? 0 : it.z, it.y));
         if (fin(it.turn)) o.base.r = [0, yawOf(it.turn), 0];
@@ -915,7 +917,7 @@ export function createEngine(host) {
         const A = arrangeAll(objs, items, arrange);
         items = items.map((it, i) => {
           const rest = {}; for (const k of Object.keys(it)) if (k !== 'facing' && !LOOK_KEYS.includes(k)) rest[k] = it[k];
-          return { ...rest, x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true, faced: it.facing != null || arrange.facing != null };
+          return { ...rest, id: objs[i].id, /* (a new kind or name may have renamed it) */ x: A.at[i].x, z: A.at[i].z, turn: A.at[i].turn, arranged: true, faced: it.facing != null || arrange.facing != null };
         });
         head = ' Arranged in ' + A.words + '.';
       }
@@ -1286,13 +1288,19 @@ export function createEngine(host) {
 
     set_scene(f) {
       const st = S(), se = st.settings, out = [], K = host.SKY, O = host.OUTPUT || {};
-      const { duration, light, aspect, clouds, cloud_look, cloud_drift, time_of_day, sun_from, sun_heading, sun_height, sun_strength, sun_color, sky_color, ground_color, fog, fog_amount, render_style, interpolation, fps, export_size, motion_blur, loop, shadows } = f;
+      const { duration, light, aspect, clouds, cloud_look, cloud_drift, weather, weather_strength, wet_ground, wind, wind_toward, time_of_day, sun_from, sun_heading, sun_height, sun_strength, sun_color, sky_color, ground_color, fog, fog_amount, render_style, interpolation, fps, export_size, motion_blur, loop, shadows } = f;
       /* every field is checked before anything changes; the run() snapshot covers the rest */
       const oneOf = (v, list, name, extra = '') => { if (v != null && !list.includes(v)) bad(name + ' is one of ' + list.join(', ') + extra + '.'); };
       const num = (v, a, b, name, unit) => { if (v != null && (!fin(v) || v < a || v > b)) bad(name + ' is a number from ' + a + ' to ' + b + unit + '.'); };
       const bool = (v, name) => { if (v != null && typeof v !== 'boolean') bad(name + ' is true or false.'); };
       const col = (v, name) => { if (v != null && !okColor(v)) bad(name + ' must be #rrggbb.'); };
       oneOf(clouds, K.covers, 'clouds'); oneOf(cloud_look, K.looks, 'cloud_look'); oneOf(cloud_drift, K.drifts || [], 'cloud_drift');
+      oneOf(weather, ['dry', 'rain', 'snow'], 'weather'); num(weather_strength, 0.05, 1, 'weather_strength', ''); num(wind, 0, 1, 'wind', ''); if (wet_ground !== -1) num(wet_ground, 0, 1, 'wet_ground', '');
+      const wet = se.weather || null, fall = weather != null ? weather : wet ? wet.fall : 'dry';
+      if (weather_strength != null && fall === 'dry') bad('weather_strength needs rain or snow: give weather too.');
+      if (wet_ground != null && wet_ground !== -1 && fall === 'dry') bad('wet_ground needs rain or snow: give weather too.');
+      if (wind != null && cloud_drift != null) bad('Give wind or cloud_drift, not both: one wind moves the clouds and slants the rain.');
+      if (wind_toward != null && !fin(wind_toward)) bad('wind_toward is degrees (0 is +Z, 90 is +X).');
       if (time_of_day != null && (!fin(time_of_day) || time_of_day < 5 || time_of_day > 20)) bad('time_of_day is the hour from 5 to 20 (17.5 is half past five in the afternoon). For night use light "night".');
       oneOf(sun_from, K.sides, 'sun_from', ' (where the main light stands, as the camera sees it)');
       if (sun_from != null && sun_heading != null) bad('Give sun_from or sun_heading, not both.');
@@ -1311,8 +1319,12 @@ export function createEngine(host) {
       if (light != null) { host.setEnv(light); out.push(light + ' light'); }
       if (aspect != null) { se.aspect = aspect; out.push(aspect + ' frame'); }
       /* after the preset, which brings its own sun, colours and clouds */
-      if (clouds != null || cloud_look != null || cloud_drift != null || time_of_day != null || sun_from != null) {
-        host.setSky({ clouds, look: cloud_look, drift: cloud_drift, tod: time_of_day, sunFrom: sun_from });
+      if (clouds != null || cloud_look != null || cloud_drift != null || weather != null || weather_strength != null || wet_ground != null || wind != null || wind_toward != null || time_of_day != null || sun_from != null) {
+        const falls = weather == null && weather_strength == null ? undefined : fall === 'dry' ? null : { fall, amount: Math.round((weather_strength != null ? weather_strength : wet && wet.fall === fall ? wet.amount : 0.55) * 100) / 100 };
+        host.setSky({ clouds, look: cloud_look, drift: cloud_drift, tod: time_of_day, sunFrom: sun_from, weather: falls, wind, windTo: wind_toward, wetGround: wet_ground });
+        if (falls !== undefined) out.push(falls ? falls.fall + ', strength ' + fmt(falls.amount) : 'dry weather');
+        if (wet_ground != null) out.push(wet_ground < 0 ? 'the ground follows the weather' : 'ground ' + (fall === 'snow' ? 'white ' : 'wet ') + fmt(se.wetGround));
+        if (wind != null) out.push('wind ' + fmt(se.wind)); if (wind_toward != null) out.push('wind toward heading ' + fmt(wind_toward));
         if (clouds != null || cloud_look != null) out.push('sky ' + [clouds, cloud_look].filter(Boolean).join(', '));
         if (cloud_drift != null) out.push('clouds ' + (cloud_drift === 'still' ? 'still' : 'drift ' + cloud_drift));
         if (time_of_day != null) out.push('time of day ' + fmt(time_of_day) + ' h');
@@ -1323,7 +1335,7 @@ export function createEngine(host) {
       if (sun_height != null) { se.sunEl = Math.round(sun_height); out.push('sun ' + se.sunEl + ' degrees up'); }
       if (sun_strength != null) { se.sunInt = r4(sun_strength); out.push('sun strength ' + fmt(se.sunInt)); }
       if (sun_color != null) { se.sunColor = sun_color.trim().toLowerCase(); out.push('sun colour ' + se.sunColor); }
-      if (sky_color != null) { se.sky = sky_color.trim().toLowerCase(); se.env = 'custom'; out.push('sky colour ' + se.sky); } /* as the panel's Sky colour: the preset is now custom */
+      if (sky_color != null) { se.sky = sky_color.trim().toLowerCase(); se.env = 'custom'; delete se.greySky; out.push('sky colour ' + se.sky); } /* as the panel's Sky colour: the preset is now custom */
       if (ground_color != null) { se.groundColor = ground_color.trim().toLowerCase(); out.push('ground colour ' + se.groundColor); }
       if (fog != null) { se.fog = fog; out.push(fog ? 'fog on' : 'fog off'); }
       if (fog_amount != null) { se.fogDensity = r4(fog_amount); out.push('fog amount ' + fmt(se.fogDensity) + (se.fog ? '' : ' (fog is off)')); }
@@ -1334,7 +1346,7 @@ export function createEngine(host) {
       if (export_size != null) { se.size = export_size; out.push('exports ' + export_size + ' px'); }
       if (motion_blur != null) { se.motionBlur = motion_blur; out.push(motion_blur ? 'motion blur on (MP4 exports)' : 'motion blur off'); }
       if (loop != null) { se.loop = loop; out.push(loop ? 'playback loops' : 'playback stops at the end'); }
-      if (!out.length) bad('Give at least one field (duration, light, aspect, the sky, the sun, colours, fog, render_style, interpolation, fps, export_size, motion_blur, loop or shadows).');
+      if (!out.length) bad('Give at least one field (duration, light, aspect, the sky, the weather, the wind, the sun, colours, fog, render_style, interpolation, fps, export_size, motion_blur, loop or shadows).');
       dirty = true;
       say = out.map(x => x[0].toUpperCase() + x.slice(1)).join(', ');
       return 'Scene: ' + out.join(', ') + '.';

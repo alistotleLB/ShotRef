@@ -42,7 +42,8 @@ function curve(keys) {
 /* the app's own key interpolation (src/keys.js sampleField), so this script places things where the app will draw them */
 const arr = v => Array.isArray(v) ? v : [v];
 function tangent(keys, i, f, natural) {
-  const n = keys.length, a = arr(keys[i][f]);
+  const n = keys.length, a = arr(keys[i][f]), same = j => j >= 0 && j < n && arr(keys[j][f]).every((v, k) => Math.abs(v - a[k]) < 1e-6);
+  if (same(i - 1) || same(i + 1)) return a.map(() => 0); /* (two equal keys: it stands still between them) */
   if (i === 0 || i === n - 1) {
     if (!natural || n < 2) return a.map(() => 0);
     const j0 = i === 0 ? 0 : n - 2, p = arr(keys[j0][f]), q = arr(keys[j0 + 1][f]), dt = keys[j0 + 1].t - keys[j0].t;

@@ -12,9 +12,9 @@
  *            walk { id, to | dir, m, t0, t1, run } · sit { id, on, t, go } (t null: the whole shot; go: when they set off, if it was chosen; leave: the same worked out, for the strip only) · body { id, body } · pose { id, pose, t } · face { id, at }
  *            add { type, kind, n, body, color, next, side } · remove { id } · place { id, next, side } · color { id, color }
  *            cam { preset, strength } · still · size { size, id } · follow { id } · keep { id } · pov { id } · blur { id } · shake
- *            env { env } · length { s } · app { cmd } · path { id, run, t0 } (the person clicks the floor: the walk step then has spot [x, z])
+ *            env { env } · weather { fall, amount } · wind { wind } · length { s } · app { cmd } · path { id, run, t0 } (the person clicks the floor: the walk step then has spot [x, z])
  *            a done with full { last, need, walk } has no room after the last thing they do (need: the seconds it wants): the box says so instead of starting at 0
- *   ctx: { items: [{ id, name, type, kind, person, body, vehicle, vk (its kind), seat, seated, inside: { id, t } | null (the vehicle they end up in, and
+ *   ctx: { items: [{ id, name, type, kind, person, body, vehicle, vk (its kind), tk (a tree's kind), seat, seated, inside: { id, t } | null (the vehicle they end up in, and
  *          from when they sit in it), locked, path: { t0, t1 } | null, acts: [seconds], last (when the last thing they do is done: sitting down counted),
  *          boards: [{ name, t, on }] (a vehicle: who gets into it part way, and when they are in; on: a bike) }], kinds: [{ k, label, type }] (of vehicle), fps,
  *          pic (the camera view is up: sides are the picture's), sel (id, 'camera' or null),
@@ -47,17 +47,19 @@ export const CAM_SAYS = { ...Object.fromEntries(MOVES.map(m => [m[1].toLowerCase
 const SIZES = [['cu', 'Close-up', 'face closeup head tight'], ['mcu', 'Medium close-up', 'closeup chest'], ['medium', 'Medium shot', 'waist'], ['full', 'Full shot', 'body head toe whole'], ['wide', 'Wide shot', 'far whole scene'], ['ecu', 'Extreme close-up', 'eyes closeup tight'],
   ['ots', 'Over the shoulder', 'ots behind'], ['two', 'Two-shot', 'both together'], ['low', 'Low angle', 'below'], ['high', 'High angle', 'above'], ['top', 'Overhead', 'above top down bird']];
 const LIGHT = [['day', 'Daylight', 'day daytime sunny noon morning bright'], ['sunset', 'Sunset', 'sunrise golden hour evening dusk warm'], ['night', 'Night', 'dark moon'], ['overcast', 'Overcast', 'cloudy grey gray clouds'], ['studio', 'Studio', 'plain']];
+const WEATHER = [['rain', 0.3, 'Light rain', 'drizzle raining wet'], ['rain', 0.55, 'Steady rain', 'raining wet'], ['rain', 1, 'Downpour', 'heavy rain raining pouring storm wet'], ['snow', 0.3, 'Light snow', 'snowing flakes winter'], ['snow', 0.55, 'Steady snow', 'snowing winter'], ['snow', 1, 'Blizzard', 'heavy snow snowing storm winter']];
 const COLOURS = { red: '#c0392b', blue: '#2a63b8', green: '#2e8b57', yellow: '#e3b92f', orange: '#e67e22', black: '#1d1d1f', white: '#f2f2f2', grey: '#8a8e94', brown: '#7a4a2a', pink: '#e08bb0', purple: '#7a4fb0' };
-/* what can be added: [key, type, label, more than one, body, other words] */
+/* what can be added: [key, type, label, more than one, body, other words, kind] */
 const THINGS = [
   ['man', 'person', 'man', 'men', 'man', 'person people guy actor someone somebody'], ['woman', 'person', 'woman', 'women', 'woman', 'person people lady girl actor someone somebody'], ['child', 'person', 'child', 'children', 'child', 'person people kid boy girl'],
   ['chair', 'chair', 'chair', 'chairs', null, 'seat'], ['table', 'table', 'table', 'tables', null, 'desk'], ['sofa', 'sofa', 'sofa', 'sofas', null, 'couch seat'], ['bed', 'bed', 'bed', 'beds', null, ''],
   ['car', 'car', 'car', 'cars', null, 'vehicle'], /* (every kind of vehicle takes this row's place: things()) */ ['bicycle', 'bicycle', 'bicycle', 'bicycles', null, 'bike cycle'], ['scooter', 'scooter', 'scooter', 'scooters', null, 'bike'], ['motorbike', 'motorbike', 'motorbike', 'motorbikes', null, 'motorcycle bike'],
-  ['road', 'road', 'road', 'roads', null, 'street'], ['tree', 'tree', 'tree', 'trees', null, 'plant'], ['house', 'house', 'house', 'houses', null, 'home'], ['building', 'building', 'building', 'buildings', null, 'tower office'], ['lamp', 'lamp', 'street lamp', 'street lamps', null, 'light post'],
+  ['road', 'road', 'road', 'roads', null, 'street'], ['tree', 'tree', 'tree', 'trees', null, 'plant leafy oak'], ['pine', 'tree', 'pine tree', 'pine trees', null, 'plant evergreen fir spruce conifer christmas', 'pine'], ['palm', 'tree', 'palm tree', 'palm trees', null, 'plant tropical coconut', 'palm'], ['bare', 'tree', 'bare tree', 'bare trees', null, 'plant dead winter leafless', 'bare'], ['house', 'house', 'house', 'houses', null, 'home'], ['building', 'building', 'building', 'buildings', null, 'tower office'], ['lamp', 'lamp', 'street lamp', 'street lamps', null, 'light post'],
   ['tl', 'trafficlight', 'traffic light', 'traffic lights', null, 'signal'], ['cone', 'tcone', 'traffic cone', 'traffic cones', null, ''], ['barrier', 'barrier', 'road barrier', 'road barriers', null, ''], ['rock', 'rock', 'rock', 'rocks', null, 'stone'], ['cactus', 'cactus', 'cactus', 'cacti', null, 'plant'],
   ['wall', 'wall', 'wall', 'walls', null, ''], ['stairs', 'stairs', 'set of stairs', 'sets of stairs', null, 'steps'], ['box', 'box', 'box', 'boxes', null, 'cube crate'], ['ball', 'ball', 'ball', 'balls', null, 'football'],
 ];
 const KIND_WORDS = { sedan: 'taxi', convertible: 'cabriolet open', coupe: 'sports', suv: 'jeep 4x4', van: 'minibus delivery', bus: 'coach', police: 'cop', truck: 'lorry' };
+const rowOf = o => { const l = THINGS.filter(t => t[1] === o.type); return l.find(t => t[6] === o.tk) || l[0]; }; /* an item's own row (tk: a tree's kind) */
 const things = ctx => THINGS.flatMap(t => (t[0] !== 'car' || !ctx.kinds ? [t] : ctx.kinds.map(v => { const one = v.k === 'sedan' ? 'car' : /^[A-Z]+$/.test(v.label) ? v.label : v.label.toLowerCase(); return [v.k === 'sedan' ? 'car' : v.k, v.type, one, one + (/s$/.test(one) ? 'es' : 's'), null, 'vehicle ' + (KIND_WORDS[v.k] || ''), v.k]; })));
 const a1 = w => (/^(?:[aeiou]|SUV)/.test(w) ? 'an ' : 'a ') + w;
 /* the sides of a thing: [key, its tile, how the sentence says it (n: the thing's name), other words, the side for the engine (else the key)].
@@ -70,7 +72,7 @@ const sideOf = s => s[4] || s[0], isBike = x => ['bicycle', 'scooter', 'motorbik
    sentence is complete here; dyn: a choice typed as a number; timed: its next choices are times; typed: found by typing only; short: its name in the search; quiet: a group, left out of search labels */
 const node = (k, label, o = {}) => ({ k, label, tok: label.replace(/…$/, '').toLowerCase(), words: '', lead: '', kids: null, dyn: null, done: null, ...o });
 const kidsOf = n => (n.list || (n.list = n.kids ? n.kids().filter(Boolean) : []));
-const itemWords = o => (o.person ? (o.body === 'woman' ? 'woman lady girl person' : o.body === 'child' ? 'child kid boy girl person' : 'man guy person') : o.kind + ' ' + o.type + ' ' + ((o.vk && o.vk + ' vehicle ' + KIND_WORDS[o.vk]) || (THINGS.find(t => t[1] === o.type) || [])[5] || ''));
+const itemWords = o => (o.person ? (o.body === 'woman' ? 'woman lady girl person' : o.body === 'child' ? 'child kid boy girl person' : 'man guy person') : o.kind + ' ' + o.type + ' ' + ((o.vk && o.vk + ' vehicle ' + KIND_WORDS[o.vk]) || (rowOf(o) || [])[5] || ''));
 const item = (o, more) => node('#' + o.id, o.name, { tok: o.name, words: itemWords(o), icon: 'i:' + (o.person ? o.body : o.type), sub: true, ...more });
 const flat = o => ['road', 'plane', 'building', 'wall'].includes(o.type);
 
@@ -174,7 +176,7 @@ function sidesOf(ctx, x, make, noTop) {
 }
 const beside = (ctx, not, make, noTop) => ctx.items.filter(x => x.id !== not && x.type !== 'road' && x.type !== 'plane').map(x => item(x, { label: 'Next to ' + x.name, tok: 'next to ' + x.name, words: itemWords(x) + ' beside by near', lead: 'Which side?', done: () => make(x, SIDES[0]), ...sidesOf(ctx, x, make, noTop) }));
 function thingNode(ctx, o) {
-  const people = ctx.items.filter(x => x.person && !x.locked), others = t => ctx.items.filter(x => x !== o).map(x => [x, ctx.dist(o.id, x.id, t)]).sort((a, b) => a[1] - b[1]).map(x => x[0]), t = o.vk && ctx.kinds ? things(ctx).find(x => x[6] === o.vk) : THINGS.find(x => x[1] === o.type);
+  const people = ctx.items.filter(x => x.person && !x.locked), others = t => ctx.items.filter(x => x !== o).map(x => [x, ctx.dist(o.id, x.id, t)]).sort((a, b) => a[1] - b[1]).map(x => x[0]), t = o.vk && ctx.kinds ? things(ctx).find(x => x[6] === o.vk) : rowOf(o);
   const far = p => kidsOf(goNode(ctx, p, false, () => [o])).find(x => x.k === '#' + o.id);
   return item(o, {
     lead: 'What about it?', kids: () => { const helpers = flat(o) ? [] : people.map(p => [p, far(p)]).filter(x => x[1]); /* (not who is beside it already) */ return [
@@ -207,9 +209,10 @@ function dragged(ctx, k, make) {
 function addNode(ctx) {
   const thing = ([k, type, one, many, body, words, kind], n = 1) => {
     const what = n > 1 ? n + ' ' + many : a1(one), make = (x, s) => ({ say: 'Add ' + what + (x ? ' ' + s[2](x.name) : ''), steps: [{ op: 'add', type, ...(kind ? { kind } : {}), body, n, color: null, next: x ? x.id : null, side: x ? sideOf(s) : null }] }), key = n > 1 ? k + '*' + n : k;
-    return node(n > 1 ? k + '*' + n : k, n > 1 ? n + ' ' + many : one[0].toUpperCase() + one.slice(1), { icon: ['bus', 'truck', 'convertible', 'coupe', 'suv', 'police'].includes(kind) ? kind : 'i:' + (body || type), tok: what, words: words + ' ' + many, lead: 'Where? Drag it into place, or pick a spot.', put: ['add', key], dyn: q => dragged(ctx, q, make), done: () => make(null), kids: () => [node('open', 'An open spot', { tok: '', words: 'anywhere', done: () => make(null) }), ...beside(ctx, null, make, type === 'person' || n > 1)] });
+    return node(n > 1 ? k + '*' + n : k, n > 1 ? n + ' ' + many : one[0].toUpperCase() + one.slice(1), { icon: ['bus', 'truck', 'convertible', 'coupe', 'suv', 'police'].includes(kind) ? kind : 'i:' + (kind && type === 'tree' ? kind : body || type), tok: what, words: words + ' ' + many, lead: 'Where? Drag it into place, or pick a spot.', put: ['add', key], dyn: q => dragged(ctx, q, make), done: () => make(null), kids: () => [node('open', 'An open spot', { tok: '', words: 'anywhere', done: () => make(null) }), ...beside(ctx, null, make, type === 'person' || n > 1)] });
   };
-  return node('add', 'Add…', { icon: 'adds', tok: 'Add', words: 'something new create put place bring insert', lead: 'What?', kids: () => things(ctx).filter(t => ctx.types.includes(t[1])).map(t => thing(t)), dyn: k => { const m = /^(\w+)\*(\d+)$/.exec(k), t = m && things(ctx).find(x => x[0] === m[1]); return t && ctx.types.includes(t[1]) ? thing(t, Math.max(2, Math.min(12, +m[2]))) : null; } });
+  const can = t => ctx.types.includes(t[1]) || ctx.items.some(o => o.type === t[1]); /* a type no longer offered (a traffic cone) is still found by typing, and copied, where the scene has one */
+  return node('add', 'Add…', { icon: 'adds', tok: 'Add', words: 'something new create put place bring insert', lead: 'What?', kids: () => things(ctx).filter(can).map(t => ({ ...thing(t), typed: !ctx.types.includes(t[1]) })), dyn: k => { const m = /^(\w+)\*(\d+)$/.exec(k), t = m && things(ctx).find(x => x[0] === m[1]); return t && can(t) ? thing(t, Math.max(2, Math.min(12, +m[2]))) : null; } });
 }
 /* finished shots to start from (TEMPLATES in templates.js: [key, name, what is in it, a short name for its tile]) */
 const setsNode = ctx => node('sets', 'Templates…', { tok: ctx.items.length ? 'Replace this scene with' : 'Start with', words: 'ready made premade starter set scene example sample', lead: 'Which one?', kids: () => ctx.sets.map(([k, name, , short]) => {
@@ -220,6 +223,11 @@ function sceneNode(ctx) {
   const app = (cmd, label, words, typed) => node(cmd, label, { words, typed, now: true, done: () => ({ say: label, steps: [{ op: 'app', cmd }] }) });
   return node('scene', 'Shot settings…', { tok: 'The shot', words: 'scene video project light length more', lead: 'What do you want to change?', kids: () => [
     node('light', 'Light…', { tok: 'is lit like', words: 'sky sun weather time look mood', quiet: true, lead: 'Like what?', kids: () => LIGHT.map(([k, label, words]) => node(k, label, { icon: k === 'day' ? 'light' : null, tok: label.toLowerCase(), short: k === 'day' ? label : label + ' light', words, done: () => ({ say: 'Light: ' + label.toLowerCase(), steps: [{ op: 'env', env: k }] }) })) }),
+    node('weather', 'Weather…', { tok: 'has', words: 'sky storm', quiet: true, lead: 'What is it like?', kids: () => [
+      ...WEATHER.map(([fall, amount, label, words]) => node(fall + Math.round(amount * 100), label, { icon: fall + (amount < 0.5 ? 1 : amount < 1 ? 2 : 3), tok: label.toLowerCase(), words, done: () => ({ say: 'Weather: ' + label.toLowerCase(), steps: [{ op: 'weather', fall, amount }] }) })),
+      node('dry', 'Dry', { tok: 'no rain or snow', words: 'stop rain snow clear none', done: () => ({ say: 'No rain or snow', steps: [{ op: 'weather', fall: 'dry' }] }) }),
+      ...[['breeze', 'Breeze', 'a breeze', 0.35, 'light wind windy'], ['wind', 'Strong wind', 'a strong wind', 0.65, 'windy'], ['gale', 'Gale', 'a gale', 1, 'strong wind windy storm'], ['calm', 'No wind', 'no wind', 0, 'stop calm still windless']].map(([k, label, tok, wind, words]) => node(k, label, { icon: k === 'calm' ? k : 'wind', tok, words, done: () => ({ say: wind ? 'Weather: ' + tok : label, steps: [{ op: 'wind', wind }] }) })),
+    ] }),
     node('length', 'Length…', { tok: 'lasts', words: 'duration long longer shorter shot seconds', length: true, lead: 'How long?', kids: () => [5, 8, 10, 15].map(len), dyn: k => { const m = /^s:(\d+(?:\.\d+)?)$/.exec(k); return m ? len(Math.max(1, Math.min(120, +m[1]))) : null; } }),
     app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish', true),
   ] });
@@ -289,7 +297,8 @@ function findOne(ctx, picks, q) {
   if (n && n.timed) { const m = /^(?:at |from |after )?(\d+(?:[.,]\d+)?)(?: ?(?:to|-|until) ?(\d+(?:[.,]\d+)?))?/i.exec(q.trim()), t = time.t || (m && [+m[1].replace(',', '.'), ...(m[2] ? [+m[2].replace(',', '.')] : [])]); if (t) { const k = 't:' + t.join('-'), x = n.dyn(k); if (x) return { options: [option(x, [...here, k])], miss: [], exact: true, whole: true }; } }
   if (n && n.length) { const m = /\d+(?:[.,]\d+)?/.exec(q); if (m) { const k = 's:' + m[0].replace(',', '.'), x = n.dyn(k); return { options: [option(x, [...here, k])], miss: [], exact: true, whole: true }; } }
   let words = split(time.text).filter(w => !SKIP.has(w) && !SKIP.has(stem(w)) && (w.length > 1 || /\d/.test(w))); if (words.includes('getin')) words = words.filter(w => !/^(?:walks?|walking|goes|go|over|up)$/.test(w)); /* (getting in takes the walk there with it) */
-  const becomes = /\b(?:make|turn|change|swap)/i.test(q), count = words.map(w => NUM[w] || (/^\d+$/.test(w) && +w > 1 && +w < 13 ? +w : 0)).find(Boolean) || 0, hard = words.filter(w => !SOFT.has(w));
+  const becomes = /\b(?:make|turn|change|swap)/i.test(q), side = /^\s*(?:add|put|place|insert)\b(.*?)\b(?:next to|close to|beside|near|by|behind|in front of|on top of|on|left of|right of)\b/i.exec(q), first = side ? split(side[1]) : null, /* "add a tree next to Pine tree 2": the words for the new thing, before those for where it goes */
+    count = words.filter(w => !first || first.includes(w)).map(w => NUM[w] || (/^\d+$/.test(w) && +w > 1 && +w < 13 ? +w : 0)).find(Boolean) || 0, hard = words.filter(w => !SOFT.has(w));
   if (!words.length) { if (!time.t) return { options: [], miss: [], exact: false }; const s = Math.max(1, Math.min(120, time.t[0])); return { options: [{ label: 'Make the shot ' + secs(s) + ' seconds long', picks: ['scene', 'length', 's:' + s], now: false, more: false, hex: null, del: false, icon: 'length', big: null, off: null }], miss: [], exact: true }; }
   const cur = here[0] || null;
   /* in a big scene: the one the sentence is about, the camera, adding, the shot, whoever is named best, and the first few others */
@@ -324,8 +333,11 @@ function findOne(ctx, picks, q) {
     if (subj && subj.k === 'add') s = 'Add ' + said.map(x => x.tok).join(' '); else if (subj && subj.k !== cur && subj.k !== 'scene' && !s.includes(subj.label)) s = subj.k[0] === '#' && subj.label.length > 14 ? s + ' (' + subj.label + ')' : subj.label.replace(/^Camera…$/, 'Camera') + ': ' + s; return s; }; /* (a long name comes last: what differs is read first) */
   const last = words.filter(w => /^(?:m[ae]n|wom[ae]n|child|boy|girl|kid|lady|guy)$/.test(w)).pop(), turns = o => becomes && o.p.some(x => x.k === 'body') && (!last || hits(last, o.n)); /* "make the woman a man" */
   const plain = /^\s*(?:add|put|place|insert)\b(?!.*\b(?:another|more)\b)/i.test(q), fresh = o => plain && o.p[0].k === 'add' && o.p.length > 1; /* "add a bus" with a bus there: a bus of its own */
+  const what = first && first.filter(w => words.includes(w) && !NUM[w] && !/^\d+$/.test(w) && !SOFT.has(w)), where = first && split(q.slice(side[0].length)).filter(w => words.includes(w));
+  const sides = o => { if (!first || o.p[0].k !== 'add' || !o.p[1]) return 0; const x = o.p.find(y => y.k[0] === '#'); return what.reduce((n, w) => n + (hits(w, o.p[1]) ? 1 : -1), 0) + (x ? where.filter(w => hits(w, x)).length : 0); };
+  const names = new Map(ctx.items.map(x => ['#' + x.id, split(x.name)])), called = o => o.p.filter(x => names.has(x.k) && names.get(x.k).every(t => (where || words).includes(t))).length; /* "delete tree 1": Tree 1 before Pine tree 1 */
   const over = o => ctx.items.length > 0 && o.p[0].k === 'sets'; /* a template would replace what is there: never the first answer to a word it shares */
-  full.sort((a, b) => turns(b) - turns(a) || fresh(b) - fresh(a) || over(a) - over(b) || (b.p.length === 1 && b.n.k === 'camera') - (a.p.length === 1 && a.n.k === 'camera') || b.home - a.home || b.exact - a.exact || a.depth - b.depth || a.seq - b.seq);
+  full.sort((a, b) => turns(b) - turns(a) || fresh(b) - fresh(a) || sides(b) - sides(a) || over(a) - over(b) || (b.p.length === 1 && b.n.k === 'camera') - (a.p.length === 1 && a.n.k === 'camera') || b.home - a.home || called(b) - called(a) || b.exact - a.exact || a.depth - b.depth || a.seq - b.seq);
   const pic = o => { const x = [...o.p].reverse().find(y => !y.sub) || o.p[0]; return x.icon || x.k; };
   const seen = new Set(), options = [];
   for (const o of full) {
