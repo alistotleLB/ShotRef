@@ -10,6 +10,7 @@ Developer notes on each milestone, newest first. What users see after an update 
 - Slow, Normal and Fast for each stretch, with the line coloured by speed. The shot keeps its length.
 - Older moves play as before until a speed or a wait is used on them.
 - Stops: a row under the 3D view with a picture of every stop, its time and its wait, and the speed between two stops. Click a picture to go there; Add a stop makes the path go on.
+- Seconds between stops: choose how long the camera takes from one stop to the next, up to most of the shot, so it can creep past someone like bullet time.
 - Picking a stop in an older move puts the playhead where the camera really is at that stop, and a change made there goes into that stop.
 
 ## 1.18.0 (2026-12-25)

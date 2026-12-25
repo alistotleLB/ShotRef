@@ -562,12 +562,13 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .scard .bin svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .scard .foot{display:flex;align-items:center;gap:2px;height:32px;padding:0 4px 0 9px;font-size:13px;font-variant-numeric:tabular-nums}
 .scard .foot b{flex:1;font-weight:600}.scard .foot span{color:var(--ink2);padding-right:3px}.scard .foot.none output{color:var(--mute)}
-.scard .foot button{width:24px;height:24px;padding:0;font-size:15px;line-height:1}.scard .foot output{min-width:36px;text-align:center}
-.sgap{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;height:var(--ph);min-width:74px;color:#22b8b0}
+.scard .foot button,.sgap .foot button{width:24px;height:24px;padding:0;font-size:15px;line-height:1}.scard .foot output,.sgap .foot output{min-width:36px;text-align:center}
+.sgap{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;height:calc(var(--ph) + 33px);padding-bottom:33px;min-width:94px;color:#22b8b0}
 .sgap.slow{color:#2b62e0}.sgap.fast{color:#fff2a8}.sgap.stay,.sgap.cut{color:var(--dim)}
 .sgap i{display:flex}.sgap i svg{width:48px;height:12px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-.sgap button{display:flex;align-items:center;gap:5px;padding:3px 7px 3px 9px;color:var(--ink);border-color:var(--line2);background:transparent}.sgap button:hover{background:var(--ctlh)}.sgap button svg{display:block;width:10px;height:10px;fill:none;stroke:var(--ink2);stroke-width:1.6}
-.sgap .say{display:none;color:var(--ink2);font-size:13px}.sgap.stay button,.sgap.cut button{display:none}.sgap.stay .say,.sgap.cut .say{display:block}
+.sgap>button{display:flex;align-items:center;gap:5px;padding:3px 7px 3px 9px;color:var(--ink);border-color:var(--line2);background:transparent}.sgap>button:hover{background:var(--ctlh)}.sgap>button svg{display:block;width:10px;height:10px;fill:none;stroke:var(--ink2);stroke-width:1.6}
+.sgap .say{display:none;color:var(--ink2);font-size:13px}.sgap.stay>button,.sgap.cut>button{display:none}
+.sgap .foot{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:2px;height:32px;color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums}.sgap.stay .say,.sgap.cut .say{display:block}
 #stopRow .sadd{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;width:92px;padding:0;height:calc(var(--ph) + 34px);margin-left:4px;position:sticky;right:0;background:var(--panel);border:1px dashed var(--line2);border-radius:9px;box-shadow:18px 0 0 4px var(--panel),-12px 0 10px -4px var(--panel);z-index:1;opacity:1} /* (always in reach: the pictures slide under it) */
 #stopRow .sadd b{font-weight:inherit;padding:0 8px;white-space:normal}#stopRow .sadd:disabled{color:var(--dim)}#stopRow .sadd:disabled span{display:none}
 #stopRow .sadd:not(:disabled):hover{background:var(--card);border-color:var(--ink2)}#stopRow .sadd svg{display:block;width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round}

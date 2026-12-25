@@ -4146,7 +4146,7 @@ function lineInfo() {
     /* an older move eases over its whole length: when it is really there */
     const real = u => { if (paced || ks.length < 3 || (ks.length > LINE_MANY && !camRides())) return u; let lo = s.t0, hi = s.t1; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (camTime(m, ks) < u) lo = m; else hi = m; } return hi; };
     secs.push({ i0: s.i0, n: ks.length, t0: s.t0, t1: s.t1, paced, tab });
-    tab.stops.forEach((q, j) => stops.push({ sec, j, i0: s.i0 + q.i0, i1: s.i0 + q.i1, t: real(tab.on[j]), off: real(tab.off[j]), wait: tab.wait[j] }));
+    tab.stops.forEach((q, j) => stops.push({ sec, j, i0: s.i0 + q.i0, i1: s.i0 + q.i1, t: real(tab.on[j]), off: real(tab.off[j]), wait: tab.wait[j] > 0 ? Math.max(0, real(tab.off[j]) - real(tab.on[j])) : 0 }));
     tab.segs.forEach((g, j) => { const x = stops[a + j].off, y = stops[a + j + 1].t; ways.push({ sec, j, a: a + j, t0: x, t1: y, sp: tab.sp[j], v: g.still ? 0 : (paced ? g.c : g.L / Math.max(1e-6, y - x)), still: g.still }); });
   }
   return (lineMemo = { rev: editRev, cam, secs, stops, ways });
@@ -4196,11 +4196,13 @@ function updateLine(stops) {
 function lineLay(at, list) {
   const ks = CP.retime(CP.lookAhead(list), at.t0, at.t1, lineOpts()); if (!ks) return false;
   for (const k of ks) { k.p = k.p.map(r4); k.tg = k.tg.map(r4); }
-  const keys = state.camera.keys, parts = camSections(keys).length, was = keys.splice(at.i0, at.n, ...ks);
-  if (camSections(keys).length !== parts) { keys.splice(at.i0, ks.length, ...was); return false; } /* a cut beside it is told by the speeds around it: it must stay one */
+  const keys = state.camera.keys, parts = camSections(keys).length, f1 = 1 / state.settings.fps, pre = keys[at.i0 - 1], post = keys[at.i0 + at.n], old = [pre && pre.t, post && post.t], was = keys.splice(at.i0, at.n, ...ks);
+  /* the keys across a cut (times off the frames, from an old file) move along, so that it stays one frame wide */
+  if (pre && ks[0].t - pre.t > 1.01 * f1 && was[0].t - pre.t < 1.5 * f1) pre.t = ks[0].t - f1; if (post && post.t - ks[ks.length - 1].t > 1.01 * f1 && post.t - was[was.length - 1].t < 1.5 * f1) post.t = ks[ks.length - 1].t + f1;
+  if (camSections(keys).length !== parts) { keys.splice(at.i0, ks.length, ...was); if (pre) pre.t = old[0]; if (post) post.t = old[1]; return false; } /* a cut beside it is told by the speeds around it: it must stay one */
   at.n = ks.length; editRev++; return true;
 }
-const lineList = s => CP.open(state.camera.keys.slice(s.i0, s.i0 + s.n), lineOpts());
+const lineList = s => { const list = CP.open(state.camera.keys.slice(s.i0, s.i0 + s.n), lineOpts()); if (!s.paced) { const inf = lineInfo(), sec = inf.secs.indexOf(s); for (const q of inf.stops) if (q.sec === sec) list[q.j].wait = q.wait; } return list; }; /* (an older move: as long as it really waits) */
 /* writes a pose of the camera at time t: over the whole stop where there is one (a wait is two keys), else as a new key. only: the fields that were
    changed (a stop keeps its other ones to the digit); left out, all of them */
 function putCamKey(t, cur, only) {
@@ -4272,6 +4274,18 @@ function setSpeed(w, word) {
   if (T0 && lineInfo().stops[lineSel]) setTime(snapT(lineInfo().stops[lineSel].t));
   changed(true, true); if (one && word !== 'normal') toast('Now every stretch goes at the same speed: the shot stays ' + lineSecs() + ' long, so that is normal.', 5000);
 }
+/* a stretch gets its seconds (the row's - and +): the shot keeps its length, so the other stretches share the rest */
+function setWay(w, sec) {
+  const inf = lineInfo(), x = inf.ways[w]; if (!x) return; const s = inf.secs[x.sec], list = lineList(s), fps = state.settings.fps, want = Math.max(WAY_LEAST, sec), got = CP.lasting(list, x.j, want, s.t0, s.t1, lineOpts());
+  const most = () => toast('That is the most this stretch can get in ' + lineSecs() + '. A longer shot gives more room.', 4500, 'bad'), was = clone(state.camera.keys), key = () => JSON.stringify(state.camera.keys.map(k => k.t)), t0 = key();
+  if (!got) return; CP.level(list); if (!lineLay(s, list)) { toast('That does not fit beside the cut', null, 'bad'); return; }
+  if (key() === t0) { state.camera.keys = was; editRev++; if (sec > x.t1 - x.t0) most(); return; } /* (not a frame changed: no step) */
+  if (got < want - 1 / fps) most();
+  if (lineSel >= 0 && lineInfo().stops[lineSel]) setTime(stopTime(lineSel)); changed(true, true);
+}
+const WAY_LEAST = 0.2, wayTime = w => Math.round((w.t1 - w.t0) * 10) / 10; /* (as it is shown) */
+/* the next half second up or down from what is shown */
+const stepWay = (w, d) => { const x = lineInfo().ways[w]; if (x) setWay(w, d > 0 ? (Math.floor(wayTime(x) * 2 + 1e-6) + 1) / 2 : (Math.ceil(wayTime(x) * 2 - 1e-6) - 1) / 2); };
 function evenSpeed() {
   for (const s of lineInfo().secs.slice().reverse()) if (s.n > 1) { const list = lineList(s); for (const x of list) x.sp = 1; lineLay(s, list); }
   if (lineSel >= 0 && lineInfo().stops[lineSel]) setTime(snapT(lineInfo().stops[lineSel].t));
@@ -4280,7 +4294,7 @@ function evenSpeed() {
 function speedItems(w) {
   const inf = lineInfo(), x = inf.ways[w]; if (!x || x.still || inf.stops.length > LINE_MANY) return [];
   const only = inf.ways.filter(y => y.sec === x.sec && !y.still).length < 2, word = CP.speedWord(x.sp);
-  return [...[['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']].map(([k, l]) => ({ label: l, check: only ? k === 'normal' : k === word, disabled: only && k !== 'normal', fn: () => setSpeed(w, k) })),
+  return [...[['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']].map(([k, l]) => ({ label: l, check: only ? k === 'normal' : k === word && !farSpeed(x.sp), disabled: only && k !== 'normal', fn: () => setSpeed(w, k) })),
     { note: only ? 'One stretch fills the whole shot. Add a stop to change speed on the way.' : 'The shot stays ' + lineSecs() + ' long: the other stretches make up the time.' }];
 }
 
@@ -4379,7 +4393,7 @@ function lineHover(w) {
 /* a stop's number looks and reads the same on the line and on its picture: green first, red last, orange selected */
 const stopCls = (i, n, s, on) => 'pstop' + (on && i === lineSel ? ' sel' : i === 0 ? ' first' : i === n - 1 ? ' last' : '') + (s && s.wait > 0.01 ? ' waits' : '');
 const stopSay = (i, s) => 'Stop ' + (i + 1) + (s ? ', ' + s.t.toFixed(1) + ' seconds' + (s.wait > 0.01 ? ', waits ' + s.wait.toFixed(1) + ' seconds' : '') : '');
-const WAY_SAY = { slow: 'Slow', normal: 'Normal', fast: 'Fast' }, waySay = w => WAY_SAY[CP.speedWord(w.sp)] + (simple ? '' : ' · ' + w.v.toFixed(1) + ' m/s');
+const WAY_SAY = { slow: 'Slow', normal: 'Normal', fast: 'Fast' }, farSpeed = v => v < 0.3 || v > 3.3, speedSay = v => (farSpeed(v) ? 'Very ' + WAY_SAY[CP.speedWord(v)].toLowerCase() : WAY_SAY[CP.speedWord(v)]), waySay = w => speedSay(w.sp) + (simple ? '' : ' · ' + w.v.toFixed(w.v < 0.1 ? 2 : 1) + ' m/s');
 /* the − and + of a wait: half a second */
 const stepWait = (n, d) => { const x = lineInfo().stops[n]; if (x) setWait(n, Math.round((x.wait + d) * 2) / 2); };
 const lineShotKey = () => (state.shotId || '') + '|' + (state.takeId || ''); let lineShotNow = '';
@@ -4408,7 +4422,7 @@ function lineTick() {
     const w = ways[i], q = w && !w.still ? at(evalCam((w.t0 + w.t1) / 2).p) : null; putStyle(el, 'display', q ? '' : 'none'); if (!q) return;
     const word = CP.speedWord(w.sp), A = spots[w.a], B = spots[w.a + 1], tight = A && B && Math.hypot(A[0] - B[0], A[1] - B[1]) < 96, cls = 'pway ' + word + ((word === 'normal' || tight || rowShown) && lineHot !== i && menuBtn !== el ? ' quiet' : '') + (dragActive ? ' off' : ''); if (el.className !== cls) el.className = cls; if (!cls.includes('quiet')) words.push([...q, el.offsetWidth / 2, 0.4]);
     putText(el.children[1], waySay(w)); /* (with the row open the speeds stand there: here only under the pointer) */
-    const al = 'Speed from stop ' + (w.a + 1) + ' to ' + (w.a + 2) + ': ' + WAY_SAY[word]; if (el.getAttribute('aria-label') !== al) el.setAttribute('aria-label', al);
+    const al = 'Speed from stop ' + (w.a + 1) + ' to ' + (w.a + 2) + ': ' + speedSay(w.sp); if (el.getAttribute('aria-label') !== al) el.setAttribute('aria-label', al);
     el.style.transform = `translate(${q[0].toFixed(1)}px,${q[1].toFixed(1)}px) translate(-50%,-50%)`;
   });
   const aim = on && !pm && lineSel >= 0 && lineStopPose() ? at(lineStopPose().tg) : null, keep = [...(aim ? [[...aim, 14, 1.2]] : []), ...spots.flatMap((q, i) => (q && i !== lineSel ? [[...q, 14, 0.5]] : [])), ...words];
@@ -4479,7 +4493,8 @@ function rowCard(i) {
 function rowGap(i) {
   const way = () => lineInfo().ways.findIndex(w => w.a === i), b = h('button', { 'aria-haspopup': 'menu' }, h('span'), h('b', { html: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>' }));
   menuButton(b, () => [{ head: 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) }, ...speedItems(way())], true);
-  return h('div', { class: 'sgap' }, h('i', { html: '<svg viewBox="0 0 48 12" aria-hidden="true"><path d="M1 6h44M40 1.5L45.5 6 40 10.5"/></svg>' }), b, h('span', { class: 'say' }));
+  return h('div', { class: 'sgap' }, h('i', { html: '<svg viewBox="0 0 48 12" aria-hidden="true"><path d="M1 6h44M40 1.5L45.5 6 40 10.5"/></svg>' }), b, h('span', { class: 'say' }),
+    h('div', { class: 'foot' }, h('button', { 'aria-label': 'Less time from stop ' + (i + 1) + ' to ' + (i + 2), onclick: () => stepWay(way(), -1) }, '−'), h('output'), h('button', { 'aria-label': 'More time from stop ' + (i + 1) + ' to ' + (i + 2), onclick: () => stepWay(way(), 1) }, '+')));
 }
 function rowTick(inf) {
   if (!rowShown || !inf) return; const run = $('#stopRow'), had = run.contains(document.activeElement) ? document.activeElement : null, st = inf.stops, n = st.length, E = rowEls;
@@ -4501,13 +4516,15 @@ function rowTick(inf) {
     putText(foot.children[0], s.t.toFixed(1) + ' s'); putText(foot.children[3], s.wait.toFixed(1) + ' s'); const no = s.wait < 0.01; if (foot.children[2].disabled !== no) { foot.children[2].disabled = no; foot.classList.toggle('none', no); }
   });
   E.gaps.forEach((el, i) => {
-    putStyle(el, 'display', i < n - 1 ? '' : 'none'); if (i >= n - 1) return; const w = inf.ways.find(x => x.a === i), [, b, note] = el.children, cls = 'sgap ' + (!w ? 'cut' : w.still ? 'stay' : CP.speedWord(w.sp)); if (el.className !== cls) el.className = cls;
-    if (w && !w.still) { putText(b.children[0], waySay(w)); const al = 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) + ': ' + WAY_SAY[CP.speedWord(w.sp)]; if (b.getAttribute('aria-label') !== al) b.setAttribute('aria-label', al); }
+    putStyle(el, 'display', i < n - 1 ? '' : 'none'); if (i >= n - 1) return; const w = inf.ways.find(x => x.a === i), [, b, note, foot] = el.children, cls = 'sgap ' + (!w ? 'cut' : w.still ? 'stay' : CP.speedWord(w.sp)); if (el.className !== cls) el.className = cls;
+    if (w && !w.still) { putText(b.children[0], waySay(w)); const al = 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) + ': ' + speedSay(w.sp); if (b.getAttribute('aria-label') !== al) b.setAttribute('aria-label', al); }
     else putText(note, w ? 'In place' : 'Cut');
+    putStyle(foot, 'display', w ? '' : 'none'); if (!w) return; const only = inf.ways.filter(x => x.sec === w.sec).length < 2, [less, out, more] = foot.children, low = only || wayTime(w) <= WAY_LEAST; putText(out, wayTime(w).toFixed(1) + ' s');
+    if (less.disabled !== low) less.disabled = low; if (more.disabled !== only) more.disabled = only; const tip = only ? 'One stretch fills the whole shot' : 'How long the camera takes to the next stop'; if (foot.title !== tip) foot.title = tip;
   });
   const full = n >= LINE_MANY; putText(E.add.children[1], full ? LINE_MANY + ' stops is the most' : 'Add a stop'); if (E.add.disabled !== full) { E.add.disabled = full; E.add.title = full ? 'A path has at most ' + LINE_MANY + ' stops' : 'The path goes on past its last stop'; } else if (!E.add.title) E.add.title = 'The path goes on past its last stop';
   if (E.sel !== lineSel) { E.sel = lineSel; const c = E.cards[lineSel]; if (c && lineSel < n) { const a = c.offsetLeft - 12, z = c.offsetLeft + c.offsetWidth + 20 + E.add.offsetWidth - run.clientWidth, x = run.scrollLeft; if (x > a || x < z) run.scrollTo({ left: x > a ? a : z, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } }
-  if (had && had !== run && (had.disabled || !had.getClientRects().length)) { const c = had.closest('.scard'), i = c ? E.cards.indexOf(c) : n - 1; (c && had.disabled ? c.querySelector('.foot button:last-child') : E.cards[Math.min(i, n - 1)].firstChild).focus({ preventScroll: true }); } /* the button in use went away (no wait left, a stop deleted, 14 stops): the keyboard stays in the row */
+  if (had && had !== run && (had.disabled || !had.getClientRects().length)) { const c = had.closest('.scard'), g = had.closest('.sgap'), i = c ? E.cards.indexOf(c) : g ? E.gaps.indexOf(g) : n - 1, near = had.closest('.foot') && [...had.parentNode.querySelectorAll('button')].find(x => !x.disabled && x.getClientRects().length); (near || E.cards[Math.min(i, n - 1)].firstChild).focus({ preventScroll: true }); } /* the button in use went away (no wait left, a stop deleted, 14 stops): the keyboard stays in the row */
 }
 /* the pictures: only those in sight that would look different, one a frame, and only once nothing moves any more (no play, no drag, no slider in hand) */
 function rowPicTick(now) {
@@ -16909,7 +16926,7 @@ async function boot() {
       return { grips: [1, -1].map(sd => piv.localToWorld(new THREE.Vector3(sd * G.grip[0], G.grip[1], G.grip[2]).applyMatrix4(unturn)).toArray()), steer: piv.rotation.y, feet: [1, -1].map(sd => G.crank ? W([sd * G.crank.px, G.crank.y - G.crank.len * Math.cos(a + (sd > 0 ? 0 : Math.PI)), G.crank.z - G.crank.len * Math.sin(a + (sd > 0 ? 0 : Math.PI))]) : W([sd * G.feet[0], G.feet[1], G.feet[2]])), crank: v.wheels && v.wheels.crank ? v.wheels.crank.rotation.x : null, angle: a }; },
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
-    line: { open: editLine, close: lineClose, start: startLine, on: lineOn, info: lineInfo, sel: n => { if (n !== undefined) { lineSel = n; requestRender(); } return lineSel; }, add: addStopAt, addEnd: addEndStop, row: () => ({ shown: rowShown, drawn: rowEls.drawn || 0, fresh: rowPics.list.map((p, i) => rowPics.made === editRev + '|' + plateKey && p.key === rowPics.keys[i]) }), del: deleteStop, wait: setWait, speed: setSpeed, even: evenSpeed, tab: () => pacedTab(state.camera.keys), drawing: () => (pathMode && pathMode.cam ? pathMode.pts.length : null), finish: finishLine, length: setDuration, lift: () => { const v = liftPick.getWorldPosition(new THREE.Vector3()); return { on: liftGrp.visible, at: v.toArray() }; } },
+    line: { open: editLine, close: lineClose, start: startLine, on: lineOn, info: lineInfo, sel: n => { if (n !== undefined) { lineSel = n; requestRender(); } return lineSel; }, add: addStopAt, addEnd: addEndStop, way: setWay, row: () => ({ shown: rowShown, drawn: rowEls.drawn || 0, fresh: rowPics.list.map((p, i) => rowPics.made === editRev + '|' + plateKey && p.key === rowPics.keys[i]) }), del: deleteStop, wait: setWait, speed: setSpeed, even: evenSpeed, tab: () => pacedTab(state.camera.keys), drawing: () => (pathMode && pathMode.cam ? pathMode.pts.length : null), finish: finishLine, length: setDuration, lift: () => { const v = liftPick.getWorldPosition(new THREE.Vector3()); return { on: liftGrp.visible, at: v.toArray() }; } },
     drawPath: (id, pts, fit = false, mode) => { const o = getObj(id); if (mode === 'new') setTime(0); const c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null, mode: o.type === 'person' ? mode : undefined }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
     evalLocal: (id, t) => evalLocal(getObj(id), t),
     walkToMark: (id, markId, arrive) => walkToMark(getObj(id), markId, arrive),

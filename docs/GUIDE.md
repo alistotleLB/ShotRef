@@ -88,7 +88,8 @@ Press **Play the move** or `Space` to watch it. A path starts at the green stop 
 - **Bend it:** drag a stop, or pull the line anywhere. A new stop appears where you pull.
 - **Height, aim and wait:** click a stop. Pull its arrow to raise the camera there, drag the small dot to aim it, and press **+** beside **Wait here** to hold the camera.
 - **Speed:** point at the line, click the word on it and pick **Slow**, **Normal** or **Fast**. The colour of the line shows the speed: blue is slow, yellow is fast. **Same speed** makes it even again.
-- **See every stop:** press **Stops** for a row of pictures under the view, one for each stop. Click a picture to go to that stop. Set its **Wait** and the speed to the next stop right there. **Add a stop** makes the path go on past its last stop; the shot stays as long as it was.
+- **See every stop:** press **Stops** for a row of pictures under the view, one for each stop. Click a picture to go to that stop. Set its **Wait** and the speed to the next stop right there. Under each arrow stand the seconds the camera takes to the next stop, with **−** and **+**. **Add a stop** makes the path go on past its last stop; the shot stays as long as it was.
+- **Bullet time:** put one stop just before the person and one just after, press **Stops**, and give the stretch between those two 3 or 4 seconds. The camera races up, creeps past and races off. Only the camera slows down: people who move keep their speed.
 - The shot keeps its length: when one part gets slower or waits, the rest gets a little faster.
 - Press **Done** when you are finished.
 

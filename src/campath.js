@@ -2,7 +2,7 @@
  * Pure: no DOM, no three.js, no app state. It works on plain camera keys { t, p, tg, f, roll, fd, sp?, ah? }.
  *
  * A path is PACED when one of its keys has `sp`: how fast the camera goes after that stop, next to the path's other stretches
- * (0.5 slow, 1 normal, 2 fast; any number once a key was retimed by hand). Keys without `sp` anywhere (ready-made moves, recordings, the
+ * (0.5 slow, 1 normal, 2 fast; any number once a stretch was given its seconds or a key was retimed by hand). Keys without `sp` anywhere (ready-made moves, recordings, the
  * assistant's, every older project) are not read here at all: they play exactly as before.
  *
  * Three things that used to hang together are apart in a paced path:
@@ -18,7 +18,7 @@
 import { arcTable, arcAt, paceDist, sampleField } from './keys.js';
 
 export const SPEEDS = { slow: 0.5, normal: 1, fast: 2 };
-export const SPEED_MIN = 0.05, SPEED_MAX = 20;
+export const SPEED_MIN = 0.001, SPEED_MAX = 1000; /* (wide: a short stretch may be given most of a shot) */
 export const MIN_FRAMES = 3; /* a stretch never gets shorter: two keys a frame apart would be a cut */
 const STILL = 1e-3; /* metres: stops closer than this are at the same place (the camera turns or zooms there) */
 const BACK = Math.cos(150 * Math.PI / 180); /* a line that turns back more sharply than this: the camera comes to rest there */
@@ -91,12 +91,16 @@ function share(segs, sp, ease, fixed, room) {
   const k = hi; return { k, d: segs.map((s, j) => (s.still ? fixed[j] : takes(s.L, k * sp[j], ends[j]))) };
 }
 
-/* the stops on whole frames, waits left out: each at the frame nearest to its time, no stretch under MIN_FRAMES */
-function frames(d, moving, fps) {
-  const n = d.length + 1, at = [0]; let sum = 0; for (const x of d) { sum += x * fps; at.push(Math.round(sum)); }
-  at[n - 1] = moving; for (let j = 1; j < n; j++) at[j] = Math.max(at[j], at[j - 1] + MIN_FRAMES);
-  at[n - 1] = moving; for (let j = n - 2; j > 0; j--) at[j] = Math.min(at[j], at[j + 1] - MIN_FRAMES);
-  return at;
+/* the stops on whole frames, waits left out: each at the frame nearest to its time; turns on the spot keep their frames, and no stretch gets under
+   MIN_FRAMES (the longer ones give a little then) */
+function frames(d, segs, moving, fps) {
+  const go = segs.map((s, j) => (s.still ? -1 : j)).filter(j => j >= 0), len = segs.map((s, j) => (s.still ? Math.round(d[j] * fps) : 0)), room = moving - len.reduce((a, b) => a + b, 0), raw = d.map(v => v * fps), pin = new Set();
+  for (let r = 0; r < go.length; r++) { /* (tiny ones get their three frames, the others share the rest as before) */
+    const free = go.filter(j => !pin.has(j)), sum = free.reduce((a, j) => a + raw[j], 0), q = (room - MIN_FRAMES * pin.size) / (sum || 1); for (const j of free) raw[j] *= q;
+    const tiny = free.filter(j => raw[j] < MIN_FRAMES - 1e-6); if (!tiny.length || tiny.length === free.length) break; for (const j of tiny) { pin.add(j); raw[j] = MIN_FRAMES; }
+  }
+  let acc = 0, done = 0; go.forEach((j, i) => { acc += raw[j]; const v = (i === go.length - 1 ? room : Math.round(acc + 1e-9)) - done; done += v; len[j] = v; });
+  const at = [0]; len.forEach((v, j) => at.push(at[j] + v)); return at;
 }
 /* everything about one uncut path. end: seconds (END_EASE) */
 export function pathTable(keys, { fps = 30, end = END_EASE.gentle, rough = false } = {}) { /* rough: a move that isn't paced and shows no speeds: only its stops and line */
@@ -108,7 +112,7 @@ export function pathTable(keys, { fps = 30, end = END_EASE.gentle, rough = false
   const plan = !rough && segs.some(s => !s.still) ? share(segs, sp, ease, fixed, T1 - T0 - wait.reduce((a, b) => a + b, 0)) : null;
   const on = stops.map(s => s.t0), off = stops.map(s => s.t1); let fits = !!plan, k = plan ? plan.k : 1;
   if (plan) {
-    const near = (x, y) => Math.abs(x - y) < 0.51 / fps, at = frames(plan.d, Math.round((T1 - T0 - wait.reduce((a, b) => a + b, 0)) * fps), fps); let t = T0, held = 0; const a = [], b = [];
+    const near = (x, y) => Math.abs(x - y) < 0.51 / fps, at = frames(plan.d, segs, Math.round((T1 - T0 - wait.reduce((a, b) => a + b, 0)) * fps), fps); let t = T0, held = 0; const a = [], b = [];
     stops.forEach((s, j) => { a.push(t); t += wait[j]; b.push(t); if (j < n - 1) t += plan.d[j]; });
     fits = stops.every((_, j) => { const f = T0 + at[j] / fps + held; held += wait[j]; return Math.abs(f - on[j]) < 0.1 / fps; }); /* (a key nudged by one frame counts as moved) */
     if (fits) stops.forEach((_, j) => { if (near(a[j], on[j])) { on[j] = a[j]; off[j] = b[j]; } }); /* (a stop pushed along to give a tiny stretch its frames stays where it was put) */
@@ -183,15 +187,29 @@ export function open(keys, o) {
   const tab = pathTable(keys, o), round = v => { const w = SPEEDS[speedWord(v)]; return Math.abs(v / w - 1) < 0.2 ? w : v; }, own = isPaced(keys); /* a path that had no speeds yet gets plain words where they are near */
   return tab.stops.map((s, j) => ({ k: clone(keys[s.i0]), wait: tab.wait[j], sp: j < tab.sp.length ? (own ? tab.sp[j] : round(tab.sp[j])) : 1, dur: j < tab.segs.length ? tab.segs[j].d : 0 }));
 }
-export function retime(list, t0, t1, { fps = 30, end = END_EASE.gentle } = {}) {
-  const n = list.length, F = Math.round((t1 - t0) * fps), f0 = Math.round(t0 * fps); if (n < 2) return null;
+/* the turns on the spot, in whole frames (so they are read back as they were laid): what they ask, less where the stretches under way would get under
+   LEAST seconds each (in a very short move: under 40% of it together); alone they fill the move */
+const LEAST = 0.2;
+function turnFrames(ask, segs, moving, fps) {
+  const at = ask.map((v, j) => (segs[j].still ? j : -1)).filter(j => j >= 0), go = segs.length - at.length, all = at.reduce((a, j) => a + ask[j], 0); if (!at.length) return ask;
+  const most = go ? Math.max(MIN_FRAMES * at.length, moving - go * Math.max(MIN_FRAMES, Math.ceil(Math.min(LEAST * fps, 0.4 * moving / go)))) : moving; if (go ? all <= most : all === most) return ask;
+  const over = most - MIN_FRAMES * at.length, sum = all - MIN_FRAMES * at.length, out = ask.slice(); let acc = 0, done = 0;
+  at.forEach((j, i) => { acc += sum > 0 ? (ask[j] - MIN_FRAMES) * over / sum : over / at.length; const v = i === at.length - 1 ? over - done : Math.round(acc) - done; done += v; out[j] = MIN_FRAMES + v; });
+  return out;
+}
+/* how long each stretch of a list takes: { d: seconds, moving: frames under way, wait: frames, sp }, or null: no room */
+function planOf(list, t0, t1, { fps = 30, end = END_EASE.gentle } = {}) {
+  const n = list.length, F = Math.round((t1 - t0) * fps); if (n < 2) return null;
   const { segs, rest } = lineOf(list.map(s => s.k.p)), wait = list.map(s => Math.max(0, Math.round((s.wait || 0) * fps)));
   const moving = F - wait.reduce((a, b) => a + b, 0); if (moving < MIN_FRAMES * (n - 1)) return null;
   const ease = list.map((_, j) => easeAt(j, n, rest, wait, end));
-  let fixed = list.slice(0, -1).map((s, j) => (segs[j].still ? Math.max(MIN_FRAMES / fps, s.dur || 0.5) : 0));
-  { const all = fixed.reduce((a, b) => a + b, 0), most = segs.some(s => !s.still) ? moving / fps * 0.6 : moving / fps; if (all > 0 && (all > most || segs.every(s => s.still))) fixed = fixed.map(v => v * most / all); }
-  const sp = list.map(s => clampSp(s.sp || 1)), { d } = share(segs, sp, ease, fixed, moving / fps);
-  const at = frames(d, moving, fps);
+  const turn = list.slice(0, -1).map((s, j) => (segs[j].still ? Math.max(MIN_FRAMES, Math.round((s.dur || 0.5) * fps)) : 0)), fixed = turnFrames(turn, segs, moving, fps).map(v => v / fps);
+  const sp = list.map(s => clampSp(s.sp || 1)), { d, k } = share(segs, sp, ease, fixed, moving / fps);
+  return { d, k, moving, wait, sp, segs, ease };
+}
+export function retime(list, t0, t1, o = {}) {
+  const plan = planOf(list, t0, t1, o); if (!plan) return null;
+  const { d, segs, moving, wait, sp } = plan, fps = o.fps || 30, f0 = Math.round(t0 * fps), at = frames(d, segs, moving, fps);
   const out = []; let held = 0;
   list.forEach((s, j) => {
     const f = f0 + at[j] + held, k = { ...clone(s.k), sp: sp[j] }; out.push({ ...k, t: f / fps });
@@ -201,6 +219,35 @@ export function retime(list, t0, t1, { fps = 30, end = END_EASE.gentle } = {}) {
 }
 /* all stretches at one speed say Normal: three times Fast would be no faster, the shot is as long as it was */
 export function level(list) { const v = list.slice(0, -1).map(s => s.sp), one = v.every(x => Math.abs(x / v[0] - 1) < 1e-6); if (one) for (const s of list) s.sp = 1; return one; }
+/* the speed a stretch of L metres needs to take d seconds */
+function cruise(L, d, ends) { let lo = L / d * 0.2, hi = L / d * 6; for (let i = 0; i < 50; i++) { const m = Math.sqrt(lo * hi); if (takes(L, m, ends) > d) lo = m; else hi = m; } return hi; }
+/* gives stretch j as near to `sec` seconds as there is room for (a turn on the spot too). The others share what is left at the speeds they have next
+   to each other; one that would get under LEAST seconds keeps that (or the less it had), and turns on the spot keep their time while the rest has
+   room. Returns the seconds it got, or 0: no room at all */
+export function lasting(list, j, sec, t0, t1, o = {}) {
+  const now = planOf(list, t0, t1, o); if (!now) return 0;
+  const { segs, ease, d } = now, fps = o.fps || 30, n = segs.length, room = now.moving / fps, sum = (a, f) => a.reduce((s, i) => s + f(i), 0), rest = segs.map((_, i) => i).filter(i => i !== j); if (!rest.length) return d[j];
+  const low = d.map(v => Math.min(v, Math.max(LEAST, MIN_FRAMES / fps))), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), want = Math.max(MIN_FRAMES / fps, Math.min(sec, room - sum(rest, i => low[i])));
+  const had = sum(S, i => d[i]), least = sum(S, i => low[i]), give = M.length ? Math.min(had, room - want - sum(M, i => low[i])) : room - want;
+  for (const i of S) list[i].dur = give >= had || had - least < 1e-9 ? d[i] * give / had : low[i] + (d[i] - low[i]) * (give - least) / (had - least);
+  if (segs[j].still) list[j].dur = want;
+  if (M.length) {
+    const sp = now.sp.slice(), pin = new Map(segs[j].still ? [] : [[j, want]]), left = room - want - give; let k = now.k;
+    for (let r = 0; r < n; r++) {
+      const free = M.filter(i => !pin.has(i)), held = sum(M.filter(i => pin.has(i)), i => pin.get(i));
+      for (let q = 0; q < 60; q++) {
+        const ends = segs.map((_, i) => endsOf(i, n + 1, sp, ease)); let off = 0;
+        if (free.length) { let lo = 1e-9, hi = 1e9; for (let i = 0; i < 70; i++) { const m = Math.sqrt(lo * hi); if (sum(free, x => takes(segs[x].L, m * sp[x], ends[x])) > left - held) lo = m; else hi = m; } k = hi; }
+        for (const [i, v] of pin) { const x = cruise(segs[i].L, v, ends[i]) / k; off = Math.max(off, Math.abs(x / sp[i] - 1)); sp[i] = x; }
+        if (off < 1e-7) break;
+      }
+      const ends = segs.map((_, i) => endsOf(i, n + 1, sp, ease)), tiny = free.filter(i => takes(segs[i].L, k * sp[i], ends[i]) < low[i] - 1e-6); if (!tiny.length) break; for (const i of tiny) pin.set(i, low[i]);
+    }
+    const go = sp.slice(0, n).filter((_, i) => !segs[i].still), big = Math.max(...go), small = Math.min(...go), by = small < SPEED_MIN ? SPEED_MIN / small : big > SPEED_MAX ? SPEED_MAX / big : 1; /* (next to each other is what counts) */
+    for (let i = 0; i < n; i++) if (!segs[i].still && (pin.has(i) || by !== 1)) list[i].sp = clampSp(Number((sp[i] * by).toPrecision(7)));
+  }
+  return planOf(list, t0, t1, o).d[j];
+}
 /* the longest wait stop j can have */
 export const waitRoom = (list, j, t0, t1, fps) => Math.max(0, Math.floor(((t1 - t0) - list.reduce((s, x, i) => s + (i === j ? 0 : x.wait || 0), 0) - (list.length - 1) * Math.max(MIN_FRAMES / fps, 0.2)) * fps + 1e-6) / fps);
 /* the stops that look ahead look along the line again */
