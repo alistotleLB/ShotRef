@@ -3104,10 +3104,15 @@ function seatIn(x, w, t) {
   const A = shownObj(x, t), q = eulerQ(A.r).invert(), p = new THREE.Vector3().fromArray(w.p).sub(new THREE.Vector3().fromArray(A.p)).applyQuaternion(q);
   return [...p.toArray(), quatEuler(q.multiply(eulerQ(w.r)))[1]].map(r4);
 }
+/* a seat in a vehicle grows and shrinks with it. at.seat is the place at the size the vehicle has when they get in (at.size): sized gives it at another size k */
+const sized = (o, a, k) => { const z = a.at.size, m = a.at.seat, h = 0.21 * (o.opts.height || 1.75) * evalObj(o, a.t).s[1]; return z && k.every(v => Math.abs(v) > 1e-3) && k.some((v, i) => Math.abs(v - z[i]) > 1e-4) ? [m[0] * k[0] / z[0], (m[1] + h) * k[1] / z[1] - h, m[2] * k[2] / z[2], m[3]] : m; };
+function keepSizes(o) {
+  for (const a of o.acts || []) { const x = a.at && a.at.seat ? getObj(a.at.on) : null; if (!carriesRiders(x)) continue; const k = shownObj(x, a.t).s; if (!k.every(v => Math.abs(v) > 1e-3)) continue; a.at.seat = sized(o, a, k).map(r4); a.at.size = k.map(r4); }
+}
 function seatAlong(o, a, t) {
   if (!a || !a.at) return null;
   const x = rides(o, a); if (!x) return a.at;
-  const B = shownObj(x, t), q = eulerQ(B.r), m = a.at.seat, p = new THREE.Vector3(m[0], m[1], m[2]).applyQuaternion(q).add(new THREE.Vector3().fromArray(B.p));
+  const B = shownObj(x, t), q = eulerQ(B.r), m = carriesRiders(x) ? sized(o, a, B.s) : a.at.seat, p = new THREE.Vector3(m[0], m[1], m[2]).applyQuaternion(q).add(new THREE.Vector3().fromArray(B.p));
   const l = toLocalPose(o, { p: p.toArray(), r: quatEuler(q.multiply(eulerQ([0, m[3], 0]))), s: [1, 1, 1] }, t); return { p: l.p, yaw: l.r[1] };
 }
 /* ---- getting into and out of a vehicle (src/board.js has the movement) ----
@@ -3145,12 +3150,17 @@ function roundVehicle(x, p, spot, t) {
 }
 const wayLong = l => l.slice(1).reduce((a, q, i) => a + Math.hypot(q[0] - l[i][0], q[1] - l[i][1]), 0);
 /* corner keys (by: true) round vehicle x between o.keys[i] and o.keys[j], in place of the ones that were there, at an even pace; at: when the vehicle is looked at */
-function cornerKeys(o, i, j, x, at) {
+function cornerKeys(o, i, j, x, at) { /* and round the vehicle they come out of, when the walk starts at its door */
   const a = o.keys[i], k = o.keys[j], w = q => { const p = toWorldPose(o, q, q.t).p; return [p[0], p[2]]; }; o.keys.splice(i + 1, j - i - 1);
-  const from = w(a), to = w(k), via = roundVehicle(x, from, to, at); if (!via.length) return; const way = [from, ...via, to], all = wayLong(way);
+  const from = w(a), to = w(k), y = outOf(o, i), via = y && y !== x ? roundVehicle(y, from, to, a.t) : []; via.push(...roundVehicle(x, via.length ? via[via.length - 1] : from, to, at)); if (!via.length) return; const way = [from, ...via, to], all = wayLong(way);
   const made = via.map((q, n) => { const t = r4(a.t + (k.t - a.t) * wayLong(way.slice(0, n + 2)) / all), l = toLocalPose(o, { p: [q[0], 0, q[1]], r: [0, 0, 0], s: [1, 1, 1] }, t).p; return { ...clone(k), t, p: [r4(l[0]), r4(lerp(a.p[1], k.p[1], (t - a.t) / (k.t - a.t))), r4(l[2])], by: true }; }); for (const q of made) { delete q.in; delete q.out; }
   o.keys.splice(i + 1, 0, ...made);
   if (!o.opts.faceTravel) for (let n = i + 1; n < i + made.length + 2; n++) { const q = o.keys[n], b = o.keys[n - 1]; q.r = [b.r[0], r4(unwrap(Math.atan2(q.p[0] - b.p[0], q.p[2] - b.p[2]) / D2R, b.r[1])), b.r[2]]; } /* turned by hand: each stretch the way it goes */
+}
+/* the vehicle somebody gets out of where the walk from their key i starts (the key when they are out, or the end of the wait beside it) */
+function outOf(o, i) {
+  let n = i; while (n > 0 && !o.keys[n].out && Math.hypot(o.keys[n].p[0] - o.keys[n - 1].p[0], o.keys[n].p[2] - o.keys[n - 1].p[2]) < 0.002) n--;
+  const k = o.keys[n], a = k && k.out ? (o.acts || []).filter(a => a.at && a.t < k.t - 0.02).pop() : null, x = a && getObj(a.at.on); return carriesRiders(x) && !isBike(x) ? x : null;
 }
 const boardAct = (o, k) => (o.acts || []).find(a => a.at && a.at.seat && sitPose(a.pose) && Math.abs(a.t - k.t) < 0.03);
 /* a walk that ends at a vehicle's door (its key m, in: true) goes round the vehicle. Worked out again whenever the door moves or a leg would go through it */
@@ -3166,24 +3176,27 @@ function goesThrough(o, i, j, x, at) {
 function walkToDoor(o, a) {
   const B = a.start ? null : boardOf(o, a); if (!B || o.keys.some(k => k.in && Math.abs(k.t - a.t) < 0.03) || a.t < 0.2) return;
   const before = (o.acts || []).filter(q => q.t < a.t - 0.02), prev = before[before.length - 1]; if (prev && prev.at) return; /* (straight out of another seat) */
-  const s = onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0), here = clone(evalLocal(o, a.t - 0.01)); if (Math.hypot(s.p[0] - here.p[0], s.p[2] - here.p[2]) < 1) return;
-  const past = o.keys.filter(k => k.t < a.t - 0.02), w = toWorldPose(o, here, a.t).p, e = toWorldPose(o, { ...here, p: s.p }, a.t).p, far = wayLong([[w[0], w[2]], ...roundVehicle(B.x, [w[0], w[2]], [e[0], e[2]], a.t), [e[0], e[2]]]);
-  const free = Math.max(0, past.length ? past[past.length - 1].t : 0, prev ? prev.t : 0), t0 = snapT(Math.max(free, a.t - far / 1.4)), run = far / Math.max(0.2, a.t - t0) > 2.4 ? 'run' : 'walk', pose = poseAt(o, t0 + 0.001);
+  const s = onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0), here = clone(evalLocal(o, a.t - 0.01)); w = toWorldPose(o, here, a.t).p, e = toWorldPose(o, { ...here, p: s.p }, a.t).p, via = roundVehicle(B.x, [w[0], w[2]], [e[0], e[2]], a.t); if (Math.hypot(s.p[0] - here.p[0], s.p[2] - here.p[2]) < 1 && !via.length) return;
+  const past = o.keys.filter(k => k.t < a.t - 0.02), far = wayLong([[w[0], w[2]], ...via, [e[0], e[2]]]);
+  const free = Math.max(0, past.length ? past[past.length - 1].t : 0, prev ? prev.t + (gaitKind(prev.pose) ? 0 : Math.min(1, (a.t - prev.t) / 2)) : 0), t0 = snapT(Math.max(free, a.t - far / 1.4)), /* (what they did before is still seen) */ run = far / Math.max(0.2, a.t - t0) > 2.4 ? 'run' : 'walk', pose = poseAt(o, t0 + 0.001);
   const from = { ...clone(here), t: t0 }, k = { ...clone(here), t: a.t, p: [r4(s.p[0]), here.p[1], r4(s.p[2])], in: true }, later = o.keys.filter(q => q.t >= a.t - 0.02);
   for (const q of later) if (!q.out && Math.hypot(q.p[0] - here.p[0], q.p[2] - here.p[2]) < 0.05) { q.p[0] = k.p[0]; q.p[2] = k.p[2]; } else break; /* (standing there until they get out) */
   o.keys = [...(past.length || t0 < 0.02 ? past : [{ ...clone(o.base), t: 0 }]), ...(past.some(q => Math.abs(q.t - t0) < 0.02) ? [] : [from]), k, ...later.filter(q => Math.abs(q.t - a.t) >= 0.02)];
   if (!gaitKind(pose)) { if (t0 < 0.02) o.opts.pose = run; else setActs(o, [...o.acts.filter(q => Math.abs(q.t - t0) > 0.01), { t: t0, pose: run }]); }
   if (t0 < 0.02 && o.opts.faceTravel == null) o.opts.faceTravel = true;
-  walkRound(o, o.keys.indexOf(k));
+  walkRound(o, o.keys.indexOf(k)); if (far / Math.max(0.04, a.t - t0) > 7) lateMore.push(o.name + ' can\u2019t get to ' + B.x.name + ' in time now.');
 }
+let lateMore = []; /* said with the next change (followExits) */
 /* the walk's last key and the seat action go together on the timeline: one was dragged, the other follows, and the corners are worked out again. was: when they were; by: the corners it had */
-const boardLink = (o, t) => { const i = o && o.acts ? o.keys.findIndex(k => k.in && Math.abs(k.t - t) < 0.03) : -1, a = i >= 0 && boardAct(o, o.keys[i]); if (!a) return null; let n = i; while (n > 0 && o.keys[n - 1].by) n--; return { k: o.keys[i], a, by: o.keys.slice(n, i) }; };
-function boardMoved(o, l, t) {
-  l.k.t = l.a.t = t; o.keys = o.keys.filter(k => k === l.k || (!l.by.includes(k) && Math.abs(k.t - t) > 0.5 / state.settings.fps)).sort((a, b) => a.t - b.t); setActs(o, o.acts.filter(a => a === l.a || Math.abs(a.t - t) > 0.5 / state.settings.fps)); walkRound(o, o.keys.indexOf(l.k));
+const boardLink = (o, t) => { const i = o && o.acts ? o.keys.findIndex(k => k.in && Math.abs(k.t - t) < 0.03) : -1, a = i >= 0 && boardAct(o, o.keys[i]); if (!a) return null; let n = i; while (n > 0 && o.keys[n - 1].by) n--; return { k: o.keys[i], a, by: o.keys.slice(n, i), was: a.t }; };
+function boardMoved(o, l, t) { /* false: there is something else there, before they set off or after they get out again */
+  const keys = o.keys.filter(k => k !== l.k && !l.by.includes(k)).sort((a, b) => a.t - b.t), was = l.was;
+  const before = Math.max(0, ...keys.filter(k => k.t < was - 0.02).map(k => k.t), ...o.acts.filter(a => a !== l.a && a.t < was - 0.02).map(a => a.t)), after = Math.min(Infinity, ...keys.filter(k => k.t > was + 0.02).map(k => k.t), ...o.acts.filter(a => a !== l.a && a.t > was + 0.02).map(a => a.t)); if (t < before + 0.2 || t > after - 0.2) return false;
+  l.k.t = l.a.t = t; o.keys = o.keys.filter(k => k === l.k || (!l.by.includes(k) && Math.abs(k.t - t) > 0.5 / state.settings.fps)).sort((a, b) => a.t - b.t); setActs(o, o.acts.filter(a => a === l.a || Math.abs(a.t - t) > 0.5 / state.settings.fps)); walkRound(o, o.keys.indexOf(l.k)); return true;
 }
 /* the seats they were to take in vehicles that are gone (a test on the id): they walk there and stand */
-function unseat(o, gone) {
-  for (const a of o.acts || []) if (a.at && a.at.seat && gone(a.at.on)) { for (const k of o.keys) if (k.in && Math.abs(k.t - a.t) < 0.03) delete k.in; delete a.at; if (sitPose(a.pose)) a.pose = 'stand'; }
+function unseat(o, gone, only = null) { /* only: that action alone */
+  for (const a of o.acts || []) if ((!only || a === only) && a.at && a.at.seat && gone(a.at.on)) { for (const k of o.keys) if (k.in && Math.abs(k.t - a.t) < 0.03) delete k.in; delete a.at; if (sitPose(a.pose)) a.pose = 'stand'; }
 }
 /* the corners the path was given round that vehicle when it was made (set_path's own way round things) are its corner keys too: true when there are any. t0: when the walk starts */
 function roundKeys(o, m, t0) {
@@ -3261,18 +3274,13 @@ function actSpot(o, a, t) {
 /* a walk away from a seat that moved starts where they get out, also when the vehicle is sent another way later; and a walk to a vehicle (its last key
    has in: true) ends beside the door where the vehicle is when they get in. Returns what to tell the person: who can no longer get there in time */
 function followExits() {
-  const late = [];
+  const late = lateMore; lateMore = [];
   for (const o of state.objects) {
-    for (const a of o.acts || []) { /* a seat is kept as a place in the vehicle: it grows and shrinks with it (at.size: the size it was kept at) */
-      const x = a.at && a.at.seat ? getObj(a.at.on) : null; if (!carriesRiders(x)) continue; const k = shownObj(x, a.t).s, was = a.at.size, m = a.at.seat;
-      if (was && k.some((v, i) => Math.abs(v - was[i]) > 1e-4)) { const h = 0.21 * (o.opts.height || 1.75) * evalObj(o, a.t).s[1]; m[0] = r4(m[0] * k[0] / was[0]); m[1] = r4((m[1] + h) * k[1] / was[1] - h); m[2] = r4(m[2] * k[2] / was[2]); }
-      a.at.size = k.map(r4);
-    }
-    if (!o.acts || !o.keys.some(k => k.out || k.in)) continue;
+    keepSizes(o); if (!o.acts || !o.keys.some(k => k.out || k.in)) continue;
     for (const k of o.keys.slice()) { const m = o.keys.indexOf(k); if (m < 0) continue;
       if (k.in) {
         const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) { if (s) { let i = m - 1; while (i >= 0 && o.keys[i].by) i--; if (i >= 0 && !o.keys[i].out && goesThrough(o, i, m, B.x, k.t)) walkRound(o, m); } continue; } /* (a corner deleted, or the start moved) */
-        for (const g of o.opts.goals || []) if (Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05) g.p = [r4(s.p[0]), r4(s.p[2])]; /* (opts.goals: Words still says where they walk to) */ k.p[0] = r4(s.p[0]); k.p[2] = r4(s.p[2]);
+        for (const g of o.opts.goals || []) if (Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05) g.p = [r4(s.p[0]), r4(s.p[2])]; /* (opts.goals: Words still says where they walk to) */ const at = k.p.slice(); k.p[0] = r4(s.p[0]); k.p[2] = r4(s.p[2]); for (let i = m + 1; i < o.keys.length && !o.keys[i].out && Math.hypot(o.keys[i].p[0] - at[0], o.keys[i].p[2] - at[2]) < 0.05; i++) { o.keys[i].p[0] = k.p[0]; o.keys[i].p[2] = k.p[2]; } /* (standing there until they get out) */
         walkRound(o, m); const n = o.keys.indexOf(k), b = n && o.keys[n - 1], v = b ? Math.hypot(k.p[0] - b.p[0], k.p[2] - b.p[2]) / Math.max(0.04, k.t - b.t) : 0; if (v > (gaitKind(poseAt(o, k.t - 0.05)) === 'run' ? 7 : 2.6)) late.push(o.name + ' can\u2019t get to ' + B.x.name + ' in time now.');
         continue;
       }
@@ -6625,8 +6633,9 @@ function keyDrag(d, id, k, laneEl) {
     d.setPointerCapture(e.pointerId);
     const sx = e.clientX; let moved = false;
     const keys = id === 'camera' ? state.camera.keys : getObj(id).keys, link = id !== 'camera' && k.in ? boardLink(getObj(id), k.t) : null; /* the walk's last key and getting in go together */
+    const own = id !== 'camera' ? getObj(id) : null, was = own && clone(own), had = !!own && !!askClash(own);
     const mv = ev => {
-      if (Math.abs(ev.clientX - sx) > 3) { if (!moved) clearKeySel(); moved = true; }
+      if (Math.abs(ev.clientX - sx) > 3) { if (own && own.locked) { if (!moved) toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; }
       if (!moved) return;
       const nt = snapT(timeFromX(ev.clientX, laneEl));
       k.t = nt; d.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
@@ -6634,14 +6643,21 @@ function keyDrag(d, id, k, laneEl) {
     };
     const up = () => {
       d.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) d.removeEventListener(ev, up);
+      if (moved === 'no') return;
       if (moved) {
+        if (link && !dragKept(own, link, k.t, was, had)) return;
         const dup = keys.filter(x => x !== k && Math.abs(x.t - k.t) < 0.5 / state.settings.fps);
-        for (const x of dup) keys.splice(keys.indexOf(x), 1); if (link) boardMoved(getObj(id), link, k.t);
+        for (const x of dup) keys.splice(keys.indexOf(x), 1);
         changed(true, true);
       } else { setTime(k.t); if (selected !== id) select(id); }
     };
     d.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) d.addEventListener(ev, up);
   });
+}
+/* after a drag on the timeline: the walk's last key and getting in go together (link), and nobody ends up on a taken seat; otherwise it goes back, and says why */
+function dragKept(o, link, t, was, had) {
+  const why = link && !boardMoved(o, link, t) ? 'There is no room for it there: ' + o.name + ' has something else to do then.' : null; if (!why) return askSeatKept(o, was, had);
+  for (const k of Object.keys(o)) delete o[k]; Object.assign(o, was); editRev++; uiDirty = propsDirty = true; requestRender(); toast(why, 5000, 'bad'); return false;
 }
 /* a blue pose-change tag on a person's row: drag to retime, middle-click (or its right-click menu) to remove */
 function actDrag(tag, o, act, laneEl) {
@@ -6650,18 +6666,20 @@ function actDrag(tag, o, act, laneEl) {
     if (e.button !== 0) return;
     e.stopPropagation(); if (rec) return; if (playing) setPlaying(false);
     tag.setPointerCapture(e.pointerId);
-    const sx = e.clientX, link = act.at ? boardLink(o, act.t) : null; let moved = false;
+    const sx = e.clientX, link = act.at ? boardLink(o, act.t) : null, was = clone(o), had = !!askClash(o); let moved = false;
     const mv = ev => {
-      if (Math.abs(ev.clientX - sx) > 3) moved = true;
+      if (Math.abs(ev.clientX - sx) > 3) { if (o.locked) { if (!moved) toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } moved = true; }
       if (!moved) return;
       const nt = Math.max(1 / state.settings.fps, snapT(timeFromX(ev.clientX, laneEl)));
       act.t = nt; tag.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
     };
     const up = () => {
       tag.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) tag.removeEventListener(ev, up);
+      if (moved === 'no') return;
       if (moved) {
+        if (!dragKept(o, link, act.t, was, had)) return;
         /* two tags on one frame: the one just moved wins */
-        setActs(o, o.acts.filter(x => x === act || Math.abs(x.t - act.t) > 0.5 / state.settings.fps)); if (link && link.a === act) boardMoved(o, link, act.t);
+        setActs(o, o.acts.filter(x => x === act || Math.abs(x.t - act.t) > 0.5 / state.settings.fps));
         changed(true, true);
       } else { setTime(act.t); if (selected !== o.id) select(o.id); }
     };
@@ -7803,7 +7821,7 @@ function nearestSeat(x, z, exceptId, radius = 0.55, t = T) {
 /* the first seat on this item nobody is sitting in (a vehicle's driver's seat first, a bus's last; which: 'driver' or 'passenger' for one of those only, null when it is taken) */
 function freeSeat(item, person, which = null) {
   const taken = persons().filter(q => q !== person && q.opts.seated === item.id).map(q => shownObj(q, T).p);
-  const all = seatsOf(item).map((s, i) => ({ o: item, i, w: seatSpot(item, s) })), free = all.filter(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3) && !(carriesRiders(item) && seatHeld(item, seatsOf(item)[s.i], T, Infinity, person)));
+  const all = seatsOf(item).map((s, i) => ({ o: item, i, w: seatSpot(item, s) })), free = all.filter(s => !taken.some(p => Math.hypot(p[0] - s.w.x, p[2] - s.w.z) < 0.3) && !(carriesRiders(item) && seatHeld(item, seatsOf(item)[s.i], 0, Infinity, person))); /* (sitting down this way is for the whole shot) */
   if (which) return free.find(s => atWheel(s) === (which === 'driver')) || null;
   return (vehicleKind(item) === 'bus' && free.find(s => !atWheel(s))) || free[0] || (carriesRiders(item) ? null : all[0]); /* (nobody sits on somebody else in a vehicle, also not on who gets in later) */
 }
@@ -7862,6 +7880,7 @@ function switchKind(o, kind, side = wheelSide(o)) {
   if (treeKind(o)) return switchTree(o, kind);
   if (kind === 'sedan' && o.opts && o.opts.police === true && vehicleKind(o) !== 'police') kind = 'police'; /* lights on: the closed car with lights is the Police car */
   const kinds = kindsOf(o), K = kinds && Object.hasOwn(kinds, kind) ? kinds[kind] : null; if (!K || (kindOf(o) === kind && side === wheelSide(o))) return -1;
+  for (const q of persons()) keepSizes(q); /* (made bigger in the same change) */
   const was = seatsOf(o), sc = shownObj(o, T).s, oldLabel = itemLabel(o), auto = o.name.startsWith(oldLabel + ' ') && /^\d+$/.test(o.name.slice(oldLabel.length + 1));
   /* which seat each rider is in now, by their place on the set at the playhead */
   const riders = persons().filter(q => q.opts.seated === o.id).map(q => {
@@ -7890,7 +7909,7 @@ function switchKind(o, kind, side = wheelSide(o)) {
     if (was[r.i].drive && driverSeat(o) >= 0 && !taken.has(driverSeat(o))) return driverSeat(o);
     if (r.i < now.length && !now[r.i].drive && !taken.has(r.i)) return r.i;
     const j = now.findIndex((st, j) => !taken.has(j) && !st.drive && !riders.some(x => x !== r && x.i === j && !x.done)), d = driverSeat(o);
-    return j < 0 && d >= 0 && !taken.has(d) ? d : j; /* only the driver's seat is left and nobody drives: better there than out on the road */
+    return j < 0 && d >= 0 && !taken.has(d) && !later.some(l => was[l.i].drive) ? d : j; /* only the driver's seat is left and nobody drives: better there than out on the road */
   };
   let out = 0;
   for (const r of riders.sort((a, b) => +!!(was[b.i] || {}).drive - +!!(was[a.i] || {}).drive)) {
@@ -7917,9 +7936,8 @@ function switchKind(o, kind, side = wheelSide(o)) {
     q.opts.seated = null; q.opts.pose = 'stand';
   }
   for (const { q, a, i, from, local } of later.sort((a, b) => +!!was[b.i].drive - +!!was[a.i].drive || a.a.t - b.a.t)) {
-    if (!a.at) continue; /* (put out with an earlier one) */
-    let j = to.has(i) ? to.get(i) : was[i].drive ? driverSeat(o) : i < now.length && !now[i].drive && !taken.has(i) ? i : now.findIndex((st, n) => !st.drive && !taken.has(n)); if (j < 0 && driverSeat(o) >= 0 && !taken.has(driverSeat(o))) j = driverSeat(o);
-    if (j < 0 && now.length && a.at.seat && a.at.on === o.id) { unseat(q, id => id === o.id); continue; } /* every seat is somebody else's: they walk to it and stand */
+    let j = to.has(i) ? to.get(i) : was[i].drive && !taken.has(driverSeat(o)) ? driverSeat(o) : i < now.length && !now[i].drive && !taken.has(i) ? i : now.findIndex((st, n) => !st.drive && !taken.has(n)); if (j < 0 && driverSeat(o) >= 0 && !taken.has(driverSeat(o))) j = driverSeat(o);
+    if (j < 0 && now.length && a.at.seat && a.at.on === o.id) { unseat(q, id => id === o.id, a); continue; } /* every seat is somebody else's: they walk to it and stand */
     if (j >= 0) { taken.add(j); to.set(i, j); if (!now[j].drive && a.pose === 'drive') a.pose = 'sit'; else if (now[j].drive && !was[i].drive && a.pose === 'sit') a.pose = 'drive'; }
     if (j < 0 || (local && q.parent !== o.id)) { delete a.at; continue; } /* no seat for it now, or its rider got out (its point was in the vehicle's space): they sit where they are */
     if (a.at.seat && a.at.on === o.id) { const k = shownObj(o, a.t).s, d = [(now[j].x - was[i].x) * k[0], (now[j].top - was[i].top) * k[1], (now[j].z - was[i].z) * k[2]]; d.forEach((v, n) => { a.at.seat[n] = r4(a.at.seat[n] + v); }); }
@@ -7970,7 +7988,7 @@ function setPoseAt(o, pose, t = T) {
   if (t < eps) { o.opts.pose = pose; if (!sitPose(pose)) o.opts.seated = null; changed(true, true); return; }
   const list = (o.acts || []).filter(a => Math.abs(a.t - t) > eps), act = { t, pose };
   if (sitPose(pose)) { /* sitting as an action goes to the nearest seat */
-    const tr = shownObj(o, t), near = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t), seat = (pose === 'drive' && near && driverSeat(near.o) >= 0 && !atWheel(near) && seatOn(near.o, o, t, 'driver')) || near; if (pose === 'drive' && seat && driverSeat(seat.o) >= 0 && !atWheel(seat)) act.pose = 'sit'; /* Drive takes the driver's seat; taken: beside them, hands off the wheel */
+    const tr = shownObj(o, t), near = nearestSeat(tr.p[0], tr.p[2], o.id, 1, t), held = near && carriesRiders(near.o) && !!seatHeld(near.o, seatsOf(near.o)[near.i], t, Infinity, o), seat = (pose === 'drive' && near && driverSeat(near.o) >= 0 && !atWheel(near) && seatOn(near.o, o, t, 'driver')) || (held ? seatOn(near.o, o, t) : near); if (held && !seat) { toast('Every seat on ' + near.o.name + ' is taken then.', null, 'bad'); return; } if (pose === 'drive' && seat && driverSeat(seat.o) >= 0 && !atWheel(seat)) act.pose = 'sit'; /* Drive takes the driver's seat; taken: beside them, hands off the wheel */
     if (seat) { /* stored in the parent's own frame, like the item's keys (the same as the world when it has no parent) */
       if (isBike(seat.o)) act.pose = 'ride'; /* on a bike, sitting is riding */
       const l = toLocalPose(o, { p: [seat.w.x, seatHeight(o, seat, tr.s[1]), seat.w.z], r: [0, seat.w.yaw, 0], s: tr.s }, t);
@@ -14116,12 +14134,12 @@ function askTick() {
 /* who has seat s of item x at some moment from t0 to t1, other than o: there for the whole shot, or from when they start to get in until they stand
    beside it again (a seat is taken for as long as somebody uses it, not only at the moment it is asked about); null: nobody */
 function seatHeld(x, s, t0, t1, o) {
-  const k = shownObj(x, Math.min(t0, lastT())).s, mine = m => Math.hypot(m[0] - s.x * k[0], m[2] - s.z * k[2]) < 0.3, near = (q, p, t) => { const w = seatSpot(x, s, t), g = toWorldPose(q, { p, r: [0, 0, 0], s: [1, 1, 1] }, t).p; return Math.hypot(g[0] - w.x, g[2] - w.z) < 0.3; };
+  const mine = (m, t) => { const k = shownObj(x, Math.min(t, lastT())).s; return Math.hypot(m[0] - s.x * k[0], m[2] - s.z * k[2]) < 0.3; }, near = (q, p, t) => { const w = seatSpot(x, s, t), g = toWorldPose(q, { p, r: [0, 0, 0], s: [1, 1, 1] }, t).p; return Math.hypot(g[0] - w.x, g[2] - w.z) < 0.3; };
   return persons().find(q => {
     if (q === o || q.visible === false) return false; const l = q.acts || [], u = clamp(t0, 0, lastT());
     if (q.opts.seated === x.id && near(q, evalLocal(q, u).p, u)) return true;
     return l.some((a, j) => {
-      if (!a.at || !sitPose(a.pose) || a.t >= t1) return false; if (a.at.seat ? a.at.on !== x.id || !mine(a.at.seat) : !near(q, a.at.p, a.t)) return false;
+      if (!a.at || !sitPose(a.pose) || a.t >= t1) return false; if (a.at.seat ? a.at.on !== x.id || !mine(a.at.seat, a.t) : !near(q, a.at.p, a.t)) return false;
       let m = j; while (m + 1 < l.length && l[m + 1].at && (a.at.seat ? l[m + 1].at.on === x.id : sitPose(l[m + 1].pose))) m++;
       return m + 1 >= l.length || (a.at.seat ? leftAt(q, m) : l[m + 1].t) > t0;
     });
@@ -14129,9 +14147,9 @@ function seatHeld(x, s, t0, t1, o) {
 }
 /* free seats for someone from time t until they get up again (until; to the end of the shot unless given), nearest first (on one item, or on any) */
 function askSeats(o, t, on = null, until = Infinity) {
-  const p = shownObj(o, t).p, others = persons().filter(q => q !== o && q.visible !== false).flatMap(q => { const a = q.acts && actLayer(q, t).cur, l = a && a.at && a.at.on && rides(q, a) ? seatAlong(q, a, t) : null; return [shownObj(q, t).p, ...(l ? [toWorldPose(q, { p: l.p, r: [0, 0, 0], s: [1, 1, 1] }, t).p] : [])]; }); /* where they are, and the seat somebody is on the way into */
+  const up = typeof until === 'object' ? until.up : null, p = shownObj(o, t).p, others = persons().filter(q => q !== o && q.visible !== false).flatMap(q => { const a = q.acts && actLayer(q, t).cur, l = a && a.at && a.at.on && rides(q, a) ? seatAlong(q, a, t) : null; return [shownObj(q, t).p, ...(l ? [toWorldPose(q, { p: l.p, r: [0, 0, 0], s: [1, 1, 1] }, t).p] : [])]; }); /* where they are, and the seat somebody is on the way into */
   return state.objects.filter(x => x !== o && x.visible !== false && (!on || x === on)).flatMap(x => seatsOf(x).map((s, i) => ({ o: x, i, w: seatSpot(x, s, t) })))
-    .filter(s => !others.some(q => Math.hypot(q[0] - s.w.x, q[2] - s.w.z) < 0.3) && !seatHeld(s.o, seatsOf(s.o)[s.i], t, until, o)).map(s => { const by = askDoor(o, s, t), far = Math.hypot(p[0] - s.w.x, p[2] - s.w.z); return { ...s, by, d: by ? wayLong([[p[0], p[2]], ...roundVehicle(s.o, [p[0], p[2]], by, t), by]) + 0.65 : far, far }; }).sort((a, b) => a.d - b.d || a.far - b.far); /* (a vehicle: to where they stand by its door, and over a metre still means a walk to it) */
+    .filter(s => !others.some(q => Math.hypot(q[0] - s.w.x, q[2] - s.w.z) < 0.3) && !seatHeld(s.o, seatsOf(s.o)[s.i], t, up == null ? until : up + (askDoor(o, s, t) || [0, 0, 2])[2], o)).map(s => { const by = askDoor(o, s, t), far = Math.hypot(p[0] - s.w.x, p[2] - s.w.z); return { ...s, by, d: by ? wayLong([[p[0], p[2]], ...roundVehicle(s.o, [p[0], p[2]], by, t), by]) + 0.65 : far, far }; }).sort((a, b) => a.d - b.d || a.far - b.far); /* (a vehicle: to where they stand by its door, and over a metre still means a walk to it) */
 }
 /* the spot on the floor [x, z] beside a vehicle's door, or beside a bike, from which they get into that seat at time t; null for a chair */
 function askDoor(o, s, t) {
@@ -14157,7 +14175,7 @@ function askShort(msg, longer) { const e = new Error(msg); e.plain = true; if (l
 /* the nearest seat on an item that is free from time t until they next get up (t null: for the whole shot). which: 'driver' or 'passenger' in a vehicle
    with a driver's seat (null when that is taken); without it the driver's seat is taken first, on a bus a passenger's */
 function seatOn(item, o, t, which = null) {
-  const up = t == null ? null : (o.acts || []).find(a => a.t > t + 0.02 && !a.at), l = askSeats(o, t || 0, item, up ? up.t + 2 : Infinity); if (driverSeat(item) < 0) return l[0] || null;
+  const up = t == null ? null : (o.acts || []).find(a => a.t > t + 0.02 && !a.at), l = askSeats(o, t || 0, item, up ? { up: up.t } : Infinity); /* (until they are out again) */ if (driverSeat(item) < 0) return l[0] || null;
   const drive = (which || (vehicleKind(item) === 'bus' ? 'passenger' : 'driver')) === 'driver'; return l.find(s => atWheel(s) === drive) || (which ? null : l[0]) || null;
 }
 /* when an action is over, for what comes after it: sitting down in a vehicle takes as long as getting in does, getting out as long as that does, anything else a second */
@@ -14270,7 +14288,13 @@ function askStep(s) {
       const item = getObj(s.on), here = s.swap && s.t != null && (o.acts || []).find(a => a.at && a.at.on === s.on && a.at.seat && Math.abs(a.t - s.t) < 0.03), free = item && seatOn(item, o, s.t, s.seat); if (!item) throw new Error('That seat is gone.'); if (!free) throw new Error(s.seat === 'driver' ? 'Somebody else is at the wheel of ' + item.name + ' then.' : s.seat ? 'Every passenger seat in ' + item.name + ' is taken.' : 'Every seat on ' + item.name + ' is taken.');
       const pose = atWheel(free) ? 'drive' : 'sit';
       if (here) { /* the same vehicle, another seat (Words): only the seat changes; the walk, the time and what comes after stay */
-        const tr = shownObj(o, s.t), l = toLocalPose(o, { p: [free.w.x, seatHeight(o, free, tr.s[1]), free.w.z], r: [0, free.w.yaw, 0], s: tr.s }, s.t); here.pose = isBike(item) ? 'ride' : pose; here.at = { p: l.p.map(r4), yaw: r4(l.r[1]), on: item.id, seat: seatIn(item, toWorldPose(o, l, s.t), s.t) }; walkToDoor(o, here); return;
+        const tr = shownObj(o, s.t), l = toLocalPose(o, { p: [free.w.x, seatHeight(o, free, tr.s[1]), free.w.z], r: [0, free.w.yaw, 0], s: tr.s }, s.t); aiEngineCore.touch(); here.pose = isBike(item) ? 'ride' : pose; here.at = { p: l.p.map(r4), yaw: r4(l.r[1]), on: item.id, seat: seatIn(item, toWorldPose(o, l, s.t), s.t) }; walkToDoor(o, here); return;
+      }
+      if (s.t == null && s.swap && o.opts.seated === item.id && !isBike(item)) { /* in it from the start: moved to the other seat, everything they do later stays */
+        const p0 = shownObj(o, 0).p, i = seatsOf(item).findIndex(q => { const w = seatSpot(item, q, 0); return Math.hypot(w.x - p0[0], w.z - p0[2]) < 0.45; });
+        if (i >= 0) { const a = seatsOf(item)[i], b = seatsOf(item)[free.i]; aiEngineCore.touch();
+          const mv = (p, t) => { const k = shownObj(item, t).s, A = o.parent === item.id ? { x: a.x * k[0], z: a.z * k[2], top: a.top * k[1] } : seatSpot(item, a, t), B = o.parent === item.id ? { x: b.x * k[0], z: b.z * k[2], top: b.top * k[1] } : seatSpot(item, b, t); if (Math.hypot(p[0] - A.x, p[2] - A.z) < 0.45) { p[0] = r4(p[0] + B.x - A.x); p[1] = r4(p[1] + B.top - A.top); p[2] = r4(p[2] + B.z - A.z); } };
+          mv(o.base.p, 0); for (const k of o.keys) mv(k.p, k.t); if (sitPose(o.opts.pose)) o.opts.pose = pose; for (const q of o.acts || []) { if (!sitPose(q.pose) || q.at) break; q.pose = pose; } return; }
       }
       if (s.t == null) return askCall('seat_person', { person: o.id, on: item.id, pose });
       const was = askIn(o, s.t), out = was && was.x !== item; let go = s.go != null ? snapT(s.go) : s.t - free.d / 1.4, walks = free.d > 1;
@@ -14282,8 +14306,11 @@ function askStep(s) {
       } else {
         if (s.go == null && go < 0.4) go = 0; askAboard(o, walks ? go : s.t); /* (off at once: nothing to ride first) */
         if (o.opts.seated) askCall('add_action', { id: o.id, t: 0, pose: 'stand' }); /* out of the seat they had all shot */
-        if (walks && s.t - go > 0 && free.d / (s.t - go) > 7) throw askShort('Not enough time: ' + o.name + ' can get to ' + item.name + ' by ' + Math.ceil((go + free.d / 4.5) * 10) / 10 + ' s at the earliest.', Math.ceil(go + free.d / 4.5 + (free.by ? free.by[2] : 0) + 0.4));
         if (walks) askWalk(o, { t0: go, t1: s.t, to: item.id, spot: free.by, run: free.d / Math.max(0.2, s.t - go) > 2.4 }); /* they go there first, and arrive as they sit: they leave when a walk needs them to, and run when there is no time to walk */
+      }
+      if (walks) { /* the way they really go, round whatever is there, on foot */
+        const q = getObj(o.id), l = q.keys.filter(k => k.t > go - 0.02 && k.t < s.t + 0.02), far = wayLong(l.map(k => [k.p[0], k.p[2]])), dt = l.length ? l[l.length - 1].t - l[0].t : 0;
+        if (l.length > 1 && far > 1 && far / Math.max(0.04, dt) > 7) throw askShort('Not enough time: ' + o.name + ' can get to ' + item.name + ' by ' + Math.ceil((go + far / 4.5) * 10) / 10 + ' s at the earliest.', Math.ceil(go + far / 4.5 + (free.by ? free.by[2] : 0) + 0.4));
       }
       askCall('add_action', { id: o.id, t: s.t, pose, on: item.id });
       const q = getObj(o.id), k = q.keys[q.keys.length - 1], a = (q.acts || []).find(a => a.at && a.at.seat && k && Math.abs(a.t - k.t) < 0.03); if (walks && a && boardOf(q, a)) { k.in = true; const m = q.keys.length - 1; if (!roundKeys(q, m, go)) walkRound(q, m); } /* the walk ends at the door, wherever the vehicle is by then (followExits) */

@@ -127,7 +127,7 @@ function personNode(ctx, o) {
     make.from = t => (dist(t) > 1 ? make(t, Math.max(late(t), t + 0.3)) : make(t)); return make;
   };
   const empty = (x, d) => ctx.free(o.id, x.id, d.steps[0].t, d.steps[0].seat); /* free from when they would sit down (not when they set off) for as long as they sit: t null is the whole shot */
-  const seats = ok => others(afterOf(ctx, o)).filter(x => x.seat && ok(x) && x !== car).map(x => (empty(x, sit(x)(null)) ? x : { ...x, off: 'taken' })).sort((a, b) => !!a.off - !!b.off);
+  const seats = ok => others(afterOf(ctx, o)).filter(x => x.seat && ok(x) && x !== car).map(x => ((x.wheel ? !cab(x).off : empty(x, sit(x)(null))) ? x : { ...x, off: 'taken' })).sort((a, b) => !!a.off - !!b.off);
   const mates = ctx.items.filter(x => x.person && x !== o), any = ok => ctx.items.some(x => x.seat && ok(x) && x !== car);
   /* a vehicle with a steering wheel: at the wheel or as a passenger. Not chosen: whoever gets in first drives (nobody takes a bus's wheel by themselves) */
   const cab = x => {

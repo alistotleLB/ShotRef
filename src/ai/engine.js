@@ -1824,5 +1824,7 @@ export function createEngine(host) {
     /* a step the agent gave up on (a look still waiting): it must not draw over later work */
     cancelSlow: () => { if (host.cancelLook) host.cancelLook(); },
     get dirty() { return dirty; },
+    /* a step of the box changed the scene itself, not through a call: the next finish() makes its undo step */
+    touch() { dirty = true; },
   };
 }
