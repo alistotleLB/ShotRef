@@ -3622,17 +3622,17 @@ check('camera path points: right-click the path to add a point, right-click a po
   ok(['cpath', 'ck:0', 'ck:1'].includes(await pickScr(p, mid)), 'the path line can be picked: ' + await pickScr(p, mid));
   await rightClick(p, ...mid); await settle(p, 200);
   let labels = await menuLabels(p);
-  ok(labels && labels.some(l => /^Add a camera point here \(\d\.\d\d s\)/.test(l)) && labels.some(l => l.startsWith('Go to this moment')), 'path menu: ' + JSON.stringify(labels));
-  await clickItem(p, 'Add a camera point here'); await settle(p, 300);
+  ok(labels && labels.some(l => /^Add a stop here \(\d\.\d\d s\)/.test(l)) && labels.some(l => l.startsWith('Go to this moment')), 'path menu: ' + JSON.stringify(labels));
+  await clickItem(p, 'Add a stop here'); await settle(p, 300);
   const keys = await p.evaluate(() => window.__shotref.state.camera.keys.map(k => k.t));
   ok(keys.length === 4 && keys.some(t => t > 0.9 && t < 1.6), 'a point was added near 1.25 s: ' + keys);
   const [x, y] = await keyScreen(p, 1);
   await rightClick(p, x, y); await settle(p, 200);
   labels = await menuLabels(p);
-  ok(labels && labels.some(l => l.startsWith('Go to this moment')) && labels.some(l => l.startsWith('Look through the camera here')) && labels.some(l => l.startsWith('Delete this point')), 'point menu: ' + JSON.stringify(labels));
+  ok(labels && labels.some(l => l.startsWith('Go to this moment')) && labels.some(l => l.startsWith('Look through the camera here')) && labels.some(l => l.startsWith('Delete this stop')), 'point menu: ' + JSON.stringify(labels));
   await clickItem(p, 'Go to this moment'); await settle(p, 200);
   ok(Math.abs(await p.evaluate(() => window.__shotref.T) - keys[1]) < 0.05, 'Go to this moment moves the playhead to the point');
-  await rightClick(p, x, y); await settle(p, 200); await clickItem(p, 'Delete this point'); await settle(p, 300);
+  await rightClick(p, x, y); await settle(p, 200); await clickItem(p, 'Delete this stop'); await settle(p, 300);
   ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 3, 'the point was deleted');
   const [x2, y2] = await keyScreen(p, 1); /* the points moved up one place */
   await rightClick(p, x2, y2); await settle(p, 200); await clickItem(p, 'Look through the camera here'); await settle(p, 300);
@@ -25174,4 +25174,159 @@ check('animals: on the move as the shot starts and ends, it is in full stride on
   const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'dog', x: -8, z: 0 }]); eq0(r.bad); const end = await p.evaluate(() => window.__shotref.state.settings.duration);
   const q = await p.evaluate(end => { const S = window.__shotref, o = S.state.objects[0], v = 6, set = (a, b) => { o.keys = [a, b].map(t => ({ t, p: [v * t, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })); S.state.settings.interp = 'linear'; S.changed(true, true); return [0, 0.02, a + 0.3, end - 0.02, end].map(t => S.animalMotion(o, t).speed); }; o.opts.pose = 'run'; return { through: set(0, end), inside: set(1, end - 1) }; }, end);
   ok(q.through.every(x => Math.abs(x - 6) < 0.05), 'running through: ' + q.through); ok(q.inside[0] === 0 && q.inside[4] === 0 && Math.abs(q.inside[2] - 6) < 0.05, 'from standing to standing: ' + q.inside);
+});
+
+/* ---- the camera path tool (src/campath.js, and "the camera path tool" in main.js) ---- */
+const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+const lineCheck = async () => import('../src/campath.js');
+const LP = [[-5, 1.2, 2], [-1, 1.4, 5], [4, 1.7, 3], [2.5, 1.8, 0]], lineStops = (sp = [1, 1, 1, 1], wait = [0, 0, 0, 0]) => LP.map((q, i) => ({ k: { t: 0, p: q, tg: [i, 1, 0], f: 35, roll: 0, fd: 4 }, sp: sp[i], wait: wait[i] }));
+check('camera path maths: slow is half and fast is twice the normal speed, a wait stands still, and the path fills its time', async () => {
+  const C = await lineCheck(), o = { fps: 30, end: 0.6 }, T1 = 8 - 1 / 30, ks = C.retime(lineStops([2, 1, 0.5, 1], [0, 0, 1, 0]), 0, T1, o), t = C.pathTable(ks, o), mid = j => C.speedAt(t, (t.off[j] + t.on[j + 1]) / 2);
+  ok(ks.length === 5 && ks[0].t === 0 && Math.abs(ks.at(-1).t - T1) < 1e-9, 'it starts and ends when it did: ' + ks.map(k => k.t)); ok(t.fits, 'the exact times are found again from the frames');
+  ok(Math.abs(mid(0) / mid(1) - 2) < 0.1 && Math.abs(mid(1) / mid(2) - 2) < 0.1, 'fast, normal, slow: ' + [0, 1, 2].map(mid));
+  ok(Math.abs(t.wait[2] - 1) < 1e-9 && C.speedAt(t, ks[2].t + 0.5) < 1e-6, 'it waits a second'); const still = [0.1, 0.5, 0.9].map(d => C.poseAt(t, t.on[2] + d)); ok(still.every(q => Math.hypot(...q.p.map((v, i) => v - LP[2][i])) < 1e-6 && Math.abs(q.tg[0] - 2) < 1e-6), 'at the stop, its aim too');
+  let v0 = null, jump = 0; for (let i = 1; i < 1600; i++) { const v = C.speedAt(t, i / 200); if (v0 !== null) jump = Math.max(jump, Math.abs(v - v0)); v0 = v; } ok(jump < 0.35, 'no jumps in speed: ' + jump);
+});
+check('camera path maths: the shape never depends on the times, and opening and laying a path over and over changes nothing', async () => {
+  const C = await lineCheck(), o = { fps: 24, end: 0.6 }, a = C.retime(lineStops([2, 0.5, 1, 1], [0, 0.5, 0, 1]), 0, 6, o); let b = a; for (let i = 0; i < 60; i++) b = C.retime(C.open(b, o), b[0].t, b.at(-1).t, o);
+  ok(JSON.stringify(a) === JSON.stringify(b), 'the same keys'); const shape = sp => { const t = C.pathTable(C.retime(lineStops(sp), 0, 6, o), o); return Array.from({ length: 2000 }, (_, i) => C.poseAt(t, i * 0.003).p); }, A = shape([1, 1, 1, 1]), B = shape([2, 0.5, 1, 1]);
+  const off = Math.max(...B.filter((_, i) => i % 40 === 0).map(q => Math.min(...A.map(x => Math.hypot(...x.map((v, i) => v - q[i])))))); ok(off < 0.02, 'the same line: ' + off);
+  const late = a.map(k => ({ ...k })); late[1].t += 0.5; const r = C.pathTable(late, o); ok(!r.fits && r.sp[0] < 1.6, 'a key moved on the timeline is read back as a speed: ' + r.sp);
+  ok(C.retime(lineStops(), 0, 0.2, o) === null, 'no room for four stops in a fifth of a second');
+});
+check('camera path maths: any mix of stops, speeds, waits and tiny stretches is read back as it was laid', async () => {
+  const C = await lineCheck(); let seed = 7, laid = 0; const rnd = (a, b) => { seed = (seed * 1103515245 + 12345) % 2147483648; return a + seed / 2147483648 * (b - a); };
+  for (let r = 0; r < 600; r++) {
+    const o = { fps: [24, 25, 30, 60][r % 4], end: [0, 0.6, 1.4][r % 3] }, L = rnd(0.8, 12), T0 = r % 3 ? 0 : 1, ps = Array.from({ length: 2 + Math.floor(rnd(0, 7)) }, () => [rnd(-5, 5), rnd(0.5, 3), rnd(-5, 5)]); if (r % 5 === 0 && ps.length > 2) ps[1] = ps[0].map(v => v + 0.02);
+    const sp = ps.map(() => [0.5, 1, 2][Math.floor(rnd(0, 2.999))]), ks = C.retime(ps.map((q, i) => ({ k: { t: 0, p: q, tg: [0, 1, 0], f: 35, roll: 0, fd: 4 }, sp: sp[i], wait: rnd(0, 1) < 0.2 ? rnd(0.1, 1) : 0 })), T0, T0 + L, o); if (!ks) continue; laid++;
+    const t = C.pathTable(ks, o); ok(t.fits && t.sp.every((v, j) => v === sp[j]), 'path ' + r + ': ' + JSON.stringify([sp, t.sp, ks.map(k => k.t)])); ok(ks.every((k, i) => !i || k.t > ks[i - 1].t), 'in order'); for (let i = 0; i < 20; i++) ok(C.poseAt(t, T0 + i * L / 19).p.every(Number.isFinite), 'finite');
+  }
+  ok(laid > 500, laid + ' laid');
+});
+check('camera path maths: a hand-drawn line becomes a few stops that keep its shape; hard cases stay finite', async () => {
+  const C = await lineCheck(), o = { fps: 30, end: 0.6 }, arc = Array.from({ length: 220 }, (_, i) => { const a = i / 219 * Math.PI * 1.5; return [Math.cos(a) * 4 + 0.02 * Math.sin(i * 7.3), 1.6, Math.sin(a) * 4 + 0.02 * Math.cos(i * 5.1)]; }), few = C.fewStops(arc, 8);
+  ok(few.length > 3 && few.length <= 8, few.length + ' stops'); const far = Math.max(...C.linePts(few).map(p => Math.abs(Math.hypot(p[0], p[2]) - 4))); ok(far < 0.2, 'on the circle to ' + far); ok(C.fewStops(Array.from({ length: 50 }, (_, i) => [i / 10, 1, 0])).length === 2, 'a straight line needs two');
+  const mk = ps => ps.map((p, i) => ({ k: { t: 0, p, tg: [i, 0, 0], f: 35, roll: 0 }, sp: 1, wait: 0 }));
+  for (const ps of [[[0, 1, 0], [4, 1, 0], [0, 1, 0]], [[0, 1, 0], [0, 1, 0], [3, 1, 0]], [[0, 1, 0], [0, 1, 0]], [[0, 1, 0], [0.01, 1, 0], [9, 1, 0]]]) { const t = C.pathTable(C.retime(mk(ps), 0, 4, o), o); for (let i = -5; i < 130; i++) { const q = C.poseAt(t, i / 30); ok([...q.p, ...q.tg, q.f, q.roll, q.fd].every(Number.isFinite), 'finite: ' + JSON.stringify([ps, i, q])); } }
+});
+
+const lineAt = (p, q) => p.evaluate(a => window.__shotref.project(...a), q), lineKeys = p => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera.keys)));
+const DRAW = [[-4, 4], [-1, 5.5], [2.5, 4.5], [4, 1.5]];
+async function drawnLine(p, pts = DRAW) {
+  await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.line.start(); }); await settle(p, 150); const h = await p.evaluate(() => window.__shotref.evalCam(0).p[1]);
+  for (const q of pts) { const [x, y] = await lineAt(p, [q[0], h, q[1]]); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); await settle(p, 60); } return h;
+}
+check('camera path tool: Draw path, click four stops, Finish: an even move over the whole shot that looks at the person; one undo step', async ({ open }) => {
+  const p = await open(), n0 = await p.evaluate(() => window.__shotref.history.length), h = await drawnLine(p);
+  ok(await p.evaluate(() => window.__shotref.line.drawing()) === 4, 'four stops are placed'); ok(!(await p.evaluate(() => { const b = document.querySelector('#askBox'); return !!b && b.offsetParent !== null; })), 'the box steps aside'); await p.click('#lineBar .primary'); await settle(p, 300);
+  const q = await p.evaluate(() => { const S = window.__shotref, L = S.line.info(), t = S.line.tab(); return { keys: S.state.camera.keys, look: S.state.camera.lookAtId, man: S.state.objects.find(o => o.type === 'person').id, sp: L.ways.map(w => w.v), dur: S.state.settings.duration, n: S.history.length, on: S.line.on(), fits: t.fits, T: S.T }; });
+  ok(q.keys.length === 4 && q.keys.every((k, i) => Math.abs(k.p[0] - DRAW[i][0]) < 0.06 && Math.abs(k.p[2] - DRAW[i][1]) < 0.06 && Math.abs(k.p[1] - h) < 1e-3), 'where they were clicked: ' + JSON.stringify(q.keys.map(k => k.p))); ok(q.look === q.man, 'it looks at the person');
+  ok(q.keys[0].t === 0 && Math.abs(q.keys[3].t - (q.dur - 1 / 30)) < 0.02 && q.fits, 'the whole shot: ' + q.keys.map(k => k.t)); ok(Math.max(...q.sp) / Math.min(...q.sp) < 1.05, 'one speed: ' + q.sp); ok(q.n === n0 + 1 && q.on, 'one step, and the bar stays');
+  await p.keyboard.press('Control+z'); await settle(p, 250); ok((await lineKeys(p)).length === 0, 'undo takes the path away'); noErrors(p);
+}, { serial: true });
+check('camera path tool: hold and draw makes the whole path at once; Esc, right-click and Ctrl+Z while drawing', async ({ open }) => {
+  const p = await open(); await drawnLine(p, DRAW.slice(0, 2)); const d = () => p.evaluate(() => window.__shotref.line.drawing());
+  await p.keyboard.press('Control+z'); ok(await d() === 1, 'Ctrl+Z takes back one stop'); await p.mouse.click(600, 600, { button: 'right' }); ok(await d() === 0, 'so does a right-click'); await p.keyboard.press('Escape'); await settle(p, 100); ok(await d() === null && (await lineKeys(p)).length === 0, 'Esc leaves the scene as it was');
+  await p.evaluate(() => window.__shotref.line.start()); const h = await p.evaluate(() => window.__shotref.evalCam(0).p[1]); for (let i = 0; i <= 40; i++) { const a = Math.PI * (0.95 - 0.9 * i / 40), [x, y] = await lineAt(p, [Math.cos(a) * 4, h, Math.sin(a) * 4]); await p.mouse.move(x, y); if (!i) await p.mouse.down(); } await p.mouse.up(); await settle(p, 300);
+  const k = await lineKeys(p); ok(k.length >= 3 && k.length <= 8 && await d() === null, 'a few stops: ' + k.length); const r = await p.evaluate(() => Array.from({ length: 40 }, (_, i) => { const q = window.__shotref.evalCam(i / 8).p; return Math.hypot(q[0], q[2]); })); ok(r.every(v => Math.abs(v - 4) < 0.25), 'along the drawn half circle: ' + r.map(v => v.toFixed(2))); noErrors(p);
+}, { serial: true });
+check('camera path tool: Slow, Fast and Wait by hand; the shot keeps its length and the playhead stays with the stop', async ({ open }) => {
+  const p = await open(); await drawnLine(p); await p.keyboard.press('Enter'); await settle(p, 300); const dur = await p.evaluate(() => window.__shotref.state.settings.duration), k0 = await lineKeys(p);
+  const mid = await p.evaluate(() => { const S = window.__shotref, w = S.line.info().ways[1]; return S.evalCam((w.t0 + w.t1) / 2).p; }), [x, y] = await lineAt(p, mid); await p.mouse.move(x + 60, y - 40); await settle(p, 120); await p.mouse.move(x, y, { steps: 4 }); await settle(p, 120); await p.mouse.move(x + 1, y); await settle(p, 200);
+  ok(await p.evaluate(() => !document.querySelectorAll('.pway')[1].classList.contains('quiet')), 'the word shows on the line under the pointer'); await p.mouse.down(); await p.mouse.up(); await settle(p, 150); await clickItem(p, 'Slow'); await settle(p, 250);
+  const v = await p.evaluate(() => window.__shotref.line.info().ways.map(w => w.v)); ok(Math.abs(v[0] / v[1] - 2) < 0.12, 'half the speed: ' + v); const k1 = await lineKeys(p); ok(k1.at(-1).t === k0.at(-1).t && k1.length === 4, 'the same length');
+  const [sx, sy] = await lineAt(p, k1[2].p); await p.mouse.move(sx, sy); await p.mouse.down(); await p.mouse.up(); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.line.sel()) === 2 && await p.isVisible('#lineCard img'), 'a click on a stop opens its card');
+  await p.click('#lineCard [aria-label="Wait longer"]'); await p.click('#lineCard [aria-label="Wait longer"]'); await settle(p, 250); const q = await p.evaluate(() => { const S = window.__shotref, s = S.line.info().stops[2]; return { s, T: S.T, n: S.line.info().stops.length, dur: S.state.settings.duration, out: document.querySelector('#lineCard output').textContent, a: S.evalCam(s.t + 0.2).p, b: S.evalCam(s.t + 0.8).p }; });
+  ok(Math.abs(q.s.wait - 1) < 1e-6 && q.out === '1.0 s' && q.n === 4 && Math.abs(q.T - q.s.t) < 0.03 && q.dur === dur, 'it waits a second at the stop: ' + JSON.stringify(q)); ok(dist(q.a, q.b) < 1e-6, 'and stands still'); await p.click('#lineBar button:has-text("Same speed")'); await settle(p, 200);
+  const e = await p.evaluate(() => window.__shotref.line.info()).then(i => i.ways.map(w => w.sp)); ok(e.every(x => x === 1), 'Same speed: ' + e); await p.click('#lineBar button:has-text("Done")'); await settle(p, 200); ok(!(await p.isVisible('#lineBar')) && !(await p.isVisible('#lineCard')), 'Done closes it'); noErrors(p);
+}, { serial: true });
+check('camera path tool: pull the line (its word too), raise a stop, aim it, delete it', async ({ open }) => {
+  const p = await open(); await drawnLine(p); await p.evaluate(() => { const S = window.__shotref; S.line.finish(); S.state.camera.lookAtId = null; S.changed(true, true); }); await settle(p, 300);
+  const mid = await p.evaluate(() => { const S = window.__shotref, w = S.line.info().ways[1]; return S.evalCam((w.t0 + w.t1) / 2).p; }), [x, y] = await lineAt(p, mid), n = await p.evaluate(() => window.__shotref.history.length); await p.mouse.move(x, y, { steps: 3 }); await settle(p, 200); await p.mouse.down(); await p.mouse.move(x + 5, y + 40, { steps: 5 }); await p.mouse.up(); await settle(p, 250);
+  let k = await lineKeys(p); ok(k.length === 5 && await p.evaluate(() => window.__shotref.line.sel()) === 2 && k[2].p[2] > mid[2] + 0.3 && Math.abs(k[2].p[1] - mid[1]) < 0.02, 'the line bends at a new stop: ' + JSON.stringify(k.map(q => q.p))); ok(await p.evaluate(() => window.__shotref.history.length) === n + 1, 'one undo step');
+  const v = await p.evaluate(() => window.__shotref.line.info().ways.map(w => w.v)); ok(Math.max(...v) / Math.min(...v) < 1.06, 'still one speed: ' + v);
+  const lift = await p.evaluate(() => window.__shotref.line.lift());
+  ok(lift && lift.on, 'the height arrow shows'); { const [lx, ly] = await lineAt(p, lift.at); await p.mouse.move(lx, ly); await p.mouse.down(); await p.mouse.move(lx, ly - 60, { steps: 5 }); await p.mouse.up(); await settle(p, 200); const u = await lineKeys(p); ok(u[2].p[1] > k[2].p[1] + 0.2 && Math.abs(u[2].p[0] - k[2].p[0]) < 1e-3 && u[1].p[1] === k[1].p[1], 'only this stop goes up: ' + u.map(q => q.p[1])); k = u; }
+  const [ax, ay] = await lineAt(p, k[2].tg); await p.mouse.move(ax, ay); await p.mouse.down(); await p.mouse.move(ax + 60, ay + 10, { steps: 5 }); await p.mouse.up(); await settle(p, 200); const a = await lineKeys(p); ok(dist(a[2].tg, k[2].tg) > 0.2 && dist(a[1].tg, k[1].tg) < 1e-6 && dist(a[2].p, k[2].p) < 1e-6, 'only its aim moved: ' + JSON.stringify(a.map(q => q.tg)));
+  await p.keyboard.press('Delete'); await settle(p, 200); const d = await lineKeys(p); ok(d.length === 4 && d.at(-1).t === a.at(-1).t, 'Delete takes the stop, the path keeps its time'); noErrors(p);
+}, { serial: true });
+check('camera path tool: an older move plays exactly as before until a speed or a wait is used on it, bending included', async ({ open }) => {
+  const p = await open(); await settle(p, 200); await camSet(p, { keys: PATH3, base: PATH3[0] }); const at = () => p.evaluate(() => Array.from({ length: 25 }, (_, i) => window.__shotref.evalCam(i / 5).p)), a = await at(), t0 = (await lineKeys(p)).map(k => k.t);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.line.open(); }); await settle(p, 300); ok(canon(await at()) === canon(a), 'opening the tool changes nothing'); const [x, y] = await lineAt(p, PATH3[1].p); await dragMouse(p, [x, y], [x + 40, y + 20]); const b = await lineKeys(p);
+  ok(b.map(k => k.t).join() === t0.join() && b.every(k => k.sp === undefined), 'a pulled stop keeps its time: ' + JSON.stringify(b.map(k => [k.t, k.sp]))); await p.evaluate(() => window.__shotref.line.speed(0, 'fast')); const c = await lineKeys(p); ok(c.every(k => k.sp > 0) && c[1].t < t0[1] && Math.abs(c.at(-1).t - (5 - 1 / 24)) < 0.02, 'then it has speeds, and ends with the shot: ' + JSON.stringify(c.map(k => [k.t, k.sp]))); noErrors(p);
+}, { serial: true });
+check('camera path tool: Set end, a new length, the feel, a key pulled on the timeline and save and open all keep the speeds', async ({ open }) => {
+  const p = await open(); await drawnLine(p); await p.evaluate(() => { const S = window.__shotref; S.line.finish(); S.line.speed(0, 'fast'); S.line.speed(2, 'slow'); S.line.wait(1, 0.5); }); await settle(p, 200);
+  const sum = () => p.evaluate(() => { const S = window.__shotref, i = S.line.info(); return { sp: i.ways.map(w => w.sp), wait: i.stops.map(s => +s.wait.toFixed(2)), end: S.state.camera.keys.at(-1).t, fits: S.line.tab().fits, L: S.state.settings.duration }; });
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; S.setT(c.keys.at(-1).t); S.writeCam({ p: [7, 1.6, -4] }, true); }); let q = await sum(); ok(q.sp.join() === '2,1,0.5' && q.fits && q.wait[1] === 0.5, 'the end moved away: ' + JSON.stringify(q)); ok(Math.abs(await p.evaluate(() => window.__shotref.T) - q.end) < 1e-6, 'the playhead is at the end still');
+  await p.evaluate(() => window.__shotref.line.length(10)); q = await sum(); ok(q.sp.join() === '2,1,0.5' && q.fits && Math.abs(q.end - (10 - 1 / 30)) < 0.02 && Math.abs(q.wait[1] - 1) < 0.05, 'twice as long: ' + JSON.stringify(q)); await p.evaluate(() => { const S = window.__shotref; S.state.camera.feel = 'strong'; S.changed(true, true); }); q = await sum(); ok(q.sp.join() === '2,1,0.5' && q.fits, 'another feel: ' + JSON.stringify(q));
+  const was = canon(await lineKeys(p)), text = JSON.stringify({ app: 'ShotRef', version: 2, state: await p.evaluate(() => window.__shotref.state), assets: {} }); await openFile(p, 'line.shotref', text); ok(canon(await lineKeys(p)) === was, 'the file keeps them');
+  await settle(p, 200); await p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys; k[1].t += 1; k[2].t += 1; S.changed(true, true); }); q = await sum(); ok(q.sp[0] < 1.7 && q.sp[2] === 0.5, 'a key pulled later is a slower stretch: ' + JSON.stringify(q)); noErrors(p);
+}, { serial: true });
+check('camera path tool: older builds and odd files: a bad speed is dropped, a good one kept; Still mode and selecting something else close the bar', async ({ open }) => {
+  const N = await import('../src/project.js'), base = { camera: { base: { p: [0, 1, 5], tg: [0, 1, 0], f: 35, roll: 0, fd: 5 }, keys: [] }, settings: { fps: 30, duration: 5, aspect: '16:9' }, objects: [] }; ok(typeof N.normalizeProject === 'function', 'the loader');
+  const f = { app: 'ShotRef', version: 2, assets: {}, state: { ...base, camera: { ...base.camera, keys: [{ ...KEY(0, [0, 1, 5], [0, 1, 0]), sp: 'x', ah: 3 }, { ...KEY(2, [1, 1, 5], [0, 1, 0]), sp: 900 }, { ...KEY(4, [2, 1, 5], [0, 1, 0]), sp: 0.5, ah: true }] } } }, c = (await openFixed(N, f, base)).camera.keys;
+  ok(!('sp' in c[0]) && !('ah' in c[0]) && c[1].sp === 20 && c[2].sp === 0.5 && c[2].ah === true, JSON.stringify(c));
+  const p = await open(); await drawnLine(p); await p.keyboard.press('Enter'); await settle(p, 200); ok(await p.isVisible('#lineBar'), 'open'); await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 200); ok(!(await p.isVisible('#lineBar')) && !(await p.evaluate(() => window.__shotref.line.on())), 'something else is selected');
+  await p.evaluate(() => window.__shotref.line.open()); await settle(p, 200); ok(await p.isVisible('#lineBar'), 'open again'); await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 250); ok(!(await p.isVisible('#lineBar')) && !(await p.isVisible('.pstop')), 'not in Still mode'); noErrors(p);
+}, { serial: true });
+check('camera path tool: older moves play as in 1.18.0, the release before the tool (numbers taken from that build)', async ({ open }) => {
+  const p = await open(), K = (t, q, tg) => ({ t, p: q, tg, f: 35, roll: 0, fd: 4 }), keys = [K(0, [-4, 1.6, 4], [0, 1, 0]), K(1, [0, 1.8, 6], [0.5, 1, 0]), K(3.5, [4, 1.2, 3], [1, 1.2, 0]), K(4.5, [4, 2.5, -1], [0, 1, 1])];
+  const want = { gentle: [[-3.1888, 1.6473, 4.4475, 0.1014, 0.9983, 0], [2.0354, 1.4808, 5.27, 0.8273, 1.0961, -0.0729], [4.0168, 2.3146, -0.45, 0.1428, 1.029, 0.8593]], constant: [[-2.2354, 1.7102, 5.0194, 0.2206, 0.9945, 0], [2.1204, 1.4601, 5.2122, 0.8425, 1.1018, -0.0774], [4.072, 2.0407, 0.326, 0.354, 1.0726, 0.655]], strong: [[-3.8886, 1.6057, 4.0568, 0.0139, 1, 0], [1.9057, 1.5117, 5.3529, 0.804, 1.0877, -0.0658], [4.0002, 2.4842, -0.9516, 0.0122, 1.0024, 0.9879]] };
+  for (const feel of Object.keys(want)) { await camSet(p, { keys, feel, lookAtId: null }); const got = await p.evaluate(() => [0.4, 2.1, 4.2].map(t => { const e = window.__shotref.evalCam(t); return [...e.p, ...e.tg]; })); ok(got.every((q, i) => dist(q, want[feel][i]) < 5e-4), feel + ': ' + JSON.stringify(got)); }
+});
+check('camera path maths: a key nudged by one frame is where the camera stops now; an aim that looks ahead follows the line between the stops', async () => {
+  const C = await lineCheck(), o = { fps: 30, end: 0.6 }, a = C.retime(lineStops(), 0, 6, o), t0 = a[1].t; a[1] = { ...a[1], t: t0 + 1 / 30 }; const n = C.pathTable(a, o); ok(!n.fits && dist(C.poseAt(n, t0 + 1 / 30).p, LP[1]) < 1e-6, 'at the key: ' + dist(C.poseAt(n, t0 + 1 / 30).p, LP[1]));
+  const zig = [[0, 1.6, 0], [4, 1.6, 1], [0.5, 1.6, 2.5], [5, 1.6, 4]].map(q => ({ k: { t: 0, p: q, tg: [q[0], q[1], q[2] - 4], f: 35, roll: 0, fd: 4, ah: true }, sp: 1, wait: 0 })), t = C.pathTable(C.retime(C.lookAhead(zig), 0, 8, o), o); let worst = 0;
+  for (let i = 8; i < 232; i++) { const x = i / 30, p0 = C.poseAt(t, x - 0.01).p, p1 = C.poseAt(t, x + 0.01).p, q = C.poseAt(t, x), v = p1.map((c, j) => c - p0[j]), g = q.tg.map((c, j) => c - q.p[j]); worst = Math.max(worst, Math.acos(Math.min(1, v.reduce((s, c, j) => s + c * g[j], 0) / Math.hypot(...v) / Math.hypot(...g))) * 57.3); }
+  ok(worst < 6, 'never more than a little off the way it goes: ' + worst + ' degrees');
+});
+check('camera path tool: a line half drawn belongs to its shot; another frame rate and a shorter shot keep the path inside the shot', async ({ open }) => {
+  const p = await open(); await drawnLine(p); await p.keyboard.press('Enter'); await settle(p, 200); await p.evaluate(() => { const S = window.__shotref; S.line.speed(1, 'slow'); S.setFps(60); S.setFps(24); }); await settle(p, 200);
+  const at = () => p.evaluate(() => { const S = window.__shotref; return { end: S.state.camera.keys.at(-1).t, last: S.state.settings.duration - 1 / S.state.settings.fps, sp: S.line.info().ways.map(w => w.sp).join(), fits: S.line.tab().fits, n: S.state.camera.keys.length }; }); let q = await at(); ok(q.end <= q.last + 1e-6 && q.sp === '1,0.5,1' && q.fits, '24 fps: ' + JSON.stringify(q));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 3; S.changed(true, true); }); await settle(p, 200); q = await at(); ok(Math.abs(q.end - q.last) < 1e-6 && q.sp === '1,0.5,1' && q.fits && q.n === 4, 'the length set as the assistant does it: ' + JSON.stringify(q));
+  await p.evaluate(() => window.__shotref.line.start()); const h = await p.evaluate(() => window.__shotref.evalCam(0).p[1]); for (const g of [[-3, 5], [3, 5]]) { const [x, y] = await lineAt(p, [g[0], h, g[1]]); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); } ok(await p.evaluate(() => window.__shotref.line.drawing()) === 2, 'two stops drawn');
+  await p.click('text=New shot'); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; S.line.finish(); return { n: (S.state.shots || []).length, d: S.line.drawing(), keys: S.state.camera.keys.length }; }); ok(r.n === 2 && r.d === null && r.keys !== 2, 'the new shot does not get it: ' + JSON.stringify(r)); noErrors(p);
+}, { serial: true });
+check('camera path tool: the line is pulled over a prop behind it; a stop never lands on another; 14 stops at most; Space presses a button reached with Tab', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type !== 'person'); o.base.p = [0.8, 0, 3]; o.base.s = [6, 0.2, 6]; S.changed(true, true); }); await drawnLine(p); await p.keyboard.press('Enter'); await settle(p, 200);
+  const mid = await p.evaluate(() => { const S = window.__shotref, w = S.line.info().ways[1]; S.line.close(); S.select('camera'); return S.evalCam(w.t0 + (w.t1 - w.t0) * 0.3).p; }), [x, y] = await lineAt(p, mid); await dragMouse(p, [x, y], [x + 4, y + 30]); await settle(p, 200); ok((await lineKeys(p)).length === 5 && await p.evaluate(() => window.__shotref.line.on()), 'the line, not the prop');
+  await camSet(p, { keys: PATH3, base: PATH3[0] }); const a = canon(await lineKeys(p)); ok(await p.evaluate(() => window.__shotref.line.add(2.505)) === -1 && canon(await lineKeys(p)) === a, 'no room, and nothing is written over');
+  await p.evaluate(() => window.__shotref.line.start()); const h = await p.evaluate(() => window.__shotref.evalCam(0).p[1]); for (let i = 0; i < 16; i++) { const [u, v] = await lineAt(p, [-4 + i * 0.5, h, 4 + (i % 2) * 0.6]); await p.mouse.move(u, v); await p.mouse.down(); await p.mouse.up(); } ok(await p.evaluate(() => window.__shotref.line.drawing()) === 14, 'fourteen');
+  await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.line.open()); await settle(p, 200); await p.focus('#lineBar button'); await p.keyboard.press('Tab'); await p.keyboard.press('Shift+Tab'); await p.keyboard.press(' '); await settle(p, 150); ok(await p.evaluate(() => window.__shotref.line.drawing()) === 0, 'Space pressed Draw path'); noErrors(p);
+}, { serial: true });
+const openFixed = async (N, f, d) => { const r = N.normalizeProject(f, d); return r.state || r; };
+
+check('camera path tool: the numbers stay on the line, and under the mouse, when the camera travels with something that moves', async ({ open }) => {
+  const page = await open();
+  for (const mode of ['follow', 'mount']) for (const paced of [false, true]) {
+    await page.evaluate(([mode, paced]) => {
+      const S = window.__shotref, c = S.state.camera, o = S.state.objects.find(x => x.type === 'person'), at = p => ({ ...JSON.parse(JSON.stringify(o.base)), p });
+      o.keys = [{ t: 0, ...at([2, 0, 0]) }, { t: 1.2, ...at([1.5, 0, 0]) }, { t: 4.9, ...at([-4, 0, 0]) }];
+      const K = (t, p) => ({ t, p, tg: [0, 1, 0], f: 35, roll: 0, fd: 4, ...(paced ? { sp: 1 } : {}) });
+      c.feel = 'strong'; c.keys = [K(0, [-3, 1.6, 1]), K(1.5, [-1, 1.6, 3]), K(3, [1, 1.6, 2]), K(4.9, [3, 1.6, 1])];
+      c.lookAtId = mode === 'follow' ? o.id : null; c.follow = mode === 'follow'; c.mount = mode === 'mount' ? o.id : null;
+      S.setView('editor'); S.changed(true, true); S.select('camera'); S.line.open();
+    }, [mode, paced]);
+    /* px between the middle of each number and the camera itself, at the time the camera is at that stop */
+    const read = () => page.evaluate(() => {
+      const S = window.__shotref, st = S.line.info().stops;
+      return [...document.querySelectorAll('.pstop')].map((e, i) => {
+        if (e.style.display === 'none' || !st[i]) return null;
+        const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, q = S.project(...S.evalCam(st[i].t).p);
+        return { x, y, gap: Math.hypot(q[0] - x, q[1] - y) };
+      });
+    });
+    const name = mode + (paced ? ', with speeds' : ', older move'), online = (r, when) => { const on = r.filter(Boolean); ok(on.length >= 3, name + ': numbers on screen ' + when + ': ' + on.length); on.forEach(q => ok(q.gap < 2, name + ': a number is ' + q.gap.toFixed(1) + ' px off the line ' + when)); };
+    let r = await read(); for (let i = 0, was = ''; i < 40; i++) { await page.waitForTimeout(120); r = await read(); const now = r.map(q => q && Math.round(q.x) + ',' + Math.round(q.y)).join(' '); if (i > 3 && now === was) break; was = now; } /* the view glides to its place first */
+    online(r, 'at first');
+    const a = r[1]; ok(a, name + ': stop 2 is on screen');
+    await page.mouse.move(a.x, a.y); await page.mouse.down();
+    for (let i = 1; i <= 5; i++) { await page.mouse.move(a.x + i * 8, a.y + i * 8); await page.waitForTimeout(40); }
+    r = await read(); online(r, 'while dragging');
+    ok(r[1] && Math.hypot(r[1].x - a.x - 40, r[1].y - a.y - 40) < 3, name + ': stop 2 left the mouse');
+    const off = await page.evaluate(() => { const S = window.__shotref; return Math.abs(S.T - S.line.info().stops[1].t); });
+    ok(off < 0.03, name + ': the playhead is ' + off + ' s from the stop in hand');
+    await page.mouse.up(); await page.waitForTimeout(150); online(await read(), 'after letting go');
+  }
 });

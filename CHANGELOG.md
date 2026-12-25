@@ -2,6 +2,14 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased
+
+### Draw and shape the camera's path (2026-12-25)
+- Draw path: click stops on the floor or draw the line in one go, in the editor or top view. The camera looks at a person, straight ahead or where it looks now.
+- Pull the line anywhere to bend it. Click a stop to see its picture, raise it, aim it or make the camera wait there.
+- Slow, Normal and Fast for each stretch, with the line coloured by speed. The shot keeps its length.
+- Older moves play as before until a speed or a wait is used on them.
+
 ## 1.18.0 (2026-12-25)
 
 What's new: Rain, snow and wind; A cat, a dog and a horse; Real look; Check my shot; Easier moving around; General performance and stability improvements.

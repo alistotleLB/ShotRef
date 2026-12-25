@@ -73,15 +73,23 @@ Press `C` for camera view.
 - Or pick a **Shot size**: Wide, Medium, Close-up and so on.
 - To frame a person, select them and press **Frame with camera…** in their panel. It opens the camera's Shot tab with that person picked.
 
-**Make the move.** The **Camera moves** section has three ways, pick any:
+**Make the move.** There are four ways, pick any:
 
 1. **Set start, then Set end.** Frame the first moment and press **Set start**. Frame the last and press **Set end**. ShotRef moves the camera between them.
 2. **One-click moves.** Dolly in, Dolly out, Orbit left and right, Truck left and right, Crane up and down, Pan, Tilt, Zoom in, Dolly zoom, Arc and push, Drone rise, Reveal. **Strength** makes the move bigger or smaller.
 3. **Record a move.** Press **Record** and fly the camera live. ShotRef keeps what you did.
+4. **Draw path.** In the editor or top view, press **Draw path**. Click the floor to place stops, then **Finish path**; or hold the mouse and draw the whole line in one go. **Look at** says what the camera faces.
 
 **Clear move** removes the camera's move and keeps it where it is now.
 
-Press **Play the move** or `Space` to watch it. Drag the points on the camera path to reshape it. Right-click the path to add a point. A path starts at the green dot and ends at the red arrow.
+Press **Play the move** or `Space` to watch it. A path starts at the green stop and ends at the red one.
+
+**Shape and time the path.** Click the path in the editor or top view, or press **Edit path**.
+- **Bend it:** drag a stop, or pull the line anywhere. A new stop appears where you pull.
+- **Height, aim and wait:** click a stop. Pull its arrow to raise the camera there, drag the small dot to aim it, and press **+** beside **Wait here** to hold the camera.
+- **Speed:** point at the line, click the word on it and pick **Slow**, **Normal** or **Fast**. The colour of the line shows the speed: blue is slow, yellow is fast. **Same speed** makes it even again.
+- The shot keeps its length: when one part gets slower or waits, the rest gets a little faster.
+- Press **Done** when you are finished.
 
 While the shot plays, the editor view follows the camera so it stays in sight (it backs away, catches up and rises over walls). The mouse wheel zooms towards whatever is under the pointer.
 

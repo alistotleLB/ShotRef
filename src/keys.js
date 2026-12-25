@@ -109,7 +109,7 @@ export function pathCubics(keys, mode) {
 const cubAt = (c, u) => [0, 1, 2].map(j => ((c.A[j] * u + c.B[j]) * u + c.C[j]) * u + c.D[j]);
 const cubSpeed = (c, u) => Math.hypot(...[0, 1, 2].map(j => (3 * c.A[j] * u + 2 * c.B[j]) * u + c.C[j])); /* |dp/du| */
 /* arc length along each segment: nodes every 1/M of u with the length so far (S) and |dp/du| (V), 3-point Gauss per cell */
-function arcTable(c) {
+export function arcTable(c) {
   const M = Math.max(8, Math.min(400, Math.ceil(c.h * PACE_CELLS))), S = new Float64Array(M + 1), V = new Float64Array(M + 1), du = 1 / M;
   const g = [0.5 - Math.sqrt(0.15), 0.5, 0.5 + Math.sqrt(0.15)], w = [5 / 18, 8 / 18, 5 / 18];
   V[0] = cubSpeed(c, 0);
@@ -163,7 +163,7 @@ export function paceTable(keys, mode, tol = 0) {
   return { keys: keys.map(k => ({ t: k.t, p: arr(k.p).slice() })), tau: segs.map(c => c.s0).concat([tau[n - 1]]), segs };
 }
 /* the distance along segment c at time tau into it */
-function paceDist(c, tau) {
+export function paceDist(c, tau) {
   let s = c.c * tau;
   if (c.e0 > 0) s += (c.v0 - c.c) * c.e0 * easeInt(Math.min(tau / c.e0, 1));
   if (c.e1 > 0) s += (c.v1 - c.c) * c.e1 * (0.5 - easeInt(Math.min(Math.max(c.d - tau, 0) / c.e1, 1)));
@@ -177,7 +177,11 @@ export function pacePoint(tab, t) {
   const T = tab.tau; let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t >= T[m]) lo = m; else hi = m; }
   const c = tab.segs[lo], tau = t - c.s0;
   if (!c.L) { const x = c.d > 0 ? Math.min(Math.max(tau / c.d, 0), 1) : 1; return cubAt(c, x * x * (3 - 2 * x)); } /* a hold (or under a millimetre) */
-  const s = paceDist(c, tau), S = c.S, V = c.V, M = c.M, du = 1 / M;
+  return arcAt(c, paceDist(c, tau));
+}
+/* the point s metres along segment c (a curve with its arc table) */
+export function arcAt(c, s) {
+  const S = c.S, V = c.V, M = c.M, du = 1 / M;
   let a = 0, b = M; while (b - a > 1) { const m = (a + b) >> 1; if (S[m] <= s) a = m; else b = m; }
   /* within the cell the length is a cubic in u (its two ends and their slopes): solve it for s, Newton kept inside the cell */
   const s0 = S[a], s1 = S[a + 1], d0 = V[a] * du, d1 = V[a + 1] * du;

@@ -519,6 +519,35 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #selBar svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #selBar .sb-sep{width:1px;background:rgba(255,255,255,.12);margin:3px 2px}
 #modeBar{bottom:46px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:8px;pointer-events:auto;z-index:5;width:max-content;background:rgba(20,22,26,.94);border:1px solid var(--acc);border-radius:10px;padding:7px 8px 7px 14px;box-shadow:0 8px 30px rgba(0,0,0,.45);max-width:92%}
+/* the camera path tool (lineTick in main.js). The three colours are LINE_COLOURS there */
+#lineMarks{inset:0;overflow:hidden}
+#lineMarks button{position:absolute;left:0;top:0;will-change:transform}
+.pstop{width:22px;height:22px;padding:0;border-radius:50%;border:0;background:#f4f5f7;color:#17181b;font-size:12px;font-weight:700;line-height:22px;text-align:center;box-shadow:0 0 0 2px rgba(11,12,15,.65);pointer-events:none;transition:none}
+.pstop.first{background:#4cd964}.pstop.last{background:#ff5d5d}
+.pstop.sel{background:var(--acc);box-shadow:0 0 0 2px #fff,0 0 0 4px rgba(11,12,15,.65);z-index:1}
+.pstop.waits::after{content:"";position:absolute;right:-7px;top:-6px;width:12px;height:12px;border-radius:50%;background:linear-gradient(#17181b,#17181b) 4px 3px/1.5px 6px no-repeat,linear-gradient(#17181b,#17181b) 6.5px 3px/1.5px 6px no-repeat,#f4f5f7;box-shadow:0 0 0 1.5px rgba(11,12,15,.65)}
+.pway{display:flex;align-items:center;gap:6px;height:24px;padding:0 7px 0 8px;border-radius:12px;background:rgba(20,22,26,.94);border:1px solid var(--line2);color:var(--ink);font-size:12px;pointer-events:auto}
+.pway:hover{background:var(--panel2)}
+.pway i{width:8px;height:8px;border-radius:50%;background:#22b8b0}.pway.slow i{background:#2b62e0}.pway.fast i{background:#fff2a8}
+.pway b{display:flex}.pway svg{width:10px;height:10px;fill:none;stroke:var(--mute);stroke-width:1.6}
+.pway.quiet:not(:focus-visible){opacity:0;pointer-events:none}.pway.off{opacity:0;pointer-events:none}
+#lineCard{display:none;width:192px;padding:6px;background:rgba(20,22,26,.96);border:1px solid var(--line2);border-radius:10px;box-shadow:0 8px 26px rgba(0,0,0,.45);pointer-events:auto;z-index:4}
+#lineCard .stem{position:absolute;height:1.5px;background:#fff;opacity:.6;transform-origin:0 50%;pointer-events:none;z-index:-1}
+#lineCard .pic{display:block;width:100%;padding:0;border:0;border-radius:6px;overflow:hidden;background:none}
+#lineCard img{display:block;width:100%;max-height:150px;object-fit:contain}
+#lineCard .ttl{display:flex;align-items:center;padding:6px 0 0 4px;font-size:13px;white-space:pre}
+#lineCard .ttl span{color:var(--ink2);font-size:12px;flex:1}
+#lineCard .bin{padding:4px;display:flex}#lineCard .bin svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#lineCard .wait{display:flex;align-items:center;gap:4px;padding:4px 0 0 4px;font-size:13px}
+#lineCard .wait span{flex:1}#lineCard .wait button{width:26px;height:26px;padding:0;font-size:15px;line-height:1}#lineCard .wait output{min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
+#lineBar{display:none;bottom:12px;transform:translateX(-50%);width:max-content;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;padding:7px;background:var(--panel);border:1px solid var(--line2);border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.45);pointer-events:auto;z-index:5;font-size:13px}
+#lineBar .sep{width:1px;height:20px;background:var(--line2);margin:0 2px}
+#lineBar button{padding:7px 12px}#lineBar .primary{display:flex;align-items:center;gap:7px}
+#lineBar .ico{display:flex}#lineBar .ico svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+#lineBar .scale{display:flex;align-items:center;gap:8px;color:var(--ink2);padding:0 4px}
+#lineBar .scale i{width:96px;height:6px;border-radius:3px;background:linear-gradient(90deg,#2b62e0,#22b8b0,#fff2a8)}
+#lineBar.tight{gap:4px}#lineBar.tight .sep{display:none}#lineBar.tight button{padding:7px 9px}#lineBar.tight .scale{gap:6px}#lineBar.tight .scale i{width:40px}#lineBar.tight select{max-width:112px}#lineBar.tight .say{padding-right:8px}#lineBar .say:empty{display:none}
+#lineBar .say{padding-left:6px;color:var(--ink)}#lineBar label{display:flex;align-items:center;gap:6px;color:var(--ink2)}#lineBar select{max-width:170px;color:var(--ink)}
 #modeBar span{color:#ffe3c6;font-size:13px;flex:1 1 auto;white-space:normal}
 #modeBar button{padding:4px 10px;flex:none}
 #countdown{left:0;right:0;top:40%;text-align:center;font:700 120px/1 system-ui,sans-serif;color:rgba(255,255,255,.9);text-shadow:0 4px 30px rgba(0,0,0,.6)}
@@ -1218,6 +1247,9 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div id="selBar" class="ov" role="toolbar" aria-label="Selection tools"></div>
     <div id="boxSel" class="ov"></div>
     <div id="labels" class="ov"></div>
+    <div id="lineMarks" class="ov"></div>
+    <div id="lineCard" class="ov" role="group" aria-label="The selected stop"></div>
+    <div id="lineBar" class="ov" role="toolbar" aria-label="Camera path"></div>
     <div id="modeBar" class="ov"></div>
     <div id="countdown" class="ov"></div>
     <div id="pipFrame" class="ov"><img class="plateImg" alt=""><span>CAMERA</span><i id="pipGrip" data-tip="Drag to resize. Double-click for the usual size"></i></div>
@@ -1392,7 +1424,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div>Middle-drag</div><div>Turn the build view, even when the pointer is on a person or a thing (Shift: slide it). In the top view it slides, in the camera view it moves the camera in or out.</div>
     <div>Right-drag</div><div>Slide the view. In the camera view it moves the camera sideways, up or down.</div>
     <div>Middle-click</div><div>Focus the lens on what you clicked (turns depth of field on). Middle-click something else later to pull focus. No middle button: right-click it, then Pull focus here.</div>
-    <div>Yellow path</div><div>Drag a camera point to reshape the move (Alt: up and down). Right-click the path to add a point, a point to delete it. Shows in the editor and top view.</div>
+    <div>Camera path</div><div>Click it to work on it. Drag a stop or the line itself to reshape the move, click a word on the line to go slow or fast there, click a stop to raise it, aim it or make the camera wait. Right-click for more. Shows in the editor and top view.</div>
     <div>Yellow sun</div><div>Drag it to turn the light and the shadows. Right-click it for Front, Side or Backlight, or use the <b>Sun</b> row in the Items list.</div>
     <div>Shift-click · Shift-drag</div><div>Add or remove one thing in the selection · draw a box on empty space to select what is inside. <span class="kbd">Ctrl A</span> selects everything. In the camera view, Shift-drag an item to move it.</div>
     <div>Alt-drag</div><div>Copy what you drag: the copy follows the pointer and the original stays put.</div>
