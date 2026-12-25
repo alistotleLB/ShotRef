@@ -72,6 +72,14 @@ const want = n => !ONLY || ONLY.split(',').includes(n);
       await page.locator('#askOpts .opt').filter({ hasText: /^Street lamp 1/ }).first().click(); await sleep(1300);
       await snap(page, '09-say-what-happens');
     }
+    if (want('10')) { /* a drawn camera path with its row of stop pictures, slow past the table */
+      await S(() => window.__shotref.loadStarter('cafe')); await sleep(800); await S(() => window.__shotref.setView('editor')); await page.locator('button:visible', { hasText: /^8 s$/ }).first().click(); await sleep(400);
+      await S(() => { const S = window.__shotref, s = S.state, P = [[-4.4, 1.8, 2.6], [-1.1, 1.4, 2.8], [1.1, 1.35, 2.8], [4, 1.9, 2.2]], who = s.objects.filter(o => o.type === 'person'), m = i => who.reduce((a, o) => a + (o.base || o).p[i], 0) / who.length, c = [m(0), 0.95, m(2)];
+        const q = s.camera.base.p, l = Math.hypot(q[0] - c[0], q[2] - c[2]), f = [(q[0] - c[0]) / l, (q[2] - c[2]) / l]; /* f: the side the template looks from */
+        s.camera.lookAtId = null; s.camera.keys = P.map((p, i) => ({ t: i * (8 - 1 / s.settings.fps) / 3, p: [c[0] + p[0] * f[1] + p[2] * f[0], p[1], c[2] - p[0] * f[0] + p[2] * f[1]], tg: c, f: 35, roll: 0, fd: 4, sp: 1 })); S.changed(true, true); S.select('camera'); S.line.open(); S.line.way(1, 4); });
+      await sleep(600); if (!await page.locator('#stopRow:not([hidden])').count()) await page.click('#lineBar .stops');
+      await page.mouse.move(5, 5); await sleep(4500); await snap(page, '10-draw-the-camera-path');
+    }
     if (want('07') || want('08')) {
       await S(() => window.__shotref.loadStarter('empty')); await sleep(600);
       await page.click('#stepSeg button[data-step="build"]').catch(() => {});

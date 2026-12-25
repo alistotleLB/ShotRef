@@ -8,7 +8,7 @@
 
 <p align="center">
   A simple 3D tool for blocking scenes and camera moves, then exporting reference clips and frames for AI video models like Kling, Runway, Veo and Higgsfield.<br>
-  No 3D skills needed. Free. Works offline. New: click what should happen, watch it acted out, and keep it if you like it.
+  No 3D skills needed. Free. Works offline. New: draw the camera's path and set its speed, even bullet time.
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.18.0.exe">⬇ Download ShotRef for Windows</a>
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.19.0.exe">⬇ Download ShotRef for Windows</a>
 </h3>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 **How to install it**
 
-1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.18.0.exe`.
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.19.0.exe`.
 2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
 3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
 4. ShotRef opens on **Start a shot**. Pick a template and you're working.
@@ -69,7 +69,20 @@ ShotRef is for that. Put simple mannequins and props on a floor, set where the c
 
 It was made by a TV producer and videographer, for people who think in shots, not in meshes. The words in the app are the ones on set: dolly, truck, crane, rack focus, mark.
 
-## New: what do you want to do?
+## New: draw the camera's path
+
+Press **Draw path**, click a few stops on the floor, and the camera flies along them. Then shape the move the way you would explain it to an operator: "come in fast, creep past them, then speed away".
+
+<p align="center">
+  <img src="docs/img/10-draw-the-camera-path.png" alt="A camera path curves around two people at a café table. The line is coloured by speed, and a row of pictures below shows what the camera sees at each stop, with the seconds between them">
+</p>
+<p align="center"><sub>Every stop has its own picture. Here the camera creeps past the table for 4 seconds.</sub></p>
+
+- **Bend it.** Pull the line anywhere. Raise a stop, aim it, or make the camera wait there.
+- **Set the speed.** Slow, Normal or Fast between two stops, or the exact seconds. The shot keeps its length.
+- **See it before you export.** A picture of every stop shows what the camera sees on the way.
+
+## What do you want to do?
 
 You don't have to look for the right button. The box under the picture asks what should happen, and you answer by clicking: **Man 1**, **Walk**, **to the street lamp**. ShotRef acts it out right away, so you see it before anything changes. Press **Do it** to keep it, or **Cancel**.
 
@@ -109,7 +122,7 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 
 - **Let the AI set it up.** Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#the-ai-assistant).
 - **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
-- **Say what should happen.** Click it together in the box under the picture and watch it before you keep it. See [What do you want to do?](#new-what-do-you-want-to-do)
+- **Say what should happen.** Click it together in the box under the picture and watch it before you keep it. See [What do you want to do?](#what-do-you-want-to-do)
 - **Start from a template.** 11 finished shots, such as Walk to camera, Orbit, Conversation, Car drive and Product, plus simple sets and an empty stage. Swap the person, the car or the light and export.
 - **Keep your own templates.** Save any project as a template and start from it again.
 - **Video or stills.** Make a moving shot, or switch to **Still** and keep a film strip of still setups, each with its own prompt.
@@ -117,7 +130,7 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 - **Find a model** (Windows app). Search thousands of free 3D models and drag one into your scene, at a real-world size: simple ones from Poly Pizza, detailed ones from Sketchfab (with your own free Sketchfab account).
 - **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
 - **Add a cat, a dog or a horse.** They stand, sit, walk and run. Give one a path, and its legs follow.
-- **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points. Mount the camera at a person's eyes or on a car's dashboard.
+- **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Or [draw the path](#new-draw-the-cameras-path) on the floor, bend it, and set its speed from stop to stop. Mount the camera at a person's eyes or on a car's dashboard.
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
 - **A camera that feels real.** Natural motion gives the float and weight of a real rig, Operator lag lets the aim trail a moving subject, and video exports can have motion blur.
 - **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night. Clouds from clear to stormy.
@@ -171,7 +184,7 @@ Your scenes, photos and models stay on your computer. ShotRef goes online for th
 2. **Block it.** Drag people and props across the floor. Drag the orange ring to turn them. Press `T` for a top-down floor plan.
 3. **Move people.** Select a person and click what they should do in the box under the picture. Or press **Draw walk path** and click points on the floor. Drag them onto a chair to sit them down.
 4. **Frame the shot.** Press `C` for camera view. Drag to orbit, scroll to dolly, `W A S D Q E` to fly.
-5. **Make the move.** Press **Set start**, reframe, then **Set end**. Or pick a one-click move such as **Orbit right** or **Dolly in**.
+5. **Make the move.** Press **Set start**, reframe, then **Set end**. Or pick a one-click move such as **Orbit right** or **Dolly in**, or press **Draw path** and click the camera's stops on the floor.
 6. **Export.** Press `3`. Export the video (MP4), grab the frame pack, and copy the prompt.
 
 The full walkthrough, shortcuts and tips are in the **[user guide](docs/GUIDE.md)**.

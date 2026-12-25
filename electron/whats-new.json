@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.19.0",
+    "items": [
+      "Draw the camera’s path: click a few stops or draw the line in one go.",
+      "Shape it by hand: pull the line to bend it, and raise, aim or hold any stop.",
+      "See every stop: a row of pictures shows what the camera sees along the way.",
+      "Bullet time: choose the seconds between two stops, so the camera creeps past someone.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.18.0",
     "items": [
       "Rain, snow and wind: drag one strip, and the ground, cars and trees take the weather.",

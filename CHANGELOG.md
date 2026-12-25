@@ -2,7 +2,9 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased
+## 1.19.0 (2026-12-26)
+
+What's new: Draw the camera's path; Shape it by hand; See every stop; Bullet time; General performance and stability improvements.
 
 ### Draw and shape the camera's path (2026-12-25)
 - Draw path: click stops on the floor or draw the line in one go, in the editor or top view. The camera looks at a person, straight ahead or where it looks now.
