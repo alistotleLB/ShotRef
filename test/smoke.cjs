@@ -21967,7 +21967,7 @@ const askEsc = async p => { if (await p.isVisible('[data-role=ask-cancel]')) awa
 /* a sentence found by typing, picked with Enter */
 const askSearch = async (p, s) => { if (!(await p.isVisible('#askIn'))) await askEsc(p); await askType(p, s); await p.press('#askIn', 'Enter'); await settle(p, 250); };
 /* the time fields under the strip: askTime(p, 2) or, for a walk, askTime(p, 1, 3); one time for a seat they walk to is when they sit (the second field) */
-const askTime = async (p, ...t) => { const f = p.locator('#askFoot .num input'), set = async (i, v) => { await f.nth(i).fill(String(v)); await f.nth(i).press('Enter'); await settle(p, 250); }; if (t.length > 1) await set(1, t[1]); await set(t.length < 2 && await p.locator('#askFoot [aria-label^="Sits at"]').count() ? 1 : 0, t[0]); };
+const askTime = async (p, ...t) => { const f = p.locator('#askFoot .num input'), set = async (i, v) => { await f.nth(i).fill(String(v)); await f.nth(i).press('Enter'); await settle(p, 250); }; if (t.length > 1) await set(1, t[1]); await set(t.length < 2 && await p.locator('#askFoot [aria-label^="Sits at"], #askFoot [aria-label^="Gets "]').count() ? 1 : 0, t[0]); };
 const askLabels = p => p.$$eval('#askOpts .opt .cap, #askFoot .pre', l => l.filter(x => !x.closest('#askOpts[hidden]')).map(x => x.textContent));
 const askWords = p => p.$$eval('.wl', ls => ls.map(l => (l.className.replace('wl', '').replace(' on', '').trim() + ' ' + l.querySelector('.wt').textContent + ' ' + l.querySelector('.ws').textContent).trim()));
 
@@ -24734,7 +24734,7 @@ check('seats: two people never share one: later riders of a bus that becomes a c
 check('Words: another seat in the same car keeps the time, and what comes after', async ({ open }) => {
   const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 14; s.objects = [s.objects.find(o => o.id === 'w'), O('k', 'car', 'Car 1', 0, 0, { base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } })]; s.objects[0].base.p = [4, 0, 0]; }, 'w');
   await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 5); await askDoIt(p); await askPick(p, 'Get out'); await askTime(p, 10); await askDoIt(p); const acts = () => p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 'w').acts.filter(a => a.pose !== 'walk').map(a => a.pose + '@' + a.t.toFixed(1) + (a.at ? (a.at.seat[0] > 0 ? 'L' : 'R') : '')).join());
-  ok(await acts() === 'drive@5.0L,stand@10.0', 'she drives, then gets out: ' + await acts());
+  ok(await acts() === 'drive@5.0L,stand@10.0', 'she drives, then gets out: ' + await acts()); ok(await p.evaluate(() => !document.querySelector('#askFoot .seats')), 'no seats left behind');
   for (const [re, want, res] of [[/gets in Car 1/, /passenger seat/, 'sit@5.0R,stand@10.0'], [/sits on|sits in|Woman 1 sits/, /driver.s seat/, 'drive@5.0L,stand@10.0']]) { await p.locator('.wl', { hasText: re }).locator('.ed', { hasText: 'Car 1' }).first().click(); await settle(p, 250); await p.locator('#ctxMenu button', { hasText: want }).first().click(); await settle(p, 400); ok(await acts() === res, re + ': ' + await acts() + ' ' + await askWords(p)); }
   noErrors(p);
 });

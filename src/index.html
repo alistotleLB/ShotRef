@@ -848,7 +848,10 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askFoot{display:flex;align-items:center;gap:8px;margin-top:8px;min-height:34px}
 #askFoot .left{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 #askFoot button{height:34px;font-size:13px}
-#askFoot .seats{flex:none;display:flex;gap:6px;padding-right:8px;margin-right:2px;border-right:1px solid var(--line2)}
+#askFoot .seats{flex:none;display:flex;align-items:center;gap:6px;order:-3}
+#askFoot .seats .num{margin-right:2px}
+#askFoot .longer:has(~ .seats){order:-2;margin-left:auto}
+#askFoot .brk{flex-basis:100%;height:0;order:-1}
 #askFoot .primary{flex:none;padding:0 18px;font-size:15px;font-weight:600}
 #askFoot .ghost{flex:none;background:transparent;border-color:transparent;color:var(--ink)}
 #askFoot .ghost:hover{background:var(--card)}
