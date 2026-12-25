@@ -12095,6 +12095,7 @@ check('drive pose: deleting the car stands the driver up', async ({ open }) => {
   ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
   await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, car);
   await p.keyboard.press('Delete'); await settle(p, 500);
+  await p.waitForFunction(i => { const S = window.__shotref; return Math.abs(S.evalObj(S.state.objects.find(o => o.id === i), 0).p[1]) < 0.01; }, man, { timeout: 5000 }).catch(() => {}); /* the ground rule works on the next drawn frame, which can be late on a busy PC */
   const o = await objOf(p, man);
   ok(o && o.opts.pose === 'stand' && !o.opts.seated, 'the driver should stand up when the car goes: ' + JSON.stringify([o && o.opts.pose, o && o.opts.seated]));
   ok(Math.abs((await worldP(p, man, 0))[1]) < 0.01, 'the driver should stand on the floor: y ' + (await worldP(p, man, 0))[1]);

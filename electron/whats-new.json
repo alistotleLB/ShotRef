@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.18.0",
+    "items": [
+      "Rain, snow and wind: drag one strip, and the ground, cars and trees take the weather.",
+      "A cat, a dog and a horse: add one, give it a path, and its legs follow.",
+      "Real look: say who or what each figure really is, with a photo, and the prompt includes it.",
+      "Check my shot: see likely mistakes, with a picture of each, before you export.",
+      "Easier moving around: middle-drag turns the build view anywhere, and zooming is calmer.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.17.0",
     "items": [
       "A simpler Simple mode: fewer controls to read; the Advanced switch in the top bar shows the rest.",

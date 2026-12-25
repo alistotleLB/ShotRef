@@ -2,7 +2,9 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased
+## 1.18.0 (2026-12-25)
+
+What's new: Rain, snow and wind; A cat, a dog and a horse; Real look; Check my shot; Easier moving around; General performance and stability improvements.
 
 ### A cat, a dog and a horse that move (2026-12-25)
 - Three built-in animals in the Add panel, under Animals: smooth clay figures that stand, sit, walk and run. A horse lies down where the others sit, and gallops where they run.

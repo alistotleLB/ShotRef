@@ -18,7 +18,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.17.0.exe">⬇ Download ShotRef for Windows</a>
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.18.0.exe">⬇ Download ShotRef for Windows</a>
 </h3>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 **How to install it**
 
-1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.17.0.exe`.
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.18.0.exe`.
 2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
 3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
 4. ShotRef opens on **Start a shot**. Pick a template and you're working.
@@ -116,12 +116,15 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 - **Place people and props.** Men, women and children, tables, chairs, sofas, vehicles (sedan, convertible, coupe, SUV, van, bus, police car, truck), bicycles, scooters and motorbikes people can ride, roads of any length up to 400 m, traffic lights, street lamps, trees (leafy, pine, palm, bare), rocks, buildings, and basic shapes. People get in and out by the door. Make anything up to 20 times bigger or smaller, or type its exact size. Bring in your own `.glb` models and a location photo.
 - **Find a model** (Windows app). Search thousands of free 3D models and drag one into your scene, at a real-world size: simple ones from Poly Pizza, detailed ones from Sketchfab (with your own free Sketchfab account).
 - **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
+- **Add a cat, a dog or a horse.** They stand, sit, walk and run. Give one a path, and its legs follow.
 - **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Reshape the path by dragging its points. Mount the camera at a person's eyes or on a car's dashboard.
 - **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
 - **A camera that feels real.** Natural motion gives the float and weight of a real rig, Operator lag lets the aim trail a moving subject, and video exports can have motion blur.
 - **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night. Clouds from clear to stormy.
 - **Make it rain or snow.** Drag one strip from blizzard to dry to downpour, and set the wind. Drops stay out of cars and roofed places.
 - **Try versions.** Takes keep alternative versions of a scene. Shots hold several camera setups on the same scene.
+- **Say who they really are.** Fill in **Real look** with a few words and a photo for any person, vehicle or prop. The prompt includes it, and the photos are saved with your clip.
+- **Check your shot.** Before you export, ShotRef lists what looks like a mistake, with a picture of each and what to do about it.
 - **Export what the AI needs.**
   - MP4 of the shot, from 720p up to 4K, in 16:9, vertical and other aspect ratios
   - PNG of any frame, or a **frame pack** (start, middle and end frames plus the prompt) for image-to-video models
