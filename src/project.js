@@ -183,6 +183,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('length' in op) { if (o.type === 'road' && typeof op.length === 'number' && Number.isFinite(op.length)) op.length = Math.min(ROAD_MAX, Math.max(ROAD_MIN, op.length)); else delete op.length; }
     for (const k of ['free', 'convertible', 'police']) if (k in op && typeof op[k] !== 'boolean') delete op[k];
     if ('kind' in op && (typeof op.kind !== 'string' || !op.kind)) delete op.kind; /* a vehicle's kind (coupe, suv, bus, truck): one this build doesn't know is kept, and drawn as its type's plain kind */
+    if ('wheel' in op && (op.wheel !== 'right' || (o.type !== 'car' && o.type !== 'van'))) delete op.wheel; /* a vehicle's steering wheel on the right; none: on the left */
     if ('evenPace' in op && op.evenPace !== true) delete op.evenPace; /* a steady pace on a drawn walk path: kept only when exactly true */
     if ('paint' in op) { /* an imported model's part colours: { part key ('m:' or 't:' + material name + ':' + its own colour): '#rrggbb' } (src/paint.js) */
       const out = {};

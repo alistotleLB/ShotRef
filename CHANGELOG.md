@@ -4,6 +4,13 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The steering wheel is on the left, or on the right, and you choose the seat (2026-12-25)
+- Steering wheels are on the left now, in every car, the truck and the bus, and the bus door is on the right. They were on the right since November. Under Kind, Steering puts the wheel of one vehicle on the right: its driver, passenger and bus door change sides with it. A change of kind keeps the side, and the assistant can set it (`wheel`).
+- Get in... asks which seat, beside the times: Driver's seat or Passenger seat. Not chosen, the first one in drives (on a bus, a passenger seat). Somebody in the driver's seat holds the wheel. Right-click on a vehicle offers both seats, and so does the Words list.
+- Somebody who gets in on the far side walks round the vehicle, not through it, also when the vehicle is moved later.
+- The templates and the car chase demo are rebuilt for the new side; Out of the car is mirrored, so she still steps out onto the pavement.
+- Projects from before: nobody is moved, so somebody who drove a car, truck or bus sits in the passenger seat now. Put the wheel on the right to have them drive again.
+
 ### Real look, Check my shot, and prompts that stay with their shot (2026-12-24)
 - Real look: words and a photo for any person, vehicle, prop or model. The prompt of every shot that shows them says who they are, and Upload with this prompt lists the clip and the photos by the prompt's own numbers, in one zip.
 - Check my shot, in Export: lists what looks like a mistake, with a picture of the moment and what to do about it. It's fine takes one off that shot's list.

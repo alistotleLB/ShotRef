@@ -31,6 +31,7 @@ const ITEM_FIELDS = {
   skin: { ...COLOR, description: 'People only: skin colour.' },
   looks_at: { type: 'string', description: 'People only: id or name of what they look at, "camera", or "" to look ahead.' },
   kind: { type: 'string', enum: ['sedan', 'convertible', 'coupe', 'suv', 'van', 'bus', 'police', 'truck', 'leafy', 'pine', 'palm', 'bare'], description: 'Vehicles (type car or van) and trees only: what kind it is. Trees: leafy (the usual one), pine, palm, bare (no leaves; its colour is the bark). Vehicles: truck is a box lorry, police a police car; convertible, coupe and police are sedan-sized. Riders keep their seats where the new kind has them.' },
+  wheel: { type: 'string', enum: ['left', 'right'], description: 'Vehicles only: which side the steering wheel is on, seen by the driver: left (the usual one) or right (as in Britain or Japan). The driver goes along with it.' },
   convertible: { type: 'boolean', description: 'Cars only: open top (the same as kind convertible).' },
   police: { type: 'boolean', description: 'Cars only: flashing police lights on the roof (kind police is the police car).' },
   light: { type: 'string', enum: ['red', 'amber', 'green'], description: 'Traffic lights only.' },

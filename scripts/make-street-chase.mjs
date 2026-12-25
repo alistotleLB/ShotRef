@@ -247,11 +247,11 @@ person('woman', 'Woman on the phone', 'woman', '#c4566c', [W_X, 0, womanZ(0)], {
   acts: [{ t: r3(W_T_STOP), pose: 'phone' }, { t: r3(T_PASS - 2.1), pose: 'stand' }, { t: r3(T_PASS - 0.45), pose: 'duck' }, { t: r3(T_PASS + 1.0), pose: 'stand' }] });
 
 /* the two in the getaway car (the wheel is on the -X seat) */
-person('driver', 'Driver', 'man', '#2f3a4a', [-0.4, r3(SEAT_TOP - 0.21 * 1.78), -0.28], { parent: 'hero', faceTravel: false, pose: 'drive', opts: { seated: 'hero' } });
-person('passenger', 'Passenger', 'woman', '#e0c14a', [0.4, r3(SEAT_TOP - 0.21 * 1.66), -0.28], { parent: 'hero', faceTravel: false, pose: 'sit', opts: { seated: 'hero', lookAt: 'driver' } }); /* she looks at the driver: the app only turns a head about 85 degrees, so she cannot look back at the police */
+person('driver', 'Driver', 'man', '#2f3a4a', [0.4, r3(SEAT_TOP - 0.21 * 1.78), -0.28], { parent: 'hero', faceTravel: false, pose: 'drive', opts: { seated: 'hero' } });
+person('passenger', 'Passenger', 'woman', '#e0c14a', [-0.4, r3(SEAT_TOP - 0.21 * 1.66), -0.28], { parent: 'hero', faceTravel: false, pose: 'sit', opts: { seated: 'hero', lookAt: 'driver' } }); /* she looks at the driver: the app only turns a head about 85 degrees, so she cannot look back at the police */
 /* the police: two in the first car (the camera flies between them), one in the second */
 const officer = (id, name, car, side, pose) => person(id, name, 'man', '#1f2c4d', [side * CLOSED.seatX, r3(CLOSED.seatTop - 0.21 * 1.78), CLOSED.seatZ], { parent: car, faceTravel: false, pose, opts: { seated: car, pants: '#1a2233' } });
-officer('officer1', 'Police driver 1', 'police1', -1, 'drive'); officer('officer2', 'Police officer', 'police1', 1, 'sit'); officer('officer3', 'Police driver 2', 'police2', -1, 'drive');
+officer('officer1', 'Police driver 1', 'police1', 1, 'drive'); officer('officer2', 'Police officer', 'police1', -1, 'sit'); officer('officer3', 'Police driver 2', 'police2', 1, 'drive');
 
 /* a man who starts to cross, sees the car and runs back */
 const T_SEE = T_PASS - 1.35;

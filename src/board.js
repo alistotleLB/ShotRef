@@ -1,5 +1,6 @@
 /* Getting into and out of a vehicle part way through a shot (a Sit action on a car, truck, bus or bike): beside the door, the door opens, a foot in,
  * the hips lower sideways onto the seat with the head under the roof, the other foot in, the door closes. Getting out is the same, backwards.
+ * A bus is planned with its door on its left (+X) and mirrored when it is on its right (v.side: -1).
  * Pure and import-free: everything is a function of time, worked out in the vehicle's own frame (metres, +Z its front, +X its left side), so it
  * rides along with a vehicle that moves. main.js (boardNow, posePerson, swingDoors) says who, when and where, and draws it.
  *
@@ -33,7 +34,22 @@ const beside = (x, z, yaw, d, y = 0) => [x + d * Math.cos(yaw * D2R), y, z - d *
 /* a point of the open door, r along it from its hinge */
 export function doorPoint(d, side, open, r, y) { const a = open * d.max; return [side * (d.x + r * Math.sin(a)), y, d.z - r * Math.cos(a)]; }
 
+/* a plan seen in a mirror: the vehicle's left is its right, and their left foot and hand are their right ones */
+function mirrored(P) {
+  const m = v => v && [-v[0], ...v.slice(1)], two = o => { const q = {}; if (o.r) q.l = m(o.r); if (o.l) q.r = m(o.l); return q; };
+  return { D: P.D, spot: { x: -P.spot.x, z: P.spot.z }, side: -P.side, at(t, f) { const q = P.at(t, { ...f, x: -f.x, yaw: -f.yaw }); return { ...q, x: -q.x, yaw: -q.yaw, feet: two(q.feet), hands: two(q.hands), side: -q.side }; } };
+}
+/* the way from a to b ([x, z]) round a box of half width W and half length L about the origin, for somebody on foot: the corners to pass (two at most), the
+   shortest way; none when the straight line is clear of it, or when they start or end inside it */
+export function aroundBox(a, b, W, L, off = 0.6) {
+  const out = q => Math.max(Math.abs(q[0]) - W, Math.abs(q[1]) - L), r = Math.min(0.3, out(a) - 0.02, out(b) - 0.02); if (r <= 0) return [];
+  const hits = (p, q) => { let u = 0, v = 1; for (const [i, h] of [[0, W + r], [1, L + r]]) { const d = q[i] - p[i]; if (Math.abs(d) < 1e-9) { if (Math.abs(p[i]) >= h) return false; continue; } const s = (-h - p[i]) / d, e = (h - p[i]) / d; u = Math.max(u, Math.min(s, e)); v = Math.min(v, Math.max(s, e)); } return u < v - 1e-6; };
+  if (!hits(a, b)) return []; const C = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([x, z]) => [x * (W + off), z * (L + off)]), ways = [...C.map(c => [c]), ...C.flatMap(c => C.filter(d => d !== c).map(d => [c, d]))];
+  let best = [], len = Infinity; for (const w of ways) { const l = [a, ...w, b]; let n = 0; for (let i = 1; i < l.length; i++) { if (hits(l[i - 1], l[i])) { n = Infinity; break; } n += Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1]); } if (n < len) { len = n; best = w; } }
+  return best;
+}
 export function boardPlan(v, seat, H, B) {
+  if (v.kind === 'bus' && v.side < 0) return mirrored(boardPlan({ ...v, side: 1 }, { ...seat, x: -seat.x }, H, B));
   const side = v.kind === 'bus' || v.kind === 'bike' ? 1 : seat.x < 0 ? -1 : 1, X = x => side * x, sx = side * seat.x, hs = 0.515 * H, pel = seat.y + (v.kind === 'bike' ? 0.27 : 0.284) * H, zs = seat.z, inner = side > 0 ? 'r' : 'l', outer = side > 0 ? 'l' : 'r';
   const hipX = B.hip * H, fin = k => v.kind === 'bike' ? [(k === 'l' ? 1 : -1) * v.pegs[0], v.pegs[1], v.pegs[2]] : [seat.x + (k === 'l' ? 1 : -1) * (hipX + 0.03 * H), seat.y, zs + 0.245 * H]; /* where the seated pose has the feet */
   let D, spot, hips, yaw, feet, open = () => 0, hands = () => ({}), mid = [1.45, 1.8], roof = v.roof, duck = [0.5, 0.85], tilt = 12, lean = null;

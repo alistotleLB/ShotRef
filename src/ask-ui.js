@@ -48,7 +48,7 @@ export function createAskUI(host) {
   /* ---- the box: the sentence so far, and what can come next ---- */
   function set(p, then = '') { if (drag) drag(); rest = then; picks = p; input.value = ''; all = false; at = 0; draw(false); }
   function restart() { set(subject || []); }
-  function stepBack() { set((now && now.when && picks.length > now.when.base.length ? now.when.base : picks).slice(0, -1), rest); } /* a time that was set goes with the thing it belongs to */
+  function stepBack() { if (now && now.when && now.when.back) { set(now.when.back, rest); return; } /* the seat and its time go with the vehicle */ set((now && now.when && picks.length > now.when.base.length ? now.when.base : picks).slice(0, -1), rest); } /* a time that was set goes with the thing it belongs to */
   /* reads the scene again and shows the sentence, its preview and the choices that exist now */
   let more = '', hint = ''; /* more: what is left of the words being typed, hint: how the box says so */
   function draw(soon = true) {
@@ -122,7 +122,7 @@ export function createAskUI(host) {
 
   function paint(search) {
     const d = now.done && !typed(), when = d && now.when;
-    said.replaceChildren(...now.tokens.map(k => el('button', { type: 'button', class: 'tok', title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
+    said.replaceChildren(...now.tokens.map(k => el('button', { type: 'button', class: 'tok', title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(k.to || picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
     box.classList.toggle('typing', !!typed()); list.classList.toggle('found', search); back.hidden = !picks.length && !typed(); find.hidden = !!d; if (when) { quick.hidden = true; box.classList.remove('slim'); } badge.hidden = !d; if (!d) playing(false); foot.hidden = !d; doIt.disabled = false;
     list.hidden = !!when; strip.hidden = !when;
     if (!when) paintTiles(search);
@@ -191,7 +191,8 @@ export function createAskUI(host) {
   function whenRow() {
     const w = times(), own = picks.length > now.when.base.length && w.b != null, at0 = o => { const m = /^t:([\d.]+)/.exec(o.picks[o.picks.length - 1]); return m ? +m[1] : null; }, on = opts.some(o => o.sel) ? null : opts.find(o => at0(o) != null && Math.abs(at0(o) - w.a) < 0.03);
     const start = o => { const t = at0(o); if (!own || t == null || t + 0.3 > now.when.end) set(o.picks, rest); else setWhen(t, Math.min(now.when.end, t + w.b - w.a)); }; /* another start keeps the length they gave it */
-    return [...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
+    const seats = now.seats ? [el('span', { class: 'seats', role: 'group', 'aria-label': 'Which seat' }, ...now.seats.map(o => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), disabled: !!o.off, title: o.off ? 'Somebody sits there' : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label)))] : [];
+    return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
       w.b != null ? el('span', { class: 'span' }, numField(w.a, w.sit ? 'sits at' : 'to', v => setWhen(v, w.sit && (!own || v > w.b - 0.5) ? v + w.b - w.a : Math.max(v + 0.2, w.b)), w.sit ? 'Leaves at, seconds' : 'Starts at, seconds', w.sit ? 'Leaves at' : ''), numField(w.b, 's', v => setWhen(w.sit && !own ? v : Math.min(w.a, v - 0.2), w.sit && !own ? null : v), w.sit ? 'Sits at, seconds' : 'Ends at, seconds')) : numField(w.a, 's', v => setWhen(v, null), 'Starts at, seconds')];
   }
   function paintStrip() {

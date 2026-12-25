@@ -161,7 +161,7 @@ export function fillTemplate(kind, k) {
       for (let i = 0; i < 12; i++) add('rock', [(i % 2 ? 1 : -1) * (9.6 + (i % 3) * 2.2), 0, -34 + i * 17], { s: [1.4 + (i % 3) * 0.6, 1.2 + (i % 2) * 0.5, 1.5], yaw: i * 50 });
       [[-28, 30], [-34, 110], [31, 75], [36, 165]].forEach(([x, z], i) => add('house', [x, 0, z], { yaw: x < 0 ? 90 : -90, color: HOUSES[i] }));
       const car = add('car', [-1.9, ROAD, -40], { color: '#b3262b' });
-      const d = person('man', [-0.4, 0, -0.28]); seatIn(d, car, 1, 'drive');
+      const d = person('man', [0.4, 0, -0.28]); seatIn(d, car, 0, 'drive');
       go(car, [[-1.9, -40], [-1.9, 88]], 14.5);
       shot(8, [[0, [4.6, 1.05, -42.6], [-1.9, 0.75, -40], 35], [4, [4.4, 0.9, -38.6], [-1.9, 0.75, -40], 35], [8, [1.5, 0.85, -32.2], [-1.9, 0.75, -40], 35]], { on: car, follow: true, natural: 0.5 });
       break;
@@ -190,21 +190,21 @@ export function fillTemplate(kind, k) {
       break;
     }
     case 't-out': { /* parked at the kerb; the near door is the passenger's */
-      light('day', 60, 44); S.groundColor = '#8f9088';
-      add('road', [-1.2, 0, 0], { opts: { length: 70 } });
-      for (let i = 0; i < 5; i++) block(-13, -26 + i * 12, 1.1, 0.75 + ((i * 3) % 4) * 0.18, 1.1, i);
-      for (let i = 0; i < 3; i++) block(13.5, -34 + i * 11, 1, 0.8 + (i % 2) * 0.25, 1, i + 2);
-      for (let i = 0; i < 4; i++) tree(4.1, -25 + i * 7, 0.95, i);
-      add('lamp', [3.6, 0, -7.4], { yaw: -90 }); add('car', [1.5, ROAD, -11], { color: '#c9ccd0' });
-      const car = add('car', [1.5, ROAD, 0], { color: '#34424d', opts: { kind: 'suv' } });
-      const d = person('man', [0, 0, 0]); seatIn(d, car, 1, 'drive');
-      const p = person('woman', [0, 0, 0], { color: '#d8cdbd' }), seat = k.seat(car, 0, p);
-      const f = r3(1 / k.fps), out = snap(1), wp = [r3(1.5 + seat[0]), seat[1], seat[2]], spot = k.beside(p, car, seat);
+      light('day', -60, 44); S.groundColor = '#8f9088';
+      add('road', [1.2, 0, 0], { opts: { length: 70 } });
+      for (let i = 0; i < 5; i++) block(13, -26 + i * 12, 1.1, 0.75 + ((i * 3) % 4) * 0.18, 1.1, i);
+      for (let i = 0; i < 3; i++) block(-13.5, -34 + i * 11, 1, 0.8 + (i % 2) * 0.25, 1, i + 2);
+      for (let i = 0; i < 4; i++) tree(-4.1, -25 + i * 7, 0.95, i);
+      add('lamp', [-3.6, 0, -7.4], { yaw: 90 }); add('car', [-1.5, ROAD, -11], { color: '#c9ccd0' });
+      const car = add('car', [-1.5, ROAD, 0], { color: '#34424d', opts: { kind: 'suv' } });
+      const d = person('man', [0, 0, 0]); seatIn(d, car, 0, 'drive');
+      const p = person('woman', [0, 0, 0], { color: '#d8cdbd' }), seat = k.seat(car, 1, p);
+      const f = r3(1 / k.fps), out = snap(1), wp = [r3(-1.5 + seat[0]), seat[1], seat[2]], spot = k.beside(p, car, seat);
       p.acts = [{ t: f, pose: 'sit', start: true, at: { p: wp, yaw: 0, on: car.id, seat } }, { t: out, pose: 'walk' }];
       p.opts.pose = 'stand'; p.opts.faceTravel = true; p.opts.evenPace = true; p.base.p = [spot[0], 0, spot[1]];
-      const clear = snap(out + spot[2]), path = [[out, spot[0], spot[1]], [clear, spot[0], spot[1]], [clear + 1.5, spot[0] + 1.5, spot[1] + 1.1], [clear + 3.9, spot[0] + 2.1, spot[1] + 4.2]];
+      const clear = snap(out + spot[2]), path = [[out, spot[0], spot[1]], [clear, spot[0], spot[1]], [clear + 1.5, spot[0] - 1.5, spot[1] + 1.1], [clear + 3.9, spot[0] - 2.1, spot[1] + 4.2]];
       p.keys = [{ t: 0, p: p.base.p.slice(), r: [0, 0, 0], s: [1, 1, 1] }, { t: snap(out - 1 / k.fps), p: p.base.p.slice(), r: [0, 0, 0], s: [1, 1, 1] }, ...path.map(([t, x, z], i) => ({ t: snap(t), p: [r3(x), 0, r3(z)], r: [0, 0, 0], s: [1, 1, 1], ...(i ? {} : { out: true }) }))];
-      shot(8, [[0, [7.5, 1, 4.1], [1.9, 0.95, 0.2], 35], [clear, [7.2, 1.15, 4.6], [2.5, 1.1, 0.1], 35], [7.4, [6.2, 1.45, 7.6], [spot[0] + 2.1, 1.3, spot[1] + 4.2], 35]], { natural: 0.6 });
+      shot(8, [[0, [-7.5, 1, 4.1], [-1.9, 0.95, 0.2], 35], [clear, [-7.2, 1.15, 4.6], [-2.5, 1.1, 0.1], 35], [7.4, [-6.2, 1.45, 7.6], [spot[0] - 2.1, 1.3, spot[1] + 4.2], 35]], { natural: 0.6 });
       break;
     }
   }

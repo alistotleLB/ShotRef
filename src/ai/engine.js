@@ -159,6 +159,11 @@ export function createEngine(host) {
       host.switchKind(o, it.kind);
       if (tree && it.color != null) o.color = it.color.trim().toLowerCase(); /* the colour asked for wins over the kind's own */
     }
+    if (it.wheel != null) { /* which side the steering wheel is on: the driver goes along */
+      if (!host.vehicleKind || !host.vehicleKind(o)) bad('wheel is for vehicles (type car or van) only.');
+      if (it.wheel !== 'left' && it.wheel !== 'right') bad('wheel is left or right.');
+      host.setWheelSide(o, it.wheel);
+    }
     if (it.convertible != null || it.police != null) {
       if (o.type !== 'car') bad('convertible and police are for cars only.');
       if (it.convertible != null) { /* the convertible is a kind: riders and a dashcam move with the seats, as the panel's Kind does */
@@ -747,7 +752,7 @@ export function createEngine(host) {
   /* arrange: the call's items (objs, with the fields each gave: its own turn or facing wins) in a row, a grid, round something or scattered.
      -> [{ x, z, turn }] in list order (world, at 0 s) and the words for the answer */
   const SHAPES = ['row', 'grid', 'around', 'scatter'];
-  const LOOK_KEYS = ['name', 'color', 'scale', 'body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at', 'kind', 'convertible', 'police', 'light'];
+  const LOOK_KEYS = ['name', 'color', 'scale', 'body', 'height', 'pose', 'shirt', 'trousers', 'hair', 'skin', 'looks_at', 'kind', 'wheel', 'convertible', 'police', 'light'];
   function arrangeAll(objs, its, a) {
     if (!isObj(a)) bad('arrange is { shape, ... }.');
     const shape = a.shape;
