@@ -3153,6 +3153,16 @@ function walkRound(o, m) {
   o.keys.splice(n, 0, ...made);
   if (!o.opts.faceTravel) for (let i = n; i < n + made.length + 1; i++) { const q = o.keys[i], b = o.keys[i - 1]; q.r = [b.r[0], r4(unwrap(Math.atan2(q.p[0] - b.p[0], q.p[2] - b.p[2]) / D2R, b.r[1])), b.r[2]]; } /* turned by hand: each stretch the way it goes */
 }
+/* the corners the path was given round that vehicle when it was made (set_path's own way round things) are its corner keys too: true when there are any. t0: when the walk starts */
+function roundKeys(o, m, t0) {
+  const k = o.keys[m], act = o.acts.find(q => q.at && q.at.seat && Math.abs(q.t - k.t) < 0.03), x = act && getObj(act.at.on); if (!x || isBike(x)) return false;
+  const d = doorway(vehicleKind(x)), tr = shownObj(x, k.t), y = tr.r[1] * D2R, c = Math.cos(y), s = Math.sin(y), first = o.keys.find(q => q.t > t0 - 0.03) || o.keys[0]; let any = false;
+  for (let i = m - 1; i > 0 && o.keys[i].t > t0 + 0.03 && dist3(o.keys[i].p, first.p) > 0.05; i--) {
+    const p = toWorldPose(o, o.keys[i], o.keys[i].t).p, a = p[0] - tr.p[0], b = p[2] - tr.p[2]; if (Math.max(Math.abs(a * c - b * s) - d.W * Math.abs(tr.s[0]), Math.abs(a * s + b * c) - d.L * Math.abs(tr.s[2])) > 1) break;
+    o.keys[i].by = true; any = true;
+  }
+  return any;
+}
 /* how long getting in (the seat action l[j]) or out again (what comes after it) takes: the plan's time, less when the vehicle is moving (a hop), the
    next thing they do comes sooner or the shot ends. A walk away waits for them: its first two keys (out, then the wait) are the time they get out in */
 function boardTime(o, j, out, plan) {
@@ -14227,7 +14237,7 @@ function askStep(s) {
         if (walks) askWalk(o, { t0: go, t1: s.t, to: item.id, spot: free.by, run: free.d / Math.max(0.2, s.t - go) > 2.4 }); /* they go there first, and arrive as they sit: they leave when a walk needs them to, and run when there is no time to walk */
       }
       askCall('add_action', { id: o.id, t: s.t, pose, on: item.id });
-      const q = getObj(o.id), k = q.keys[q.keys.length - 1], a = (q.acts || []).find(a => a.at && a.at.seat && k && Math.abs(a.t - k.t) < 0.03); if (walks && a && boardOf(q, a)) { k.in = true; walkRound(q, q.keys.length - 1); } /* the walk ends at the door, wherever the vehicle is by then (followExits) */
+      const q = getObj(o.id), k = q.keys[q.keys.length - 1], a = (q.acts || []).find(a => a.at && a.at.seat && k && Math.abs(a.t - k.t) < 0.03); if (walks && a && boardOf(q, a)) { k.in = true; const m = q.keys.length - 1; if (!roundKeys(q, m, go)) walkRound(q, m); } /* the walk ends at the door, wherever the vehicle is by then (followExits) */
       return;
     }
     case 'pose': {
