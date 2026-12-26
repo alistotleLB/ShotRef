@@ -4366,9 +4366,10 @@ function meetTime(lay, n, t) {
   if (Math.abs(now - t) > best[0]) lay(best[1]);
 }
 /* the camera 10 cm higher or lower at stop n, in every view (the white arrow is only in the editor's) */
-function stepHeight(n, d) {
+const stopHigh = q => evalCam(q.t).p[1], stepHeight = (n, d) => { const q = lineInfo().stops[n]; if (q) setHeight(n, Math.round((stopHigh(q) + d * 0.1) * 10) / 10); };
+function setHeight(n, to) {
   const inf = lineInfo(), q = inf.stops[n]; if (!q) return;
-  const s = inf.secs[q.sec], keys = state.camera.keys, was = clone(keys), firsts = camFirsts(keys), y0 = evalCam(q.t).p[1], y = Math.max(0.1, Math.round((y0 + d * 0.1) * 10) / 10); if (Math.abs(y - y0) < 1e-6) return;
+  const s = inf.secs[q.sec], keys = state.camera.keys, was = clone(keys), firsts = camFirsts(keys), y0 = stopHigh(q), y = clamp(to, 0.1, 200); if (Math.abs(y - y0) < 1e-6) return;
   const lift = k => { const w = camToWorld(k.p, q.t); w[1] = y; k.p = camToLocal(w, q.t).map(r4); };
   if (s.paced) { const list = lineList(s), at = camToWorld(list[q.j].k.p, q.t); at[1] = y; meetTime(t => { list[q.j].k.p = camToLocal(at, t).map(r4); const z = lineLay(s, list.map(clone)) && lineInfo().stops[n]; return z ? z.t : t; }, n, q.t); } else { for (let i = q.i0; i <= q.i1; i++) lift(keys[i]); keepCuts(keys, firsts); editRev++; }
   if (lineInfo().stops.length !== inf.stops.length) { state.camera.keys = was; editRev++; return; } /* (it would stand exactly where the next one stands) */
@@ -4631,39 +4632,56 @@ function lineBar(on, pm, inf, R) {
   if (n < 2) { el.append(h('button', { class: 'primary', onclick: startLine }, h('span', { class: 'ico', html: ico }), 'Draw path'), sep(), h('button', { onclick: lineClose }, 'Done')); return; }
   if (n <= LINE_MANY) { if (key[0] === 'w') el.append(h('span', { class: 'scale', title: 'The colour of the path: how fast the camera goes there' }, 'Slow', h('i'), 'Fast')); if (key.endsWith('s')) el.append(h('button', { onclick: evenSpeed, title: 'The same speed all the way. Waits stay' }, 'Same speed')); el.append(sep()); }
   else el.append(h('span', { class: 'say' }, 'A recorded move: draw a new path to set speeds and waits'), sep());
-  if (n > 1) { const b = h('button', { class: 'stops', disabled: n > LINE_MANY, 'aria-controls': 'stopRow', title: n > LINE_MANY ? 'A recorded move has too many points for a row of pictures' : 'A picture of every stop, in a row', onclick: () => { rowOpen = !rowOpen; if (rowOpen && playing) setPlaying(false); requestRender(); } }, h('span', { class: 'ico', html: '<svg viewBox="0 0 34 24" aria-hidden="true"><rect x="1.5" y="7" width="8.5" height="10" rx="1.5"/><rect x="12.8" y="7" width="8.5" height="10" rx="1.5"/><rect x="24" y="7" width="8.5" height="10" rx="1.5"/></svg>' }), 'Stops'); stopsBtn(b, n); el.append(b); }
+  if (n > 1) { const b = h('button', { class: 'stops', disabled: n > LINE_MANY, 'aria-controls': 'stopRow', title: n > LINE_MANY ? 'A recorded move has too many points for a row of pictures' : 'Every stop with its picture, along the time of the shot', onclick: () => { rowOpen = !rowOpen; if (rowOpen && playing) setPlaying(false); requestRender(); } }, h('span', { class: 'ico', html: '<svg viewBox="0 0 34 24" aria-hidden="true"><rect x="1.5" y="7" width="8.5" height="10" rx="1.5"/><rect x="12.8" y="7" width="8.5" height="10" rx="1.5"/><rect x="24" y="7" width="8.5" height="10" rx="1.5"/></svg>' }), 'Stops'); stopsBtn(b, n); el.append(b); }
   el.append(h('button', { onclick: () => { lineFit = 'now'; requestRender(); }, title: 'Bring the whole path into view' }, 'Fit path'), sep(),
     h('button', { class: 'quiet', onclick: startLine, title: 'Start over: the new path replaces this one' }, key[0] === 'n' ? 'New path' : 'Draw a new path'), h('button', { onclick: lineClose }, 'Done'));
 }
 
-/* ---- the row of stop pictures under the 3D view (#stopRow, step 2 of the tool): one picture per stop, the speeds between them, Add a stop.
-   Everything goes through the line's own functions (pickStop, setWait, setSpeed, deleteStop), so the two never disagree ---- */
+/* ---- the row of stop pictures under the 3D view (#stopRow, step 2 of the tool): one picture per stop along the time of the shot, under them a strip with a block
+   for every stretch and wait (the wider, the longer), and one line to change the picked stop (Ali, 2026-12-26: design C). Everything goes through the line's own functions (pickStop, setWait, setSpeed, deleteStop), so the two never disagree ---- */
 let rowOpen = false, rowShown = false;
-const rowEls = { cards: [], gaps: [], add: null, sel: -1 }, rowPics = { list: [], rev: 0, still: '', at: 0, made: '', keys: [], full: '', seen: '', n: 0 };
+const rowEls = { cards: [], stems: [], gaps: [], waits: [], at: [], add: null, key: '' }, rowPics = { list: [], rev: 0, still: '', at: 0, made: '', keys: [], full: '', seen: '', n: 0 };
 let ptrHeld = false; /* a mouse button or finger is down anywhere: a slider, a key on the timeline, the view */
 /* opens or closes the row before the frame is drawn (the 3D view changes size with it), never under a hand that is dragging in the view */
 function syncRow() {
   if (!rowOpen && !rowShown) return; const on = rowOpen && lineOn() && !pathMode && camPathLoud(), n = on ? lineInfo().stops.length : 0, want = n > 1 && n <= LINE_MANY;
   if (want === rowShown || ptrHeld || dragActive || gizmo.dragging) return;
-  const el = $('#stopRow'), had = el.contains(document.activeElement); rowShown = want; if (want) lineFit = lineFit || 'row'; el.hidden = !want; rowEls.sel = -1; propsDirty = true; requestRender(); /* (the Camera move card has no pictures of its own while the row is there) */
+  const el = $('#stopRow'), had = el.contains(document.activeElement); rowShown = want; if (want) lineFit = lineFit || 'row'; el.hidden = !want; rowEls.key = ''; propsDirty = true; requestRender(); /* (the Camera move card has no pictures of its own while the row is there) */
   if (had) canvas.focus(); /* keyboard focus never falls out with the row */
 }
-function rowCard(i) {
-  const wait = d => { if (lineSel !== i) pickStop(i); stepWait(i, d); }, pic = h('button', { class: 'pic', onclick: () => pickStop(i) }, h('img', { alt: '', draggable: 'false' }), h('span', { class: 'pstop' }, String(i + 1)));
-  return h('div', { class: 'scard', role: 'group' }, pic, h('button', { class: 'bin', 'aria-label': 'Delete stop ' + (i + 1), title: 'Delete this stop (Del)', html: svgI('trash'), onclick: () => deleteStop(i) }),
-    h('div', { class: 'foot' }, h('b'), h('span', null, 'Wait'), h('button', { 'aria-label': 'Wait less at stop ' + (i + 1), title: 'Wait here half a second less', onclick: () => wait(-0.5) }, '−'), h('output'), h('button', { 'aria-label': 'Wait longer at stop ' + (i + 1), title: 'Wait here half a second longer', onclick: () => wait(0.5) }, '+')));
+/* a number with − and + in the line under the strip: typed (Enter or leaving it sets it), or stepped. get(n), set(n, v), step(n, ±1) work on the picked stop */
+function rowField(cls, label, unit, get, set, step) {
+  const text = () => { const v = get(lineSel); return v === null ? '' : v.toFixed(1) + ' ' + unit; }, inp = h('input', { type: 'text', inputmode: 'decimal', spellcheck: 'false', autocomplete: 'off' }); let typed = false, own = null; /* own: the stop and the camera it was typed for: the pick may be another one by the time the box is left */
+  const show = () => { if (!typed) { const t = text(); if (inp.value !== t) inp.value = t; } }, done = () => { if (!typed) return; typed = false; const v = parseFloat(inp.value.replace(',', '.')); const was = own.cam === state.camera && own.n < lineInfo().stops.length ? get(own.n) : null; if (Number.isFinite(v) && was !== null && v.toFixed(3) !== Number(was.toFixed(1)).toFixed(3)) set(own.n, v); show(); };
+  inp.addEventListener('input', () => { if (!typed) own = { n: lineSel, cam: state.camera }; typed = true; }); inp.addEventListener('focus', () => inp.select()); inp.addEventListener('blur', done);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Tab') return; e.stopPropagation(); const back = () => { const c = rowEls.cards[lineSel]; if (c) c.firstChild.focus({ preventScroll: true }); else inp.blur(); };
+    if (e.key === 'Enter') { e.preventDefault(); done(); back(); } else if (e.key === 'Escape') { typed = false; show(); back(); } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); done(); step(lineSel, e.key === 'ArrowUp' ? 1 : -1); show(); inp.select(); }
+  });
+  const less = h('button', { onclick: () => step(lineSel, -1) }, '−'), more = h('button', { onclick: () => step(lineSel, 1) }, '+');
+  return { el: h('div', { class: 'sf ' + cls }, h('span', null, label), less, inp, more), less, more, inp, show, say: (a, b, c, tip) => { for (const [x, v] of [[less, a], [more, b], [inp, c]]) if (x.getAttribute('aria-label') !== v) x.setAttribute('aria-label', v); setTip(inp, tip); }, off: (a, b, c) => { for (const [x, v] of [[less, a], [more, b], [inp, c]]) if (x.disabled !== v) x.disabled = v; } };
 }
-function rowGap(i) {
-  const way = () => lineInfo().ways.findIndex(w => w.a === i), b = h('button', { 'aria-haspopup': 'menu' }, h('span'), h('b', { html: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>' }));
-  menuButton(b, () => wayMenu(way()), true);
-  return h('div', { class: 'sgap' }, h('i', { html: '<svg viewBox="0 0 48 12" aria-hidden="true"><path d="M1 6h44M40 1.5L45.5 6 40 10.5"/></svg>' }), b, h('span', { class: 'say' }),
-    h('div', { class: 'foot' }, h('button', { 'aria-label': 'Less time from stop ' + (i + 1) + ' to ' + (i + 2), title: 'Half a second less for the way to the next stop: the camera goes faster', onclick: () => stepWay(way(), -1) }, '−'), h('output'), h('button', { 'aria-label': 'More time from stop ' + (i + 1) + ' to ' + (i + 2), title: 'Half a second more for the way to the next stop: the camera goes slower', onclick: () => stepWay(way(), 1) }, '+')));
+const setTip = (el, v) => { if (el.dataset.tip !== v) el.dataset.tip = v; }; /* (straight as data-tip: a title is moved there after every change) */
+const wayFrom = n => lineInfo().ways.findIndex(w => w.a === n);
+const rowCard = i => h('div', { class: 'scard', role: 'group' }, h('button', { class: 'pic', onclick: () => pickStop(i) }, h('img', { alt: '', draggable: 'false' }), h('span', { class: 'pstop' }, String(i + 1))));
+/* the strip under the pictures: a block for every stretch and every wait, as wide as it is long. A click picks its stop and goes to its number */
+const rowBlock = (cls, i, f) => h('button', { class: cls, tabindex: -1, onclick: () => { pickStop(i); rowTick(lineInfo()); const x = rowEls[f].inp; if (!x.disabled && x.getClientRects().length) x.focus({ preventScroll: true }); } }, h('b'), h('span'));
+function buildRow(run) {
+  const E = rowEls, svg = (d, box) => `<svg viewBox="0 0 ${box} ${box}" aria-hidden="true"><path d="${d}"/></svg>`, sep = () => h('span', { class: 'sep' });
+  E.track = h('div', { class: 'strack' }, E.pics = h('div', { class: 'spics' }), E.lane = h('div', { class: 'slane' }), E.times = h('div', { class: 'stimes', 'aria-hidden': 'true' }));
+  E.wait = rowField('wait', 'Wait', 's', n => { const q = lineInfo().stops[n]; return q ? q.wait : null; }, setWait, (n, d) => stepWait(n, d / 2));
+  E.high = rowField('high', 'Height', 'm', n => { const q = lineInfo().stops[n]; return q ? stopHigh(q) : null; }, setHeight, stepHeight);
+  E.way = rowField('way', '', 's', n => { const w = lineInfo().ways[wayFrom(n)]; return w ? wayTime(w) : null; }, (n, v) => setWay(wayFrom(n), v), (n, d) => stepWay(wayFrom(n), d));
+  E.speed = h('button', { class: 'speed', 'aria-haspopup': 'menu' }, h('i'), h('span'), h('b', { html: svg('M2 3.5l3 3 3-3', 10) })); menuButton(E.speed, () => wayMenu(wayFrom(lineSel)), true);
+  E.bin = h('button', { class: 'quiet bin', title: 'Delete this stop (Del)', html: svgI('trash'), onclick: () => deleteStop(lineSel) });
+  E.line = h('div', { class: 'sline' }, E.hint = h('span', { class: 'say' }, 'Click a picture or a part of the strip to change it'), E.set = h('div', { class: 'set' }, h('span', { class: 'who' }, h('span', { class: 'pstop' }), h('span')), sep(), E.wait.el, sep(), E.high.el, sep(), E.way.el, E.speed, E.last = h('span', { class: 'say' }), E.bin));
+  E.add = h('button', { class: 'sadd', onclick: addEndStop }, h('span', { html: svg('M12 5v14M5 12h14', 24) }), h('b')); run.append(h('div', { class: 'smain' }, E.track, E.line), E.add);
 }
+const wayTint = (sp, a) => { const x = clamp((Math.log2(Math.max(sp, 1e-3)) + 1) / 2, 0, 1) * 2, i = Math.min(1, Math.floor(x)); return `rgba(${LINE_COLOURS[i].map((v, m) => Math.round(lerp(v, LINE_COLOURS[i + 1][m], x - i))).join()},${a})`; }; /* (the line's colour for that speed) */
 function rowTick(inf) {
-  if (!rowShown || !inf) return; const run = $('#stopRow'), had = run.contains(document.activeElement) ? document.activeElement : null, st = inf.stops, n = st.length, E = rowEls;
-  if (!E.add) { E.add = h('button', { class: 'sadd', onclick: addEndStop }, h('span', { html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>' }), h('b')); run.append(E.add); run.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && run.scrollWidth > run.clientWidth) { e.preventDefault(); run.scrollLeft += e.deltaY; } }, { passive: false }); }
-  while (E.cards.length < n) { const i = E.cards.length; if (i) { const g = rowGap(i - 1); E.gaps.push(g); run.insertBefore(g, E.add); } const c = rowCard(i); E.cards.push(c); run.insertBefore(c, E.add); }
-  const ar = arOf(state.settings.aspect).toFixed(4); if (run.style.getPropertyValue('--ar') !== ar) run.style.setProperty('--ar', ar);
+  if (!rowShown || !inf) return; const run = $('#stopRow'), had = run.contains(document.activeElement) ? document.activeElement : null, st = inf.stops, n = st.length, E = rowEls; if (!E.add) buildRow(run);
+  const grow = (list, box, make) => { while (list.length < n) { const el = make(list.length); list.push(el); box.append(el); } };
+  grow(E.cards, E.pics, rowCard); grow(E.stems, E.pics, () => h('i', { class: 'stem' })); grow(E.gaps, E.lane, i => rowBlock('sgap', i, 'way')); grow(E.waits, E.lane, i => rowBlock('swait', i, 'wait')); grow(E.at, E.times, () => h('span'));
   /* a picture goes with its stop: after an edit it is found again by where the camera stands there, else by its number, and shows until the new one is drawn */
   if (rowPics.rev !== editRev || rowPics.list.length !== n) {
     rowPics.rev = editRev; const old = rowPics.list.slice(), keys = state.camera.keys, same = old.length === n, shot = lineShotKey() + '|' + histDoc[hi], left = new Set(old);
@@ -4671,32 +4689,55 @@ function rowTick(inf) {
     now.forEach((p, i) => { if (!p.url && same && old[i].shot === shot) p.url = old[i].url; }); rowPics.list = now;
   }
   E.cards.forEach((el, i) => {
-    const s = st[i]; putStyle(el, 'display', s ? '' : 'none'); if (!s) return; const [pic, , foot] = el.children, [img, num] = pic.children, on = i === lineSel, url = rowPics.list[i].url;
+    const s = st[i]; putStyle(el, 'display', s ? '' : 'none'); if (!s) return; const pic = el.firstChild, [img, num] = pic.children, on = i === lineSel, url = rowPics.list[i].url;
     if (el.classList.contains('sel') !== on) el.classList.toggle('sel', on); if (pic.getAttribute('aria-pressed') !== String(on)) pic.setAttribute('aria-pressed', String(on));
     const say = stopSay(i, s); if (pic.getAttribute('aria-label') !== say) { pic.setAttribute('aria-label', say); el.setAttribute('aria-label', 'Stop ' + (i + 1)); }
-    const cls = stopCls(i, n, null, true); if (num.className !== cls) num.className = cls; /* (the wait stands under the picture) */
+    const cls = stopCls(i, n, null, true); if (num.className !== cls) num.className = cls; /* (the wait stands in the strip) */
     if (url ? img.getAttribute('src') !== url : img.hasAttribute('src')) { if (url) img.src = url; else img.removeAttribute('src'); }
-    putText(foot.children[0], s.t.toFixed(1) + ' s'); putText(foot.children[3], s.wait.toFixed(1) + ' s'); const no = s.wait < 0.01; if (foot.children[2].disabled !== no) { foot.children[2].disabled = no; foot.classList.toggle('none', no); }
   });
-  E.gaps.forEach((el, i) => {
-    putStyle(el, 'display', i < n - 1 ? '' : 'none'); if (i >= n - 1) return; const w = inf.ways.find(x => x.a === i), [, b, note, foot] = el.children, cls = 'sgap ' + (!w ? 'cut' : w.still ? 'stay' : CP.speedWord(w.sp)); if (el.className !== cls) el.className = cls;
-    if (w && !w.still) { putText(b.children[0], waySay(w)); const al = 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) + ': ' + speedSay(w.sp); if (b.getAttribute('aria-label') !== al) b.setAttribute('aria-label', al); }
-    else putText(note, w ? 'In place' : 'Cut');
-    putStyle(foot, 'display', w ? '' : 'none'); if (!w) return; const only = inf.ways.filter(x => x.sec === w.sec).length < 2, [less, out, more] = foot.children, low = only || wayTime(w) <= WAY_LEAST; putText(out, wayTime(w).toFixed(1) + ' s');
-    if (less.disabled !== low) less.disabled = low; if (more.disabled !== only) more.disabled = only; const tip = only ? 'One stretch fills the whole shot' : 'How long the camera takes to the next stop'; if (foot.title !== tip) foot.title = tip;
-  });
-  const full = n >= LINE_MANY; putText(E.add.children[1], full ? LINE_MANY + ' stops is the most' : 'Add a stop'); if (E.add.disabled !== full) { E.add.disabled = full; E.add.title = full ? 'A path has at most ' + LINE_MANY + ' stops' : 'The path goes on past its last stop'; } else if (!E.add.title) E.add.title = 'The path goes on past its last stop';
-  if (E.sel !== lineSel) { E.sel = lineSel; const c = E.cards[lineSel]; if (c && lineSel < n) { const a = c.offsetLeft - 12, z = c.offsetLeft + c.offsetWidth + 20 + E.add.offsetWidth - run.clientWidth, x = run.scrollLeft; if (x > a || x < z) run.scrollTo({ left: x > a ? a : z, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } }
-  if (had && had !== run && (had.disabled || !had.getClientRects().length)) { const c = had.closest('.scard'), g = had.closest('.sgap'), i = c ? E.cards.indexOf(c) : g ? E.gaps.indexOf(g) : n - 1, near = had.closest('.foot') && [...had.parentNode.querySelectorAll('button')].find(x => !x.disabled && x.getClientRects().length); (near || E.cards[Math.min(i, n - 1)].firstChild).focus({ preventScroll: true }); } /* the button in use went away (no wait left, a stop deleted, 14 stops): the keyboard stays in the row */
+  rowPlace(inf); rowLine(inf);
+  const full = n >= LINE_MANY; putText(E.add.children[1], full ? LINE_MANY + ' stops is the most' : 'Extend the path'); if (E.add.disabled !== full) E.add.disabled = full; { const tip = full ? 'A path has at most ' + LINE_MANY + ' stops' : 'One more stop, past the last one. The shot stays as long as it is'; setTip(E.add, tip); }
+  if (had && (had.disabled || !had.getClientRects().length)) { const f = had.closest('.sf'), near = f && [...f.querySelectorAll('button')].find(x => !x.disabled && x.getClientRects().length), i = lineSel >= 0 ? lineSel : n - 1; (near || E.cards[Math.min(i, n - 1)].firstChild).focus({ preventScroll: true }); } /* the button in use went away (no wait left, a stop deleted, 14 stops): the keyboard stays in the row */
 }
-/* the pictures: only those in sight that would look different, one a frame, and only once nothing moves any more (no play, no drag, no slider in hand) */
+/* the pictures, the strip and the times along one line of time: the whole shot is as wide as the row. Pictures too near each other move apart, a thin line leads from each number to its moment */
+function rowPlace(inf) {
+  const E = rowEls, st = inf.stops, n = st.length, W = E.track.clientWidth, L = Math.max(lastT(), 1e-6), ar = arOf(state.settings.aspect), ph = Math.round(clamp(innerHeight * 0.095, 48, 92)), key = [W, L, ar, ph, lineSel, simple].join() + editRev + '|' + st.map(s => s.t.toFixed(3) + s.off.toFixed(3)).join(); if (E.key === key || W < 10) return; E.key = key;
+  const w = Math.max(24, Math.min(ph * ar, Math.max(38, W / n * 0.8))), X = t => clamp(t / L, 0, 1) * W, xs = st.map(s => X(s.t)), at = CP.spread(xs, w + 6, w / 2, W - w / 2);
+  E.track.style.setProperty('--ph', Math.round(w / ar) + 'px'); E.track.style.setProperty('--pw', w.toFixed(1) + 'px'); E.track.style.setProperty('--ar', ar.toFixed(4));
+  E.cards.forEach((el, i) => { if (st[i]) putStyle(el, 'left', at[i].toFixed(1) + 'px'); });
+  E.stems.forEach((el, i) => { putStyle(el, 'display', st[i] ? '' : 'none'); if (!st[i]) return; const dx = xs[i] - at[i], dy = 14; putStyle(el, 'left', at[i].toFixed(1) + 'px'); putStyle(el, 'width', Math.hypot(dx, dy).toFixed(1) + 'px'); putStyle(el, 'transform', `rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`); });
+  const fill = (el, a, b, sec, word, say) => { const x = X(a), wide = Math.max(2, X(b) - x), room = wide - 10, len = s => s.length * 7.2; putStyle(el, 'display', ''); putStyle(el, 'left', x.toFixed(1) + 'px'); putStyle(el, 'width', wide.toFixed(1) + 'px'); const two = word.find(v => len(sec + ' ' + v) < room); putText(el.children[0], two !== undefined || len(sec) < room ? sec : len(sec.slice(0, -2)) < room + 6 ? sec.slice(0, -2) : ''); putText(el.children[1], two || ''); if (el.getAttribute('aria-label') !== say) el.setAttribute('aria-label', say); setTip(el, say); };
+  E.gaps.forEach((el, i) => {
+    const v = inf.ways.find(x => x.a === i), cut = !v && i < n - 1, cls = 'sgap ' + (cut ? 'cut' : !v ? '' : (v.still ? 'stay' : CP.speedWord(v.sp)) + (i === lineSel ? ' sel' : '')); if (el.className !== cls) el.className = cls; if (!v && !cut) { putStyle(el, 'display', 'none'); return; }
+    if (cut) { fill(el, st[i].off, st[i + 1].t, '', [], 'Cut from stop ' + (i + 1) + ' to ' + (i + 2)); return; }
+    fill(el, v.t0, v.t1, wayTime(v).toFixed(1) + ' s', v.still ? ['In place'] : [waySay(v), speedSay(v.sp)], 'From stop ' + (i + 1) + ' to ' + (i + 2) + ': ' + wayTime(v).toFixed(1) + ' s, ' + (v.still ? 'turning in place' : speedSay(v.sp).toLowerCase()));
+    putStyle(el, 'borderTopColor', v.still ? '' : wayTint(v.sp, 1)); putStyle(el, 'background', v.still ? '' : wayTint(v.sp, i === lineSel ? 0.42 : 0.24));
+  });
+  E.waits.forEach((el, i) => { const s = st[i]; if (!s || s.wait < 0.01) { putStyle(el, 'display', 'none'); return; } const d = s.wait.toFixed(1) + ' s'; fill(el, s.t, s.off, d, ['wait'], 'Waits ' + d + ' at stop ' + (i + 1)); });
+  /* the moments: the picked stop's first, then both ends, then what still has room. A cut is one moment */
+  const say = i => (st[i + 1] && !inf.ways.some(x => x.a === i) ? 'Cut ' : '') + st[i].t.toFixed(1) + ' s', took = [], order = [lineSel, 0, n - 1, ...st.keys()].filter((i, m, a) => st[i] && a.indexOf(i) === m), shown = new Set();
+  for (const i of order) { const half = say(i).length * 3.6 + 5, x = clamp(xs[i], half - 5, W - half + 5); if (took.every(([y, q]) => Math.abs(y - x) >= half + q)) { took.push([x, half]); shown.add(i); E.at[i].style.left = x.toFixed(1) + 'px'; } }
+  E.at.forEach((el, i) => { putStyle(el, 'display', st[i] ? '' : 'none'); if (!st[i]) return; putText(el, say(i)); putStyle(el, 'visibility', shown.has(i) ? '' : 'hidden'); const c = i === lineSel ? 'sel' : ''; if (el.className !== c) el.className = c; });
+}
+/* the line under the strip: the picked stop's wait and height, and its way to the next stop */
+function rowLine(inf) {
+  const E = rowEls, i = lineSel, s = inf.stops[i], n = inf.stops.length; putStyle(E.hint, 'display', s ? 'none' : ''); putStyle(E.set, 'display', s ? '' : 'none'); if (!s) return;
+  const [num, who] = E.set.firstChild.children, cls = stopCls(i, n, null, true), w = inf.ways.find(x => x.a === i), N = i + 1; if (num.className !== cls) num.className = cls; putText(num, String(N)); putText(who, 'at ' + s.t.toFixed(1) + ' s'); { const al = 'Delete stop ' + N; if (E.bin.getAttribute('aria-label') !== al) E.bin.setAttribute('aria-label', al); }
+  E.wait.show(); E.wait.off(s.wait < 0.01, false, false); E.wait.say('Wait less at stop ' + N, 'Wait longer at stop ' + N, 'Wait at stop ' + N + ', in seconds', 'How long the camera waits here');
+  E.high.show(); E.high.off(stopHigh(s) < 0.151, false, false); E.high.say('Lower stop ' + N, 'Raise stop ' + N, 'Height of stop ' + N + ', in metres', 'How high the camera is above the floor');
+  putStyle(E.way.el, 'display', w ? '' : 'none'); putStyle(E.speed, 'display', w && !w.still ? '' : 'none'); putStyle(E.last, 'display', w && !w.still ? 'none' : ''); putText(E.last, w ? 'turning in place' : N < n ? 'Then a cut' : 'The last stop'); if (!w) return;
+  const only = inf.ways.filter(x => x.sec === w.sec).length < 2, to = N + ' to ' + (N + 1); putText(E.way.el.firstChild, 'To stop ' + (N + 1)); E.way.show(); E.way.off(only || wayTime(w) <= WAY_LEAST, only, only);
+  E.way.say('Less time from stop ' + to, 'More time from stop ' + to, 'Seconds from stop ' + to, only ? 'One stretch fills the whole shot' : 'How long the camera takes to the next stop'); if (w.still) return;
+  putText(E.speed.children[1], waySay(w)); putStyle(E.speed.firstChild, 'background', wayTint(w.sp, 1)); const al = 'Speed from stop ' + to + ': ' + speedSay(w.sp); if (E.speed.getAttribute('aria-label') !== al) E.speed.setAttribute('aria-label', al);
+}
+/* the pictures: only those that would look different, one a frame, and only once nothing moves any more (no play, no drag, no slider in hand) */
 function rowPicTick(now) {
   if (!rowShown || !lineOn()) return; const R = rowPics, still = editRev + '|' + plateKey;
   if (playing || rec || ptrHeld || dragActive || gizmo.dragging || pilotActive || flyKeys.size || R.rev !== editRev || R.still !== still) { R.still = still; R.at = now; return; }
   if (now - R.at < 150) return; if (R.made !== still) { R.made = still; R.keys = picKeys(); }
-  const run = $('#stopRow'), x0 = run.scrollLeft, x1 = x0 + run.clientWidth, st = lineInfo().stops;
+  const st = lineInfo().stops;
   for (let i = 0; i < R.list.length; i++) {
-    const p = R.list[i], c = rowEls.cards[i]; if (!st[i] || !c || p.key === R.keys[i] || p.bad > 2 || c.offsetLeft > x1 || c.offsetLeft + c.offsetWidth < x0) continue;
+    const p = R.list[i], c = rowEls.cards[i]; if (!st[i] || !c || p.key === R.keys[i] || p.bad > 2) continue;
     const url = drawStop(stopTime(i)); if (!url) { p.bad++; R.at = now + 1000; return; } /* (tried again a little later, three times) */
     p.key = R.keys[i]; p.url = url; p.bad = 0; c.querySelector('img').src = url; rowEls.drawn = (rowEls.drawn || 0) + 1; return;
   }
@@ -7379,6 +7420,7 @@ function renderTimeline() {
       keyDrag(d, id, k, laneEl);
       laneEl.append(d);
     }
+    if (isCam && keys.length > 1) { const inf = lineInfo(); if (inf.stops.length <= LINE_MANY) inf.stops.forEach((q, n) => { if (q.wait > 0.01 && q.i1 > q.i0 && keys[q.i1].t <= L + 1e-6) laneEl.append(waitBar(n, q, laneEl, L, pxs)); }); }
     const who = isCam ? null : getObj(id);
     if (who && who.acts) for (const a of who.acts) {
       if (a.t > L + 1e-6) continue;
@@ -7409,6 +7451,29 @@ function scrubOn(laneEl, ruler = false) {
     const up = () => { laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.removeEventListener(ev, up); propsDirty = true; };
     laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.addEventListener(ev, up);
   });
+}
+/* a wait is one bar between its two markers: a click picks the stop, a drag moves the whole wait, its ends make it longer or shorter */
+function waitBar(n, q, laneEl, L, pxs) {
+  const cam = state.camera, keys = cam.keys, a = keys[q.i0], b = keys[q.i1], wide = (b.t - a.t) * pxs, say = 'Wait ' + q.wait.toFixed(1) + ' s', put = () => { el.style.left = a.t / L * 100 + '%'; el.style.width = (b.t - a.t) / L * 100 + '%'; };
+  const el = h('div', { class: 'wbar', title: say + ' at stop ' + (n + 1) + ' · drag to move it, or drag an end · middle-click to delete the stop' }, wide > 76 ? say : ''); put();
+  trackMouse(el, () => [{ head: say + ' at stop ' + (n + 1) }, { id: 'nowait', label: 'Remove the wait', fn: () => setWait(n, 0) }, { id: 'delstop', label: 'Delete stop', danger: true, key: 'middle-click', fn: () => deleteStop(n) }], () => deleteStop(n));
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return; e.stopPropagation(); if (rec) return; if (playing) setPlaying(false); el.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, t0 = a.t, f1 = 1 / state.settings.fps, s = lineInfo().secs[q.sec], mine = keys.slice(q.i0, q.i1 + 1), was = mine.map(k => k.t), firsts = camFirsts(), dias = [...laneEl.querySelectorAll('.dia')].filter(d => mine.includes(d._k)); let moved = false;
+    const stuck = (q.i0 === s.i0 && q.i0 > 0) || (q.i1 === s.i0 + s.n - 1 && q.i1 < keys.length - 1), lo = q.i0 ? keys[q.i0 - 1].t + f1 : 0, hi = (q.i1 < keys.length - 1 ? keys[q.i1 + 1].t - f1 : lastT()) - (b.t - t0);
+    const mv = ev => {
+      if (Math.abs(ev.clientX - x0) > 3 && !moved) { if (stuck) { toast('This wait stands at a cut. Drag its other end to change how long it is.', 4500); moved = 'no'; return; } clearKeySel(); moved = true; }
+      if (moved !== true || hi < lo) return; const d = snapT(clamp(t0 + (ev.clientX - x0) / laneEl.getBoundingClientRect().width * L, lo, hi)) - t0;
+      mine.forEach((k, i) => { k.t = snapT(was[i] + d); }); put(); for (const x of dias) x.style.left = x._k.t / L * 100 + '%'; setTime(a.t, false); editRev++;
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) el.removeEventListener(ev, up); if (moved === 'no') return;
+      if (moved && state.camera === cam && Math.abs(a.t - t0) > 1e-6) { editRev++; keepCuts(keys, firsts); keepTimes(cam); changed(true, true); }
+      if (lineTool) pickStop(n); else { clearKeySel(); setTime(a.t); if (selected !== 'camera') select('camera'); }
+    };
+    el.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) el.addEventListener(ev, up);
+  });
+  return el;
 }
 /* right-click on a key or a pose tag opens its menu, middle-click removes it (Ali, 2026-12-24: a right-click used to delete at once). Neither
    does anything while it is being dragged or a camera move is recorded. The menu opens above the pointer when there is no room below */

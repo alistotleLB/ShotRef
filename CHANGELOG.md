@@ -4,6 +4,12 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The row of stops along time, and the wait bar (2026-12-26)
+- Stops shows the whole shot at once: a picture of every stop, and under them a strip where each part is as wide as it is long, in the colour of its speed, with its seconds. Waits are grey parts. Nothing scrolls.
+- Seconds between two stops, waits and heights can be typed. One line under the strip changes the picked stop, in Top view too. A click on a part of the strip goes to its number.
+- Add a stop is called Extend the path.
+- On the timeline a wait of the camera is one bar. Drag it to move the wait, or an end to change how long it is; its menu removes the wait or the stop.
+
 ### The camera's path: found by the reviews of these fixes (2026-12-26)
 - Deleting the stop between two equal ones works; the camera waits there instead.
 - Cuts stay when a lens change is set right beside them, and at another frame rate when two of them follow each other or one is at the very end.

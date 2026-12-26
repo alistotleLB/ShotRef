@@ -390,6 +390,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .tick span{position:absolute;bottom:9px;left:3px;font-size:12px;color:var(--mute)}
 .dia{position:absolute;top:50%;width:11px;height:11px;margin:-6px 0 0 -6px;background:var(--acc);transform:rotate(45deg);border:1px solid #2b1a08;cursor:grab;z-index:1}
 .dia:hover{background:#ffd2a3}
+.lane .wbar{position:absolute;top:50%;height:14px;margin-top:-7px;background:#ffcf5a;color:#2b1a08;font-size:12px;font-weight:600;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;cursor:grab}.lane .wbar:hover{background:#ffdc85}
 .dia.cam{background:#ffcf5a}
 .dia.ksel{outline:2px solid #fff;outline-offset:1px}
 .lane .act{position:absolute;top:50%;transform:translate(-2px,-50%);height:16px;padding:0 6px;border-radius:8px;background:#2f6f8f;border:1px solid #6fc3ea;color:#e8f7ff;font-size:12px;line-height:14px;white-space:nowrap;cursor:grab;z-index:1}
@@ -551,26 +552,33 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #lineBar .say{padding-left:6px;color:var(--ink)}#lineBar label{display:flex;align-items:center;gap:6px;color:var(--ink2)}#lineBar select{max-width:170px;color:var(--ink)}
 #lineBar .stops{display:flex;align-items:center;gap:7px}#lineBar .stops .ico svg{width:26px}#lineBar .stops.on{border-color:var(--ink)}
 /* the row of stop pictures under the 3D view (rowTick in main.js); --ar is the shot's shape */
-#stopRow{grid-area:stops;--ph:clamp(56px,10.5vh,104px);display:flex;align-items:flex-start;gap:6px;padding:10px 12px;background:var(--panel);border-top:1px solid var(--line);overflow-x:auto;overflow-y:hidden;position:relative}
+#stopRow{grid-area:stops;display:flex;gap:14px;padding:10px 12px 8px;background:var(--panel);border-top:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}
 #stopRow[hidden]{display:none}
-.scard{position:relative;flex:none;width:max(168px,calc(var(--ph)*var(--ar,1.7778) + 2px));background:var(--card);border:1px solid var(--line2);border-radius:9px;overflow:hidden}
-.scard.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
-.scard .pic{display:block;position:relative;width:100%;height:var(--ph);padding:0;border:0;border-radius:0;background:#0b0c0e}
-.scard .pic:focus-visible{outline-offset:-3px}
-.scard img{display:block;width:100%;height:100%;object-fit:contain}.scard img:not([src]){visibility:hidden}
-.scard .pstop{position:absolute;left:7px;top:7px}
-.scard .bin{display:none;position:absolute;right:5px;top:5px;padding:4px;background:rgba(20,22,26,.86)}.scard.sel .bin{display:flex}.scard .bin:hover{background:var(--dangerbg);color:var(--danger)}
-.scard .bin svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.scard .foot{display:flex;align-items:center;gap:2px;height:32px;padding:0 4px 0 9px;font-size:13px;font-variant-numeric:tabular-nums}
-.scard .foot b{flex:1;font-weight:600}.scard .foot span{color:var(--ink2);padding-right:3px}.scard .foot.none output{color:var(--mute)}
-.scard .foot button,.sgap .foot button{width:24px;height:24px;padding:0;font-size:15px;line-height:1}.scard .foot output,.sgap .foot output{min-width:36px;text-align:center}
-.sgap{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;height:calc(var(--ph) + 33px);padding-bottom:33px;min-width:94px;color:#22b8b0}
-.sgap.slow{color:#2b62e0}.sgap.fast{color:#fff2a8}.sgap.stay,.sgap.cut{color:var(--dim)}
-.sgap i{display:flex}.sgap i svg{width:48px;height:12px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-.sgap>button{display:flex;align-items:center;gap:5px;padding:3px 7px 3px 9px;color:var(--ink);border-color:var(--line2);background:transparent}.sgap>button:hover{background:var(--ctlh)}.sgap>button svg{display:block;width:10px;height:10px;fill:none;stroke:var(--ink2);stroke-width:1.6}
-.sgap .say{display:none;color:var(--ink2);font-size:13px}.sgap.stay>button,.sgap.cut>button{display:none}
-.sgap .foot{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:2px;height:32px;color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums}.sgap.stay .say,.sgap.cut .say{display:block}
-#stopRow .sadd{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;width:92px;padding:0;height:calc(var(--ph) + 34px);margin-left:4px;position:sticky;right:0;background:var(--panel);border:1px dashed var(--line2);border-radius:9px;box-shadow:18px 0 0 4px var(--panel),-12px 0 10px -4px var(--panel);z-index:1;opacity:1} /* (always in reach: the pictures slide under it) */
+#stopRow .smain{flex:1;min-width:0;container-type:inline-size}
+.strack{position:relative;--ph:80px;--pw:120px}
+.spics{position:relative;height:calc(var(--ph) + 26px)}
+.scard{position:absolute;bottom:26px;width:var(--pw);transform:translateX(-50%)}
+.scard .pic{display:block;position:relative;width:100%;aspect-ratio:var(--ar);padding:0;border:0;border-radius:6px;background:#0b0c0e;box-shadow:0 0 0 1px var(--line2)}
+.scard .pic:hover{box-shadow:0 0 0 1px var(--ink2)}.scard.sel{z-index:2}.scard.sel .pic{box-shadow:0 0 0 2px var(--acc)}.scard:hover,.scard:focus-within{z-index:3}
+.scard img{display:block;width:100%;height:100%;border-radius:6px;object-fit:contain}.scard img:not([src]){visibility:hidden}
+.scard .pstop{position:absolute;left:50%;bottom:-12px;margin-left:-11px}
+.spics .stem{position:absolute;top:calc(100% - 14px);height:2px;margin-top:-1px;background:var(--ink2);transform-origin:0 50%;pointer-events:none}
+.slane{position:relative;height:30px;background:#111216;border-radius:3px;overflow:hidden}
+.slane button{position:absolute;top:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:6px;padding:0;border:0;border-top:3px solid var(--dim);border-left:2px solid var(--panel);border-radius:0;color:var(--ink);background:#26282e;overflow:hidden;white-space:nowrap;font-size:13px}
+.slane button:hover{filter:brightness(1.25)}.slane b{font-weight:600}.slane span{color:var(--ink2)}
+.slane .swait{background:#3f434c;border-top-color:#f4f5f7}.slane .cut{background:#f4f5f7;border:0;z-index:1}
+.stimes{position:relative;height:20px;color:var(--ink2)}.stimes span{position:absolute;top:2px;transform:translateX(-50%);white-space:nowrap}.stimes .sel{color:var(--ink)}
+.sline{display:flex;align-items:center;height:36px;margin-top:4px}.sline .say{color:var(--ink2)}
+.sline .set{display:flex;align-items:center;gap:8px;flex:1;min-width:0}.sline .who{display:flex;align-items:center;gap:8px;white-space:nowrap}.sline .pstop{flex:none}
+.sline .sep{width:1px;height:18px;background:var(--line2)}
+.sf{flex:none;display:flex;align-items:center;gap:2px;white-space:nowrap}.sf span{color:var(--ink2);padding-right:4px}.sf button{width:26px;height:26px;padding:0;font-size:15px;line-height:1}.sf input{width:58px;height:26px;padding:0 4px;text-align:center;font-variant-numeric:tabular-nums}
+.sline .speed{display:flex;align-items:center;gap:6px;height:26px;padding:0 7px 0 8px;white-space:nowrap}.sline .speed i{width:8px;height:8px;border-radius:50%}.sline .speed b{display:flex}.sline .speed svg{width:10px;height:10px;fill:none;stroke:var(--ink2);stroke-width:1.6}
+.sline .bin{display:flex;margin-left:auto;padding:5px}.sline .bin:hover{background:var(--dangerbg);color:var(--danger)}.sline .bin svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+@container (max-width:740px){.sline .sep,.sline .who span:last-child{display:none}.sline .set{gap:10px}}
+@container (max-width:640px){.sf button{display:none}}
+@container (max-width:460px){.sf input{width:46px}.sf span{padding-right:2px}.sline .set{gap:5px}.sline .speed i{display:none}.sline .speed{padding:0 5px;gap:3px}.sline .bin{padding:4px}}
+@media (max-width:1200px){#stopRow{gap:8px;padding:10px 8px 8px}#stopRow .sadd{width:70px}}
+#stopRow .sadd{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;width:88px;padding:0;background:var(--panel);border:1px dashed var(--line2);border-radius:9px;opacity:1}
 #stopRow .sadd b{font-weight:inherit;padding:0 8px;white-space:normal}#stopRow .sadd:disabled{color:var(--dim)}#stopRow .sadd:disabled span{display:none}
 #stopRow .sadd:not(:disabled):hover{background:var(--card);border-color:var(--ink2)}#stopRow .sadd svg{display:block;width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round}
 #modeBar span{color:#ffe3c6;font-size:13px;flex:1 1 auto;white-space:normal}

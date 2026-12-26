@@ -354,3 +354,9 @@ export function linePts(P, per = 20) {
   const out = []; lineOf(P).segs.forEach(c => { for (let i = 0; i < per; i++) { const u = i / per; out.push(c.D.map((v, m) => ((c.A[m] * u + c.B[m]) * u + c.C[m]) * u + v)); } });
   out.push(P[P.length - 1].slice()); return out;
 }
+/* labels that want to stand at xs (in order), each `gap` wide, kept apart between lo and hi: every one as near to its place as the others allow */
+export function spread(xs, gap, lo, hi) {
+  const n = xs.length; if (!n) return []; const g = n > 1 ? Math.min(gap, (hi - lo) / (n - 1)) : gap, runs = [];
+  xs.forEach((x, i) => { runs.push([x - i * g, 1]); while (runs.length > 1 && runs.at(-2)[0] > runs.at(-1)[0]) { const [b, m] = runs.pop(), a = runs.at(-1); a[0] = (a[0] * a[1] + b * m) / (a[1] + m); a[1] += m; } });
+  return runs.flatMap(([v, m]) => Array(m).fill(Math.min(Math.max(v, lo), hi - (n - 1) * g))).map((v, i) => v + i * g);
+}
