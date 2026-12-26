@@ -230,9 +230,9 @@ export const wayPart = (tab, t) => whereAt(tab, t).w;
 /* the turns on the spot, in whole frames (so they are read back as they were laid): what they ask, less where the stretches under way would get under
    LEAST seconds each (in a very short move: under 40% of it together); alone they fill the move */
 const LEAST = 0.2;
-function turnFrames(ask, segs, moving, fps) {
+function turnFrames(ask, segs, moving, fps, least) {
   const at = ask.map((v, j) => (segs[j].still ? j : -1)).filter(j => j >= 0), go = segs.length - at.length, all = at.reduce((a, j) => a + ask[j], 0); if (!at.length) return ask;
-  const most = go ? Math.max(MIN_FRAMES * at.length, moving - go * Math.max(MIN_FRAMES, Math.ceil(Math.min(LEAST * fps, 0.4 * moving / go)))) : moving; if (go ? all <= most : all === most) return ask;
+  const small = Math.ceil(Math.min(LEAST * fps, 0.4 * moving / go)), most = go ? Math.max(MIN_FRAMES * at.length, moving - segs.reduce((a, s, j) => a + (s.still ? 0 : Math.max(least[j], small)), 0)) : moving; if (go ? all <= most : all === most) return ask;
   const over = most - MIN_FRAMES * at.length, sum = all - MIN_FRAMES * at.length, out = ask.slice(); let acc = 0, done = 0;
   at.forEach((j, i) => { acc += sum > 0 ? (ask[j] - MIN_FRAMES) * over / sum : over / at.length; const v = i === at.length - 1 ? over - done : Math.round(acc) - done; done += v; out[j] = MIN_FRAMES + v; });
   return out;
@@ -244,7 +244,7 @@ function planOf(list, t0, t1, { fps = 30, end = END_EASE.gentle } = {}) {
   const { segs, rest } = lineOf(list.map(s => s.k.p)), wait = list.map(s => Math.max(0, Math.round((s.wait || 0) * fps)));
   const least = leasts(list), moving = F - wait.reduce((a, b) => a + b, 0); if (moving < least.reduce((a, b) => a + b, 0)) return null;
   const ease = list.map((_, j) => easeAt(j, n, rest, wait, end));
-  const turn = list.slice(0, -1).map((s, j) => (segs[j].still ? Math.max(least[j], Math.round((s.dur || 0.5) * fps)) : 0)), fixed = turnFrames(turn, segs, moving, fps).map(v => v / fps);
+  const turn = list.slice(0, -1).map((s, j) => (segs[j].still ? Math.max(least[j], Math.round((s.dur || 0.5) * fps)) : 0)), fixed = turnFrames(turn, segs, moving, fps, least).map(v => v / fps);
   const sp = list.map(s => clampSp(s.sp || 1)), { d, k } = share(segs, sp, ease, fixed, moving / fps);
   return { d, k, moving, wait, sp, segs, ease, least };
 }

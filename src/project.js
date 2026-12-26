@@ -85,7 +85,7 @@ function cleanCamera(c, defaults, ids) {
   const base = { ...cb, p: place(cb.p, dcb.p), tg: place(cb.tg, dcb.tg), f: lens(cb.f, dcb.f), roll: num(cb.roll, dcb.roll) };
   base.fd = num(cb.fd, 0) > 0 ? cb.fd : Math.hypot(base.p[0] - base.tg[0], base.p[1] - base.tg[1], base.p[2] - base.tg[2]);
   /* a mount or aim target that is not in the file is let go with the stored values kept as they are: its pose is not in the file, so there is nothing to convert from */
-  const lineKeys = ks => { if (!ks.some(k => k.sp)) for (const k of ks) delete k.on; else if (ks.length) { delete ks[0].on; delete ks[ks.length - 1].on; } for (const k of ks) if (k.on) delete k.cut; return ks; }; /* a lens change on the way stands between two stops of a path with speeds, never at a cut */
+  const lineKeys = ks => { if (!ks.some(k => k.sp)) for (const k of ks) delete k.on; else if (ks.length) { delete ks[0].on; delete ks[ks.length - 1].on; } ks.forEach((k, i) => { if (k.on) delete k.cut; if (k.cut && i) delete ks[i - 1].on; }); return ks; }; /* a lens change on the way stands between two stops of a path with speeds, never at a cut */
   const out = {
     ...c,
     base,

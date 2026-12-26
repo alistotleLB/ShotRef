@@ -968,7 +968,7 @@ function restore(s, notes) { /* notes: another project's notes (an undo or redo 
   state = st;
   if (still && typeof t === 'number' && Number.isFinite(t)) setTime(t);
   showState();
-  if (pick) { const st = lineInfo().stops, by = i => st.map((q, n) => n).filter(n => undoSpot(state.camera.keys[st[n].i0])[i] === pick.k[i]).sort((a, b) => Math.abs(a - pick.n) - Math.abs(b - pick.n))[0]; lineSel = by(1) ?? by(0) ?? (st.length === pick.of ? pick.n : -1); } /* the picked stop is found again by where it stands and looks (of several, the one nearest in number), else by its number */
+  if (pick) { const st = lineInfo().stops, by = i => st.map((q, n) => n).filter(n => undoSpot(state.camera.keys[st[n].i0])[i] === pick.k[i]).sort((a, b) => Math.abs(a - pick.n) - Math.abs(b - pick.n))[0]; lineSel = st.length === pick.of ? pick.n : by(1) ?? by(0) ?? -1; } /* the picked stop is found again by its number, or with more or fewer stops by where it stands and looks (of several, the one nearest in number) */
 }
 /* each project's assistant notes as they were when it was left (an Open or New, or an undo or redo across one), by document id: an undo
    back into that project brings them back. The notes are never in the steps themselves, so a step's text never depends on them. */
@@ -4262,7 +4262,7 @@ function putCamKey(t, cur, only) {
     const st = CP.stopsOf(keys), j = CP.stopAt(st, t, fps); if (j >= 0) { into(st[j].i0, st[j].i1); return; }
     /* only the lens, roll or focus, on the way between two stops: a mark, so the line, the aim and the speeds stay as they are. A mark that is moved, or keyed (K), becomes a stop */
     const i = keyIndexAt(keys, t), mark = !!(only && only.length) && only.every(f => f === 'f' || f === 'roll' || f === 'fd');
-    if (i >= 0 && keys[i].on) { if (!mark) delete keys[i].on; into(i, i); if (!mark) splitSecs(keys, keys[i]); return; }
+    if (i >= 0 && keys[i].on) { const k = keys[i], sides = camFirsts(keys); if (!mark) delete k.on; into(i, i); keepCuts(keys, sides); if (!mark) splitSecs(keys, k); return; }
     const w = mark && lineInfo().ways[lineWayAt(t)]; if (w && lineInfo().secs[w.sec].paced) { const sides = camFirsts(keys); setKey(keys, t, { ...clone(cur), sp: keys[lineInfo().stops[w.a].i1].sp || 1, on: true }); keepCuts(keys, sides); return; }
   }
   const firsts = camFirsts(keys); setKey(keys, t, cur); keepCuts(keys, firsts); splitSecs(keys, keys[keyIndexAt(keys, t)]);
@@ -4288,7 +4288,7 @@ function settleLine() {
 const secsShort = new WeakMap();
 function saySecs(c) {
   const now = lineInfo().ways.filter(w => w.set && w.t1 - w.t0 < w.set - 1.01 / state.settings.fps).map(w => ({ k: w.set, d: w.t1 - w.t0, w })), was = secsShort.get(c); secsShort.set(c, now.map(({ k, d }) => ({ k, d })));
-  if (!was) return; const x = now.find(n => !was.some(q => Math.abs(q.k - n.k) < 1e-3 && q.d < n.d + 0.05)); if (!x) return;
+  if (!was) return; const old = was.slice(), x = now.sort((a, b) => a.d - b.d).find(n => { const i = old.findIndex(q => Math.abs(q.k - n.k) < 1e-3 && q.d < n.d + 0.05); if (i >= 0) old.splice(i, 1); return i < 0; }); if (!x) return;
   queueMicrotask(() => toast('The ' + x.k.toFixed(1) + ' s you set from stop ' + (x.w.a + 1) + ' to ' + (x.w.a + 2) + ' don’t fit any more: ' + x.d.toFixed(1) + ' s now. A longer shot brings them back.', 7000, 'warn', undoAct()));
 }
 /* true: the keys got new times. A camera seen for the first time (another shot, an undo, a file) keeps the times it came with, and so does one whose
@@ -4300,7 +4300,8 @@ function settleCam(c, end) {
   for (const s of camSections(c.keys).reverse()) {
     const ks = c.keys.slice(s.i0, s.i1 + 1); if (!CP.isPaced(ks)) continue;
     const tab = CP.pathTable(ks, o); if (tab.fits && !(shaped && tab.segs.some((g, j) => ks[tab.stops[j].i0].sec && Math.abs(ks[tab.stops[j].i0].sec - g.d) > 1.01 / o.fps))) continue; /* (seconds that were set beat the speeds) */ const list = CP.open(ks, o);
-    if (!shaped) { tab.segs.forEach((g, j) => { const q = tab.stops[j]; if (Math.abs((ks[q.i0].sec || g.d) - g.d) > 0.6 / o.fps) for (let i = q.i0; i <= q.i1; i++) delete ks[i].sec; }); /* (a time set by hand on the timeline beats the seconds that were set) */
+    if (!shaped) { const again = ks.some(k => k.sec) && CP.retime(list, s.t0, s.t1, o); if (again && again.length === ks.length && again.every((k, i) => Math.abs(k.t - ks[i].t) < 0.1 / o.fps)) continue; /* (as it was laid: nobody moved a key) */
+      tab.segs.forEach((g, j) => { const q = tab.stops[j]; if (Math.abs((ks[q.i0].sec || g.d) - g.d) > 0.6 / o.fps) for (let i = q.i0; i <= q.i1; i++) delete ks[i].sec; }); /* (a time set by hand on the timeline beats the seconds that were set) */
       tab.stops.forEach((q, j) => { for (let i = q.i0; i <= (j < tab.stops.length - 1 ? tab.stops[j + 1].i0 - 1 : q.i1); i++) ks[i].sp = list[j].sp; }); continue; }
     let last = 1; list.forEach((x, j) => { for (let i = tab.stops[j].i0; i <= tab.stops[j].i1; i++) if (ks[i].sp > 0) last = ks[i].sp; x.sp = last; });
     const nk = CP.retime(CP.lookAhead(list), s.t0, s.t1, o); if (nk && swapPart(c.keys, s.i0, ks.length, nk)) laid = true;
@@ -4344,7 +4345,7 @@ function deleteStop(n) {
   const s = inf.secs[q.sec], list = s.paced ? lineList(s) : null, a = inf.stops[n - 1], b = inf.stops[n + 1], twin = !!(a && b && a.sec === q.sec && b.sec === q.sec && CP.stopsOf([c.keys[a.i0], c.keys[b.i0]]).length === 1); clearKeySel(); /* (twin: there and back: the stops beside it are one stop then) */
   if (inf.stops.length <= (twin ? 3 : 2)) { const k = clone(c.keys[twin ? a.i0 : inf.stops[1 - n] ? inf.stops[1 - n].i0 : 0]); for (const x of ['t', 'sp', 'sec', 'ah', 'cut', 'on']) delete k[x]; c.base = k; c.keys = []; lineSel = -1; changed(true, true); toast('One stop is left, so the camera stays there', null, 'info', undoAct()); return; }
   const was = clone(c.keys); let ok = true;
-  if (list && list.length > 2) ok = lineLay(s, CP.takeOut(list, q.j)); else { const sides = camSides(); c.keys.splice(q.i0, q.i1 - q.i0 + 1); mendCuts(c.keys, sides); editRev++; }
+  if (list && list.length > (twin ? 3 : 2)) ok = lineLay(s, CP.takeOut(list, q.j)); else if (twin) { const sides = camSides(); c.keys.splice(a.i1 + 1, b.i0 - a.i1 - 1); mendCuts(c.keys, sides); editRev++; } else { const sides = camSides(); c.keys.splice(q.i0, q.i1 - q.i0 + 1); mendCuts(c.keys, sides); editRev++; }
   if (!ok || lineInfo().stops.length !== inf.stops.length - (twin ? 2 : 1)) { c.keys = was; editRev++; toast('Stop ' + (n + 1) + ' can’t go: the cut beside it leaves no room. Make the shot longer first.', 4500, 'bad'); return; }
   lineSel = -1; changed(true, true); toast('Stop ' + (n + 1) + ' deleted', null, 'info', undoAct());
 }
@@ -4359,9 +4360,10 @@ function setWait(n, sec) {
 /* puts stop n in place with lay(t), for a camera that gets there at t; lay gives when it then really gets there. On something that moves, the place
    depends on the time and the time on the place: this finds the time that fits both (it lies between its neighbours) */
 function meetTime(lay, n, t) {
-  let now = lay(t); if (!camRides() || Math.abs(now - t) <= 1e-4) return;
+  let now = lay(t), best = [Math.abs(now - t), t]; if (!camRides() || Math.abs(now - t) <= 1e-4) return;
   const st = lineInfo().stops, a = st[n - 1], b = st[n + 1]; let lo = a ? a.off : 0, hi = b ? b.t : lastT();
-  for (let i = 0; i < 24 && Math.abs(now - t) > 1e-4; i++) { if (now > t) lo = t; else hi = t; t = now > lo && now < hi && i < 3 ? now : (lo + hi) / 2; now = lay(t); }
+  for (let i = 0; i < 24 && Math.abs(now - t) > 1e-4; i++) { if (now > t) lo = t; else hi = t; t = now > lo && now < hi && i < 3 ? now : (lo + hi) / 2; now = lay(t); if (Math.abs(now - t) < best[0]) best = [Math.abs(now - t), t]; }
+  if (Math.abs(now - t) > best[0]) lay(best[1]);
 }
 /* the camera 10 cm higher or lower at stop n, in every view (the white arrow is only in the editor's) */
 function stepHeight(n, d) {
@@ -4411,13 +4413,13 @@ function fitTick() {
 const lineSecs = () => (state.settings.duration % 1 ? state.settings.duration.toFixed(1) : state.settings.duration) + ' s';
 /* the stretch beside which every other one has seconds of its own: nothing would be left to give or take time, so those let go of theirs */
 const FREED = 'Every other stretch had its own seconds, so they changed too to keep the shot’s length.';
-function freeOthers(list, j) {
-  const others = list.slice(0, -1).map((_, i) => i).filter(i => i !== j); if (!others.length || others.some(i => !list[i].k.sec)) return false;
+function freeOthers(list, j, s) { /* s: a speed is changed: turns on the spot keep their time then */
+  const others = list.slice(0, -1).map((_, i) => i).filter(i => i !== j && !(s && s.tab.segs[i] && s.tab.segs[i].still)); if (!others.length || others.some(i => !list[i].k.sec)) return false;
   for (const i of others) delete list[i].k.sec; return true;
 }
 function setSpeed(w, word) {
   const inf = lineInfo(), x = inf.ways[w]; if (!x || x.still) return;
-  const s = inf.secs[x.sec], list = lineList(s); list[x.j].sp = CP.SPEEDS[word]; delete list[x.j].k.sec; const freed = freeOthers(list, x.j), one = CP.level(list);
+  const s = inf.secs[x.sec], list = lineList(s); list[x.j].sp = CP.SPEEDS[word]; delete list[x.j].k.sec; const freed = freeOthers(list, x.j, s), one = CP.level(list);
   const T0 = lineSel >= 0; if (!lineLay(s, list)) { toast('That speed does not fit beside the cut', null, 'bad'); return; }
   if (T0 && lineInfo().stops[lineSel]) setTime(snapT(lineInfo().stops[lineSel].t));
   changed(true, true); if (freed) toast(FREED, 5000); else if (one && word !== 'normal') toast('Now every stretch goes at the same speed: the shot stays ' + lineSecs() + ' long, so that is normal.', 5000);
@@ -7448,8 +7450,8 @@ function keyDrag(d, id, k, laneEl) {
       if (moved) {
         if (link && !dragKept(own, link, k.t, was, had)) return;
         const dup = keys.filter(x => x !== k && Math.abs(x.t - k.t) < 0.5 / state.settings.fps);
-        const rest = k.on ? keys.filter(q => q !== k) : [], st = CP.stopsOf(rest), q = k.on && st[CP.stopAt(st, k.t, state.settings.fps)];
-        if (q) { for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) rest[i][f] = k[f]; keys.splice(keys.indexOf(k), 1); } /* a mark let go on a stop, or while the camera waits there: the stop takes its lens */
+        const rest = k.on ? keys.filter(q => q !== k) : [], part = k.on && camSections(rest).find(x => k.t >= x.t0 - 1e-6 && k.t <= x.t1 + 1e-6), side = part ? rest.slice(part.i0, part.i1 + 1) : [], st = CP.stopsOf(side), q = st[CP.stopAt(st, k.t, state.settings.fps)];
+        if (q) { for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) side[i][f] = k[f]; keys.splice(keys.indexOf(k), 1); } /* a mark let go on a stop, or while the camera waits there: the stop takes its lens */
         else for (const x of dup) keys.splice(keys.indexOf(x), 1);
         if (isCam) { editRev++; keepCuts(keys, firsts); if (turned) aimAhead(keys); keepTimes(state.camera); } /* the times are what was changed: the speeds follow them, whatever the order is now */
         changed(true, true); if (isCam && lineTool) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
@@ -9168,15 +9170,15 @@ function finishRecord() {
 /* Re-times one track with map(t) and snaps it to frames so no two keys share a frame (A6).
    A clash moves forward a frame, or back if that would pass the last frame. Only when the track has
    more keys than frames do keys on the same frame merge (the later key's values win). */
-function resnapKeys(keys, map, last = frames() - 1, firsts = null) { /* firsts: a camera's keys: the later sides of its cuts (camFirsts, as they were) */
+function resnapKeys(keys, map, last = frames() - 1, firsts = null, within = -1) { /* within: where the shot ended before: a track that ended in it still does. */ /* firsts: a camera's keys: the later sides of its cuts (camFirsts, as they were) */
   if (!keys || !keys.length) return;
   const fps = state.settings.fps;
   keys.sort((a, b) => a.t - b.t);
-  const want = keys.map(k => Math.round(map(k.t) * fps));
-  const start = Math.min(0, want[0]), end = Math.max(last, want[want.length - 1]);
+  const inside = keys[keys.length - 1].t <= within + 1e-6, want = keys.map(k => Math.round(map(k.t) * fps));
+  const start = Math.min(0, want[0]), end = inside ? last : Math.max(last, want[want.length - 1]);
   if (keys.length > end - start + 1) {
     const byFrame = new Map();
-    keys.forEach((k, i) => { k.t = want[i] / fps; byFrame.set(want[i], k); });
+    keys.forEach((k, i) => { const f = Math.min(want[i], end); k.t = f / fps; byFrame.set(f, k); });
     keys.splice(0, keys.length, ...byFrame.values()); if (firsts) keepCuts(keys, firsts);
     return;
   }
@@ -9198,16 +9200,16 @@ function resnapActs(o, map) {
   for (const a of o.acts) { a.t = (a.start ? 1 : Math.max(start ? 3 : 0, Math.round(map(a.t) * fps))) / fps; byFrame.set(Math.round(a.t * fps), a); }
   setActs(o, [...byFrame.values()]);
 }
-const resnapAll = (map, firsts = camFirsts()) => { resnapKeys(state.camera.keys, map, undefined, firsts); state.objects.forEach(o => { resnapKeys(o.keys, map); resnapActs(o, map); }); };
+const resnapAll = (map, firsts = camFirsts(), within) => { resnapKeys(state.camera.keys, map, undefined, firsts, within); state.objects.forEach(o => { resnapKeys(o.keys, map, undefined, null, within); resnapActs(o, map); }); };
 /* after an fps change: the other shots' camera keys onto the new frames too, each within its own length (the current shot's are state.camera's) */
-const resnapOtherShots = cuts => (state.shots || []).forEach(s => {
+const resnapOtherShots = (cuts, old) => (state.shots || []).forEach(s => {
   if (s.id === state.shotId || !s.camera) return; const n = Math.max(2, Math.round((s.duration || state.settings.duration) * state.settings.fps)) - 1;
-  resnapKeys(s.camera.keys, t => (t < (n + 1) / state.settings.fps - 1e-6 ? Math.min(t, n / state.settings.fps) : t), n, cuts.get(s.id)); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); }
+  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), (Math.max(2, Math.round((s.duration || state.settings.duration) * old)) - 1) / old); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); }
 });
 /* another frame rate, in the state only. Where the cuts are is asked at the old rate: at the new one, two keys a frame apart are not a frame apart */
 function refps(n) {
-  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), end = lastT();
-  state.settings.fps = n; resnapAll(t => (t <= end + 1e-6 ? Math.min(t, lastT()) : t), own); resnapOtherShots(cuts); /* (what was in the shot stays in it: its last frame is earlier at a lower rate) */
+  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), end = lastT(), old = state.settings.fps;
+  state.settings.fps = n; resnapAll(t => t, own, end); resnapOtherShots(cuts, old); /* (what was in the shot stays in it: its last frame is earlier at a lower rate) */
 }
 
 /* ---- shot length presets (stretch animation to fit) ---- */
@@ -10854,7 +10856,7 @@ function writePrompt() {
       if (!along && pace) w += (mv.then ? ', ' : ' ') + pace;
       if (mv.wide && !along) w += mv.wide === 'wider' ? ', swinging out wider on the way' : ', coming closer on the way';
       const said = e => `at ${e.t.toFixed(1)} s it ` + (e.k === 'wait' ? (e.end ? 'holds still to the end' : `holds still for ${e.d.toFixed(1)} s`) : e.k === 'fast' ? 'speeds up' + (e.again ? ' again' : '') : (e.k === 'crawl' ? 'slows down to a crawl' : 'slows down') + (e.again ? ' again' : ''));
-      const turns = along ? beats.filter(e => e.k === 'wait') : beats, waits = turns.filter(e => e.k === 'wait').length;
+      const turns = along ? beats.filter(e => e.k === 'wait' && !e.end) : beats, waits = turns.filter(e => e.k === 'wait').length;
       if (turns.length) w += turns.length < 7 ? '; ' + turns.map(said).join(', ') : (waits < turns.length ? ', speeding up and slowing down on the way' : '') + (waits ? `, with ${waits} stop${waits > 1 ? 's' : ''} where it holds still` : '');
       else w += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
       const endSize = atTime(t1, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
