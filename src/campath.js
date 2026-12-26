@@ -109,11 +109,12 @@ function share(segs, sp, ease, fixed, room) {
 
 /* the stops on whole frames, waits left out: each at the frame nearest to its time; turns on the spot keep their frames, and no stretch gets under
    MIN_FRAMES (the longer ones give a little then) */
-function frames(d, segs, moving, fps) {
+const leastOf = marks => Math.max(MIN_FRAMES, marks + 1); /* frames: every mark on the way needs one of its own */
+function frames(d, segs, moving, fps, least = segs.map(() => MIN_FRAMES)) {
   const go = segs.map((s, j) => (s.still ? -1 : j)).filter(j => j >= 0), len = segs.map((s, j) => (s.still ? Math.round(d[j] * fps) : 0)), room = moving - len.reduce((a, b) => a + b, 0), raw = d.map(v => v * fps), pin = new Set();
   for (let r = 0; r < go.length; r++) { /* (tiny ones get their three frames, the others share the rest as before) */
-    const free = go.filter(j => !pin.has(j)), sum = free.reduce((a, j) => a + raw[j], 0), q = (room - MIN_FRAMES * pin.size) / (sum || 1); for (const j of free) raw[j] *= q;
-    const tiny = free.filter(j => raw[j] < MIN_FRAMES - 1e-6); if (!tiny.length || tiny.length === free.length) break; for (const j of tiny) { pin.add(j); raw[j] = MIN_FRAMES; }
+    const free = go.filter(j => !pin.has(j)), sum = free.reduce((a, j) => a + raw[j], 0), q = (room - [...pin].reduce((a, j) => a + least[j], 0)) / (sum || 1); for (const j of free) raw[j] *= q;
+    const tiny = free.filter(j => raw[j] < least[j] - 1e-6); if (!tiny.length || tiny.length === free.length) break; for (const j of tiny) { pin.add(j); raw[j] = least[j]; }
   }
   let acc = 0, done = 0; go.forEach((j, i) => { acc += raw[j]; const v = (i === go.length - 1 ? room : Math.round(acc + 1e-9)) - done; done += v; len[j] = v; });
   const at = [0]; len.forEach((v, j) => at.push(at[j] + v)); return at;
@@ -125,10 +126,10 @@ export function pathTable(keys, { fps = 30, end = END_EASE.gentle, rough = false
   let last = 1; const sp = segs.map((_, j) => { for (let i = j ? stops[j].i0 : 0; i <= stops[j].i1; i++) if (keys[i].sp > 0) last = clampSp(keys[i].sp); return last; });
   const T0 = keys[0].t, T1 = keys[keys.length - 1].t, fixed = segs.map((s, j) => stops[j + 1].t0 - stops[j].t1);
   /* the exact times the speeds give, if the keys stand there (to a frame) */
-  const plan = !rough && segs.some(s => !s.still) ? share(segs, sp, ease, fixed, T1 - T0 - wait.reduce((a, b) => a + b, 0)) : null;
+  const least = segs.map((_, j) => leastOf(stops[j + 1].i0 - stops[j].i1 - 1)), plan = !rough && segs.some(s => !s.still) ? share(segs, sp, ease, fixed, T1 - T0 - wait.reduce((a, b) => a + b, 0)) : null;
   const on = stops.map(s => s.t0), off = stops.map(s => s.t1); let fits = !!plan, k = plan ? plan.k : 1;
   if (plan) {
-    const near = (x, y) => Math.abs(x - y) < 0.51 / fps, at = frames(plan.d, segs, Math.round((T1 - T0 - wait.reduce((a, b) => a + b, 0)) * fps), fps); let t = T0, held = 0; const a = [], b = [];
+    const near = (x, y) => Math.abs(x - y) < 0.51 / fps, at = frames(plan.d, segs, Math.round((T1 - T0 - wait.reduce((a, b) => a + b, 0)) * fps), fps, least); let t = T0, held = 0; const a = [], b = [];
     stops.forEach((s, j) => { a.push(t); t += wait[j]; b.push(t); if (j < n - 1) t += plan.d[j]; });
     fits = stops.every((_, j) => { const f = T0 + at[j] / fps + held; held += wait[j]; return Math.abs(f - on[j]) < 0.1 / fps; }); /* (a key nudged by one frame counts as moved) */
     if (fits) stops.forEach((_, j) => { if (near(a[j], on[j])) { on[j] = a[j]; off[j] = b[j]; } }); /* (a stop pushed along to give a tiny stretch its frames stays where it was put) */
@@ -148,7 +149,7 @@ export function pathTable(keys, { fps = 30, end = END_EASE.gentle, rough = false
        from these speeds puts every key back on its own frame: a time somebody set is never moved by a later change */
     const x = speedsFor(segs, ease, segs.map(s => s.d)), r = segs.map((s, j) => (s.still ? null : [x[j] / sp[j], s.d])).filter(Boolean).sort((a, b) => a[0] - b[0]), half = r.reduce((s, x) => s + x[1], 0) / 2, room = T1 - T0 - wait.reduce((a, b) => a + b, 0);
     let acc = 0; k = r[r.length - 1][0]; for (const [v, w] of r) { acc += w; if (acc >= half) { k = v; break; } }
-    const held = stops.map((_, j) => wait.slice(0, j).reduce((a, b) => a + b, 0)), back = v => { const at = frames(share(segs, v, ease, fixed, room).d, segs, Math.round(room * fps), fps); return stops.every((s, j) => Math.abs(T0 + at[j] / fps + held[j] - s.t0) < 0.1 / fps); };
+    const held = stops.map((_, j) => wait.slice(0, j).reduce((a, b) => a + b, 0)), back = v => { const at = frames(share(segs, v, ease, fixed, room).d, segs, Math.round(room * fps), fps, least); return stops.every((s, j) => Math.abs(T0 + at[j] / fps + held[j] - s.t0) < 0.1 / fps); };
     for (const near of [d => 0.1 + 2.5 / (fps * d), d => 0.5 / (fps * d), () => 1e-9]) { const v = segs.map((s, j) => (s.still || Math.abs(x[j] / (k * sp[j]) - 1) <= near(s.d) ? sp[j] : clampSp(x[j] / k))); if (near(1) > 1e-6 && !back(v)) continue; v.forEach((q, j) => { sp[j] = q; }); break; }
   }
   /* how far along: metres, and one unit for a turn on the spot */
@@ -218,7 +219,11 @@ export function takeIn(list, j, w, stop, part = w) { /* part: how far along in t
 export function takeOut(list, j) {
   const a = list[j - 1], b = list[j]; if (a) { if (a.k.sec && b.k.sec && j < list.length - 1) a.k.sec = r4(a.k.sec + b.k.sec); else delete a.k.sec; }
   if (a && j < list.length - 1) { const c = a.L + b.L > 0 ? a.L / (a.L + b.L) : 0.5; a.dur += b.dur; a.marks = [...(a.marks || []).map(m => ({ ...m, w: m.w * c })), ...(b.marks || []).map(m => ({ ...m, w: c + m.w * (1 - c) }))]; a.L += b.L; } else if (a) a.marks = [];
-  list.splice(j, 1); return list;
+  list.splice(j, 1); const c = list[j];
+  if (a && c && same(a.k, c.k)) { /* there and back to the very same place: one stop now, and the camera waits there as long as the way took */
+    a.wait = (a.wait || 0) + (a.dur || 0) + (c.wait || 0); a.sp = c.sp; a.dur = c.dur; a.L = c.L; a.marks = c.marks; if (c.k.sec) a.k.sec = c.k.sec; else delete a.k.sec; list.splice(j, 1);
+  }
+  return list;
 }
 /* how far along its way (0 to 1 by length) the camera is at time t */
 export const wayPart = (tab, t) => whereAt(tab, t).w;
@@ -232,20 +237,21 @@ function turnFrames(ask, segs, moving, fps) {
   at.forEach((j, i) => { acc += sum > 0 ? (ask[j] - MIN_FRAMES) * over / sum : over / at.length; const v = i === at.length - 1 ? over - done : Math.round(acc) - done; done += v; out[j] = MIN_FRAMES + v; });
   return out;
 }
+const leasts = list => list.slice(0, -1).map(s => leastOf((s.marks || []).length));
 /* how long each stretch of a list takes: { d: seconds, moving: frames under way, wait: frames, sp }, or null: no room */
 function planOf(list, t0, t1, { fps = 30, end = END_EASE.gentle } = {}) {
   const n = list.length, F = Math.round((t1 - t0) * fps); if (n < 2) return null;
   const { segs, rest } = lineOf(list.map(s => s.k.p)), wait = list.map(s => Math.max(0, Math.round((s.wait || 0) * fps)));
-  const moving = F - wait.reduce((a, b) => a + b, 0); if (moving < MIN_FRAMES * (n - 1)) return null;
+  const least = leasts(list), moving = F - wait.reduce((a, b) => a + b, 0); if (moving < least.reduce((a, b) => a + b, 0)) return null;
   const ease = list.map((_, j) => easeAt(j, n, rest, wait, end));
-  const turn = list.slice(0, -1).map((s, j) => (segs[j].still ? Math.max(MIN_FRAMES, Math.round((s.dur || 0.5) * fps)) : 0)), fixed = turnFrames(turn, segs, moving, fps).map(v => v / fps);
+  const turn = list.slice(0, -1).map((s, j) => (segs[j].still ? Math.max(least[j], Math.round((s.dur || 0.5) * fps)) : 0)), fixed = turnFrames(turn, segs, moving, fps).map(v => v / fps);
   const sp = list.map(s => clampSp(s.sp || 1)), { d, k } = share(segs, sp, ease, fixed, moving / fps);
-  return { d, k, moving, wait, sp, segs, ease };
+  return { d, k, moving, wait, sp, segs, ease, least };
 }
 export function retime(list, t0, t1, o = {}) {
   if (list.some(s => s.k.sec)) { list = list.map((s, j) => { const x = { ...s, k: { ...s.k } }; if (j === list.length - 1) delete x.k.sec; return x; }); keepSecs(list, t0, t1, o); }
   const plan = planOf(list, t0, t1, o); if (!plan) return null;
-  const { d, segs, moving, wait, sp } = plan, fps = o.fps || 30, f0 = Math.round(t0 * fps), at = frames(d, segs, moving, fps);
+  const { d, segs, moving, wait, sp, least } = plan, fps = o.fps || 30, f0 = Math.round(t0 * fps), at = frames(d, segs, moving, fps, least);
   const out = []; let held = 0;
   list.forEach((s, j) => {
     const f = f0 + at[j] + held, k = { ...clone(s.k), sp: sp[j] }; out.push({ ...k, t: f / fps });
@@ -256,12 +262,13 @@ export function retime(list, t0, t1, o = {}) {
 }
 /* the marks back between the stops, on the frame at which the camera gets to them. One with no frame left for it goes */
 function withMarks(keys, list, o) {
-  const fps = o.fps || 30, tab = pathTable(keys, o), out = keys.slice();
-  list.forEach((s, j) => {
-    const a = Math.round(keys[tab.stops[j].i1].t * fps), b = j + 1 < list.length ? Math.round(keys[tab.stops[j + 1].i0].t * fps) : 0, M = (s.marks || []).slice().sort((x, y) => x.w - y.w); let was = a;
+  const fps = o.fps || 30, tab = pathTable(keys, o), out = keys.slice(); let j = -1;
+  list.forEach((s, i) => {
+    if (!i || !same(list[i - 1].k, s.k)) j++; const M = (s.marks || []).slice().sort((x, y) => x.w - y.w); if (!M.length || !tab.stops[j + 1] || (list[i + 1] && same(s.k, list[i + 1].k))) return; /* (two stops at the very same place are one, with no way between them) */
+    const a = Math.round(keys[tab.stops[j].i1].t * fps), b = Math.round(keys[tab.stops[j + 1].i0].t * fps); let was = a;
     M.forEach((m, i) => {
       let lo = tab.off[j], hi = tab.on[j + 1]; for (let r = 0; r < 40; r++) { const t = (lo + hi) / 2; if (whereAt(tab, t).w < m.w) lo = t; else hi = t; }
-      const f = Math.min(b - (M.length - i), Math.max(was + 1, Math.round(hi * fps))); if (f <= was) return; was = f; const c = poseAt(tab, f / fps); out.push({ ...clone(m.k), p: c.p, tg: c.tg, sp: keys[tab.stops[j].i0].sp, on: true, t: f / fps });
+      const f = Math.min(b - (M.length - i), Math.max(was + 1, Math.round(hi * fps))); if (f <= was) return; was = f; const c = poseAt(tab, f / fps); out.push({ ...clone(m.k), p: c.p, tg: c.tg, sp: keys[tab.stops[j].i1].sp, on: true, t: f / fps });
     });
   });
   for (const k of out) if (k.on) delete k.ah; return out.sort((x, y) => x.t - y.t);
@@ -274,21 +281,21 @@ export function level(list) { const v = list.slice(0, -1).map(s => s.sp), one = 
    to each other; one that would get under LEAST seconds keeps that (or the less it had), and turns on the spot keep their time while the rest has
    room. Returns the seconds it got, or 0: no room at all */
 export function lasting(list, j, sec, t0, t1, o = {}) {
-  const now = planOf(list, t0, t1, o); if (!now) return 0; const { segs, d } = now, fps = o.fps || 30; if (segs.length < 2) return d[j];
-  const set = new Map(segs.map((_, i) => [i, list[i].k.sec]).filter(([i, v]) => i !== j && v > 0)), low = lows(d, fps), taken = segs.reduce((s, _, i) => s + (i === j ? 0 : set.get(i) || low[i]), 0);
-  set.set(j, Math.max(MIN_FRAMES / fps, Math.min(sec, now.moving / fps - taken))); give(list, set, now, fps);
+  const now = planOf(list, t0, t1, o); if (!now) return 0; const { segs, d, least } = now, fps = o.fps || 30; if (segs.length < 2) return d[j];
+  const set = new Map(segs.map((_, i) => [i, list[i].k.sec]).filter(([i, v]) => i !== j && v > 0)), low = lows(d, fps, least), taken = segs.reduce((s, _, i) => s + (i === j ? 0 : set.get(i) || low[i]), 0);
+  set.set(j, Math.max(least[j] / fps, Math.min(sec, now.moving / fps - taken))); give(list, set, now, fps);
   return planOf(list, t0, t1, o).d[j];
 }
-const lows = (d, fps) => d.map(v => Math.max(MIN_FRAMES / fps, Math.min(v, LEAST)));
+const lows = (d, fps, least) => d.map((v, j) => Math.max(least[j] / fps, Math.min(v, LEAST)));
 /* the stretches with seconds of their own get them */
 export function keepSecs(list, t0, t1, o = {}) {
   const now = planOf(list, t0, t1, o); if (!now || now.segs.length < 2) return; const set = new Map(now.segs.map((_, i) => [i, list[i].k.sec]).filter(x => x[1] > 0)); if (set.size) give(list, set, now, o.fps || 30);
 }
 /* set: stretch -> seconds. Too many for the room: all of them shrink by the same part; nothing else to take the rest: they share all of it */
 function give(list, set, now, fps) {
-  const { segs, ease, d } = now, n = segs.length, room = now.moving / fps, sum = (a, f) => a.reduce((s, i) => s + f(i), 0), at = [...set.keys()], rest = segs.map((_, i) => i).filter(i => !set.has(i));
-  const low = lows(d, fps), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), most = room - sum(rest, i => low[i]), asked = sum(at, i => set.get(i)), by1 = !rest.length || asked > most ? most / asked : 1;
-  const want = new Map(at.map(i => [i, Math.max(MIN_FRAMES / fps, set.get(i) * by1)])), all = sum(at, i => want.get(i));
+  const { segs, ease, d, least: few } = now, n = segs.length, room = now.moving / fps, sum = (a, f) => a.reduce((s, i) => s + f(i), 0), at = [...set.keys()], rest = segs.map((_, i) => i).filter(i => !set.has(i));
+  const low = lows(d, fps, few), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), most = room - sum(rest, i => low[i]), asked = sum(at, i => set.get(i)), by1 = !rest.length || asked > most ? most / asked : 1;
+  const want = new Map(at.map(i => [i, Math.max(few[i] / fps, set.get(i) * by1)])), all = sum(at, i => want.get(i));
   const had = sum(S, i => d[i]), least = sum(S, i => low[i]), turns = !S.length ? 0 : M.length ? Math.min(had, room - all - sum(M, i => low[i])) : room - all;
   for (const i of S) list[i].dur = turns >= had || had - least < 1e-9 ? d[i] * turns / had : low[i] + (d[i] - low[i]) * (turns - least) / (had - least);
   const own = at.filter(i => !segs[i].still); for (const i of at) if (segs[i].still) list[i].dur = want.get(i);
@@ -309,7 +316,7 @@ function give(list, set, now, fps) {
   }
 }
 /* the longest wait stop j can have */
-export const waitRoom = (list, j, t0, t1, fps) => Math.max(0, Math.floor(((t1 - t0) - list.reduce((s, x, i) => s + (i === j ? 0 : x.wait || 0), 0) - (list.length - 1) * Math.max(MIN_FRAMES / fps, 0.2)) * fps + 1e-6) / fps);
+export const waitRoom = (list, j, t0, t1, fps) => Math.max(0, Math.floor(((t1 - t0) - list.reduce((s, x, i) => s + (i === j ? 0 : x.wait || 0), 0) - leasts(list).reduce((s, f) => s + Math.max(f / fps, 0.2), 0)) * fps + 1e-6) / fps);
 /* the stops that look ahead look along the line again */
 export function lookAhead(list) {
   if (!list.some(s => s.k.ah)) return list;

@@ -4,6 +4,15 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The camera's path: found by the reviews of these fixes (2026-12-26)
+- Deleting the stop between two equal ones works; the camera waits there instead.
+- Cuts stay when a lens change is set right beside them, and at another frame rate when two of them follow each other or one is at the very end.
+- Lens changes on the way are never dropped when their part of the path gets very short.
+- Seconds you set are shared out when K puts a stop on their way, and stay in a longer shot in every case.
+- Delete and Undo keep to the stop that is picked, also where two stops stand at the same place.
+- The words and the prompt say when the camera waits at the end.
+- Opening the row of stops keeps the whole path in view.
+
 ### The camera's path: easier to use (2026-12-26)
 - Edit path comes first wherever the camera has a move; starting over is called Draw a new path.
 - Seconds you set for a part of the path stay when you add, move or delete stops, change a wait or make the shot longer. The other parts give up the time. If they no longer fit, a message says so.
