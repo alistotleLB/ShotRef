@@ -566,17 +566,20 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .slane{position:relative;height:30px;background:#111216;border-radius:3px;overflow:hidden}
 .slane button{position:absolute;top:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:6px;padding:0;border:0;border-top:3px solid var(--dim);border-left:2px solid var(--panel);border-radius:0;color:var(--ink);background:#26282e;overflow:hidden;white-space:nowrap;font-size:13px}
 .slane button:hover{filter:brightness(1.25)}.slane b{font-weight:600}.slane span{color:var(--ink2)}
-.slane .swait{background:#3f434c;border-top-color:#f4f5f7}.slane .cut{background:#f4f5f7;border:0;z-index:1}
+.slane .swait{background:#3f434c;border-top-color:#f4f5f7}.slane .swait::before{content:"";flex:none;width:7px;height:9px;border:solid var(--ink);border-width:0 2.5px}
+.slane .cut{width:32px;top:5px;bottom:5px;transform:translateX(-50%);background:#f4f5f7;color:#17181b;border:0;border-radius:4px;box-shadow:0 0 0 2px var(--panel);z-index:1}
+.snow{position:absolute;left:-1px;bottom:18px;width:2px;height:34px;background:#ff5d5d;pointer-events:none;z-index:1}
 .stimes{position:relative;height:20px;color:var(--ink2)}.stimes span{position:absolute;top:2px;transform:translateX(-50%);white-space:nowrap}.stimes .sel{color:var(--ink)}
 .sline{display:flex;align-items:center;height:36px;margin-top:4px}.sline .say{color:var(--ink2)}
 .sline .set{display:flex;align-items:center;gap:8px;flex:1;min-width:0}.sline .who{display:flex;align-items:center;gap:8px;white-space:nowrap}.sline .pstop{flex:none}
 .sline .sep{width:1px;height:18px;background:var(--line2)}
 .sf{flex:none;display:flex;align-items:center;gap:2px;white-space:nowrap}.sf span{color:var(--ink2);padding-right:4px}.sf button{width:26px;height:26px;padding:0;font-size:15px;line-height:1}.sf input{width:58px;height:26px;padding:0 4px;text-align:center;font-variant-numeric:tabular-nums}
 .sline .speed{display:flex;align-items:center;gap:6px;height:26px;padding:0 7px 0 8px;white-space:nowrap}.sline .speed i{width:8px;height:8px;border-radius:50%}.sline .speed b{display:flex}.sline .speed svg{width:10px;height:10px;fill:none;stroke:var(--ink2);stroke-width:1.6}
-.sline .bin{display:flex;margin-left:auto;padding:5px}.sline .bin:hover{background:var(--dangerbg);color:var(--danger)}.sline .bin svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sline .bin{display:flex;padding:5px}.sline .bin:hover{background:var(--dangerbg);color:var(--danger)}.sline .bin svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 @container (max-width:740px){.sline .sep,.sline .who span:last-child{display:none}.sline .set{gap:10px}}
 @container (max-width:640px){.sf button{display:none}}
 @container (max-width:460px){.sf input{width:46px}.sf span{padding-right:2px}.sline .set{gap:5px}.sline .speed i{display:none}.sline .speed{padding:0 5px;gap:3px}.sline .bin{padding:4px}}
+@container (max-width:390px){.sline{height:auto}.sline .set{flex-wrap:wrap}}
 @media (max-width:1200px){#stopRow{gap:8px;padding:10px 8px 8px}#stopRow .sadd{width:70px}}
 #stopRow .sadd{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;width:88px;padding:0;background:var(--panel);border:1px dashed var(--line2);border-radius:9px;opacity:1}
 #stopRow .sadd b{font-weight:inherit;padding:0 8px;white-space:normal}#stopRow .sadd:disabled{color:var(--dim)}#stopRow .sadd:disabled span{display:none}
