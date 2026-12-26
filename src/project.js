@@ -90,7 +90,7 @@ function cleanCamera(c, defaults, ids) {
       const o = { ...k, p: vec3(k.p, base.p), tg: vec3(k.tg, base.tg), f: lens(k.f, base.f), roll: num(k.roll, base.roll) };
       if (k.fd !== undefined && !(num(k.fd, 0) > 0)) delete o.fd;
       if ('sp' in o) { if (num(k.sp, 0) > 0 && [...o.p, ...o.tg].every(v => Math.abs(v) < 1e6)) o.sp = Math.min(1000, Math.max(0.001, k.sp)); else delete o.sp; } /* the speed after this stop (campath.js); any key with one makes it a paced path */
-      if ('ah' in o && k.ah !== true) delete o.ah;
+      for (const f of ['ah', 'cut', 'on']) if (f in o && k[f] !== true) delete o[f]; /* ah: looks straight ahead; cut: the picture cuts to this key; on: a lens change on the way, not a stop */
       return o;
     }),
     feel: FEELS.includes(c.feel) ? c.feel : (dc.feel || 'gentle'),

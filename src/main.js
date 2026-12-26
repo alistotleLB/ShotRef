@@ -625,7 +625,8 @@ function camTime(t, k = state.camera.keys) {
    camera keys one frame apart where the picture jumps (the camera travels, turns or zooms far more in that frame than in the frames either
    side, so a dense recorded move or a guard key beside a cut is not one). The move on each side of a cut is its own: sampled from its own
    keys (natural ends, so it runs up to the cut at speed), with the Feel over its own time, and the picture holds the earlier side until the
-   later side's first key. So nothing between the two angles is ever drawn, at any frame rate or with motion blur. camCuts() -> [i]: a cut
+   later side's first key. So nothing between the two angles is ever drawn, at any frame rate or with motion blur. A cut that this rule would no
+   longer see after an edit (the keys beside it went, or moved) is written down: `cut` on the later side's first key (keepCuts). camCuts() -> [i]: a cut
    between keys i and i + 1; camSections() -> [{ i0, i1, t0, t1 }] (one, the whole move, when there is no cut) ---- */
 const CUT_GAP = 1.5; /* frames: keys this close are one frame apart (key times are snapped to frames) */
 const camAim = k => { const d = [k.tg[0] - k.p[0], k.tg[1] - k.p[1], k.tg[2] - k.p[2]], l = Math.hypot(d[0], d[1], d[2]) || 1; return d.map(v => v / l); };
@@ -640,7 +641,8 @@ function camCuts(keys = state.camera.keys, fps = state.settings.fps || 30) {
     return [dist3(a.p, b.p) / fr, turn / fr, zoom / fr];
   };
   for (let i = 0; i < n - 1; i++) {
-    if (keys[i + 1].t - keys[i].t >= gap) continue;
+    if (keys[i + 1].t - keys[i].t >= gap || keys[i].on || keys[i + 1].on) continue; /* (a lens mark on the way, src/campath.js, is no angle of its own) */
+    if (keys[i + 1].cut) { out.push(i); continue; }
     const [d, a, z] = rate(i), L = rate(i - 1), R = rate(i + 1);
     if (d > 0.25 + 3 * Math.max(L[0], R[0]) || a > 5 + 3 * Math.max(L[1], R[1]) || z > 0.15 + 3 * Math.max(L[2], R[2])) out.push(i);
   }
@@ -650,6 +652,28 @@ function camSections(keys = state.camera.keys) {
   const cuts = camCuts(keys), out = []; let i0 = 0;
   for (const i of [...cuts, keys.length - 1]) { out.push({ i0, i1: i, t0: keys[i0] ? keys[i0].t : 0, t1: keys[i] ? keys[i].t : 0 }); i0 = i + 1; }
   return out;
+}
+/* an edit must not lose a cut: firsts (camFirsts, asked before the edit): the first keys of the later sides. keepCuts, after it: the ones whose key is
+   still one frame after the one before it stay cuts */
+const camFirsts = (keys = state.camera.keys, fps) => new Set(camCuts(keys, fps).map(i => keys[i + 1]));
+function keepCuts(keys, firsts) {
+  for (const k of keys) delete k.cut; const gap = CUT_GAP / state.settings.fps, seen = new Set(camCuts(keys));
+  for (let i = 1; i < keys.length; i++) if (firsts.has(keys[i]) && !seen.has(i - 1) && keys[i].t - keys[i - 1].t < gap) keys[i].cut = true;
+}
+/* the sides of the cuts, before keys are taken out; mendCuts, after it: each angle that is left holds up to its cut (the nearest key left is put
+   there again), so the cut stays where it was. Somebody who takes out such a held key takes out the cut */
+const camSides = (keys = state.camera.keys) => camSections(keys).map(s => ({ t0: s.t0, keys: keys.slice(s.i0, s.i1 + 1), last: keys[s.i1], first: keys[s.i0] }));
+function mendCuts(keys, sides) {
+  const f1 = 1 / state.settings.fps, of = new Map(); sides.forEach((s, n) => s.keys.forEach(k => of.set(k, n)));
+  sides.forEach((s, n) => { const own = () => keys.filter(k => of.get(k) === n); for (let a = own(); a.length && (a[0].on || a[a.length - 1].on); a = own()) keys.splice(keys.indexOf(a[0].on ? a[0] : a[a.length - 1]), 1); }); /* a mark stands between two stops */
+  const firsts = new Set(), held = (a, b) => CP.stopsOf([a, b]).length === 1;
+  for (let i = 1; i < keys.length; i++) {
+    const n = of.get(keys[i]), m = of.get(keys[i - 1]); if (n === m) continue; const at = sides[n].t0;
+    if (keys[i].t > at + f1 / 2) { if (held(sides[n].first, keys[i])) continue; const c = { ...clone(keys[i]), t: at }; of.set(c, n); keys.splice(i, 0, c); }
+    if (keys[i].t - keys[i - 1].t > CUT_GAP * f1) { if (m === n - 1 && held(sides[m].last, keys[i - 1])) continue; const c = { ...clone(keys[i - 1]), t: snapT(keys[i].t - f1) }; delete c.cut; of.set(c, m); keys.splice(i, 0, c); i++; }
+    firsts.add(keys[i]);
+  }
+  keepCuts(keys, firsts);
 }
 /* the section the picture shows at time t (a cut's gap shows the earlier side) */
 function camSectionAt(t, secs = camSections()) { let s = secs[0]; for (const x of secs) if (t >= x.t0 - 1e-9) s = x; return s; }
@@ -661,8 +685,11 @@ function evalCamRaw(t) {
   let keys = c.keys;
   if (keys.length > 1) { const secs = camSections(keys); if (secs.length > 1) { const s = camSectionAt(t, secs); keys = keys.slice(s.i0, s.i1 + 1); } }
   if (CP.isPaced(keys)) return CP.poseAt(pacedTab(keys), t); /* a drawn path, or one with speeds and waits: its own timing */
-  const m = 'natural'; t = camTime(t, keys);
-  const r = { p: sampleField(keys, t, 'p', m, true), tg: sampleField(keys, t, 'tg', m, true), f: sampleField(keys, t, 'f', m, true)[0], roll: sampleField(keys, t, 'roll', m, true)[0] }; /* (true: a hold between two equal keys stays still) */
+  return camSample(keys, camTime(t, keys));
+}
+/* a move without speeds at key time t (camTime: the Feel) */
+function camSample(keys, t) {
+  const m = 'natural', r = { p: sampleField(keys, t, 'p', m, true), tg: K.sampleAim(keys, t, m, true), f: K.sampleLens(keys, t, m, true), roll: sampleField(keys, t, 'roll', m, true)[0] }; /* (true: a hold between two equal keys stays still) */
   r.fd = keys.every(k => typeof k.fd === 'number') ? Math.max(0.05, sampleField(keys, t, 'fd', m, true)[0]) : dist3(r.p, r.tg);
   return r;
 }
@@ -671,7 +698,7 @@ const lineOpts = () => { const e = CP.END_EASE[state.camera.feel]; return { fps:
 const pacedTabs = [];
 function pacedTab(keys) {
   const o = lineOpts(), F = [o.fps, o.end];
-  for (const k of keys) F.push(k.t, k.p[0], k.p[1], k.p[2], k.tg[0], k.tg[1], k.tg[2], k.f, k.roll || 0, typeof k.fd === 'number' ? k.fd : -1, k.sp || -1);
+  for (const k of keys) F.push(k.t, k.p[0], k.p[1], k.p[2], k.tg[0], k.tg[1], k.tg[2], k.f, k.roll || 0, typeof k.fd === 'number' ? k.fd : -1, k.sp || -1, (k.ah ? 1 : 0) + (k.on ? 2 : 0));
   const c = pacedTabs.find(x => x.F.length === F.length && x.F.every((v, i) => v === F[i])); if (c) return c.tab;
   const tab = CP.pathTable(keys.map(k => ({ ...k, p: k.p.slice(), tg: k.tg.slice() })), o); /* (copies: a drag writes into the keys) */
   pacedTabs.unshift({ F, tab }); pacedTabs.length = Math.min(pacedTabs.length, 6); return tab;
@@ -935,9 +962,11 @@ function restore(s, notes) { /* notes: another project's notes (an undo or redo 
   if (still) st.still = true; else delete st.still;
   const keep = notes === undefined ? state && state.aiNotes : notes;
   if (keep) st.aiNotes = keep; else delete st.aiNotes;
+  const pick = lineSel >= 0 && notes === undefined && lineInfo().stops[lineSel] ? { n: lineSel, of: lineInfo().stops.length, k: JSON.stringify(state.camera.keys[lineInfo().stops[lineSel].i0].p) } : null;
   state = st;
   if (still && typeof t === 'number' && Number.isFinite(t)) setTime(t);
   showState();
+  if (pick) { const st = lineInfo().stops, at = st.findIndex(q => JSON.stringify(state.camera.keys[q.i0].p) === pick.k); lineSel = at >= 0 ? at : st.length === pick.of ? pick.n : -1; } /* the picked stop is found again by where it stands, else by its number */
 }
 /* each project's assistant notes as they were when it was left (an Open or New, or an undo or redo across one), by document id: an undo
    back into that project brings them back. The notes are never in the steps themselves, so a step's text never depends on them. */
@@ -4143,14 +4172,15 @@ function lineInfo() {
   const secs = [], stops = [], ways = [];
   if (keys.length) for (const s of camSections(keys)) {
     const ks = keys.slice(s.i0, s.i1 + 1), paced = CP.isPaced(ks), tab = paced ? pacedTab(ks) : CP.pathTable(ks, { ...lineOpts(), rough: ks.length > LINE_MANY }), a = stops.length, sec = secs.length;
-    /* an older move eases over its whole length: when it is really there */
-    const real = u => { if (paced || ks.length < 3 || (ks.length > LINE_MANY && !camRides())) return u; let lo = s.t0, hi = s.t1; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (camTime(m, ks) < u) lo = m; else hi = m; } return hi; };
+    const real = u => (paced ? u : keyWhen(ks, u)); /* an older move eases over its whole length: when it is really there */
     secs.push({ i0: s.i0, n: ks.length, t0: s.t0, t1: s.t1, paced, tab });
     tab.stops.forEach((q, j) => stops.push({ sec, j, i0: s.i0 + q.i0, i1: s.i0 + q.i1, t: real(tab.on[j]), off: real(tab.off[j]), wait: tab.wait[j] > 0 ? Math.max(0, real(tab.off[j]) - real(tab.on[j])) : 0 }));
     tab.segs.forEach((g, j) => { const x = stops[a + j].off, y = stops[a + j + 1].t; ways.push({ sec, j, a: a + j, t0: x, t1: y, sp: tab.sp[j], v: g.still ? 0 : (paced ? g.c : g.L / Math.max(1e-6, y - x)), still: g.still }); });
   }
   return (lineMemo = { rev: editRev, cam, secs, stops, ways });
 }
+/* when a move without speeds is where its key at time u says */
+function keyWhen(ks, u) { if (ks.length < 3 || state.camera.feel === 'constant') return u; let lo = ks[0].t, hi = ks[ks.length - 1].t; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (camTime(m, ks) < u) lo = m; else hi = m; } return hi; }
 const lineStopOf = i => lineInfo().stops.findIndex(s => i >= s.i0 && i <= s.i1);
 /* the playhead for stop n: when the camera is really there. In an older move, which eases over its whole length, that is not the key's own time */
 const stopTime = n => { const inf = lineInfo(), q = inf.stops[n], s = inf.secs[q.sec]; return clamp(snapT(q.t), s.t0, s.t1); }; /* (never on the other side of a cut) */
@@ -4192,14 +4222,19 @@ function updateLine(stops) {
 }
 
 /* ---- timing ---- */
+/* puts ks in place of the n keys from i0 on (a whole side of a cut, or the whole move). The cuts beside it stay cuts, one frame wide; false: that
+   can't be, and nothing changed */
+function swapPart(keys, i0, n, ks) {
+  for (const k of ks) { k.p = k.p.map(r4); k.tg = k.tg.map(r4); }
+  const f1 = 1 / state.settings.fps, firsts = camFirsts(keys), parts = camSections(keys).length, first = firsts.has(keys[i0]), pre = first ? keys[i0 - 1] : null, post = firsts.has(keys[i0 + n]) ? keys[i0 + n] : null, old = [pre && pre.t, post && post.t], was = keys.splice(i0, n, ...ks);
+  if (first) firsts.add(ks[0]); const by = (k, t) => { if (Math.abs(k.t - t) > 1e-6) k.t = snapT(t); }; if (pre) by(pre, ks[0].t - f1); if (post) by(post, ks[ks.length - 1].t + f1); /* (times off the frames, from an old file) */
+  keepCuts(keys, firsts); if (camSections(keys).length === parts && keys.every((k, i) => !i || k.t - keys[i - 1].t > 0.5 * f1)) return true;
+  keys.splice(i0, ks.length, ...was); if (pre) pre.t = old[0]; if (post) post.t = old[1]; keepCuts(keys, firsts); return false;
+}
 /* puts a list of stops back as the keys of a part of the move. at: { i0, n, t0, t1 }; false: no room */
 function lineLay(at, list) {
   const ks = CP.retime(CP.lookAhead(list), at.t0, at.t1, lineOpts()); if (!ks) return false;
-  for (const k of ks) { k.p = k.p.map(r4); k.tg = k.tg.map(r4); }
-  const keys = state.camera.keys, parts = camSections(keys).length, f1 = 1 / state.settings.fps, pre = keys[at.i0 - 1], post = keys[at.i0 + at.n], old = [pre && pre.t, post && post.t], was = keys.splice(at.i0, at.n, ...ks);
-  /* the keys across a cut (times off the frames, from an old file) move along, so that it stays one frame wide */
-  if (pre && ks[0].t - pre.t > 1.01 * f1 && was[0].t - pre.t < 1.5 * f1) pre.t = ks[0].t - f1; if (post && post.t - ks[ks.length - 1].t > 1.01 * f1 && post.t - was[was.length - 1].t < 1.5 * f1) post.t = ks[ks.length - 1].t + f1;
-  if (camSections(keys).length !== parts) { keys.splice(at.i0, ks.length, ...was); if (pre) pre.t = old[0]; if (post) post.t = old[1]; return false; } /* a cut beside it is told by the speeds around it: it must stay one */
+  if (!swapPart(state.camera.keys, at.i0, at.n, ks)) return false;
   at.n = ks.length; editRev++; return true;
 }
 const lineList = s => { const list = CP.open(state.camera.keys.slice(s.i0, s.i0 + s.n), lineOpts()); if (!s.paced) { const inf = lineInfo(), sec = inf.secs.indexOf(s); for (const q of inf.stops) if (q.sec === sec) list[q.j].wait = q.wait; } return list; }; /* (an older move: as long as it really waits) */
@@ -4210,52 +4245,79 @@ function putCamKey(t, cur, only) {
   const into = (i0, i1) => { for (let i = i0; i <= i1; i++) { const k = keys[i], { t: _t, sp: _s, ah: _a, ...v } = clone(cur); for (const f of only || Object.keys(v)) { if (f === 'tg' && k.ah && dist3(k.tg, v.tg) > 1e-3) delete k.ah; k[f] = v[f]; } } };
   /* the picked stop first: in an older move the camera is there at another time than its key's, and a key beside it would be a second stop */
   const q = lineTool && lineSel >= 0 && lineInfo().stops[lineSel]; if (q && Math.abs(t - stopTime(lineSel)) < half) { into(q.i0, q.i1); return; }
-  if (CP.isPaced(keys)) { const st = CP.stopsOf(keys), j = CP.stopAt(st, t, fps); if (j >= 0) { into(st[j].i0, st[j].i1); return; } }
-  setKey(keys, t, cur);
+  if (CP.isPaced(keys)) {
+    const st = CP.stopsOf(keys), j = CP.stopAt(st, t, fps); if (j >= 0) { into(st[j].i0, st[j].i1); return; }
+    /* only the lens, roll or focus, on the way between two stops: a mark, so the line, the aim and the speeds stay as they are. A mark that is moved, or keyed (K), becomes a stop */
+    const i = keyIndexAt(keys, t), mark = !!(only && only.length) && only.every(f => f === 'f' || f === 'roll' || f === 'fd');
+    if (i >= 0 && keys[i].on) { if (!mark) delete keys[i].on; into(i, i); return; }
+    const w = mark && lineInfo().ways[lineWayAt(t)]; if (w && lineInfo().secs[w.sec].paced) { setKey(keys, t, { ...clone(cur), sp: keys[lineInfo().stops[w.a].i1].sp || 1, on: true }); return; }
+  }
+  const firsts = camFirsts(keys); setKey(keys, t, cur); keepCuts(keys, firsts);
 }
 /* Before a change is saved: a paced path whose line changed (whoever changed it: a stop pulled, Set end, the camera flown somewhere, the shot's
-   length, the feel) gets its times worked out again from its speeds, and the playhead stays with its stop. When only times changed (a key
-   dragged on the timeline), the speeds are read back from them. lineSeen: what the line was, per camera (undo and other shots bring other ones) */
+   length, the feel) gets its times worked out again from its speeds, and the playhead stays with its stop. An edit of the times themselves says so
+   (keepTimes: a key dragged on the timeline, a person the camera travelled with deleted): then the speeds are read back from them. lineSeen: what the line was, per camera (undo and other shots bring other ones) */
 const lineSeen = new WeakMap();
 const lineSigOf = c => JSON.stringify([CP.stopsOf(c.keys).map(s => c.keys[s.i0].p), c.feel, state.settings.fps, state.settings.duration]);
 function settleLine() {
   const c = state.camera; if (!c || !c.keys || !CP.isPaced(c.keys)) return;
-  const j0 = CP.stopAt(CP.stopsOf(c.keys), T, state.settings.fps);
-  if (settleCam(c, lastT()) && j0 >= 0) { const q = CP.stopsOf(c.keys)[j0]; if (q && Math.abs(q.t0 - T) > 1e-6) setTime(q.t0); }
+  const st = CP.stopsOf(c.keys), j0 = CP.stopAt(st, T, state.settings.fps), was = JSON.stringify(c.keys), laid = settleCam(c, lastT()); if (JSON.stringify(c.keys) !== was) editRev++;
+  if (laid && j0 >= 0) { const q = CP.stopsOf(c.keys)[j0]; if (q && Math.abs(q.t0 - T) > 1e-6) setTime(q.t0); }
 }
-/* true: the keys got new times. A camera seen for the first time (another shot, an undo, a file) keeps the times it came with */
+/* true: the keys got new times. A camera seen for the first time (another shot, an undo, a file) keeps the times it came with, and so does one whose
+   edit said that the times are what was meant (keepTimes) */
+const keepTimes = c => { lineSeen.set(c, lineSigOf(c)); };
 function settleCam(c, end) {
-  const seen = lineSeen.get(c), only = seen === undefined || seen === lineSigOf(c), o = { ...lineOpts(), end: CP.END_EASE[c.feel] ?? CP.END_EASE.gentle }; let laid = false;
+  const seen = lineSeen.get(c), shaped = seen !== undefined && seen !== lineSigOf(c), o = { ...lineOpts(), end: CP.END_EASE[c.feel] ?? CP.END_EASE.gentle }, z = c.keys[c.keys.length - 1].t; let laid = false;
+  if (z > end + 1e-6 && end > 0.1) { resnapKeys(c.keys, t => t * end / z, Math.round(end * o.fps), camFirsts(c.keys)); laid = true; } /* the shot got shorter under it (the assistant, another frame rate): all of it, cuts and all */
   for (const s of camSections(c.keys).reverse()) {
     const ks = c.keys.slice(s.i0, s.i1 + 1); if (!CP.isPaced(ks)) continue;
-    const late = s.t1 > end + 1e-6 && end - s.t0 > 0.1, tab = CP.pathTable(ks, o); if (tab.fits && !late) continue; /* late: the shot got shorter under it (the assistant, another frame rate) */
-    const list = CP.open(ks, o);
-    if (only && !late) { tab.stops.forEach((q, j) => { for (let i = q.i0; i <= q.i1; i++) ks[i].sp = list[j].sp; }); continue; }
-    let last = 1; list.forEach((x, j) => { for (let i = tab.stops[j].i0; i <= tab.stops[j].i1; i++) if (ks[i].sp > 0) last = ks[i].sp; x.sp = last; if (late) x.wait *= (end - s.t0) / (s.t1 - s.t0); });
-    const nk = CP.retime(CP.lookAhead(list), s.t0, Math.min(s.t1, end), o); if (!nk) continue;
-    for (const k of nk) { k.p = k.p.map(r4); k.tg = k.tg.map(r4); } c.keys.splice(s.i0, ks.length, ...nk); editRev++; laid = true;
+    const tab = CP.pathTable(ks, o); if (tab.fits) continue; const list = CP.open(ks, o);
+    if (!shaped) { tab.stops.forEach((q, j) => { for (let i = q.i0; i <= (j < tab.stops.length - 1 ? tab.stops[j + 1].i0 - 1 : q.i1); i++) ks[i].sp = list[j].sp; }); continue; }
+    let last = 1; list.forEach((x, j) => { for (let i = tab.stops[j].i0; i <= tab.stops[j].i1; i++) if (ks[i].sp > 0) last = ks[i].sp; x.sp = last; });
+    const nk = CP.retime(CP.lookAhead(list), s.t0, s.t1, o); if (nk && swapPart(c.keys, s.i0, ks.length, nk)) laid = true;
   }
-  lineSeen.set(c, lineSigOf(c)); return laid;
+  if (shaped) aimAhead(c.keys);
+  if (c.keys.some(k => k.on)) for (const s of camSections(c.keys)) for (const k of CP.placeMarks(c.keys.slice(s.i0, s.i1 + 1), o)) if (k.on) { k.p = k.p.map(r4); k.tg = k.tg.map(r4); }
+  keepTimes(c); return laid;
+}
+/* the stops that look straight ahead look along the line as it goes now */
+function aimAhead(keys) {
+  if (keys.some(k => k.ah)) for (const s of camSections(keys)) {
+    const ks = keys.slice(s.i0, s.i1 + 1), st = CP.stopsOf(ks), list = CP.lookAhead(st.map(q => ({ k: clone(ks[q.i0]) })));
+    st.forEach((q, j) => { for (let i = q.i0; i <= q.i1; i++) if (ks[i].ah && dist3(ks[i].tg, list[j].k.tg) > 1e-3) ks[i].tg = list[j].k.tg.map(r4); });
+  }
 }
 
 /* ---- what is done to the stops ---- */
+/* where a stop put on the line at moment t of the shot would come: w: its stretch; put(): the keys with it; at: when the camera is there. null: t is
+   not on the way between two stops; put null: no room, or a stop stands there already */
+function stopSpot(t) {
+  const inf = lineInfo(), w = inf.ways[lineWayAt(t)], keys = state.camera.keys, half = 0.5 / state.settings.fps; if (!w) return null;
+  const s = inf.secs[w.sec], no = { w, at: snapT(t), put: null }; if (inf.stops.length === LINE_MANY || t - w.t0 < half || w.t1 - t < half) return no;
+  if (s.paced) {
+    const list = lineList(s), x = list[w.j], y = list[w.j + 1]; CP.takeIn(list, w.j, CP.wayPart(s.tab, t), { k: { ...clone(evalCamRaw(t)), ...(x.k.ah && y.k.ah ? { ah: true } : {}) }, wait: 0, sp: x.sp, dur: 0 });
+    const ks = CP.retime(CP.lookAhead(list.map(clone)), s.t0, s.t1, lineOpts()), q = ks && CP.stopsOf(ks)[w.j + 1]; return q ? { w, at: q.t0, put: () => lineLay(s, list) } : no;
+  }
+  /* a move that eases over its whole length is there at another time than its key's: the key goes where the camera then plays through this very place */
+  const ks = keys.slice(s.i0, s.i0 + s.n), u = snapT(camTime(t, ks)); if (keys.some(k => Math.abs(k.t - u) < half)) return no;
+  return { w, at: keyWhen(ks, u), put: () => { const firsts = camFirsts(keys); setKey(keys, u, clone(camSample(ks, u))); keepCuts(keys, firsts); editRev++; return true; } };
+}
 /* a stop on the line at time t, the camera as it is there. Its number; -1: no room; null: t is not on the way between two stops */
 function addStopAt(t) {
-  const inf = lineInfo(), w = inf.ways[lineWayAt(t)], keys = state.camera.keys; if (!w) return null;
-  if (inf.stops.length === LINE_MANY) return -1;
-  const s = inf.secs[w.sec], pose = clone(evalCamRaw(t));
-  if (s.paced) {
-    const list = lineList(s), x = list[w.j], y = list[w.j + 1]; list.splice(w.j + 1, 0, { k: { ...pose, ...(x.k.ah && y.k.ah ? { ah: true } : {}) }, wait: 0, sp: x.sp, dur: 0 });
-    return lineLay(s, list) ? w.a + 1 : -1;
-  }
-  if (keys.some(k => Math.abs(k.t - snapT(t)) < 0.5 / state.settings.fps)) return -1; /* that frame is a stop's already */
-  setKey(keys, t, pose); editRev++; return w.a + 1;
+  const q = stopSpot(t); if (!q) return null; if (!q.put) return -1;
+  const n = lineInfo().stops.length, was = clone(state.camera.keys); if (q.put() && lineInfo().stops.length === n + 1) return q.w.a + 1;
+  state.camera.keys = was; editRev++; return -1;
 }
+let dropDrag = () => { }; /* ends the drag under way as it is (set where the drags are) */
 function deleteStop(n) {
+  dropDrag(); /* a stop in hand is let go first: the drag must not bring it back */
   const inf = lineInfo(), q = inf.stops[n], c = state.camera; if (!q) return;
   const s = inf.secs[q.sec], list = s.paced ? lineList(s) : null; clearKeySel();
-  if (inf.stops.length <= 2) { const k = clone(c.keys[inf.stops[1 - n] ? inf.stops[1 - n].i0 : 0]); for (const x of ['t', 'sp', 'ah']) delete k[x]; c.base = k; c.keys = []; lineSel = -1; changed(true, true); toast('One stop is left, so the camera stays there', null, 'info', undoAct()); return; }
-  if (list && list.length > 2) { if (q.j) list[q.j - 1].dur += list[q.j].dur; list.splice(q.j, 1); lineLay(s, list); } else c.keys.splice(q.i0, q.i1 - q.i0 + 1);
+  if (inf.stops.length <= 2) { const k = clone(c.keys[inf.stops[1 - n] ? inf.stops[1 - n].i0 : 0]); for (const x of ['t', 'sp', 'ah', 'cut']) delete k[x]; c.base = k; c.keys = []; lineSel = -1; changed(true, true); toast('One stop is left, so the camera stays there', null, 'info', undoAct()); return; }
+  const was = clone(c.keys); let ok = true;
+  if (list && list.length > 2) ok = lineLay(s, CP.takeOut(list, q.j)); else { const sides = camSides(); c.keys.splice(q.i0, q.i1 - q.i0 + 1); mendCuts(c.keys, sides); editRev++; }
+  if (!ok || lineInfo().stops.length !== inf.stops.length - 1) { c.keys = was; editRev++; toast('Stop ' + (n + 1) + ' can’t go: the cut beside it leaves no room. Make the shot longer first.', 4500, 'bad'); return; }
   lineSel = -1; changed(true, true); toast('Stop ' + (n + 1) + ' deleted', null, 'info', undoAct());
 }
 function setWait(n, sec) {
@@ -4301,26 +4363,29 @@ function speedItems(w) {
 /* ---- dragging a stop ---- (how: undefined along the floor, 'up' by the white arrow, 'aim' its aim point) */
 function stopDrag(n, rc, how) {
   const inf = lineInfo(), q = inf.stops[n]; if (!q) return null;
-  const s = inf.secs[q.sec], k = state.camera.keys[q.i0], cur = how === 'aim' ? evalCam(q.t).tg.slice() : camToWorld(k.p, q.t);
-  const d = { kind: 'ck', id: 'camera', how, n, i: q.i0, cur, items: [], list: s.paced ? lineList(s) : null, at: { i0: s.i0, n: s.n, t0: s.t0, t1: s.t1 }, j: q.j, ox: 0, oz: 0, y0: cur[1], gy: cur[1] };
+  const s = inf.secs[q.sec], c = state.camera, k = c.keys[q.i0], cur = how === 'aim' ? evalCam(q.t).tg.slice() : camToWorld(k.p, q.t);
+  const d = { kind: 'ck', id: 'camera', how, n, i: q.i0, cur, items: [], cam: c, count: inf.stops.length, list: s.paced && how !== 'aim' ? lineList(s) : null, mine: c.keys.slice(q.i0, q.i1 + 1), firsts: camFirsts(c.keys), at: { i0: s.i0, n: s.n, t0: s.t0, t1: s.t1 }, j: q.j, ox: 0, oz: 0, y0: cur[1], gy: cur[1] }; /* (list: the whole part of the path is laid again. An aim changes no times) */
   if (how === 'up') { const u = upHit(rc, cur); if (u == null) return null; d.gy = u; } else { const g = planeHit(rc, cur[1]); if (g) { d.ox = g.x - cur[0]; d.oz = g.z - cur[2]; } }
   return d;
 }
 /* the height the pointer is at, on a vertical plane facing the viewer through p */
 function upHit(rc, p) { const n = new THREE.Vector3(edCam.position.x - p[0], 0, edCam.position.z - p[2]).normalize(), u = new THREE.Vector3(); return rc.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3().fromArray(p)), u) ? u.y : null; }
 function moveStop(d, rc, alt) {
-  const keys = state.camera.keys, k = keys[d.i]; if (!k) return; let to;
+  const keys = state.camera.keys, k = d.list ? keys[d.i] : d.mine[0]; if (d.dead || !k || state.camera !== d.cam || lineInfo().stops.length !== d.count || !keys.includes(k)) { d.dead = true; return; } let to; /* (the path changed under the hand) */
   if ((alt || d.how === 'up') && view !== 'top') { const u = upHit(rc, d.cur); if (u == null) return; const y = d.how === 'up' ? d.y0 + u - d.gy : u; to = [d.cur[0], r4(Math.max(d.how === 'aim' ? 0 : 0.1, snapOn && d.how === 'up' ? Math.round(y / 0.05) * 0.05 : y)), d.cur[2]]; }
   else { const g = planeHit(rc, d.cur[1]); if (!g || Math.hypot(g.x, g.z) > 400) return; to = [snapV(g.x - d.ox), d.cur[1], snapV(g.z - d.oz)]; }
-  d.cur = to; const aim = d.how === 'aim', put = (q, t = k.t) => { if (aim) { q.tg = (mountObj() ? camToLocal(to, t) : to).map(r4); delete q.ah; } else q.p = camToLocal(to, t).map(r4); };
-  const when = () => { const q = lineInfo().stops[d.n]; return q ? q.t : k.t; }, mine = d.list ? null : keys.filter(x => x === k || (Math.abs(x.t - k.t) < 60 && CP.stopsOf([k, x]).length === 1 && lineStopOf(keys.indexOf(x)) === d.n));
+  /* two stops never become one: pulled onto the one before or after it, it stays 2 cm beside it */
+  const aim = d.how === 'aim', st0 = lineInfo().stops, beside = [d.n - 1, d.n + 1].filter(i => st0[i] && st0[i].sec === st0[d.n].sec).map(i => (d.list ? d.list[d.j + i - d.n].k : keys[st0[i].i0]));
+  const apart = q => { for (let r = 0; r < 3; r++) for (const b of beside) { if (aim ? CP.stopsOf([b, q]).length === 1 : dist3(b.p, q.p) < 0.0199) { const f = aim ? 'tg' : 'p'; q[f] = [r4(q[f][0] + 0.02), q[f][1], q[f][2]]; } } };
+  d.cur = to; const put = (q, t = k.t) => { if (aim) { q.tg = (mountObj() ? camToLocal(to, t) : to).map(r4); delete q.ah; } else q.p = camToLocal(to, t).map(r4); apart(q); };
+  const when = () => { const q = lineInfo().stops[d.n]; return q ? q.t : k.t; };
   /* put it where it was let go for a camera that gets there at t, and say when it then really gets there */
   const lay = t => {
-    if (d.list) { put(d.list[d.j].k, t); if (!lineLay(d.at, d.list.map(clone))) return t; d.i = ckHot = lineInfo().stops[d.n].i0; }
-    else { for (const q of mine) put(q, t); editRev++; }
+    if (d.list) { put(d.list[d.j].k, t); if (!lineLay(d.at, d.list.map(clone))) return t; const q = lineInfo().stops[d.n]; if (!q) { d.dead = true; return t; } d.i = ckHot = q.i0; }
+    else { for (const q of d.mine) put(q, t); keepCuts(keys, d.firsts); editRev++; }
     return when();
   };
-  let t = when(), now = lay(t);
+  let t = when(), now = lay(t); if (d.dead) return;
   if (camRides() && Math.abs(now - t) > 1e-4) { /* on something that moves, the place depends on the time and the time on the place: find the time that fits both (it lies between its neighbours) */
     const st = lineInfo().stops, a = st[d.n - 1], b = st[d.n + 1]; let lo = a ? a.off : 0, hi = b ? b.t : lastT();
     for (let i = 0; i < 24 && Math.abs(now - t) > 1e-4; i++) { if (now > t) lo = t; else hi = t; t = now > lo && now < hi && i < 3 ? now : (lo + hi) / 2; now = lay(t); }
@@ -4433,7 +4498,11 @@ function lineTick() {
 function speedMenu(i) { const el = lineEls.ways[i], r = el.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, [{ head: 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) }, ...speedItems(i)], el); }
 /* a press on the word: let go there and its menu opens; pulled, the line under it bends (the word sits in the middle, where a hand goes first) */
 let pullWord = () => { }; /* set where the drags are (wire) */
-function pickStop(n) { const s = lineInfo().stops[n]; if (!s) return; select('camera'); lineOpen(); lineSel = n; setTime(stopTime(n)); requestRender(); }
+/* the one way to pick a stop: its picture, its number, its marker on the timeline (at: the moment of the marker, for a wait's second one) */
+function pickStop(n, at) {
+  const s = lineInfo().stops[n]; if (!s) return; if (playing) setPlaying(false); clearKeySel(); select('camera'); lineOpen(); lineSel = n;
+  setTime(at !== undefined && s.wait > 0.01 && at > s.t && at < s.off + 0.5 / state.settings.fps ? at : stopTime(n)); requestRender();
+}
 function lineCard(s, n, q, R, H, pr, dots) {
   const el = $('#lineCard'); if (!s || !q) { putStyle(el, 'display', 'none'); return; }
   if (!el.firstChild) {
@@ -4693,14 +4762,17 @@ function writeObj(o, tr, commit) {
   quietChange(commit, o.keys.length !== nk);
 }
 function writeCam(fields, commit) {
-  const c = state.camera, cur = clone(evalCamRaw(T));
+  const c = state.camera, cur = clone(evalCamRaw(T)), was = clone(cur);
   if (fields.p) cur.p = camToLocal(fields.p, T).map(r4); /* a world position; stored relative to the mount (or minus the follow offset) */
   if (fields.tg && !subject()) cur.tg = (mountObj() ? camToLocal(fields.tg, T) : fields.tg).map(r4);
   if (fields.f != null) cur.f = r4(fields.f);
   if (fields.roll != null) cur.roll = r4(fields.roll);
   if (fields.fd != null) { cur.fd = r4(Math.max(0.05, fields.fd)); for (const k of c.keys) if (typeof k.fd !== 'number') k.fd = r4(dist3(k.p, k.tg)); }
   const nk = c.keys.length;
-  if (c.keys.length) putCamKey(T, cur, ['p', 'tg', 'f', 'roll', 'fd'].filter(f => fields[f] != null && !(f === 'tg' && subject()))); else c.base = cur;
+  if (c.keys.length) {
+    const only = ['p', 'tg', 'f', 'roll', 'fd'].filter(f => fields[f] != null && !(f === 'tg' && subject())), moved = only.filter(f => f === 'p' || f === 'tg' ? dist3(cur[f], was[f]) > 1e-3 : Math.abs(cur[f] - (was[f] || 0)) > 1e-4);
+    putCamKey(T, cur, moved.length ? only.filter(f => (f !== 'p' && f !== 'tg') || moved.includes(f)) : only); /* (a whole pose handed in with only its lens changed is a lens change) */
+  } else c.base = cur;
   quietChange(commit, c.keys.length !== nk);
 }
 
@@ -6549,34 +6621,70 @@ function detectMove(sec) {
   if (ks.length < 2 && !track) return { follow: null, moves: [], title: 'Static camera' + (cutWord ? ' + ' + cutWord : ''), sub: `${state.settings.duration.toFixed(1)} s · ${c.keys.length} keys` };
   const a = evalCam(ks.length ? ks[0].t : 0), b = evalCam(ks.length ? ks[ks.length - 1].t : lastT()), picked = part && secs.length === 1 ? pickedMove(c) : null;
   if (track && ks.length > 1) { const f0 = followOffset(ks[0].t), f1 = followOffset(ks[ks.length - 1].t); for (const k of ['p', 'tg']) b[k] = b[k].map((v, i) => v - f1[i] + f0[i]); } /* moving with somebody: the move is what the camera does besides that */
-  const P0 = new THREE.Vector3().fromArray(a.p), P1 = new THREE.Vector3().fromArray(b.p), G0 = new THREE.Vector3().fromArray(a.tg), G1 = new THREE.Vector3().fromArray(b.tg);
-  const D = Math.max(0.3, P0.distanceTo(G0)), fwd = G0.clone().sub(P0).normalize(), right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
-  const d = P1.clone().sub(P0), dF = d.dot(fwd), dR = d.dot(right), dY = d.y, aim = G1.distanceTo(G0), parts = [];
+  const real = part && !picked && ks.length > 2 ? camWay(part, track) : null, dY = b.p[1] - a.p[1], parts = []; /* the way there, not only where it starts and ends */
   if (track) parts.push('Following ' + subj.name);
   if (!(track && ks.length < 2)) {
     const round = picked ? 0 : orbitOf(ks, track);
     if (picked) parts.push(picked[2]); else if (round) parts.push(round > 0 ? 'Orbit right' : 'Orbit left');
-    else if (ks.length > 8) parts.push('Free / recorded move');
-    else {
-      const zoom = b.f / a.f;
-      if (d.length() < 0.15 * D) { /* the camera stays: it turns */
-        const yaw = Math.atan2(G1.x - P1.x, G1.z - P1.z) - Math.atan2(G0.x - P0.x, G0.z - P0.z), pan = Math.atan2(Math.sin(yaw), Math.cos(yaw)) * R2D;
-        const tilt = (Math.asin(clamp(G1.clone().sub(P1).normalize().y, -1, 1)) - Math.asin(clamp(fwd.y, -1, 1))) * R2D;
-        if (Math.abs(pan) > 4) parts.push(pan > 0 ? 'Pan left' : 'Pan right');
-        if (Math.abs(tilt) > 4) parts.push(tilt > 0 ? 'Tilt up' : 'Tilt down');
-      } else if (aim < 0.35 * D && Math.abs(dR) > 0.3 * D) parts.push(dR > 0 ? 'Orbit right' : 'Orbit left');
-      else {
-        if (Math.abs(dF) > 0.12 * D) parts.push(zoom < 0.85 && dF > 0 ? 'Dolly zoom' : dF > 0 ? 'Dolly in' : 'Dolly out');
-        if (Math.abs(dR) > 0.15 * D) parts.push(dR > 0 ? 'Truck right' : 'Truck left');
-        if (Math.abs(dY) > 0.4) parts.push(dY > 0 ? 'Crane up' : 'Crane down');
-      }
-      if (!parts.includes('Dolly zoom')) { if (zoom > 1.15) parts.push('Zoom in'); else if (zoom < 0.87) parts.push('Zoom out'); }
-      if (!parts.length) parts.push('Subtle move');
-    }
+    else if (ks.length > 8 && !CP.isPaced(ks)) parts.push('Free / recorded move');
+    else if (real && real.round) { parts.push(real.round > 0 ? 'Orbit right' : 'Orbit left'); if (Math.abs(dY) > 0.4) parts.push(dY > 0 ? 'Crane up' : 'Crane down'); }
+    else if (real && real.bent) parts.push('Custom move');
+    else parts.push(...endWords(a, b));
   }
   const feel = (FEELS.find(f => f[0] === (c.feel || 'gentle')) || FEELS[1])[1].toLowerCase(); /* the Feel buttons' own words */
   const shown = parts.slice(0, 3);
-  return { follow: track ? subj.name : null, amt: picked ? c.move.amt : null, moves: shown.filter(x => !(track && x === 'Following ' + subj.name)), title: shown.join(' + ') + (cutWord ? ' + ' + cutWord : ''), sub: `${state.settings.duration.toFixed(1)} s · ${feel} · ${CP.isPaced(c.keys) ? CP.stopsOf(c.keys).length + ' stops' : c.keys.length + (c.keys.length === 1 ? ' key' : ' keys')}` };
+  return { follow: track ? subj.name : null, amt: picked ? c.move.amt : null, then: real && real.bent && !real.round && parts.includes('Custom move') ? real.then : null, wide: real && real.round ? real.wide : null, moves: shown.filter(x => !(track && x === 'Following ' + subj.name)), title: shown.join(' + ') + (cutWord ? ' + ' + cutWord : ''), sub: `${state.settings.duration.toFixed(1)} s · ${feel} · ${CP.isPaced(c.keys) ? CP.stopsOf(c.keys).length + ' stops' + (secs.some(x => beatOf(x).some(e => e.k !== 'wait')) ? ' · changing speed' : '') : c.keys.length + (c.keys.length === 1 ? ' key' : ' keys')}` };
+}
+/* the film words for the way from one picture to another ({ p, tg, f } as evalCam gives them), by where the camera is and looks at both ends */
+function endWords(a, b) {
+  const P0 = new THREE.Vector3().fromArray(a.p), P1 = new THREE.Vector3().fromArray(b.p), G0 = new THREE.Vector3().fromArray(a.tg), G1 = new THREE.Vector3().fromArray(b.tg);
+  const D = Math.max(0.3, P0.distanceTo(G0)), fwd = G0.clone().sub(P0).normalize(), right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+  const d = P1.clone().sub(P0), dF = d.dot(fwd), dR = d.dot(right), dY = d.y, aim = G1.distanceTo(G0), zoom = b.f / a.f, parts = [];
+  if (d.length() < 0.15 * D) { /* the camera stays: it turns */
+    const yaw = Math.atan2(G1.x - P1.x, G1.z - P1.z) - Math.atan2(G0.x - P0.x, G0.z - P0.z), pan = Math.atan2(Math.sin(yaw), Math.cos(yaw)) * R2D;
+    const tilt = (Math.asin(clamp(G1.clone().sub(P1).normalize().y, -1, 1)) - Math.asin(clamp(fwd.y, -1, 1))) * R2D;
+    if (Math.abs(pan) > 4) parts.push(pan > 0 ? 'Pan left' : 'Pan right');
+    if (Math.abs(tilt) > 4) parts.push(tilt > 0 ? 'Tilt up' : 'Tilt down');
+  } else if (aim < 0.35 * D && Math.abs(dR) > 0.3 * D) parts.push(dR > 0 ? 'Orbit right' : 'Orbit left');
+  else {
+    if (Math.abs(dF) > 0.12 * D) parts.push(zoom < 0.85 && dF > 0 ? 'Dolly zoom' : dF > 0 ? 'Dolly in' : 'Dolly out');
+    if (Math.abs(dR) > 0.15 * D) parts.push(dR > 0 ? 'Truck right' : 'Truck left');
+    if (Math.abs(dY) > 0.4) parts.push(dY > 0 ? 'Crane up' : 'Crane down');
+  }
+  if (!parts.includes('Dolly zoom')) { if (zoom > 1.15) parts.push('Zoom in'); else if (zoom < 0.87) parts.push('Zoom out'); }
+  if (!parts.length) parts.push('Subtle move');
+  return parts;
+}
+/* the real way of a move with stops on it. round: it goes round what it looks at, one way, whatever its distance (the turn, + right; wide: 'wider' or
+   'closer' on the way); bent: it doesn't go more or less straight from its start to its end, so the words for its two ends don't say what it does;
+   then: the film words of its stretches one after the other, for the prompt (null: too many to say) */
+function camWay(part, track) {
+  const N = 48, at = t => { const c = evalCam(t), f = track ? followOffset(t) : [0, 0, 0]; return { ...c, p: c.p.map((v, i) => v - f[i]), tg: c.tg.map((v, i) => v - f[i]) }; }, S = Array.from({ length: N + 1 }, (_, i) => at(lerp(part.t0, part.t1, i / N)));
+  const a = S[0], b = S[N], D = Math.max(0.3, dist3(a.p, a.tg)), chord = dist3(a.p, b.p), long = S.reduce((n, q, i) => n + (i ? dist3(q.p, S[i - 1].p) : 0), 0);
+  const G = [0, 1, 2].map(i => S.reduce((n, q) => n + q.tg[i], 0) / S.length), r = S.map(q => Math.hypot(q.p[0] - G[0], q.p[2] - G[2])), mean = r.reduce((x, y) => x + y, 0) / r.length; let round = 0, back = 0;
+  if (Math.min(...r) > 0.3) for (let i = 1; i <= N; i++) { const u = Math.atan2(S[i].p[0] - G[0], S[i].p[2] - G[2]) - Math.atan2(S[i - 1].p[0] - G[0], S[i - 1].p[2] - G[2]), d = Math.atan2(Math.sin(u), Math.cos(u)); round += d; back += Math.abs(d); }
+  /* round what it looks at: at least a sixth of a circle, never back, and more round than to or from it */
+  const lean = S.reduce((n, q, i) => n + (i ? Math.abs(r[i] - r[i - 1]) : 0), 0), orbit = Math.abs(round) > Math.PI / 3 && back - Math.abs(round) < 0.12 && lean < 0.6 * Math.abs(round) * mean && Math.abs(r[N] - r[0]) < 0.25 * mean && S.every(q => dist3(q.tg, G) < 0.35 * mean);
+  if (orbit) { const e = (r[0] + r[N]) / 2, hi = Math.max(...r), lo = Math.min(...r); return { round, wide: hi > 1.2 * e && hi - e >= e - lo ? 'wider' : lo < 0.8 * e ? 'closer' : null }; }
+  const line = b.p.map((v, i) => v - a.p[i]), off = Math.max(...S.map(q => { const u = chord > 1e-6 ? clamp(q.p.reduce((n, v, i) => n + (v - a.p[i]) * line[i], 0) / (chord * chord), 0, 1) : 0; return dist3(q.p, a.p.map((v, i) => v + line[i] * u)); }));
+  let turned = 0; if (chord < 0.15 * D && long < 0.3 * D) { const y = S.map(q => Math.atan2(q.tg[0] - q.p[0], q.tg[2] - q.p[2])); let sum = 0, abs = 0; for (let i = 1; i <= N; i++) { const d = Math.atan2(Math.sin(y[i] - y[i - 1]), Math.cos(y[i] - y[i - 1])); sum += d; abs += Math.abs(d); } turned = (abs - Math.abs(sum)) * R2D; }
+  if (!(off > Math.max(0.25, 0.22 * chord) || long > 1.25 * chord + 0.15 * D || turned > 12)) return null;
+  const ks = state.camera.keys.slice(part.i0, part.i1 + 1), paced = CP.isPaced(ks), st = CP.stopsOf(ks).map(q => (paced ? q.t0 : keyWhen(ks, q.t0))), then = [];
+  for (let i = 1; i < st.length; i++) { const w = endWords(at(st[i - 1]), at(st[i])).filter(x => x !== 'Subtle move').slice(0, 2).join(' + '); if (w && w !== then[then.length - 1]) then.push(w); }
+  return { bent: true, then: then.length > 1 && then.length < 4 ? then : null };
+}
+/* what the speed of a part of the move does on the way, for words: { t, k: 'wait', d } a wait on the way or before it sets off, { t, k: 'slow' | 'crawl' | 'fast', again }: from
+   there on it is that much slower or faster than just before (only a path with speeds; an older move just eases). first: the speed it sets off with, m/s */
+function beatOf(part) {
+  const ks = state.camera.keys.slice(part.i0, part.i1 + 1), out = []; if (ks.length < 2) return out;
+  const paced = CP.isPaced(ks), tab = paced ? pacedTab(ks) : CP.pathTable(ks, { ...lineOpts(), rough: true }), when = u => (paced ? u : keyWhen(ks, u)), n = tab.stops.length; let v = 0; const had = [];
+  if (ks.length > LINE_MANY && !paced) return out;
+  tab.stops.forEach((q, j) => {
+    const t = when(tab.on[j]), d = when(tab.off[j]) - t; if (d > 0.15 && j < n - 1) out.push({ t, k: 'wait', d });
+    const g = tab.segs[j]; if (!paced || !g || g.still) return; if (v && g.c / v > 1.4) { out.push({ t: tab.off[j], k: 'fast', again: had.includes('slow') }); had.push('fast'); } else if (v && g.c / v < 1 / 1.4) { out.push({ t: tab.off[j], k: g.c / v < 0.25 ? 'crawl' : 'slow', again: had.includes('fast') && had.includes('slow') }); had.push('slow'); }
+    if (!v) out.first = g.c; v = g.c;
+  });
+  return out;
 }
 /* a path of several keys round what the camera aims at, at one distance and always the same way, is an orbit: the turn in radians (+ is to the right), else 0 */
 function orbitOf(ks, track) {
@@ -7147,7 +7255,7 @@ function renderTimeline() {
     const laneEl = h('div', { class: 'lane' });
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i]; if (k.t > L + 1e-6) continue;
-      const d = h('div', { class: 'dia' + (isCam ? ' cam' : '') + (keySelHas(id, k.t) ? ' ksel' : ''), style: `left:${k.t / L * 100}%`, title: `${fmtTime(k.t)} · drag to retime · middle-click to delete` });
+      const d = h('div', { class: 'dia' + (isCam ? ' cam' : '') + (keySelHas(id, k.t) ? ' ksel' : ''), style: `left:${k.t / L * 100}%`, title: `${k.on ? 'Lens, tilt or focus change at ' : ''}${fmtTime(k.t)} · drag to retime · middle-click to delete` });
       d._id = id; d._k = k;
       keyDrag(d, id, k, laneEl);
       laneEl.append(d);
@@ -7207,14 +7315,15 @@ function keyDrag(d, id, k, laneEl) {
     if (playing) setPlaying(false);
     d.setPointerCapture(e.pointerId);
     const sx = e.clientX; let moved = false;
-    const keys = id === 'camera' ? state.camera.keys : getObj(id).keys, link = id !== 'camera' && k.in ? boardLink(getObj(id), k.t) : null; /* the walk's last key and getting in go together */
+    const isCam = id === 'camera', firsts = isCam ? camFirsts() : null, way = isCam && k.on ? lineInfo().ways.find(w => k.t > w.t0 && k.t < w.t1) : null, sec = way && lineInfo().secs[way.sec], f1 = 1 / state.settings.fps; let turned = false;
+    const keys = isCam ? state.camera.keys : getObj(id).keys, link = id !== 'camera' && k.in ? boardLink(getObj(id), k.t) : null; /* the walk's last key and getting in go together */
     const own = id !== 'camera' ? getObj(id) : null, was = own && clone(own), had = !!own && !!askClash(own);
     const mv = ev => {
       if (Math.abs(ev.clientX - sx) > 3) { if (own && own.locked) { if (!moved) toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; }
       if (!moved) return;
-      const nt = snapT(timeFromX(ev.clientX, laneEl));
+      let nt = snapT(timeFromX(ev.clientX, laneEl)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */
       k.t = nt; d.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
-      keys.sort((a, b) => a.t - b.t);
+      const was = isCam ? keys.slice() : null; keys.sort((a, b) => a.t - b.t); if (was && was.some((q, i) => q !== keys[i])) turned = true;
     };
     const up = () => {
       d.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) d.removeEventListener(ev, up);
@@ -7222,9 +7331,13 @@ function keyDrag(d, id, k, laneEl) {
       if (moved) {
         if (link && !dragKept(own, link, k.t, was, had)) return;
         const dup = keys.filter(x => x !== k && Math.abs(x.t - k.t) < 0.5 / state.settings.fps);
-        for (const x of dup) keys.splice(keys.indexOf(x), 1);
-        changed(true, true);
-      } else { setTime(k.t); if (selected !== id) select(id); }
+        if (k.on && dup.some(x => !x.on)) { const x = dup.find(q => !q.on), st = CP.stopsOf(keys.filter(q => q !== k)), rest = keys.filter(q => q !== k), q = st[CP.stopAt(st, x.t, state.settings.fps)]; if (q) for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) rest[i][f] = k[f]; keys.splice(keys.indexOf(k), 1); } /* a mark let go on a stop: the stop takes its lens */
+        else for (const x of dup) keys.splice(keys.indexOf(x), 1);
+        if (isCam) { editRev++; keepCuts(keys, firsts); if (turned) aimAhead(keys); keepTimes(state.camera); } /* the times are what was changed: the speeds follow them, whatever the order is now */
+        changed(true, true); if (isCam && lineTool) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
+      } else if (isCam && k.on) { lineSel = -1; setTime(k.t); if (selected !== id) select(id); keySel = [{ id, t: k.t }]; paintKeySel(); requestRender(); } /* a lens mark: Delete takes it out */
+      else if (isCam && lineTool && lineStopOf(keys.indexOf(k)) >= 0) pickStop(lineStopOf(keys.indexOf(k)), k.t); /* the marker, the number on the line and the picture are one stop: Delete takes out the one clicked last */
+      else { clearKeySel(); setTime(k.t); if (selected !== id) select(id); }
     };
     d.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) d.addEventListener(ev, up);
   });
@@ -7279,8 +7392,9 @@ function addKeySel(id = selKeysTarget()) {
    removing keys: a holder left with none stays where it was at the playhead (that pose becomes its base). */
 function cutKeys(holder, isCam, drop) {
   const before = clone(isCam ? evalCamRaw(T) : evalLocal(holder, T));
-  let n = 0;
+  let n = 0; const sides = isCam ? camSides(holder.keys) : null;
   for (let i = holder.keys.length - 1; i >= 0; i--) if (drop(holder.keys[i], i)) { holder.keys.splice(i, 1); n++; }
+  if (n && sides) mendCuts(holder.keys, sides);
   if (n && !holder.keys.length) holder.base = before;
   return n;
 }
@@ -7756,10 +7870,10 @@ function wireMenu() {
 /* ---- right-click menu on the 3D view ---- */
 /* a new stop on the path at time t, with the camera exactly as it is there (the shape of the move stays) */
 function addCamPoint(t) {
-  t = snapT(clamp(t, 0, lastT())); const n = addStopAt(t);
+  t = clamp(t, 0, lastT()); const n = addStopAt(t);
   if (n === -1) { toast('No room for another stop there', null, 'bad'); return; }
-  if (n === null) setKey(state.camera.keys, t, clone(evalCamRaw(t))); else { lineOpen(); lineSel = n; }
-  changed(true, true); toast('Stop added at ' + t.toFixed(1) + ' s. Drag it to reshape the path.', 3500);
+  if (n === null) { if (state.camera.keys.length > 1 && !camRides()) { toast('The camera stands still there. Add a stop where it is on its way.', null, 'bad'); return; } setKey(state.camera.keys, t, clone(evalCamRaw(t))); } else pickStop(n);
+  changed(true, true); toast('Stop added at ' + (n === null ? t : lineInfo().stops[n].t).toFixed(1) + ' s. Drag it to reshape the path.', 3500);
 }
 function makeCameraStatic() {
   const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared', null, 'info', undoAct());
@@ -7819,8 +7933,8 @@ function ctxItems(hit, floor) {
       { label: 'Delete this stop', danger: true, disabled: state.camera.keys.length < 2, fn: () => deleteStop(n) }] : [];
   }
   if (hit && hit.id === 'cpath') {
-    const at = lineTimeAt(hit), t = snapT(at), w = lineWayAt(at); select('camera');
-    return [{ head: 'Camera path' }, { label: 'Add a stop here (' + t.toFixed(2) + ' s)', fn: () => addCamPoint(at) }, { label: 'Go to this moment', fn: () => setTime(t) }, ...(w >= 0 ? ['-', ...speedItems(w)] : [])];
+    const at = lineTimeAt(hit), t = snapT(at), w = lineWayAt(at), spot = stopSpot(at); select('camera');
+    return [{ head: 'Camera path' }, { label: 'Add a stop here (' + (spot ? spot.at : t).toFixed(2) + ' s)', disabled: !!spot && !spot.put, fn: () => addCamPoint(at) }, { label: 'Go to this moment', fn: () => setTime(t) }, ...(w >= 0 ? ['-', ...speedItems(w)] : [])];
   }
   if (hit && hit.id === 'sun') {
     select('sun');
@@ -8936,7 +9050,7 @@ function finishRecord() {
 /* Re-times one track with map(t) and snaps it to frames so no two keys share a frame (A6).
    A clash moves forward a frame, or back if that would pass the last frame. Only when the track has
    more keys than frames do keys on the same frame merge (the later key's values win). */
-function resnapKeys(keys, map, last = frames() - 1) {
+function resnapKeys(keys, map, last = frames() - 1, firsts = null) { /* firsts: a camera's keys: the later sides of its cuts (camFirsts, as they were) */
   if (!keys || !keys.length) return;
   const fps = state.settings.fps;
   keys.sort((a, b) => a.t - b.t);
@@ -8945,14 +9059,18 @@ function resnapKeys(keys, map, last = frames() - 1) {
   if (keys.length > end - start + 1) {
     const byFrame = new Map();
     keys.forEach((k, i) => { k.t = want[i] / fps; byFrame.set(want[i], k); });
-    keys.splice(0, keys.length, ...byFrame.values());
+    keys.splice(0, keys.length, ...byFrame.values()); if (firsts) keepCuts(keys, firsts);
     return;
   }
-  const f = want.slice();
-  for (let i = 1; i < f.length; i++) f[i] = Math.max(f[i], f[i - 1] + 1);
+  const f = want.slice(); let gap = keys.map(() => 1);
+  if (firsts) { /* a cut stays one frame wide, and only a cut is: stops with speeds keep the few frames a stretch needs, where there is room */
+    const starts = new Set(CP.stopsOf(keys).map(q => q.i0)), paced = CP.isPaced(keys), room = g => g.reduce((a, b) => a + b, 0) <= end - start;
+    for (const least of [paced ? CP.MIN_FRAMES : 2, 2]) { const g = keys.map((k, i) => (!i ? 0 : firsts.has(k) || !starts.has(i) || (!paced && want[i] - want[i - 1] < 1) ? 1 : least)); if (room(g)) { gap = g; break; } }
+  }
+  for (let i = 1; i < f.length; i++) { if (firsts && firsts.has(keys[i])) f[i] = Math.max(f[i], f[i - 1] + 1); else f[i] = Math.max(f[i], f[i - 1] + gap[i]); if (firsts && firsts.has(keys[i])) f[i - 1] = f[i] - 1; }
   f[f.length - 1] = Math.min(f[f.length - 1], end);
-  for (let i = f.length - 2; i >= 0; i--) f[i] = Math.min(f[i], f[i + 1] - 1);
-  keys.forEach((k, i) => { k.t = f[i] / fps; });
+  for (let i = f.length - 2; i >= 0; i--) f[i] = Math.min(f[i], f[i + 1] - gap[i + 1]);
+  keys.forEach((k, i) => { k.t = f[i] / fps; }); if (firsts) keepCuts(keys, firsts);
 }
 /* pose changes keep to whole frames too; two on one frame merge (the later wins) */
 function resnapActs(o, map) {
@@ -8962,12 +9080,17 @@ function resnapActs(o, map) {
   for (const a of o.acts) { a.t = (a.start ? 1 : Math.max(start ? 3 : 0, Math.round(map(a.t) * fps))) / fps; byFrame.set(Math.round(a.t * fps), a); }
   setActs(o, [...byFrame.values()]);
 }
-const resnapAll = map => { resnapKeys(state.camera.keys, map); state.objects.forEach(o => { resnapKeys(o.keys, map); resnapActs(o, map); }); };
+const resnapAll = (map, firsts = camFirsts()) => { resnapKeys(state.camera.keys, map, undefined, firsts); state.objects.forEach(o => { resnapKeys(o.keys, map); resnapActs(o, map); }); };
 /* after an fps change: the other shots' camera keys onto the new frames too, each within its own length (the current shot's are state.camera's) */
-const resnapOtherShots = () => (state.shots || []).forEach(s => {
+const resnapOtherShots = cuts => (state.shots || []).forEach(s => {
   if (s.id === state.shotId || !s.camera) return; const n = Math.max(2, Math.round((s.duration || state.settings.duration) * state.settings.fps)) - 1;
-  resnapKeys(s.camera.keys, t => t, n); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); }
+  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id)); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); }
 });
+/* another frame rate, in the state only. Where the cuts are is asked at the old rate: at the new one, two keys a frame apart are not a frame apart */
+function refps(n) {
+  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts();
+  state.settings.fps = n; resnapAll(t => t, own); resnapOtherShots(cuts);
+}
 
 /* ---- shot length presets (stretch animation to fit) ---- */
 /* the shot's new length and what is in it stretched or squeezed to fit, in the state only: the Length field's rule, which the box's Length uses too
@@ -8975,11 +9098,11 @@ const resnapOtherShots = () => (state.shots || []).forEach(s => {
 function retimeShot(v) {
   const old = lastT(); state.settings.duration = v; const k = old > 0 ? lastT() / old : 1;
   /* with several shots the action is shared: only this shot's camera is re-timed */
-  if (Math.abs(k - 1) > 1e-6) { if (state.shots && state.shots.length > 1) resnapKeys(state.camera.keys, t => t * k); else resnapAll(t => t * k); }
+  if (Math.abs(k - 1) > 1e-6) { if (state.shots && state.shots.length > 1) resnapKeys(state.camera.keys, t => t * k, undefined, camFirsts()); else resnapAll(t => t * k); }
   return k;
 }
 /* the project's frame rate (Export, Change): every key in every shot moves to the nearest whole frame */
-function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); state.settings.fps = n; setTime(snapT(T)); resnapAll(t => t); resnapOtherShots(); changed(true, true); }
+function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); refps(n); setTime(snapT(T)); changed(true, true); }
 function setDuration(v) {
   if (exporting) return;
   v = clamp(v, 1, 120);
@@ -9060,7 +9183,7 @@ function freeCamera(gone) {
     if (mGone) setMount(null);
     else if (c.follow) { c.base.p = camToWorld(c.base.p, T).map(r4); for (const k of c.keys) k.p = camToWorld(k.p, k.t).map(r4); }
     for (const a of aim) a.r.k.tg = (!mGone && mountObj() ? camToLocal(a.tg, a.r.t) : a.tg).map(r4); /* the mount stays: stored relative to it */
-    c.lookAtId = null; c.follow = false;
+    c.lookAtId = null; c.follow = false; lineSeen.set(c, lineSigOf(c)); /* the stops keep their times: the camera is where it was, moment by moment */
   } else if (mGone) setMount(null);
 }
 /* the same for every other shot's saved camera: swap each in as the live camera for a moment */
@@ -10468,7 +10591,7 @@ function atWho(w, k, o, a, name = x => theOf(describeObj(x))) {
   const x = k === 'talk' || k === 'point' ? lookSeen(o, a) : null; if (!x) return w; const to = (k === 'talk' ? ' to ' : ' at ') + (x === 'camera' ? 'the camera' : name(x));
   return w.replace(/^((?:starts )?(?:talks|talking|points|pointing))/, '$1' + to.replace(/\$/g, '$$$$'));
 }
-const MOVE_WORDS = { 'arc and push in': 'arcs around the subject while pushing in', 'drone rise': 'rises up and back like a drone', 'reveal': 'pulls back and up to reveal the scene', 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'subtle move': 'drifts subtly' };
+const MOVE_WORDS = { 'arc and push in': 'arcs around the subject while pushing in', 'drone rise': 'rises up and back like a drone', 'reveal': 'pulls back and up to reveal the scene', 'static camera': 'stays locked off (static camera)', 'dolly in': 'dollies in', 'dolly out': 'dollies out', 'orbit left': 'orbits left around the subject', 'orbit right': 'orbits right around the subject', 'truck left': 'trucks left', 'truck right': 'trucks right', 'crane up': 'cranes up', 'crane down': 'cranes down', 'pan left': 'pans left', 'pan right': 'pans right', 'tilt up': 'tilts up', 'tilt down': 'tilts down', 'zoom in': 'zooms in', 'zoom out': 'zooms out', 'dolly zoom': 'does a dolly zoom (vertigo effect)', 'free / recorded move': 'moves freely like an operated camera', 'custom move': 'moves along a curved path of its own', 'subtle move': 'drifts subtly' };
 /* where a world point lands in the frame at time t: x and y from -1 to 1, in front of the lens or not, and whether it is in shot */
 function frameOf(pt, t) {
   const c = evalCam(t), cam = new THREE.PerspectiveCamera();
@@ -10568,6 +10691,8 @@ function faceWords(o, t, facing) {
   const near = persons().filter(q => q !== o).map(q => ({ q, p: shownObj(q, t).p })).filter(q => Math.hypot(q.p[0] - me.p[0], q.p[2] - me.p[2]) < 3.5).find(q => Math.abs(wrapNear(Math.atan2(q.p[0] - me.p[0], q.p[2] - me.p[2]) * R2D, yaw) - yaw) < 35);
   return near ? `, facing ${theOf(describeObj(near.q))}` : '';
 }
+/* the length of the camera's way between two moments (metres) */
+function wayLength(t0, t1) { let n = 0, was = evalCam(t0).p; for (let i = 1; i <= 48; i++) { const p = evalCam(lerp(t0, t1, i / 48)).p; n += dist3(p, was); was = p; } return n; }
 /* a camera that goes along with somebody, by what is seen: "moves back ahead of the woman as she walks toward it"; null while they stay put */
 function trackWords(o, t0, t1) {
   const a = shownObj(o, t0).p, b = shownObj(o, t1).p, dx = b[0] - a[0], dz = b[2] - a[2]; if (Math.hypot(dx, dz) < 0.4) return null;
@@ -10604,11 +10729,16 @@ function writePrompt() {
   const moveWords = (sec, t0, t1, size) => {
     const mv = atTime(t0, () => detectMove(sec || undefined));
     const along = mv.follow && subj ? trackWords(subj, t0, t1) : null, near = { 'dolly in': 'getting closer', 'dolly out': 'getting farther away' };
-    let w = mv.title.split(' + ').map(part => { const x = part.toLowerCase(); return part.startsWith('Following ') && subj ? along || 'tracks with ' + theOf(describeObj(subj)) : (along && near[x]) || (along ? 'and ' : '') + (MOVE_WORDS[x] || x); }).join(along ? ', ' : ' and ');
+    const beats = sec ? beatOf(sec) : [], film = x => MOVE_WORDS[x.toLowerCase()] || x.toLowerCase();
+    let w = mv.then && !along ? mv.then.map(x => x.split(' + ').map(film).join(' and ')).join(', then ') : mv.title.split(' + ').map(part => { const x = part.toLowerCase(); return part.startsWith('Following ') && subj ? along || 'tracks with ' + theOf(describeObj(subj)) : (along && near[x]) || (along ? 'and ' : '') + (MOVE_WORDS[x] || x); }).join(along ? ', ' : ' and ');
     if (mv.title !== 'Static camera' && cam.keys.length > 1) {
-      const speed = dist3(evalCam(t0).p, evalCam(t1).p) / Math.max(0.5, t1 - t0);
-      if (!along) w += speed < 0.35 ? ' slowly' : speed > 2 ? ' quickly' : '';
-      w += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
+      const speed = beats.first && beats.some(e => e.k !== 'wait') ? beats.first : (mv.then || mv.wide || /Orbit|Custom/.test(mv.title) ? wayLength(t0, t1) : dist3(evalCam(t0).p, evalCam(t1).p)) / Math.max(0.5, t1 - t0), pace = speed < 0.35 ? 'slowly' : speed > 2 ? 'quickly' : '';
+      if (!along && pace) w += (mv.then ? ', ' : ' ') + pace;
+      if (mv.wide && !along) w += mv.wide === 'wider' ? ', swinging out wider on the way' : ', coming closer on the way';
+      const said = e => `at ${e.t.toFixed(1)} s it ` + (e.k === 'wait' ? `holds still for ${e.d.toFixed(1)} s` : e.k === 'fast' ? 'speeds up' + (e.again ? ' again' : '') : (e.k === 'crawl' ? 'slows down to a crawl' : 'slows down') + (e.again ? ' again' : ''));
+      const turns = along ? beats.filter(e => e.k === 'wait') : beats, waits = turns.filter(e => e.k === 'wait').length;
+      if (turns.length) w += turns.length < 7 ? '; ' + turns.map(said).join(', ') : ', speeding up and slowing down on the way' + (waits ? `, with ${waits} stop${waits > 1 ? 's' : ''} where it holds still` : '');
+      else w += cam.feel === 'constant' ? ' at a constant speed' : cam.feel === 'strong' ? ', easing in and out' : ', with a gentle ease';
       const endSize = atTime(t1, describeShot).split(' · ').find(x => /shot|close|wide/i.test(x));
       if (endSize && size && endSize.toLowerCase() !== size) w += `, ending on ${aOr(endSize.toLowerCase())}`;
     }
@@ -14385,10 +14515,12 @@ function aiOnlySwitch(a, b) {
    setMount does. The stored aim becomes the aim as seen (a subject's aim point while it had one), so dropping a subject keeps the picture */
 function rigKeep(fn) {
   const c = state.camera, s0 = subject(), aimW = (t, tg) => s0 ? aimPoint(s0, t) : camToWorld(tg, t);
-  const keys = c.keys.map(k => ({ k, p: camToWorld(k.p, k.t), tg: aimW(k.t, k.tg) })), bp = camToWorld(c.base.p, T), bt = aimW(T, c.base.tg);
+  const st = CP.stopsOf(c.keys), keys = c.keys.map(k => ({ k, p: camToWorld(k.p, k.t), tg: aimW(k.t, k.tg) })), bp = camToWorld(c.base.p, T), bt = aimW(T, c.base.tg);
   fn();
   c.base.p = camToLocal(bp, T).map(r4); c.base.tg = camToLocal(bt, T).map(r4);
   for (const r of keys) { r.k.p = camToLocal(r.p, r.k.t).map(r4); r.k.tg = camToLocal(r.tg, r.k.t).map(r4); }
+  for (const q of st) for (let i = q.i0 + 1; i <= q.i1; i++) { const a = c.keys[q.i0], b = c.keys[i]; if (dist3(a.p, b.p) < 0.05) { b.p = [...a.p]; if (c.lookAtId || dist3(a.tg, b.tg) < 0.2) b.tg = [...a.tg]; } } /* a wait stays one stop (what it looks at may breathe or move a little) */
+  keepTimes(c);
 }
 /* a shot size on a person for the assistant: framed where they are at 0 s (its still camera's time), with the lens it is about to use */
 /* a still camera { p, tg, f, roll } as a three.js camera for the shot's frame (the render camera's near and far) */
@@ -14733,7 +14865,9 @@ const aiEngineCore = createEngine({
   setEnv: k => setEnv(state.settings, k), setSky: aiSetSky, SKY: { covers: COVER.map(c => c[0]), looks: LOOKS.map(l => l[0]), drifts: DRIFTS.map(d => d[0]), sides: Object.keys(LIGHT_FROM) }, isVehicle,
   /* set_scene's look and output: the Export panel's styles and sizes, the FPS menu's rates, the interpolations a file may hold */
   OUTPUT: { styles: STYLES.map(x => x[0]), interps: SETTING_ENUMS.interp.slice(), fps: [24, 25, 30, 50, 60], sizes: SIZES.map(x => x[0]) },
-  setFps: n => { clearKeySel(); state.settings.fps = n; resnapAll(t => t); resnapOtherShots(); }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
+  setFps: n => { clearKeySel(); refps(n); },
+  /* a shorter shot: the camera's move is fitted into it, as the Length field does (true: it was) */
+  setLength: v => { const c = state.camera; state.settings.duration = v; const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return false; if (CP.isPaced(c.keys)) settleCam(c, end); else resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)); return true; }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
   viewShot: () => aiSwapped ? aiSwapped.id : state.shotId, /* the shot on the person's screen (aiOnShot may have the answer's in its place) */
   scanShot: () => { const iss = aiScanShot(); return { issues: iss, scan: { samples: iss.samples, every: iss.every, step: iss.step, left: iss.left, leftNotes: iss.leftNotes } }; },
   /* the Video prompt worked out now (the cache is the shot on screen's), the still prompt in Still mode, and the person's hand edit when it is their shot */
@@ -15538,9 +15672,9 @@ function askLines() {
   else {
     const sec = camSections();
     sec.forEach((s, i) => {
-      const t = atTime(s.t0, () => detectMove(s)), sp = dist3(evalCam(s.t0).p, evalCam(s.t1).p) / Math.max(0.5, s.t1 - s.t0), still = t.title === 'Static camera', turn = /^(?:Pan|Tilt|Zoom)/.test(t.title);
+      const t = atTime(s.t0, () => detectMove(s)), beats = beatOf(s), waits = beats.filter(e => e.k === 'wait').length, sp = (t.moves && t.moves.some(x => /Orbit|Custom/.test(x)) ? wayLength(s.t0, s.t1) : dist3(evalCam(s.t0).p, evalCam(s.t1).p)) / Math.max(0.5, s.t1 - s.t0), still = t.title === 'Static camera', turn = /^(?:Pan|Tilt|Zoom)/.test(t.title);
       const w = still ? 'stays still' : t.title.split(' + ').filter((x, k, l) => !(x.startsWith('Crane') && l.some(y => y.startsWith('Dolly')) && askAlong(s))).map(x => (x.startsWith('Following ') ? 'follows ' + x.slice(10) : CAM_SAYS[x.toLowerCase()] || x.toLowerCase())).join(' and ');
-      line(s.t0, i + 1 < sec.length ? sec[i + 1].t0 : end, w + (still ? '' : t.amt != null ? (t.amt < 0.8 ? ' slowly' : t.amt > 1.4 ? ' fast' : '') : turn || t.follow ? '' : sp < 0.45 ? ' slowly' : sp > 2 ? ' fast' : ''), sec.length > 1 ? null : 'cam', i, sec.length === 1, on);
+      line(s.t0, i + 1 < sec.length ? sec[i + 1].t0 : end, w + (still ? '' : beats.length ? (beats.some(e => e.k !== 'wait') ? ', changing speed' : '') + (waits ? ', with ' + (waits > 1 ? waits + ' waits' : 'a wait') : '') : t.amt != null ? (t.amt < 0.8 ? ' slowly' : t.amt > 1.4 ? ' fast' : '') : turn || t.follow ? '' : sp < 0.45 ? ' slowly' : sp > 2 ? ' fast' : ''), sec.length > 1 ? null : 'cam', i, sec.length === 1, on);
     });
   }
   return out;
@@ -16237,6 +16371,7 @@ function wire() {
     drag = { kind: 'bend', id: 'camera', t: (w.t0 + w.t1) / 2, rc: { ray: rc.ray.clone() }, items: [], word: i, sx: e.clientX, sy: e.clientY, moved: false }; dragActive = true; dragCam = null; gizmo.enabled = false; setPane('work'); syncControls();
     try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
   };
+  dropDrag = () => { if (drag && dragActive) endDrag({ pointerId: -1 }); };
   /* what a drag moves or turns: every selected item that is not locked, with where it started */
   /* an item that rides on another selected item is carried along by it, so it is not moved a second time */
   const dragItems = () => { const sel = selObjs().filter(o => !o.locked), ids = new Set(sel.map(o => o.id)); return sel.filter(o => { for (let q = parentOf(o), n = 0; q && n < 30; q = parentOf(q), n++) if (ids.has(q.id)) return false; return true; }).map(o => ({ id: o.id, tr: clone(evalObj(o, T)) })); };

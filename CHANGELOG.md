@@ -2,6 +2,19 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased
+
+### The camera's path: wrong results put right (2026-12-26)
+- Delete takes the stop you clicked last, whether you clicked it on the line, in the row or on the timeline.
+- A cut inside the shot stays a cut at another frame rate, at another length and when a stop beside it is deleted. A stop can now also be added right beside one.
+- A stop pulled exactly onto the next one no longer breaks the path.
+- A stop added to an older move is reached at the moment that was clicked.
+- Changing the lens, the tilt or the focus between two stops no longer bends the path or turns the camera.
+- Straight ahead follows the path again when a stop is moved.
+- Stop times stay put when the person the camera travels with is deleted.
+- When the assistant shortens the shot, the whole path goes with it instead of losing its end.
+- The Words tab and the video prompt say what the path really does: where it slows down, speeds up or waits, and "custom move" when no film word fits.
+
 ## 1.19.0 (2026-12-26)
 
 What's new: Draw the camera's path; Shape it by hand; See every stop; Bullet time; General performance and stability improvements.

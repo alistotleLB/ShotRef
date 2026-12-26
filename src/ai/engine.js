@@ -14,7 +14,7 @@
  *         makeObject(type, p), nextName(label), uid(), clone, sitPose(p), fps(), duration(),
  *         setEnv(k), setSky({ clouds, look, drift, tod, sunFrom, weather, wind, windTo, wetGround }) (the sky and sun over the preset, see set_scene), SKY: { covers, looks, drifts, sides } (the words set_scene takes), isVehicle(o),
  *         OUTPUT: { styles, interps, fps, sizes } (the render styles, interpolations, frame rates and export sizes set_scene takes), setFps(n) (the rate, every key
- *         and action moved to the nearest frame, as the FPS menu does), viewShot() (optional: the shot on the person's screen), scanShot() -> { issues, scan } (the
+ *         and action moved to the nearest frame, as the FPS menu does), setLength(n) (the shot's seconds; true when the camera's move was fitted into a shorter shot), viewShot() (optional: the shot on the person's screen), scanShot() -> { issues, scan } (the
  *         shot scan, check_shot), prompt() -> { text, still, edited } (the AI-video prompt, get_prompt),
  *         projectKit(kit), seat(person, item, pose) -> string|null, poseAt(person, pose, t),
  *         aimPoint(o) -> [x,y,z], ensureShots(), syncShot(), loadShot(s), activeShot(), evalCamRaw(),
@@ -1192,7 +1192,7 @@ export function createEngine(host) {
         const m = R.mounted(), will = subj !== undefined ? subj : R.subject();
         if (follow === true && !will) bad('follow needs a subject: give look_at too.');
         if (follow === true && m) bad('The camera is mounted on ' + m.name + ' and rides along with it already: follow is for a free camera (mount_camera on "none" frees it).');
-        R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
+        if (subj !== undefined || follow != null) R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
         if (lagV != null) c.lag = lagV;
         dirty = true;
         const words = rigWords(); say = 'Camera ' + words;
@@ -1354,7 +1354,7 @@ export function createEngine(host) {
       if (duration != null && !fin(duration)) bad('duration is seconds.');
       const lit = light != null ? light : se.env;
       if (time_of_day != null && (lit === 'studio' || lit === 'night')) bad('time_of_day needs daylight: use it with light day, overcast or sunset, not ' + lit + '.');
-      if (duration != null) { se.duration = r4(clamp(duration, 1, 120)); out.push('length ' + fmt(se.duration) + ' s'); }
+      if (duration != null) { const cut = host.setLength(r4(clamp(duration, 1, 120))); out.push('length ' + fmt(se.duration) + ' s' + (cut ? " (the camera's move was fitted into it)" : '')); }
       if (light != null) { host.setEnv(light); out.push(light + ' light'); }
       if (aspect != null) { se.aspect = aspect; out.push(aspect + ' frame'); }
       /* after the preset, which brings its own sun, colours and clouds */

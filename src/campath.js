@@ -1,5 +1,5 @@
 /* The camera path as a line with stops (Ali, 2026-12-25: "draw", "points" and "speed" as one tool; docs/mockups/camera-path/mix-closed.png).
- * Pure: no DOM, no three.js, no app state. It works on plain camera keys { t, p, tg, f, roll, fd, sp?, ah? }.
+ * Pure: no DOM, no three.js, no app state. It works on plain camera keys { t, p, tg, f, roll, fd, sp?, ah?, on? }.
  *
  * A path is PACED when one of its keys has `sp`: how fast the camera goes after that stop, next to the path's other stretches
  * (0.5 slow, 1 normal, 2 fast; any number once a stretch was given its seconds or a key was retimed by hand). Keys without `sp` anywhere (ready-made moves, recordings, the
@@ -10,12 +10,13 @@
  *   speed  the camera covers the line by length, so it goes evenly; each stretch has its own speed and they blend at the stops;
  *   aim    aim, lens, roll and focus follow how far along the line the camera is, so they start, slow and stop with it.
  * A stop the camera waits at is two (or more) equal keys, as everywhere in ShotRef. `ah`: the aim of this stop was made to look ahead along
- * the line, and is made again when the line changes shape.
+ * the line, and is made again when the line changes shape. `on`: a mark, not a stop: the lens, roll or focus was changed on the way. The line, the
+ * speeds and the aim don't know it is there; its own p and tg only say where the camera is then (for older builds) and are made again with the line.
  * The keys' times are the truth (older builds, the timeline and the assistant read them): `retime` works them out from the speeds. When they
  * are what the speeds give, to a frame, the exact times are used, so rounding to frames never shows as a change of speed; when somebody
  * moved a key on the timeline, the speeds are read back from the times.
  */
-import { arcTable, arcAt, paceDist, sampleField } from './keys.js';
+import { arcTable, arcAt, paceDist, sampleField, sampleLens, turnRound } from './keys.js';
 
 export const SPEEDS = { slow: 0.5, normal: 1, fast: 2 };
 export const SPEED_MIN = 0.001, SPEED_MAX = 1000; /* (wide: a short stretch may be given most of a shot) */
@@ -37,9 +38,14 @@ export const speedWord = v => (v < Math.SQRT1_2 ? 'slow' : v > Math.SQRT2 ? 'fas
 
 /* the stops: runs of equal keys. { i0, i1: its first and last key; t0, t1: when the camera gets there and leaves } */
 export function stopsOf(keys) {
-  const out = [];
-  keys.forEach((k, i) => { const s = out[out.length - 1]; if (s && same(keys[s.i1], k)) { s.i1 = i; s.t1 = k.t; } else out.push({ i0: i, i1: i, t0: k.t, t1: k.t }); });
+  const out = [], mark = marksOf(keys);
+  keys.forEach((k, i) => { if (mark[i]) return; const s = out[out.length - 1]; if (s && s.i1 === i - 1 && same(keys[s.i1], k)) { s.i1 = i; s.t1 = k.t; } else out.push({ i0: i, i1: i, t0: k.t, t1: k.t }); });
   return out;
+}
+/* which keys are marks (`on`): only on a path with speeds, and only between two stops */
+export function marksOf(keys) {
+  if (!keys.some(k => k.on) || !isPaced(keys)) return keys.map(() => false);
+  const a = keys.findIndex(k => !k.on); let b = keys.length - 1; while (b > a && keys[b].on) b--; return keys.map((k, i) => !!k.on && a >= 0 && i > a && i < b);
 }
 /* the stop the camera is at, at time t (within half a frame), or -1 */
 export const stopAt = (stops, t, fps) => stops.findIndex(s => t > s.t0 - 0.5 / fps && t < s.t1 + 0.5 / fps);
@@ -81,6 +87,14 @@ function takes(L, v, [[e0, r0], [e1, r1]]) {
   const b = L / v; let d = b + (e0 * (1 - r0) + e1 * (1 - r1)) / 2;
   for (let i = 0; i < 40; i++) { const x = b + (Math.min(e0, d / 2) * (1 - r0) + Math.min(e1, d / 2) * (1 - r1)) / 2; if (Math.abs(x - d) < 1e-9) break; d = x; }
   return d;
+}
+/* the speed a stretch of L metres needs to take d seconds: takes(), the other way round */
+const cruise = (L, d, [[e0, r0], [e1, r1]]) => L / (d - (Math.min(e0, d / 2) * (1 - r0) + Math.min(e1, d / 2) * (1 - r1)) / 2);
+/* the speeds (m/s) at which every stretch takes the time it has: each one's ends depend on the ones beside it, so round and round until they agree */
+function speedsFor(segs, ease, d) {
+  let x = segs.map((s, j) => (s.still ? 0 : s.L / d[j]));
+  for (let r = 0; r < 200; r++) { const y = segs.map((s, j) => (s.still ? 0 : cruise(s.L, d[j], endsOf(j, segs.length + 1, x, ease)))), off = Math.max(...y.map((v, j) => (v ? Math.abs(v / x[j] - 1) : 0))); x = y.map((v, j) => (v ? Math.sqrt(v * x[j]) : 0)); if (off < 1e-9) break; }
+  return x;
 }
 /* the time each stretch takes so that they fill `room` seconds: { d: [seconds], k: the speed (m/s) that counts as normal } */
 function share(segs, sp, ease, fixed, room) {
@@ -128,14 +142,19 @@ export function pathTable(keys, { fps = 30, end = END_EASE.gentle, rough = false
     s.c = (s.L - s.v0 * s.e0 / 2 - s.v1 * s.e1 / 2) / (s.d - s.e0 / 2 - s.e1 / 2);
   });
   if (!fits && plan) {
-    /* keys moved by hand: the stretches nobody touched keep their word, the others get the speed they have now */
-    const r = segs.map((s, j) => (s.still ? null : [cr[j] / sp[j], s.d])).filter(Boolean).sort((a, b) => a[0] - b[0]), half = r.reduce((s, x) => s + x[1], 0) / 2;
+    /* keys moved by hand: the stretches nobody touched keep their word, the others get the speed they have now. A word stays only where the path laid
+       from these speeds puts every key back on its own frame: a time somebody set is never moved by a later change */
+    const x = speedsFor(segs, ease, segs.map(s => s.d)), r = segs.map((s, j) => (s.still ? null : [x[j] / sp[j], s.d])).filter(Boolean).sort((a, b) => a[0] - b[0]), half = r.reduce((s, x) => s + x[1], 0) / 2, room = T1 - T0 - wait.reduce((a, b) => a + b, 0);
     let acc = 0; k = r[r.length - 1][0]; for (const [v, w] of r) { acc += w; if (acc >= half) { k = v; break; } }
-    segs.forEach((s, j) => { if (!s.still) { const q = cr[j] / (k * sp[j]); if (Math.abs(q - 1) > 0.1 + 2.5 / (fps * s.d)) sp[j] = clampSp(cr[j] / k); } });
+    const held = stops.map((_, j) => wait.slice(0, j).reduce((a, b) => a + b, 0)), back = v => { const at = frames(share(segs, v, ease, fixed, room).d, segs, Math.round(room * fps), fps); return stops.every((s, j) => Math.abs(T0 + at[j] / fps + held[j] - s.t0) < 0.1 / fps); };
+    for (const near of [d => 0.1 + 2.5 / (fps * d), d => 0.5 / (fps * d), () => 1e-9]) { const v = segs.map((s, j) => (s.still || Math.abs(x[j] / (k * sp[j]) - 1) <= near(s.d) ? sp[j] : clampSp(x[j] / k))); if (near(1) > 1e-6 && !back(v)) continue; v.forEach((q, j) => { sp[j] = q; }); break; }
   }
   /* how far along: metres, and one unit for a turn on the spot */
   const Q = [0]; segs.forEach((s, j) => Q.push(Q[j] + (s.still ? 1 : s.L)));
-  return { keys, stops, segs, sp, k, wait, on, off, fits, along: K.map((q, j) => ({ ...q, t: Q[j] })), T0, T1 };
+  const tab = { keys, stops, segs, sp, k, wait, on, off, fits, along: K.map((q, j) => ({ ...q, t: Q[j] })), T0, T1 }, mark = marksOf(keys);
+  /* the lens, roll and focus also follow the marks on the way, each where the camera is at its time */
+  tab.glass = mark.some(Boolean) ? [...tab.along, ...keys.filter((_, i) => mark[i]).map(q => { const { j, w } = whereAt(tab, q.t); return { ...q, t: Q[j] + w * (Q[j + 1] - Q[j]) }; })].sort((a, b) => a.t - b.t) : tab.along;
+  return tab;
 }
 /* the stretch and how far into it (0 to 1 by length, d metres) the camera is at time t; at a stop: the stretch before or after it */
 function whereAt(tab, t) {
@@ -163,10 +182,10 @@ export function poseAt(tab, t) {
   if (!segs.length) { const k = along[0]; return { p: k.p.slice(), tg: k.tg.slice(), f: k.f, roll: k.roll || 0, fd: typeof k.fd === 'number' ? k.fd : len(sub(k.p, k.tg)) }; }
   const { j, w, d } = whereAt(tab, t), s = segs[j], q = along[j].t + w * (along[j + 1].t - along[j].t);
   const p = w <= 0 ? along[j].p.slice() : w >= 1 ? along[j + 1].p.slice() : s.still ? along[j].p.map((v, i) => v + (along[j + 1].p[i] - v) * w) : arcAt(s, d);
-  const at = f => sampleField(along, q, f, 'natural', true), r = { p, tg: at('tg'), f: at('f')[0], roll: along.every(k => typeof k.roll === 'number') ? at('roll')[0] : 0 };
-  const a = along[j], b = along[j + 1];
+  const a = along[j], b = along[j + 1], glass = tab.glass, at = f => sampleField(glass, q, f, 'natural', true);
+  const r = { p, tg: (s.still && turnRound(a, b, w)) || sampleField(along, q, 'tg', 'natural', true), f: sampleLens(glass, q, 'natural', true), roll: glass.every(k => typeof k.roll === 'number') ? at('roll')[0] : 0 };
   if ((a.ah || b.ah) && !s.still && w > 0 && w < 1) { const g = aheadAt(s, a, b, p, w, d), u = a.ah && b.ah ? 1 : a.ah ? 1 - smooth(w) : smooth(w); r.tg = r.tg.map((v, i) => v + (g[i] - v) * u); }
-  r.fd = along.every(k => typeof k.fd === 'number') ? Math.max(0.05, at('fd')[0]) : len(sub(r.p, r.tg));
+  r.fd = glass.every(k => typeof k.fd === 'number') ? Math.max(0.05, at('fd')[0]) : len(sub(r.p, r.tg));
   return r;
 }
 /* metres a second at time t */
@@ -182,11 +201,23 @@ export function wayAt(tab, j) {
 
 /* ---- changes. Each gives new keys (the old ones are never written to) that start and end when the path did, or null: no room for them ---- */
 
-/* one entry per stop, to change and put back with keysOf: { k: its key, wait, sp: the speed after it, dur: how long the way to the next takes now } */
+/* one entry per stop, to change and put back with retime: { k: its key, wait, sp: the speed after it, dur: how long the way to the next takes now,
+   L: how long that way is, marks: [{ w, k }] the marks on it, w: how far along (0 to 1) } */
 export function open(keys, o) {
   const tab = pathTable(keys, o), round = v => { const w = SPEEDS[speedWord(v)]; return Math.abs(v / w - 1) < 0.2 ? w : v; }, own = isPaced(keys); /* a path that had no speeds yet gets plain words where they are near */
-  return tab.stops.map((s, j) => ({ k: clone(keys[s.i0]), wait: tab.wait[j], sp: j < tab.sp.length ? (own ? tab.sp[j] : round(tab.sp[j])) : 1, dur: j < tab.segs.length ? tab.segs[j].d : 0 }));
+  const list = tab.stops.map((s, j) => ({ k: clone(keys[s.i0]), wait: tab.wait[j], sp: j < tab.sp.length ? (own ? tab.sp[j] : round(tab.sp[j])) : 1, dur: j < tab.segs.length ? tab.segs[j].d : 0, L: j < tab.segs.length ? tab.segs[j].L : 0, marks: [] }));
+  marksOf(keys).forEach((m, i) => { if (m) { const { j, w } = whereAt(tab, keys[i].t); list[j].marks.push({ w, k: clone(keys[i]) }); } }); return list;
 }
+/* a stop taken in on the way after stop j, w of the way along (0 to 1), or taken out: the marks stay where they are on the line */
+export function takeIn(list, j, w, stop) {
+  const a = list[j], M = a.marks || []; stop.marks = M.filter(m => m.w > w).map(m => ({ ...m, w: (m.w - w) / (1 - w) })); a.marks = M.filter(m => m.w < w).map(m => ({ ...m, w: m.w / w })); list.splice(j + 1, 0, stop); return list;
+}
+export function takeOut(list, j) {
+  const a = list[j - 1], b = list[j]; if (a && j < list.length - 1) { const c = a.L + b.L > 0 ? a.L / (a.L + b.L) : 0.5; a.dur += b.dur; a.marks = [...(a.marks || []).map(m => ({ ...m, w: m.w * c })), ...(b.marks || []).map(m => ({ ...m, w: c + m.w * (1 - c) }))]; a.L += b.L; } else if (a) a.marks = [];
+  list.splice(j, 1); return list;
+}
+/* how far along its way (0 to 1 by length) the camera is at time t */
+export const wayPart = (tab, t) => whereAt(tab, t).w;
 /* the turns on the spot, in whole frames (so they are read back as they were laid): what they ask, less where the stretches under way would get under
    LEAST seconds each (in a very short move: under 40% of it together); alone they fill the move */
 const LEAST = 0.2;
@@ -215,19 +246,32 @@ export function retime(list, t0, t1, o = {}) {
     const f = f0 + at[j] + held, k = { ...clone(s.k), sp: sp[j] }; out.push({ ...k, t: f / fps });
     if (wait[j]) { held += wait[j]; out.push({ ...clone(k), t: (f + wait[j]) / fps }); }
   });
-  return out;
+  for (const k of out) { delete k.on; delete k.cut; }
+  return list.some(s => s.marks && s.marks.length) ? withMarks(out, list, o) : out;
 }
+/* the marks back between the stops, on the frame at which the camera gets to them. One with no frame left for it goes */
+function withMarks(keys, list, o) {
+  const fps = o.fps || 30, tab = pathTable(keys, o), out = keys.slice();
+  list.forEach((s, j) => {
+    const a = Math.round(keys[tab.stops[j].i1].t * fps), b = j + 1 < list.length ? Math.round(keys[tab.stops[j + 1].i0].t * fps) : 0, M = (s.marks || []).slice().sort((x, y) => x.w - y.w); let was = a;
+    M.forEach((m, i) => {
+      let lo = tab.off[j], hi = tab.on[j + 1]; for (let r = 0; r < 40; r++) { const t = (lo + hi) / 2; if (whereAt(tab, t).w < m.w) lo = t; else hi = t; }
+      const f = Math.min(b - (M.length - i), Math.max(was + 1, Math.round(hi * fps))); if (f <= was) return; was = f; const c = poseAt(tab, f / fps); out.push({ ...clone(m.k), p: c.p, tg: c.tg, sp: keys[tab.stops[j].i0].sp, on: true, t: f / fps });
+    });
+  });
+  for (const k of out) if (k.on) delete k.ah; return out.sort((x, y) => x.t - y.t);
+}
+/* the marks' places made again on the line as it is now (its times stay) */
+export function placeMarks(keys, o) { const mark = marksOf(keys); if (!mark.some(Boolean)) return keys; const tab = pathTable(keys, o); keys.forEach((k, i) => { if (mark[i]) { const c = poseAt(tab, k.t); k.p = c.p; k.tg = c.tg; } }); return keys; }
 /* all stretches at one speed say Normal: three times Fast would be no faster, the shot is as long as it was */
 export function level(list) { const v = list.slice(0, -1).map(s => s.sp), one = v.every(x => Math.abs(x / v[0] - 1) < 1e-6); if (one) for (const s of list) s.sp = 1; return one; }
-/* the speed a stretch of L metres needs to take d seconds */
-function cruise(L, d, ends) { let lo = L / d * 0.2, hi = L / d * 6; for (let i = 0; i < 50; i++) { const m = Math.sqrt(lo * hi); if (takes(L, m, ends) > d) lo = m; else hi = m; } return hi; }
 /* gives stretch j as near to `sec` seconds as there is room for (a turn on the spot too). The others share what is left at the speeds they have next
    to each other; one that would get under LEAST seconds keeps that (or the less it had), and turns on the spot keep their time while the rest has
    room. Returns the seconds it got, or 0: no room at all */
 export function lasting(list, j, sec, t0, t1, o = {}) {
   const now = planOf(list, t0, t1, o); if (!now) return 0;
   const { segs, ease, d } = now, fps = o.fps || 30, n = segs.length, room = now.moving / fps, sum = (a, f) => a.reduce((s, i) => s + f(i), 0), rest = segs.map((_, i) => i).filter(i => i !== j); if (!rest.length) return d[j];
-  const low = d.map(v => Math.min(v, Math.max(LEAST, MIN_FRAMES / fps))), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), want = Math.max(MIN_FRAMES / fps, Math.min(sec, room - sum(rest, i => low[i])));
+  const low = d.map(v => Math.max(MIN_FRAMES / fps, Math.min(v, LEAST))), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), want = Math.max(MIN_FRAMES / fps, Math.min(sec, room - sum(rest, i => low[i])));
   const had = sum(S, i => d[i]), least = sum(S, i => low[i]), give = M.length ? Math.min(had, room - want - sum(M, i => low[i])) : room - want;
   for (const i of S) list[i].dur = give >= had || had - least < 1e-9 ? d[i] * give / had : low[i] + (d[i] - low[i]) * (give - least) / (had - least);
   if (segs[j].still) list[j].dur = want;

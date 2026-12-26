@@ -55,6 +55,41 @@ export function sampleSize(keys, t, mode, holds = false) {
   });
 }
 
+/* the lens at time t: like any field, but it never goes past the two keys it is between (100, 24 then 28 mm dipped to 19, and 300, 8, 9 went
+   through zero, which turned the picture upside down). Where the curve would, the slopes at the keys beside it are held in; every other
+   curve plays exactly as before. holds: see tangent */
+export function sampleLens(keys, t, mode, holds = false) {
+  const v = sampleField(keys, t, 'f', mode, holds)[0], n = keys.length;
+  if (n < 3 || t <= keys[0].t || t >= keys[n - 1].t || (mode !== 'natural' && mode !== 'smooth')) return v;
+  const nat = mode === 'natural', F = i => keys[i].f, h = i => keys[i + 1].t - keys[i].t, d = i => (h(i) > 0 ? (F(i + 1) - F(i)) / h(i) : 0), m = i => tangent(keys, i, 'f', nat, holds)[0];
+  const curve = (i, s, m0, m1) => { const s2 = s * s, s3 = s2 * s; return (2 * s3 - 3 * s2 + 1) * F(i) + (s3 - 2 * s2 + s) * h(i) * m0 + (-2 * s3 + 3 * s2) * F(i + 1) + (s3 - s2) * h(i) * m1; };
+  const past = i => {
+    if (i < 0 || i >= n - 1) return false; const D = d(i), m0 = m(i), m1 = m(i + 1), in3 = x => (D >= 0 ? x >= 0 && x <= 3 * D : x <= 0 && x >= 3 * D); if (in3(m0) && in3(m1)) return false;
+    const lo = Math.min(F(i), F(i + 1)) - 1e-6, hi = Math.max(F(i), F(i + 1)) + 1e-6, A = 3 * (m0 + m1 - 2 * D), B = 2 * (3 * D - 2 * m0 - m1), C = m0, q = B * B - 4 * A * C;
+    const at = Math.abs(A) < 1e-12 ? (Math.abs(B) < 1e-12 ? [] : [-C / B]) : q < 0 ? [] : [(-B + Math.sqrt(q)) / (2 * A), (-B - Math.sqrt(q)) / (2 * A)];
+    return at.some(s => { if (!(s > 0 && s < 1)) return false; const y = curve(i, s, m0, m1); return y < lo || y > hi; });
+  };
+  let i = 0; while (i < n - 2 && t >= keys[i + 1].t) i++;
+  const P = past(i), P0 = P || past(i - 1), P1 = P || past(i + 1); if (!P0 && !P1) return v;
+  const held = j => { const x = m(j), D = [j - 1, j].filter(q => q >= 0 && q < n - 1).map(d); return D.some(q => q * x <= 0) ? 0 : Math.sign(x) * Math.min(Math.abs(x), ...D.map(q => 3 * Math.abs(q))); };
+  const y = curve(i, (t - keys[i].t) / h(i), P0 ? held(i) : m(i), P1 ? held(i + 1) : m(i + 1)); return Math.min(Math.max(F(i), F(i + 1)), Math.max(Math.min(F(i), F(i + 1)), y));
+}
+
+/* two keys at one place that look opposite ways (more than 120 degrees apart): between them the camera turns, the shorter way round, in place of
+   an aim that travels in a straight line through the lens and snaps to the other side. w: 0 to 1, how far. null: not such a pair */
+const headOf = v => [Math.hypot(v[0], v[2]) > 1e-6 ? Math.atan2(v[0], v[2]) : null, Math.asin(Math.max(-1, Math.min(1, v[1] / (Math.hypot(...v) || 1))))];
+export function turnRound(a, b, w) {
+  if (Math.hypot(...a.p.map((v, i) => v - b.p[i])) > 1e-3) return null; const u = a.tg.map((v, i) => v - a.p[i]), v = b.tg.map((x, i) => x - b.p[i]), lu = Math.hypot(...u), lv = Math.hypot(...v);
+  if (lu < 1e-6 || lv < 1e-6 || (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (lu * lv) > -0.5) return null;
+  const A = headOf(u), B = headOf(v), y0 = A[0] ?? B[0] ?? 0, y1 = B[0] ?? y0; let d = (y1 - y0) % (2 * Math.PI); if (d > Math.PI + 1e-9) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
+  const yaw = y0 + d * w, up = A[1] + (B[1] - A[1]) * w, far = lu + (lv - lu) * w; return [a.p[0] + Math.sin(yaw) * Math.cos(up) * far, a.p[1] + Math.sin(up) * far, a.p[2] + Math.cos(yaw) * Math.cos(up) * far];
+}
+/* the camera's aim at time t (field tg), turning on the spot where turnRound says so */
+export function sampleAim(keys, t, mode, holds = false) {
+  const n = keys.length; if (n > 1 && t > keys[0].t && t < keys[n - 1].t) { let i = 0; while (i < n - 2 && t >= keys[i + 1].t) i++; const a = keys[i], b = keys[i + 1], x = b.t > a.t ? (t - a.t) / (b.t - a.t) : 1, r = turnRound(a, b, x * x * (3 - 2 * x)); if (r) return r; }
+  return sampleField(keys, t, 'tg', mode, holds);
+}
+
 /* index of the key at time t (within half a frame), or -1 */
 export function keyIndexAt(keys, t, fps) { const eps = halfFrame(fps); return keys.findIndex(k => Math.abs(k.t - t) < eps); }
 
