@@ -4295,15 +4295,15 @@ function saySecs(c) {
    edit said that the times are what was meant (keepTimes) */
 const keepTimes = c => { lineSeen.set(c, lineSigOf(c)); };
 /* before a drag on the timeline: how long every stretch was. One that is still as long keeps the seconds that were set, also when it had less than those */
-const wayHeld = () => { const inf = lineInfo(), ks = state.camera.keys; return new Map(inf.ways.filter(w => w.set).map(w => [ks[inf.stops[w.a].i0], inf.secs[w.sec].tab.segs[w.j].d])); }, heldWays = new WeakMap();
+const wayHeld = () => { const inf = lineInfo(), ks = state.camera.keys; return new Map(inf.ways.filter(w => w.set).map(w => [ks[inf.stops[w.a].i0], ks[inf.stops[w.a + 1].i0].t - ks[inf.stops[w.a].i1].t])); }, heldWays = new WeakMap();
 function settleCam(c, end) {
   const seen = lineSeen.get(c), shaped = seen !== undefined && seen !== lineSigOf(c), o = { ...lineOpts(), end: CP.END_EASE[c.feel] ?? CP.END_EASE.gentle }, z = c.keys[c.keys.length - 1].t; let laid = false;
   if (z > end + 1e-6 && end > 0.1) { resnapKeys(c.keys, t => t * end / z, Math.round(end * o.fps), camFirsts(c.keys)); laid = true; } /* the shot got shorter under it (the assistant, another frame rate): all of it, cuts and all */
   for (const s of camSections(c.keys).reverse()) {
     const ks = c.keys.slice(s.i0, s.i1 + 1); if (!CP.isPaced(ks)) continue;
-    const tab = CP.pathTable(ks, o); if (tab.fits && !(shaped && tab.segs.some((g, j) => ks[tab.stops[j].i0].sec && Math.abs(ks[tab.stops[j].i0].sec - g.d) > 1.01 / o.fps))) continue; /* (seconds that were set beat the speeds) */ const list = CP.open(ks, o);
+    const tab = CP.pathTable(ks, o); if (tab.fits && !heldWays.has(c) && !(shaped && tab.segs.some((g, j) => ks[tab.stops[j].i0].sec && Math.abs(ks[tab.stops[j].i0].sec - g.d) > 1.01 / o.fps))) continue; /* (seconds that were set beat the speeds) */ const list = CP.open(ks, o);
     if (!shaped) { const again = ks.some(k => k.sec) && CP.retime(list, s.t0, s.t1, o); if (again && again.length === ks.length && again.every((k, i) => Math.abs(k.t - ks[i].t) < 0.1 / o.fps)) continue; /* (as it was laid: nobody moved a key) */
-      tab.segs.forEach((g, j) => { const q = tab.stops[j]; const was = heldWays.has(c) && heldWays.get(c).get(ks[q.i0]); if (Math.abs((ks[q.i0].sec || g.d) - g.d) > 0.6 / o.fps && !(was && Math.abs(was - g.d) < 0.6 / o.fps)) for (let i = q.i0; i <= q.i1; i++) delete ks[i].sec; }); /* (a time set by hand on the timeline beats the seconds that were set) */
+      tab.segs.forEach((g, j) => { const q = tab.stops[j]; const was = heldWays.has(c) && heldWays.get(c).get(ks[q.i0]); if (Math.abs((ks[q.i0].sec || g.d) - g.d) > 0.6 / o.fps && !(was && Math.abs(was - (ks[tab.stops[j + 1].i0].t - ks[q.i1].t)) < 0.1 / o.fps)) for (let i = q.i0; i <= q.i1; i++) delete ks[i].sec; }); /* (a time set by hand on the timeline beats the seconds that were set) */
       tab.stops.forEach((q, j) => { for (let i = q.i0; i <= (j < tab.stops.length - 1 ? tab.stops[j + 1].i0 - 1 : q.i1); i++) ks[i].sp = list[j].sp; }); continue; }
     let last = 1; list.forEach((x, j) => { for (let i = tab.stops[j].i0; i <= tab.stops[j].i1; i++) if (ks[i].sp > 0) last = ks[i].sp; x.sp = last; });
     const nk = CP.retime(CP.lookAhead(list), s.t0, s.t1, o); if (nk && swapPart(c.keys, s.i0, ks.length, nk)) laid = true;
@@ -4371,7 +4371,7 @@ function meetTime(lay, n, t) {
 const stopHigh = q => evalCam(q.t).p[1], stepHeight = (n, d) => { const q = lineInfo().stops[n]; if (q) setHeight(n, Math.round((stopHigh(q) + d * 0.1) * 10) / 10); };
 function setHeight(n, to) {
   const inf = lineInfo(), q = inf.stops[n]; if (!q) return;
-  const s = inf.secs[q.sec], keys = state.camera.keys, was = clone(keys), firsts = camFirsts(keys), y0 = stopHigh(q), y = clamp(to, 0.1, Math.max(200, y0)); if (Math.abs(y - y0) < 1e-6) return;
+  const s = inf.secs[q.sec], keys = state.camera.keys, was = clone(keys), firsts = camFirsts(keys), y0 = stopHigh(q), y = clamp(to, 0.1, Math.max(1000, y0 + 1)); if (Math.abs(y - y0) < 1e-6) return;
   const lift = k => { const w = camToWorld(k.p, q.t); w[1] = y; k.p = camToLocal(w, q.t).map(r4); };
   if (s.paced) { const list = lineList(s), at = camToWorld(list[q.j].k.p, q.t); at[1] = y; meetTime(t => { list[q.j].k.p = camToLocal(at, t).map(r4); const z = lineLay(s, list.map(clone)) && lineInfo().stops[n]; return z ? z.t : t; }, n, q.t); } else { for (let i = q.i0; i <= q.i1; i++) lift(keys[i]); keepCuts(keys, firsts); editRev++; }
   if (lineInfo().stops.length !== inf.stops.length) { state.camera.keys = was; editRev++; uiDirty = true; return; } /* (it would stand exactly where the next one stands) */
@@ -4706,14 +4706,14 @@ function rowTick(inf) {
 /* the pictures, the strip and the times along one line of time: the whole shot is as wide as the row. Pictures too near each other move apart, a thin line leads from each number to its moment */
 function rowPlace(inf) {
   const E = rowEls, st = inf.stops, n = st.length, W = E.track.clientWidth, L = Math.max(lastT(), 1e-6), ar = arOf(state.settings.aspect), ph = Math.round(clamp(innerHeight * 0.095, 48, 92)), key = [W, L, ar, ph, lineSel, simple, editRev].join(); if ((E.key === key && E.inf === inf) || W < 10) return false; E.key = key; E.inf = inf; E.W = W;
-  const w = Math.max(24, Math.min(ph * ar, Math.max(38, W / n * 0.8))), X = t => clamp(t / L, 0, 1) * W, xs = st.map(s => X(s.t)), at = CP.spread(xs, w + 6, w / 2, W - w / 2);
+  const w = Math.max(22, Math.min(ph * ar, Math.max(Math.min(38, W / n - 3), W / n * 0.8))), X = t => clamp(t / L, 0, 1) * W, xs = st.map(s => X(s.t)), at = CP.spread(xs, w + 6, w / 2, W - w / 2); let cutX = -9; /* (where the cut mark before this one ends) */
   E.track.style.setProperty('--ph', Math.round(w / ar) + 'px'); E.track.style.setProperty('--pw', w.toFixed(1) + 'px'); E.track.style.setProperty('--ar', ar.toFixed(4));
   E.cards.forEach((el, i) => { if (st[i]) putStyle(el, 'left', at[i].toFixed(1) + 'px'); });
   E.stems.forEach((el, i) => { putStyle(el, 'display', st[i] ? '' : 'none'); if (!st[i]) return; const dx = xs[i] - at[i], dy = 14; putStyle(el, 'left', at[i].toFixed(1) + 'px'); putStyle(el, 'width', Math.hypot(dx, dy).toFixed(1) + 'px'); putStyle(el, 'transform', `rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`); });
   const fill = (el, a, b, sec, word, say, less = 10) => { const x = X(a), wide = Math.max(2, X(b) - x), room = wide - less, len = s => s.length * 7.2; putStyle(el, 'display', ''); putStyle(el, 'left', x.toFixed(1) + 'px'); putStyle(el, 'width', wide.toFixed(1) + 'px'); const two = word.find(v => len(sec + ' ' + v) < room); putText(el.children[0], two !== undefined || len(sec) < room ? sec : len(sec.slice(0, -2)) < room + 6 ? sec.slice(0, -2) : ''); putText(el.children[1], two || ''); if (el.getAttribute('aria-label') !== say) el.setAttribute('aria-label', say); setTip(el, two === undefined ? say : ''); }; /* (a hint only where the block can't say it all: it would cover the times) */
   E.gaps.forEach((el, i) => {
     const v = inf.ways.find(x => x.a === i), cut = !v && i < n - 1, cls = 'sgap ' + (cut ? 'cut' : !v ? '' : (v.still ? 'stay' : CP.speedWord(v.sp)) + (i === lineSel ? ' sel' : '')); if (el.className !== cls) el.className = cls; if (!v && !cut) { putStyle(el, 'display', 'none'); return; }
-    if (cut) { const say = 'Cut from stop ' + (i + 1) + ' to ' + (i + 2) + ', at ' + st[i + 1].t.toFixed(1) + ' s'; putStyle(el, 'display', ''); putStyle(el, 'left', clamp(X(st[i + 1].t), 18, W - 18).toFixed(1) + 'px'); for (const k of ['width', 'background', 'borderTopColor']) putStyle(el, k, ''); putText(el.children[0], 'Cut'); putText(el.children[1], ''); if (el.getAttribute('aria-label') !== say) el.setAttribute('aria-label', say); setTip(el, say); return; }
+    if (cut) { const say = 'Cut from stop ' + (i + 1) + ' to ' + (i + 2) + ', at ' + st[i + 1].t.toFixed(1) + ' s'; const x = X(st[i + 1].t), slim = clamp(x, 18, W - 18) - 16 < cutX + 2, c = slim ? Math.min(Math.max(x, cutX + 7), W - 5) : clamp(x, 18, W - 18); cutX = c + (slim ? 5 : 16); /* (two cuts close together: the second is a narrow mark beside the first) */ putStyle(el, 'display', ''); putStyle(el, 'left', c.toFixed(1) + 'px'); putStyle(el, 'width', slim ? '10px' : ''); for (const k of ['background', 'borderTopColor']) putStyle(el, k, ''); putText(el.children[0], slim ? '' : 'Cut'); putText(el.children[1], ''); if (el.getAttribute('aria-label') !== say) el.setAttribute('aria-label', say); setTip(el, say); return; }
     fill(el, v.t0, v.t1, wayTime(v).toFixed(1) + ' s', v.still ? ['In place'] : [waySay(v), speedSay(v.sp)], 'From stop ' + (i + 1) + ' to ' + (i + 2) + ': ' + wayTime(v).toFixed(1) + ' s, ' + (v.still ? 'turning in place' : speedSay(v.sp).toLowerCase()));
     putStyle(el, 'borderTopColor', v.still ? '' : wayTint(v.sp, 1)); putStyle(el, 'background', v.still ? '' : wayTint(v.sp, i === lineSel ? 0.42 : 0.24));
   });
@@ -7465,7 +7465,7 @@ function waitBar(n, laneEl, L, pxs) {
   trackMouse(el, () => { const inf = lineInfo(), q = inf.stops[n]; return [{ head: say + ' at stop ' + (n + 1) }, ...(q && inf.secs[q.sec].tab.stops.length > 1 ? [{ id: 'nowait', label: 'Remove the wait', fn: () => setWait(n, 0) }] : []), { id: 'delstop', label: 'Delete stop', danger: true, key: 'middle-click', fn: () => deleteStop(n) }]; }, () => deleteStop(n));
   el.addEventListener('pointerdown', e => {
     if (e.button !== 0) return; e.stopPropagation(); if (rec) return; if (playing) setPlaying(false); const cam = state.camera, keys = cam.keys, inf = lineInfo(), q = inf.stops[n]; if (!q || !keys[q.i1]) return;
-    const s = inf.secs[q.sec], mine = keys.slice(q.i0, q.i1 + 1), was = mine.map(k => k.t), from = was[0], to = was[was.length - 1], fps = state.settings.fps, f1 = 1 / fps, firsts = camFirsts(), held = wayHeld(), x0 = e.clientX, width = laneEl.getBoundingClientRect().width; let moved = false, d = 0;
+    const s = inf.secs[q.sec], mine = keys.slice(q.i0, q.i1 + 1), was = mine.map(k => k.t), from = was[0], to = was[was.length - 1], fps = state.settings.fps, f1 = 1 / fps, cuts = camCuts().join(), firsts = camFirsts(), held = wayHeld(), x0 = e.clientX, width = laneEl.getBoundingClientRect().width; let moved = false, d = 0;
     /* an older move eases over its whole length: the wait keeps the seconds the camera really stands */
     const part = keys.slice(s.i0, s.i0 + s.n), real = u => (s.paced ? u : keyWhen(part, u)), back = t => (s.paced ? t : camTime(t, part)), dur = real(to) - real(from), stuck = q.j === 0 || q.j === s.tab.stops.length - 1;
     const room = (g, on) => Math.min(g, on ? 2 * f1 : Math.max(WAY_LEAST, 3 * f1)), before = stuck ? [] : [keys[q.i0 - 1], keys[inf.stops[n - 1].i1]], after = stuck ? [] : [keys[q.i1 + 1], keys[inf.stops[n + 1].i0]]; /* (never so near that the way there is a jump) */
@@ -7473,15 +7473,17 @@ function waitBar(n, laneEl, L, pxs) {
     const live = () => state.camera === cam && cam.keys === keys && keys[q.i0] === mine[0], lay = () => { const a = from + d * f1, b = d === 0 ? to : s.paced ? to + d * f1 : Math.max(a + f1, snapT(back(real(a) + dur))); mine.forEach((k, i) => { k.t = d ? tidy(a + (was[i] - from) * (b - a) / (to - from)) : was[i]; }); editRev++; return [a, b]; };
     const mv = ev => {
       if (ev.pointerId !== e.pointerId) return; if (Math.abs(ev.clientX - x0) > 3 && !moved) { if (stuck) { toast('A wait at an end of the path or beside a cut stays there. Drag its other end to change how long it is.', 5000); moved = 'no'; return; } clearKeySel(); moved = true; }
-      if (moved !== true || least > most || !live()) return; const to = clamp(Math.round((ev.clientX - x0) / width * L * fps), least, most); if (to === d) return; d = to; const [a, b] = lay(); put(a, b);
+      if (moved !== true || least > most || !live()) return; const to = clamp(Math.round((ev.clientX - x0) / width * L * fps), least, most); if (to === d) return; const d0 = d; d = to; let [a, b] = lay(); if (camCuts(keys).join() !== cuts) { d = d0; [a, b] = lay(); } /* (a slower way beside a quick one could make that a cut) */ put(a, b); if (!el.isConnected) { uiDirty = true; requestRender(); }
       const dias = laneEl.querySelectorAll('.dia'); mine.forEach((k, i) => { const x = dias[q.i0 + i]; if (x) x.style.left = k.t / L * 100 + '%'; }); setTime(a, false);
     };
     const up = ev => {
-      if (ev.pointerId !== e.pointerId) return; removeEventListener('pointermove', mv); for (const x of ['pointerup', 'pointercancel']) removeEventListener(x, up); if (moved === 'no' || !live()) return;
+      if (ev.type === 'keydown' ? /^(Shift|Control|Alt|Meta)$/.test(ev.key) : ev.pointerId !== e.pointerId) return; removeEventListener('pointermove', mv); removeEventListener('keydown', up, true); for (const x of ['pointerup', 'pointercancel']) removeEventListener(x, up); if (moved === 'no' || !live()) return;
+      if (ev.type === 'keydown' && !moved) return; if (!el.isConnected) { uiDirty = true; requestRender(); }
       if (d) { keepCuts(keys, firsts); heldWays.set(cam, held); keepTimes(cam); changed(true, true); }
+      if (ev.type === 'keydown') return; /* (what is selected stays: the key is meant for it) */
       if (lineTool) pickStop(n); else { clearKeySel(); setTime(mine[0].t); if (selected !== 'camera') select('camera'); }
     };
-    addEventListener('pointermove', mv); for (const x of ['pointerup', 'pointercancel']) addEventListener(x, up); /* (on the window: the tracks may be built again under the hand) */
+    addEventListener('pointermove', mv); addEventListener('keydown', up, true); for (const x of ['pointerup', 'pointercancel']) addEventListener(x, up); /* (on the window: the tracks may be built again under the hand. A key pressed on the way ends the drag first, so its own edit is a step after it) */
   });
   return el;
 }
