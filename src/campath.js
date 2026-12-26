@@ -294,7 +294,9 @@ export function keepSecs(list, t0, t1, o = {}) {
 /* set: stretch -> seconds. Too many for the room: all of them shrink by the same part; nothing else to take the rest: they share all of it */
 function give(list, set, now, fps) {
   const { segs, ease, d, least: few } = now, n = segs.length, room = now.moving / fps, sum = (a, f) => a.reduce((s, i) => s + f(i), 0), at = [...set.keys()], rest = segs.map((_, i) => i).filter(i => !set.has(i));
-  const low = lows(d, fps, few), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), most = room - sum(rest, i => low[i]), asked = sum(at, i => set.get(i)), by1 = !rest.length || asked > most ? most / asked : 1;
+  const low = lows(d, fps, few), S = rest.filter(i => segs[i].still), M = rest.filter(i => !segs[i].still), most = room - sum(rest, i => low[i]), asked = sum(at, i => set.get(i)); let by1 = !rest.length || asked > most ? most / asked : 1;
+  for (let r = 0, held = by1 < 1 ? at.filter(i => set.get(i) * by1 < few[i] / fps) : []; r < n && held.length && held.length < at.length; r++) { /* what a stretch keeps for its lens marks comes off the other set ones, not off the rest */
+    by1 = Math.max(0, most - sum(held, i => few[i] / fps)) / sum(at.filter(i => !held.includes(i)), i => set.get(i)); const more = at.filter(i => held.includes(i) || set.get(i) * by1 < few[i] / fps); if (more.length === held.length) break; held = more; }
   const want = new Map(at.map(i => [i, Math.max(few[i] / fps, set.get(i) * by1)])), all = sum(at, i => want.get(i));
   const had = sum(S, i => d[i]), least = sum(S, i => low[i]), turns = !S.length ? 0 : M.length ? Math.min(had, room - all - sum(M, i => low[i])) : room - all;
   for (const i of S) list[i].dur = turns >= had || had - least < 1e-9 ? d[i] * turns / had : low[i] + (d[i] - low[i]) * (turns - least) / (had - least);
