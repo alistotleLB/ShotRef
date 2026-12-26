@@ -22,6 +22,8 @@ export const COCKPIT_DROP = 0.4;
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const clampN = (v, a, b, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d);
+/* a place of the camera: a damaged one far outside any set (1000 km) counts as missing */
+const place = (v, d) => (Array.isArray(v) && v.some(x => Math.abs(x) >= 1e6) ? d.slice() : vec3(v, d));
 const vec3 = (v, d) => (Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x)) ? v.slice() : d.slice());
 const copy = v => JSON.parse(JSON.stringify(v));
 const FEELS = ['constant', 'gentle', 'strong'];
@@ -80,16 +82,16 @@ function cleanCamera(c, defaults, ids) {
   const dc = defaults.camera || {};
   const dcb = dc.base || { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 };
   const cb = isObj(c.base) ? c.base : {};
-  const base = { ...cb, p: vec3(cb.p, dcb.p), tg: vec3(cb.tg, dcb.tg), f: lens(cb.f, dcb.f), roll: num(cb.roll, dcb.roll) };
+  const base = { ...cb, p: place(cb.p, dcb.p), tg: place(cb.tg, dcb.tg), f: lens(cb.f, dcb.f), roll: num(cb.roll, dcb.roll) };
   base.fd = num(cb.fd, 0) > 0 ? cb.fd : Math.hypot(base.p[0] - base.tg[0], base.p[1] - base.tg[1], base.p[2] - base.tg[2]);
   /* a mount or aim target that is not in the file is let go with the stored values kept as they are: its pose is not in the file, so there is nothing to convert from */
   const out = {
     ...c,
     base,
     keys: cleanKeys(c.keys, k => {
-      const o = { ...k, p: vec3(k.p, base.p), tg: vec3(k.tg, base.tg), f: lens(k.f, base.f), roll: num(k.roll, base.roll) };
+      const o = { ...k, p: place(k.p, base.p), tg: place(k.tg, base.tg), f: lens(k.f, base.f), roll: num(k.roll, base.roll) };
       if (k.fd !== undefined && !(num(k.fd, 0) > 0)) delete o.fd;
-      if ('sp' in o) { if (num(k.sp, 0) > 0 && [...o.p, ...o.tg].every(v => Math.abs(v) < 1e6)) o.sp = Math.min(1000, Math.max(0.001, k.sp)); else delete o.sp; } /* the speed after this stop (campath.js); any key with one makes it a paced path */
+      if ('sp' in o) { if (num(k.sp, 0) > 0) o.sp = Math.min(1000, Math.max(0.001, k.sp)); else delete o.sp; } /* the speed after this stop (campath.js); any key with one makes it a paced path */
       for (const f of ['ah', 'cut', 'on']) if (f in o && k[f] !== true) delete o[f]; /* ah: looks straight ahead; cut: the picture cuts to this key; on: a lens change on the way, not a stop */
       return o;
     }),

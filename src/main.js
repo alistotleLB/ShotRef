@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
-import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -992,7 +992,7 @@ function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing()
 /* a step into another project ends an answer under way first, like opening one: what it built so far becomes a step of the project it was
    built in (so this undo then takes that back, and the next one crosses) */
 const crossing = to => { if (to >= 0 && to < hist.length && histDoc[to] !== histDoc[hi]) aiInterrupt(); };
-function undo() { if (pathMode && pathMode.cam && pathMode.pts.length && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function undo() { if (pathMode && pathMode.cam && (pathMode.pts.length || view === 'camera') && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
 function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
@@ -3721,7 +3721,8 @@ function noise(t, s) { return Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 3.13 + 
 const HIST_DT = 1 / 30, HIST_N = 38, HIST_LOAD = 15; /* 38 samples: 1.25 s; 15 steps: half a second */
 const NEAR_M = 8, FLOOR_VIEW = 4; /* metres; the floor at the bottom of a level frame is about 4 camera heights away */
 function camHistory(t) {
-  const h = HIST_DT, N = HIST_N, last = Math.min(N, Math.floor(t / h + 1e-6)); /* samples 0..last are at or after 0 s */
+  /* from 0 s, or from the last cut: the other angle's motion says nothing about this one */
+  const h = HIST_DT, N = HIST_N, sec = state.camera.keys.length > 1 ? camSections() : [], from = sec.length > 1 ? camSectionAt(t, sec) : null, z0 = from && from !== sec[0] ? from.t0 : 0, z1 = from && from !== sec[sec.length - 1] ? Math.max(z0, from.t1) : Infinity, last = Math.min(N, Math.max(0, Math.floor((t - z0) / h + 1e-6))); /* samples 0..last are at or after it */
   const look = s => {
     const c = evalCam(s), d = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], l = Math.hypot(d[0], d[1], d[2]) || 1, f = [d[0] / l, d[1] / l, d[2] / l];
     const lv = Math.hypot(f[0], f[2]);
@@ -3736,8 +3737,8 @@ function camHistory(t) {
      steep look down reacts less and a look straight down (heading undefined) not at all */
   const motion = (a, b, c) => { const w = acc2(a, b, c); return { yaw: (a.yaw - 2 * b.yaw + c.yaw) / (h * h) * Math.cos(b.tilt), tilt: (a.tilt - 2 * b.tilt + c.tilt) / (h * h), lat: w[0] * b.right[0] + w[2] * b.right[2], fwd: w[0] * b.ahead[0] + w[2] * b.ahead[2], accel: Math.hypot(w[0], w[1], w[2]) }; };
   const step = (a, b) => ({ speed: dist3(a.p, b.p) / h, near: dist3(a.p, b.p) / h * a.show, turn: Math.acos(clamp(a.f[0] * b.f[0] + a.f[1] * b.f[1] + a.f[2] * b.f[2], -1, 1)) * R2D / h });
-  let start = null; /* the motion at 0 s, held before it */
-  if (last < N) { const z = unwrap([2, 1, 0].map(j => look(j * h))); start = { ...motion(z[0], z[1], z[2]), ...step(z[1], z[2]) }; }
+  let start = null; /* the motion there, held before it */
+  if (last < N) { const z = unwrap([2, 1, 0].map(j => look(Math.min(z1, z0 + j * h)))); start = { ...motion(z[0], z[1], z[2]), ...step(z[1], z[2]) }; }
   const at = j => j >= 1 && j + 1 <= last ? motion(smp[j - 1], smp[j], smp[j + 1]) : j === 0 && last >= 2 ? motion(smp[0], smp[1], smp[2]) : start;
   const out = { dt: h, yawAcc: [], pitchAcc: [], latAcc: [], fwdAcc: [], speed: 0, near: 0, accel: 0, turn: 0, load: 0 };
   for (let j = 0; j < N; j++) { const m = at(j); out.yawAcc.push(m.yaw); out.pitchAcc.push(m.tilt); out.latAcc.push(m.lat); out.fwdAcc.push(m.fwd); }
@@ -3847,17 +3848,20 @@ const targetMarker = mk(new THREE.SphereGeometry(0.07, 16, 10), new THREE.MeshBa
 targetMarker.userData.pick = 'target'; targetMarker.renderOrder = 10; helpers.add(targetMarker);
 const aimLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineDashedMaterial({ color: CAM_COLOR, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.8 }));
 helpers.add(aimLine);
-function makePath(color) {
-  const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
+function makePath(color, pieces) {
+  const line = new (pieces ? THREE.LineSegments : THREE.Line)(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
   const pts = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color, size: 9, sizeAttenuation: false }));
   helpers.add(line, pts); return { line, pts };
 }
 /* the selected camera path: a line of even width coloured by speed, on a dark edge so it reads over a light floor and a dark sky */
-const ribbon = new Line2(new LineGeometry(), new LineMaterial({ vertexColors: true, linewidth: 5, transparent: true })), ribbonEdge = new Line2(ribbon.geometry, new LineMaterial({ color: 0x0b0c0f, linewidth: 8, transparent: true, opacity: 0.6, depthWrite: false }));
+const ribbon = new Line2(new LineSegmentsGeometry(), new LineMaterial({ vertexColors: true, linewidth: 5, transparent: true })), ribbonEdge = new Line2(ribbon.geometry, new LineMaterial({ color: 0x0b0c0f, linewidth: 8, transparent: true, opacity: 0.6, depthWrite: false }));
 for (const m of [ribbonEdge, ribbon]) { m.frustumCulled = false; m.visible = false; helpers.add(m); } ribbonEdge.renderOrder = 6; ribbon.renderOrder = 7;
 const stopDrops = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })); stopDrops.visible = false; stopDrops.frustumCulled = false; helpers.add(stopDrops);
-function setRibbon(P, C) { ribbon.geometry.dispose(); const g = new LineGeometry(); g.setPositions(P.flat()); g.setColors(C.flat()); ribbon.geometry = ribbonEdge.geometry = g; }
-const camPath = makePath(0xffffff), objPath = makePath(0x7fc4ff);
+/* P, C: two points and two colours for each piece of the line, so it can have gaps (a cut) */
+function setRibbon(P, C) { ribbon.geometry.dispose(); const g = new LineSegmentsGeometry(); g.setPositions(P.flat()); g.setColors(C.flat()); ribbon.geometry = ribbonEdge.geometry = g; }
+/* a list of points one after the other as such pieces */
+const inPairs = a => a.slice(1).flatMap((q, i) => [a[i], q]);
+const camPath = makePath(0xffffff, true), objPath = makePath(0x7fc4ff);
 camPath.line.userData.pick = 'cpath'; /* right-click the path to add a point */
 camPath.pts.material.visible = objPath.pts.material.visible = false; /* both paths mark their keys with the start / end markers below instead of plain dots */
 /* Paths say where they start and end: a green dot on the first key, a red soft arrow on the last (pointing the way it travels),
@@ -3978,14 +3982,18 @@ function updatePaths() {
   const N = 200, L = lastT();
   const c = state.camera, still = isStill(); /* no camera or walk path is drawn in Still mode */
   if (!still && (c.keys.length > 1 || (c.follow && subject()))) {
-    const ts = Array.from({ length: N + 1 }, (_, i) => i / N * L), pts = ts.map(t => new THREE.Vector3().fromArray(evalCam(t).p));
+    /* one piece for each part between two cuts (the camera never goes from one side of a cut to the other), with every stop on it; ts: two moments for each bit of line */
+    const secs = c.keys.length > 1 ? camSections(c.keys) : [], marks = secs.length && c.keys.length <= LINE_MANY * 2 ? lineInfo().stops.flatMap(q => [q.t, q.off]) : [], ts = (secs.length ? secs : [{ t0: 0 }]).flatMap((q, i) => {
+      const a = i ? q.t0 : 0, b = i < secs.length - 1 ? q.t1 : L; return b - a < 1e-6 ? [] : inPairs([...Array.from({ length: Math.max(3, Math.ceil(N * (b - a) / L) + 1) }, (_, j) => a + (b - a) * j / Math.max(2, Math.ceil(N * (b - a) / L))), ...marks.filter(t => t > a && t < b)].sort((x, y) => x - y).filter((t, j, r) => !j || t - r[j - 1] > 1e-6));
+    }), pts = ts.map(t => new THREE.Vector3().fromArray(evalCam(t).p));
     camPath.ts = ts; if (camPathLoud()) setRibbon(pts.map(p => p.toArray()), lineColours(ts));
     setPath(camPath, pts, c.keys.map(k => new THREE.Vector3().fromArray(evalCam(k.t).p)));
     /* travel direction at each key: a small step either side along the path, else toward the neighbouring key */
     const e = Math.max(L / N, 1 / 60);
     ckDirs = c.keys.map((k, i) => {
-      const a = new THREE.Vector3().fromArray(evalCam(Math.max(0, k.t - e)).p), b = new THREE.Vector3().fromArray(evalCam(Math.min(L, k.t + e)).p), d = b.sub(a);
-      if (d.lengthSq() < 1e-8) { const j = i < c.keys.length - 1 ? i + 1 : i - 1; if (j >= 0) d.fromArray(c.keys[Math.max(i, j)].p).sub(new THREE.Vector3().fromArray(c.keys[Math.min(i, j)].p)); }
+      const n = secs.findIndex(q => i <= q.i1), q = secs[n], lo = n > 0 ? q.t0 : 0, hi = q && n < secs.length - 1 ? q.t1 : L; /* (never over a cut) */
+      const a = new THREE.Vector3().fromArray(evalCam(Math.max(lo, k.t - e)).p), b = new THREE.Vector3().fromArray(evalCam(Math.min(hi, k.t + e)).p), d = b.sub(a);
+      if (d.lengthSq() < 1e-8) { const j = i < (q ? q.i1 : 0) ? i + 1 : i - 1; if (j >= 0) d.fromArray(c.keys[Math.max(i, j)].p).sub(new THREE.Vector3().fromArray(c.keys[Math.min(i, j)].p)); }
       return d.lengthSq() < 1e-8 ? null : d.normalize();
     });
   } else { setPath(camPath, [], []); ckDirs = []; }
@@ -4187,7 +4195,7 @@ const stopTime = n => { const inf = lineInfo(), q = inf.stops[n], s = inf.secs[q
 const lineWayAt = t => lineInfo().ways.findIndex(w => t >= w.t0 - 1e-6 && t <= w.t1 + 1e-6);
 /* the moment of a hit on the path's line */
 function lineTimeAt(hit) {
-  const ts = camPath.ts, q = camPath.line.geometry.attributes.position, i = clamp(hit.index || 0, 0, ts.length - 2), a = new THREE.Vector3().fromBufferAttribute(q, i), d = new THREE.Vector3().fromBufferAttribute(q, i + 1).sub(a);
+  const ts = camPath.ts, q = camPath.line.geometry.attributes.position, i = clamp((hit.index || 0) & ~1, 0, ts.length - 2), a = new THREE.Vector3().fromBufferAttribute(q, i), d = new THREE.Vector3().fromBufferAttribute(q, i + 1).sub(a);
   return lerp(ts[i], ts[i + 1], d.lengthSq() > 1e-12 && hit.point ? clamp(hit.point.clone().sub(a).dot(d) / d.lengthSq(), 0, 1) : 0);
 }
 /* pulled by hand: the selected camera's path, not a recorded one with a stop every few frames */
@@ -4203,10 +4211,11 @@ function lineColours(ts) {
   return ts.map((t, i) => {
     const s = inf.secs.find((x, m) => m === inf.secs.length - 1 || t < inf.secs[m + 1].t0) || inf.secs[0]; if (!s) return lineTint(0.5);
     const mv = s.tab.segs.reduce((a, g) => (g.still ? a : [a[0] + g.L, a[1] + g.d]), [0, 0]), k = s.paced ? s.tab.k : mv[0] / Math.max(1e-6, mv[1]);
-    const a = Math.max(0, i - 1), b = Math.min(ts.length - 1, i + 1), v = s.paced ? CP.speedAt(s.tab, t) : dist3(P[a], P[b]) / Math.max(1e-6, ts[b] - ts[a]);
+    const a = i - i % 2, b = Math.min(ts.length - 1, a + 1), v = s.paced ? CP.speedAt(s.tab, t) : dist3(P[a], P[b]) / Math.max(1e-6, ts[b] - ts[a]);
     return lineTint(v > 1e-6 && k > 1e-6 ? (Math.log2(v / k) + 1) / 2 : 0);
   });
 }
+let ribbonDraft = false; /* the ribbon shows the line being drawn */
 /* the coloured line and the thin lines from the stops to the floor: the path itself, or the one being drawn */
 function updateLine(stops) {
   const pm = pathMode && pathMode.cam ? pathMode : null; let feet = [];
@@ -4214,9 +4223,11 @@ function updateLine(stops) {
     const at = q => [q[0], pm.y, q[1]], P = pm.pts.map(at), cur = pm.stroke && pm.stroke.far ? null : pm.cursor;
     let L = CP.linePts(cur && P.length ? [...P, at(cur)].filter((p, i, a) => !i || dist3(p, a[i - 1]) > 0.02) : P);
     if (pm.stroke && pm.stroke.far) L = L.concat(pm.stroke.pts.map(at));
-    ribbon.visible = L.length > 1; if (ribbon.visible) { const c = lineTint(0.5); setRibbon(L, L.map(() => c)); }
-    feet = cur ? [...P, at(cur)] : P; pathRev = -1; /* (the path's own line comes back when this ends) */
-  } else { ribbon.visible = view !== 'camera' && camPath.line.visible && camPathLoud(); feet = stops.length <= LINE_MANY ? stops.map((s, i) => ckGrab[i].position.toArray()) : []; }
+    ribbon.visible = view !== 'camera' && L.length > 1; if (ribbon.visible) { const c = lineTint(0.5), q = inPairs(L); setRibbon(q, q.map(() => c)); }
+    feet = view === 'camera' ? [] : cur ? [...P, at(cur)] : P; ribbonDraft = true;
+  } else {
+    if (ribbonDraft) { ribbonDraft = false; pathRev = -1; updatePaths(); } /* the path's own line comes back when this ends */
+    ribbon.visible = view !== 'camera' && camPath.line.visible && camPathLoud(); feet = stops.length <= LINE_MANY ? stops.map((s, i) => ckGrab[i].position.toArray()) : []; }
   ribbonEdge.visible = ribbon.visible; stopDrops.visible = feet.length > 0;
   if (feet.length) { const A = new Float32Array(feet.flatMap(p => [p[0], p[1], p[2], p[0], 0.01, p[2]])), q = stopDrops.geometry.attributes.position; if (q && q.array.length === A.length) { if (A.some((v, i) => v !== q.array[i])) { q.array.set(A); q.needsUpdate = true; } } else stopDrops.geometry.setAttribute('position', new THREE.BufferAttribute(A, 3)); }
 }
@@ -4349,7 +4360,9 @@ const WAY_LEAST = 0.2, wayTime = w => Math.round((w.t1 - w.t0) * 10) / 10; /* (a
 /* the next half second up or down from what is shown */
 const stepWay = (w, d) => { const x = lineInfo().ways[w]; if (x) setWay(w, d > 0 ? (Math.floor(wayTime(x) * 2 + 1e-6) + 1) / 2 : (Math.ceil(wayTime(x) * 2 - 1e-6) - 1) / 2); };
 function evenSpeed() {
-  for (const s of lineInfo().secs.slice().reverse()) if (s.n > 1) { const list = lineList(s); for (const x of list) x.sp = 1; lineLay(s, list); }
+  const was = clone(state.camera.keys); let fits = true;
+  for (const s of lineInfo().secs.slice().reverse()) if (s.n > 1) { const list = lineList(s); for (const x of list) x.sp = 1; if (!lineLay(s, list)) fits = false; }
+  if (!fits) { state.camera.keys = was; editRev++; toast('One speed all the way does not fit beside the cut', null, 'bad'); return; } /* all of it or nothing */
   if (lineSel >= 0 && lineInfo().stops[lineSel]) setTime(snapT(lineInfo().stops[lineSel].t));
   changed(true, true); toast('The camera goes at one speed all the way');
 }
@@ -4467,12 +4480,12 @@ function lineTick() {
   if (lineTool && ((selected !== 'camera' && selected !== 'target') || isStill() || practicing || touring())) lineClose();
   if (state.camera.keys.length && !lineSeen.has(state.camera) && CP.isPaced(state.camera.keys)) lineSeen.set(state.camera, lineSigOf(state.camera));
   const on = lineOn(), pm = pathMode && pathMode.cam ? pathMode : null, W = vpEl.clientWidth, H = vpEl.clientHeight, R = viewRects(W, H).work || { x: 0, y: 0, w: W, h: H }, box = $('#lineMarks');
-  const pts = camPointsOn() || pm, inf = pts && !pm ? lineInfo() : null, few = inf && inf.stops.length <= LINE_MANY; if (lineSel >= 0 && !(inf ? lineSel < inf.stops.length : lineTool && view === 'camera' && lineSel < lineInfo().stops.length)) lineSel = -1; /* (Camera view keeps it: what is changed there goes into that stop) */
+  const pts = camPointsOn() || (pm && view !== 'camera'), inf = pts && !pm ? lineInfo() : null, few = inf && inf.stops.length <= LINE_MANY; if (lineSel >= 0 && !(inf ? lineSel < inf.stops.length : lineTool && view === 'camera' && lineSel < lineInfo().stops.length)) lineSel = -1; /* (Camera view keeps it: what is changed there goes into that stop) */
   const cam = view === 'top' ? topCam : edCam; if (pts) cam.updateMatrixWorld();
   const pf = $('#pipFrame'), pr = pts && pf.style.display === 'block' ? { x0: pf.offsetLeft, y0: pf.offsetTop, x1: pf.offsetLeft + pf.offsetWidth, y1: pf.offsetTop + pf.offsetHeight } : null;
   const at = p => { const v = _ckPos.fromArray(p).project(cam); if (v.z > 1 || v.z < -1) return null; const x = R.x + (v.x * 0.5 + 0.5) * R.w, y = R.y + (-v.y * 0.5 + 0.5) * R.h; return x < R.x || x > R.x + R.w || y < 0 || y > H || (pr && x > pr.x0 - 12 && x < pr.x1 + 12 && y > pr.y0 - 12 && y < pr.y1 + 12) ? null : [x, y]; };
   /* numbers */
-  const marks = pm ? pm.pts.map(q => [q[0], pm.y, q[1]]) : few ? inf.stops.map((s, i) => ckGrab[i] ? ckGrab[i].position.toArray() : camToWorld(state.camera.keys[s.i0].p, s.t)) : [], spots = marks.map(at);
+  const marks = !pts ? [] : pm ? pm.pts.map(q => [q[0], pm.y, q[1]]) : few ? inf.stops.map((s, i) => ckGrab[i] ? ckGrab[i].position.toArray() : camToWorld(state.camera.keys[s.i0].p, s.t)) : [], spots = marks.map(at);
   while (lineEls.stops.length < marks.length) { const i = lineEls.stops.length, el = h('button', { class: 'pstop', onclick: () => pickStop(i) }, String(i + 1)); lineEls.stops.push(el); box.append(el); }
   lineEls.stops.forEach((el, i) => {
     const q = spots[i]; putStyle(el, 'display', q ? '' : 'none'); if (!q) return;
@@ -4493,9 +4506,11 @@ function lineTick() {
   const aim = on && !pm && lineSel >= 0 && lineStopPose() ? at(lineStopPose().tg) : null, keep = [...(aim ? [[...aim, 14, 1.2]] : []), ...spots.flatMap((q, i) => (q && i !== lineSel ? [[...q, 14, 0.5]] : [])), ...words];
   rowTick(inf);
   lineCard(on && !pm && !playing && !rowShown && lineSel >= 0 && few ? inf.stops[lineSel] : null, spots.length, spots[lineSel], R, H, pr, keep);
-  lineBar(on, pm, inf, R);
+  lineBar(on || (!!pm && view === 'camera' && !exporting), pm, inf, R);
 }
-function speedMenu(i) { const el = lineEls.ways[i], r = el.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, [{ head: 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) }, ...speedItems(i)], el); }
+function speedMenu(i) { const el = lineEls.ways[i], r = el.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, wayMenu(i), el); }
+/* (numbered by its stops: after a cut a stretch's own number is another one) */
+const wayMenu = w => { const x = lineInfo().ways[w]; return x ? [{ head: 'Speed from stop ' + (x.a + 1) + ' to ' + (x.a + 2) }, ...speedItems(w)] : []; };
 /* a press on the word: let go there and its menu opens; pulled, the line under it bends (the word sits in the middle, where a hand goes first) */
 let pullWord = () => { }; /* set where the drags are (wire) */
 /* the one way to pick a stop: its picture, its number, its marker on the timeline (at: the moment of the marker, for a wait's second one) */
@@ -4510,7 +4525,7 @@ function lineCard(s, n, q, R, H, pr, dots) {
       h('div', { class: 'ttl' }, h('b'), h('span'), h('button', { class: 'quiet bin', 'aria-label': 'Delete this stop', title: 'Delete this stop (Del)', html: svgI('trash'), onclick: () => deleteStop(lineSel) })),
       h('div', { class: 'wait' }, h('span', null, 'Wait here'), h('button', { 'aria-label': 'Wait less', onclick: () => stepWait(lineSel, -0.5) }, '−'), h('output'), h('button', { 'aria-label': 'Wait longer', onclick: () => stepWait(lineSel, 0.5) }, '+')));
   }
-  const [stem, pic, ttl, wait] = el.children, url = lineShot(s.t), img = pic.firstChild; if (url && img.getAttribute('src') !== url) img.src = url;
+  const [stem, pic, ttl, wait] = el.children, url = lineShot(stopTime(lineSel)), img = pic.firstChild; if (url && img.getAttribute('src') !== url) img.src = url;
   putText(ttl.children[0], lineSel === 0 ? 'Start' : lineSel === n - 1 ? 'End' : 'Stop ' + (lineSel + 1)); putText(ttl.children[1], ' · ' + s.t.toFixed(1) + ' s · ' + evalCam(s.t).p[1].toFixed(1) + ' m high'); putText(wait.children[2], s.wait.toFixed(1) + ' s'); if (wait.children[1].disabled !== s.wait < 0.01) wait.children[1].disabled = s.wait < 0.01;
   putStyle(el, 'display', 'block');
   /* beside the stop, clear of its height arrow: right of it where there is room, else left; above, else below; never over the corner picture, and over a stop, a speed or the aim dot only where nothing else is free */
@@ -4522,12 +4537,15 @@ function lineCard(s, n, q, R, H, pr, dots) {
 }
 function stopsBtn(b, n) { const on = rowOpen && n <= LINE_MANY; if (b.classList.contains('on') !== on) b.classList.toggle('on', on); if (b.getAttribute('aria-expanded') !== String(on)) b.setAttribute('aria-expanded', String(on)); }
 function lineBar(on, pm, inf, R) {
-  const el = $('#lineBar'), n = inf ? inf.stops.length : 0, tight = R.w < (pm ? 690 : 660), key = !on ? '' : (tight ? R.w < 500 && !pm ? 'n' : 't' : 'w') + (pm ? 'draw' + (pm.pts.length ? pm.pts.length > 1 ? 2 : 1 : 0) + lineLooks().map(x => x.join()).join() : 'edit' + (n > 1 ? n > LINE_MANY ? 'M' : 'P' : '') + (inf && inf.ways.filter(w => !w.still).length > 1 ? 's' : ''));
+  const el = $('#lineBar'), n = inf ? inf.stops.length : 0, tight = R.w < (pm ? 690 : 660), key = !on ? '' : (tight ? R.w < 500 && !pm ? 'n' : 't' : 'w') + (pm && !lineOn() ? 'hold' : pm ? 'draw' + (pm.pts.length ? pm.pts.length > 1 ? 2 : 1 : 0) + lineLooks().map(x => x.join()).join() : 'edit' + (n > 1 ? n > LINE_MANY ? 'M' : 'P' : '') + (inf && inf.ways.filter(w => !w.still).length > 1 ? 's' : ''));
   putStyle(el, 'display', on ? 'flex' : 'none'); if (!on) { lineEls.bar = ''; return; }
   putStyle(el, 'left', (R.x + R.w / 2) + 'px'); putStyle(el, 'maxWidth', (R.w - 24) + 'px');
   const st = lineEls.bar === key && el.querySelector('.stops'); if (st) stopsBtn(st, n);
   if (lineEls.bar === key) return; lineEls.bar = key; el.innerHTML = ''; el.classList.toggle('tight', tight); /* a narrow view: the same buttons, less around them */
   const sep = () => h('span', { class: 'sep' });
+  if (pm && !lineOn()) { /* another view while drawing */
+    el.append(h('span', { class: 'say' }, 'Your new path is on hold'), sep(), h('button', { class: 'primary', onclick: () => setView(lastWorkView) }, 'Go on drawing'), h('button', { class: 'quiet', onclick: () => cancelPath() }, 'Cancel')); return;
+  }
   if (pm) {
     const look = h('select', { 'aria-label': 'What the camera looks at', onchange: () => { if (pathMode && pathMode.cam) pathMode.look = look.value; look.blur(); } }, lineLooks().map(([v, l]) => h('option', { value: v, selected: v === pm.look }, l)));
     el.append(h('span', { class: 'say' }, pm.pts.length ? tight ? '' : 'Keep clicking, or finish' : tight ? 'Click stops, or draw' : 'Click to place stops, or hold and draw the line'), sep(), h('label', null, 'Look at ', look), sep());
@@ -4561,7 +4579,7 @@ function rowCard(i) {
 }
 function rowGap(i) {
   const way = () => lineInfo().ways.findIndex(w => w.a === i), b = h('button', { 'aria-haspopup': 'menu' }, h('span'), h('b', { html: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>' }));
-  menuButton(b, () => [{ head: 'Speed from stop ' + (i + 1) + ' to ' + (i + 2) }, ...speedItems(way())], true);
+  menuButton(b, () => wayMenu(way()), true);
   return h('div', { class: 'sgap' }, h('i', { html: '<svg viewBox="0 0 48 12" aria-hidden="true"><path d="M1 6h44M40 1.5L45.5 6 40 10.5"/></svg>' }), b, h('span', { class: 'say' }),
     h('div', { class: 'foot' }, h('button', { 'aria-label': 'Less time from stop ' + (i + 1) + ' to ' + (i + 2), onclick: () => stepWay(way(), -1) }, '−'), h('output'), h('button', { 'aria-label': 'More time from stop ' + (i + 1) + ' to ' + (i + 2), onclick: () => stepWay(way(), 1) }, '+')));
 }
@@ -4603,17 +4621,18 @@ function rowPicTick(now) {
   const run = $('#stopRow'), x0 = run.scrollLeft, x1 = x0 + run.clientWidth, st = lineInfo().stops;
   for (let i = 0; i < R.list.length; i++) {
     const p = R.list[i], c = rowEls.cards[i]; if (!st[i] || !c || p.key === R.keys[i] || p.bad > 2 || c.offsetLeft > x1 || c.offsetLeft + c.offsetWidth < x0) continue;
-    const url = drawStop(st[i].t); if (!url) { p.bad++; R.at = now + 1000; return; } /* (tried again a little later, three times) */
+    const url = drawStop(stopTime(i)); if (!url) { p.bad++; R.at = now + 1000; return; } /* (tried again a little later, three times) */
     p.key = R.keys[i]; p.url = url; p.bad = 0; c.querySelector('img').src = url; rowEls.drawn = (rowEls.drawn || 0) + 1; return;
   }
 }
 /* what each picture depends on: its moment, the camera's pose there, and the scene (n counts its changes). An edit that shows in no picture (Loop,
    another stop's aim) leaves them; one that leaves the saved state as it was (a model or photo that finished loading) draws them all again */
+const textSum = s => { let a = 5381, b = 52711; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = (a * 33) ^ c; b = Math.imul(b, 31) + c | 0; } return s.length + '.' + (a >>> 0) + '.' + (b >>> 0); };
 function picKeys() {
   const R = rowPics, { keys, base, ...cam } = state.camera, own = cam.natural || cam.lag || cam.shake || cam.follow ? [keys, base] : 0; /* (these layers look at the camera's way before and after) */
-  const { loop, ...set } = state.settings, seen = JSON.stringify([state.objects, set, cam, own, state.plate, plateKey, [...views.values()].filter(v => v.pending).length]), full = JSON.stringify(state);
+  const { loop, ...set } = state.settings, seen = textSum(JSON.stringify([state.objects, set, cam, own, state.plate, plateKey, [...views.values()].filter(v => v.pending).length])), full = hist[hi]; /* (the undo step's own text: no copy of the project is made or kept) */
   if (seen !== R.seen || full === R.full) R.n++; R.seen = seen; R.full = full;
-  return lineInfo().stops.map(q => R.n + '|' + q.t.toFixed(3) + JSON.stringify(evalCamRaw(q.t)));
+  return lineInfo().stops.map((_, i) => { const t = stopTime(i); return R.n + '|' + t.toFixed(3) + JSON.stringify(evalCamRaw(t)); });
 }
 /* Add a stop: the path goes on past its last one, the same way and at the same speed, looking where it looked; the shot keeps its length */
 function addEndStop() {
@@ -4623,7 +4642,8 @@ function addEndStop() {
   /* straight on where that is free, else a shorter step, else round what is in the way, else back a little; never into the floor */
   const up = p => { const w = camToWorld(p, q.off); if (w[1] < 0.1) { w[1] = 0.1; p = camToLocal(w, q.off); } return p.map(r4); }, l = Math.hypot(way[0], way[2]), flat = l > 0.2 ? [way[0] / l, way[1], way[2] / l] : [side[0], 0, side[2]];
   const on = d => up(p0.map((v, i) => v + way[i] * d)), turn = (deg, d) => { const c = Math.cos(deg * D2R), z = Math.sin(deg * D2R); return up([p0[0] + (flat[0] * c + flat[2] * z) * d, p0[1] + flat[1] * d, p0[2] + (flat[2] * c - flat[0] * z) * d]); };
-  const ways = [on(step), on(step / 2), ...[0, 45, -45, 90, -90, 135, -135].map(a => turn(a, step)), turn(180, 0.5)].filter(p => dist3(p, p0) > 0.3), to = ways[stopFree(p0, ways, q.off)] || ways[0];
+  const ways = [on(step), on(step / 2), ...[0, 45, -45, 90, -90, 135, -135].map(a => turn(a, step)), turn(180, 0.5)].filter(p => dist3(p, p0) > 0.3), to = ways[stopFree(p0, ways, q.off)];
+  if (!to) { toast('Something stands in the way on every side of the last stop. Move that stop into the open first.', 4500, 'bad'); return; }
   const kept = !prev || dist3(prev.k.tg, tg0) < 0.3, k = { ...clone(last.k), p: to, tg: kept ? tg0.slice() : tg0.map((v, i) => r4(v + to[i] - p0[i])) }; if (ensureDof().auto) k.fd = r4(dist3(k.p, k.tg));
   const was = clone(state.camera.keys); last.sp = prev ? prev.sp : 1; list.push({ k, wait: 0, sp: 1, dur: 0 });
   if (!lineLay(at, list) || lineInfo().stops.length !== n + 1) { if (state.camera.keys.length !== was.length) { state.camera.keys = was; editRev++; } toast('No room for another stop in a shot this short. Make the shot longer or a wait shorter.', null, 'bad'); return; }
@@ -5842,11 +5862,18 @@ document.addEventListener('scroll', e => { if (peek.open && e.target instanceof 
 const peekOff = () => exporting || playing || !!rec || pilotActive || tourBusy() || openModals().length > 0 || peek.failed || renderer.getContext().isContextLost();
 /* runs fn with the plan as the camera's keys and base, then puts the real ones back */
 function withPlan(plan, fn) { const c = state.camera, k = c.keys, b = c.base; const look = c.lookAtId; c.keys = plan.keys; c.base = plan.base; if (AIM_MOVES.includes(plan.move && plan.move.preset)) c.lookAtId = null; /* (it lets go of who it keeps in frame: freeAim) */ try { return fn(); } finally { c.keys = k; c.base = b; c.lookAtId = look; } }
+let feelLaid = null; /* { of, rev, feel, keys }: the last feel shown on a path with speeds */
 /* runs fn with another motion feel (none given: the shot's own), then puts the real one back, leaving no `feel` field if there was none */
 function withFeel(feel, fn) {
   const c = state.camera; if (!feel) return fn();
-  const had = Object.prototype.hasOwnProperty.call(c, 'feel'), f0 = c.feel; c.feel = feel;
-  try { return fn(); } finally { if (had) c.feel = f0; else delete c.feel; }
+  const had = Object.prototype.hasOwnProperty.call(c, 'feel'), f0 = c.feel, keys = c.keys; c.feel = feel;
+  try {
+    if (feel !== (f0 || 'gentle') && CP.isPaced(keys)) { /* a path with speeds gets new times with another feel: shown just as picking it lays them */
+      if (!feelLaid || feelLaid.of !== keys || feelLaid.rev !== editRev || feelLaid.feel !== feel) { const q = { ...c, keys: clone(keys) }; lineSeen.set(q, ''); settleCam(q, lastT()); feelLaid = { of: keys, rev: editRev, feel, keys: q.keys }; }
+      c.keys = feelLaid.keys;
+    }
+    return fn();
+  } finally { c.keys = keys; if (had) c.feel = f0; else delete c.feel; }
 }
 /* is anything (not a floor mark) in frame at the start or the end of the planned move? */
 function peekHasSubject(plan) {
@@ -6889,7 +6916,7 @@ function propsCamera(p) {
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
       selectRow('Keep in frame', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
-      c.lookAtId && !mountObj() && !still ? check('Move with them', () => c.follow, v => { const cur = evalCam(T).p; c.follow = v; writeCam({ p: cur }, true); propsDirty = true; }, 'The camera travels with the subject') : null,
+      c.lookAtId && !mountObj() && !still ? check('Move with them', () => c.follow, v => { const was = evalCam(T).p; c.follow = v; const off = evalCam(T).p.map((x, i) => was[i] - x); for (const k of [c.base, ...c.keys]) k.p = k.p.map((x, i) => r4(x + off[i])); editRev++; keepTimes(c); changed(true, true); }, 'The camera travels with the subject') : null,
       !c.lookAtId || still ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
         : expert(() => c.lag > 0, () => slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }), () => { c.lag = 0; }),
       h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
@@ -7615,7 +7642,7 @@ function tickUI() {
     const more = askBoxOn() && vpEl.clientWidth < 600 ? '' : ' · Right-click: more'; /* the box sends this line to the top, beside the view buttons: less room there */
     const roomy = vpEl.clientWidth * (splitOn() ? 0.5 : 1) >= 740, mid = roomy ? ' · Middle-drag: ' + (view === 'top' ? 'pan' : 'orbit') : ''; /* over an item a left-drag moves it: this is the way to turn the view there */
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : (roomy ? 'Drag the floor or middle-drag' : 'Drag') + ': orbit · Right-drag: pan · Scroll: zoom';
-    putHTML(hint, placing || pathMode ? pathMode ? pathMode.cam ? 'Click: place a stop · Hold and move: draw the line · Middle-drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: cancel' : pathMode.ask ? 'Click the floor · <kbd>Esc</kbd>: cancel' : 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
+    putHTML(hint, placing || (pathMode && !(pathMode.cam && view === 'camera')) ? pathMode ? pathMode.cam ? 'Click: place a stop · Hold and move: draw the line · Middle-drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: cancel' : pathMode.ask ? 'Click the floor · <kbd>Esc</kbd>: cancel' : 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
       : askBoxOn() && ask.ui.asks() ? 'Click: pick · Drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: stop' /* the box asks who or what */
       : lineOn() && state.camera.keys.length < 2 ? 'Click Draw path, then click to add stops, or hold and draw'
       : lineOn() && CP.stopsOf(state.camera.keys).length > LINE_MANY ? 'Drag a dot to move it · Right-click: more'
@@ -8426,7 +8453,7 @@ function askPathAt(g) {
   ask.hush = performance.now() + 400; /* a double click's second press is not a press on the scene */
   cancelPath(at);
 }
-function removePathPoint() { if (pathMode && pathMode.cam) { pathMode.pts.pop(); requestRender(); return; } if (pathMode && pathMode.pts.length > 1) { pathMode.pts.pop(); pathBar(); } }
+function removePathPoint() { if (pathMode && pathMode.cam) { if (view === 'camera') return; pathMode.pts.pop(); requestRender(); return; } if (pathMode && pathMode.pts.length > 1) { pathMode.pts.pop(); pathBar(); } }
 function cancelPath(at = null) {
   const pm = pathMode; pathMode = null; hideModeBar(); canvas.style.cursor = ''; if (!pm || !pm.ask) return;
   if (pm.back && view === 'top') setView(pm.back); askTick(); ask.ui.spot(Array.isArray(at) ? at : null); /* back in the box, with the spot or without one */
@@ -8434,7 +8461,7 @@ function cancelPath(at = null) {
 const PATH_TURN_DWELL = 0.3; /* seconds a person drawn a path that turns back stands at the turn */
 const WALK_FIT_MAX = 8; /* m/s: a walk that starts late is sped up to finish in the shot only up to this (the Speed slider's top for people) */
 function finishPath() {
-  const pm = pathMode; if (!pm || pm.ask) return; if (pm.cam) { finishLine(); return; } cancelPath();
+  const pm = pathMode; if (!pm || pm.ask) return; if (pm.cam) { if (view !== 'camera') finishLine(); return; } cancelPath(); /* (Camera view: the line can't be seen there, so its drawing waits) */
   const o = getObj(pm.id); if (!o) return;
   if (pm.pts.length < 2) { toast('Click at least one point on the floor', null, 'bad'); return; }
   const person = o.type === 'person', walk = person ? pm.mode : undefined; /* walk: UX 1.13 timing (people drawn from the panel or menus) */
@@ -17062,6 +17089,7 @@ async function boot() {
     soles: id => { const v = views.get(id); if (!v || !v.person) return null; v.group.updateMatrixWorld(true); return v.person.soles.map(s => s.getWorldPosition(new THREE.Vector3()).toArray()); },
     /* Draw walk path without the clicks: from where the item is at the playhead through pts ([x, z] on the floor), as Done does */
     line: { open: editLine, close: lineClose, start: startLine, on: lineOn, info: lineInfo, sel: n => { if (n !== undefined) { lineSel = n; requestRender(); } return lineSel; }, add: addStopAt, addEnd: addEndStop, way: setWay, row: () => ({ shown: rowShown, drawn: rowEls.drawn || 0, fresh: rowPics.list.map((p, i) => rowPics.made === editRev + '|' + plateKey && p.key === rowPics.keys[i]) }), del: deleteStop, wait: setWait, speed: setSpeed, even: evenSpeed, tab: () => pacedTab(state.camera.keys), drawing: () => (pathMode && pathMode.cam ? pathMode.pts.length : null), finish: finishLine, length: setDuration, lift: () => { const v = liftPick.getWorldPosition(new THREE.Vector3()); return { on: liftGrp.visible, at: v.toArray() }; } },
+    pathLine: () => { const q = camPath.line.geometry.attributes.position; return { t: (camPath.ts || []).slice(), p: Array.from({ length: q ? q.count : 0 }, (_, i) => [q.getX(i), q.getY(i), q.getZ(i)]) }; }, feelPlan: withFeel,
     drawPath: (id, pts, fit = false, mode) => { const o = getObj(id); if (mode === 'new') setTime(0); const c = evalObj(o, T).p, was = pathFit; pathMode = { id, pts: [[c[0], c[2]]].concat(pts), y: c[1], cursor: null, mode: o.type === 'person' ? mode : undefined }; pathFit = fit; try { finishPath(); } finally { pathFit = was; } },
     evalLocal: (id, t) => evalLocal(getObj(id), t),
     walkToMark: (id, markId, arrive) => walkToMark(getObj(id), markId, arrive),

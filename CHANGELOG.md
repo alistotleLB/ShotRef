@@ -4,6 +4,17 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The camera's path: smaller faults (2026-12-26)
+- Drawing a path waits while you look through the camera, with Go on drawing to carry on. Nothing is placed or replaced there.
+- The path's line stops at a cut and goes on after it, instead of crossing over.
+- Move with them takes the whole path along and no longer adds a stop.
+- Pointing at a Motion feel shows the same move that picking it gives.
+- Add a stop says so when something stands in the way on every side, instead of going into it.
+- The lens no longer overshoots between stops, and two stops looking opposite ways turn smoothly.
+- Natural motion no longer jolts after a cut. Older projects with cuts and Natural motion play a little calmer there.
+- A stop stays its own when it is deleted while being dragged, and undo keeps the same stop picked. Picking a stop stops the playback.
+- A stop's picture is taken at the very frame the playhead goes to. A damaged file with an absurd camera position opens.
+
 ### The camera's path: wrong results put right (2026-12-26)
 - Delete takes the stop you clicked last, whether you clicked it on the line, in the row or on the timeline.
 - A cut inside the shot stays a cut at another frame rate, at another length and when a stop beside it is deleted. A stop can now also be added right beside one.
