@@ -261,9 +261,9 @@ export function createEngine(host) {
     if (follow === true && !will) bad('follow needs a subject: give look_at too.');
     if (follow === true && m) bad('The camera is mounted on ' + m.name + ' and rides along with it already: follow is for a free camera.');
     if (subj !== undefined || follow != null) R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
-    const plan = R.planMove(preset, amt);
+    const plan = R.planMove(preset, amt, subj !== undefined); /* (look_at given, null too: no person picked for it) */
     if (!plan) bad('That preset makes no move.');
-    c.keys = plan.keys; c.base = plan.base; c.move = plan.move;
+    c.keys = plan.keys; c.base = plan.base; c.move = plan.move; if (plan.look !== undefined) c.lookAtId = plan.look;
     /* a move that travels takes the lens off its mount spot: at the commit settleSpot makes it ride along from there (only pans, tilts and zooms stay on) */
     const leaves = m && c.mountSpot && plan.keys.some(k => Math.hypot(k.p[0] - plan.keys[0].p[0], k.p[1] - plan.keys[0].p[1], k.p[2] - plan.keys[0].p[2]) > 0.05);
     if (feel) c.feel = feel;

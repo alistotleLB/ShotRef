@@ -4,6 +4,16 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The camera's path: easier to use (2026-12-26)
+- Edit path comes first wherever the camera has a move; starting over is called Draw a new path.
+- Seconds you set for a part of the path stay when you add, move or delete stops, change a wait or make the shot longer. The other parts give up the time. If they no longer fit, a message says so.
+- Edit path brings the whole path into view when a part of it is hidden or its stops sit on each other, and Fit path does it whenever you like.
+- A stop's card has minus and plus for its height, also in Top view.
+- The speed menu has Very slow. Same speed looks like a button. The minus and plus buttons say what they do.
+- An orbit goes round the person in the middle of the picture, names them and keeps them in frame.
+- The camera's move is counted in stops everywhere, not in keys.
+- Templates in the box also has Empty stage. The empty stage's hint points at the folded panel's plus. A full shot with the feet cut off is called a medium full shot. The first-run tour no longer darkens the picture while the shot plays.
+
 ### The camera's path: smaller faults (2026-12-26)
 - Drawing a path waits while you look through the camera, with Go on drawing to carry on. Nothing is placed or replaced there.
 - The path's line stops at a cut and goes on after it, instead of crossing over.

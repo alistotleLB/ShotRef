@@ -20,6 +20,7 @@
  * canKey(e): true when an app key must reach the app (Esc while there is something to cancel).
  * paused(): true while something else owns the screen (an open dialog): the tour hides, ignores every key and does not measure or advance;
  *   it shows again, re-measured, on the same stop when paused() turns false.
+ * clear(): true while the whole picture matters (the shot plays): nothing is darkened then.
  * tourTick() runs from main.js frame() while a tour is active: it re-measures and evaluates waitFor. */
 
 const PAD = 6;       /* gap between the target and the corners */
@@ -42,12 +43,12 @@ function el(tag, cls, attrs, text) {
 
 const tourActive = () => !!cur;
 
-function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, paused = null, light = false }) {
+function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, paused = null, clear = null, light = false }) {
   if (!stops || !stops.length) return null;
   if (cur) cur.end('external');
   const prevFocus = document.activeElement;
   const root = el('div', null, { id: 'tour' });
-  const dim = el('div', 'tour-dim');
+  const dim = el('div', 'tour-dim'); let wasLit = false;
   const corners = el('div', 'tour-corners');
   /* each corner is a small L with round caps, like the logo's frame corners */
   const NS = 'http://www.w3.org/2000/svg';
@@ -213,6 +214,7 @@ function runTour({ stops, ui, interactive = false, onEnd = null, canKey = null, 
     const p = isPaused();
     if (p !== wasPaused) { wasPaused = p; root.style.visibility = p ? 'hidden' : ''; if (!p) lastKey = ''; } /* hidden: no hit areas either */
     if (p) return;
+    const lit = !!(clear && clear()); if (lit !== wasLit) { wasLit = lit; root.classList.toggle('lit', lit); }
     const s = stopOf();
     if (s.keep && !done) { let kept = true; try { kept = s.keep() !== false; } catch (e) { kept = true; } if (!kept && s.before) { try { s.before(); } catch (e) { console.error('tour: before() failed for stop "' + (s.id || i) + '"', e); } } }
     measure(false);

@@ -76,9 +76,9 @@ Press `C` for camera view.
 **Make the move.** There are four ways, pick any:
 
 1. **Set start, then Set end.** Frame the first moment and press **Set start**. Frame the last and press **Set end**. ShotRef moves the camera between them.
-2. **One-click moves.** Dolly in, Dolly out, Orbit left and right, Truck left and right, Crane up and down, Pan, Tilt, Zoom in, Dolly zoom, Arc and push, Drone rise, Reveal. **Strength** makes the move bigger or smaller.
+2. **One-click moves.** Dolly in, Dolly out, Orbit left and right, Truck left and right, Crane up and down, Pan, Tilt, Zoom in, Dolly zoom, Arc and push, Drone rise, Reveal. An orbit goes round the person in the middle of the picture and keeps them in frame. **Strength** makes the move bigger or smaller.
 3. **Record a move.** Press **Record** and fly the camera live. ShotRef keeps what you did.
-4. **Draw path.** In the editor or top view, press **Draw path**. Click the floor to place stops, then **Finish path**; or hold the mouse and draw the whole line in one go. **Look at** says what the camera faces.
+4. **Draw path.** In the editor or top view, press **Draw path**. Click the floor to place stops, then **Finish path**; or hold the mouse and draw the whole line in one go. **Look at** says what the camera faces. Once the camera has a move, **Edit path** changes it and **Draw a new path** starts over.
 
 **Clear move** removes the camera's move and keeps it where it is now.
 
@@ -86,11 +86,12 @@ Press **Play the move** or `Space` to watch it. A path starts at the green stop 
 
 **Shape and time the path.** Click the path in the editor or top view, or press **Edit path**.
 - **Bend it:** drag a stop, or pull the line anywhere. A new stop appears where you pull.
-- **Height, aim and wait:** click a stop. Pull its arrow to raise the camera there, drag the small dot to aim it, and press **+** beside **Wait here** to hold the camera.
-- **Speed:** point at the line, click the word on it and pick **Slow**, **Normal** or **Fast**. The colour of the line shows the speed: blue is slow, yellow is fast. **Same speed** makes it even again.
+- **Height, aim and wait:** click a stop. Pull its arrow to raise the camera there, drag the small dot to aim it, and press **+** beside **Wait here** to hold the camera. **Height** on the card does the same as the arrow, also in the top view.
+- **Speed:** point at the line, click the word on it and pick **Very slow**, **Slow**, **Normal** or **Fast**. The colour of the line shows the speed: blue is slow, yellow is fast. **Same speed** makes it even again.
 - **See every stop:** press **Stops** for a row of pictures under the view, one for each stop. Click a picture to go to that stop. Set its **Wait** and the speed to the next stop right there. Under each arrow stand the seconds the camera takes to the next stop, with **−** and **+**. **Add a stop** makes the path go on past its last stop; the shot stays as long as it was.
 - **Bullet time:** put one stop just before the person and one just after, press **Stops**, and give the stretch between those two 3 or 4 seconds. The camera races up, creeps past and races off. Only the camera slows down: people who move keep their speed.
-- The shot keeps its length: when one part gets slower or waits, the rest gets a little faster.
+- **Lost sight of it?** **Fit path** brings the whole path into view.
+- The shot keeps its length: when one part gets slower or waits, the rest gets a little faster. Seconds you set yourself stay as they are; the other parts make up the time. If there is no room left for them, ShotRef tells you, and a longer shot brings them back.
 - Press **Done** when you are finished.
 
 While the shot plays, the editor view follows the camera so it stays in sight (it backs away, catches up and rises over walls). The mouse wheel zooms towards whatever is under the pointer.

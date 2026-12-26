@@ -92,6 +92,7 @@ function cleanCamera(c, defaults, ids) {
       const o = { ...k, p: place(k.p, base.p), tg: place(k.tg, base.tg), f: lens(k.f, base.f), roll: num(k.roll, base.roll) };
       if (k.fd !== undefined && !(num(k.fd, 0) > 0)) delete o.fd;
       if ('sp' in o) { if (num(k.sp, 0) > 0) o.sp = Math.min(1000, Math.max(0.001, k.sp)); else delete o.sp; } /* the speed after this stop (campath.js); any key with one makes it a paced path */
+      if ('sec' in o && !(o.sp && num(k.sec, 0) > 0 && k.sec <= 1000)) delete o.sec; /* the seconds set for the way after this stop */
       for (const f of ['ah', 'cut', 'on']) if (f in o && k[f] !== true) delete o[f]; /* ah: looks straight ahead; cut: the picture cuts to this key; on: a lens change on the way, not a stop */
       return o;
     }),
