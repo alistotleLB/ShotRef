@@ -196,7 +196,7 @@ export function poseAt(tab, t) {
    then has `way`: { id, d: [[u, 6 numbers], ...] }, how far the camera (3) and its aim (3) are off the plain line, u of the way there in time (0 to 1; three
    more numbers where the lens, roll and focus are off too), and the stop it leads to has `wayIn`: the same id. So it goes along when either stop is moved or
    gets another time, and counts for nothing once another stop comes between them or one of the two goes. Older builds leave it alone and draw the plain line */
-const wayKeys = new WeakMap(), WAY_OFF = [...Array(6).fill(2e-3), 0.02, 0.02, 0.01], WAY_ROWS = 400;
+const wayKeys = new WeakMap(), WAY_OFF = [...Array(6).fill(2e-3), 0.02, 0.02, 0.01], WAY_ROWS = 1200;
 const wayFor = d => { let k = wayKeys.get(d); if (!k) wayKeys.set(d, k = d.map(([t, ...v]) => ({ t, v }))); return k; };
 /* the key a way leads to from key i, or -1 */
 export function wayEnd(keys, i) { if (!keys[i].way) return -1; let j = i + 1; while (j < keys.length && keys[j].on) j++; return j < keys.length && keys[j].wayIn === keys[i].way.id ? j : -1; }
@@ -218,7 +218,7 @@ export function thinWay(rows) {
     for (;;) {
       const ks = at.map(i => ({ t: all[i][0], v: V[i] })), more = [];
       for (let n = 0; n < at.length - 1; n++) { let w = 1, x = -1; for (let i = at[n] + 1; i < at[n + 1]; i++) { const e = past(sampleField(ks.slice(Math.max(0, n - 1), n + 3), all[i][0], 'v', 'natural'), V[i], lim); if (e > w) { w = e; x = i; } } if (x >= 0) more.push(x); }
-      if (!more.length) return at.map(i => [Math.round(all[i][0] * 1e5) / 1e5, ...V[i].map(r4)]);
+      if (!more.length) return at.map(i => [Math.round(all[i][0] * 1e7) / 1e7, ...V[i].map(r4)]);
       at = [...at, ...more].sort((a, b) => a - b); if (at.length > WAY_ROWS) break;
     }
   }
@@ -226,7 +226,7 @@ export function thinWay(rows) {
 /* takes out what belongs to no way any more, and brings a way that lost its neighbour back onto the stop it now begins or ends at */
 export function tidyWays(keys) {
   if (!keys.some(k => k.way || 'wayIn' in k)) return; const st = stopsOf(keys), of = st.map(s => ({ ...s, to: wayEnd(keys, s.i1) }));
-  of.forEach((s, n) => { const into = n > 0 && of[n - 1].to >= 0; for (let i = s.i0; i <= s.i1; i++) { if (s.to < 0) delete keys[i].way; if (!into) delete keys[i].wayIn; } });
+  of.forEach((s, n) => { const into = n > 0 && of[n - 1].to >= 0; for (let i = s.i0; i <= s.i1; i++) { if (s.to < 0) delete keys[i].way; else if (!keys[i].way || keys[i].way.id !== keys[s.i1].way.id) keys[i].way = clone(keys[s.i1].way); if (!into) delete keys[i].wayIn; } });
   of.forEach((s, n) => {
     if (s.to < 0) return; const d = keys[s.i1].way.d, a = d[0].slice(1), b = d[d.length - 1].slice(1), far = v => v.some(x => Math.abs(x) > 1e-3), e = of[n + 1], loose = [s.i1 > s.i0 || !(n > 0 && of[n - 1].to >= 0) ? a : a.map(() => 0), e.i1 > e.i0 || e.to < 0 ? b : b.map(() => 0)];
     if (!far(loose[0]) && !far(loose[1])) return; const way = { id: keys[s.i1].way.id, d: d.map(([u, ...v]) => [u, ...v.map((x, i) => r4(x - loose[0][i] * (1 - u) - loose[1][i] * u))]) }; for (let i = s.i0; i <= s.i1; i++) keys[i].way = clone(way);
@@ -264,7 +264,7 @@ export function takeOut(list, j) {
   if (a && j < list.length - 1) { const c = a.L + b.L > 0 ? a.L / (a.L + b.L) : 0.5; a.dur += b.dur; a.marks = [...(a.marks || []).map(m => ({ ...m, w: m.w * c })), ...(b.marks || []).map(m => ({ ...m, w: c + m.w * (1 - c) }))]; a.L += b.L; } else if (a) a.marks = [];
   list.splice(j, 1); const c = list[j];
   if (a && c && same(a.k, c.k)) { /* there and back to the very same place: one stop now, and the camera waits there as long as the way took */
-    a.wait = (a.wait || 0) + (a.dur || 0) + (c.wait || 0); a.sp = c.sp; a.dur = c.dur; a.L = c.L; a.marks = c.marks; if (c.k.sec) a.k.sec = c.k.sec; else delete a.k.sec; list.splice(j, 1);
+    a.wait = (a.wait || 0) + (a.dur || 0) + (c.wait || 0); a.sp = c.sp; a.dur = c.dur; a.L = c.L; a.marks = c.marks; for (const f of ['sec', 'way']) if (c.k[f]) a.k[f] = c.k[f]; else delete a.k[f]; list.splice(j, 1);
   }
   return list;
 }
