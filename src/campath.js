@@ -204,7 +204,11 @@ export function wayEnd(keys, i) { if (!keys[i].way) return -1; let j = i + 1; wh
    its whole length) */
 export function alongWay(keys, r, t, u = t, real = x => x) {
   if (!keys.some(k => k.way)) return r; let i = -1; for (let n = 0; n < keys.length && keys[n].t <= u + 1e-9; n++) if (!keys[n].on) i = n;
-  const j = i < 0 ? -1 : wayEnd(keys, i); if (j < 0) return r; const a = real(keys[i].t), v = sampleField(wayFor(keys[i].way.d), (t - a) / (real(keys[j].t) - a), 'v', 'natural');
+  const j = i < 0 ? -1 : wayEnd(keys, i); if (j < 0) return r; const a = real(keys[i].t), z = real(keys[j].t), off = x => sampleField(wayFor(keys[i].way.d), x, 'v', 'natural'), w = (t - a) / (z - a), v = off(w);
+  if (v.length > 6 && j > i + 1) { /* a lens mark says the lens the picture has: the way adds nothing there, and less and less towards it */
+    let lo = 0, hi = 1, A = null, B = null; for (let n = i + 1; n < j; n++) { const x = (real(keys[n].t) - a) / (z - a); if (x <= w) { lo = x; A = x; } else { hi = B = x; break; } }
+    if (A !== null || B !== null) { const p = A === null ? null : off(A), q = B === null ? null : off(B), c = hi > lo ? (w - lo) / (hi - lo) : 0; for (let m = 6; m < 9; m++) v[m] -= (p ? p[m] * (1 - c) : 0) + (q ? q[m] * c : 0); }
+  }
   const q = { ...r, p: r.p.map((x, n) => x + v[n]), tg: r.tg.map((x, n) => x + v[3 + n]) }; if (v.length > 6) { q.f = Math.max(1, r.f + v[6]); q.roll = r.roll + v[7]; q.fd = Math.max(0.05, r.fd + v[8]); } else if (!keys.every(k => typeof k.fd === 'number')) q.fd = len(sub(q.p, q.tg));
   return q;
 }
@@ -212,13 +216,9 @@ export function alongWay(keys, r, t, u = t, real = x => x) {
 export const wayOff = (d, u) => { const v = sampleField(wayFor(d), u, 'v', 'natural'); return v.length > 6 ? v : [...v, 0, 0, 0]; };
 /* the key the way that key i stands on starts at (i: a mark between two stops), or -1 */
 export function wayFrom(keys, i) { let a = i; while (a >= 0 && keys[a].on) a--; return a >= 0 && a < i && wayEnd(keys, a) > i ? a : -1; }
-/* lens mark k on a way of its own says the lens, roll and focus the picture has there: the way adds nothing to them at the mark, and less and less towards it from
-   the marks or stops beside it */
-export function trueMark(keys, k) {
-  const n = keys.indexOf(k), a = wayFrom(keys, n); if (a < 0) return; const { id, d } = keys[a].way, b = wayEnd(keys, a), at = x => (x.t - keys[a].t) / (keys[b].t - keys[a].t), u = at(k), lo = at(keys[n - 1]), hi = at(keys[n + 1]), off = wayOff(d, u).slice(6);
-  if (off.every(x => Math.abs(x) < 1e-3)) return; const m = Math.min(2400, Math.max(48, d.length * 6)), us = [...new Set([...d.map(r => r[0]), ...Array.from({ length: m + 1 }, (_, i) => i / m), u, lo, hi])].sort((x, y) => x - y);
-  const rows = us.map(x => { const h = x <= lo || x >= hi ? 0 : x <= u ? (x - lo) / (u - lo) : (hi - x) / (hi - u); return [x, ...wayOff(d, x).map((v, i) => (i < 6 ? v : v - off[i - 6] * h))]; }), to = thinWay(rows) || [rows[0], rows[rows.length - 1]].map(r => r.slice(0, 7).map(r4));
-  for (const q of keys) if (q.way && q.way.id === id) q.way = { id, d: clone(to) };
+/* two stops with a way of its own between them stay two, also where they have become the very same pose (a lens set, another subject): a fifth of a millimetre */
+export function apart(keys) {
+  keys.forEach((k, i) => { const j = wayEnd(keys, i); if (j < 0 || !same(k, keys[j])) return; const v = clone(keys[j]); for (let m = j; m < keys.length && (m === j || (!keys[m].wayIn || keys[m].wayIn === v.wayIn)) && same(keys[m], v); m++) keys[m].p[0] = r4(keys[m].p[0] + 2e-4); });
 }
 /* rows [u, 9 numbers] at many moments -> the few a smooth curve needs to be within WAY_OFF of all of them; null: the plain line is as good */
 export function thinWay(rows) {
@@ -237,7 +237,7 @@ export function thinWay(rows) {
 }
 /* takes out what belongs to no way any more, and brings a way that lost its neighbour back onto the stop it now begins or ends at */
 export function tidyWays(keys) {
-  if (!keys.some(k => k.way || 'wayIn' in k)) return; const st = stopsOf(keys), of = st.map(s => ({ ...s, to: wayEnd(keys, s.i1) }));
+  if (!keys.some(k => k.way || 'wayIn' in k)) return; apart(keys); const st = stopsOf(keys), of = st.map(s => ({ ...s, to: wayEnd(keys, s.i1) }));
   of.forEach((s, n) => { const into = n > 0 && of[n - 1].to >= 0; for (let i = s.i0; i <= s.i1; i++) { if (s.to < 0) delete keys[i].way; else if (!keys[i].way || keys[i].way.id !== keys[s.i1].way.id) keys[i].way = clone(keys[s.i1].way); if (!into) delete keys[i].wayIn; } });
   of.forEach((s, n) => {
     if (s.to < 0) return; const d = keys[s.i1].way.d, a = d[0].slice(1), b = d[d.length - 1].slice(1), far = v => v.some(x => Math.abs(x) > 1e-3), e = of[n + 1], loose = [s.i1 > s.i0 || !(n > 0 && of[n - 1].to >= 0) ? a : a.map(() => 0), e.i1 > e.i0 || e.to < 0 ? b : b.map(() => 0)];
