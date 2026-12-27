@@ -4,6 +4,10 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The camera's path: cuts and deleted people (2026-12-27)
+- Dragging a yellow marker right at a cut moves the cut. It stays a cut.
+- When the person or vehicle the camera travels with is deleted, the camera keeps its way and its aim between the stops too, not only at them.
+
 ### The row of stops along time, and the wait bar (2026-12-26)
 - Stops shows the whole shot at once: a picture of every stop, and under them a strip where each part is as wide as it is long, in the colour of its speed, with its seconds. Waits are grey parts. Nothing scrolls.
 - Seconds between two stops, waits and heights can be typed. One line under the strip changes the picked stop, in Top view too. A click on a part of the strip goes to its number.

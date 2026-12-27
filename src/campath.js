@@ -191,6 +191,49 @@ export function poseAt(tab, t) {
   r.fd = glass.every(k => typeof k.fd === 'number') ? Math.max(0.05, at('fd')[0]) : len(sub(r.p, r.tg));
   return r;
 }
+/* ---- a way of its own ----
+   The camera travelled with somebody who was deleted: their run is still in the way between two stops, though nobody is there to give it. The stop before it
+   then has `way`: { id, d: [[u, 6 numbers], ...] }, how far the camera (3) and its aim (3) are off the plain line, u of the way there in time (0 to 1; three
+   more numbers where the lens, roll and focus are off too), and the stop it leads to has `wayIn`: the same id. So it goes along when either stop is moved or
+   gets another time, and counts for nothing once another stop comes between them or one of the two goes. Older builds leave it alone and draw the plain line */
+const wayKeys = new WeakMap(), WAY_OFF = [...Array(6).fill(2e-3), 0.02, 0.02, 0.01], WAY_ROWS = 400;
+const wayFor = d => { let k = wayKeys.get(d); if (!k) wayKeys.set(d, k = d.map(([t, ...v]) => ({ t, v }))); return k; };
+/* the key a way leads to from key i, or -1 */
+export function wayEnd(keys, i) { if (!keys[i].way) return -1; let j = i + 1; while (j < keys.length && keys[j].on) j++; return j < keys.length && keys[j].wayIn === keys[i].way.id ? j : -1; }
+/* pose r of the plain line at time t, moved to where the camera's own way goes. u: t as the keys count it, real: the other way round (an older move eases over
+   its whole length) */
+export function alongWay(keys, r, t, u = t, real = x => x) {
+  if (!keys.some(k => k.way)) return r; let i = -1; for (let n = 0; n < keys.length && keys[n].t <= u + 1e-9; n++) if (!keys[n].on) i = n;
+  const j = i < 0 ? -1 : wayEnd(keys, i); if (j < 0) return r; const a = real(keys[i].t), v = sampleField(wayFor(keys[i].way.d), (t - a) / (real(keys[j].t) - a), 'v', 'natural');
+  const q = { ...r, p: r.p.map((x, n) => x + v[n]), tg: r.tg.map((x, n) => x + v[3 + n]) }; if (v.length > 6) { q.f = Math.max(1, r.f + v[6]); q.roll = r.roll + v[7]; q.fd = Math.max(0.05, r.fd + v[8]); } else if (!keys.every(k => typeof k.fd === 'number')) q.fd = len(sub(q.p, q.tg));
+  return q;
+}
+/* rows [u, 9 numbers] at many moments -> the few a smooth curve needs to be within WAY_OFF of all of them; null: the plain line is as good */
+export function thinWay(rows) {
+  const past = (a, b, lim) => { let m = 0; for (let n = 0; n < b.length; n++) m = Math.max(m, Math.abs(a[n] - b[n]) / lim[n]); return m; }, zero = Array(9).fill(0);
+  if (rows.every(r => past(zero, r.slice(1), WAY_OFF) <= 1)) return null;
+  const all = rows.some(r => past(zero, [0, 0, 0, 0, 0, 0, ...r.slice(7)], WAY_OFF) > 1) ? rows : rows.map(r => r.slice(0, 7)), V = all.map(r => r.slice(1));
+  for (let by = 1; ; by *= 2) {
+    const lim = WAY_OFF.map(v => v * by); let at = [0, all.length - 1];
+    for (;;) {
+      const ks = at.map(i => ({ t: all[i][0], v: V[i] })), more = [];
+      for (let n = 0; n < at.length - 1; n++) { let w = 1, x = -1; for (let i = at[n] + 1; i < at[n + 1]; i++) { const e = past(sampleField(ks.slice(Math.max(0, n - 1), n + 3), all[i][0], 'v', 'natural'), V[i], lim); if (e > w) { w = e; x = i; } } if (x >= 0) more.push(x); }
+      if (!more.length) return at.map(i => [Math.round(all[i][0] * 1e5) / 1e5, ...V[i].map(r4)]);
+      at = [...at, ...more].sort((a, b) => a - b); if (at.length > WAY_ROWS) break;
+    }
+  }
+}
+/* takes out what belongs to no way any more, and brings a way that lost its neighbour back onto the stop it now begins or ends at */
+export function tidyWays(keys) {
+  if (!keys.some(k => k.way || 'wayIn' in k)) return; const st = stopsOf(keys), of = st.map(s => ({ ...s, to: wayEnd(keys, s.i1) }));
+  of.forEach((s, n) => { const into = n > 0 && of[n - 1].to >= 0; for (let i = s.i0; i <= s.i1; i++) { if (s.to < 0) delete keys[i].way; if (!into) delete keys[i].wayIn; } });
+  of.forEach((s, n) => {
+    if (s.to < 0) return; const d = keys[s.i1].way.d, a = d[0].slice(1), b = d[d.length - 1].slice(1), far = v => v.some(x => Math.abs(x) > 1e-3), e = of[n + 1], loose = [s.i1 > s.i0 || !(n > 0 && of[n - 1].to >= 0) ? a : a.map(() => 0), e.i1 > e.i0 || e.to < 0 ? b : b.map(() => 0)];
+    if (!far(loose[0]) && !far(loose[1])) return; const way = { id: keys[s.i1].way.id, d: d.map(([u, ...v]) => [u, ...v.map((x, i) => r4(x - loose[0][i] * (1 - u) - loose[1][i] * u))]) }; for (let i = s.i0; i <= s.i1; i++) keys[i].way = clone(way);
+  });
+}
+/* as a file has it: a damaged one goes */
+export const goodWay = w => !!w && typeof w === 'object' && Number.isInteger(w.id) && Array.isArray(w.d) && w.d.length > 1 && w.d.length <= 2 * WAY_ROWS && w.d.every((r, i) => Array.isArray(r) && (r.length === 7 || r.length === 10) && r.length === w.d[0].length && r.every(v => Number.isFinite(v) && Math.abs(v) < 1e6) && (!i || r[0] > w.d[i - 1][0])) && w.d[0][0] === 0 && w.d[w.d.length - 1][0] === 1;
 /* metres a second at time t */
 export function speedAt(tab, t) {
   const h = 1e-3, at = x => { const w = whereAt(tab, x); let s = 0; for (let j = 0; j < w.j; j++) s += tab.segs[j].L; return s + w.d; };

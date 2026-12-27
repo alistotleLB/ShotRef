@@ -13,6 +13,7 @@ import { cleanGround, cleanWeather, cleanWind, driftOfWind } from './weather.js'
 import { NATURAL_MAX } from './motion.js';
 import { normalizeKitList } from './kits.js';
 import { cleanReal, cleanOwn } from './look.js';
+import { goodWay } from './campath.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
@@ -94,6 +95,7 @@ function cleanCamera(c, defaults, ids) {
       if (k.fd !== undefined && !(num(k.fd, 0) > 0)) delete o.fd;
       if ('sp' in o) { if (num(k.sp, 0) > 0) o.sp = Math.min(1000, Math.max(0.001, k.sp)); else delete o.sp; } /* the speed after this stop (campath.js); any key with one makes it a paced path */
       if ('sec' in o && !(o.sp && num(k.sec, 0) > 0 && k.sec <= 1000)) delete o.sec; /* the seconds set for the way after this stop */
+      if ('way' in o && !goodWay(k.way)) delete o.way; if ('wayIn' in o && !Number.isInteger(k.wayIn)) delete o.wayIn; /* the camera's own way to the next stop (campath.js) */
       for (const f of ['ah', 'cut', 'on']) if (f in o && k[f] !== true) delete o[f]; /* ah: looks straight ahead; cut: the picture cuts to this key; on: a lens change on the way, not a stop */
       return o;
     })),
