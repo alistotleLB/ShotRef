@@ -4281,18 +4281,22 @@ function putCamKey(t, cur, only) {
   if (CP.isPaced(keys)) {
     const st = CP.stopsOf(keys), j = CP.stopAt(st, t, fps); if (j >= 0) { into(st[j].i0, st[j].i1); return; }
     /* only the lens, roll or focus, on the way between two stops: a mark, so the line, the aim and the speeds stay as they are. A mark that is moved, or keyed (K), becomes a stop */
-    const lens = () => { const ks = camSections(keys).map(s => keys.slice(s.i0, s.i1 + 1)).find(x => t >= x[0].t - 1e-6 && t <= x[x.length - 1].t + 1e-6), a = ks && ks.some(k => k.way) && CP.poseAt(pacedTab(ks), t), b = a && camAlong(ks, a, t); if (b) for (const f of ['f', 'roll', 'fd']) if (typeof cur[f] === 'number') cur[f] = r4(cur[f] - (b[f] - a[f])); }; /* (a way of its own may be off the plain lens there: the picture gets what was asked) */
+    const all = (k, fs) => { for (const f of fs) if (cur[f] !== undefined) k[f] = clone(cur[f]); }; /* (on a way of its own a mark says the lens the picture has, trueMark; its place is the plain line's, so a stop made of it gets the camera's) */
     const i = keyIndexAt(keys, t), mark = !!(only && only.length) && only.every(f => f === 'f' || f === 'roll' || f === 'fd');
-    if (i >= 0 && keys[i].on) { const k = keys[i], sides = camFirsts(keys); const old = !mark && keys.some(q => q.way) && clone(keys); if (mark) lens(); else delete k.on; into(i, i); keepCuts(keys, sides); if (!mark) splitSecs(keys, k); if (old) splitWays(old, k); return; }
-    const w = mark && lineInfo().ways[lineWayAt(t)]; if (w && lineInfo().secs[w.sec].paced) { const sides = camFirsts(keys); lens(); setKey(keys, t, { ...clone(cur), sp: keys[lineInfo().stops[w.a].i1].sp || 1, on: true }); keepCuts(keys, sides); return; }
+    if (i >= 0 && keys[i].on) { const k = keys[i], sides = camFirsts(keys); const old = !mark && keys.some(q => q.way) && clone(keys); const on = CP.wayFrom(keys, i) >= 0; if (!mark) delete k.on; if (on) all(k, mark ? ['f', 'roll', 'fd'] : ['p', 'tg', 'f', 'roll', 'fd']); into(i, i); if (mark) CP.trueMark(keys, k); keepCuts(keys, sides); if (!mark) splitSecs(keys, k); if (old) splitWays(old, k); return; }
+    const w = mark && lineInfo().ways[lineWayAt(t)]; if (w && lineInfo().secs[w.sec].paced) { const sides = camFirsts(keys); setKey(keys, t, { ...clone(cur), sp: keys[lineInfo().stops[w.a].i1].sp || 1, on: true }); keepCuts(keys, sides); CP.trueMark(keys, keys[keyIndexAt(keys, t)]); return; }
   }
   let old = null;
-  if (keys.some(k => k.way) && keyIndexAt(keys, t) < 0) {
-    const s = camSections(keys).find(x => t > x.t0 && t < x.t1), ks = s && keys.slice(s.i0, s.i1 + 1);
-    if (ks && !CP.isPaced(ks)) { /* an older move is there at another time than its key's: the key goes where the camera then really comes by at t (the nearest frame), changed as asked */
-      const u = snapT(camTime(t, ks)), was = evalCamRaw(t), at = evalCamRaw(keyWhen(ks, u)), by = (a, b, c) => (Array.isArray(a) ? a.map((v, i) => r4(v + b[i] - c[i])) : r4(a + b - c)); if (u > ks[0].t + half && u < ks[ks.length - 1].t - half) { cur = { ...cur }; for (const f of ['p', 'tg', 'f', 'roll', 'fd']) if (cur[f] !== undefined) cur[f] = by(cur[f], at[f], was[f]); t = u; }
+  if (keys.some(k => k.way)) {
+    const s = camSections(keys).find(x => t > x.t0 && t < x.t1), ks = s && keys.slice(s.i0, s.i1 + 1), eased = !!ks && !CP.isPaced(ks); let shown = cur, at = t;
+    if (eased) { /* an older move is there at another time than its key's: the key goes where the camera then really comes by at t (the nearest frame), changed as asked */
+      at = clamp(snapT(camTime(t, ks)), ks[0].t, ks[ks.length - 1].t); const was = evalCamRaw(t), now = evalCamRaw(keyWhen(ks, at)), by = (a, b, c) => (Array.isArray(a) ? a.map((v, i) => r4(v + b[i] - c[i])) : r4(a + b - c));
+      shown = { ...cur }; for (const f of ['p', 'tg', 'f', 'roll', 'fd']) if (cur[f] !== undefined) shown[f] = by(cur[f], now[f], was[f]);
     }
-    if (keyIndexAt(keys, t) < 0) old = clone(keys); /* (a stop that is there already takes its ways along) */
+    if (ks && keyIndexAt(keys, at) < 0) { /* right beside a stop there is no room for another one (two keys side by side are a cut): it is that stop */
+      const near = CP.stopsOf(ks).map(q => ({ q, d: Math.min(Math.abs(q.t0 - at), Math.abs(q.t1 - at)) })).filter(x => x.d < (eased ? 2 : CP.MIN_FRAMES) / fps - 1e-6 && !(at > x.q.t0 && at < x.q.t1)).sort((a, b) => a.d - b.d)[0]; if (near) { into(s.i0 + near.q.i0, s.i0 + near.q.i1); return; }
+    }
+    t = at; cur = shown; if (keyIndexAt(keys, t) < 0) old = clone(keys); /* (a stop that is there already takes its ways along) */
   }
   const firsts = camFirsts(keys); setKey(keys, t, cur); keepCuts(keys, firsts); const k = keys[keyIndexAt(keys, t)]; splitSecs(keys, k); if (old) splitWays(old, k);
 }
@@ -4355,13 +4359,13 @@ function bakeWay(P, a, b, want, off) {
   const [e0, e1] = off.map((v, i) => (v === true ? rows[i * N].slice(1) : v || Array(9).fill(0))); for (const r of rows) for (let m = 0; m < 9; m++) r[m + 1] -= e0[m] * (1 - r[0]) + e1[m] * r[0];
   return { rows, put: (id, d) => { for (let i = a.i0; i <= a.i1; i++) P.ks[i].way = { id, d: clone(d) }; for (let i = b.i0; i <= b.i1; i++) P.ks[i].wayIn = id; } };
 }
-/* the speeds read from the times, until reading them again changes nothing (saving the change reads them once more) */
-const restSpeeds = c => { const say = () => JSON.stringify(c.keys.map(k => [k.t, k.sp])), z = Math.max(lastT(), c.keys[c.keys.length - 1].t); for (let n = 0, was = ''; n < 8 && was !== say(); n++) { was = say(); settleCam(c, z); } };
+/* the speeds read from the times, until reading them again changes nothing (saving the change reads them once more). held: the stretches whose set seconds stay (wayHeld) */
+const restSpeeds = (c, held) => { const say = () => JSON.stringify(c.keys.map(k => [k.t, k.sp])), z = Math.max(lastT(), c.keys[c.keys.length - 1].t); for (let n = 0, was = ''; n < 8 && was !== say(); n++) { was = say(); if (held) heldWays.set(c, held); settleCam(c, z); } if (held) heldWays.set(c, held); };
 const lastWay = keys => keys.reduce((m, k) => Math.max(m, k.way ? k.way.id : 0, k.wayIn || 0), 0);
 /* k was put as a stop on a way of its own (was: the keys before that): both halves of it go as it went, through the stop as it is now, and so do the ways
    beside it, whose plain lines run a little differently now */
 function splitWays(was, k) {
-  const c = state.camera, keys = c.keys, all = []; keepTimes(c); restSpeeds(c); editRev++; /* (the speeds first: the plain line is measured with them) */
+  const c = state.camera, keys = c.keys, all = []; keepTimes(c); editRev++; restSpeeds(c, wayHeld()); editRev++; /* (the speeds first: the plain line is measured with them) */
   const parts = camSections(keys).map(s => bakePart(keys, s)), olds = camSections(was).map(s => ({ s, P: null })), want = rawOf(was); let id = lastWay(keys);
   const when = i => { const o = olds.find(x => i >= x.s.i0 && i <= x.s.i1); if (!o.P) o.P = bakePart(was, o.s); return o.P.real(was[i].t); };
   was.forEach((w, i) => {
@@ -4383,18 +4387,25 @@ const noteWays = c => { wayWas.set(c, c.keys.some(k => k.way) ? { feel: c.feel, 
 function wayPace(keys) {
   const out = new Map(); for (const s of camSections(keys)) {
     const ks = keys.slice(s.i0, s.i1 + 1), paced = CP.isPaced(ks), tab = paced && ks.some(k => k.way) ? pacedTab(ks) : null, real = u => (paced ? u : keyWhen(ks, u));
-    ks.forEach((k, i) => { const j = CP.wayEnd(ks, i); if (j < 0) return; const x = k.t, y = ks[j].t, a = real(x), b = real(y); out.set(k.way.id, u => (u <= 0 ? 0 : u >= 1 ? 1 : paced ? CP.wayPart(tab, a + (b - a) * u) : (camTime(a + (b - a) * u, ks) - x) / (y - x))); });
+    ks.forEach((k, i) => { const j = CP.wayEnd(ks, i); if (j < 0) return; const x = k.t, y = ks[j].t, a = real(x), b = real(y), n = tab ? tab.stops.findIndex(q => i <= q.i1) : 0; out.set(k.way.id, u => (u <= 0 ? 0 : u >= 1 ? 1 : paced ? CP.wayPart(tab, a + (b - a) * u, n) : (camTime(a + (b - a) * u, ks) - x) / (y - x))); });
   }
   return out;
 }
 function warpWays(c, old = wayWas.get(c)) {
   if (!old || !c.keys.some(k => k.way)) { noteWays(c); return false; }
-  const live = state.camera, set = state.settings, had = 'feel' in live, f0 = live.feel, fps = set.fps, rows = new Map(c.keys.filter(k => k.way).map(k => [k.way.id, k.way.d])), was = new Map(); let any = false;
-  live.feel = old.feel; set.fps = old.fps; try { for (const [id, at] of wayPace(old.keys)) if (rows.has(id)) was.set(id, rows.get(id).map(r => at(r[0]))); } finally { set.fps = fps; if (had) live.feel = f0; else delete live.feel; }
-  for (const [id, at] of wayPace(c.keys)) {
-    const w = was.get(id), d = rows.get(id); if (!w || d.every((r, i) => Math.abs(at(r[0]) - w[i]) < 1e-3)) continue; const out = [d[0]];
-    d.slice(1, -1).forEach((r, i) => { let lo = 0, hi = 1; for (let n = 0; n < 30; n++) { const m = (lo + hi) / 2; if (at(m) < w[i + 1]) lo = m; else hi = m; } const u = Math.round(hi * 1e7) / 1e7; if (u > out[out.length - 1][0] && u < 1) out.push([u, ...r.slice(1)]); }); out.push(d[d.length - 1]);
-    for (const k of c.keys) if (k.way && k.way.id === id) k.way = { id, d: clone(out) }; any = true;
+  const live = state.camera, set = state.settings, had = 'feel' in live, f0 = live.feel, fps = set.fps, ways = new Map(c.keys.filter(k => k.way).map(k => [k.way.id, k.way.d])), todo = []; let any = false;
+  const within = (feel, rate, fn) => { live.feel = feel; set.fps = rate; try { return fn(); } finally { set.fps = fps; if (had) live.feel = f0; else delete live.feel; } };
+  const find = (at, x) => { let lo = 0, hi = 1; for (let n = 0; n < 30; n++) { const m = (lo + hi) / 2; if (at(m) < x) lo = m; else hi = m; } return hi; }, few = n => Array.from({ length: n + 1 }, (_, i) => i / n);
+  const was = within(old.feel, old.fps, () => { const at = wayPace(old.keys), out = new Map(); for (const [id, d] of ways) if (at.has(id)) out.set(id, [...d.map(r => r[0]), ...few(8)].map(u => [u, at.get(id)(u)])); return out; }), span = new Map();
+  c.keys.forEach((k, i) => { const j = CP.wayEnd(c.keys, i); if (j >= 0) span.set(k.way.id, clamp(Math.ceil((c.keys[j].t - k.t) * fps * 2), 24, 2400)); });
+  within(c.feel, fps, () => { for (const [id, at] of wayPace(c.keys)) if (was.has(id) && was.get(id).some(([u, x]) => Math.abs(at(u) - x) >= 1e-3)) todo.push({ id, to: few(span.get(id)).map(u => [u, at(u)]) }); });
+  if (todo.length) { /* looked at evenly at the new pace and at the old one (between its rows too: the curve through them is another one at another pace) */
+    within(old.feel, old.fps, () => { const pace = wayPace(old.keys); for (const q of todo) { const at = pace.get(q.id); q.rows = q.to.map(([u, x]) => [u, u && u < 1 ? find(at, x) : u]); q.from = [...new Set([...ways.get(q.id).map(r => r[0]), ...few(span.get(q.id))])].map(u => [u, at(u)]); } });
+    within(c.feel, fps, () => { const pace = wayPace(c.keys); for (const q of todo) { const at = pace.get(q.id); for (const [u, x] of q.from) if (x > 0 && x < 1) q.rows.push([find(at, x), u]); } });
+    for (const { id, rows } of todo) {
+      const all = rows.sort((a, b) => a[0] - b[0] || a[1] - b[1]).filter((r, i, l) => !i || r[0] - l[i - 1][0] > 1e-6 || r[0] === 1).filter((r, i, l) => i === l.length - 1 || l[i + 1][0] > r[0]).map(([u, x]) => [u, ...CP.wayOff(ways.get(id), x)]);
+      const d = CP.thinWay(all) || [all[0], all[all.length - 1]].map(r => r.slice(0, 7).map(r4)); for (const k of c.keys) if (k.way && k.way.id === id) k.way = { id, d: clone(d) }; any = true;
+    }
   }
   noteWays(c); return any;
 }
@@ -4407,7 +4418,7 @@ function letGo(gone) {
   const see = (k, t) => ({ t, p: camToWorld(k.p, t), tg: subj ? trail(aimPoint(subj, t), t) : camToWorld(k.tg, t) }), at = keys.map((k, i) => see(k, when(i))), b = see(c.base, T); gone(); const left = !!subj && !subject();
   const there = t => { state.camera = old; try { const q = camSeen(raw(t), t); if (left) q.tg = trail(q.tg, t); return q; } finally { state.camera = c; } }, want = t => { const q = there(t); return { ...q, p: camToLocal(q.p, t), tg: mountObj() ? camToLocal(q.tg, t) : q.tg }; };
   const put = (k, w) => { if (rode) k.p = camToLocal(w.p, w.t).map(r4); k.tg = (mountObj() ? camToLocal(w.tg, w.t) : w.tg).map(r4); }; put(c.base, b); keys.forEach((k, i) => { put(k, at[i]); if (left) delete k.ah; delete k.way; delete k.wayIn; });
-  const one = (x, y) => CP.stopsOf([x, y]).length === 1, near = (a, b) => dist3(a.p, b.p) < 0.05 && dist3(a.tg, b.tg) < 0.2;
+  const one = (x, y) => CP.stopsOf([x, y]).length === 1, turn = (a, b) => { const u = a.tg.map((v, i) => v - a.p[i]), v = b.tg.map((x, i) => x - b.p[i]); return Math.acos(clamp((u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (Math.hypot(...u) * Math.hypot(...v) || 1), -1, 1)); }, near = (a, b) => dist3(a.p, b.p) < 0.05 && dist3(a.tg, b.tg) < 0.2 && turn(a, b) < 3 * D2R;
   for (const q of held) {
     for (let i = q.i0 + 1; i <= q.i1; i++) { /* a wait stays one: standing still sways a little. Not when it was carried off and back meanwhile */
       const x = keys[i - 1], y = keys[i], n = Math.min(1200, Math.ceil((at[i].t - at[i - 1].t) * state.settings.fps)); let still = near(x, y); for (let m = 1; still && m < n; m++) still = near(at[i - 1], there(at[i - 1].t + (at[i].t - at[i - 1].t) * m / n));
@@ -4417,7 +4428,7 @@ function letGo(gone) {
   }
   held.forEach((q, n) => { if (n && one(keys[held[n - 1].i1], keys[q.i0])) for (let i = q.i0; i <= q.i1; i++) keys[i].p[0] = r4(keys[i].p[0] + 2e-4); }); /* two stops that come to the same place stay two */
   if (keys.length > 1) {
-    keepCuts(keys, firsts); keepTimes(c); if (took.size) heldWays.set(c, took); restSpeeds(c); editRev++; let id = 0;
+    keepCuts(keys, firsts); keepTimes(c); restSpeeds(c, took); editRev++; let id = 0;
     for (const s of camSections(keys)) {
       const P = bakePart(keys, s), st = P.stops, made = st.slice(1).map((q, n) => bakeWay(P, st[n], q, want, [!n || st[n].i1 > st[n].i0, n === st.length - 2 || q.i1 > q.i0])), thin = made.map(x => x && CP.thinWay(x.rows));
       if (thin.some(Boolean)) made.forEach((x, n) => { if (x) x.put(++id, thin[n] || [x.rows[0], x.rows[x.rows.length - 1]].map(r => r.slice(0, 7).map(r4))); }); /* (all of them then: they meet at the stops) */
@@ -4448,7 +4459,7 @@ function stopSpot(t) {
     const ks = CP.retime(CP.lookAhead(list.map(clone)), s.t0, s.t1, lineOpts()), q = ks && CP.stopsOf(ks)[w.j + 1]; return q ? { w, at: q.t0, put: () => lineLay(s, list) } : no;
   }
   /* a move that eases over its whole length is there at another time than its key's: the key goes where the camera then plays through this very place */
-  const ks = keys.slice(s.i0, s.i0 + s.n), u = snapT(camTime(t, ks)); if (keys.some(k => Math.abs(k.t - u) < half)) return no;
+  const ks = keys.slice(s.i0, s.i0 + s.n), u = snapT(camTime(t, ks)); if (keys.some(k => Math.abs(k.t - u) < 3 * half)) return no; /* (a frame beside it would be a cut) */
   return { w, at: keyWhen(ks, u), put: () => { const firsts = camFirsts(keys); setKey(keys, u, clone(camAlong(ks, camSample(ks, u), keyWhen(ks, u)))); keepCuts(keys, firsts); editRev++; return true; } };
 }
 /* a stop on the line at time t, the camera as it is there. Its number; -1: no room; null: t is not on the way between two stops */
@@ -7647,13 +7658,17 @@ function keyDrag(d, id, k, laneEl) {
     const keys = isCam ? state.camera.keys : getObj(id).keys, cut = isCam && !k.on ? cutHold(k) : null, link = id !== 'camera' && k.in ? boardLink(getObj(id), k.t) : null; /* the walk's last key and getting in go together */
     const own = id !== 'camera' ? getObj(id) : null, was = own && clone(own), had = !!own && !!askClash(own);
     const live = () => { const o = isCam ? state.camera : getObj(id); return !!o && o.keys === keys; };
+    /* the tracks may be built again under the hand (the window's size): then the marker and its row are other ones */
+    let box = laneEl.getBoundingClientRect(); const dia = () => (d.isConnected ? d : [...$$('#tlRows .dia')].find(x => x._k === k)), timeAt = x => { const q = dia(), r = q && q.parentElement ? q.parentElement.getBoundingClientRect() : box; if (r.width > 0) box = r; return clamp((x - box.left) / box.width, 0, 1) * lastT(); };
+    const roads = isCam && k.on && keys.some(q => q.way) ? keys.filter(q => q.way).map(q => [q, clone(q.way)]) : null, lens = roads && (({ f, roll, fd }) => ({ f: r4(f), roll: r4(roll || 0), fd: r4(fd) }))(evalCamRaw(k.t)), onRoad = () => { for (const [q, w] of roads) q.way = clone(w); }; /* (a lens mark takes the lens it shows along a way of its own) */
     const mv = ev => {
       if (ev.pointerId !== e.pointerId || !live()) return; if (Math.abs(ev.clientX - sx) > 3) { if (own && own.locked) { if (!moved) toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; }
       if (!moved) return;
-      if (cut) { if (cut.to(timeFromX(ev.clientX, laneEl))) { const L = lastT(); for (const x of $$('#tlRows .dia')) if (cut.keys.includes(x._k)) x.style.left = (x._k.t / L * 100) + '%'; setTime(k.t, false); } return; }
-      let nt = snapT(timeFromX(ev.clientX, laneEl)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */
-      k.t = nt; d.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
+      if (cut) { if (cut.to(timeAt(ev.clientX))) { const L = lastT(); for (const x of $$('#tlRows .dia')) if (cut.keys.includes(x._k)) x.style.left = (x._k.t / L * 100) + '%'; setTime(k.t, false); } return; }
+      let nt = snapT(timeAt(ev.clientX)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */
+      k.t = nt; { const q = dia(); if (q) q.style.left = (nt / lastT() * 100) + '%'; } editRev++;
       const was = isCam ? keys.slice() : null; keys.sort((a, b) => a.t - b.t); if (was && was.some((q, i) => q !== keys[i])) turned = true;
+      if (roads) { Object.assign(k, lens); onRoad(); CP.trueMark(keys, k); editRev++; } setTime(nt, false);
     };
     const up = ev => { /* (on the window, like a wait bar's: the tracks may be built again under the hand, and a key pressed on the way ends the drag first, so its own edit is a step after it) */
       const key = ev.type === 'keydown'; if (key ? /^(Shift|Control|Alt|Meta)$/.test(ev.key) : ev.pointerId !== e.pointerId) return;
@@ -7663,7 +7678,7 @@ function keyDrag(d, id, k, laneEl) {
         if (link && !dragKept(own, link, k.t, was, had)) return;
         const dup = keys.filter(x => x !== k && Math.abs(x.t - k.t) < 0.5 / state.settings.fps);
         const rest = k.on ? keys.filter(q => q !== k) : [], part = k.on && camSections(rest).find(x => k.t >= x.t0 - 1e-6 && k.t <= x.t1 + 1e-6), side = part ? rest.slice(part.i0, part.i1 + 1) : [], st = CP.stopsOf(side), q = st[CP.stopAt(st, k.t, state.settings.fps)];
-        if (q) { for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) side[i][f] = k[f]; keys.splice(keys.indexOf(k), 1); } /* a mark let go on a stop, or while the camera waits there: the stop takes its lens */
+        if (q) { for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) side[i][f] = k[f]; keys.splice(keys.indexOf(k), 1); if (roads) onRoad(); } /* a mark let go on a stop, or while the camera waits there: the stop takes its lens */
         else for (const x of dup) keys.splice(keys.indexOf(x), 1);
         if (isCam) { editRev++; keepCuts(keys, firsts); if (turned) aimAhead(keys); heldWays.set(state.camera, held); keepTimes(state.camera); } /* the times are what was changed: the speeds follow them, whatever the order is now */
         changed(true, true); if (isCam && lineTool && !key) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
@@ -9416,11 +9431,12 @@ const resnapAll = (map, firsts = camFirsts(), within) => { resnapKeys(state.came
 /* after an fps change: the other shots' camera keys onto the new frames too, each within its own length (the current shot's are state.camera's) */
 const resnapOtherShots = (cuts, old) => (state.shots || []).forEach(s => {
   if (s.id === state.shotId || !s.camera) return; const n = Math.max(2, Math.round((s.duration || state.settings.duration) * state.settings.fps)) - 1;
-  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), (Math.max(2, Math.round((s.duration || state.settings.duration) * old)) - 1) / old); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); }
+  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), (Math.max(2, Math.round((s.duration || state.settings.duration) * old)) - 1) / old); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); } warpWays(s.camera);
 });
 /* another frame rate, in the state only. Where the cuts are is asked at the old rate: at the new one, two keys a frame apart are not a frame apart */
 function refps(n) {
   const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), end = lastT(), old = state.settings.fps;
+  for (const s of state.shots || []) if (s.id !== state.shotId && s.camera) noteWays(s.camera); if (!wayWas.has(state.camera)) noteWays(state.camera);
   state.settings.fps = n; resnapAll(t => t, own, end); resnapOtherShots(cuts, old); /* (what was in the shot stays in it: its last frame is earlier at a lower rate) */
 }
 
@@ -10639,7 +10655,7 @@ const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name
 function loadShot(s) {
   if (aiPreview && !aiAngleDraw) aiPreviewSet(null); /* a proposed angle belongs to the shot it was made for */
   if (aiAns && aiAns.agent.busy && !aiSwapped && s.id !== state.shotId && state.shotId === aiShotOf()) aiAns.t = T; /* the person leaves the answer's shot: its playhead stays for the answer (aiOnShot) */
-  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); clearKeySel();
+  state.shotId = s.id; state.camera = clone(s.camera); noteWays(state.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); clearKeySel();
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset(); spotSeen = spotSig(); /* a switch is not a move: settleSpot leaves it be */
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
 }
@@ -14794,7 +14810,7 @@ function aiOnShot(fn) {
   /* the person flying or dragging their camera: the answer's shot is read from its own camera, and their camera comes back as they left it */
   const pilot = pilotActive ? { p: shotCam.position.clone(), q: shotCam.quaternion.clone(), up: shotCam.up.clone(), tg: camControls.target.clone() } : null;
   syncShot();
-  state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); pilotActive = false;
+  state.shotId = s.id; state.camera = clone(s.camera); noteWays(state.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); pilotActive = false;
   const at = typeof aiAns.t === 'number' ? aiAns.t : T; /* the answer's own playhead on its shot (loadShot kept it when the person left) */
   T = clamp(snapT(Math.min(at, lastT())), 0, lastT()); /* the playhead set directly, never setTime: the person's comes back below */
   aiSwapped = mine;
@@ -14804,7 +14820,7 @@ function aiOnShot(fn) {
     if (pilot) { pilotActive = true; shotCam.position.copy(pilot.p); shotCam.quaternion.copy(pilot.q); shotCam.up.copy(pilot.up); camControls.target.copy(pilot.tg); }
     /* the answer's shot as the call left it (add_shot made a new one current; a failed call's restore put the lists back) */
     const a = (state.shots || []).find(x => x.id === state.shotId);
-    if (a) { a.camera = state.camera; a.duration = state.settings.duration; a.plate = state.plate; if (aiAns) aiAns.shot = a.id; }
+    if (a) { warpWays(state.camera); a.camera = state.camera; a.duration = state.settings.duration; a.plate = state.plate; if (aiAns) aiAns.shot = a.id; }
     /* the person's camera object itself, unless the call changed their shot's copy (a removed item the camera rode on: keepCamerasPut) */
     const u = (state.shots || []).find(x => x.id === mine.id), theirs = u && JSON.stringify(u.camera) !== JSON.stringify(mine.camera) ? clone(u.camera) : mine.camera;
     state.shotId = mine.id; state.camera = theirs; state.settings.duration = mine.duration; state.plate = u && 'plate' in u && JSON.stringify(u.plate) !== JSON.stringify(mine.plate) ? plateCopy(u.plate) : mine.plate; T = mine.T;
@@ -14813,7 +14829,7 @@ function aiOnShot(fn) {
   }
 }
 /* a call's shot switch (add_shot) while the answer's shot stands in for the person's: the state only, nothing on screen moves */
-const aiLoadShot = s => { if (!aiSwapped) { loadShot(s); return; } state.shotId = s.id; state.camera = clone(s.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); };
+const aiLoadShot = s => { if (!aiSwapped) { loadShot(s); return; } state.shotId = s.id; state.camera = clone(s.camera); noteWays(state.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); };
 /* the answer's start: the shot it works on. Wraps an agent (createAgent) so every ask records it; the rest is the agent's own */
 /* opts.continue (a retry or Keep going): the last answer's shot and playhead, while that shot is still there in the same project and take */
 function aiPinned(agent) {
@@ -14846,6 +14862,7 @@ function rigKeep(fn) {
   c.base.p = camToLocal(bp, T).map(r4); c.base.tg = camToLocal(bt, T).map(r4);
   for (const r of keys) { r.k.p = camToLocal(r.p, r.k.t).map(r4); r.k.tg = camToLocal(r.tg, r.k.t).map(r4); }
   for (const q of st) for (let i = q.i0 + 1; i <= q.i1; i++) { const a = c.keys[q.i0], b = c.keys[i]; if (dist3(a.p, b.p) < 0.05) { b.p = [...a.p]; if (c.lookAtId || dist3(a.tg, b.tg) < 0.2) b.tg = [...a.tg]; } } /* a wait stays one stop (what it looks at may breathe or move a little) */
+  if (c.keys.some(k => k.way)) st.forEach((q, n) => { if (n && CP.stopsOf([c.keys[st[n - 1].i1], c.keys[q.i0]]).length === 1) for (let i = q.i0; i <= q.i1; i++) c.keys[i].p[0] = r4(c.keys[i].p[0] + 2e-4); }); /* (two stops with a way between them stay two) */
   keepTimes(c);
 }
 /* a shot size on a person for the assistant: framed where they are at 0 s (its still camera's time), with the lens it is about to use */

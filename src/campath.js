@@ -208,6 +208,18 @@ export function alongWay(keys, r, t, u = t, real = x => x) {
   const q = { ...r, p: r.p.map((x, n) => x + v[n]), tg: r.tg.map((x, n) => x + v[3 + n]) }; if (v.length > 6) { q.f = Math.max(1, r.f + v[6]); q.roll = r.roll + v[7]; q.fd = Math.max(0.05, r.fd + v[8]); } else if (!keys.every(k => typeof k.fd === 'number')) q.fd = len(sub(q.p, q.tg));
   return q;
 }
+/* what way d is off the plain line at u: 9 numbers */
+export const wayOff = (d, u) => { const v = sampleField(wayFor(d), u, 'v', 'natural'); return v.length > 6 ? v : [...v, 0, 0, 0]; };
+/* the key the way that key i stands on starts at (i: a mark between two stops), or -1 */
+export function wayFrom(keys, i) { let a = i; while (a >= 0 && keys[a].on) a--; return a >= 0 && a < i && wayEnd(keys, a) > i ? a : -1; }
+/* lens mark k on a way of its own says the lens, roll and focus the picture has there: the way adds nothing to them at the mark, and less and less towards it from
+   the marks or stops beside it */
+export function trueMark(keys, k) {
+  const n = keys.indexOf(k), a = wayFrom(keys, n); if (a < 0) return; const { id, d } = keys[a].way, b = wayEnd(keys, a), at = x => (x.t - keys[a].t) / (keys[b].t - keys[a].t), u = at(k), lo = at(keys[n - 1]), hi = at(keys[n + 1]), off = wayOff(d, u).slice(6);
+  if (off.every(x => Math.abs(x) < 1e-3)) return; const m = Math.min(2400, Math.max(48, d.length * 6)), us = [...new Set([...d.map(r => r[0]), ...Array.from({ length: m + 1 }, (_, i) => i / m), u, lo, hi])].sort((x, y) => x - y);
+  const rows = us.map(x => { const h = x <= lo || x >= hi ? 0 : x <= u ? (x - lo) / (u - lo) : (hi - x) / (hi - u); return [x, ...wayOff(d, x).map((v, i) => (i < 6 ? v : v - off[i - 6] * h))]; }), to = thinWay(rows) || [rows[0], rows[rows.length - 1]].map(r => r.slice(0, 7).map(r4));
+  for (const q of keys) if (q.way && q.way.id === id) q.way = { id, d: clone(to) };
+}
 /* rows [u, 9 numbers] at many moments -> the few a smooth curve needs to be within WAY_OFF of all of them; null: the plain line is as good */
 export function thinWay(rows) {
   const past = (a, b, lim) => { let m = 0; for (let n = 0; n < b.length; n++) m = Math.max(m, Math.abs(a[n] - b[n]) / lim[n]); return m; }, zero = Array(9).fill(0);
@@ -269,7 +281,7 @@ export function takeOut(list, j) {
   return list;
 }
 /* how far along its way (0 to 1 by length) the camera is at time t */
-export const wayPart = (tab, t) => whereAt(tab, t).w;
+export const wayPart = (tab, t, n) => { const q = whereAt(tab, t); return n === undefined || q.j === n ? q.w : q.j < n ? 0 : 1; }; /* n: along stretch n only (it comes to a stop a part of a frame before or after its key) */
 /* the turns on the spot, in whole frames (so they are read back as they were laid): what they ask, less where the stretches under way would get under
    LEAST seconds each (in a very short move: under 40% of it together); alone they fill the move */
 const LEAST = 0.2;
