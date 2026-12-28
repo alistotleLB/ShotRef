@@ -25996,6 +25996,98 @@ check('camera path faults: a number typed in the row goes to its own stop when a
 /* ======================= audit of 27 Dec 2026: ai ======================= */
 /* end of audit: ai */
 /* ======================= audit of 27 Dec 2026: tools ======================= */
+const toolsTmp = async fn => { const d = fs.mkdtempSync(path.join(require('os').tmpdir(), 'shotref-tools-')); try { return await fn(d); } finally { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } };
+const nodeRun = (args, opts = {}) => new Promise(r => require('child_process').execFile(process.execPath, args, { cwd: ROOT, encoding: 'utf8', timeout: 120000, ...opts }, (e, out, err) => r({ code: e ? e.code : 0, text: out + err })));
+check('audit A15: the assistant benchmarks run in a profile of their own, which is gone afterwards, also when ShotRef doesn\'t start', async () => {
+  const { withApp, dollars } = require('../scripts/bench-app.cjs');
+  await toolsTmp(async d => {
+    const real = path.join(d, 'real عربي'), tmp = path.join(d, 'tmp'); fs.mkdirSync(real); fs.mkdirSync(tmp); for (const f of ['shotref-ai.json', 'Local State', 'autosave']) fs.writeFileSync(path.join(real, f), 'mine');
+    const left = () => fs.readdirSync(tmp), app = { process: () => ({ pid: undefined }) }, seen = {};
+    fs.mkdirSync(path.join(tmp, 'shotref-bench-999999999-old')); fs.mkdirSync(path.join(tmp, 'shotref-bench-' + process.ppid + '-other'));
+    for (const withKey of [true, false]) { const r = await withApp({ withKey, from: real, tmp, launch: async p => { seen[withKey] = [path.dirname(p) === tmp, fs.readdirSync(p).sort().join()]; return app; } }, async a => a === app && 7); ok(r === 7, 'the run\'s answer comes back'); }
+    ok(seen.true[0] && seen.true[1] === 'Local State,shotref-ai.json' && seen.false[0] && seen.false[1] === '', 'a copy of the key only, and nothing for a dry run: ' + JSON.stringify(seen));
+    for (const o of [{ launch: async () => { throw new Error('no start'); }, use: async () => 0 }, { launch: async () => app, use: async () => { throw new Error('no start'); } }]) { let said = ''; try { await withApp({ withKey: true, from: real, tmp, launch: o.launch }, o.use); } catch (e) { said = e.message; } ok(said === 'no start', 'the failure is told'); }
+    ok(left().join() === 'shotref-bench-' + process.ppid + '-other', 'nothing stays, and only a dead run\'s leftover is cleared: ' + left()); ok(fs.readdirSync(real).length === 3 && fs.readFileSync(path.join(real, 'autosave'), 'utf8') === 'mine', 'the real profile is untouched');
+  });
+  ok(dollars('6') === 6 && dollars('0') === 0 && ['abc', '', ' ', '-1', 'Infinity', undefined, '6$'].every(v => dollars(v) === null), 'limits');
+  for (const f of ['ai-effort.cjs', 'ai-bench.cjs']) { const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8'); ok(!/electron\.launch|user-data-dir/.test(t) && /withApp\(\{ withKey: !DRY \}/.test(t), f + ' starts ShotRef only through bench-app.cjs'); }
+  const r = await nodeRun(['scripts/ai-effort.cjs', '--dry', '--max', 'six']); ok(r.code === 2 && /number of dollars/.test(r.text), 'a mistyped limit stops it before anything starts: ' + JSON.stringify(r));
+});
+check('audit A16: a benchmark run can only have its own folder in dist/bench, and replaces only an earlier run', async () => {
+  const { runFolder, runName } = require('../scripts/bench-app.cjs');
+  await toolsTmp(async d => {
+    const dist = path.join(d, 'dist'), bench = path.join(dist, 'bench'), no = (n, force) => { try { runFolder(bench, n, force); return false; } catch (e) { return e.message; } }; fs.mkdirSync(bench, { recursive: true }); fs.writeFileSync(path.join(dist, 'ShotRef.html'), 'x'); fs.writeFileSync(path.join(bench, 'keep'), 'x');
+    for (const n of ['.', '..', '...', '../x', '..\\x', 'a/b', '', ' ', 'a ', 'a.', '.a', 'CON', 'nul.txt', 'com1', 'LPT9.x', 'كرسي', 'a'.repeat(61), null, undefined]) ok(no(n, true) && !runName(n), 'refused: ' + JSON.stringify(n));
+    ok(fs.existsSync(path.join(dist, 'ShotRef.html')) && fs.existsSync(path.join(bench, 'keep')), 'and nothing was deleted');
+    const run = runFolder(bench, 'lower-effort_1.2'); fs.writeFileSync(path.join(run, 'half.jpg'), 'x'); ok(!fs.existsSync(path.join(runFolder(bench, 'lower-effort_1.2'), 'half.jpg')), 'a stopped run is replaced');
+    fs.writeFileSync(path.join(run, 'report.json'), '{"set":"s","runs":[]}'); ok(/already has a report/.test(no('lower-effort_1.2')) && !no('lower-effort_1.2', true), 'a finished one only with --force');
+    const other = path.join(bench, 'mine'); fs.mkdirSync(other); fs.writeFileSync(path.join(other, 'photo.jpg'), 'x'); fs.writeFileSync(path.join(other, 'report.json'), '{"a":1}'); ok(/not a run/.test(no('mine', true)) && /not a run/.test(no('keep', true)) && fs.existsSync(path.join(other, 'photo.jpg')), 'somebody else\'s folder or file stays, --force or not');
+  });
+});
+/* the chase checker in a folder of its own (a copy of the script, the page and the sample), so no check can touch samples/ */
+const chaseRun = (args, html = t => t) => toolsTmp(async d => {
+  for (const x of ['scripts', 'test', 'dist', 'samples']) fs.mkdirSync(path.join(d, x)); for (const f of ['scripts/check-street-chase.cjs', 'test/edge.cjs', 'samples/street-chase.shotref']) fs.copyFileSync(path.join(ROOT, f), path.join(d, f));
+  fs.writeFileSync(path.join(d, 'dist', 'ShotRef.html'), html(fs.readFileSync(path.join(DIST, 'ShotRef.html'), 'utf8')));
+  const sample = path.join(d, 'samples', 'street-chase.shotref'), was = fs.readFileSync(sample, 'utf8'), lib = path.dirname(path.dirname(require.resolve('playwright-core/package.json')));
+  const r = await nodeRun(['scripts/check-street-chase.cjs', ...args], { cwd: d, env: { ...process.env, NODE_PATH: lib }, timeout: 170000 }); return { ...r, same: fs.readFileSync(sample, 'utf8') === was };
+});
+check('audit A44: the car chase checker never writes tried settings, or a page with errors, into the sample', async () => {
+  let r = await chaseRun(['--bake', '--set', '{"camera":{"natural":1.7}}']); ok(r.code === 2 && r.same && /--set/.test(r.text), '--set with --bake: ' + JSON.stringify([r.code, r.same, r.text.slice(0, 300)]));
+  r = await chaseRun(['--bake'], t => t.replace('<head>', '<head><script>setTimeout(() => { throw new Error("broken page"); }, 0);</' + 'script>')); ok(r.code === 1 && r.same && /broken page/.test(r.text), 'a page error: ' + JSON.stringify([r.code, r.same, r.text.slice(0, 300)]));
+}, { timeout: 180000 });
+check('audit A44: the chase checker\'s video target is an MP4, and playback is counted from the pictures ShotRef draws', async () => {
+  const r = await chaseRun(['--video', '--set', '{"duration":2,"size":480}'], t => t.replace('<head>', '<head><script>delete window.VideoEncoder;</' + 'script>')); ok(r.code === 1 && /FAIL S9.*webm.*not an MP4/i.test(r.text), 'a WebM is no pass: ' + JSON.stringify([r.code, r.text.slice(0, 400)]));
+  const { playback } = require('../scripts/check-street-chase.cjs'); ok(playback({ draws: 300, shot: 5, wall: 5 }).ok && !playback({ draws: 10, shot: 5, wall: 5 }).ok && !playback({ draws: 300, shot: 0.2, wall: 5 }).ok, 'drawing slowly, or a playhead that stands still, is no pass');
+}, { timeout: 180000 });
+check('audit A42: a release is only the files of one packaging run, built from the commit it is tagged on', async () => {
+  const R = await import('../scripts/release-files.mjs'), crypto = require('crypto'), V = '9.8.7', C = 'c'.repeat(40);
+  await toolsTmp(async d => {
+    const put = (f, t) => { const x = path.join(d, f); fs.mkdirSync(path.dirname(x), { recursive: true }); fs.writeFileSync(x, t); }, setup = 'ShotRef-Setup-' + V + '.exe', feed = (body, more = {}) => { const h = crypto.createHash('sha512').update(body).digest('base64'); return `version: ${V}\nfiles:\n  - url: ${setup}\n    sha512: ${more.sha || h}\n    size: ${more.size || body.length}\npath: ${setup}\nsha512: ${h}\nreleaseDate: '2026-12-28T00:00:00.000Z'\n`; };
+    const inner = path.join(d, 'inner'), res = 'release/win-unpacked/resources/', key = 'electron/polypizza-key.txt';
+    for (const f of ['package.json', 'dist/ShotRef.html', 'electron/main.cjs', 'electron/preload.cjs', 'electron/whats-new.json', key, 'node_modules/electron-updater/package.json', 'node_modules/@anthropic-ai/sdk/package.json']) put('inner/' + f, f === 'dist/ShotRef.html' ? 'the page' : f === key ? 'SECRET' : '{}');
+    const pack = async () => { fs.mkdirSync(path.join(d, res), { recursive: true }); require('@electron/asar').uncache(path.join(d, res + 'app.asar')); await require('@electron/asar').createPackage(inner, path.join(d, res + 'app.asar')); };
+    const fresh = async (o = {}) => { put('release/' + setup, 'installer one'); put('release/' + setup + '.blockmap', 'map'); put(`release/ShotRef-${V}-portable.exe`, 'portable'); put('release/latest.yml', feed('installer one')); put('dist/ShotRef.html', 'the page'); put('dist/version.json', '{}'); const r = await R.makeRecord(d, { version: V, commit: C, clean: true, ...o }); put(R.RECORD, JSON.stringify(r)); return r; };
+    for (const f of ['app-update.yml', 'connector/ShotRef.mcpb', 'connector/bridge.cjs']) put(res + f, 'x'); await pack();
+    const bad = async (what, re, head = C) => { const l = await R.releaseProblems(d, V, head); ok(l.length && re.test(l.join(' ')), what + ': ' + JSON.stringify(l)); };
+    const rec = await fresh(); ok(!(await R.releaseProblems(d, V, C)).length && !/SECRET/.test(JSON.stringify(rec)) && Object.keys(rec.files).length === 6, 'one whole run is fine: ' + JSON.stringify([await R.releaseProblems(d, V, C), rec]));
+    await bad('a fix committed after packaging', /built from commit ccccccc/, 'd'.repeat(40)); await fresh({ clean: false }); await bad('uncommitted changes', /uncommitted/);
+    await fresh(); put('dist/ShotRef.html', 'a newer page'); await bad('only the page built again', /ShotRef\.html is not the file/);
+    await fresh(); put('release/' + setup, 'installer two'); await bad('another installer, the same length', /exe is not the file/);
+    for (const m of [{ sha: 'x' }, { size: 5 }]) { await fresh(); put('release/latest.yml', feed('installer one', m)); const r = await R.makeRecord(d, { version: V, commit: C, clean: true }); put(R.RECORD, JSON.stringify(r)); await bad('a feed for other bytes ' + JSON.stringify(m), /latest\.yml does not describe/); }
+    await fresh(); fs.rmSync(path.join(d, R.RECORD)); await bad('files from before records, or a run that stopped', /no record/); put(R.RECORD, '{"half'); await bad('a damaged record', /no record/);
+    await fresh(); fs.rmSync(path.join(d, 'release/latest.yml')); await bad('a file missing', /Missing: release\/latest\.yml/);
+    fs.rmSync(path.join(inner, key)); await pack(); await fresh(); await bad('no Poly Pizza key inside', /lacks electron\/polypizza-key\.txt/); put('inner/' + key, 'SECRET'); put('inner/dist/ShotRef.html', 'an old page'); await pack(); await fresh(); await bad('another page inside', /page inside the packaged app/);
+    const got = { 'ShotRef.html': Buffer.from('the page'), 'version.json': Buffer.from('{}') }; ok(!R.webProblems(rec, V, C, got).length && R.webProblems(rec, V, 'd'.repeat(40), got).length && R.webProblems(rec, V, C, { ...got, 'ShotRef.html': Buffer.from('else') }).length && R.webProblems(null, V, C, got).length, 'the web page is held to the same record');
+  });
+});
+/* Find a model's drawer on its own, with libraries that answer from a script: each search is noted in window.__asks, and answers come from window.__reply(q, opts) */
+const drawerPage = async freshContext => {
+  const p = await (await freshContext()).ctx.newPage();
+  await p.addScriptTag({ type: 'module', content: fs.readFileSync(path.join(ROOT, 'src', 'find-model.js'), 'utf8') + `
+    const h = (t, a, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a || {})) if (v == null) continue; else if (n === 'html') e.innerHTML = v; else if (n.startsWith('on')) e[n] = v; else e.setAttribute(n, v); e.append(...k.flat().filter(x => x != null)); return e; };
+    window.__asks = []; const api = site => ({ available: () => true, status: async () => ({ signedIn: true, name: '' }), onProgress() {}, open() {}, thumb: async () => null, search: async (q, o) => { window.__asks.push([q, o.next || o.page || 0]); await new Promise(r => setTimeout(r, 20)); return window.__reply(q, o, site); } });
+    window.fm = createFindModel({ models: api('polypizza'), sketchfab: api('sketchfab'), confirm() {}, h, toast() {}, getPref: (k, d) => window.__lib || d, setPref() {}, placing: () => null, add: () => true, dragTile() {}, openSettings() {}, onToggle() {}, stamp: () => 1, check: async () => true });
+    document.body.append(fm.el); fm.open();` });
+  await p.waitForFunction(() => window.fm); return p;
+};
+const drawerSees = p => p.evaluate(() => ({ tiles: [...document.querySelectorAll('.fmTile:not(.ghost)')].map(t => t.dataset.id), more: !document.querySelector('.fmMore').hidden, say: document.querySelector('.fmStatus').textContent, asks: window.__asks.map(a => a.join(':')) }));
+check('audit A39: Show more goes on with the search on screen, also when another word was just typed; that word is searched next', async ({ freshContext }) => {
+  const p = await drawerPage(freshContext); await p.evaluate(() => { window.__reply = (q, o, site) => ({ ok: true, total: 99, more: true, results: Array.from({ length: 32 }, (_, i) => ({ id: q + o.page + '-' + i, title: q, site })) }); });
+  await p.fill('#fmQ', 'كرسي 🪑'); await p.press('#fmQ', 'Enter'); await p.waitForSelector('.fmTile:not(.ghost)');
+  await p.evaluate(() => { const i = document.querySelector('#fmQ'); i.value = 'tree'; i.dispatchEvent(new Event('input')); document.querySelector('.fmMore').click(); }); await p.waitForTimeout(150);
+  let s = await drawerSees(p); ok(s.tiles.length === 64 && s.tiles.every(t => t.startsWith('كرسي')) && s.asks.join() === 'كرسي 🪑:0,كرسي 🪑:1', 'one search in the grid: ' + JSON.stringify([s.tiles.length, s.asks]));
+  await p.waitForTimeout(600); s = await drawerSees(p); ok(s.tiles.length === 32 && s.tiles.every(t => t.startsWith('tree0')) && s.asks[2] === 'tree:0', 'then the typed word: ' + JSON.stringify(s.asks));
+});
+check('audit A39: a page with nothing to offer doesn\'t end a search that has more pages, and never asks on and on', async ({ freshContext }) => {
+  const p = await drawerPage(freshContext), m = (n, id) => ({ ok: true, results: id ? [{ id, title: id, site: 'sketchfab' }] : [], next: n }); await p.click('[data-lib="sketchfab"]');
+  const go = async (w, pages) => { await p.evaluate(pages => { window.__asks = []; window.__reply = (q, o) => pages[o.next || 'first']; }, pages); await p.fill('#fmQ', w); await p.press('#fmQ', 'Enter'); await p.waitForTimeout(200); return drawerSees(p); }, press = async () => { await p.click('.fmMore'); await p.waitForTimeout(200); return drawerSees(p); };
+  let s = await go('one', { first: m('b'), b: m('c', 'x1'), c: m(null) }); ok(s.tiles.join() === 'x1' && s.more, 'the next page is fetched by itself: ' + JSON.stringify(s)); s = await press(); ok(s.tiles.join() === 'x1' && !s.more, 'and the end is the end: ' + JSON.stringify(s));
+  s = await go('two', { first: m('b'), b: m('c'), c: m('d'), d: m('e', 'x2'), e: m(null) }); ok(!s.tiles.length && s.more && s.asks.length === 2 && /Show more looks further/.test(s.say), 'after two empty ones it asks the person: ' + JSON.stringify(s)); s = await press(); ok(s.tiles.join() === 'x2' && s.more && !s.say, 'going on finds it: ' + JSON.stringify(s));
+  s = await go('three', { first: m('b'), b: m('b') }); ok(!s.more && s.asks.length === 2 && /No models found for "three"/.test(s.say), 'the same place twice is the end: ' + JSON.stringify(s));
+  s = await go('four', { first: { ok: true, results: [], next: null } }); ok(!s.more && s.asks.length === 1 && /No models found/.test(s.say), 'nothing at all: ' + JSON.stringify(s));
+  await p.click('[data-lib="polypizza"]'); await p.evaluate(() => { window.__asks = []; window.__reply = (q, o) => ({ ok: true, total: 70, more: o.page < 2, results: o.page ? [{ id: 'p' + o.page, title: 'p' }] : [] }); }); await p.fill('#fmQ', 'five'); await p.press('#fmQ', 'Enter'); await p.waitForTimeout(200);
+  s = await drawerSees(p); ok(s.tiles.join() === 'p1' && s.more, 'Poly Pizza too: a page of unusable entries is passed: ' + JSON.stringify(s)); s = await press(); ok(s.tiles.join() === 'p1,p2' && !s.more, 'to its last page: ' + JSON.stringify(s));
+});
 /* end of audit: tools */
 /* ======================= audit of 27 Dec 2026: speed ======================= */
 /* end of audit: speed */

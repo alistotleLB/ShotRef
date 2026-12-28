@@ -1,15 +1,15 @@
 /* The assistant's fixed test set: 12 real requests, run through the real agent and the real Anthropic link in the built desktop app,
    so a change to the assistant (effort, tools, prompt) can be measured against a run before it. Costs real money (about $0.50 to $1
    a request at Opus 5.6 high): ask the owner before every paid run, and say what it cost.
-   Run with ShotRef closed (it uses the key the app stores), quietly (no window comes to the front, see electron/quiet.cjs):
+   Runs in a temporary profile of its own, with a copy of the key the app stores (scripts/bench-app.cjs), quietly (no window comes to the front, see electron/quiet.cjs):
      npm run build && node scripts/ai-bench.cjs --name baseline
    Options:
-     --name <run>      the run's folder, dist/bench/<run>/ (report.json, the finished shots, the looks)
+     --name <run>      the run's folder, dist/bench/<run>/, one plain folder name (report.json, the finished shots, the looks)
      --only 1,4        some requests only (numbers below)            --max 12   never start an answer that could take the spend past this (default 12)
      --budget 6        dollars one answer may spend before ShotRef stops it (default 6; an answer can pass it by one reply)
      --model <id>      default claude-opus-5-6                        --effort high   the effort the person chose (default high)
      --agent '{...}'   options handed to the agent (createAgent), e.g. a setting a milestone adds, to compare a run with and without it
-     --dry             sends nothing (free): checks the setup, the photos and the pictures
+     --dry             sends nothing (free, needs no key): checks the setup, the photos and the pictures
    Compare two runs (no request, free):  node scripts/ai-bench.cjs --compare baseline,lower-effort
      writes dist/bench/compare-<a>-vs-<b>.md and prints it.
    For each request it records: the finished shot's measured problems (the same scan as check_shot, notes left out), rounds (requests),
@@ -17,9 +17,9 @@
    tokens by kind, dollars (aiReplyCost, as the chat counts them), wall time, time to the first streamed event (the usage log's
    "first") and to the first word of thinking or text ("delta", where the log has it), and each tool call's time inside ShotRef.
    dist/ is not committed. The photos are made-up, AI-generated samples (test/fixtures/bench/), never the owner's own. */
-const { _electron: electron } = require('playwright-core');
-const path = require('path'), fs = require('fs'), os = require('os'), { pathToFileURL } = require('url');
-const ROOT = path.join(__dirname, '..'), BENCH = path.join(ROOT, 'dist', 'bench'), PHOTOS = path.join(ROOT, 'test', 'fixtures', 'bench');
+const path = require('path'), fs = require('fs'), { pathToFileURL } = require('url');
+const { ROOT, withApp, runName, runFolder, dollars } = require('./bench-app.cjs');
+const BENCH = path.join(ROOT, 'dist', 'bench'), PHOTOS = path.join(ROOT, 'test', 'fixtures', 'bench');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const NO_Q = ' Don\'t ask me questions: pick sensible defaults and build it.';
 
@@ -60,16 +60,14 @@ const STAND_IN = () => {
       return msg; } };
   } } } };
 };
-const killTree = app => { try { if (process.platform === 'win32') require('child_process').execSync('taskkill /T /F /PID ' + app.process().pid, { stdio: 'ignore' }); else process.kill(app.process().pid); } catch (e) { /* gone */ } };
 
 async function run() {
   const NAME = arg('name', null);
-  if (!NAME || !/^[\w.-]{1,60}$/.test(NAME)) { console.log('Give the run a name: --name baseline (letters, digits, . - _).'); process.exit(2); }
-  const OUT = path.join(BENCH, NAME), MODEL = arg('model', 'claude-opus-5-6'), EFFORT = arg('effort', 'high'), MAX = Number(arg('max', '12')), BUDGET = Number(arg('budget', '6'));
+  const MODEL = arg('model', 'claude-opus-5-6'), EFFORT = arg('effort', 'high'), MAX = dollars(arg('max', '12')), BUDGET = dollars(arg('budget', '6'));
   const DRY = process.argv.includes('--dry'), ONLY = arg('only', '') ? arg('only').split(',').map(Number) : null;
   /* every input checked: a mistyped limit must never switch the spending stop off, and a report must never claim a setting that never ran */
-  if (!Number.isFinite(MAX) || MAX < 0) { console.log('--max must be a number of dollars, such as 12.'); process.exit(2); }
-  if (!Number.isFinite(BUDGET) || BUDGET <= 0) { console.log('--budget must be a number of dollars an answer, such as 1.'); process.exit(2); }
+  if (MAX === null) { console.log('--max must be a number of dollars, such as 12.'); process.exit(2); }
+  if (!BUDGET) { console.log('--budget must be a number of dollars an answer, such as 1.'); process.exit(2); }
   if (!['claude-opus-5-6', 'claude-fable-5-2', 'claude-sonnet-5-6'].includes(MODEL)) { console.log('--model must be one the app offers: claude-opus-5-6, claude-fable-5-2 or claude-sonnet-5-6.'); process.exit(2); }
   if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.log('--effort must be low, medium, high or xhigh.'); process.exit(2); }
   if (ONLY && (!ONLY.length || ONLY.some(n => !REQUESTS.some(q => q.n === n)))) { console.log('--only takes request numbers from 1 to ' + REQUESTS.length + '.'); process.exit(2); }
@@ -79,15 +77,10 @@ async function run() {
   if (unknown.length) { console.log('--agent: ' + unknown.join(', ') + ' is not an option the agent takes here (' + (AGENT_KEYS.join(', ') || 'none') + ').'); process.exit(2); }
   if ('routine' in AGENT && !(AGENT.routine === true || ['low', 'medium', 'high'].includes(AGENT.routine))) { console.log('--agent: routine is true (one level down) or low, medium or high.'); process.exit(2); }
   /* a name already used keeps its report: a new run never silently mixes with, or stands in for, an old one */
-  if (fs.existsSync(path.join(OUT, 'report.json')) && !process.argv.includes('--force')) { console.log('dist/bench/' + NAME + ' already has a report. Choose another --name, or add --force to replace it.'); process.exit(2); }
+  let OUT; try { OUT = runFolder(BENCH, NAME, process.argv.includes('--force')); } catch (e) { console.log(e.message); process.exit(2); }
   const { aiReplyCost } = await import(pathToFileURL(path.join(ROOT, 'src', 'ai', 'models.js')).href);
-  fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive: true });
-  /* a profile of its own (never the owner's autosave, Recent projects or open window), holding only a copy of the stored key: shotref-ai.json
-     and Chromium's Local State, whose key unlocks it for this Windows user. Its usage log is the run's own */
-  const realData = path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), 'shotref'), profile = fs.mkdtempSync(path.join(os.tmpdir(), 'shotref-bench-'));
-  for (const f of ['shotref-ai.json', 'Local State']) try { fs.copyFileSync(path.join(realData, f), path.join(profile, f)); } catch (e) { /* none: a dry run needs no key */ }
-  const app = await electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT, '--user-data-dir=' + profile], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1' } });
-  try {
+  /* its usage log is the profile's own */
+  return withApp({ withKey: !DRY }, async app => {
     const page = await app.firstWindow();
     await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 60000 });
     /* a fresh profile asks about the tour and opens the starter sets: neither is part of a test */
@@ -227,12 +220,13 @@ async function run() {
     const s = summary();
     console.log('Total: ' + s.totals.built + '/' + s.totals.requests + ' built, ' + s.totals.problems + ' problems left, ' + s.totals.rounds + ' rounds, ' + s.totals.looks + ' looks, $' + s.totals.cost.toFixed(2) + ', ' + Math.round(s.totals.secs) + ' s. Report: ' + path.relative(ROOT, path.join(OUT, 'report.json')));
     return 0;
-  } finally { killTree(app); try { await new Promise(res => setTimeout(res, 800)); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 400 }); } catch (e) { /* still locked: the temp folder is cleared later */ } }
+  });
 }
 
 /* two runs side by side: per request and in total, B against A (lower is better for every column) */
 function compare() {
   const [a, b] = arg('compare').split(',');
+  if (!runName(a) || !runName(b)) { console.log('--compare takes the names of two runs: --compare baseline,lower-effort.'); process.exit(2); }
   const load = n => { try { return JSON.parse(fs.readFileSync(path.join(BENCH, n, 'report.json'), 'utf8')); } catch (e) { console.log('No report for run "' + n + '" in dist/bench/.'); process.exit(2); } };
   const A = load(a), B = load(b);
   const cols = [['problems', 'Problems left', 0], ['rounds', 'Rounds', 0], ['looks', 'Looks', 0], ['shown', 'Pictures shown', 0], ['output', 'Output tokens', 0], ['cost', 'Dollars', 3], ['secs', 'Seconds', 0], ['first', 'First event (s)', 1], ['toolSecs', 'ShotRef (s)', 1]];

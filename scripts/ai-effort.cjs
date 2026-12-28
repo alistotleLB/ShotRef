@@ -1,5 +1,5 @@
 /* Compare the assistant at two thinking efforts on the same prompts, with the owner's own API key (it costs real money: a few dollars).
-   Run on the desktop with ShotRef closed (it uses the key stored by the app):  npm run build && node scripts/ai-effort.cjs
+   Runs in a temporary profile of its own (scripts/bench-app.cjs), with a copy of the key the app stores:  npm run build && node scripts/ai-effort.cjs
    Options: --efforts high,medium  --model claude-opus-5-6  --only 1,3  --max 6 (stop once the spend passes this many dollars; default 6)
    --set reach: prompts that use the tools of the reach plan's Batches 1 to 4 (camera rig, shots and look, crowds, riding and groups;
    prompt 5 is Batch 4: takes and a Still mode storyboard, so --only 5 tests Batch 4 alone),
@@ -8,11 +8,11 @@
    speaker hidden behind a crate, a tilted horizon) and asks for it to be fixed; its "before" picture is saved too.
    Every run records the self-review: each look_through_camera (the warnings it measured, the picture, saved as
    <set>-<n>-look<k>.jpg, and whether the scene changed after it) and what ShotRef's final check sent back.
-   --dry sends nothing (free) to check the setup and the pictures.
+   --dry sends nothing (free, needs no key) to check the setup and the pictures.
    Writes dist/effort/: report.json, and per run a strip of the finished shot (<prompt>-<effort>.jpg) for a side-by-side look. */
-const { _electron: electron } = require('playwright-core');
 const path = require('path'), fs = require('fs');
-const ROOT = path.join(__dirname, '..'), OUT = path.join(ROOT, 'dist', 'effort');
+const { ROOT, withApp, dollars } = require('./bench-app.cjs');
+const OUT = path.join(ROOT, 'dist', 'effort');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const SET = arg('set', 'effort');
 const EFFORTS = arg('efforts', SET === 'reach' ? 'high' : 'high,medium').split(','), MODEL = arg('model', 'claude-opus-5-6');
@@ -29,18 +29,24 @@ const PROMPTS = (SET === 'reach' ? [
   'A couple argues across a kitchen table, slow push in.',
   'A bride and groom walk out of a church towards the camera while six guests clap on both sides, handheld feel.',
 ]).map((t, i) => ({ n: i + 1, text: t + ' Don\'t ask me questions: pick sensible defaults and build it.' }));
-const MAX = +arg('max', '6');
+const MAX = dollars(arg('max', '6'));
 const DRY = process.argv.includes('--dry'); /* --dry: no request is sent (free): checks the setup and the pictures */
 const ONLY = arg('only', '') ? arg('only').split(',').map(Number) : null;
 /* $ per million tokens: input, cache write (5 min), cache read, output */
 const PRICE = { 'claude-opus-5-6': [4, 5, 0.2, 20], 'claude-sonnet-5-6': [2, 2.5, 0.1, 10], 'claude-fable-5-2': [8, 10, 0.2, 40] };
-(async () => {
+/* every input checked before anything starts: a mistyped limit must never switch the spending stop off, nor an unknown model be priced as another */
+if (MAX === null) { console.log('--max must be a number of dollars, such as 6.'); process.exit(2); }
+if (!PRICE[MODEL]) { console.log('--model must be one of ' + Object.keys(PRICE).join(', ') + '.'); process.exit(2); }
+if (ONLY && !PROMPTS.some(p => ONLY.includes(p.n))) { console.log('--only takes prompt numbers from 1 to ' + PROMPTS.length + '.'); process.exit(2); }
+withApp({ withKey: !DRY }, async app => {
   fs.mkdirSync(OUT, { recursive: true });
-  const app = await electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1' } });
   const page = await app.firstWindow();
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 60000 });
+  /* a fresh profile opens the starter sets: not part of a test */
+  await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
+  await page.evaluate(() => document.querySelector('#mStart').classList.add('hidden'));
   const st = await page.evaluate(() => window.shotrefDesktop.ai.status());
-  if (!st.hasKey) { console.log('No API key stored in ShotRef. Add it in Settings, Assistant and models, then run this again.'); process.exit(2); }
+  if (!st.hasKey && !DRY) { console.log('No API key stored in ShotRef. Add it in Settings, Assistant and models, then run this again.'); return 2; }
   const runs = [];
   const spent = () => runs.reduce((a, r) => a + r.cost, 0);
   outer: for (const p of PROMPTS.filter(p => !ONLY || ONLY.includes(p.n))) for (const effort of EFFORTS) {
@@ -103,7 +109,7 @@ const PRICE = { 'claude-opus-5-6': [4, 5, 0.2, 20], 'claude-sonnet-5-6': [2, 2.5
     const sum = k => r.usage.reduce((a, u) => a + (u[k] || 0), 0);
     const hour = r.usage.reduce((a, x) => a + Math.min(x.cache_creation_input_tokens || 0, (x.cache_creation && x.cache_creation.ephemeral_1h_input_tokens) || 0), 0);
     const u = { input: sum('input_tokens'), write: sum('cache_creation_input_tokens'), write_1h: hour, read: sum('cache_read_input_tokens'), output: sum('output_tokens') };
-    const pr = PRICE[MODEL] || PRICE['claude-opus-5-6'];
+    const pr = PRICE[MODEL];
     const cost = (u.input * pr[0] + (u.write - hour) * pr[1] + hour * pr[0] * 2 + u.read * pr[2] + u.output * pr[3]) / 1e6; /* a 1-hour cache write costs twice the input price */
     if (r.img) fs.writeFileSync(path.join(OUT, SET + '-' + p.n + '-' + effort + '.jpg'), Buffer.from(r.img, 'base64'));
     delete r.img;
@@ -116,7 +122,5 @@ const PRICE = { 'claude-opus-5-6': [4, 5, 0.2, 20], 'claude-sonnet-5-6': [2, 2.5
   const report = { model: MODEL, when: new Date().toISOString(), runs, totals: Object.fromEntries(EFFORTS.map(e => [e, { cost: total(by(e)), output: by(e).reduce((a, r) => a + r.tokens.output, 0), secs: Math.round(by(e).reduce((a, r) => a + r.secs, 0)), problems: by(e).reduce((a, r) => a + r.issues.length, 0) }])) };
   fs.writeFileSync(path.join(OUT, SET === 'reach' ? 'report-reach.json' : 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report.totals, null, 2));
-  /* the whole Electron tree (on Windows, killing the main process leaves its helpers running) */
-  try { if (process.platform === 'win32') require('child_process').execSync('taskkill /T /F /PID ' + app.process().pid, { stdio: 'ignore' }); else process.kill(app.process().pid); } catch (e) { /* gone */ }
-  process.exit(0);
-})().catch(e => { console.error(e); process.exit(1); });
+  return 0;
+}).then(code => process.exit(code), e => { console.error(e); process.exit(1); });
