@@ -93,7 +93,7 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
       next: opts && typeof opts.next === 'string' ? opts.next : null,
     }),
     thumb: url => ipcRenderer.invoke('shotref:skfb-thumb', String(url)),
-    get: id => ipcRenderer.invoke('shotref:skfb-get', String(id)),
+    get: (id, sure) => ipcRenderer.invoke('shotref:skfb-get', String(id), sure === true),
     open: (what, id) => ipcRenderer.invoke('shotref:skfb-open', String(what), id == null ? null : String(id)),
     onProgress: fn => { if (typeof fn === 'function') skfbCb = fn; },
   },

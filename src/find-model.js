@@ -5,7 +5,7 @@
  *
  *   const fm = createFindModel(host)  ->  { el, open(), close(), toggle(), isOpen() }
  *   host: models (platform.models: status, search, thumb, get, open, onProgress), sketchfab (platform.sketchfab: the same, plus signIn, cancel,
- *         signOut), confirm(title, text, cb, okLabel) (the app's own question box), h, toast(msg, ms, kind), getPref(k, d), setPref(k, v),
+ *         signOut), confirm(title, text, cb, okLabel, alt) (the app's own question box; alt { label, cb }: a middle button), h, toast(msg, ms, kind), getPref(k, d), setPref(k, v),
  *         placing() (the id of the item following the pointer, waiting for its click, or null),
  *         add(bytes, model, at?, stamp?) -> true once the model is in the scene (being placed; or put down at at = [x, 0, z]; stamp: what
  *         was open when the download began (stamp()), so a download that ends after another project or take was opened adds nothing), dragTile(el, act)
@@ -28,13 +28,14 @@ export function createFindModel(host) {
   /* what differs between the libraries */
   const LIBS = {
     polypizza: { name: 'Poly Pizza', api: models, intro: 'Search thousands of free low-poly models: people, cars, furniture, buildings and props.',
-      search: () => models.search(q, { cat: cat || null, page }) },
+      search: () => models.search(asked.q, { cat: asked.cat || null, page }) },
     sketchfab: { name: 'Sketchfab', api: sketchfab, intro: 'Search Sketchfab for detailed, realistic models. You sign in with a free Sketchfab account when you add your first one.',
-      search: () => sketchfab.search(q, { cat: cat || null, next }) },
+      search: () => sketchfab.search(asked.q, { cat: asked.cat || null, next }) },
   };
   const two = !!(sketchfab && sketchfab.available());
   let lib = two && host.getPref('fmLib', 'polypizza') === 'sketchfab' ? 'sketchfab' : 'polypizza';
-  let open = false, seq = 0, q = '', cat = '', page = 0, next = null, total = 0, shown = [], busyId = null, typing = null, lastKey = '';
+  let open = false, seq = 0, cat = '', asked = { lib: '', q: '', cat: '' }, /* asked: the search the grid shows; Show more goes on with that one, whatever is typed by then */
+    page = 0, next = null, total = 0, shown = [], busyId = null, typing = null, lastKey = '';
   let me = { signedIn: false, name: '' }, waiting = false; /* the Sketchfab account; waiting: the browser is open for signing in */
 
   const input = h('input', { type: 'search', id: 'fmQ', placeholder: 'Search free models, like "office chair"', 'aria-label': 'Search free 3D models', autocomplete: 'off', spellcheck: 'false' });
@@ -121,42 +122,46 @@ export function createFindModel(host) {
     return h('div', { class: 'fmIdeas' }, ...IDEAS.map(w => h('button', { type: 'button', onclick: () => { input.value = w; clearQ.hidden = false; run(true); } }, w)));
   }
 
+  const LOOKS = 2; /* searches sent for one press while they bring nothing new; after that Show more offers to go on */
   async function run(fresh) {
-    q = input.value.trim();
-    const key = [lib, q, cat].join('|');
-    if (fresh && key === lastKey && grid.children.length) return;
-    if (fresh) { page = 0; next = null; shown = []; grid.innerHTML = ''; }
-    lastKey = key;
+    if (fresh) {
+      const q = input.value.trim(), key = [lib, q, cat].join('|');
+      if (key === lastKey && grid.children.length) return;
+      asked = { lib, q, cat }; page = 0; next = null; shown = []; grid.innerHTML = ''; lastKey = key;
+    }
+    const { q } = asked, my = ++seq;
     more.hidden = true;
-    if (!q && !cat) { /* nothing asked yet: say what this is, with a few ideas */
-      seq++; grid.innerHTML = ''; shown = []; lastKey = '';
+    if (!q && !asked.cat) { /* nothing asked yet: say what this is, with a few ideas */
+      grid.innerHTML = ''; shown = []; lastKey = '';
       say('', LIBS[lib].intro, [ideas()]);
       return;
     }
-    const my = ++seq;
     if (fresh) { say('loading', 'Searching…'); grid.append(...Array.from({ length: 6 }, () => h('div', { class: 'fmTile ghost', 'aria-hidden': 'true' }))); }
-    else more.hidden = true;
-    const r = await LIBS[lib].search();
-    if (my !== seq) return; /* a newer search took over */
+    /* a page can hold nothing ShotRef offers (all too big, NoAI, seen before) and still have more after it */
+    let r, add = [], on = false;
+    for (let i = 1; ; i++) {
+      r = await LIBS[asked.lib].search();
+      if (my !== seq) return; /* a newer search took over */
+      if (!r || !r.ok) break;
+      add = r.results.filter(m => !shown.some(s => s.id === m.id)); shown.push(...add); total = r.total || 0;
+      if (asked.lib === 'sketchfab') { on = !!r.next && r.next !== next; next = on ? r.next : null; } else on = !!r.more && shown.length < total && page < 20;
+      if (add.length || !on || i >= LOOKS) break;
+      if (asked.lib !== 'sketchfab') page++;
+    }
     if (fresh) grid.innerHTML = '';
     if (!r || !r.ok) {
       lastKey = '';
       const code = r && r.code;
-      const retry = h('button', { type: 'button', onclick: () => run(true) }, 'Try again');
+      const retry = h('button', { type: 'button', onclick: () => run(fresh) }, 'Try again');
       if (code === 'nokey' || code === 'key') say('bad', r.error, [h('button', { type: 'button', onclick: () => { close(); host.openSettings(); } }, 'Open Settings')]);
       else say('bad', (r && r.error) || 'The search didn\'t work.', [retry]);
       return;
     }
-    total = r.total || 0;
-    const fresh2 = r.results.filter(m => !shown.some(s => s.id === m.id));
-    shown.push(...fresh2); next = r.next || null;
-    if (!shown.length) {
-      say('', 'No models found' + (q ? ' for "' + q + '"' : '') + '. Try a simpler word' + (cat ? ' or All kinds' : '') + '.');
-      return;
-    }
-    say('', '');
-    for (const m of fresh2) grid.append(tile(m));
-    more.hidden = lib === 'sketchfab' ? !next : !(shown.length < total && r.results.length >= 32 && page < 20);
+    more.hidden = !on;
+    if (!add.length && on) say('', 'Nothing ' + (shown.length ? 'new' : 'ShotRef can add') + ' so far. Show more looks further.');
+    else if (!shown.length) say('', 'No models found' + (q ? ' for "' + q + '"' : '') + '. Try a simpler word' + (asked.cat ? ' or All kinds' : '') + '.');
+    else say('', '');
+    for (const m of add) grid.append(tile(m));
   }
 
   /* what a Sketchfab licence rules out, said before the model is added (the fine print says it again after) */
@@ -178,6 +183,19 @@ export function createFindModel(host) {
   }
   const apiOf = m => LIBS[m.site === 'sketchfab' ? 'sketchfab' : 'polypizza'].api, locked = m => m.site === 'sketchfab' && !me.signedIn;
   function tileOf(id) { return grid.querySelector('.fmTile[data-id="' + CSS.escape(id) + '"]'); }
+  /* a model that turned out not to be allowed: its tile goes, once the pointer has let go of it (a drag holds on to it) */
+  function dropTile(id) {
+    const t = tileOf(id); if (!t) return;
+    if (t.matches(':active')) { window.addEventListener('pointerup', () => setTimeout(() => dropTile(id)), { once: true, capture: true }); return; }
+    const to = t === document.activeElement ? t.nextElementSibling || t.previousElementSibling || input : null; t.remove(); if (to) to.focus();
+    if (!grid.children.length) say('', more.hidden ? 'No other models here. Try another word.' : 'No other models so far. Show more looks further.');
+  }
+  /* ShotRef couldn't read whether the author allows AI use: the person looks at the page and decides (never guessed) */
+  function askUnsure(m, stamp) {
+    if (stamp !== host.stamp()) return;
+    host.confirm('Check this model\'s page first', 'ShotRef couldn\'t check whether the author of "' + m.title + '" allows AI use. Look at the model\'s page: if it says NoAI, don\'t use it.',
+      () => { apiOf(m).open('model', m.id); askUnsure(m, stamp); }, 'Open its page', { label: 'Add it', cb: () => { if (stamp === host.stamp()) pick(m, stamp, true); } });
+  }
   function setBusy(id, pc) {
     const t = tileOf(id); if (!t) return;
     const bar = t.querySelector('.fmBar');
@@ -189,14 +207,16 @@ export function createFindModel(host) {
   /* the last few downloads, so a drag that waited, or the same model picked again, needs no second download */
   const got = new Map();
   let fetching = null; /* { id, p }: one download at a time */
-  function fetchModel(m, stamp) {
+  function fetchModel(m, stamp, sure) { /* sure: the person looked at the model's page and says yes */
     if (got.has(m.id)) return Promise.resolve(got.get(m.id));
     if (fetching) return fetching.id === m.id ? fetching.p : null;
     busyId = m.id; setBusy(m.id, 0);
-    const p = apiOf(m).get(m.id).catch(() => null).then(async r => {
+    const p = apiOf(m).get(m.id, !!sure).catch(() => null).then(async r => {
       const fine = !!(r && r.ok) && await host.check(r.bytes).catch(() => false); /* a file that doesn't parse is never offered */
       fetching = null; busyId = null; setBusy(m.id, null);
       if (r && r.code === 'signin') { await syncMe(); if (!me.signedIn) { askSignIn(m, stamp); return null; } } /* the sign-in ended meanwhile */
+      if (r && r.code === 'unsure') { askUnsure(m, stamp); return null; }
+      if (r && r.code === 'noai') dropTile(m.id);
       if (!r || !r.ok) { host.toast((r && r.error) || 'Couldn\'t add that model.', 5000, 'bad'); return null; }
       if (!fine) { host.toast('ShotRef couldn\'t read the file ' + (m.site === 'sketchfab' ? 'Sketchfab' : 'Poly Pizza') + ' sent for this model, so it wasn\'t added. Try another one.', 5000, 'bad'); return null; }
       const v = { bytes: r.bytes, model: r.model };
@@ -207,11 +227,11 @@ export function createFindModel(host) {
     return p;
   }
   const oneAtATime = () => host.toast('One model at a time: ' + ((shown.find(s => s.id === busyId) || {}).title || 'another one') + ' is still being added.');
-  async function pick(m, stamp = host.stamp()) {
+  async function pick(m, stamp = host.stamp(), sure = false) {
     if (!got.has(m.id) && locked(m)) { askSignIn(m, stamp); return; }
     if (fetching && fetching.id === m.id) return; /* already on its way: one click, one model */
     /* stamp: a download that ends after another project or take was opened adds nothing */
-    const p = fetchModel(m, stamp); if (!p) { oneAtATime(); return; }
+    const p = fetchModel(m, stamp, sure); if (!p) { oneAtATime(); return; }
     const here = got.has(m.id), was = host.placing(), v = await p; if (!v) return;
     /* something else was picked to place meanwhile: it isn't put down by a download that ends */
     if (!here && host.placing() && host.placing() !== was) { host.toast('"' + v.model.title + '" is ready. Click it again to add it.', 4500, 'ok'); return; }

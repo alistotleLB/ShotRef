@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /* Street chase: open samples/street-chase.shotref in the built page and measure it against the design's targets.
  *   node scripts/check-street-chase.cjs            measure S1 to S8 and S13 (the way through the police car), exit 1 if a target fails
- *   node scripts/check-street-chase.cjs --bake     save the file back as the app itself writes it (items settled on road and pavement)
+ *   node scripts/check-street-chase.cjs --bake     save the file back as the app itself writes it (items settled on road and pavement); never with --set, nor after a page error
  *   node scripts/check-street-chase.cjs --frames   save dist/chase/sheet.jpg (one frame a second) and six full frames
  *   node scripts/check-street-chase.cjs --at 12.5,16 --w 1280   save single frames at those times
  *   node scripts/check-street-chase.cjs --video    export the MP4 once and report its size (S9); --name <file name without .mp4>
  *   node scripts/check-street-chase.cjs --natural  how far Natural motion moves the picture, in five bands, per part of the take
  *   node scripts/check-street-chase.cjs --calm     the same second by second, each layer on its own, split at 2 Hz (--trace 3,5 for every frame between two times;
  *                                                  --flow <json> adds the picture's own movement, one number a second, measured from an exported clip)
- *   --set '{"camera":{"natural":0,"shake":0}}'     try settings or camera fields on top of the file's, for looking only
+ *   --set '{"camera":{"natural":0,"shake":0}}'     try settings or camera fields on top of the file's, for looking only (refused with --bake)
  * Written for this one sample, and it knows it: S6 allows police car 1 and the crates by their ids; S5 leaves police car 1 and its two officers to S13 while the camera is over or inside that car; S7 assumes a 16:9 picture and
  * ignores the camera's roll; a moving item that is not a car, a van or a person and is turned off a right angle at 0 s is measured
  * as a 1 m box. Change the sample's cast or shape, and check these still hold.
@@ -46,7 +46,12 @@ function boxesOverlap(A, B) {
   return axes.every(n => Math.abs(d[0] * n[0] + d[1] * n[1]) < reach(A, n) + reach(B, n) - 0.02);
 }
 
-(async () => {
+/* S8's playback: pictures ShotRef drew a second (its own count, not the browser's frames), and the playhead keeping up with the clock */
+const playback = r => { const fps = r.draws / r.wall; return { fps, ok: fps >= 30 && r.shot >= 0.9 * r.wall }; };
+module.exports = { playback };
+
+async function main() {
+  if (has('--bake') && has('--set')) { console.error('--bake writes the sample, and --set is for looking only: use one or the other.'); process.exit(2); }
   if (!fs.existsSync(path.join(DIST, 'ShotRef.html'))) { console.error('dist/ShotRef.html is missing. Run: npm run build'); process.exit(2); }
   const fileText = fs.readFileSync(SAMPLE, 'utf8'), file = JSON.parse(fileText);
   fs.mkdirSync(OUT, { recursive: true });
@@ -70,8 +75,9 @@ function boxesOverlap(A, B) {
   if (has('--bake')) {
     const state = await page.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.stateForSave())));
     const moved = state.objects.filter((o, i) => JSON.stringify(o) !== JSON.stringify(file.state.objects[i])).length;
+    if (errors.length) { console.error('The page had errors, so the sample was not written:'); errors.forEach(e => console.error('  ' + e)); failed++; return done(); }
     fs.writeFileSync(SAMPLE, JSON.stringify({ app: 'ShotRef', version: 2, state, assets: {} }));
-    console.log(`baked: ${state.objects.length} items (${moved} settled by the app), ${fs.statSync(SAMPLE).size} bytes, ${errors.length} page errors`); errors.forEach(e => console.log('  ' + e));
+    console.log(`baked: ${state.objects.length} items (${moved} settled by the app), ${fs.statSync(SAMPLE).size} bytes`);
     return done();
   }
 
@@ -188,10 +194,10 @@ function boxesOverlap(A, B) {
     errors.forEach(e => console.log('  ' + e)); return done();
   }
   if (has('--video')) {
-    const t0 = Date.now(); await page.evaluate(() => { window.__dl.length = 0; window.__shotref.exportVideo(); });
-    let got = null; while (!got && Date.now() - t0 < 900000) { got = (await page.evaluate(() => window.__dl.map(d => ({ name: d.name, size: d.size })))).find(d => /\.(mp4|webm)$/.test(d.name)); if (!got) await page.waitForTimeout(1000); }
-    if (got) { const b64 = await page.evaluate(n => window.__dl.find(d => d.name === n).b64, got.name), out = (arg('--name') || 'street-chase') + path.extname(got.name); fs.writeFileSync(path.join(OUT, out), Buffer.from(b64, 'base64')); got.saved = 'dist/chase/' + out; }
-    line('S9', !!got && got.size > 500000, got ? `exported ${got.name}, ${(got.size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s, saved as ${got.saved}` : 'no video within 15 minutes'); errors.forEach(e => console.log('  ' + e));
+    const t0 = Date.now(); await page.evaluate(() => { window.__dl.length = 0; window.__over = false; Promise.resolve(window.__shotref.exportVideo()).finally(() => setTimeout(() => { window.__over = true; }, 5000)); });
+    let got = null; while (!got && Date.now() - t0 < 900000) { got = (await page.evaluate(() => window.__dl.map(d => ({ name: d.name, size: d.size })))).find(d => /\.(mp4|webm)$/.test(d.name)); if (!got) { if (await page.evaluate(() => window.__over)) break; await page.waitForTimeout(1000); } } /* the export ended without a file: no use waiting */
+    if (got) { const b64 = await page.evaluate(n => window.__dl.find(d => d.name === n).b64, got.name), out = (arg('--name') || 'street-chase') + path.extname(got.name); fs.writeFileSync(path.join(OUT, out), Buffer.from(b64, 'base64')); got.saved = 'dist/chase/' + out; got.mp4 = /\.mp4$/.test(got.name) && Buffer.from(b64.slice(0, 16), 'base64').toString('latin1', 4, 8) === 'ftyp'; }
+    line('S9', !!got && got.mp4 && got.size > 500000, got ? `exported ${got.name}, ${(got.size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s, saved as ${got.saved}` + (got.mp4 ? '' : '; not an MP4, which is the target: this browser could not write one') : 'no video came out (it failed, or took over 15 minutes)'); errors.forEach(e => console.log('  ' + e));
     return done();
   }
 
@@ -291,13 +297,14 @@ function boxesOverlap(A, B) {
   if (arg('--slow')) { const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(arg('--slow')) }); console.log(`processor slowed ${arg('--slow')} times for S8`); }
   /* ---------------- S8: size and playback speed ---------------- */
   const gl = await page.evaluate(() => { const c = document.createElement('canvas').getContext('webgl2'), e = c && c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown'; });
-  const fps = await page.evaluate(async () => {
+  const run = await page.evaluate(async () => {
     const S = window.__shotref; S.setView('camera'); S.setT(0); await new Promise(r => setTimeout(r, 400));
-    document.querySelector('#bPlay').click(); let n = 0, on = true; const tick = () => { if (on) { n++; requestAnimationFrame(tick); } }; requestAnimationFrame(tick);
-    const t0 = S.T, w0 = performance.now(); await new Promise(r => setTimeout(r, 5000)); on = false; const shot = S.T - t0, wall = (performance.now() - w0) / 1000; if (S.playing) document.querySelector('#bPlay').click();
-    return { fps: n / wall, shot, wall, calls: S.renderStats().calls };
+    document.querySelector('#bPlay').click(); const d0 = S.renderStats().draws;
+    const t0 = S.T, w0 = performance.now(); await new Promise(r => setTimeout(r, 5000)); const shot = S.T - t0, wall = (performance.now() - w0) / 1000, draws = S.renderStats().draws - d0; if (S.playing) document.querySelector('#bPlay').click();
+    return { draws, shot, wall, calls: S.renderStats().calls };
   });
-  const bytes = fs.statSync(SAMPLE).size, soft = /swiftshader|software|llvmpipe|basic render/i.test(gl);
-  line('S8', live.objects.length <= 160 && bytes <= 300000 && (soft || fps.fps >= 30), `${live.objects.length} items (160 at most), ${(bytes / 1000).toFixed(0)} KB (300 at most), playback ${fps.fps.toFixed(0)} frames a second, ${fps.shot.toFixed(1)} s of shot in ${fps.wall.toFixed(1)} s, ${fps.calls} draw calls, on "${gl}"` + (soft ? ' (software drawing: the 30 frames a second target is NOT measured here)' : ''));
+  const played = playback(run), bytes = fs.statSync(SAMPLE).size, soft = /swiftshader|software|llvmpipe|basic render/i.test(gl);
+  line('S8', live.objects.length <= 160 && bytes <= 300000 && (soft || played.ok), `${live.objects.length} items (160 at most), ${(bytes / 1000).toFixed(0)} KB (300 at most), playback ${played.fps.toFixed(0)} pictures drawn a second (30 at least), ${run.shot.toFixed(1)} s of shot in ${run.wall.toFixed(1)} s, ${run.calls} draw calls, on "${gl}"` + (soft ? ' (software drawing: the 30 frames a second target is NOT checked here)' : ''));
   await done();
-})().catch(e => { console.error(e); process.exit(2); });
+}
+if (require.main === module) main().catch(e => { console.error(e); process.exit(2); });

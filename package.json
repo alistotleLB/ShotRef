@@ -9,7 +9,7 @@
     "visual": "node test/visual.cjs",
     "dev": "node build.mjs && echo Open dist/ShotRef.html in Chrome or Edge",
     "desktop": "node build.mjs && electron .",
-    "dist:win": "node build.mjs && electron-builder --win --publish never",
+    "dist:win": "node scripts/dist-win.mjs",
     "test:desktop": "node test/desktop.cjs",
     "publish:win": "node scripts/publish-release.mjs",
     "publish:web": "node scripts/publish-web.mjs"

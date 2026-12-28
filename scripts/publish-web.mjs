@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import notes from '../electron/notes.cjs';
+import { webProblems } from './release-files.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = 'alistotleLB/ShotRef', PAGE = 'https://alistotlelb.github.io/ShotRef/';
@@ -39,6 +40,13 @@ try {
   const html = readFileSync(path.join(tmp, 'ShotRef.html')), news = JSON.parse(readFileSync(path.join(tmp, 'version.json'), 'utf8'));
   if (!html.includes('<meta name="version" content="' + version + '">')) stop('The release\'s ShotRef.html is not version ' + version + '.');
   if (news.version !== version || !Array.isArray(news.notes) || !news.notes.some(n => n.version === version)) stop('The release\'s version.json is not for ' + version + ', or has no What\'s new for it.');
+  /* the page belongs to the same packaging run as the installers, built from the commit the release is tagged on. Releases up to 1.19.0 have no record */
+  if (rel.assets.some(a => a.name === 'build.json')) {
+    run('gh', ['release', 'download', tag, '-R', REPO, '-p', 'build.json', '-D', tmp]);
+    let record = null; try { record = JSON.parse(readFileSync(path.join(tmp, 'build.json'), 'utf8')); } catch (e) { /* told below */ }
+    const bad = webProblems(record, version, run('gh', ['api', 'repos/' + REPO + '/commits/' + tag, '--jq', '.sha']), { 'ShotRef.html': html, 'version.json': readFileSync(path.join(tmp, 'version.json')) });
+    if (bad.length) stop(bad.join(' ') + ' Nothing was changed.');
+  } else if (notes.verCmp(version, '1.19.0') > 0) stop('Release ' + tag + ' has no build.json, the record of what it was built from. Nothing was changed.');
   if (/[\w.+-]+@(gmail|outlook|hotmail|yahoo|icloud)\./i.test(html.toString('utf8') + JSON.stringify(news))) stop('A personal email address is in the released page. Nothing was changed.');
 
   const site = path.join(tmp, 'site');

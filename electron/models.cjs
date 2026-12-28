@@ -11,7 +11,7 @@
  * IPC (preload.cjs, window.shotrefDesktop.models):
  *   shotref:models-status            -> { ready, own, builtIn, canStore, refused }   ready: some key is there to search with; refused:
  *                                       Poly Pizza turned the key in use down on its last answer (Settings then shows the key box)
- *   shotref:models-search (q, opts)  -> { ok, total, page, results: [model], error?, code? }   opts { cat, free, page }
+ *   shotref:models-search (q, opts)  -> { ok, total, page, results: [model], more, error?, code? }   more: a full page came, so there may be another; opts { cat, free, page }
  *   shotref:models-thumb (url)       -> data: URL or null   (static.poly.pizza images only)
  *   shotref:models-get (id)          -> { ok, bytes: ArrayBuffer, model, error?, code? }   events 'shotref:models-progress' { id, percent }
  *   shotref:models-set-key (key)     -> { ok, error? }
@@ -172,8 +172,8 @@ async function search(q, opts) {
   const hit = recall(url); if (hit) return hit;
   try {
     const j = await getJSON(url, key);
-    const results = (Array.isArray(j && j.results) ? j.results.slice(0, MAX_RESULTS) : []).map(shape).filter(Boolean);
-    return remember(url, { ok: true, total: Number.isFinite(j && j.total) ? j.total : results.length, page, results });
+    const raw = Array.isArray(j && j.results) ? j.results.slice(0, MAX_RESULTS) : [], results = raw.map(shape).filter(Boolean);
+    return remember(url, { ok: true, total: Number.isFinite(j && j.total) ? j.total : results.length, page, results, more: raw.length >= MAX_RESULTS });
   } catch (e) { return fail(e); }
 }
 

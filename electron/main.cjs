@@ -433,7 +433,7 @@ function rememberWindow() {
 }
 function rememberWindowSoon() { clearTimeout(saveWinTimer); saveWinTimer = setTimeout(rememberWindow, 500); }
 function hardenSession(ses) {
-  /* no network for the page; the updater's own requests (main process, GitHub only) are let through by updater.allowsRequest */
+  /* no network for the page. (The updater has a session of its own, with its own rule: updater.cjs, init) */
   ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|devtools|chrome-extension):/i.test(d.url) && !updater.allowsRequest(d) }));
   /* the only thing the page may ask for is writing a copied frame to the clipboard */
   ses.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'clipboard-sanitized-write'));

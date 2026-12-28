@@ -10,7 +10,9 @@
  *
  * Sketchfab's rules (read 2026-12-18): the app shows the author, the licence, a link to the model and that it is from Sketchfab (the page
  * does, in the item's panel); models tagged NoAI may not be an input to generative AI, which is what ShotRef's videos are for, so they
- * are left out of every search and refused in get(). Age-restricted, too detailed and too big models are left out too.
+ * are left out of every search and refused in get(). An author can also say NoAI for the whole account; the API doesn't tell (checked
+ * 2026-12-28), only the model's public page does. So get() reads that page once, after the person pressed Add (never for search results):
+ * mayUse(). A page that can't be read or judged is never guessed: code 'unsure', and the person looks for themselves. Age-restricted, too detailed and too big models are left out too.
  *
  * IPC (preload.cjs, window.shotrefDesktop.sketchfab):
  *   shotref:skfb-status              -> { signedIn, name }
@@ -19,10 +21,11 @@
  *   shotref:skfb-sign-out            -> { ok, error? }
  *   shotref:skfb-search (q, opts)    -> { ok, results: [model], next, error?, code? }   opts { cat, next }: next is the last answer's
  *   shotref:skfb-thumb (url)         -> data: URL or null   (media.sketchfab.com pictures only)
- *   shotref:skfb-get (id)            -> { ok, bytes: ArrayBuffer, model, error?, code? }   events 'shotref:skfb-progress' { id, percent }
+ *   shotref:skfb-get (id, sure)      -> { ok, bytes: ArrayBuffer, model, error?, code? }   events 'shotref:skfb-progress' { id, percent }
  *   shotref:skfb-open (what, id?)    opens sketchfab.com in the system browser: 'site' or 'model' (its page)
  * model: { site: 'sketchfab', id, title, creator, tris, licence ('CC BY 4.0'), free (no credit needed), credit, page, thumb, cat }
- * Error codes: 'signin' (not signed in, or the sign-in ended), 'busy' (429), 'offline', 'notfound', 'big', 'noai', 'other'.
+ * Error codes: 'signin' (not signed in, or the sign-in ended), 'busy' (429), 'offline', 'notfound', 'big', 'noai', 'unsure' (its page couldn't be
+ * checked for NoAI; sure: true adds it all the same, the person having looked), 'other'.
  * Tests (unpackaged only): SHOTREF_SKETCHFAB_URL points every request and the sign-in page at a local server.
  * The token goes only to the API, never to a picture or a download address, and redirects are never followed with it.
  */
@@ -69,9 +72,9 @@ const isId = v => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
 const AGAIN = 'Sign in to Sketchfab to add this model.';
 
 /* ---------- requests ---------- */
-/* kind 'api', 'media' or 'file': where the address may be. The body is read up to max bytes; onPart(received, total) while it arrives. */
+/* kind 'api', 'media' or 'file', or a RegExp: where the address may be. The body is read up to max bytes; onPart(received, total) while it arrives. */
 async function request(url, kind, { token, form, max = MAX_JSON, onPart, timeout = TIMEOUT } = {}) {
-  const fits = u => kind === 'api' ? u.startsWith(API + '/') || u === WEB + '/oauth2/token/' : (kind === 'media' ? MEDIA : FILES).test(u);
+  const fits = u => kind instanceof RegExp ? kind.test(u) : kind === 'api' ? u.startsWith(API + '/') || u === WEB + '/oauth2/token/' : (kind === 'media' ? MEDIA : FILES).test(u);
   const ctl = new AbortController(); let timer = setTimeout(() => ctl.abort(), timeout), ended = false;
   const more = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), timeout); }; /* a slow download goes on while it moves */
   try {
@@ -105,7 +108,7 @@ async function request(url, kind, { token, form, max = MAX_JSON, onPart, timeout
       if (got > max) throw new Fail('big', 'This model is too big to add.');
       parts.push(r.value); if (onPart) onPart(got, total);
     }
-    return { buf: Buffer.concat(parts, got), type: res.headers.get('content-type') || '' };
+    return { buf: Buffer.concat(parts, got), type: res.headers.get('content-type') || '', status: res.status };
   } finally { clearTimeout(timer); if (!ended) ctl.abort(); }
 }
 async function getJSON(url, opts) {
@@ -236,6 +239,34 @@ function signIn(getWin) {
 
 /* ---------- searching and adding ---------- */
 const noAI = m => (Array.isArray(m.tags) ? m.tags : []).some(t => t && /^no-?ai$/i.test(String(t.slug || t.name || '').trim()));
+/* what a model's public page says about AI: 'no' (its robots tag or its details say NoAI), 'yes' (a robots tag, and no word of it anywhere) or null (can't tell) */
+function pageSays(html) {
+  let robots = false;
+  for (const [tag] of html.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    const at = {}; for (const [, k, a, b, c] of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) at[k.toLowerCase()] = a ?? b ?? c ?? '';
+    if (String(at.name).trim().toLowerCase() !== 'robots') continue;
+    robots = true; if (/(?:^|[\s,])no-?(?:image-?)?ai(?=$|[\s,])/i.test(at.content || '')) return 'no';
+  }
+  if (/model-meta-row[^"'>]*--no-?ai\b/i.test(html)) return 'no';
+  return robots && !/\bno-?ai\b/i.test(html) ? 'yes' : null;
+}
+/* the page is read at most once a press, sent no sign-in, and its answer kept for this session. Sketchfab may answer with a check that it
+   is a person (202, "challenge"): that is not worked around, and no page is asked for again for a while */
+const PAGE_MAX = 1024 * 1024, PAGE_REST = 15 * 60 * 1000;
+const said = new Map(), asked = new Set(); /* id -> 'yes' | 'no'; the ones the person was told couldn't be checked */
+let restUntil = 0;
+async function mayUse(id) {
+  if (said.has(id)) return said.get(id);
+  if (Date.now() < restUntil) return null;
+  const at = new RegExp('^' + WEB.replace(/[.]/g, '\\.') + '/3d-models/(?:[\\w%.~-]+-)?' + id + '(?:[?#]|$)');
+  try {
+    const { buf, status } = await request(WEB + '/3d-models/' + id, at, { max: PAGE_MAX, timeout: 10000 });
+    if (status !== 200) { restUntil = Date.now() + PAGE_REST; return null; }
+    const v = pageSays(buf.toString('utf8')); if (v) said.set(id, v);
+    return v;
+  } catch (e) { if (e && e.code === 'busy') restUntil = Date.now() + PAGE_REST; return null; }
+}
+
 /* one model as the page sees it: only plain strings and numbers, every field checked; null when ShotRef can't offer it */
 function shape(m) {
   if (!m || typeof m !== 'object' || !isId(m.uid) || m.isDownloadable !== true || m.isAgeRestricted === true || noAI(m)) return null;
@@ -261,7 +292,8 @@ async function search(q, opts) {
   let next = typeof opts.next === 'string' && /^[\w=+/%.-]{1,400}$/.test(opts.next) ? opts.next : '';
   if (!q && !cats) return { ok: true, results: [], next: null };
   const key = JSON.stringify([q, cats, next]), hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.v;
+  const offer = v => ({ ...v, results: v.results.filter(m => said.get(m.id) !== 'no') }); /* one whose page said NoAI isn't offered again */
+  if (hit && Date.now() - hit.at < CACHE_MS) return offer(hit.v);
   const results = [];
   try {
     for (let i = 0; i < MAX_PAGES; i++) {
@@ -280,7 +312,7 @@ async function search(q, opts) {
     }
     const v = { ok: true, results, next: next || null };
     cache.delete(key); cache.set(key, { at: Date.now(), v }); while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-    return v;
+    return offer(v);
   } catch (e) { return fail(e); }
 }
 
@@ -298,15 +330,22 @@ async function thumb(url) {
 }
 
 /* the model's details come from Sketchfab again (its licence as it is now; never a download address from the page), then its .glb */
-async function get(sender, id) {
+async function get(sender, id, sure) {
   if (!isId(id)) return { ok: false, code: 'other', error: 'That isn\'t a Sketchfab model.' };
   try {
     await token(); /* signed out: said before anything is fetched */
     const gen = authGen, same = () => { if (gen !== authGen) throw new Fail('other', 'You signed out while this model was being added, so it wasn\'t added.'); };
     const raw = await getJSON(API + '/models/' + id);
-    if (noAI(raw)) throw new Fail('noai', 'Its author doesn\'t allow this model to be used with AI, so ShotRef can\'t add it.');
+    if (noAI(raw)) said.set(id, 'no');
+    const no = () => new Fail('noai', 'Its author doesn\'t allow this model to be used with AI, so ShotRef can\'t add it. Pick another one.');
+    if (said.get(id) === 'no') throw no();
     const model = shape(raw); if (!model) throw new Fail('other', 'This model can\'t be downloaded any more.');
     if (raw.faceCount > MAX_FACES) throw new Fail('big', 'This model is too detailed for ShotRef. Try a simpler one.'); /* (changed since the search) */
+    if (!(sure === true && asked.has(id))) { /* sure counts only for a model the person was asked about */
+      const may = await mayUse(id); same();
+      if (may === 'no') throw no();
+      if (!may) { asked.add(id); throw new Fail('unsure', 'ShotRef couldn\'t check whether the author allows this model to be used with AI, so it wasn\'t added.'); }
+    }
     const file = (await asPerson(API + '/models/' + id + '/download', same)).glb, url = file && typeof file.url === 'string' ? file.url : '';
     if (!url) throw new Fail('other', 'Sketchfab has no .glb file of this model that ShotRef can use. Try another one.');
     if (Number(file.size) > MAX_GLB) throw new Fail('big', 'This model is too big to add (' + Math.round(file.size / 1048576) + ' MB).');
@@ -338,7 +377,7 @@ function register({ getWin } = {}) {
   ipcMain.handle('shotref:skfb-sign-out', e => trusted(e) ? (forget() ? { ok: true } : { ok: false, error: 'Couldn\'t remove the sign-in from this computer. Close ShotRef and delete shotref-sketchfab.json in its settings folder.' }) : no);
   ipcMain.handle('shotref:skfb-search', (e, q, opts) => trusted(e) ? search(q, opts) : no);
   ipcMain.handle('shotref:skfb-thumb', (e, url) => trusted(e) ? thumb(url) : null);
-  ipcMain.handle('shotref:skfb-get', (e, id) => trusted(e) ? get(e.sender, id) : no);
+  ipcMain.handle('shotref:skfb-get', (e, id, sure) => trusted(e) ? get(e.sender, id, sure) : no);
   ipcMain.handle('shotref:skfb-open', (e, what, id) => {
     if (!trusted(e)) return false;
     return what === 'site' ? openPage('https://sketchfab.com/') : what === 'model' && isId(id) ? openPage('https://sketchfab.com/3d-models/' + id) : false;
