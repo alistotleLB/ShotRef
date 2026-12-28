@@ -1,6 +1,8 @@
 # Technical audit of ShotRef 1.19.0, 27 December 2026
 
-Two independent audits, by Codex [Astra 6.3](2026-12-27-technical-audit-astra.md) and [Sol 6.2](2026-12-27-technical-audit-sol.md). Claude checked every finding in the code: 44 confirmed (A), 5 ideas for more speed (I), 4 not proven (U). The numbers under Astra and Sol are theirs. Being fixed on the branch `audit-fixes`; the Group column says who works on it.
+Two independent audits, by Codex [Astra 6.3](2026-12-27-technical-audit-astra.md) and [Sol 6.2](2026-12-27-technical-audit-sol.md). Claude checked every finding in the code: 44 confirmed (A), 5 ideas for more speed (I), 4 not proven (U). The numbers under Astra and Sol are theirs. **Status, 28 December 2026: all 44 are fixed on the branch `audit-fixes`,** each with a check named after its number (`node test/smoke.cjs --only "audit A7"`, some in `test/desktop.cjs`). Of the speed ideas, I1, I3, I4 and the photo half of I5 are in; I2 and the key search of I5 gave no gain worth having and are out. U1 to U4 got a guard each. Three review rounds by Astra and Sol found 28, 21 and 17 more problems in the fixes themselves, all corrected; the last corrections were checked by tests only. The Group column says which side copy did the work.
+
+Known and left: two tabs that write the same Recent entry around a reload can still replace each other's older copy; a project opened and saved under another name within about 1.5 s is not listed under its first name; a slider still held in an otherwise saved project brings no question; the stricter Sketchfab page reader has only seen made-up pages. Not tried: Firefox and Safari, a really full disk, a zip over 4 GB, a graphics card without half-float buffers, an update from GitHub through the new host rule, the Stop button in the Claude app.
 
 | | Astra | Sol | Problem | Group |
 |---|---|---|---|---|
