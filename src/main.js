@@ -1123,15 +1123,18 @@ function idbOpen(wait = 1500) {
   });
   return idb.opening;
 }
-/* wraps one IndexedDB transaction; resolves with fn's result, or null on any failure */
+/* wraps one IndexedDB transaction; resolves with fn's result, or null on any failure. All or nothing: a request that fails undoes the
+   whole transaction (the browser's own rule, so nothing here may prevent it), and the answer comes only once it is over. A write that may
+   fail without costing the rest handles its own error (putLink) */
 function idbTx(mode, fn, store = 'assets') {
   return idbOpen().then(db => new Promise(res => {
     if (!db) return res(null);
     try {
-      const tx = db.transaction(store, mode), st = tx.objectStore(store), out = fn(st);
+      const tx = db.transaction(store, mode), st = tx.objectStore(store); let out = null;
       tx.oncomplete = () => res(out);
-      tx.onerror = e => { const err = e && e.target && e.target.error; idb.lastErr = err || tx.error; console.error('ShotRef: IndexedDB request failed', err); if (e && e.preventDefault) e.preventDefault(); res(null); };
-      tx.onabort = () => { if (tx.error) idb.lastErr = tx.error; console.error('ShotRef: could not autosave photos and models', tx.error); res(null); };
+      tx.onerror = e => { const err = e && e.target && e.target.error; if (err && err.name === 'AbortError') return; /* (the ones after it, taken down with it) */ idb.lastErr = err || tx.error; console.error('ShotRef: IndexedDB request failed', err); };
+      tx.onabort = () => { if (tx.error) idb.lastErr = tx.error; console.error('ShotRef: IndexedDB undid a transaction', tx.error); res(null); };
+      try { out = fn(st); } catch (e) { idb.lastErr = e; console.error('ShotRef: IndexedDB transaction failed', e); try { tx.abort(); } catch (e2) { res(null); } } /* (what it had asked for already goes too) */
     } catch (e) { idb.lastErr = e; console.error('ShotRef: IndexedDB transaction failed', e); res(null); }
   }));
 }
@@ -1157,7 +1160,7 @@ const LINK_KEY = '#autosave.file', ROW_LINK = '#file.'; /* ROW_LINK + a recent p
 const linkIds = new WeakMap();
 const linkId = handle => { if (!linkIds.has(handle)) linkIds.set(handle, uid()); return linkIds.get(handle); };
 const linkRec = handle => (handle ? { id: linkId(handle), handle } : null);
-const putLink = (st, key, rec) => { try { if (rec) st.put(rec, key); else st.delete(key); } catch (e) { console.error('ShotRef: this browser can\'t remember the file', e && e.name); try { st.delete(key); } catch (e2) { } } };
+const putLink = (st, key, rec) => { try { if (rec) st.put(rec, key).onerror = e => { e.preventDefault(); e.stopPropagation(); /* the rest is written all the same */ console.error('ShotRef: this browser can\'t remember the file', e.target.error && e.target.error.name); st.delete(key); }; else st.delete(key); } catch (e) { console.error('ShotRef: this browser can\'t remember the file', e && e.name); try { st.delete(key); } catch (e2) { } } };
 /* the handle kept under key, if it is the one called id; null otherwise */
 const readLink = (key, id) => (platform.kind !== 'web' || !id ? Promise.resolve(null) : idbTx('readonly', st => st.get(key)).then(r => {
   const v = r && r.result; if (!v || v.id !== id || !v.handle || typeof v.handle.getFile !== 'function') return null;
@@ -1166,6 +1169,19 @@ const readLink = (key, id) => (platform.kind !== 'web' || !id ? Promise.resolve(
 let scenePending = null, sceneQueued = false;
 /* seq numbers of autosaves: the newest built, the newest IndexedDB has confirmed, and the one a closing page left in localStorage */
 let sceneSeq = 0, sceneDone = 0, sceneInLs = 0;
+let sceneWaits = 0; /* when the first autosave IndexedDB has not confirmed yet was made */
+/* the photos and models known to be stored with the autosave; the ones the project uses that are not (leaveUnsafe, a closing page). During
+   practice it is about the real scene set aside */
+let filesKept = new Set();
+const filesToKeep = () => { const s = practicing || { state, assets }; return [...usedAssetIds(s.state)].filter(id => s.assets[id] && !filesKept.has(id)); };
+/* a closing page: no callback of ours may run any more, so the scene and its missing files are all asked for at once, and committed */
+function idbLastWrite(text, files) {
+  try {
+    const tx = idb.db.transaction('assets', 'readwrite'), st = tx.objectStore('assets');
+    st.put({ text, saved: Date.now() }, SCENE_KEY); for (const id of files) st.put(assets[id], id);
+    if (tx.commit) tx.commit();
+  } catch (e) { console.error('ShotRef: the last autosave could not be written', e); }
+}
 function idbWriteScene(text, ids, seq, link) {
   scenePending = { text, ids, seq, link, src: { ...assets } }; /* the files as they are now: the queue runs later, maybe while the practice stage has swapped `assets`, or after a file was let go (pruneModels) */
   if (sceneQueued) return;
@@ -1187,9 +1203,9 @@ function idbWriteScene(text, ids, seq, link) {
         } catch (e) { idb.lastErr = e; console.error('ShotRef: could not autosave photos and models', e); try { k.transaction.abort(); } catch (e2) { } }
       };
       return true;
-    }).then(ok => {
+    }).then(async ok => {
       if (ok) { /* a copy left in localStorage is now older (unless a closing page wrote a newer one) */
-        sceneDone = Math.max(sceneDone, job.seq);
+        sceneDone = Math.max(sceneDone, job.seq); filesKept = new Set(job.ids);
         if (job.seq >= sceneInLs) { sceneInLs = 0; try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { } }
         keptAs('ok'); return;
       }
@@ -1197,7 +1213,12 @@ function idbWriteScene(text, ids, seq, link) {
       const quota = isQuota(idb.lastErr);
       if (job.seq < sceneInLs || discarding) return; /* a closing page already left a newer copy there; or "Don't save" */
       try { localStorage.setItem(AUTOSAVE_KEY, job.text); sceneInLs = job.seq; keptAs(job.ids.length ? 'partial' : 'ok'); }
-      catch (e) { console.error('ShotRef: could not autosave', e); keptAs('failed', quota || isQuota(e)); }
+      catch (e) { /* too big for it: the scene alone in IndexedDB, beside the files it holds already */
+        const alone = job.ids.length && await idbTx('readwrite', st => { st.put({ text: job.text, saved: Date.now() }, SCENE_KEY); return true; });
+        if (discarding) return;
+        if (alone) { if (job.seq >= sceneInLs) { sceneInLs = 0; try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e2) { } } keptAs('partial'); return; }
+        console.error('ShotRef: could not autosave', e); keptAs('failed', quota || isQuota(e));
+      }
     });
   });
 }
@@ -1214,7 +1235,7 @@ function keptAs(kind, quota) {
   toast(quota ? 'This project is too big to autosave ' + whereSaved() + '. Use Save to keep your work.' : "Autosave didn't work " + whereSaved() + '. Use Save to keep your work.', 7000, 'bad');
 }
 /* web only: leaving with unsaved work that is not autosaved asks first (the desktop app has its own close guard) */
-const leaveUnsafe = () => platform.kind !== 'desktop' && platform.isDirty() && (autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial');
+const leaveUnsafe = () => platform.kind !== 'desktop' && platform.isDirty() && (autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial' || filesToKeep().length > 0); /* (a new photo or model whose autosave is still being written) */
 let discarding = false; /* the desktop window closes after "Don't save": nothing is stored again, so the next start can't bring the changes back */
 let autosaveReady = false; /* false until boot has fetched the stored assets: saving earlier would drop them */
 let bootLoaded = () => { }; const bootFiles = new Promise(r => { bootLoaded = r; }); /* settles when boot has fetched them (or could not) */
@@ -1231,18 +1252,26 @@ function writeAutosave(final = false) {
   if (!autosaveReady) { autosaveWaiting = true; return; }
   if (idb.ok === null) { idbOpen().then(() => writeAutosave()); return; } /* still opening: decide when known */
   const ids = [...usedAssetIds(state)].filter(id => assets[id]);
-  const rec = { state: stateForSave(), assets: {}, assetIds: ids, v: FORMAT_VERSION, dirty: platform.isDirty() }; /* dirty: unsaved changes, so a restored session keeps its "unsaved" mark */
+  const rec = { state: stateForSave(), assets: {}, assetIds: ids, v: FORMAT_VERSION, dirty: platform.isDirty(), recent: recentId() }; /* dirty: unsaved changes, so a restored session keeps its "unsaved" mark; recent: its entry in Recent projects */
   if (platform.kind === 'desktop' && platform.currentPath()) rec.file = { name: platform.currentName(), path: platform.currentPath(), mtime: platform.currentMtime() }; /* the file it came from or was saved to: a restart reopens it still linked */
   const link = linkRec(platform.currentHandle()); /* web: the same, for a reload */
   if (link) rec.file = { name: platform.currentName(), link: link.id, mtime: platform.currentMtime() };
   autosaveWrites.push([rec.state.takeId, rec.state.objects.length]); if (autosaveWrites.length > 50) autosaveWrites.shift();
   const seq = ++sceneSeq;
   if (idb.ok) {
-    const text = JSON.stringify(rec);
-    if (final) try { localStorage.setItem(AUTOSAVE_KEY, text); sceneInLs = seq; } catch (e) { }
+    const text = JSON.stringify(rec), toLs = r => { try { localStorage.setItem(AUTOSAVE_KEY, r); sceneInLs = seq; return true; } catch (e) { return false; } };
+    if (sceneDone === seq - 1) sceneWaits = Date.now();
+    if (final) {
+      /* files not stored yet travel with the scene while they fit (small ones). If not, it names them (waiting), so a start that doesn't find
+         them takes the last whole scene instead: only one from moments ago, never when storage has been failing for a while */
+      const files = filesToKeep(), whole = autosaveKept !== 'partial' && autosaveKept !== 'failed' && Date.now() - sceneWaits < 30000;
+      if (!files.length) toLs(text);
+      else if (files.reduce((n, id) => n + (assets[id].b64 || '').length, text.length) > 5e6 || !toLs(JSON.stringify({ ...rec, assets: Object.fromEntries(files.map(id => [id, assets[id]])) }))) toLs(whole ? JSON.stringify({ ...rec, waiting: files }) : text);
+      idbLastWrite(text, files);
+    }
     idbWriteScene(text, ids, seq, link); return;
   }
-  const put = a => { rec.assets = a; localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(rec)); };
+  const put = a => { rec.assets = a; localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(rec)); filesKept = new Set(Object.keys(a)); };
   /* don't retry a big inline write that already failed for these same files */
   const key = ids.join();
   if (ids.length && key !== inlineTooBig) {
@@ -1268,7 +1297,7 @@ function flushAutosave(final = false) {
 }
 /* Autosave turned off: the stored scene and its files are forgotten, so nothing comes back at the next start (Recent projects keep their own copies) */
 function clearAutosave() {
-  clearTimeout(saveTimer); saveTimer = null; scenePending = null; autosaveKept = null; sceneInLs = 0; sceneDone = sceneSeq;
+  clearTimeout(saveTimer); saveTimer = null; scenePending = null; autosaveKept = null; filesKept = new Set(); sceneInLs = 0; sceneDone = sceneSeq;
   try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { }
   if (autosaveOff || idb.ok === false) return;
   idb.queue = idb.queue.then(() => idbTx('readwrite', st => {
@@ -1285,12 +1314,16 @@ function clearAutosave() {
 async function readStoredAutosave() {
   let raw = null, gone = 0; try { raw = localStorage.getItem(AUTOSAVE_KEY); gone = +localStorage.getItem(DISCARD_KEY) || 0; } catch (e) { }
   await idbOpen(10000);
-  const got = await idbTx('readonly', st => ({ scene: st.get(SCENE_KEY), broken: st.get(BROKEN_SCENE_KEY) }));
+  const got = await idbTx('readonly', st => ({ scene: st.get(SCENE_KEY), broken: st.get(BROKEN_SCENE_KEY), keys: st.getAllKeys() }));
   const text = r => r && r.result && typeof r.result.text === 'string' ? r.result.text : null;
   let idbRaw = got && text(got.scene); const brokenIds = got ? brokenAssetIds(text(got.broken)) : [];
   /* "Don't save" at the last close: a scene stored before it is not brought back (its delete may not have finished) */
   if (gone) { raw = null; const at = got && got.scene && got.scene.result && got.scene.result.saved; if (!(at > gone)) idbRaw = null; }
   if (gone) return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds, discarded: true };
+  if (raw && idbRaw && raw.includes('"waiting":[')) { /* left by a closing page, naming files that may not have been stored in time: the last whole scene then, if there is one */
+    const have = new Set((got.keys.result || []).map(String)); let waits = []; try { waits = JSON.parse(raw).waiting; } catch (e) { }
+    if (Array.isArray(waits) && waits.some(id => !have.has(id)) && brokenAssetIds(idbRaw).every(id => have.has(id))) return { raw: idbRaw, from: 'idb', brokenIds };
+  }
   if (raw) return { raw, from: 'ls', brokenIds };
   return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds };
 }
@@ -17331,7 +17364,7 @@ async function boot() {
       }
     }
     /* a file that failed to load (maybe a passing error) must not be pruned this session (C5) */
-    for (const id of want) if (!got[id]) idb.keep.add(id);
+    for (const id of want) if (got[id]) filesKept.add(id); else idb.keep.add(id);
     const missing = want.length - n;
     /* still linked to its file (title, Ctrl+S writes there), once every photo and model is back: a scene missing one must never be saved
        over the file that still has it. Not if another project was opened meanwhile, or during the practice stage (its title is held). */
@@ -17344,7 +17377,7 @@ async function boot() {
     else if (restored && same && !launchFile) sayRestored(restoredFile, wasDirty); /* after the link to the file is back: "Opened Cafe meeting." (not when a file opened at launch is on screen instead) */
   }).catch(e => console.error('ShotRef: could not restore photos and models', e)).finally(() => {
     autosaveReady = true; bootLink = null; bootLoaded();
-    if (autosaveWaiting) { autosaveWaiting = false; writeAutosave(); }
+    if (autosaveWaiting || (restored && found.from === 'ls' && !practicing && filesToKeep().length)) { autosaveWaiting = false; writeAutosave(); } /* (files that came with the scene go to IndexedDB) */
   });
   if (!pref('autosave')) clearAutosave(); /* off: an autosave left from before is not kept either */
   setTimeout(() => syncRecentMenu().catch(e => console.error('ShotRef: recent menu', e)), 1500); /* File > Open recent */

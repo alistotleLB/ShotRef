@@ -25988,6 +25988,57 @@ check('camera path faults: a number typed in the row goes to its own stop when a
 /* ======================= audit of 27 Dec 2026: files ======================= */
 /* end of audit: files */
 /* ======================= audit of 27 Dec 2026: recent ======================= */
+/* IndexedDB as it fails for real: the request is accepted and fails later (the add of a key that is taken). which(store, key, value) picks the puts that fail */
+const failPuts = (p, which) => p.evaluate(w => {
+  const f = eval('(' + w + ')'), P = IDBObjectStore.prototype; window.__put = window.__put || P.put; window.__failed = 0;
+  P.put = function (v, k) { if (!f(this.name, k, v)) return window.__put.apply(this, arguments); window.__failed++; return this.name === 'projects' ? P.add.call(this, { ...v, id: 'old5' }) : P.add.call(this, 1, '#autosave'); };
+}, which.toString());
+const putsWork = p => p.evaluate(() => { IDBObjectStore.prototype.put = window.__put; });
+const seedRows = (p, n = 6) => p.evaluate(n => new Promise(res => { const rq = indexedDB.open('shotref'); rq.onsuccess = () => { const tx = rq.result.transaction('projects', 'readwrite'), st = tx.objectStore('projects'); for (let i = 0; i < n; i++) st.put({ id: 'old' + i, name: 'Old ' + i, updated: 1000 + i, thumb: '', data: '{"n":' + i + '}' }); tx.oncomplete = () => { rq.result.close(); res(); }; }; }), n);
+const rowsOf = async p => Object.fromEntries((await idbRows(p)).rows.map(r => [r.id, r]));
+const rowCount = r => JSON.parse(r.data).state.objects.length;
+const setPhoto = async (p, fixtures) => { const was = await p.evaluate(() => (window.__shotref.state.plate || {}).asset); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(w => { const x = window.__shotref.state.plate; return x && x.asset && x.asset !== w; }, was); return p.evaluate(() => window.__shotref.state.plate.asset); };
+check('audit A6: a write that fails halfway changes nothing: the Recent list keeps its older projects, the autosave its scene and photo', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); const P = await setPhoto(p, fixtures); await settle(p, 1200); ok((await idbKeys(p)).includes(P), 'set-up: the photo is not stored');
+  await seedRows(p); const seeds = async () => Object.keys(await rowsOf(p)).sort().join();
+  /* no room for the row (the first put says so at once), and the second try fails too, after the older half was deleted */
+  await failPuts(p, s => s === 'projects'); await p.evaluate(() => { const later = IDBObjectStore.prototype.put; let first = true; IDBObjectStore.prototype.put = function () { if (this.name === 'projects' && first) { first = false; throw new DOMException('full', 'QuotaExceededError'); } return later.apply(this, arguments); }; });
+  await dirtyEdit(p); ok(await recentNow(p) === false && await p.evaluate(() => window.__failed) === 1, 'set-up: the write did not fail'); await settle(p, 300);
+  ok(await seeds() === 'old0,old1,old2,old3,old4,old5', 'older projects lost: ' + await seeds()); await putsWork(p); await settle(p, 800);
+  /* another photo takes its place, and that one can't be stored */
+  await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); const Q = await setPhoto(p, fixtures); await settle(p, 1200);
+  const got = await p.evaluate(() => new Promise(res => { const rq = indexedDB.open('shotref'); rq.onsuccess = () => { const st = rq.result.transaction('assets').objectStore('assets'), a = st.get('#autosave'), k = st.getAllKeys(); k.onsuccess = () => { rq.result.close(); res({ text: a.result.text, keys: k.result.map(String) }); }; }; }));
+  ok(await p.evaluate(() => window.__failed) >= 1 && got.keys.includes(P) && !got.keys.includes(Q) && got.text.includes(P) && !got.text.includes(Q), 'the stored scene lost its photo: ' + JSON.stringify(got.keys));
+  ok(await p.evaluate(q => window.__shotref.autosaveKept() === 'partial' && localStorage.getItem('shotref.autosave').includes(q), Q), 'the new scene is not kept without its photo: ' + await p.evaluate(() => window.__shotref.autosaveKept()));
+  await putsWork(p); await dirtyEdit(p); await settle(p, 1200); const keys = await idbKeys(p); ok(keys.includes(Q) && !keys.includes(P) && await p.evaluate(() => window.__shotref.autosaveKept()) === 'ok', 'with room again: ' + keys);
+  ok(await recentNow(p) === true, 'the list takes a project again'); noPageErrors(p);
+});
+check('audit A6: a scene too big for localStorage whose new photo can\'t be stored is still kept, and a file the browser can\'t remember never costs the scene', async ({ freshContext, fixtures }) => {
+  const { p } = await fsPage(freshContext); await p.evaluate(() => { const S = window.__shotref, pad = 'x'.repeat(100000); S.state.frames = Array.from({ length: 70 }, (_, i) => ({ id: 'pic' + i, t: 0, snap: JSON.stringify({ objects: S.state.objects, pad: pad + i }) })); S.changed(true); }); await settle(p, 1500);
+  await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); await setPhoto(p, fixtures); await p.evaluate(() => { window.__shotref.addObject('box').name = 'سيارة 🚗 é'; window.__shotref.changed(true); }); await settle(p, 1800);
+  ok(await p.evaluate(async () => { const r = await window.__shotref.readAutosave(); return r.raw.includes('سيارة 🚗 é') && window.__shotref.autosaveKept() === 'partial'; }), 'the newest scene is not kept: ' + await p.evaluate(() => window.__shotref.autosaveKept()));
+  await putsWork(p); await p.evaluate(() => { window.__fs.next = 'A.shotref'; }); await failPuts(p, (s, k) => s === 'assets' && String(k).startsWith('#') && String(k).includes('file')); await fsSave(p); await settle(p, 1500);
+  ok(await p.evaluate(async () => window.__failed > 0 && window.__shotref.autosaveKept() === 'ok' && JSON.parse((await window.__shotref.readAutosave()).raw).dirty === false), 'the scene was lost with its file: ' + await p.evaluate(() => window.__failed + ' ' + window.__shotref.autosaveKept())); noPageErrors(p);
+}, { timeout: 90000 });
+/* a page that goes while a photo or model is not stored yet: IndexedDB is stuck (hold), and what the closing page itself asks for is refused (dead) */
+const leaveNow = async (p, dead) => { p.on('dialog', d => d.accept().catch(() => {})); await p.evaluate(dead => { const S = window.__shotref; if (dead) { const o = IDBDatabase.prototype.transaction; IDBDatabase.prototype.transaction = function (s, m) { if (m === 'readwrite') throw new DOMException('closing', 'InvalidStateError'); return o.apply(this, arguments); }; } }, dead); await reloaded(p); };
+const missingNow = p => p.evaluate(() => { const S = window.__shotref, st = S.state, ids = [st.plate && st.plate.asset, ...st.objects.map(o => o.asset)].filter(Boolean); return { ids, gone: ids.filter(i => !S.assets[i] || !S.assets[i].b64), n: st.objects.length, toast: document.querySelector('#toast').textContent }; });
+const bigModel = p => p.evaluate(() => { const S = window.__shotref; let b = ''; const c = new Uint8Array(3e6); for (let i = 0; i < c.length; i++) c[i] = (i * 2654435761) >>> 24; for (let i = 0; i < c.length; i += 30000) b += String.fromCharCode(...c.subarray(i, i + 30000)); const one = btoa(b); S.assets.big = { kind: 'image', name: 'big.png', mime: 'image/png', aspect: 1, b64: one + one }; const o = S.addObject('box'); o.type = 'image'; o.asset = 'big'; S.changed(true); return S.state.objects.length; });
+check('audit A7: leaving asks first while a new photo is not stored yet, and a small one comes back after an immediate reload', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); ok(!(await p.evaluate(() => window.__shotref.leaveUnsafe())), 'set-up: stored work asks');
+  await p.evaluate(() => window.__shotref.idbHold(60000)); const P = await setPhoto(p, fixtures); ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'leaving with a photo that is not stored does not ask'); await settle(p, 700); ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'nor while its write waits');
+  await leaveNow(p, true); let r = await missingNow(p); ok(r.ids.includes(P) && !r.gone.length, 'after the reload: ' + JSON.stringify(r)); await settle(p, 800); ok((await idbKeys(p)).includes(P) && !(await p.evaluate(() => window.__shotref.leaveUnsafe())), 'the photo that travelled is not stored afterwards');
+  await reloaded(p); r = await missingNow(p); ok(r.ids.includes(P) && !r.gone.length, 'after another reload: ' + JSON.stringify(r)); noPageErrors(p);
+});
+check('audit A7: a model too big to travel is written as the page closes; when even that fails, the last whole scene comes back, never one without its files', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); const n = await nObj(p); await p.evaluate(() => window.__shotref.idbHold(60000)); await bigModel(p); await settle(p, 100); ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'leaving does not ask');
+  await leaveNow(p, true); let r = await missingNow(p); ok(!r.gone.length && r.n === n && !/couldn't be restored/.test(r.toast), 'nothing could be written: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.idbHold(60000)); await bigModel(p); await leaveNow(p, false); r = await missingNow(p); ok(!r.gone.length && r.n === n + 1, 'the closing page\'s own write: ' + JSON.stringify(r)); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A7: storage that was full for a while: the newest scene comes back without the photo rather than an old one', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); await bigModel(p); await settle(p, 1000); await dirtyEdit(p); await settle(p, 1000); const n = await nObj(p); await dirtyEdit(p);
+  await leaveNow(p, true); const r = await missingNow(p); ok(r.n === n + 1, 'the newest work is gone: ' + JSON.stringify(r)); noPageErrors(p);
+});
 /* end of audit: recent */
 /* ======================= audit of 27 Dec 2026: export ======================= */
 /* end of audit: export */
