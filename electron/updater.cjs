@@ -44,8 +44,9 @@ function setState(o, offer) {
 }
 const state = () => (available() ? { ...st, portable: PORTABLE } : { s: 'source' });
 
-/* The page session blocks all network (hardenSession in main.cjs). The updater's own requests come from the main process,
-   so they have no webContentsId; let only those through, and only to GitHub (or the test server). */
+/* Where the updater may go: GitHub Releases (github.com, and the *.githubusercontent.com addresses its files redirect to), or the test
+   server. electron-updater sends everything, each redirect as a request of its own, through a session of its own: init() puts the rule
+   there. The page's session (hardenSession in main.cjs) has it too, for main-process requests only (no webContentsId). */
 function allowsRequest(d) {
   if (d.webContentsId) return false;
   if (/^https:\/\/([\w-]+\.)*(github\.com|githubusercontent\.com)\//i.test(d.url)) return true;
@@ -54,6 +55,7 @@ function allowsRequest(d) {
 
 function init(c) {
   ctx = c;
+  autoUpdater.netSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !allowsRequest(d) }));
   autoUpdater.autoDownload = false;
   /* Always off: electron-updater registers its own quit handler only when a download finishes, and only if this is on then,
      so turning it on after the user answers does nothing. ShotRef installs itself from window-all-closed instead. */
@@ -68,7 +70,7 @@ function init(c) {
     setProgress(v);
     if (st.s === 'downloading' && pct !== lastPct) { lastPct = pct; setState({ s: 'downloading', version: st.version, percent: pct }); }
   });
-  if (TEST_URL) globalThis.__shotrefUpdater = { autoUpdater, plainReason, pending: () => ({ ready, installOnClose, later, busy, putOff }), state, setState, check: checkNow }; /* tests only */
+  if (TEST_URL) globalThis.__shotrefUpdater = { autoUpdater, plainReason, allows: allowsRequest, pending: () => ({ ready, installOnClose, later, busy, putOff }), state, setState, check: checkNow }; /* tests only */
 }
 
 function plainReason(e) {
