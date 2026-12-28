@@ -57,7 +57,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * aiKeyFill                     repaints the API key part of Settings (null until it was built): aiKeySection; another tab's change (platform.ai.onChange) calls it
  * reloadAnyway                  Reload to update was chosen, so "Leave site?" isn't asked as well: reloadToUpdate
  * bootLink                      the document whose file a slow start is still finding, so Save waits for it: boot, doSaveProject
- * aiInterrupt                   ends an assistant answer under way (replaceProject, undo and redo into another project, enterPractice, deleting the answer's shot): set after aiAgent
+ * aiInterrupt                   ends an assistant answer under way (replaceProject, undo and redo into another project or take, enterPractice, deleting the answer's shot): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
  * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t, doc, take }): aiPinned (set at ask, cleared when it ends), aiEngine.run (take),
  *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
@@ -1016,9 +1016,9 @@ const changeLabel = (word, before, after, otherDoc = false) => { const d = descr
 /* placing an item, drawing a walk path or recording a camera move ends (cancelled, like Esc) before undo, redo, a dropped file or a
    project swap, so nothing lands in the wrong scene or camera (finding 7). True when one was ended: undo and redo then do only that. */
 function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else if (pathMode) cancelPath(); else return false; return true; }
-/* a step into another project ends an answer under way first, like opening one: what it built so far becomes a step of the project it was
-   built in (so this undo then takes that back, and the next one crosses) */
-const crossing = to => { if (to >= 0 && to < hist.length && histDoc[to] !== histDoc[hi]) aiInterrupt(); };
+/* a step into another project or take ends an answer under way first, like opening one: what it built so far becomes a step of the project
+   and take it was built in (so this undo then takes that back, and the next one crosses) */
+const crossing = to => { if (to >= 0 && to < hist.length && (histDoc[to] !== histDoc[hi] || (aiAnswering() && !aiSameTake(JSON.parse(hist[to]).takeId, state.takeId)))) aiInterrupt(); };
 function undo() { if (pathMode && pathMode.cam && (pathMode.pts.length || view === 'camera') && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
 function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
@@ -4420,17 +4420,18 @@ function saySecs(c) {
    edit said that the times are what was meant (keepTimes) */
 const keepTimes = c => { lineSeen.set(c, lineSigOf(c)); };
 /* a move that runs on past the shot's end (made for a longer one, see retimeShot; a frame over is an older file's rounding). ranOn: the shot's move did so
-   before this edit too, as the undo step says (a duplicate: its original's): then it keeps its times, and only a shot that got shorter under its move squeezes it */
+   before this edit too, as the undo step says (a duplicate: its original's): then it keeps its times, wherever the new end falls. So does a path
+   that stood a frame over while the end stays where it is: only an edit that moves the end squeezes it, puts it past the end, or gives an older move its speeds */
 const holdTimes = c => { if (CP.isPaced(c.keys)) keepTimes(c); }, runsOn = (keys, end = lastT(), fps = state.settings.fps) => !!(keys && keys.length) && keys[keys.length - 1].t > end + 1 / fps + 1e-6;
-function ranOn(c) {
+function ranOn(c, end) {
   if (hi < 0 || !hist[hi]) return false; const st = JSON.parse(hist[hi]), { fps, duration } = st.settings, z = c.keys[c.keys.length - 1].t, l = (st.shots || []).filter(s => s.id !== st.shotId && s.camera); l.push({ id: st.shots ? st.shotId : state.shotId, camera: st.camera, duration });
-  const on = s => runsOn(s.camera.keys, (shotFrames(s.duration || duration, fps) - 1) / fps, fps), own = l.find(s => s.id === state.shotId); return own ? on(own) : l.some(s => on(s) && Math.abs(s.camera.keys[s.camera.keys.length - 1].t - z) < 1e-6);
+  const on = s => { const e = (shotFrames(s.duration || duration, fps) - 1) / fps, k = s.camera.keys; return runsOn(k, e, fps) || (Math.abs(e - end) < 1e-6 && !!(k && k.length) && CP.isPaced(k) && k[k.length - 1].t > e + 1e-6); }, own = l.find(s => s.id === state.shotId); return own ? on(own) : l.some(s => on(s) && Math.abs(s.camera.keys[s.camera.keys.length - 1].t - z) < 1e-6);
 }
 /* before a drag on the timeline: how long every stretch was. One that is still as long keeps the seconds that were set, also when it had less than those */
 const wayHeld = () => { const inf = lineInfo(), ks = state.camera.keys; return new Map(inf.ways.filter(w => w.set).map(w => [ks[inf.stops[w.a].i0], ks[inf.stops[w.a + 1].i0].t - ks[inf.stops[w.a].i1].t])); }, heldWays = new WeakMap();
-function settleCam(c, end, on = ranOn) { /* on(c): it ran on past the end already */
+function settleCam(c, end, on = ranOn) { /* on(c, end): it ran on past the end already, before this edit */
   const seen = lineSeen.get(c), shaped = seen !== undefined && seen !== lineSigOf(c), o = { ...lineOpts(), end: CP.END_EASE[c.feel] ?? CP.END_EASE.gentle }, z = c.keys[c.keys.length - 1].t; let laid = false;
-  if (z > end + 1e-6 && end > 0.1 && !(runsOn(c.keys, end) && on(c))) { resnapKeys(c.keys, t => t * end / z, Math.round(end * o.fps), camFirsts(c.keys)); laid = true; } /* the shot got shorter under it (the assistant, another frame rate): all of it, cuts and all */
+  if (z > end + 1e-6 && end > 0.1 && !on(c, end)) { resnapKeys(c.keys, t => t * end / z, Math.round(end * o.fps), camFirsts(c.keys)); laid = true; } /* the shot got shorter under it (the assistant, another frame rate): all of it, cuts and all */
   for (const s of camSections(c.keys).reverse()) {
     const ks = c.keys.slice(s.i0, s.i1 + 1); if (!CP.isPaced(ks)) continue;
     const tab = CP.pathTable(ks, o); if (tab.fits && !heldWays.has(c) && !(shaped && tab.segs.some((g, j) => ks[tab.stops[j].i0].sec && Math.abs(ks[tab.stops[j].i0].sec - g.d) > 1.01 / o.fps))) continue; /* (seconds that were set beat the speeds) */ const list = CP.open(ks, o);
@@ -15185,20 +15186,22 @@ function aiPlace() {
   const live = aiAns && aiAns.agent === aiAgent, a = live ? aiAns : aiLastPin, shot = live ? aiShotOf() : a ? aiPinOf(a) : aiCurShot();
   return { ...(a ? { doc: a.doc, take: a.take } : { doc: platform.getDoc(), take: state.takeId || null }), shot, root: aiIsRoot(shot) || !!(a && a.root) };
 }
+const aiFirstTake = id => id == null || aiFirstTakes.has(id), aiSameTake = (a, b) => a === b || (aiFirstTake(a) && aiFirstTake(b)); /* two take ids (none: the one take of a project without a list) */
 const aiIsRoot = id => id === '_' || (state.shots || []).some(s => s.id === id && s.root);
 function aiPlaceOf(r) {
   if (!r || r.doc !== platform.getDoc()) return { at: 'gone' };
-  const first = id => id == null || aiFirstTakes.has(id), same = id => id === r.take || (first(id) && first(r.take));
-  if (!same(state.takeId || null)) { const t = (state.takes || []).find(x => same(x.id)); return t ? { at: 'take', name: t.name } : { at: 'gone' }; }
+  if (!aiSameTake(state.takeId, r.take)) { const t = (state.takes || []).find(x => aiSameTake(x.id, r.take)); return t ? { at: 'take', name: t.name } : { at: 'gone' }; }
   if (!hasShots()) return r.root ? { at: 'here', id: '_', name: 'Shot 1' } : { at: 'gone' };
   const s = state.shots.find(x => x.id === r.shot) || (r.root && state.shots.find(x => x.root));
   return s ? { at: s.id === activeShot().id ? 'here' : 'away', id: s.id, name: s.name } : { at: 'gone' };
 }
 const aiShotGone = () => { const id = aiShotOf(); return !!id && id !== '_' && !(state.shots || []).some(s => s.id === id); }; /* an undo back to no shots list takes it too */
+/* the take it works in is not the one on screen (whatever put another there: a duplicate's shots have the same ids, so they don't tell). Not while Compare or a picture has its scene up for a moment */
+const aiTakeGone = () => !!aiAns && !swapping && !aiSameTake(state.takeId, aiAns.take);
 const aiAnswering = () => !!(aiAns && aiAns.agent.busy) || !!aiAgent.busy;
 function aiOnShot(fn) {
   if (aiSwapped || !aiAns) return fn();
-  if (aiShotGone()) { /* never on the person's shot instead: the answer ends, and this call (a tool, a look, the scene text, the check) runs nothing */
+  if (aiShotGone() || aiTakeGone()) { /* never on the person's shot instead: the answer ends, and this call (a tool, a look, the scene text, the check) runs nothing */
     if (aiAns.agent.busy) aiInterrupt();
     throw new Error('the shot this answer was working on is gone');
   }
@@ -15233,16 +15236,17 @@ const aiLoadShot = s => { if (!aiSwapped) { loadShot(s); return; } state.shotId 
 /* the answer's start: the shot it works on. Wraps an agent (createAgent) so every ask records it; the rest is the agent's own */
 /* opts.continue (a retry or Keep going): the last answer's shot and playhead, while that shot is still there in the same project and take */
 function aiPinned(agent) {
-  return Object.assign(Object.create(agent), {
+  const self = Object.assign(Object.create(agent), { /* what everybody else holds as the agent, so aiAns names it and not the one under it (aiPlace asks whose answer it is) */
     ask(text, opts) {
       if (agent.busy || (aiAns && aiAns.agent.busy)) return agent.ask(text, opts); /* refused as busy (or another answer has the shot) */
-      const L = aiLastPin, doc = platform.getDoc(), w = opts && opts.continue && L && L.agent === agent ? aiPlaceOf(L) : null;
-      const me = { agent, doc, take: state.takeId || null, ...(w && (w.at === 'here' || w.at === 'away') ? { shot: w.id, t: L.t } : { shot: aiCurShot() }) };
+      const L = aiLastPin, doc = platform.getDoc(), w = opts && opts.continue && L && L.agent === self ? aiPlaceOf(L) : null;
+      const me = { agent: self, doc, take: state.takeId || null, ...(w && (w.at === 'here' || w.at === 'away') ? { shot: w.id, t: L.t } : { shot: aiCurShot() }) };
       settleNow(); /* the person's last edit finishes settling before the answer reads the scene, not while the model thinks */
       aiAns = me;
       return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { ...me, root: me.shot === me.one || aiIsRoot(aiPinOf(me)) }; } }); /* (one: the answer may have gone on to a shot it added) */
     },
   });
+  return self;
 }
 /* an undo step that only opened another shot: the two snapshots are the same project once each one's live camera is put in its shot */
 function aiOnlySwitch(a, b) {
@@ -15609,7 +15613,7 @@ const aiEngineCore = createEngine({
   OUTPUT: { styles: STYLES.map(x => x[0]), interps: SETTING_ENUMS.interp.slice(), fps: [24, 25, 30, 50, 60], sizes: SIZES.map(x => x[0]) },
   setFps: n => { clearKeySel(); refps(n); },
   /* a shorter shot: the camera's move is fitted into it, as the Length field does (true: it was) */
-  setLength: v => { const c = state.camera, on = runsOn(c.keys); state.settings.duration = v; if (on) { holdTimes(c); return false; } /* (it ran on already: as retimeShot) */ const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return false; if (CP.isPaced(c.keys)) settleCam(c, end); else resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)); return true; }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
+  setLength: v => { const c = state.camera, on = runsOn(c.keys); state.settings.duration = v; if (on) { holdTimes(c); return false; } /* (it ran on already: as retimeShot) */ const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return false; if (CP.isPaced(c.keys)) return settleCam(c, end); resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)); return true; }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
   viewShot: () => aiSwapped ? aiSwapped.id : state.shotId, /* the shot on the person's screen (aiOnShot may have the answer's in its place) */
   scanShot: () => { const iss = aiScanShot(); return { issues: iss, scan: { samples: iss.samples, every: iss.every, step: iss.step, left: iss.left, leftNotes: iss.leftNotes } }; },
   /* the Video prompt worked out now (the cache is the shot on screen's), the still prompt in Still mode, and the person's hand edit when it is their shot */
@@ -15745,7 +15749,7 @@ const aiEngineCore = createEngine({
 /* the engine every caller uses: each call on the answer's shot; once that shot is gone the answer ends instead */
 const aiEngine = Object.assign(Object.create(aiEngineCore), {
   run(name, input) {
-    if (aiAns && aiAns.agent.busy && aiShotGone()) { aiInterrupt(); return { ok: false, text: 'The shot this answer was working on was deleted, so nothing more was changed.', changed: false }; }
+    if (aiAns && aiAns.agent.busy && (aiTakeGone() || aiShotGone())) { const take = aiTakeGone(); aiInterrupt(); return { ok: false, text: (take ? 'The take this answer was working in is no longer open' : 'The shot this answer was working on was deleted') + ', so nothing more was changed.', changed: false }; }
     const r = aiOnShot(() => aiEngineCore.run(name, input));
     /* a checkpoint restore can take away the shot the answer had moved to (add_shot after the save): the answer goes on on the shot it made current */
     if (name === 'checkpoint' && r && r.changed && aiAns && aiShotGone()) aiAns.shot = aiCurShot();
@@ -16539,7 +16543,7 @@ const aiLinkMake = (o = {}) => {
       : !$('#mConfirm').classList.contains('hidden') ? 'ShotRef is asking the person a question. Ask them to answer it in ShotRef, then try again.'
       : aiAgent.busy || (aiAns && aiAns.agent !== link && aiAns.agent.busy) ? 'ShotRef\'s own assistant is working on an answer. Wait for it to finish, then try again.' : null),
     onTurn: on => {
-      if (on) { settleNow(); aiAns = { agent: link, shot: aiCurShot() }; } /* the person's last edit settles first, as before an answer */
+      if (on) { settleNow(); aiAns = { agent: link, doc: platform.getDoc(), take: state.takeId || null, shot: aiCurShot() }; } /* the person's last edit settles first, as before an answer */
       else if (aiAns && aiAns.agent === link) aiAns = null;
       aiLinkOn = on; syncOptBar(); if (assistant) assistant.tick();
     },

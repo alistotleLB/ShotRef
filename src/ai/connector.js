@@ -7,7 +7,7 @@
  *   await link.call(name, input, { from, gone }) -> { ok, content: [{ type: 'text', text } | { type: 'image', data, mimeType }] }   (MCP's own shapes)
  *                    from: which app sent it (a turn belongs to the app that opened it; another app's calls wait their turn with a plain
  *                    refusal); gone(): true once the sender no longer waits for the answer (a call still in line then runs nothing)
- *   link.stop()      ends the turn now (another project, the turn's shot deleted): what it built so far is one undo step, and nothing
+ *   link.stop()      ends the turn now (another project or take, the turn's shot deleted): what it built so far is one undo step, and nothing
  *                    more builds until the app has called look_at_scene again (a step meant for the old project never lands in the new one)
  *   link.busy        a turn is open
  *   link.lastStep    the undo step (history position) the last turn made, null when it made none or they are not one step
@@ -111,7 +111,7 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
   /* what each app (o.from) knows of the scene; one app's look never stands for another's:
        last       the scene as its last call left it: a difference at its next call is the person's doing, or another app's
        looked     when look_at_scene last answered it
-       mustLook   its turn was ended from ShotRef's side (another project, its shot deleted): nothing builds until it looks again
+       mustLook   its turn was ended from ShotRef's side (another project or take, its shot deleted): nothing builds until it looks again
        carried    a change of the person's that no answer has told it yet (it came just before its turn closed) */
   const apps = new Map(), APPS = 16; /* past the connections there can be at once: the ones unheard for longest are forgotten */
   const appOf = who => { const a = apps.get(who) || { last: null, looked: -Infinity, mustLook: false, carried: null }; apps.delete(who); apps.set(who, a); if (apps.size > APPS) apps.delete(apps.keys().next().value); return a; };
@@ -180,7 +180,7 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
     finally { clearTimeout(cutoff); }
   };
   const tooLong = () => { if (engine.cancelSlow) engine.cancelSlow(); return { ok: false, text: 'That step took too long (over ' + Math.round(stepLimit / 1000) + ' s) and was given up. Carry on without it.', changed: false }; };
-  const ENDED = 'This turn was ended in ShotRef (another project was opened, or the shot it worked on was deleted). What you built before that is kept. Call look_at_scene to see the scene as it is now.';
+  const ENDED = 'This turn was ended in ShotRef (another project or take was opened, or the shot it worked on was deleted). What you built before that is kept. Call look_at_scene to see the scene as it is now.';
   const undoLine = () => (lastStep != null ? 'Your work in this turn is one undo step in ShotRef: Ctrl+Z takes it all back.' : 'Your work in this turn is kept (Ctrl+Z in ShotRef steps back through it).');
 
   /* finish is the review, then the close. The rounds alternate (Ali, 2026-12-10): a TECHNICAL round (is the shot right? what the check

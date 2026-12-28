@@ -239,17 +239,30 @@ function signIn(getWin) {
 
 /* ---------- searching and adding ---------- */
 const noAI = m => (Array.isArray(m.tags) ? m.tags : []).some(t => t && /^no-?ai$/i.test(String(t.slug || t.name || '').trim()));
-/* what a model's public page says about AI: 'no' (its robots tag or its details say NoAI), 'yes' (it is this model's
-   whole page, details included, and has no word of it anywhere: such a page has no robots tag at all, seen 2026-12-28) or null (can't tell) */
-function pageSays(html, id) {
-  for (const [tag] of html.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
-    const at = {}; for (const [, k, a, b, c] of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) at[k.toLowerCase()] = a ?? b ?? c ?? '';
-    if (String(at.name).trim().toLowerCase() !== 'robots') continue;
-    if (/(?:^|[\s,])no-?(?:image-?)?ai(?=$|[\s,])/i.test(at.content || '')) return 'no';
+/* a page's own tags in order, [name, { attribute: value }] (a closing one: '/name'), read as a browser does: what stands in a comment, a script or
+   the title is no tag. whole: false when the page breaks off inside one of them */
+const RAW = /^(?:script|style|title|textarea|template|noscript|iframe)$/;
+function pageTags(html) {
+  const tags = [], cut = () => ({ tags, whole: false }), low = html.replace(/[A-Z]/g, c => c.toLowerCase()); /* (as long as html: toLowerCase alone can change the length) */
+  for (let i = 0; (i = html.indexOf('<', i)) >= 0;) {
+    if (html.startsWith('<!--', i)) { i = html.indexOf('-->', i + 2); if (i < 0) return cut(); i += 3; continue; }
+    const m = /^<(\/?[a-z][^\s\/>]*)/.exec(low.slice(i, i + 80)); if (!m) { i++; continue; }
+    let j = i + m[0].length, q = ''; for (; j < html.length; j++) { const c = html[j]; if (q) { if (c === q) q = ''; } else if (c === '"' || c === "'") q = c; else if (c === '>') break; }
+    if (j >= html.length) return cut();
+    const at = {}; for (const [, k, a, b, c] of html.slice(i + m[0].length, j).matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (!(k.toLowerCase() in at)) at[k.toLowerCase()] = a ?? b ?? c ?? '';
+    tags.push([m[1], at]); i = j + 1;
+    if (RAW.test(m[1])) { i = low.indexOf('</' + m[1], i); if (i < 0) return cut(); }
   }
-  if (/model-meta-row[^"'>]*--no-?ai\b/i.test(html)) return 'no';
-  const own = new RegExp('<link\\b[^>]*\\brel=["\']?canonical\\b[^>]*/3d-models/[^"\'>]*' + id, 'i').test(html) && /model-meta-row/.test(html);
-  return own && !/\bno-?ai\b/i.test(html) ? 'yes' : null;
+  return { tags, whole: true };
+}
+/* what a model's public page says about AI: 'no' (its robots tag or its details say NoAI), 'yes' (it is this model's whole page, to its end, by its
+   canonical address, with its details, and has no word of it anywhere: such a page has no robots tag at all, seen 2026-12-28) or null (can't tell) */
+const NO_AI = /(?:^|[^a-z0-9])no-?(?:image-?)?ai(?![a-z0-9])/i;
+function pageSays(html, id) {
+  const { tags: all, whole } = pageTags(html), words = v => String(v || '').trim().split(/\s+/), rows = all.map(([, a]) => words(a.class)).filter(c => c.includes('model-meta-row'));
+  if (all.some(([n, a]) => n === 'meta' && String(a.name).trim().toLowerCase() === 'robots' && NO_AI.test(a.content)) || rows.some(c => c.some(w => NO_AI.test(w)))) return 'no';
+  const own = all.filter(([n, a]) => n === 'link' && words(a.rel).some(w => w.toLowerCase() === 'canonical')).map(([, a]) => a.href), at = new RegExp('^https://sketchfab\\.com/3d-models/(?:[\\w%.~-]+-)?' + id + '$');
+  return whole && all.some(([n]) => n === '/html') && own.length && own.every(u => at.test(u)) && rows.length && !NO_AI.test(html) ? 'yes' : null;
 }
 /* the page is read at most once a press, sent no sign-in, and its answer kept for this session. Sketchfab may answer with a check that it
    is a person (202, "challenge"): that is not worked around, and no page is asked for again for a while */
