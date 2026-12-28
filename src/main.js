@@ -17849,12 +17849,12 @@ async function boot() {
     if (missing > 0) toast(missing === 1 ? "1 photo or model couldn't be restored. Open your saved project file to get them back." : missing + " photos or models couldn't be restored. Open your saved project file to get them back.", 6000, 'bad');
     else if (restored && same && !launchFile) sayRestored(restoredFile, wasDirty); /* after the link to the file is back: "Opened Cafe meeting." (not when a file opened at launch is on screen instead) */
   }).catch(e => console.error('ShotRef: could not restore photos and models', e)).finally(() => {
-    autosaveReady = true; bootLink = null; bootLoaded();
+    autosaveReady = true; bootLink = null; bootLoaded(); if (restored && platform.kind !== 'desktop' && recentOn()) seeRow(recentId()); /* (after the photos: nothing holds those up) */
     if (autosaveWaiting || (restored && found.from === 'ls' && !practicing && filesToKeep().length)) { autosaveWaiting = false; writeAutosave(); } /* (files that came with the scene go to IndexedDB) */
   });
   if (!pref('autosave')) clearAutosave(); /* off: an autosave left from before is not kept either */
   setTimeout(() => syncRecentMenu().catch(e => console.error('ShotRef: recent menu', e)), 1500); /* File > Open recent */
-  window.addEventListener('storage', onTabMessage); if (restored && platform.kind !== 'desktop' && recentOn()) seeRow(recentId()); tabSay('hello'); /* another ShotRef tab (A5) */
+  window.addEventListener('storage', onTabMessage); tabSay('hello'); /* another ShotRef tab (A5) */
   window.addEventListener('beforeunload', e => { if (!reloadAnyway && (leaveUnsafe() || leaveAfterDownload())) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
