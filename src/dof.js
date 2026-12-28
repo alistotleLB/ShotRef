@@ -291,17 +291,27 @@ export function createDofKit(THREE) {
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), M.prep); quad.frustumCulled = false;
   const scene = new THREE.Scene(); scene.add(quad);
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const sets = new WeakMap(), sums = new WeakMap(); /* per renderer: its buffers; can it add half-float colour */
+  const sets = new WeakMap(), sums = new WeakMap(), draws = new WeakMap(); /* per renderer: its buffers; can it add half-float colour; can it draw the blur at all */
   const rtOpts = (filter) => ({ type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: false, minFilter: filter, magFilter: filter });
+
+  /* the target a shot is drawn into: smoothed edges, linear half-float colour, a depth texture */
+  const shotTarget = (w, h) => {
+    const t = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    t.depthTexture = new THREE.DepthTexture(w, h); t.depthTexture.type = THREE.UnsignedIntType; return t;
+  };
+  /* does the driver really take this target? Bound once and asked (a multisampled one is two framebuffers: the one drawn into and the one it is copied to) */
+  const whole = (rd, t) => {
+    const gl = rd.getContext(), keep = rd.getRenderTarget(), ok = () => gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    try { rd.setRenderTarget(t); if (!ok()) return false; const p = rd.properties.get(t); if (p.__webglMultisampledFramebuffer) { rd.state.bindFramebuffer(gl.FRAMEBUFFER, p.__webglFramebuffer); return ok(); } return true; }
+    catch (x) { return false; } finally { rd.setRenderTarget(keep); if (t.depthTexture) t.depthTexture.dispose(); t.dispose(); }
+  };
 
   /* the buffers for one renderer at one size (kept, resized when the size changes) */
   function buffers(rd, w, h) {
     let s = sets.get(rd);
     const hw = Math.max(1, Math.ceil(w / 2)), hh = Math.max(1, Math.ceil(h / 2)), tw = Math.max(1, Math.ceil(hw / 8)), th = Math.max(1, Math.ceil(hh / 8));
     if (!s) {
-      const shot = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-      shot.depthTexture = new THREE.DepthTexture(w, h); shot.depthTexture.type = THREE.UnsignedIntType;
-      s = { shot, prep: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.NearestFilter)), far: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.NearestFilter)),
+      s = { shot: shotTarget(w, h), prep: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.NearestFilter)), far: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.NearestFilter)),
         near: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.LinearFilter)), farS: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.NearestFilter)),
         nearS: new THREE.WebGLRenderTarget(hw, hh, rtOpts(THREE.LinearFilter)), tile: new THREE.WebGLRenderTarget(tw, th, rtOpts(THREE.NearestFilter)),
         tileD: new THREE.WebGLRenderTarget(tw, th, rtOpts(THREE.NearestFilter)), acc: null, w: 0, h: 0 };
@@ -365,11 +375,14 @@ export function createDofKit(THREE) {
       if (sums.has(rd)) return sums.get(rd);
       /* the extension alone is not trusted: bind a small half-float target once and ask the driver */
       const e = rd.extensions; let ok = e.has('EXT_color_buffer_float') || e.has('EXT_color_buffer_half_float');
-      if (ok) {
-        const t = new THREE.WebGLRenderTarget(4, 4, rtOpts(THREE.NearestFilter)), gl = rd.getContext(), keep = rd.getRenderTarget();
-        try { rd.setRenderTarget(t); ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; } catch (x) { ok = false; } finally { rd.setRenderTarget(keep); t.dispose(); }
-      }
+      if (ok) ok = whole(rd, new THREE.WebGLRenderTarget(4, 4, rtOpts(THREE.NearestFilter)));
       sums.set(rd, ok); return ok;
+    },
+    /* can this renderer make the buffers of the blur at all? Asked once, with small ones of the same kinds (without them every picture would be blank) */
+    canDraw(rd) {
+      if (rd.getContext().isContextLost()) return true; /* (nobody can tell now) */
+      if (!draws.has(rd)) draws.set(rd, whole(rd, shotTarget(4, 4)) && whole(rd, new THREE.WebGLRenderTarget(4, 4, rtOpts(THREE.LinearFilter))));
+      return draws.get(rd);
     },
     has(rd) { return sets.has(rd); }, /* tests: are this renderer's buffers held? */
     /* frees one renderer's buffers (the export renderer's, when its memory is let go) */

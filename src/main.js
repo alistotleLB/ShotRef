@@ -1475,6 +1475,13 @@ const black = new THREE.Color(0, 0, 0), normalBg = new THREE.Color().setRGB(0.5,
 /* ---- depth of field (src/dof.js: a thin lens on a 36 mm sensor; the live two-layer pass and the exact lens for exports) ---- */
 const dofKit = createDofKit(THREE);
 const dofCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); /* the full-frame quads' camera (motion blur) */
+/* ...and this renderer can draw it: a card without the buffers it needs would give a blank picture, so it stays sharp there, said once */
+let dofSaid = false;
+function dofDraws(rd) {
+  if (!dofActive()) return false; if (dofKit.canDraw(rd)) return true;
+  if (!dofSaid) { dofSaid = true; setTimeout(() => toast("This computer's graphics can't draw depth of field, so the picture stays sharp.", 6000), 0); }
+  return false;
+}
 function dofActive() { const d = ensureDof(); return d.on && (state.settings.style === 'shaded' || state.settings.style === 'clay'); }
 /* the lens as drawn now, for a picture pxW x pxH: renderCam must be prepared (prepRenderCam). Auto focus is the aim point's depth
    along the lens's own axis (as the blur measures it), so operator lag, Handheld or a previewed angle never push it behind the subject */
@@ -1608,7 +1615,7 @@ function stateNo() { let n = stateNos.get(state); if (!n) stateNos.set(state, n 
 function shotPass(rd, pxW, pxH) { withWx(rd, () => shotDraw(rd, pxW, pxH)); }
 function shotDraw(rd, pxW, pxH) {
   const style = state.settings.style;
-  if (!dofActive()) { withShotStyle(style, () => rd.render(scene, renderCam)); return; }
+  if (!dofDraws(rd)) { withShotStyle(style, () => rd.render(scene, renderCam)); return; }
   pxW = Math.max(2, Math.round(pxW)); pxH = Math.max(2, Math.round(pxH));
   const rt = dofKit.target(rd, pxW, pxH);
   /* the sky dome is part of this pass and tone-mapped by the post shader like the old gradient background was (the same parity, on purpose) */
@@ -1622,7 +1629,7 @@ function shotDraw(rd, pxW, pxH) {
    renderCam and the scene are at times[0] when this is called; they are left at the last view's moment. */
 function lensReady(r) { /* asked as an export would (a location photo left out of exports does not count) */
   const k = exportingRender; exportingRender = true;
-  try { ensurePlate(); return dofActive() && !plateActive(state.settings.style) && !lensForce && blurForce !== 'incomplete' && dofKit.canSum(r); } finally { exportingRender = k; }
+  try { ensurePlate(); return dofActive() && !plateActive(state.settings.style) && !lensForce && blurForce !== 'incomplete' && dofDraws(r) && dofKit.canSum(r); } finally { exportingRender = k; }
 }
 let lensForce = false; /* tests: true draws exports with the live pass, to compare */
 function lensFrame(r, t, w, hh, still, fps) { const k = wxMany; wxMany = true; try { withWx(r, () => lensViews(r, t, w, hh, still, fps)); } finally { wxMany = k; } }

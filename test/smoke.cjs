@@ -26150,6 +26150,18 @@ check('audit A25: an undo into the project before it brings the Still prompt bac
   await openExport(p); const a1 = await zip(); ok(a1 === a0, 'came back as: ' + a1 + '\nwas: ' + a0); noErrors(p);
 }, { timeout: 60000 });
 
+/* a graphics card that can't draw into half-float buffers: the extensions that allow it are never there */
+const NO_HALF_FLOAT = `(() => { const g = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function (n) { return /color_buffer_(half_)?float/.test(n) ? null : g.call(this, n); }; const s = WebGL2RenderingContext.prototype.getSupportedExtensions; WebGL2RenderingContext.prototype.getSupportedExtensions = function () { return s.call(this).filter(n => !/color_buffer_(half_)?float/.test(n)); }; })();`;
+check('audit U3: where the graphics card can\'t make the buffers for depth of field, the picture is sharp instead of blank, with one notice', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(NO_HALF_FLOAT); const p = await fc.open(); await settle(p, 400);
+  const px = () => p.evaluate(() => [...window.__shotref.shotPixels(0, 160)]), sharp = await px();
+  await p.evaluate(() => { window.__says = []; const t = document.querySelector('#toast'); new MutationObserver(() => { if (/epth of field/.test(t.textContent) && window.__says[window.__says.length - 1] !== t.textContent) window.__says.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true }); const S = window.__shotref; Object.assign(S.ensureDof(), { on: true, fstop: 1.4 }); S.setView('camera'); S.changed(true, true); }); await settle(p, 700);
+  const d = farApart(await px(), sharp); ok(d < 1.5, 'the exported picture is not the sharp one: ' + d);
+  const live = await p.evaluate(() => { const S = window.__shotref; { const g = (document.querySelector('#vp canvas') || document.querySelector('canvas')).getContext('webgl2'); while (g.getError()); } /* (asking once whether it works leaves its own) */ S.changed(false); return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { const c = document.querySelector('#vp canvas') || document.querySelector('canvas'), gl = c.getContext('webgl2'); r(gl.getError()); }))); });
+  ok(live === 0, 'the live view draws into a buffer that is not there: ' + live); await settle(p, 400);
+  const says = await p.evaluate(() => window.__says); ok(says.length === 1, 'the notice: ' + JSON.stringify(says)); noErrors(p);
+});
+
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 /* end of audit: scene */
