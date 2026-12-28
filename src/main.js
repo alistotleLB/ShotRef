@@ -1201,7 +1201,7 @@ function idbWriteScene(text, ids, seq, link) {
       k.onsuccess = () => {
         try {
           const have = new Set(k.result.map(String));
-          for (const id of job.ids) if (!have.has(id) && job.src[id]) st.put(job.src[id], id);
+          for (const id of job.ids) if ((!have.has(id) || (!filesKept.has(id) && !idb.keep.has(id))) && job.src[id]) st.put(job.src[id], id); /* (filesKept: one stored under this id by a project left since is not this one) */
           if (!idb.noPrune) for (const id of have) if (isFileKey(id) && !job.ids.includes(id) && !idb.keep.has(id)) st.delete(id);
         } catch (e) { idb.lastErr = e; console.error('ShotRef: could not autosave photos and models', e); try { k.transaction.abort(); } catch (e2) { } }
       };
@@ -2369,10 +2369,13 @@ function uvPx(tex, u, v, W, H) {
   const p = new THREE.Vector2(u, v); if (tex.matrixAutoUpdate) tex.updateMatrix(); p.applyMatrix3(tex.matrix);
   return [p.x * W, (tex.flipY ? 1 - p.y : p.y) * H];
 }
-/* full: however long it takes (an item with saved colours keeps them, as before there was a limit) */
-function paintInfo(src, full = false) {
-  let info = paintCache.get(src); if (info && !(full && info.limited)) return info;
-  info = { parts: [], tex: new Map(), total: 0, shape: false, detailed: false };
+const paintNm = mat => String(mat.name || '').slice(0, 60); /* a material's name as the part keys carry it */
+/* paint: an item's saved colours. The painted images they name are worked out however long it takes (they keep their colours, as before there was a
+   limit); any other keeps the limit: one plain colour held the app for seconds over an image nobody had recoloured (audit I3) */
+function paintInfo(src, paint = null) {
+  const was = paintCache.get(src), whole = new Set(Object.keys(paint || {}).filter(k => k[0] === 't').map(k => k.slice(2, -8)));
+  if (was && ![...was.done].some(([mat, d]) => d.an.limited && whole.has(paintNm(mat)))) return was;
+  const info = { parts: [], tex: new Map(), total: 0, shape: false, detailed: false, done: new Map() }; /* done: material -> { img, an, W, H }, what is known of its image (kept when another one is worked out in full) */
   src.updateMatrixWorld(true);
   const area = new Map(), texTris = new Map(), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
   src.traverse(m => {
@@ -2396,24 +2399,28 @@ function paintInfo(src, full = false) {
   });
   const byKey = new Map(), add = p => { const q = byKey.get(p.key); if (q) { q.weight += p.weight; for (const mt of p.mats) if (!q.mats.includes(mt)) q.mats.push(mt); } else { byKey.set(p.key, p); info.parts.push(p); } };
   for (const [mat, w] of area) {
-    const list = texTris.get(mat), nm = String(mat.name || '').slice(0, 60);
+    const list = texTris.get(mat), nm = paintNm(mat);
     if (!list) { add({ key: 'm:' + nm + ':#' + mat.color.getHexString(), kind: 'm', mats: [mat], name: partName(mat.name), hex: '#' + mat.color.getHexString(), weight: w }); continue; }
     try {
-      const im = mat.map.image, iw = im.width || im.videoWidth, ih = im.height || im.videoHeight, k = Math.min(1, PAINT_SIZE / Math.max(iw, ih));
-      const W = Math.max(1, Math.round(iw * k)), H = Math.max(1, Math.round(ih * k));
-      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-      const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0, W, H);
-      const img = cx.getImageData(0, 0, W, H), tris = new Float64Array(list.length);
-      for (let i = 0; i < list.length; i += 7) {
-        const us = [list[i], list[i + 2], list[i + 4]], vs = [list[i + 1], list[i + 3], list[i + 5]];
-        const su = mat.map.wrapS === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...us)), sv = mat.map.wrapT === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...vs)); /* a face across the image's edge keeps its shape */
-        for (let q = 0; q < 3; q++) { const [x, y] = uvPx(mat.map, us[q] - su, vs[q] - sv, W, H); tris[i + q * 2] = x; tris[i + q * 2 + 1] = y; }
-        tris[i + 6] = list[i + 6];
+      let d = was && was.done.get(mat); if (d && d.an.limited && whole.has(nm)) d = null;
+      if (!d) {
+        const im = mat.map.image, iw = im.width || im.videoWidth, ih = im.height || im.videoHeight, k = Math.min(1, PAINT_SIZE / Math.max(iw, ih));
+        const W = Math.max(1, Math.round(iw * k)), H = Math.max(1, Math.round(ih * k));
+        const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+        const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0, W, H);
+        const img = cx.getImageData(0, 0, W, H), tris = new Float64Array(list.length);
+        for (let i = 0; i < list.length; i += 7) {
+          const us = [list[i], list[i + 2], list[i + 4]], vs = [list[i + 1], list[i + 3], list[i + 5]];
+          const su = mat.map.wrapS === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...us)), sv = mat.map.wrapT === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...vs)); /* a face across the image's edge keeps its shape */
+          for (let q = 0; q < 3; q++) { const [x, y] = uvPx(mat.map, us[q] - su, vs[q] - sv, W, H); tris[i + q * 2] = x; tris[i + q * 2 + 1] = y; }
+          tris[i + 6] = list[i + 6];
+        }
+        const an = analyzeTexture(img, tris, whole.has(nm) ? Infinity : undefined);
+        d = an.detailed ? { an: { detailed: true, limited: an.limited } } : { img, an, W, H };
       }
-      const an = analyzeTexture(img, tris, full ? Infinity : undefined);
-      if (an.limited) info.limited = true;
+      info.done.set(mat, d); const an = d.an;
       if (an.detailed) { info.detailed = true; continue; }
-      info.tex.set(mat, { img, an, W, H });
+      info.tex.set(mat, d);
       an.parts.forEach((p, k2) => add({ key: 't:' + nm + ':' + p.hex, kind: 't', mats: [mat], k: k2, name: null, hex: p.hex, weight: p.weight }));
     } catch (e) { console.error('ShotRef: could not read a model image for its colours', e); info.detailed = true; }
   }
@@ -2440,7 +2447,7 @@ function applyPaint(v, o) {
   if (v.paintSig === sig) return;
   v.paintSig = sig; wx.caps.drop(v);
   if (!paint && !hi && !(v.paintOwn && v.paintOwn.size)) return; /* its own colours: nothing to work out (a detailed model's parts take a while) */
-  const info = paintInfo(src, !!paint), want = new Map(); /* part -> colour */
+  const info = paintInfo(src, paint), want = new Map(); /* part -> colour */
   if (paint) for (const [k, hex] of Object.entries(paint)) { const p = paintPart(info, k); if (p) want.set(p, hex); }
   if (hi) { const p = info.parts.find(q => q.key === hi); if (p) want.set(p, HI_COLOUR); }
   const own = v.paintOwn || (v.paintOwn = new Map()); /* source material -> { mat, tex, cv, cx, out } this view owns */
@@ -2964,12 +2971,21 @@ function personMotion(o, t) {
     res.dist = r.dist; res.phase = r.phase; res.lspeed = r.v; res.gait = g;
     return res;
   }
-  const tc = clamp(t, k0, k1), dt = 1 / 40;
-  let d = 0, prev = pos(k0);
-  for (let tt = k0 + dt; tt < tc; tt += dt) { const q = pos(tt); d += Math.hypot(q[0] - prev[0], q[2] - prev[2]); prev = q; }
-  const q = pos(tc); d += Math.hypot(q[0] - prev[0], q[2] - prev[2]);
-  res.dist = d;
+  res.dist = rollDist(o, clamp(t, k0, k1), pos);
   return res;
+}
+/* how far a vehicle has rolled from its first key to time tc: added up in 1/40 s steps, with a short last one. The steps are kept (each time, place and
+   sum so far), and only as far as anyone has asked, until a key's time or place or the interpolation differs from what they were made from (compared
+   value by value, as paceOf does): late in a long shot every pose counted the whole drive again (audit I1). The sums are those of the plain loop, bit for bit */
+const rollCache = new WeakMap(); /* item -> { m, F (each key's t, x, y, z), t, x, z, d } */
+function rollDist(o, tc, pos) {
+  const ks = o.keys, m = state.settings.interp; let c = rollCache.get(o);
+  if (!c || c.m !== m || c.F.length !== 4 * ks.length || !ks.every((k, i) => c.F[4 * i] === k.t && c.F[4 * i + 1] === k.p[0] && c.F[4 * i + 2] === k.p[1] && c.F[4 * i + 3] === k.p[2])) {
+    const q = pos(ks[0].t); rollCache.set(o, c = { m, F: ks.flatMap(k => [k.t, k.p[0], k.p[1], k.p[2]]), t: [ks[0].t], x: [q[0]], z: [q[2]], d: [0] });
+  }
+  for (let n = c.t.length, tt; (tt = c.t[n - 1] + GAIT_DT) < tc; n++) { const q = pos(tt); c.d.push(c.d[n - 1] + Math.hypot(q[0] - c.x[n - 1], q[2] - c.z[n - 1])); c.t.push(tt); c.x.push(q[0]); c.z.push(q[2]); }
+  let i = clamp(Math.ceil((tc - c.t[0]) / GAIT_DT), 0, c.t.length - 1); while (i > 0 && c.t[i] >= tc) i--; while (i < c.t.length - 1 && c.t[i + 1] < tc) i++;
+  const q = pos(tc); return c.d[i] + Math.hypot(q[0] - c.x[i], q[2] - c.z[i]);
 }
 /* ---- the gait along a person's path: walked once in 1/40 s steps from the first key to the last (as the old stride did), giving the
    distance, their speed in their own size and the gait's phase, which turns with the distance over the stride at that speed (gait.js)
@@ -6780,7 +6796,7 @@ function paintSection(o) {
   if (paintLocked(o)) return box(line('Locked: its licence allows no changes.'));
   if (!src) return box(line(modelFailed.has(o.asset) ? 'This model could not be read, so its colours can\u2019t be changed.' : 'Its colours can be changed once the model has loaded.'));
   if (!paintCache.has(src)) {
-    setTimeout(() => { try { paintInfo(src); } catch (e) { console.error('ShotRef: could not find the model\u2019s parts', e); paintCache.set(src, { parts: [], tex: new Map(), total: 0, shape: false, detailed: true }); } propsDirty = true; requestRender(); }, 30);
+    setTimeout(() => { try { paintInfo(src); } catch (e) { console.error('ShotRef: could not find the model\u2019s parts', e); paintCache.set(src, { parts: [], tex: new Map(), total: 0, shape: false, detailed: true, done: new Map() }); } propsDirty = true; requestRender(); }, 30);
     return box(line('Finding its parts\u2026'));
   }
   const info = paintCache.get(src);
@@ -9961,7 +9977,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
-    snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool(); if (fresh) pruneModels();
+    snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool(); if (fresh) pruneModels(0, true);
     if (label) toast(label, null, quiet ? 'info' : 'ok');
   } catch (e) {
     snapHold = false;
@@ -10402,10 +10418,11 @@ function addModelBytes(buf, fileName, name, src, at) {
 const PROJECT_MAX = 420e6, PROJECT_FULL = 'This project holds as many models as a file can. Delete some you don\u2019t need first.';
 function projectRoom(more) { let n = more; for (const id of usedAssetIds(state)) if (assets[id] && assets[id].b64) n += assets[id].b64.length; return n <= PROJECT_MAX; }
 /* model files nothing needs (tried and not placed, or from a project whose steps are gone) leave memory, but for the newest `keep`.
-   Kept: what the scene, its takes and pictures use, what an undo or redo can bring back, and what the assistant is working with */
-function pruneModels(keep = 0) {
-  const used = usedAssetIds(state), spare = Object.keys(assets).filter(id => assets[id] && assets[id].kind === 'model' && !used.has(id) && !aiFresh.has(id) && !aiHeld.has(id) && !histUses(id));
-  for (const id of spare.slice(0, Math.max(0, spare.length - keep))) { delete assets[id]; dropModel(id); modelIcons.delete(id); pizzaFresh.delete(id); }
+   Kept: what the scene, its takes and pictures use, what an undo or redo can bring back, what the assistant is working with, and the files of a
+   template somebody looks at. photos: photos too (an opened file with a history of its own: the photos of every project opened before it stayed, audit I5) */
+function pruneModels(keep = 0, photos = false) {
+  const used = usedAssetIds(state), spare = Object.keys(assets).filter(id => assets[id] && (photos || assets[id].kind === 'model') && !used.has(id) && !aiFresh.has(id) && !aiHeld.has(id) && !asideAssets.has(id) && !histUses(id));
+  for (const id of spare.slice(0, Math.max(0, spare.length - keep))) { delete assets[id]; urlCache.delete(id); filesKept.delete(id); /* (another file may come under this id: the autosave then stores that one) */ dropModel(id); modelIcons.delete(id); pizzaFresh.delete(id); }
 }
 /* one more item of a model the project already holds (This project's tiles, or Find a model picking the same model again): placed
    like any new item, or put straight down at `at` ([x, 0, z], a drop that came before the download finished) */
@@ -16695,13 +16712,15 @@ async function renderRecent() {
   if (!rows.length) { note.textContent = 'No recent projects yet. Projects you work on appear here automatically.'; return; }
   note.textContent = 'Scenes marked "Not saved to a file" are kept only ' + whereSaved() + '. Save them to keep a copy.';
   rows.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const later = []; let read = 0; /* whether each copy can be read: tried at once for the first million characters, for the rest once the cards are there, one at a time. It means reading
+     every stored project whole, and held the window for half a second (audit I4) */
   for (const r of rows) {
-    const cur = r.id === recentId(), readable = recentReadable(r);
+    const cur = r.id === recentId(); let known = r.copy === false || (read += String(r.data || '').length) <= 1e6 ? recentReadable(r) : null; const readable = () => known ?? (known = recentReadable(r)); /* (asked for sooner by a click or its menu) */
     const more = h('button', { class: 'more', title: 'Rename, delete', 'aria-label': 'Rename or delete ' + rowName(r), html: MORE_SVG });
-    const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (readable ? '' : ' bad'), role: 'button', tabindex: 0, 'data-id': String(r.id), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable, cur); } },
+    const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (known === false ? ' bad' : ''), role: 'button', tabindex: 0, 'data-id': String(r.id), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable(), cur); } },
       typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : h('div', { class: 'noimg' }),
-      h('div', { class: 'rfoot' }, h('b', null, rowName(r)), more), h('small', null, !readable ? "Can't be opened here" : [recentKind(r), cur ? 'Open now' : typeof r.updated === 'number' ? agoText(r.updated) : ''].filter(Boolean).join(' · ')));
-    const items = () => [...(readable ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
+      h('div', { class: 'rfoot' }, h('b', null, rowName(r)), more), h('small', null, known === false ? CANT_OPEN : [recentKind(r), cur ? 'Open now' : typeof r.updated === 'number' ? agoText(r.updated) : ''].filter(Boolean).join(' · ')));
+    const items = () => [...(readable() ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
       ...(rowPath(r) ? [{ id: 'unlist', label: 'Remove from this list', fn: () => {
         const go = async () => { await recentTx('readwrite', st => { st.delete(r.id); return true; }); renderRecent(); };
         if (!cur && r.dirty !== false && typeof r.data === 'string') confirmBox('Remove "' + rowName(r) + '" from this list?', 'It has changes that are not saved to ' + recentFile(r).name + '. They go with it. The file stays.', go, 'Remove'); else go();
@@ -16711,8 +16730,12 @@ async function renderRecent() {
     card.addEventListener('contextmenu', e => { if (e.target.closest('.rname')) return; e.preventDefault(); e.stopPropagation(); showMenu(e.clientX, e.clientY, items(), more); });
     card.addEventListener('keydown', e => { if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); card.click(); } });
     g.append(card);
+    if (known === null) later.push([card, readable]);
   }
+  const next = () => { const x = later.shift(); if (!x || !x[0].isConnected || $('#mRecent').classList.contains('hidden')) return; if (!x[1]()) { x[0].classList.add('bad'); $('small', x[0]).textContent = CANT_OPEN; } setTimeout(next, 16); };
+  setTimeout(next, 16);
 }
+const CANT_OPEN = "Can't be opened here";
 let recHush = false;
 const rowName = r => String(r.name || 'Untitled scene');
 /* the file of a row, where ShotRef can reach it (desktop) */
@@ -16900,7 +16923,8 @@ async function syncRecentMenu(rows, put) {
 /* a project picked from File > Open recent */
 async function openRecentById(id) {
   if (recentDoc.find) await recentDoc.find;
-  const rows = await recentRows(), r = (rows || []).find(x => String(x.id) === id);
+  const one = await recentTx('readonly', st => st.get(id)); let r = one && one.result, rows = null; /* (only this one: the others can hold many MB) */
+  if (!r || typeof r !== 'object') { rows = await recentRows(); r = (rows || []).find(x => String(x.id) === id); }
   if (!r) { syncRecentMenu(rows); openRecent(); return; } /* gone meanwhile: show the list */
   openRecentRow(r, recentReadable(r), r.id === recentId());
 }
