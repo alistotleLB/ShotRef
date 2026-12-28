@@ -18568,7 +18568,7 @@ check('experimental features: off by default, the location photo stays flat behi
   ok(!f0 || !f0.back, 'with experimental features off the shot camera films the set: ' + JSON.stringify(f0));
   /* on */
   await openSettings(p); await setPrefUI(p, 'experimental', true); await p.keyboard.press('Escape');
-  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 500);
+  await p.evaluate(() => window.__shotref.select('camera')); await p.waitForFunction(() => [...document.querySelectorAll('#props h3')].some(x => /^Location photo/.test(x.textContent))); await settle(p, 200); /* (the panel is drawn with the next frame, late on a busy PC) */
   const on = await panel();
   ok(on && on.tag && on.labels.includes('Moves like a real set') && on.labels.includes('Show in the Build view'), 'with experimental features on: ' + JSON.stringify(on));
   ok(on.tips >= 3 && !on.long.length, 'the panel still shows long explanations instead of "?" tips: ' + JSON.stringify(on));
@@ -25990,6 +25990,141 @@ check('camera path faults: a number typed in the row goes to its own stop when a
 /* ======================= audit of 27 Dec 2026: recent ======================= */
 /* end of audit: recent */
 /* ======================= audit of 27 Dec 2026: export ======================= */
+/* a project with a textured model, an image card and a location photo; a gate holds every picture it decodes until __openGate() */
+const b64Of = f => fs.readFileSync(path.join(FIX, f)).toString('base64');
+const filesProject = (o = {}) => { const at = (x, y = 0) => ({ p: [x, y, 0], r: [0, 0, 0], s: [1.5, 1.5, 1.5] }), cam = { base: { p: [0, 1.2, 6], tg: [0, 0.8, 0], f: 35, roll: 0, fd: 6 }, keys: [] };
+  const state = { v: 2, settings: { duration: 1, fps: 24, size: 640, aspect: '16:9', groundOn: true, clouds: { cover: 0, look: 'fluffy' } }, camera: cam, objects: [
+    { id: 'mod1', type: 'model', name: 'كرسي 🪑', color: '#ffffff', asset: 'm1', base: at(-0.8), keys: [], opts: { free: true }, visible: o.hide !== 'mod1' },
+    { id: 'img1', type: 'image', name: 'Affiche été', color: '#ffffff', asset: 'i1', base: at(1.6), keys: [], opts: { aspect: 1.5, unlit: true, free: true }, visible: true }], plate: { asset: 'p1', overlay: 1, export: true, ground: 'hide' }, ...o.state };
+  return { app: 'ShotRef', version: 2, state, assets: { m1: { kind: 'model', name: 'texcube.glb', b64: b64Of('texcube.glb'), mime: 'model/gltf-binary' }, i1: { kind: 'image', name: 'a.jpg', b64: b64Of('location.jpg'), mime: 'image/jpeg' }, p1: { kind: 'plate', name: 'location.jpg', b64: b64Of('location.jpg'), mime: 'image/jpeg', aspect: 1.5 }, ...o.assets } }; };
+const slowFiles = p => p.evaluate(() => { let go; const gate = new Promise(r => { go = r; }), cib = window.createImageBitmap, d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src'); let open = false;
+  window.__openGate = () => { open = true; go(); };
+  window.createImageBitmap = async (...a) => { await gate; return cib.apply(window, a); };
+  Object.defineProperty(HTMLImageElement.prototype, 'src', { ...d, set(v) { if (open || !(v || '').startsWith('data:image/jpeg') || this.isConnected) d.set.call(this, v); else gate.then(() => d.set.call(this, v)); } }); });
+const openFiles = async (p, o) => { await openFile(p, 'files.shotref', JSON.stringify(filesProject(o))); await p.waitForFunction(() => window.__shotref.state.objects.some(x => x.id === 'img1')); await settle(p, 200); await p.evaluate(() => { window.__shotref.select('export', 'single'); window.__dl.length = 0; }); await p.waitForSelector('#xoVideo'); };
+/* the first picture of a video, as it went to the encoder: small, as numbers */
+const watchFirst = p => p.evaluate(() => { const V = window.VideoFrame; window.__first = null; window.VideoFrame = class extends V { constructor(c, i) { super(c, i); if (!window.__first) { const s = document.createElement('canvas'); s.width = 64; s.height = 36; const g = s.getContext('2d'); g.drawImage(c, 0, 0, 64, 36); window.__first = [...g.getImageData(0, 0, 64, 36).data]; } } }; });
+const smallOf = (p, src) => p.evaluate(async src => { const im = new Image(); await new Promise((r, j) => { im.onload = r; im.onerror = j; im.src = src; }); const s = document.createElement('canvas'); s.width = 64; s.height = 36; const g = s.getContext('2d'); g.drawImage(im, 0, 0, 64, 36); return [...g.getImageData(0, 0, 64, 36).data]; }, src);
+const farApart = (a, b) => a.reduce((n, v, i) => n + Math.abs(v - b[i]), 0) / a.length;
+const loadedFrame = async p => { await p.waitForTimeout(1200); return smallOf(p, await p.evaluate(() => window.__shotref.testFrame(0, 640, 360))); };
+const exWin = p => p.evaluate(() => ({ open: !document.querySelector('#mExport').classList.contains('hidden'), head: document.querySelector('#exRunT').textContent, txt: document.querySelector('#exTxt').textContent, cancel: !document.querySelector('#exCancel').hidden, locked: [...document.body.children].some(e => e.inert) }));
+check('audit A10: a video waits for its models, image cards and location photo; its first picture has them all, and Cancel works while it waits', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await slowFiles(p); await openFiles(p); await watchFirst(p);
+  await p.click('#xoVideo'); await settle(p, 900); let w = await exWin(p);
+  ok(!(await p.evaluate(() => window.__first)) && w.open && /Loading/.test(w.txt) && w.cancel && w.locked, 'it did not wait: ' + JSON.stringify(w));
+  await p.click('#exCancel'); await p.waitForFunction(() => document.querySelector('#mExport').classList.contains('hidden'), null, { timeout: 5000 }); await settle(p, 200); w = await exWin(p);
+  ok(!w.locked && /Export cancelled/.test(await p.textContent('#toast')) && !await p.evaluate(() => window.__dl.length || window.__first), 'after Cancel: ' + JSON.stringify(w));
+  await p.click('#xoVideo'); await settle(p, 400); await p.evaluate(() => window.__openGate()); await downloads(p).wait('.mp4', 40000);
+  const d = farApart(await p.evaluate(() => window.__first), await loadedFrame(p)); ok(d < 3, 'the first picture is not the loaded scene: ' + d); noErrors(p);
+}, { timeout: 90000 });
+check('audit A10: a PNG, a copied frame and a frame pack wait for the files too, in a small window with a working Cancel', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await slowFiles(p); await openFiles(p);
+  await p.evaluate(() => { window.__clip = null; navigator.clipboard.write = async l => { window.__clip = 'wait'; const b = await l[0].getType('image/png'); window.__clip = b.size; }; });
+  for (const b of ['#xoPng', '#xoPack', '#xoCopy']) { await p.click(b); await settle(p, 700); const w = await exWin(p); ok(w.open && /Loading/.test(w.head) && w.cancel && w.locked, b + ' did not wait: ' + JSON.stringify(w)); await p.click('#exCancel'); await settle(p, 200); ok(!(await exWin(p)).open && !(await exWin(p)).locked && await p.textContent('#toast') === 'Export cancelled', b + ' after Cancel: ' + await p.textContent('#toast')); }
+  ok(!await p.evaluate(() => window.__dl.length), 'something was saved');
+  await p.click('#xoPng'); await settle(p, 400); await p.evaluate(() => window.__openGate()); const f = await downloads(p).wait('.png'), full = await loadedFrame(p);
+  const d = farApart(await smallOf(p, 'data:image/png;base64,' + f.bytes.toString('base64')), full); ok(d < 3, 'the PNG is not the loaded scene: ' + d); ok(!(await exWin(p)).open, 'the window stayed');
+  noErrors(p);
+}, { timeout: 90000 });
+check('audit A10: a file that can\'t be read is named and never blocks for good: export anyway or cancel; a hidden item and a photo left out of exports don\'t count', async ({ open, downloads }) => {
+  const bad = Buffer.from('not a model at all, really').toString('base64'), assets = { m1: { kind: 'model', name: 'x.glb', b64: bad, mime: 'model/gltf-binary' }, p1: { kind: 'plate', name: 'x.jpg', b64: bad, mime: 'image/jpeg', aspect: 1.5 } };
+  const p = await open(); await settle(p, 300); await openFiles(p, { assets }); await settle(p, 500);
+  const asked = () => p.evaluate(() => document.querySelector('#mConfirm').classList.contains('hidden') ? '' : document.querySelector('#cfText').textContent);
+  await p.click('#xoVideo'); await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 8000 }).catch(() => { throw new Error('nothing was asked'); }); const t = await asked();
+  ok(/"كرسي 🪑"/.test(t) && /location photo/.test(t) && !/Affiche/.test(t) && !(await exWin(p)).open && !(await exWin(p)).locked, t);
+  await p.click('#mConfirm .btns [data-close]'); await settle(p, 400); ok(!await p.evaluate(() => window.__dl.length) && !(await exWin(p)).open, 'Cancel saved something');
+  await p.click('#xoPng'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); const f = await downloads(p).wait('.png');
+  const orange = await p.evaluate(async s => { const im = new Image(); await new Promise(r => { im.onload = r; im.src = s; }); const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 240 && Math.abs(d[i + 1] - 156) < 14 && d[i + 2] < 80) n++; return n; }, 'data:image/png;base64,' + f.bytes.toString('base64'));
+  ok(orange === 0, 'the orange stand-in box is in the picture: ' + orange);
+  await p.click('#xoVideo'); await downloads(p).wait('.mp4', 40000); /* once said, not asked again */
+  const q = await open(); await settle(q, 300); await openFiles(q, { assets, hide: 'mod1', state: { plate: { asset: 'p1', overlay: 1, export: false, ground: 'hide' } } }); await settle(q, 500);
+  await q.click('#xoPng'); await downloads(q).wait('.png', 8000); noPageErrors(p); noPageErrors(q);
+}, { timeout: 90000 });
+check('audit A10: with everything loaded nothing new shows, and a missing file is named in Still mode as well', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await openFiles(p); await settle(p, 1200);
+  await p.evaluate(() => { window.__shown = 0; new MutationObserver(() => { if (!document.querySelector('#mExport').classList.contains('hidden')) window.__shown++; }).observe(document.querySelector('#mExport'), { attributes: true }); });
+  await p.click('#xoPng'); await downloads(p).wait('.png'); await p.click('#xoPack'); await downloads(p).wait('.zip'); ok(!await p.evaluate(() => window.__shown), 'a window showed');
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.still.take(); const o = S.state.objects.find(x => x.id === 'mod1'); o.base.p[0] = -2; S.changed(true, true); S.still.take(); delete S.assets.m1; window.__dl.length = 0; }); await settle(p, 400);
+  await p.evaluate(() => { window.__shotref.still.saveAll(); }); await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 8000 }).catch(() => { throw new Error('the missing model was not named'); }); ok(/كرسي/.test(await p.textContent('#cfText')), await p.textContent('#cfText'));
+  await p.click('#cfOk'); const z = readZip((await downloads(p).wait('.zip', 40000)).bytes); ok(z.length === 3, 'in the zip: ' + z.map(x => x.name)); noPageErrors(p);
+}, { timeout: 90000 });
+
+const twoShots = o => { const base = filesProject().state, cam = x => ({ base: { p: [x, 1.2, 6], tg: [0, 0.8, 0], f: 35, roll: 0, fd: 6 }, keys: [] }), pl = a => ({ asset: a, overlay: 1, export: true, ground: 'hide' });
+  return { state: { objects: base.objects.slice(1), camera: cam(0), plate: pl('p1'), shotId: 's1', shots: [{ id: 's1', name: 'Wide', camera: cam(0), duration: 1, plate: pl('p1') }, { id: 's2', name: 'Side', camera: cam(3), duration: 1, plate: pl('p2') }] }, assets: { p2: { kind: 'plate', name: 'two.jpg', b64: b64Of('location.jpg'), mime: 'image/jpeg', aspect: 1.5 } }, ...o }; };
+check('audit A13: Every shot keeps one lock from its first wait to its end: a file opened from Windows is refused all the way, and the person\'s shot, playhead, selection and picked key come back', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await settle(p, 300); await slowFiles(p);
+  await p.evaluate(t => window.__dsk.openCb({ text: t, name: 'two.shotref', path: 'C:/shots/two.shotref' }), JSON.stringify(filesProject(twoShots()))); await p.waitForFunction(() => (window.__shotref.state.shots || []).length === 2);
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; S.setKey(o.keys, 0, { p: [1.6, 0, 0], r: [0, 0, 0], s: [1.5, 1.5, 1.5] }); S.setKey(o.keys, 0.5, { p: [1, 0, 0], r: [0, 0, 0], s: [1.5, 1.5, 1.5] }); S.changed(true, true); S.setT(0.5); S.select('export', 'single'); S.setKeySel([{ id: 'img1', t: 0.5 }]); });
+  await p.waitForSelector('#xoAll');
+  const before = await p.evaluate(() => JSON.stringify([window.__shotref.state.shotId, window.__shotref.T, window.__shotref.state.objects, window.__shotref.keySel])), other = JSON.stringify({ app: 'ShotRef', version: 2, state: { ...filesProject().state, objects: [] }, assets: {} });
+  await p.evaluate(other => { window.__un = 0; window.__swaps = 0; const o = window.shotrefDesktop.saveBlob; window.__poke = setInterval(() => { const S = window.__shotref; if (!document.querySelector('#exDone').hidden) return clearInterval(window.__poke); /* saved: open again, as it should be */ if (![...document.body.children].some(e => e.inert)) window.__un++; if (!S.state.objects.length) window.__swaps++; window.__dsk.openCb({ text: other, name: 'other.shotref', path: 'C:/shots/other.shotref' }); }, 15); document.querySelector('#xoAll').click(); }, other);
+  await settle(p, 500); await p.evaluate(() => window.__openGate());
+  await p.waitForFunction(() => { if (!document.querySelector('#exDone').hidden && !document.querySelector('#mExport').classList.contains('hidden') || window.__swaps || !document.querySelector('#mConfirm').classList.contains('hidden')) { clearInterval(window.__poke); return true; } return false; }, null, { timeout: 60000, polling: 5 });
+  const r = await p.evaluate(() => ({ un: window.__un, swaps: window.__swaps, blobs: window.__dsk.calls.filter(c => c.k === 'blob').map(c => c.n), head: document.querySelector('#exDoneT').textContent, now: JSON.stringify([window.__shotref.state.shotId, window.__shotref.T, window.__shotref.state.objects, window.__shotref.keySel]) }));
+  ok(!r.un && !r.swaps, 'the page was open to change during the run: ' + r.un + ' times, project replaced: ' + r.swaps); ok(r.blobs.length === 2 && r.head === '2 videos saved', JSON.stringify(r)); ok(r.now === before, 'not back as it was:\n' + before.slice(-200) + '\n' + r.now.slice(-200)); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A13: the shots shown for a moment by Every shot and the contact sheet never reach the autosave, also after Cancel and an error', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const two = twoShots(); Object.assign(two.state, { shotId: 's2', camera: two.state.shots[1].camera, plate: two.state.shots[1].plate }); await openFiles(p, two); await settle(p, 900);
+  await p.evaluate(() => { window.__sets = []; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v) { if (v && typeof v.text === 'string') window.__sets.push(JSON.parse(v.text).state.shotId); return put.apply(this, arguments); };
+    const slow = (o, k, ms) => { const f = o[k]; o[k] = function (...a) { if (window.__bang) throw new Error('test: no'); const t = performance.now(); while (performance.now() - t < ms); return f.apply(this, a); }; }; slow(VideoEncoder.prototype, 'encode', 40); slow(HTMLCanvasElement.prototype, 'toDataURL', 260); });
+  /* an edit just before, so an autosave is due while the first shot is on screen in place of the person's own */
+  const run = async (b, end) => { await p.evaluate(() => { const S = window.__shotref; S.select('export', 'single'); S.state.objects[0].base.p[0] += 0.1; S.changed(true, true); S.setT(0.25); window.__sets.length = 0; }); await p.waitForSelector(b); await p.click(b); await end(); await settle(p, 900);
+    const r = await p.evaluate(() => ({ sets: window.__sets.splice(0), at: window.__shotref.state.shotId + '|' + window.__shotref.T })); ok(r.sets.length && r.sets.every(x => x === 's2') && r.at === 's2|0.25', b + ': autosaved ' + JSON.stringify(r)); };
+  await run('#xoAll', async () => { await p.waitForFunction(() => /frame 2\d of/.test(document.querySelector('#exTxt').textContent), null, { timeout: 40000 }); await p.click('#exCancel'); await p.waitForFunction(() => document.querySelector('#exCancel').hidden); });
+  await run('#xoAll', async () => { await p.waitForFunction(() => /frame 1\d of/.test(document.querySelector('#exTxt').textContent), null, { timeout: 40000 }); await p.evaluate(() => { window.__bang = true; }); await p.waitForSelector('#exFail:not([hidden])', { timeout: 20000 }); await p.click('#exClose'); await p.evaluate(() => { window.__bang = false; }); });
+  await run('#xoSheet', () => p.waitForFunction(() => !document.querySelector('#mSheet').classList.contains('hidden'), null, { timeout: 20000 }));
+}, { timeout: 120000 });
+
+check('audit A12: no export starts while a camera move is recorded or the camera is in hand: it says why and the recording goes on', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 6; S.state.settings.size = 640; S.changed(true, true); S.newShot(false); S.select('export', 'single'); }); await p.waitForSelector('#xoAll'); await p.evaluate(() => document.activeElement.blur());
+  await p.keyboard.press('r'); await p.waitForFunction(() => /Recording/.test((document.querySelector('#modeBar') || document.body).textContent), null, { timeout: 8000 }); await settle(p, 300);
+  for (const b of ['#xoVideo', '#xoAll', '#xoSheet', '#xoPack', '#xoPng', '#xoCopy', 'Control+c']) {
+    await p.evaluate(() => { document.querySelector('#toast').textContent = ''; }); if (b[0] === '#') await p.click(b, { timeout: 3000 }); else await p.keyboard.press(b); await settle(p, 120);
+    const r = await p.evaluate(() => ({ t: document.querySelector('#toast').textContent, open: !document.querySelector('#mExport').classList.contains('hidden'), playing: document.querySelector('#bPlay').classList.contains('on'), locked: [...document.body.children].some(e => e.inert) }));
+    ok(/Finish the recording first\./.test(r.t) && !r.open && r.playing && !r.locked, b + ': ' + JSON.stringify(r));
+  }
+  await p.keyboard.press('r'); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) > 2, 'the recording was lost'); ok(!await p.evaluate(() => window.__dl.length), 'something was saved');
+  /* flying with the keys: what was flown is kept, then the export runs with it */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.changed(true, true); S.setView('camera'); S.state.settings.duration = 1; }); await settle(p, 300);
+  await p.keyboard.down('w'); await settle(p, 250); await p.evaluate(() => { window.__pz = window.__shotref.state.camera.base.p[2]; window.__shotref.exportVideo(); }); await p.keyboard.up('w'); await downloads(p).wait('.mp4', 40000);
+  ok(await p.evaluate(() => window.__shotref.state.camera.base.p[2] === window.__pz), 'the camera moved on under the export'); noErrors(p);
+}, { timeout: 90000 });
+
+check('audit A22: Cancel while the zip is being packed saves nothing (video, photos and prompt in one zip)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  for (const webm of [false, true]) {
+    if (webm) await p.evaluate(() => { delete window.VideoEncoder; });
+    await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); window.__go = null; const o = window.__ab || (window.__ab = Blob.prototype.arrayBuffer); Blob.prototype.arrayBuffer = function () { return new Promise(r => { window.__go = () => r(o.call(this)); }); }; S.exportVideo({ pack: true }); });
+    await p.waitForFunction(() => window.__go, null, { timeout: 30000 }); await p.click('#exCancel'); await p.evaluate(() => window.__go()); await p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 10000 }); await settle(p, 400);
+    const r = await p.evaluate(() => ({ n: window.__dl.length, t: document.querySelector('#toast').textContent, open: !document.querySelector('#mExport').classList.contains('hidden') })); ok(r.n === 0 && /Export cancelled/.test(r.t) && !r.open, (webm ? 'WebM' : 'MP4') + ': ' + JSON.stringify(r)); await p.evaluate(() => { Blob.prototype.arrayBuffer = window.__ab; });
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+
+check('audit A23: Cancel works while the encoder stands still, in its queue and at the end; one that never moves again ends in the usual error', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); const V = VideoEncoder.prototype; window.__v = { encode: V.encode, flush: V.flush, q: Object.getOwnPropertyDescriptor(V, 'encodeQueueSize') }; });
+  const gone = () => p.waitForFunction(() => document.querySelector('#exCancel').hidden, null, { timeout: 5000 }).then(() => 1, () => 0);
+  const stuck = how => p.evaluate(how => { const V = VideoEncoder.prototype, w = window.__v; V.encode = w.encode; V.flush = w.flush; Object.defineProperty(V, 'encodeQueueSize', w.q); window.__stood = 0; if (how === 'queue') { V.encode = function () { window.__stood++; }; Object.defineProperty(V, 'encodeQueueSize', { configurable: true, get: () => window.__stood }); } if (how === 'flush') V.flush = () => { window.__stood = 99; return new Promise(() => { }); }; window.__shotref.exportVideo(); }, how);
+  for (const how of ['queue', 'flush']) { await stuck(how); await p.waitForFunction(() => window.__stood > 6, null, { timeout: 20000 }); await settle(p, 200); await p.click('#exCancel'); ok(await gone(), how + ': Cancel did nothing'); await settle(p, 200); ok(/Export cancelled/.test(await p.textContent('#toast')) && !(await exWin(p)).locked && !await p.evaluate(() => window.__dl.length), how + ': ' + await p.textContent('#toast')); }
+  await p.evaluate(() => window.__shotref.exportPatience(700));
+  for (const how of ['queue', 'flush']) { await stuck(how); await p.waitForSelector('#exFail:not([hidden])', { timeout: 15000 }); ok(/couldn't make an MP4/.test(await p.textContent('#exErr')) && !(await exWin(p)).locked, how + ': ' + await p.textContent('#exErr')); await p.click('#exClose'); }
+  await stuck(''); await p.waitForSelector('#exDone:not([hidden])', { timeout: 30000 }); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A23: an error while the MP4 is put together, or a picture that got lost on the way, never ends in a saved video', async ({ open }) => {
+  for (const how of ['throws', 'drops']) {
+    const p = await open(); await settle(p, 300);
+    await p.evaluate(how => { const V = window.VideoEncoder; let n = 0; window.VideoEncoder = class extends V { constructor(i) { super({ error: i.error, output: (c, m) => { n++; if (n === 9) { if (how === 'throws') i.output({ type: 'delta', byteLength: 5, timestamp: c.timestamp, duration: c.duration, copyTo() { throw new Error('test: the muxer refused it'); } }, m); return; } i.output(c, m); } }); } }; const S = window.__shotref; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); S.exportVideo(); }, how);
+    await p.waitForFunction(() => !document.querySelector('#exFail').hidden || !document.querySelector('#exDone').hidden, null, { timeout: 30000 }); ok(await p.evaluate(() => document.querySelector('#exDone').hidden && !window.__dl.length) && /couldn't make an MP4/.test(await p.textContent('#exErr')), how + ': ' + await p.evaluate(() => document.querySelector('#exDoneT').textContent + ' / ' + document.querySelector('#exErr').textContent)); noPageErrors(p);
+  }
+}, { timeout: 60000 });
+
+check('audit A14: a WebM recorder that fails or whose picture track ends saves no video and says so', async ({ open }) => {
+  for (const how of ['error', 'ended', 'stops']) {
+    const p = await open(); await settle(p, 300);
+    await p.evaluate(how => { delete window.VideoEncoder; const o = MediaRecorder.prototype.start; MediaRecorder.prototype.start = function () { const r = o.call(this, 50); setTimeout(() => { if (how === 'ended') { const t = this.stream.getVideoTracks()[0]; t.stop(); t.dispatchEvent(new Event('ended')); } else { if (how === 'error') this.dispatchEvent(new Event('error')); this.stop(); } }, 700); return r; }; const S = window.__shotref; S.state.settings.duration = 2; S.state.settings.size = 640; S.changed(true, true); const st = MediaRecorder.prototype.stop; MediaRecorder.prototype.stop = function () { if (this.state !== 'inactive') st.call(this); }; S.exportVideo(); }, how);
+    await p.waitForFunction(() => !document.querySelector('#exFail').hidden || !document.querySelector('#exDone').hidden, null, { timeout: 30000 }); ok(await p.evaluate(() => document.querySelector('#exDone').hidden && !window.__dl.length) && /stopped because of an error/.test(await p.textContent('#exErr')), how + ': ' + await p.evaluate(() => (document.querySelector('#exDone').hidden ? '' : document.querySelector('#exDoneT').textContent) + ' / ' + document.querySelector('#exErr').textContent)); noPageErrors(p);
+  }
+}, { timeout: 60000 });
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 /* end of audit: scene */

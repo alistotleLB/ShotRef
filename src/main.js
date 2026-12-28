@@ -148,8 +148,9 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  *                                (startPaintPick / endPaintPick, select ends it), the part just picked whose colour the panel opens
  * exRenderer                     offscreen export renderer: getExportRenderer (dropped on context loss)
  * copyBlob, copyName               last copied frame or picture, and the file name Save as PNG gives it (null: a frame's own): copyImage
- * exCancel, exporting            export cancel request and export running: exportVideo, #exCancel
- * exSaved                        the files a video export saved: exportVideo (shown by exEnd, showExDone)
+ * exCancel, exporting            export cancel request and export running: videoLock, whileLocked, #exCancel
+ * exPatience                     how long an encoder may stand still (tests shorten it): exUntil
+ * exSaved                        the files a video export saved: makeVideo (shown by exEnd, showExDone)
  * leftFold, vpDown              the left panel should be folded (null until boot decides): foldForStep (goStep, navView), openLeft, foldLeft;
  *                                a pointer is down in the 3D view (the fold waits for its release): wire
  * foldNavs                       how many deliberate navigations decided the fold (a quick tour ended from outside compares it): foldForStep
@@ -2250,18 +2251,20 @@ const BUILD = {
     const a = assets[o.asset]; const asp = o.opts.aspect || 1.5, H = 2;
     const mat = o.opts.unlit ? new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true }) : new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.9, transparent: true });
     const ready = a && picSwap ? picSwap.images.get(o.asset) : null; /* a picture being drawn: the image prepPic decoded, attached at once */
+    const file = { ok: ready ? true : a && !picSwap ? null : false }; /* its picture: null while it loads, false when it can't be shown (exports ask: exportFiles) */
     if (ready) { const tex = new THREE.CanvasTexture(ready); tex.colorSpace = THREE.SRGBColorSpace; mat.map = tex; }
     else if (a && !picSwap) {
       const img = new Image();
       const tex = new THREE.Texture(img); tex.colorSpace = THREE.SRGBColorSpace;
-      img.onload = () => { tex.needsUpdate = true; requestRender(); };
+      img.onload = () => { file.ok = true; tex.needsUpdate = true; requestRender(); };
+      img.onerror = () => { file.ok = false; };
       img.src = assetURL(o.asset);
       mat.map = tex;
     }
     const m = mk(new THREE.PlaneGeometry(H * asp, H), mat, 0, H / 2, 0);
     m.castShadow = true;
     g.add(m);
-    return { root: g, aimY: 1 };
+    return { root: g, aimY: 1, file };
   },
   kit: o => {
     const g = new THREE.Group(), kit = kitOf(o);
@@ -2275,15 +2278,16 @@ const BUILD = {
     if (ready) return { root: g, aimY: fitModel(g, ready, modelHeight(o), modelFront(o)) * 0.6 };
     const ph = mk(BOX(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, wireframe: true }), 0, 0.5, 0);
     g.add(ph);
-    if (picSwap) return { root: g }; /* nothing loads or speaks up while a picture is drawn */
-    const res = { root: g, async: true };
+    const file = { ok: picSwap ? false : null }; /* as an image card's */
+    if (picSwap) return { root: g, file }; /* nothing loads or speaks up while a picture is drawn */
+    const res = { root: g, async: true, file };
     loadModel(o.asset).then(src => {
-      if (!src) return;
+      if (!src) { file.ok = false; return; }
       g.remove(ph); ph.geometry.dispose();
-      const hgt = fitModel(g, src, modelHeight(o), modelFront(o));
+      const hgt = fitModel(g, src, modelHeight(o), modelFront(o)); file.ok = true;
       const v = views.get(o.id); if (v && g.parent === v.group) { /* (turned or changed while it loaded: another build of it stands there now, with its own load) */ v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; applyPaint(v, getObj(o.id) || o); } /* real bounds now: rest it (a new import) */
       editRev++; requestRender();
-    }).catch(err => { console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
+    }).catch(err => { file.ok = false; console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
     return res;
   },
 };
@@ -3641,7 +3645,7 @@ function syncScene(prune = true) {
       for (const c of [...v.group.children]) { v.group.remove(c); disposeTree(c); }
       dropPaint(v);
       const b = buildVisual(o);
-      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.doors = b.doors || null; v.animal = b.animal || null; v.pending = !!b.async; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
+      v.group.add(b.root); v.person = b.person || null; v.wheels = b.wheels || null; v.lights = b.lights || null; v.steer = b.steer || null; v.glass = b.glass || null; v.doors = b.doors || null; v.animal = b.animal || null; v.pending = !!b.async; v.file = b.file || null; v.aimY = b.aimY; v.isMark = !!b.isMark; v.sig = sig;
     }
     v.group.visible = o.visible !== false;
     if (o.type === 'model') applyPaint(v, o); /* part colours: changed in place, no rebuild (undo, a colour being dragged) */
@@ -5215,13 +5219,6 @@ function ensurePlate() {
   $$('.plateImg').forEach(i => { i.removeAttribute('src'); });
   plateDecode(key);
 }
-/* the shot on screen's photo decoded (5 s at most): an export or contact sheet waits for it after switching shots */
-async function plateReady() {
-  ensurePlate();
-  const key = state.plate && plateAsset() ? state.plate.asset : null;
-  if (!key || plateKey === key) return;
-  await Promise.race([plateDecode(key), sleep(5000)]); ensurePlate();
-}
 function plateActive(style) {
   const pl = state.plate;
   return !!(pl && plateTex && plateKey === pl.asset && plateTex.image && plateTex.image.width && (style === 'shaded' || style === 'clay') && (!exportingRender || plateAlways || pl.export !== false));
@@ -5263,7 +5260,7 @@ function withShotStyle(style, fn) {
   const bg = scene.background, fog = scene.fog, gv = gizmoHelper.visible, dv = skyDome.mesh.visible;
   helpers.visible = false; gizmoHelper.visible = false;
   showDome(style === 'shaded'); /* clay, depth and normal keep their flat backgrounds (set below) */
-  const marks = [...views.values()].filter(v => v.isMark && v.group.visible); marks.forEach(v => { v.group.visible = false; }); grid.visible = state.settings.exportGrid;
+  const marks = [...views.values()].filter(v => (v.isMark || (exportingRender && v.file && v.file.ok === false)) && v.group.visible); /* (nor the box that stands in for a model that can't be read, in an export) */ marks.forEach(v => { v.group.visible = false; }); grid.visible = state.settings.exportGrid;
   if (style === 'clay') { scene.overrideMaterial = clayMat; scene.background = clayBg; scene.fog = null; }
   else if (style === 'depth') { const r = depthRange(); depthMat.uniforms.uNear.value = r.near; depthMat.uniforms.uFar.value = r.far; scene.overrideMaterial = depthMat; scene.background = black; scene.fog = null; }
   else if (style === 'normal') { scene.overrideMaterial = normalMat; scene.background = normalBg; scene.fog = null; }
@@ -9277,8 +9274,8 @@ function settleGround() {
    playhead), and so does the assistant where its edit must be whole before anyone reads it (aiCommitNow, an answer's start), so the
    settling is never mistaken for the person's edit while the model thinks. Never mid-drag, while placing, drawing a path, playing,
    recording or exporting (the export owns the scene; the frame loop waits for it too) */
-function settleNow(posed = false) {
-  if (!(groundDirty || groundMigrate.size) || dragActive || placing || pathMode || playing || gizmo.dragging || rec || exporting) return;
+function settleNow(posed = false, own = false) { /* own: an export's, before its first frame (a model that arrived while it waited) */
+  if (!(groundDirty || groundMigrate.size) || dragActive || placing || pathMode || playing || gizmo.dragging || rec || (exporting && !own)) return;
   if (!posed) applyAll(T);
   migrateGround(); if (groundDirty) settleGround();
 }
@@ -11432,17 +11429,95 @@ function zipStore(files) {
   end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
 }
-/* the page is locked (as during a video export) while frames are being made, and always unlocked afterwards */
-async function whileLocked(fn) {
-  if (practicing) return endPracticeFirst(() => whileLocked(fn));
-  exporting = true; lockedRun = true; setExportLock(true);
-  try { return await fn(); } finally { exporting = false; lockedRun = false; setExportLock(false); if (aiCommitLater && !practicing) aiCommitNow(); requestRender(); }
+/* ---- what every export asks first ----
+   exportFree: nothing else has the scene or the camera in hand. exportFiles and filesReady: every photo and model the export shows is
+   there. Both, the frames and the way back are under one lock (`exporting`), so nothing can change the scene in between. */
+function exportFree() {
+  const why = exporting ? 'Wait for the export to finish.' : rec ? 'Finish the recording first.' : pilotActive && !flyKeys.size || dragActive || gizmo.dragging || vpDown ? 'Let go of the mouse first.' : null;
+  if (why) { toast(why, null, 'bad'); return false; }
+  if (flyKeys.size) { flyKeys.clear(); pilotActive = false; changed(true); } /* flying with the keys ends here, as when the window loses the keyboard */
+  return true;
+}
+/* the photos and models an export shows: { wait: how many are still loading, bad: Map(asset id -> its name in words), load: promises }.
+   A file that can't be read is bad, not loading, and one the person already said to leave out (exGoOn) is neither. Hidden items and
+   photos that are left out of exports don't count. shots: all of these shots' photos; pics: these pictures instead of the live set */
+const exGoOn = new Set(), goOnKey = id => platform.getDoc() + '|' + id;
+const plateShows = (pl, set) => !!pl && pl.export !== false && (set.style === 'shaded' || set.style === 'clay');
+function exportFiles({ shots, pics: list } = {}, seen = null) {
+  const out = { wait: 0, bad: new Map(), load: [] }, late = filesLoading();
+  const put = (id, name, ok, load) => { if (ok === false && !(late && !assets[id])) { if (!exGoOn.has(goOnKey(id))) out.bad.set(id, [...(out.bad.get(id) || []), name]); } else if (ok !== true) { out.wait++; if (load && assets[id]) out.load.push(load); } };
+  if (list) {
+    for (const f of list) {
+      if (!picReadable(f)) continue; const n = picNeeds(f.snap); if (!n) continue; /* (such a copy has its own message) */
+      const r = picReady(n); if (!r) { out.wait++; out.load.push(() => prepPic(f)); continue; }
+      for (const [id, name] of n.shown) if (!r.models.has(id) && !r.images.has(id)) put(id, name, false);
+      if (n.plate && n.plateOut && !r.plate && plateShows({}, state.settings)) put(n.plate, null, false);
+    }
+    return out;
+  }
+  for (const o of state.objects) { const v = o.visible !== false && views.get(o.id); if (v && v.file) put(o.asset, o.name, v.file.ok); }
+  for (const pl of new Map((shots ? shots.map(s => s.id === state.shotId ? state.plate : shotPlate(s, state.plate)) : [state.plate]).filter(pl => plateShows(pl, state.settings)).map(pl => [pl.asset, pl])).values()) {
+    const id = pl.asset; put(id, null, !assets[id] || plateBad.has(id) ? false : plateCache.has(id) || (seen && seen.has(id)) || null, () => plateDecode(id).then(() => { if (seen) seen.add(id); }));
+  }
+  return out;
+}
+/* waits until none of them is still loading. Resolves the bad ones, or null when stop() says so (Cancel). say(): there is something to wait for */
+async function filesReady(files, say = () => { }, stop = () => exCancel) {
+  const seen = new Set(); let f = exportFiles(files, seen); if (!f.wait) return f.bad;
+  for (say(); f.wait; f = exportFiles(files, seen)) { if (stop()) return null; await Promise.race([sleep(50), ...f.load.slice(0, 2).map(go => go())]); }
+  if (stop()) return null;
+  if (!swapping) settleNow(false, true); /* a model that just came is laid on what is under it, as the frame loop does */
+  return f.bad;
+}
+/* "Chair" can't be read: export without it, or not at all. Asked once for each file; again() starts the export over */
+function askGoOn(bad, again) {
+  const names = [...new Set([...bad.values()].flat())], items = names.filter(n => n !== null).map(n => '"' + n + '"'), more = items.length > 5 ? items.length - 4 : 0;
+  const list = [...(more ? items.slice(0, 4) : items), ...(names.includes(null) ? ['the location photo'] : []), ...(more ? [more + ' more items'] : [])], one = list.length === 1;
+  confirmBox(one ? "A file can't be read" : "Some files can't be read", "ShotRef can't read " + (one ? list[0] : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]) + ', so ' + (one ? 'it' : 'they') + ' will be missing from the export.',
+    () => { for (const id of bad.keys()) exGoOn.add(goOnKey(id)); again(); }, 'Export anyway');
+}
+/* the small window while an export that has none of its own waits for files (a moment's wait shows nothing) */
+function exLoading(on) {
+  if (on) { exBody('run'); putText($('#exRunT'), EX_LOADING); exProgressRaw(0, ''); $('#exCancel').hidden = false; $('#mExport').classList.remove('hidden'); $('#exCancel').focus(); exSay('Loading'); }
+  else if (!$('#exCancel').hidden) { $('#exCancel').hidden = true; $('#mExport').classList.add('hidden'); exProgressRaw(0, ''); putText($('#exRunT'), EX_TITLE); }
+}
+const EX_LOADING = 'Loading photos and models…', EX_TITLE = 'Exporting video…';
+/* fn() with the page locked (as during a video export), and always unlocked afterwards. files (as exportFiles takes them, plus again()):
+   fn runs once they are ready; undefined when it never ran (cancelled, or the question about a file that can't be read is up) */
+async function whileLocked(fn, files = null) {
+  if (practicing) return endPracticeFirst(() => whileLocked(fn, files));
+  exporting = true; lockedRun = true; exCancel = false; setExportLock(true); let bad = null, late = 0;
+  try {
+    if (files) {
+      try { bad = await filesReady(files, () => { late = setTimeout(() => exLoading(true), 200); }); } finally { clearTimeout(late); if (late) exLoading(false); }
+      if (!bad) { toast('Export cancelled'); return undefined; }
+      if (bad.size) return undefined;
+    }
+    return await fn();
+  } finally {
+    exporting = false; lockedRun = false; exCancel = false; setExportLock(false); if (aiCommitLater && !practicing) aiCommitNow(); requestRender();
+    if (bad && bad.size) askGoOn(bad, files.again);
+  }
 }
 let lockedRun = false; /* whileLocked's own work is running: withPic may show a picture under its lock */
+/* the files one picture shows are ready: true at once when they are, else after the wait; false when it was cancelled or a question is up */
+const filesThere = files => { const f = exportFiles(files); return !f.wait && !f.bad.size; };
+const filesFirst = async (again, files = {}) => filesThere(files) || (await whileLocked(() => true, { ...files, again })) === true;
+/* fn() may put other shots on screen (Every shot, the contact sheet), under the export lock. Nothing of that reaches the autosave (swapping),
+   and the person's own shot, playhead, picked keys and picked stop are back however it ends */
+async function visitShots(fn) {
+  const id = state.shotId, at = T, keys = keySel, stop = lineSel;
+  flushAutosave(); swapping = true;
+  try { return await fn(); }
+  finally {
+    loadShot(state.shots.find(s => s.id === id) || state.shots[0]); swapping = false; keySel = keys; lineSel = stop;
+    setTime(at); applyAll(T); requestRender(); syncTopUI(); autosave(); /* (one that came due meanwhile was not written) */
+  }
+}
 /* the first, middle and last frame as PNG plus the prompt, in one zip */
 async function exportFramePack() {
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
-  const r = await whileLocked(buildFramePack);
+  if (!exportFree()) return false;
+  const r = await whileLocked(buildFramePack, { again: exportFramePack });
   if (!r) return false;
   await saveFile(r.name, r.blob);
   return true;
@@ -11468,27 +11543,26 @@ async function buildFramePack() {
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
 let sheetBlob = null;
 async function makeContactSheet() {
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
-  const url = await whileLocked(buildContactSheet);
+  if (!exportFree()) return;
+  const shots = ensureShots().slice(); syncShot();
+  const url = await whileLocked(() => buildContactSheet(shots), { shots, again: makeContactSheet });
   if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
 }
-async function buildContactSheet() {
+async function buildContactSheet(list) {
   setPlaying(false);
-  const list = ensureShots().slice(); syncShot();
-  const keepId = state.shotId, keepT = T, ar = arOf(state.settings.aspect), cw = 360, ch = Math.round(cw / ar), pad = 16, top = 34, cap = 28, rows = [];
+  const ar = arOf(state.settings.aspect), cw = 360, ch = Math.round(cw / ar), pad = 16, top = 34, cap = 28, rows = [];
   toast('Building the contact sheet…', 8000);
   await new Promise(r => setTimeout(r, 30));
   try {
     const r = getExportRenderer(cw, ch);
     const grab = t => { renderExportFrame(r, t, cw, ch); return r.domElement.toDataURL('image/png'); };
-    for (const s of list) {
-      loadShot(s); await plateReady(); applyAll(0);
+    await visitShots(async () => { for (const s of list) {
+      loadShot(s); await filesReady({}); applyAll(0);
       const size = describeShot().split(' · ').slice(0, 2).join(' · '), move = detectMove().title;
       rows.push({ name: s.name, dur: s.duration, move, size, a: grab(0), b: grab(lastT()) });
       await new Promise(res => setTimeout(res, 0));
-    }
+    } });
   } catch (e) { console.error(e); toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); rows.length = 0; }
-  loadShot(state.shots.find(s => s.id === keepId) || state.shots[0]); setTime(keepT); applyAll(T); requestRender(); syncTopUI();
   if (!rows.length) return null;
   const W = pad * 3 + cw * 2 + 260, H = top + pad + rows.length * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
@@ -11508,19 +11582,20 @@ async function buildContactSheet() {
   sheetBlob = await canvasBlob(c);
   return c.toDataURL('image/png');
 }
-/* a video for every shot in turn, in one go: the page stays locked between them */
+/* a video for every shot in turn, in one go, under one lock from the first wait to the person's own shot being back */
 async function exportAllShots() {
   if (practicing) return endPracticeFirst(exportAllShots);
-  if (exporting) return;
+  if (exporting || !exportFree()) return;
   const list = ensureShots().slice(); syncShot();
-  const keepId = state.shotId, keepT = T;
-  try {
+  return videoLock(() => visitShots(async () => {
+    let end;
     for (const [i, s] of list.entries()) {
-      const pk = s.plate && s.plate.asset; if (pk && assets[pk]) await Promise.race([plateDecode(pk), sleep(5000)]); /* decoded before the shot loads: nothing can edit it in between */
-      loadShot(s);
-      if (!(await exportVideo({ label: `Shot ${i + 1} of ${list.length}: ${s.name}`, batch: { i, n: list.length } }))) break;
+      loadShot(s); if (!(await filesReady({}))) return { outcome: 'cancel' }; /* (its photo may have left the cache since the first look) */
+      end = await makeVideo({ label: `Shot ${i + 1} of ${list.length}: ${s.name}` });
+      if (end.outcome === 'fail' || end.outcome === 'cancel') break;
     }
-  } finally { loadShot(state.shots.find(s => s.id === keepId) || state.shots[0]); setTime(keepT); applyAll(T); requestRender(); syncTopUI(); if (aiCommitLater && !practicing) aiCommitNow(); }
+    return end;
+  }), { shots: list, again: exportAllShots });
 }
 
 /* ============================== takes ============================== */
@@ -11748,7 +11823,7 @@ let cmp = null, cmpBusy = false, cmpStop = false, swapping = false; /* swapping:
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function openCompare() {
   if (practicing) return endPracticeFirst(openCompare);
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (!exportFree()) return;
   const ok2 = hasTakes() ? state.takes.filter(takeReadable) : [];
   if (ok2.length < 2) { toast('Make a second take first: Take menu → New take', null, 'bad'); return; }
   for (const sel of [$('#cmpA'), $('#cmpB')]) { sel.innerHTML = ''; for (const t of ok2) sel.append(h('option', { value: t.id }, t.name)); }
@@ -12085,7 +12160,8 @@ function picNeeds(text) {
     try {
       const st = JSON.parse(text), objs = Array.isArray(st.objects) ? st.objects.filter(o => o && typeof o === 'object' && typeof o.asset === 'string') : [];
       const ids = type => [...new Set(objs.filter(o => o.type === type).map(o => o.asset))];
-      n = { plate: st.plate && typeof st.plate.asset === 'string' ? st.plate.asset : null, models: ids('model'), images: ids('image') };
+      n = { plate: st.plate && typeof st.plate.asset === 'string' ? st.plate.asset : null, plateOut: !!st.plate && st.plate.export !== false, models: ids('model'), images: ids('image'),
+        shown: objs.filter(o => o.visible !== false && (o.type === 'model' || o.type === 'image')).map(o => [o.asset, String(o.name || '')]) }; /* shown, plateOut: what an export names when its file can't be read */
     } catch (e) { }
     if (picNeedCache.size > 400) picNeedCache.clear();
     picNeedCache.set(text, n);
@@ -12434,14 +12510,15 @@ function liveThumb() {
 /* the picture, the photos its prompt names and the prompt, in one zip */
 async function saveStillPack(id) {
   if (practicing) return endPracticeFirst(() => saveStillPack(id));
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
-  const base = picFileName(id).replace(/\.png$/, '');
+  if (!exportFree()) return false;
+  const base = picFileName(id).replace(/\.png$/, ''), pic = id == null ? null : pics()[picIndex(id)];
   const zip = await whileLocked(async () => { /* (nothing can change the scene or the project meanwhile) */
     try {
       const f = id == null ? null : pics()[picIndex(id)], images = stillUpload(id), prompt = stillBoxText(), blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
       return blob ? zipStore([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]) : null;
     } catch (e) { console.error(e); return null; }
-  });
+  }, { ...(pic ? { pics: [pic] } : {}), again: () => saveStillPack(id) });
+  if (zip === undefined) return false;
   if (!zip) { toast(PIC_FAIL, 4000, 'bad'); return false; }
   await saveFile(base + ' - for the AI model.zip', zip);
   return true;
@@ -12457,12 +12534,13 @@ async function picRender(f) {
 /* Save picture: the live set (id null) or that picture, as a PNG */
 async function savePicture(id = null) {
   if (practicing) return endPracticeFirst(() => savePicture(id));
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
-  let blob = null;
-  if (id == null) { try { blob = await renderFrameBlob(T); } catch (e) { console.error(e); } }
+  if (!exportFree()) return false;
+  let blob = null; const again = () => savePicture(id);
+  if (id == null) { if (!(await filesFirst(again))) return false; try { blob = await renderFrameBlob(T); } catch (e) { console.error(e); } }
   else {
     const f = pics()[picIndex(id)]; if (!f) return false;
     if (!picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
+    if (!(await filesFirst(again, { pics: [f] }))) return false;
     const r = await picRender(f); blob = r && r.blob;
   }
   if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return false; }
@@ -12471,21 +12549,21 @@ async function savePicture(id = null) {
 }
 /* Copy picture: the picture on screen (Ctrl+C and the Copy button of the picture) */
 function copyPicture() {
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (!exportFree()) return;
   const id = picOnScreen(); let size = exportSize(), blobP;
-  if (id == null) { try { blobP = renderFrameBlob(T); } catch (e) { toast('Could not render the picture', null, 'bad'); return; } }
+  if (id == null) { try { blobP = frameToCopy(copyPicture); } catch (e) { toast('Could not render the picture', null, 'bad'); return; } }
   else {
     const f = pics()[picIndex(id)]; if (!f) return;
-    blobP = picRender(f).then(r => { if (r) size = { w: r.w, h: r.h }; return r && r.blob; });
+    blobP = filesFirst(copyPicture, { pics: [f] }).then(ok => (ok ? picRender(f).then(r => { if (r) size = { w: r.w, h: r.h }; return r && r.blob; }) : undefined));
   }
   copyImage(blobP, 'Picture', () => size, picFileName(id));
 }
 /* Save all pictures (zip): the strip in order as picture-01.png, picture-02.png… plus prompts.txt (the written prompts, never an edit) */
 async function saveAllPictures() {
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  if (!exportFree()) return false;
   if (!pics().length) return false;
   const liveOut = liveInPicture() < 0; /* asked at the press: the newest setup is not in the zip */
-  const r = await whileLocked(buildPictureZip);
+  const r = await whileLocked(buildPictureZip, { pics: pics(), again: saveAllPictures });
   if (!r) return false;
   const res = await saveFile(nameFrom([sceneWord(), 'pictures']) + '.zip', r.blob, true);
   if (res.ok) toast([`Saved ${res.name || nameFrom([sceneWord(), 'pictures']) + '.zip'}`, r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok', showFolderAct(res));
@@ -12512,9 +12590,9 @@ async function buildPictureZip() {
 }
 /* the contact sheet: every picture in its own shape, fitted in a cell, with its number and shot size */
 async function makeStillSheet() {
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (!exportFree()) return;
   if (!pics().length) return;
-  const r = await whileLocked(buildStillSheet);
+  const r = await whileLocked(buildStillSheet, { pics: pics(), again: makeStillSheet });
   if (!r) return;
   $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'Every picture, in strip order.'; $('#sheetImg').src = r.url; openModal('mSheet');
   if (r.skipped.length) toast(skippedWords(r.skipped, 'sheet'), null, 'bad');
@@ -12699,7 +12777,7 @@ const momentWord = t => (Math.round(Math.max(0, t) * 100) / 100).toFixed(2) + 's
 const stamp = () => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
 async function exportPNG(t, label) {
   if (practicing) return endPracticeFirst(() => exportPNG(t, label));
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return false; }
+  if (!exportFree() || !(await filesFirst(() => exportPNG(t, label)))) return false;
   const { w, h: hh } = exportSize();
   let blob = null;
   try {
@@ -12721,11 +12799,13 @@ function renderFrameBlob(t) {
   applyAll(T);
   return p;
 }
+/* the frame at the playhead for the clipboard: drawn at once, or once its files are there (undefined: cancelled, or again() after the question) */
+const frameToCopy = again => filesThere({}) ? renderFrameBlob(T) : filesFirst(again).then(ok => (ok ? renderFrameBlob(T) : undefined));
 function copyFrame() {
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (!exportFree()) return;
   setPlaying(false);
   let blobP;
-  try { blobP = renderFrameBlob(T); } catch (e) { toast('Could not render the frame', null, 'bad'); return; }
+  try { blobP = frameToCopy(copyFrame); } catch (e) { toast('Could not render the frame', null, 'bad'); return; }
   copyImage(blobP, 'Frame', exportSize, null);
 }
 /* the clipboard part of Copy frame and Copy picture: blobP resolves to the PNG, size() gives its width and height for the message, saveName
@@ -12735,13 +12815,13 @@ function copyImage(blobP, word, size, saveName) {
   let writeP;
   try {
     if (!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === 'undefined') throw new Error('unsupported');
-    writeP = navigator.clipboard.write([new ClipboardItem({ 'image/png': blobP })]);
+    writeP = navigator.clipboard.write([new ClipboardItem({ 'image/png': Promise.resolve(blobP).then(b => b || Promise.reject(new Error('no picture'))) })]);
   } catch (e) { writeP = Promise.reject(e); }
   writeP.then(() => {
     const { w, h: hh } = size();
     toast(`${word} copied (${w}×${hh}, ${(STYLES.find(x => x[0] === state.settings.style) || STYLES[0])[1]}). Paste it anywhere with Ctrl+V.`, 3500, 'ok');
   }).catch(async () => {
-    const blob = await blobP; if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
+    const blob = await blobP; if (blob === undefined) return; /* cancelled, or a question is up */ if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
     const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
     $('#copyImg').src = url; copyBlob = blob; copyName = saveName; $('#mCopyT').textContent = 'Copy this ' + word.toLowerCase(); $('#copyImg').alt = word === 'Picture' ? 'Current picture' : 'Current camera frame'; openModal('mCopy');
   });
@@ -12800,109 +12880,154 @@ function showExDone() {
 const exSay = t => { const l = $('#exLive'); l.textContent = ''; setTimeout(() => { l.textContent = t; }, 30); };
 /* how an export ends in the window: fail shows the error; a cancel, or a video nobody saved (the Save dialog was cancelled), closes the small
    window or goes back to the options; anything saved shows "Video saved" once the last shot is done */
-function exEnd(outcome, msg, last) {
+function exEnd(outcome, msg) {
   if (outcome === 'fail') { /* in "Every shot" the run stops here and says what was already saved */
     const n = exSaved.length, text = msg + (n ? ' ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.' : '');
     putText($('#exErr'), text); exBody('fail'); exSay(text); $('#exClose').focus(); return;
   }
-  if (!last && outcome !== 'cancel') return; /* more shots to come: the progress stays */
-  if (outcome === 'cancel' && exSaved.length) { const n = exSaved.length; toast('Export cancelled. ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.'); } /* "Every shot" cancelled on a later shot */
+  if (outcome === 'cancel') { const n = exSaved.length; toast('Export cancelled' + (n ? '. ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.' : '')); } /* (n: "Every shot" cancelled on a later shot) */
   if (outcome === 'cancel' || !exSaved.length) {
     closeModal($('#exCancel'));
     return;
   }
   showExDone();
 }
+const EX_FAILED = 'The export stopped because of an error. Try again, or try a smaller size.', EX_NO_MP4 = "Your PC couldn't make an MP4 at this size. Try 1280 px, or use Frame pack (zip).";
 async function exportVideo(opts = {}) {
   if (practicing) return endPracticeFirst(() => exportVideo(opts));
-  if (exporting) return false;
+  if (exporting || !exportFree()) return false;
+  return videoLock(() => makeVideo(opts), { again: () => exportVideo(opts) });
+}
+/* a video export from its first wait to its end, under one lock: the files it shows (as whileLocked takes them), then work(), which makes the
+   video or every shot's and resolves how it ended: { outcome: 'done' | 'savecancel' | 'cancel' | 'fail', msg } */
+async function videoLock(work, files) {
   if ($('#mExport').classList.contains('hidden')) openModal('mExport'); /* the small window only: progress, then Video saved */
-  if (!opts.batch || opts.batch.i === 0) exSaved = [];
-  exBody('run'); if (!opts.batch || opts.batch.i === 0) exSay('Exporting video');
+  exSaved = []; exBody('run'); exSay('Exporting video');
   exporting = true; exCancel = false;
-  let done = false, outcome = 'fail', failMsg = ''; const pre = opts.label ? opts.label + ' · ' : '';
-  /* the save's answer: saved, the Save dialog cancelled, or the file could not be written */
-  const saved = (r, name, size) => { if (r.ok) { exSaved.push({ name: r.name || name, size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return 'done'; } if (r.canceled) return 'savecancel'; failMsg = r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again."; return 'fail'; };
+  const saveT = T; let bad = null, end = { outcome: 'fail', msg: EX_FAILED };
+  try {
+    setPlaying(false); setExportLock(true);
+    $('#exCancel').hidden = false; exProgressRaw(0, 'Starting…'); $('#exCancel').focus();
+    bad = await filesReady(files, () => exProgressRaw(0, EX_LOADING));
+    if (!bad) end = { outcome: 'cancel' }; else if (!bad.size) end = await work();
+  } catch (e) { console.error(e); }
+  finally {
+    if (exCancel) exProgressRaw(0, '');
+    exporting = false; exCancel = false; $('#exCancel').hidden = true; setTime(saveT, false); applyAll(T); setExportLock(false);
+    if (aiCommitLater && !practicing) aiCommitNow(); /* an answer that ended during the export: its edits become their undo step now (as whileLocked does) */
+  }
+  if (bad && bad.size) { closeModal($('#exCancel')); askGoOn(bad, files.again); return false; }
+  if (!$('#mExport').classList.contains('hidden')) exEnd(end.outcome, end.msg); /* focus stays in the window (M8) */
+  return end.outcome === 'done' || end.outcome === 'savecancel';
+}
+/* waits until ready() (or until wake settles, asked at least every `step` ms). False on Cancel. When moved(), a count that rises while the work
+   gets on, stands still for exPatience, the browser's encoder is stuck: an error. Time the computer slept or a hidden tab was held back hardly counts */
+let exPatience = 90000;
+async function exUntil(ready, step, moved = () => 0, wake = null) {
+  for (let was = moved(), still = 0, at = performance.now(); !ready();) {
+    if (exCancel) return false;
+    await (wake ? Promise.race([wake, sleep(step)]) : sleep(step));
+    const n = moved(), now = performance.now(); still = n === was ? still + Math.min(1000, now - at) : 0; was = n; at = now;
+    if (still > exPatience) throw new Error('nothing moved for ' + Math.round(still / 1000) + ' s');
+  }
+  return !exCancel;
+}
+/* a promise of the browser's, waited for as above; its own error is thrown. Resolves undefined on Cancel */
+async function exWait(p, moved) {
+  let done = false, val, err = null; const wake = Promise.resolve(p).then(v => { done = true; val = v; }, e => { done = true; err = e || new Error('failed'); });
+  if (!(await exUntil(() => done, 50, moved, wake))) return undefined;
+  if (err) throw err;
+  return val;
+}
+/* one video of the shot on screen, inside videoLock: rendered, encoded and handed over. opts: pack (a zip with the photos and the prompt), label ("Shot 1 of 3: …") */
+async function makeVideo(opts) {
+  const pre = opts.label ? opts.label + ' · ' : '', cancelled = { outcome: 'cancel' };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   /* what is saved: the clip, or (opts.pack) a zip with the clip, the photos the prompt names and the prompt */
   const packed = async (base, ext, blob) => !opts.pack ? { name: base + ext, file: blob } : { name: base + ' - for the AI model.zip', file: zipStore([
     { name: 'Video 1 - ' + base + ext, data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(uploadImages()), { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }]) };
-  const saveT = T;
+  /* handed over: saved, the Save dialog cancelled, or the file could not be written. The last moment Cancel counts */
+  const handOver = async (ext, blob) => {
+    const { name, file } = await packed(outName(), ext, blob); if (exCancel) return cancelled;
+    const r = await saveFile(name, file, true);
+    if (r.ok) { exSaved.push({ name: r.name || name, size: file.size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return { outcome: 'done' }; }
+    return r.canceled ? { outcome: 'savecancel' } : { outcome: 'fail', msg: r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again." };
+  };
   let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
   const lostCheck = r => { if (exLost(r)) { const e = new Error('The graphics card reset during the export, so it stopped. Try again.'); e.plain = true; throw e; } };
+  const mp4 = e => { e.mp4 = true; return e; };
   try {
-    setPlaying(false); setExportLock(true);
     const { w, h: hh } = exportSize(), fps = state.settings.fps, N = frames();
-    $('#exCancel').hidden = false; exProgress(0, 'Starting…'); $('#exCancel').focus();
+    exProgress(0, 'Starting…');
     const r = getExportRenderer(w, hh);
-    const cfg = await pickCodec(w, hh, fps);
+    const cfg = await exWait(pickCodec(w, hh, fps)); if (exCancel) return cancelled;
     if (cfg) {
       const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: w, height: hh, frameRate: fps }, fastStart: 'in-memory' });
-      let encErr = null;
-      enc = new VideoEncoder({ output: (ch, meta) => muxer.addVideoChunk(ch, meta), error: e => { encErr = e; } });
-      try { enc.configure(cfg); } catch (e) { e.mp4 = true; throw e; }
+      let encErr = null, made = 0; const moved = () => made - enc.encodeQueueSize; /* (an error in the callback would be nobody's: it is kept for the loop) */
+      enc = new VideoEncoder({ output: (ch, meta) => { try { muxer.addVideoChunk(ch, meta); made++; } catch (e) { encErr = encErr || e; } }, error: e => { encErr = encErr || e; } });
+      try { enc.configure(cfg); } catch (e) { throw mp4(e); }
       if (state.settings.motionBlur === true) blur = makeBlur(r, w, hh);
       for (let i = 0; i < N; i++) {
-        if (exCancel) break; if (encErr) { encErr.mp4 = true; throw encErr; }
+        if (exCancel) break; if (encErr) throw mp4(encErr);
         lostCheck(r);
         if (blur) blur.frame(i / fps, fps); else renderExportFrame(r, i / fps, w, hh, { lens: 'video' });
         lostCheck(r); /* a reset during this frame's draw: never encode a black frame */
         vf = new VideoFrame(r.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
         enc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); vf = null;
-        while (enc.encodeQueueSize > 6) await new Promise(res => setTimeout(res, 2));
+        try { await exUntil(() => encErr || enc.encodeQueueSize <= 6, 2, moved); } catch (e) { throw mp4(e); }
         if (blur || i % 2 === 0) { /* a blurred frame takes 16 draws: the count (frames, not moments) and Cancel get a turn after each */ exProgress((i + 1) / N, `Rendering frame ${i + 1} of ${N}…`); await new Promise(res => setTimeout(res, 0)); }
       }
-      if (exCancel) { try { enc.close(); } catch (e) { } toast('Export cancelled'); outcome = 'cancel'; return; }
+      if (exCancel) return cancelled;
       lostCheck(r);
       exProgress(1, 'Finishing the MP4…');
-      try { await enc.flush(); enc.close(); muxer.finalize(); } catch (e) { e.mp4 = true; throw e; }
-      if (exCancel) { toast('Export cancelled'); outcome = 'cancel'; return; } /* Cancel while the MP4 was being finished */
+      try {
+        await exWait(enc.flush(), moved); if (exCancel) return cancelled; /* Cancel while the MP4 was being finished */
+        if (encErr) throw encErr;
+        if (made !== N) throw new Error(made + ' of ' + N + ' frames are in the MP4');
+        enc.close(); muxer.finalize();
+      } catch (e) { throw mp4(e); }
       const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
-      if (blob.size < 1024) { const e = new Error('MP4 came out empty (' + blob.size + ' bytes)'); e.mp4 = true; throw e; }
+      if (blob.size < 1024) throw mp4(new Error('MP4 came out empty (' + blob.size + ' bytes)'));
       exProgress(1, 'Done: ' + fmtSize(blob.size));
-      const { name, file } = await packed(outName(), '.mp4', blob);
-      outcome = saved(await saveFile(name, file, true), name, file.size); done = outcome !== 'fail'; /* a failed save stops "Every shot" */
-    } else {
-      // fallback: WebM in real time
-      const c = r.domElement;
-      if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Please use Chrome or Edge.'); e.plain = true; throw e; }
-      const stream = c.captureStream(0), track = stream.getVideoTracks()[0];
-      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
-      const rec = wrec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: { standard: 12e6, high: 16e6, max: 24e6 }[pref('videoQuality')] }); const parts = []; wtrack = track;
-      rec.ondataavailable = e => e.data.size && parts.push(e.data);
-      const stopped = new Promise(res => rec.onstop = res);
-      rec.start();
-      const t0 = performance.now();
-      for (let i = 0; i < N; i++) {
-        if (exCancel) break;
-        lostCheck(r);
-        renderExportFrame(r, i / fps, w, hh); lostCheck(r); track.requestFrame && track.requestFrame();
-        exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (real time)…`);
-        const due = t0 + (i + 1) * 1000 / fps; await new Promise(res => setTimeout(res, Math.max(0, due - performance.now())));
-      }
-      rec.stop(); await stopped; wrec = null; if (wtrack) { wtrack.stop(); wtrack = null; }
-      if (exCancel) { toast('Export cancelled'); outcome = 'cancel'; return; }
-      const blob = new Blob(parts, { type: 'video/webm' });
-      if (blob.size < 1024) throw new Error('WebM came out empty (' + blob.size + ' bytes)');
-      const { name, file } = await packed(outName(), '.webm', blob);
-      outcome = saved(await saveFile(name, file, true), name, file.size); done = outcome !== 'fail';
+      return await handOver('.mp4', blob);
     }
+    // fallback: WebM in real time
+    const c = r.domElement;
+    if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Please use Chrome or Edge.'); e.plain = true; throw e; }
+    const stream = c.captureStream(0), track = wtrack = stream.getVideoTracks()[0];
+    const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+    const rec = wrec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: { standard: 12e6, high: 16e6, max: 24e6 }[pref('videoQuality')] }); const parts = [];
+    /* a recorder that fails still hands over what it had and stops: that is no finished video */
+    let recErr = null, asked = false; const broke = why => { recErr = recErr || new Error('the recording stopped: ' + why); }, recCheck = () => { if (recErr) throw recErr; };
+    rec.ondataavailable = e => e.data.size && parts.push(e.data);
+    rec.onerror = e => broke((e.error && e.error.name) || 'error'); track.addEventListener('ended', () => broke('its picture ended'));
+    const stopped = new Promise(res => { rec.onstop = () => { if (!asked) broke('by itself'); res(); }; });
+    rec.start();
+    const t0 = performance.now();
+    for (let i = 0; i < N; i++) {
+      if (exCancel) break;
+      lostCheck(r); recCheck();
+      renderExportFrame(r, i / fps, w, hh); lostCheck(r); track.requestFrame && track.requestFrame();
+      exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (real time)…`);
+      const due = t0 + (i + 1) * 1000 / fps; await new Promise(res => setTimeout(res, Math.max(0, due - performance.now())));
+    }
+    if (exCancel) return cancelled;
+    recCheck(); asked = true; rec.stop(); await exWait(stopped, () => parts.length); if (exCancel) return cancelled;
+    recCheck();
+    const blob = new Blob(parts, { type: 'video/webm' });
+    if (blob.size < 1024) throw new Error('WebM came out empty (' + blob.size + ' bytes)');
+    return await handOver('.webm', blob);
   } catch (e) {
     console.error(e);
-    const msg = e && e.plain ? e.message : e && e.mp4 ? "Your PC couldn't make an MP4 at this size. Try 1280 px, or use Frame pack (zip)." : 'The export stopped because of an error. Try again, or try a smaller size.';
-    exProgress(0, msg); outcome = 'fail'; failMsg = msg; /* the window shows it (exEnd) */
+    const msg = e && e.plain ? e.message : e && e.mp4 ? EX_NO_MP4 : EX_FAILED;
+    exProgress(0, msg); return { outcome: 'fail', msg }; /* the window shows it (exEnd) */
   } finally {
     if (vf) { try { vf.close(); } catch (e) { } }
     if (enc && enc.state !== 'closed') { try { enc.close(); } catch (e) { } }
     if (blur) blur.dispose();
-    if (wrec && wrec.state !== 'inactive') { try { wrec.stop(); } catch (e) { } } /* the WebM recorder after an error (it would keep recording) */
+    if (wrec && wrec.state !== 'inactive') { try { wrec.stop(); } catch (e) { } } /* the WebM recorder after an error or a Cancel (it would keep recording) */
     if (wtrack) { try { wtrack.stop(); } catch (e) { } }
-    if (exCancel) exProgress(0, '');
-    exporting = false; exCancel = false; $('#exCancel').hidden = true; setTime(saveT, false); applyAll(T); setExportLock(false);
-    if (aiCommitLater && !practicing && !opts.batch) aiCommitNow(); /* an answer that ended during the export: its edits become their undo step now (as whileLocked does); Export all shots does it once the person's shot is back */
-    if (!$('#mExport').classList.contains('hidden')) exEnd(outcome, failMsg, !opts.batch || opts.batch.i === opts.batch.n - 1); /* focus stays in the window (M8) */
   }
-  return done;
 }
 
 /* ============================== practice stage ============================== */
@@ -17393,7 +17518,7 @@ async function boot() {
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
       return best;
     },
-    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPatience: ms => { exPatience = ms; }, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
