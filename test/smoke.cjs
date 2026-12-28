@@ -26119,13 +26119,13 @@ check('audit A21: a file that can\'t be read says so instead of failing without 
   await p.evaluate(() => window.__shotref.toast('-')); await openFile(p, 'a.shotref', filesText(await stateOf(p))); ok(/couldn't be read/.test(await filesToast(p)), 'a project: ' + await filesToast(p)); noErrors(p);
 });
 
-check('audit A20: a browser download is said to be sent, not saved; it clears the unsaved mark, and where nothing is autosaved leaving asks once more', async ({ open, freshContext, downloads }) => {
+check('audit A20: a browser download is said to be sent, not saved; it clears the unsaved mark, and where nothing is autosaved leaving still asks', async ({ open, freshContext, downloads }) => {
   const p = await open(); await dirtyEdit(p); await fileCmd(p, 'save'); await downloads(p).wait('.shotref'); await settle(p, 200); let t = await filesToast(p);
   ok(/sent to your downloads/.test(t) && !/Saved/.test(t) && !(await p.evaluate(() => window.__shotref.docInfo().dirty)), t);
   const leave = q => q.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
   ok(!(await leave(p)), 'autosaved: leaving asks nothing'); noErrors(p);
   const fc = await freshContext(); await fc.ctx.addInitScript("Storage.prototype.setItem = () => { throw new Error('blocked'); }; Object.defineProperty(window, 'indexedDB', { get: () => undefined });"); const q = await fc.open(); await settle(q, 300);
-  await dirtyEdit(q); ok(await leave(q), 'setup: unsaved, nothing kept'); await fileCmd(q, 'save'); await settle(q, 500); ok(!(await q.evaluate(() => window.__shotref.docInfo().dirty)) && await leave(q) && !(await leave(q)), 'after the download it asks once');
+  await dirtyEdit(q); ok(await leave(q), 'setup: unsaved, nothing kept'); await fileCmd(q, 'save'); await settle(q, 500); ok(!(await q.evaluate(() => window.__shotref.docInfo().dirty)) && await leave(q) && await leave(q), 'after the download it asks, and again after Stay');
   await dirtyEdit(q); ok(await leave(q) && await leave(q), 'a new edit asks as always');
 });
 
@@ -26147,6 +26147,121 @@ check('audit U2: a file that holds other bytes under a known id shows its own ph
   await p.keyboard.press('Control+z'); await settle(p, 300); ok(await p.evaluate(() => { const S = window.__shotref; return S.assets[S.state.plate.asset].b64; }) === was, 'undo back shows the old one'); noErrors(p);
   /* the same bytes under the same id (a file opened again) keep it */
   a.assets[id].b64 = was; await openFile(p, 'c.shotref', JSON.stringify(a)); ok(await p.evaluate(() => window.__shotref.state.plate.asset) === id, 'the same file again'); noErrors(p);
+});
+
+/* the review of 28 Dec */
+const filesOther = p => p.evaluate(() => { const c = document.createElement('canvas'); c.width = 64; c.height = 36; const g = c.getContext('2d'); g.fillStyle = '#c03030'; g.fillRect(0, 0, 64, 36); return c.toDataURL('image/jpeg').split(',')[1]; });
+const filesWide = () => { const b = Buffer.alloc(64); Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(b); b.writeUInt32BE(40000, 16); b.writeUInt32BE(40000, 20); return b; };
+
+check('audit A1: an edit made while the file is read again after Don\'t save is asked about, and a project opened meanwhile stays', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext), P = 'C:/shots/a.shotref', st = await stateOf(p); st.objects = []; st.settings = { ...st.settings, size: 640 }; const B = filesText(st), n = () => p.evaluate(() => window.__shotref.state.objects.length);
+  await p.evaluate(([P, t]) => { window.__dsk.files = { [P]: t, 'C:/shots/c.shotref': t }; const d = window.shotrefDesktop, look = d.projectFile; d.projectFile = async (...a) => { if (window.__slow && a[0] === P) await new Promise(r => { window.__lookGo = r; }); return look(...a); }; window.__slow = true; }, [P, B]);
+  const send = async (path = P) => { await p.evaluate(([path, t]) => window.__dsk.openCb({ text: t, name: path.split('/').pop(), path, mtime: 1 }), [path, B]); }, go = async () => { await p.evaluate(() => { const g = window.__lookGo; window.__lookGo = null; g(); }); await settle(p, 400); };
+  /* an edit */
+  await dirtyEdit(p); await send(); await filesAsked(p); await p.click('#cfAlt'); await p.waitForFunction(() => window.__lookGo); await dirtyEdit(p); const n1 = await n(); await go();
+  ok(await n() === n1 && await isOpen(p, 'mConfirm'), 'the edit made meanwhile is gone: ' + await n() + ' of ' + n1); await p.click('#mConfirm [data-close]');
+  /* another project, opened while the first was still being read */
+  await send(); await filesAsked(p); await p.click('#cfAlt'); await p.waitForFunction(() => window.__lookGo); await p.evaluate(() => window.__shotref.saveProject(false)); await send('C:/shots/c.shotref'); await p.waitForFunction(() => window.__shotref.docInfo().path === 'C:/shots/c.shotref'); await go();
+  ok(await p.evaluate(() => window.__shotref.docInfo().path) === 'C:/shots/c.shotref', 'the older Open replaced the newer one: ' + await p.evaluate(() => window.__shotref.docInfo().path)); noErrors(p);
+});
+
+check('audit A1: an export that starts right after Don\'t save, while the recent list is still slow, never has its scene swapped', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext), P = 'C:/shots/a.shotref', st = await stateOf(p); st.objects = []; const B = filesText(st);
+  await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 8; window.__shotref.changed(true, true); }); await p.evaluate(() => window.__shotref.saveProject(false)); await dirtyEdit(p); await settle(p, 300);
+  await p.evaluate(([P, t]) => { window.__dsk.files[P] = t; window.__dsk.openCb({ text: t, name: 'a.shotref', path: P, mtime: 1 }); }, [P, B]); await filesAsked(p);
+  /* the recent list answers a second late */
+  await p.evaluate(() => { const o = IDBDatabase.prototype.transaction; IDBDatabase.prototype.transaction = function (...a) { const tx = o.apply(this, a); let cb = null; Object.defineProperty(tx, 'oncomplete', { configurable: true, set(f) { cb = f; }, get() { return cb; } }); tx.addEventListener('complete', ev => setTimeout(() => cb && cb.call(tx, ev), 1000)); return tx; }; });
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, swaps = []; document.querySelector('#cfAlt').click(); await new Promise(r => setTimeout(r, 250));
+    const ex = S.exportVideo().catch(() => { }); let was = null; const iv = setInterval(() => { if (!S.tour.exporting()) return; const now = S.docInfo().path + '|' + S.state.objects.length; if (was !== null && now !== was) swaps.push([was, now]); was = now; }, 5);
+    await ex; clearInterval(iv); return { swaps, was };
+  });
+  ok(!r.swaps.length && r.was, 'the scene changed under the export: ' + JSON.stringify(r)); await settle(p, 1200); ok(await p.evaluate(() => window.__shotref.docInfo().path) === P, 'it opened'); noErrors(p);
+}, { timeout: 90000 });
+
+check('audit U1: a project opened while the stored photos are still loading keeps its own photo under the same id', async ({ freshContext, fixtures }) => {
+  const { p, id } = await slowRestore(freshContext, fixtures, { hold: true }); await p.waitForFunction(() => window.__release); const own = await filesOther(p), st = await stateOf(p);
+  await openFile(p, 'b.shotref', filesText(st, { [id]: { kind: 'plate', name: 'b.jpg', b64: own, mime: 'image/jpeg', aspect: 1.78 } })); const now = () => p.evaluate(() => { const S = window.__shotref, a = S.assets[S.state.plate.asset]; return a && a.b64; });
+  if (await isOpen(p, 'mConfirm')) await p.click('#cfOk'); await settle(p, 300); ok(await now() === own, 'setup: it is open'); await p.evaluate(() => window.__release()); await settle(p, 600);
+  ok(await now() === own, 'the restored photo replaced the one of the project on screen'); noErrors(p);
+});
+
+check('audit U2: a template that holds other bytes under a known id keeps its own photo when used, and undo brings the project\'s own back', async ({ open, fixtures }) => {
+  const p = await open(); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate); await settle(p, 500); const own = await filesOther(p);
+  const r = await p.evaluate(async own => {
+    const S = window.__shotref, r = await S.tpls.save('قالب 🎬'), j = JSON.parse(S.tpls.file(r.rec.id)), id = S.state.plate.asset, was = S.assets[id].b64; j.assets[id].b64 = own;
+    const a = await S.tpls.add(JSON.stringify(j), 'other.shotref'), kind = 'my:' + S.tpls.list().filter(t => t.id !== r.rec.id)[0].id, n = Object.keys(S.assets).length;
+    S.loadStarter(kind); const used = S.assets[S.state.plate.asset].b64; S.undo(); await new Promise(r => setTimeout(r, 200));
+    return { id, back: S.state.plate.asset === id && S.assets[id].b64 === was, used: used === own };
+  }, own);
+  ok(r.used && r.back, 'a template took over the photo of the project: ' + JSON.stringify(r)); noErrors(p);
+  /* a photo the project on screen names but does not have: a template's file under that id is not taken for it */
+  const m = await p.evaluate(async () => { const S = window.__shotref, id = S.state.plate.asset, kind = 'my:' + S.tpls.list()[0].id; delete S.assets[id]; S.loadStarter(kind); S.undo(); await new Promise(r => setTimeout(r, 200)); return !!S.assets[S.state.plate.asset]; });
+  ok(!m, 'the missing photo was filled with the template\'s'); noErrors(p);
+});
+
+check('audit A11: a Real look photo that is ready during an export or Compare takes is left out and says so', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { HTMLInputElement.prototype.click = function () { }; }); const ids = await lookScene(p); await filesSlow(p); await p.evaluate(() => { const S = window.__shotref; S.newTake(true); S.addObject('box'); S.state.settings.size = 640; S.state.settings.duration = 4; S.changed(true, true); });
+  for (const what of ['export', 'compare']) {
+    await lookPanel(p, ids.a); await p.click('.lookbtn'); await p.setInputFiles('#fLook', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__go);
+    const n0 = await p.evaluate(() => window.__shotref.history.length); await p.evaluate(w => { window.__end = false; const S = window.__shotref; if (w === 'export') S.exportVideo().then(() => { window.__end = true; }); else document.querySelector('#bTake').click(); }, what); if (what === 'compare') { await p.click('#ctxMenu [data-cmd="compare"]'); }
+    await p.waitForFunction(() => window.__shotref.tour.exporting()); await filesGo(p); await settle(p, 300); const mid = await filesToast(p); await p.waitForFunction(() => !window.__shotref.tour.exporting(), null, { timeout: 60000 }); await settle(p, 300);
+    const r = await p.evaluate(() => ({ real: window.__shotref.state.objects.filter(o => o.real).length, n: window.__shotref.history.length })); ok(r.real === 0 && r.n === n0 && /wasn't added: an export is running/.test(mid), what + ': ' + JSON.stringify([r, n0, mid])); await p.keyboard.press('Escape'); await settle(p, 200); if (what === 'export') await p.evaluate(() => { const b = document.querySelector('#exDoneBtn'); if (b.getClientRects().length) b.click(); });
+  }
+  noErrors(p);
+}, { timeout: 90000 });
+
+check('audit A11: of two location photos chosen for one shot the newest stays, and removing the photo meanwhile leaves it removed', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { const g = window.createImageBitmap; window.__gos = []; window.createImageBitmap = async (...a) => { if (a[0] instanceof File) await new Promise(r => window.__gos.push(r)); return g(...a); }; }); /* (a picked file; the photo is unpacked once more when it is shown) */
+  const pick = async (name, k) => { await p.setInputFiles('#fPlate', { name, mimeType: 'image/jpeg', buffer: Buffer.from(filesJpg(fixtures), 'base64') }); await p.waitForFunction(k => window.__gos.length === k, k, { timeout: 5000 }); }, go = async i => { await p.evaluate(i => window.__gos[i](), i); await settle(p, 400); }, name = () => p.evaluate(() => { const S = window.__shotref; return S.state.plate ? S.assets[S.state.plate.asset].name : null; });
+  await pick('old.jpg', 1); await pick('new.jpg', 2); await go(1); ok(await name() === 'new.jpg', 'setup: ' + await name()); await go(0); ok(await name() === 'new.jpg', 'the older choice replaced the newer: ' + await name());
+  await pick('slow.jpg', 3); await pick('last.jpg', 4); await go(2); await go(3); ok(await name() === 'last.jpg', 'chosen last, ready last: ' + await name());
+  await pick('late.jpg', 5); await p.evaluate(() => { const S = window.__shotref; S.state.plate = null; S.changed(true, true); }); await go(4); ok(await name() === null && /wasn't added/.test(await filesToast(p)), 'removed, and it came back: ' + await name() + ' ' + await filesToast(p)); noErrors(p);
+});
+
+check('audit A11: files dropped together all go where they were dropped, also when the view changes while the first is read', async ({ open, fixtures }) => {
+  const p = await open(); await filesSlow(p); await p.evaluate(() => { const o = FileReader.prototype.readAsArrayBuffer; window.__rd = null; FileReader.prototype.readAsArrayBuffer = function (f) { if (window.__rd === null) window.__rd = () => o.call(this, f); else o.call(this, f); }; });
+  await filesDrop(p, [['a.jpg', 'image/jpeg', filesJpg(fixtures)], ['b.jpg', 'image/jpeg', filesJpg(fixtures)]]); await p.waitForFunction(() => window.__rd); await p.evaluate(() => { window.__shotref.setView('camera'); window.__rd(); }); await settle(p, 700); if (await p.evaluate(() => !!window.__go)) await filesGo(p); await settle(p, 400);
+  const r = await p.evaluate(() => [window.__shotref.state.objects.filter(o => o.type === 'image').length, !!window.__shotref.state.plate]); ok(!r[1], 'the second one became the location photo: ' + r); noErrors(p);
+});
+
+check('audit A21: a picture of far too many pixels inside a project, or as a data: address inside a model, is never unpacked', async ({ open }) => {
+  const p = await open(), wide = filesWide().toString('base64'); await p.evaluate(() => { window.__said = []; const t = document.querySelector('#toast'); new MutationObserver(() => window.__said.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true }); });
+  await p.evaluate(() => { window.__big = 0; const has = u => typeof u === 'string' && u.includes('nEAAAJxA') /* 40000 x 40000 */, d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src'); Object.defineProperty(HTMLImageElement.prototype, 'src', { configurable: true, get: d.get, set(u) { if (has(u)) window.__big++; d.set.call(this, u); } }); const sa = Element.prototype.setAttribute; Element.prototype.setAttribute = function (k, v) { if (k === 'src' && has(v)) window.__big++; return sa.call(this, k, v); };
+    const g = window.createImageBitmap; window.createImageBitmap = async (b, ...a) => { if (b instanceof Blob && b.size < 200) { const u = new Uint8Array(await b.arrayBuffer()); if (u[18] === 0x9c && u[22] === 0x9c) window.__big++; } return g(b, ...a); }; });
+  const st = await stateOf(p), img = await p.evaluate(() => { const S = window.__shotref; S.assets.w1 = { kind: 'image', name: 'x', b64: 'AAAA', mime: 'image/png' }; const o = S.addObject('image', { asset: 'w1' }, false); return JSON.parse(JSON.stringify(o)); });
+  st.objects = [img]; st.plate = { asset: 'w2', overlay: 0, export: true, ground: 'shadow' }; const file = (k) => ({ kind: k, name: 'wide.png', b64: wide, mime: 'image/png', aspect: 1 });
+  await openFile(p, 'wide.shotref', filesText(st, { w1: file('image'), w2: file('plate') })); if (await isOpen(p, 'mConfirm')) await p.click('#cfOk'); await settle(p, 400); const t = await p.evaluate(() => window.__said.join('|')); await p.evaluate(() => { window.__shotref.setView('camera'); window.__shotref.select('camera'); }); await settle(p, 600);
+  ok(await p.evaluate(() => window.__big) === 0 && /2 photos or models are missing/.test(t), 'unpacked ' + await p.evaluate(() => window.__big) + ' times: ' + t);
+  ok(await p.evaluate(() => Object.values(JSON.parse(window.__shotref.projectText()).assets).length) === 2, 'the file keeps them when it is saved again');
+  /* a model whose picture is written in it as text; a sound one still shows */
+  const good = await p.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 4; c.getContext('2d').fillRect(0, 0, 4, 4); return c.toDataURL('image/png').split(',')[1]; });
+  for (const [b64, ext, w] of [[wide, null, 0], [wide, 'EXT_texture_webp', 0], [good, null, 4]]) {
+    const glb = glbWithImage(Buffer.from('AAAA', 'base64'), 'image/png', ext), len = glb.readUInt32LE(12), j = JSON.parse(glb.subarray(20, 20 + len).toString('utf8')), bin = glb.subarray(20 + len + 8); j.images = [{ uri: 'data:image/png;base64,' + b64 }]; j.buffers = [{ byteLength: bin.length, uri: 'data:application/octet-stream;base64,' + bin.toString('base64') }];
+    const name = 'm' + w + (ext || '') + '.gltf'; await p.setInputFiles('#fModel', { name, mimeType: 'model/gltf+json', buffer: Buffer.from(JSON.stringify(j)) }); await p.waitForFunction(() => { const S = window.__shotref, o = S.state.objects[S.state.objects.length - 1], z = o && o.type === 'model' && S.sizeOf(o.id); return z && Math.abs(z[1] - 2) < 0.01; }, null, { timeout: 8000 }); await settle(p, 300);
+    const got = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[S.state.objects.length - 1]; let w = 0; S.follow.group(o.id).traverse(m => { if (m.isMesh && m.material && m.material.map && m.material.map.image) w = m.material.map.image.width; }); return [w, window.__big]; }); ok(got[0] === w && got[1] === 0, name + ': ' + got); await p.keyboard.press('Escape'); await settle(p, 100);
+  }
+  noErrors(p);
+});
+
+check('audit A18: Save as template while an item is being placed: the template does not have it', async ({ open }) => {
+  const p = await open(), n = await p.evaluate(() => window.__shotref.state.objects.length); await p.evaluate(() => window.__shotref.addObject('box', null, true)); ok(await p.evaluate(() => !!window.__shotref.placing), 'setup: placing');
+  await fileCmd(p, 'savetpl'); await p.fill('#tsName', 'قالب 🎬'); await p.waitForFunction(() => !document.querySelector('#tsSave').disabled); await p.evaluate(() => document.querySelector('#tsSave').click()); await p.waitForFunction(() => window.__shotref.tpls.list().length === 1);
+  const got = await p.evaluate(() => { const S = window.__shotref; return JSON.parse(S.tpls.file(S.tpls.list()[0].id)).state.objects.length; }); ok(got === n && !(await p.evaluate(() => window.__shotref.placing)), 'the template has ' + got + ' of ' + n); noErrors(p);
+});
+
+check('audit A20: Every shot that is cancelled or fails in a browser says the earlier videos were sent, not saved', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); }); await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll'); await p.waitForFunction(() => /Shot 2 of 2/.test(document.querySelector('#exTxt').textContent) && /frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 60000 }); await p.click('#exCancel'); await settle(p, 800);
+  const t = await filesToast(p); ok(/Export cancelled\. 1 video was sent to your downloads before it\./.test(t), t); noErrors(p);
+}, { timeout: 90000 });
+
+check('audit A20: with Autosave off, Reload to update asks when the only copy is a browser download', async ({ freshContext }) => {
+  const { p } = await updPage(freshContext, { wait: 300 }); await p.waitForFunction(() => document.querySelector('#mAbout').getClientRects().length); await p.keyboard.press('Escape');
+  await openSettings(p); await setPrefUI(p, 'autosave', false); await p.keyboard.press('Escape'); await dirtyEdit(p); await fileCmd(p, 'save'); await p.waitForFunction(() => !window.__shotref.docInfo().dirty); await settle(p, 300);
+  await p.evaluate(() => { window.__here = 1; window.__shotref.openAbout(); }); await p.click('#aboutUpdBtns button'); await settle(p, 1500);
+  ok(await p.evaluate(() => window.__here === 1) && await isOpen(p, 'mConfirm') && /downloads/.test(await p.textContent('#cfText')), 'it reloaded without asking'); await p.click('#mConfirm [data-close]'); await settle(p, 300); ok(await p.evaluate(() => window.__here === 1), 'Cancel stays');
+  await p.evaluate(() => window.__shotref.openAbout()); await p.click('#aboutUpdBtns button'); await isOpen(p, 'mConfirm'); await Promise.all([p.waitForNavigation(), p.click('#cfOk')]); noErrors(p);
 });
 /* end of audit: files */
 /* ======================= audit of 27 Dec 2026: recent ======================= */
@@ -26389,6 +26504,7 @@ check('audit A23: Cancel works while the encoder stands still, in its queue and 
   for (const how of ['queue', 'flush']) { await stuck(how); await p.waitForFunction(() => window.__stood > 6, null, { timeout: 20000 }); await settle(p, 200); await p.click('#exCancel'); ok(await gone(), how + ': Cancel did nothing'); await settle(p, 200); ok(/Export cancelled/.test(await p.textContent('#toast')) && !(await exWin(p)).locked && !await p.evaluate(() => window.__dl.length), how + ': ' + await p.textContent('#toast')); }
   await p.evaluate(() => window.__shotref.exportPatience(700));
   for (const how of ['queue', 'flush']) { await stuck(how); await p.waitForSelector('#exFail:not([hidden])', { timeout: 15000 }); ok(/couldn't make an MP4/.test(await p.textContent('#exErr')) && !(await exWin(p)).locked, how + ': ' + await p.textContent('#exErr')); await p.click('#exClose'); }
+  await p.evaluate(() => window.__shotref.exportPatience(90000)); /* as in the app: a real encoder on a busy computer may pause for longer than the 0.7 s above */
   await stuck(''); await p.waitForSelector('#exDone:not([hidden])', { timeout: 30000 }); noPageErrors(p);
 }, { timeout: 90000 });
 check('audit A23: an error while the MP4 is put together, or a picture that got lost on the way, never ends in a saved video', async ({ open }) => {

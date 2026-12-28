@@ -2295,9 +2295,9 @@ const BUILD = {
     const a = assets[o.asset]; const asp = o.opts.aspect || 1.5, H = 2;
     const mat = o.opts.unlit ? new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true }) : new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.9, transparent: true });
     const ready = a && picSwap ? picSwap.images.get(o.asset) : null; /* a picture being drawn: the image prepPic decoded, attached at once */
-    const file = { ok: ready ? true : a && !picSwap ? null : false }; /* its picture: null while it loads, false when it can't be shown (exports ask: exportFiles) */
+    const load = a && !picSwap && !assetTooWide(a), file = { ok: ready ? true : load ? null : false }; /* its picture: null while it loads, false when it can't be shown (exports ask: exportFiles) */
     if (ready) { const tex = new THREE.CanvasTexture(ready); tex.colorSpace = THREE.SRGBColorSpace; mat.map = tex; }
-    else if (a && !picSwap) {
+    else if (load) {
       const img = new Image();
       const tex = new THREE.Texture(img); tex.colorSpace = THREE.SRGBColorSpace;
       img.onload = () => { file.ok = true; tex.needsUpdate = true; requestRender(); };
@@ -2513,7 +2513,7 @@ const GL_WRAP = { 33071: THREE.ClampToEdgeWrapping, 33648: THREE.MirroredRepeatW
    in outside files can't be loaded at all. */
 const MODEL_NUMBERS = 60e6; /* the most coordinates and the like a model may hold (about 5 million corners) */
 const TEX_SIDE = 2048, TEX_PIXELS = 100e6; /* a model's pictures are drawn at most this wide or high (a 4096 one takes 85 MB of graphics memory, and most models have several); one claiming more pixels than TEX_PIXELS is left out */
-/* a picture's size from its first bytes (PNG, JPEG, WebP), before it is unpacked; null when it can't be told */
+/* a picture's size from its first bytes (PNG, JPEG, WebP, GIF, BMP), before it is unpacked; null when it can't be told */
 function pictureSize(buf) {
   const b = new DataView(buf), n = b.byteLength; if (n < 30) return null;
   if (b.getUint32(0) === 0x89504e47) return [b.getUint32(16), b.getUint32(20)];
@@ -2524,6 +2524,8 @@ function pictureSize(buf) {
     if (k === 0x5650384c) { const v = b.getUint32(21, true); return [(v & 0x3fff) + 1, (v >>> 14 & 0x3fff) + 1]; }
     return null;
   }
+  if (b.getUint32(0) === 0x47494638) return [b.getUint16(6, true), b.getUint16(8, true)];
+  if (b.getUint16(0) === 0x424d) return [Math.abs(b.getInt32(18, true)), Math.abs(b.getInt32(22, true))];
   if (b.getUint16(0) === 0xffd8) for (let i = 2; i + 9 < n;) {
     if (b.getUint8(i) !== 0xff) return null; const m = b.getUint8(i + 1); if (m === 0xff) { i++; continue; }
     if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [b.getUint16(i + 7), b.getUint16(i + 5)];
@@ -2531,6 +2533,8 @@ function pictureSize(buf) {
   }
   return null;
 }
+/* the bytes of a data: address (never fetched: claude.ai's page policy may refuse that) */
+function dataBytes(u) { const i = u.indexOf(','), t = u.slice(i + 1); return /;base64$/i.test(u.slice(0, i)) ? b64ToBuf(/%/.test(t) ? decodeURIComponent(t) : t) : Uint8Array.from(unescape(t), c => c.charCodeAt(0)).buffer; }
 async function decodeTexture(buf, type) {
   const size = pictureSize(buf), fit = (w, h) => { const k = TEX_SIDE / Math.max(w, h); return k < 1 ? { resizeWidth: Math.max(1, Math.round(w * k)), resizeHeight: Math.max(1, Math.round(h * k)), resizeQuality: 'high' } : null; };
   if (size && size[0] * size[1] > TEX_PIXELS) throw new Error('a picture of ' + size.join(' x ') + ' pixels');
@@ -2543,6 +2547,7 @@ const OUTSIDE_FILES = 'This model uses separate files. Please export it as a sin
 const TEX_SKIPPED = "This model's textures are separate files, so they were skipped.";
 const embeddedTexturePlugin = (parser, onSkip) => {
   const json = parser.json, outside = u => typeof u === 'string' && !/^data:/i.test(u);
+  const inside = im => !!im && (im.bufferView !== undefined || typeof im.uri === 'string'); /* among the model's bytes, or written in it as text (a data: address; the outside ones are taken out below) */
   const skip = new Set();
   /* the older "specular" materials, which three no longer reads and many Sketchfab files still use: their colour and picture carry over */
   for (const m of json.materials || []) {
@@ -2560,7 +2565,7 @@ const embeddedTexturePlugin = (parser, onSkip) => {
        claude.ai), and they run before this plugin, so the picture becomes the texture's own and loadTexture below decodes it from bytes */
     for (const k of ['EXT_texture_webp', 'EXT_texture_avif']) {
       const e = t.extensions && t.extensions[k], im = e && (json.images || [])[e.source];
-      if (im && im.bufferView !== undefined) { if (t.source !== undefined && !skip.has(t.source)) t.shotrefFallback = t.source; t.source = e.source; delete t.extensions[k]; } /* the core picture stays as the fallback */
+      if (inside(im)) { if (t.source !== undefined && !skip.has(t.source)) t.shotrefFallback = t.source; t.source = e.source; delete t.extensions[k]; } /* the core picture stays as the fallback */
     }
     if (t.source === undefined || skip.has(t.source)) {
       const alt = Object.values(t.extensions || {}).find(e => e && e.source !== undefined);
@@ -2579,11 +2584,11 @@ const embeddedTexturePlugin = (parser, onSkip) => {
     if (tdef && tdef.shotrefSkip) return Promise.resolve(null);
     if (!tdef || tdef.source === undefined || typeof createImageBitmap !== 'function') return null;
     const idef = json.images[tdef.source];
-    if (!idef || idef.bufferView === undefined) return null;
-    const decode = im => parser.getDependency('bufferView', im.bufferView).then(buf => decodeTexture(buf, im.mimeType || 'image/png'));
+    if (!inside(idef)) return null;
+    const decode = im => (im.bufferView !== undefined ? parser.getDependency('bufferView', im.bufferView) : Promise.resolve().then(() => dataBytes(im.uri))).then(buf => decodeTexture(buf, im.mimeType || (/^data:(image\/[\w.+-]+)/i.exec(im.uri) || [])[1] || 'image/png'));
     const fb = (json.images || [])[tdef.shotrefFallback];
     /* a picture that can't be decoded: the file's fallback picture if it has one inside, else the model loads without that texture */
-    return decode(idef).catch(e => (fb && fb.bufferView !== undefined ? decode(fb) : Promise.reject(e)))
+    return decode(idef).catch(e => (inside(fb) ? decode(fb) : Promise.reject(e)))
       .then(bmp => {
         const t = new THREE.Texture(bmp); t.flipY = false; t.needsUpdate = true;
         const smp = (json.samplers || [])[tdef.sampler] || {};
@@ -2598,10 +2603,19 @@ const embeddedTexturePlugin = (parser, onSkip) => {
 };
 /* data: URL per asset id, built once (P7); rebuilt if the asset's data changes */
 const urlCache = new Map();
+/* a picture in a project file that has too many pixels to unpack: told by its first bytes, once per file. It is never shown (assetURL gives an
+   empty picture), but stays in the project, so saving loses nothing */
+const wideSeen = new WeakMap(), NO_PICTURE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+function assetTooWide(a) {
+  if (!a || a.kind === 'model') return false;
+  let w = wideSeen.get(a); if (w !== undefined) return w;
+  try { const z = pictureSize(b64ToBuf(a.b64.slice(0, 87384))) || pictureSize(b64ToBuf(a.b64.slice(0, 1398104))); w = !!z && z[0] * z[1] > PHOTO_PIXELS; } catch (e) { w = false; } /* (64 KB, else 1 MB: a camera's notes can come before the size) */
+  wideSeen.set(a, w); return w;
+}
 function assetURL(id) {
   const a = assets[id]; if (!a) return null;
   let c = urlCache.get(id);
-  if (!c || c.b64 !== a.b64 || c.mime !== a.mime) { c = { b64: a.b64, mime: a.mime, url: 'data:' + a.mime + ';base64,' + a.b64 }; urlCache.set(id, c); }
+  if (!c || c.b64 !== a.b64 || c.mime !== a.mime) { c = { b64: a.b64, mime: a.mime, url: assetTooWide(a) ? NO_PICTURE : 'data:' + a.mime + ';base64,' + a.b64 }; urlCache.set(id, c); }
   return c.url;
 }
 /* ---- GLB loading ---- */
@@ -8292,6 +8306,7 @@ async function reloadToUpdate() {
   const go = () => { reloadAnyway = true; if (platform.updates && platform.updates.reloading) platform.updates.reloading(); location.reload(); };
   settleNow(); const stored = platform.isDirty() || saveTimer || autosaveWaiting ? await storeAll() : true;
   if (platform.isDirty() && (!stored || leaveUnsafe())) { confirmBox('Reload without your changes?', 'This project has changes that couldn\u2019t be kept ' + whereSaved() + '. Choose Cancel and use Save first to keep them.', go, 'Reload anyway'); return; }
+  if (leaveAfterDownload()) { confirmBox('Is the file in your downloads?', 'This project was sent to your downloads, and nothing is kept ' + whereSaved() + '. Check that the file is there before you reload.', go, 'Reload'); return; }
   go();
 }
 function wireMenu() {
@@ -9963,6 +9978,7 @@ function buildState(fill) {
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = false) { /* fresh: an opened file starts its own undo history (nothing before it can be undone into) */
+  openSeq++; /* an older Open still being read is not for this scene (guardUnsaved) */
   aiInterrupt(); aiPizza.tidy(); /* models the assistant downloaded that the project being left doesn't use */
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
   floatQuiet = quiet; demoQueued = demoWatching = false;
@@ -10278,12 +10294,9 @@ function projectText(tpl = null) {
 const notSavedOver = (why, was) => (why === 'changed' ? 'Something else changed ' + was + ' since ShotRef opened or saved it, so ShotRef didn\u2019t write over it.'
   : why === 'gone' ? was + ' isn\u2019t where it was: it may have been moved or deleted.' : 'The browser doesn\u2019t let ShotRef change ' + was + '.');
 /* the project was last saved as a plain download, which may not have arrived. It counts as saved (asking for ever after each one would be worse), but
-   where nothing is autosaved, leaving asks one more time: that download would be the only copy */
+   where nothing is autosaved, leaving or reloading still asks: that download would be the only copy */
 let sentDoc = null;
-function leaveAfterDownload() {
-  if (sentDoc === null || sentDoc !== platform.getDoc() || platform.isDirty() || !(autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial')) return false;
-  sentDoc = null; return true;
-}
+const leaveAfterDownload = () => sentDoc !== null && sentDoc === platform.getDoc() && !platform.isDirty() && (autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial');
 let bootLink = null; /* the document whose file link a slow start is still bringing back (boot); null: none, or done */
 async function doSaveProject(saveAs) {
   if (filesLoading()) { /* Save right after a start: wait for the stored photos and models, or the file would miss them */
@@ -10327,14 +10340,14 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
   if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved, row)); /* Open, Recent, a dropped file, a file from Windows */
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); if (back) platform.setDirty(true); return; }
   let d;
-  try { d = normalizeProject(JSON.parse(txt), projectDefaults()); }
+  try { d = normalizeProject(JSON.parse(txt), projectDefaults()); openSeq++; }
   catch (e) { console.error('ShotRef: could not read the project file', e); toast(BAD_FILE, 4000, 'bad'); if (back) platform.setDirty(true); return; }
   /* fresh: the opened file starts a new undo history. Only the web's "Open this file?" box (unsaved work, no Save question first)
      promises Ctrl+Z back to the scene it replaces, so that one keeps the history. */
   const go = (fresh = true) => {
     ownFileIds(d);
     /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
-    const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id]).length;
+    const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] || assetTooWide(d.assets[id])).length;
     try {
       replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
       if (row !== null) takeRecentRow(row); else findRecentRow(file);
@@ -10358,7 +10371,13 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
   };
   if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go(), again);
   else if (platform.kind === 'desktop' && file && file.path && pathKey(file.path) === pathKey(platform.currentPath()) && typeof file.mtime === 'number' && file.mtime !== platform.currentMtime()) { /* the open file, but not as ShotRef last saw it */
-    const doc = platform.getDoc(); again().then(ok => { if (!ok) { if (back) platform.setDirty(true); } else if (platform.getDoc() === doc) { if (platform.isDirty()) guardUnsaved(() => go(), again); else go(); } });
+    const doc = platform.getDoc(), n = openSeq; again().then(ok => {
+      if (!ok) { if (back) platform.setDirty(true); }
+      else if (n !== openSeq || platform.getDoc() !== doc) return; /* something else was opened, or undone into, meanwhile */
+      else if (platform.isDirty()) guardUnsaved(() => go(), again);
+      else if (exporting) toast('Wait for the export to finish.', null, 'bad');
+      else go();
+    });
   }
   else if (!fromShell && platform.kind !== 'desktop' && platform.isDirty()) { /* the web has no "Save changes first?": unsaved work stays one Ctrl+Z away */
     if (state.objects.length || state.plate) confirmBox('Open this file?', 'It will replace the current scene. You can undo this with Ctrl+Z.', () => go(false), 'Open file');
@@ -10367,10 +10386,16 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
   else return go(); /* nothing unsaved: no question, and a fresh undo history */
   return true;
 }
-/* a file that names a photo or model another project in memory has under the same id, but holds other bytes for it or none: it gets an id of
-   its own, so it never shows (or saves) that project's file, and an undo back still finds the old one */
+/* a file or template that names a photo or model another project in memory has under the same id, but holds other bytes for it or none: it gets
+   an id of its own, so it never shows (or saves) that project's file, and an undo back still finds the old one. lostIds: ids a project that was
+   open names without having the file (still being loaded after a restart, or gone): nobody else's file may take that place either */
+const lostIds = new Set();
 function ownFileIds(d) {
-  const ids = new Map(); for (const id of new Set([...usedAssetIds(d.state), ...Object.keys(d.assets)])) if (assets[id] && (!d.assets[id] || d.assets[id].b64 !== assets[id].b64)) ids.set(id, uid());
+  for (const id of usedAssetIds(state)) if (!assets[id]) lostIds.add(id);
+  const ids = new Map(); for (const id of new Set([...usedAssetIds(d.state), ...Object.keys(d.assets)])) {
+    const a = d.assets[id], has = assets[id]; if (has ? a && a.b64 === has.b64 : !lostIds.has(id)) continue;
+    ids.set(id, (a && Object.keys(assets).find(k => assets[k].b64 === a.b64 && assets[k].kind === a.kind)) || uid()); /* (a template looked at again finds its copy) */
+  }
   if (!ids.size) return;
   /* the fields usedAssetIds reads, in the scene and in the copies takes and pictures keep of it (snap, as text; a damaged one stays as it is) */
   const inSnap = t => { try { return JSON.stringify(swap(JSON.parse(t))); } catch (e) { return t; } };
@@ -10689,6 +10714,7 @@ async function addLookPhoto(ask, file) { /* ask: made when the file box was open
   } catch (e) { toast(e.friendly || 'Could not read that photo. Try a JPG or PNG.', 4500, 'bad'); return false; }
   const o = getObj(ask.id);
   if (!o || ask.stamp !== pickStamp() || lookAsk.get(ask.id) !== ask.n) return false;
+  if (!importFits(ask, file)) return false; /* an export, or Compare takes with another take's scene on screen */
   const url = c.toDataURL('image/jpeg', 0.9), b64 = url.slice(url.indexOf(',') + 1);
   let aid = Object.keys(assets).find(k => assets[k] && assets[k].kind === 'image' && assets[k].b64 === b64); /* the same photo on two items is one file, and one number */
   if (!aid) { aid = uid(); assets[aid] = { kind: 'image', name: file.name, b64, mime: 'image/jpeg' }; }
@@ -10726,15 +10752,19 @@ function lookSection(o) {
   if (hasLook(o) || (o.real && o.real.does)) s.dataset.inuse = '1'; else if (STILL_TYPES.includes(o.type)) s.dataset.fold = '1';
   return s;
 }
+const plateAsk = new Map(); /* shotKey -> how many location photos were chosen for that shot: only the newest lands */
+const plateNow = () => (state.plate && state.plate.asset) || null;
 async function importPlate(file, at = importAt()) {
   if (file.type && !/^image\//.test(file.type)) { toast('Please pick an image file (JPG, PNG or WebP)', null, 'bad'); return; }
   if (tooBig(file, 'photo')) return;
   toast('Loading photo…', 8000);
   let c;
   const pinAt = pinNow(); /* the view the photo was chosen in (playback may move on while it decodes) */
+  const n = (plateAsk.get(at.shot) || 0) + 1, was = plateNow(); plateAsk.set(at.shot, n);
   try { c = await decodeToCanvas(file, 2560); }
   catch (e) { toast(e.friendly || 'Could not read that image. Try a JPG or PNG.', 4500, 'bad'); return; }
-  if (!importFits(at, file, true)) return;
+  if (plateAsk.get(at.shot) !== n || !importFits(at, file, true)) return;
+  if (plateNow() !== was) { toast('"' + file.name + '" wasn\'t added: the location photo was removed or replaced while it loaded.', 5000, 'bad'); return; }
   const dataURL = c.toDataURL('image/jpeg', 0.9), b64 = dataURL.slice(dataURL.indexOf(',') + 1);
   const ia = c.width / c.height;
   const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) };
@@ -13059,11 +13089,12 @@ const exSay = t => { const l = $('#exLive'); l.textContent = ''; setTimeout(() =
 /* how an export ends in the window: fail shows the error; a cancel, or a video nobody saved (the Save dialog was cancelled), closes the small
    window or goes back to the options; anything saved shows "Video saved" once the last shot is done */
 function exEnd(outcome, msg) {
+  const before = n => (n ? ' ' + (n === 1 ? '1 video was' : n + ' videos were') + (platform.kind === 'web' ? ' sent to your downloads' : ' saved') + ' before it.' : '');
   if (outcome === 'fail') { /* in "Every shot" the run stops here and says what was already saved */
-    const n = exSaved.length, text = msg + (n ? ' ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.' : '');
+    const n = exSaved.length, text = msg + before(n);
     putText($('#exErr'), text); exBody('fail'); exSay(text); $('#exClose').focus(); return;
   }
-  if (outcome === 'cancel') { const n = exSaved.length; toast('Export cancelled' + (n ? '. ' + (n === 1 ? '1 video was' : n + ' videos were') + ' saved before it.' : '')); } /* (n: "Every shot" cancelled on a later shot) */
+  if (outcome === 'cancel') { const n = exSaved.length; toast('Export cancelled' + (n ? '.' + before(n) : '')); } /* (n: "Every shot" cancelled on a later shot) */
   if (outcome === 'cancel' || !exSaved.length) {
     closeModal($('#exCancel'));
     return;
@@ -13550,15 +13581,17 @@ let cfCb = null;
 let cfAltCb = null;
 /* desktop: before replacing the project, offer to save unsaved changes (Save / Don't save / Cancel). ready (optional): awaited once the answer is
    in, false: nothing to open after all. Like closeSave, Save goes on only when nothing is unsaved afterwards: an edit that landed during it asks
-   again. Only the newest question goes on (another file can come from Windows while a save runs) */
-let guardSeq = 0;
+   again, and so does one made after "Don't save" while ready still runs. openSeq counts what was asked to open or opened: only the newest goes on
+   (another file can come from Windows meanwhile). Nothing is awaited between the last look and go() */
+let openSeq = 0;
 function guardUnsaved(go, ready = async () => true) {
-  const nm = platform.currentName(), n = ++guardSeq, doc = platform.getDoc();
+  const nm = platform.currentName(), n = ++openSeq, doc = platform.getDoc();
   const next = async kept => {
-    if (n !== guardSeq || !(await ready()) || n !== guardSeq) return;
-    if (platform.isDirty() && (kept || platform.getDoc() !== doc)) { guardUnsaved(go, ready); return; }
+    const rev = editRev;
+    if (n !== openSeq || !(await ready()) || n !== openSeq) return;
+    if (platform.isDirty() && (kept || platform.getDoc() !== doc || editRev !== rev)) { guardUnsaved(go, ready); return; }
     if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
-    if (!kept) await forgetRecentEdits();
+    if (!kept) forgetRecentEdits().catch(e => console.error('ShotRef: could not update the recent list', e)); /* it takes note of the project being left at once; its writing may take a while */
     go();
   };
   confirmBox('Save changes first?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved. Opening something else replaces it.',
@@ -14051,13 +14084,14 @@ function starterBuilt(kind, selectId = () => { }) {
   const t = myTpl(kind); if (!t) throw new Error('That template is gone.');
   const d = normalizeProject(JSON.parse(t.text), projectDefaults());
   d.state.meta = { ...(d.state.meta || {}), id: uid(), name: '' }; /* a new, untitled project: its own Recent projects entry */
-  return d;
+  ownFileIds(d); return d;
 }
 /* ---- its windows: the save box (File > Save as template…) and the strip and list of the Templates window ---- */
 let tplNamesIn = false; /* the names already used are known: until then nothing is saved, or it could replace one without saying so */
 function openSaveTemplate() {
   if (practicing) return endPracticeFirst(openSaveTemplate);
   const busy = askBusy() || (exporting || rec ? 'Wait for the export or the recording to finish.' : null); if (busy) { toast(busy, null, 'bad'); return; }
+  endModes(); /* an item still being placed is not in the scene yet (as for Save) */
   if (!autosaveReady) { toast('The photos and models of this project are still loading. Try again in a moment.', 4000); return; }
   if ([...usedAssetIds(state)].some(id => !assets[id])) { toast("A photo or model in this project couldn't be loaded, so a template would miss it. Open the project's saved file, or delete that item, then try again.", 8000, 'bad'); return; }
   tplNamesIn = false; readMyTemplates().finally(() => { tplNamesIn = true; paintSaveTemplate(); });
@@ -17089,7 +17123,7 @@ function wire() {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
     if (hasFiles(e)) { stopLooking(); endModes(); } /* it lands on the live set, which then shows */
-    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer), at = importAt(); /* before any await */
+    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer), at = importAt(), toCam = view === 'camera' || (splitOn() && paneOf(e) === 'cam'); /* before any await */
     /* a project among them: only that opens. The rest would land in the project being left, or in it before the question is answered */
     const pj = files.findIndex(f => /\.(json|shotref)$/i.test(f.name));
     if (pj >= 0) {
@@ -17099,7 +17133,7 @@ function wire() {
     }
     for (const f of files) {
       if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f, at);
-      else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f, at); else await importImage(f, at); }
+      else if (/^image\//.test(f.type)) { if (toCam) await importPlate(f, at); else await importImage(f, at); }
     }
   });
   // modals
@@ -17709,9 +17743,9 @@ async function boot() {
     const n = Object.keys(got).length;
     if (n) {
       /* a hands-on tour may be running: the files belong to the real scene it set aside, not to the practice stage */
-      if (practicing) practicing.assets = { ...practicing.assets, ...got };
+      if (practicing) practicing.assets = { ...got, ...practicing.assets };
       else {
-        assets = { ...assets, ...got }; picAssetRev++;
+        assets = { ...got, ...assets }; picAssetRev++; /* (a file that is there already stays: ownFileIds) */
         try { syncScene(); } catch (e) { console.error('ShotRef: could not rebuild the restored photos and models', e); }
         editRev++; uiDirty = true; propsDirty = true; requestRender();
       }
