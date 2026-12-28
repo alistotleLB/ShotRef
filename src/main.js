@@ -11235,7 +11235,7 @@ function writeStillPrompt(t) {
   return out.join(' ');
 }
 /* the written prompt is worked out again only after an edit */
-let stillEdit = null, promptCache = { rev: -1, text: '' };
+let stillEdit = null /* { text, images: the photos its words name: the ones the box named when they were first edited } */, promptCache = { rev: -1, text: '' };
 function promptText() {
   if (promptCache.rev !== editRev) promptCache = { rev: editRev, text: writePrompt() };
   return promptCache.text;
@@ -12453,7 +12453,6 @@ const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ?
 
 /* the written prompt of a picture (its id) or of the live set (null); null when that picture can't be drawn right now (its files are still loading) */
 const stillPromptCache = new Map(), stillPicImages = new Map(), stillPrepped = new Set();
-let stillEditIm = null; /* the photos the Still box named when its words were first edited */
 let stillImages = []; /* the photos the last prompt from stillPrompt() names (looksAt) */
 function stillPrompt(id = null) {
   const f = id == null ? null : pics()[picIndex(id)];
@@ -12471,7 +12470,7 @@ function stillPrompt(id = null) {
 }
 /* what the prompt box shows: the person's edit, else the picture on screen's written prompt (empty for a moment while its files load) */
 function stillBoxText() {
-  if (stillEdit != null) return stillEdit;
+  if (stillEdit != null) return stillEdit.text;
   const id = picOnScreen(), text = stillPrompt(id);
   if (text == null && id) {
     const f = pics()[picIndex(id)];
@@ -12492,7 +12491,7 @@ function propsExportStill(p) {
     many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
   const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = stillBoxText();
-  box.addEventListener('input', () => { if (stillEdit == null) stillEditIm = stillPrompt(id) == null ? [] : stillImages; stillEdit = box.value; });
+  box.addEventListener('input', () => { stillEdit = { text: box.value, images: stillEdit ? stillEdit.images : stillPrompt(id) == null ? [] : stillImages }; });
   box.addEventListener('keydown', e => e.stopPropagation());
   p.append(sec('Prompt for the AI model', box,
     h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
@@ -12503,7 +12502,7 @@ function propsExportStill(p) {
     'The picture, the photos and the prompt in one zip.', () => saveStillPack(id)));
 }
 /* the photos to upload beside the Still prompt in the box, numbered as it names them */
-const stillUpload = id => (stillEdit != null && stillEditIm ? stillEditIm : stillPrompt(id) == null ? [] : stillImages).filter(x => goodPhoto(x.id));
+const stillUpload = id => (stillEdit != null ? stillEdit.images : stillPrompt(id) == null ? [] : stillImages).filter(x => goodPhoto(x.id));
 /* the live set at the playhead, small (the Still upload list) */
 function liveThumb() {
   if (exporting) return '';
@@ -15445,7 +15444,7 @@ const aiEngineCore = createEngine({
     },
     rename(t, nm) { t.name = nm; $('#bTake').textContent = activeTakeName(); },
     /* typing a take switch would drop: a hand-edited Still prompt (a video prompt is saved with its shot), a shot name being typed (loadScene clears them, undo can't bring them back) */
-    unsaved: () => shotEditId ? 'a shot name they are typing' : stillEdit != null && stillEdit.trim() ? 'the still prompt they edited by hand in Export' : null,
+    unsaved: () => shotEditId ? 'a shot name they are typing' : stillEdit != null && stillEdit.text.trim() ? 'the still prompt they edited by hand in Export' : null,
     open(t) {
       let ns; try { ns = takeState(t.snap); } catch (e) { console.error('ShotRef AI: could not open the take', e); return '"' + t.name + '" can\'t be opened: its copy of the scene is damaged.'; }
       const from = activeTake(); from.snap = takeSceneJSON(); t.snap = null; state.takeId = t.id;

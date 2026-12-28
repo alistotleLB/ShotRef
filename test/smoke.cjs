@@ -26140,6 +26140,16 @@ check('audit A24: Compare takes draws each take in its own shape: a square ball 
   noErrors(p);
 }, { timeout: 120000 });
 
+check('audit A25: an undo into the project before it brings the Still prompt back with its own photos, not the later project\'s', async ({ open, downloads }) => {
+  const p = await open(); const b64 = b64Of('location.jpg');
+  const start = async (id, text) => { const ids = await lookScene(p); await p.evaluate(([ids, b64, id]) => { const S = window.__shotref; S.state.settings.size = 640; S.assets[id] = { kind: 'image', name: id + '.jpg', b64, mime: 'image/jpeg' }; S.state.objects.find(o => o.id === ids.a).real = { text: id + ' é 😀', photo: id }; S.changed(true, true); S.still.set(true); }, [ids, b64, id]); await openExport(p); await p.fill('#props .promptbox', text); await settle(p, 100); };
+  const zip = async () => { await p.evaluate(() => { window.__dl.length = 0; }); await openExport(p); const box = await p.inputValue('#props .promptbox'), list = await p.$$eval('.uplist li .upname', l => l.map(x => x.textContent)); await p.click('#xoUpload'); const f = readZip((await downloads(p).wait('.zip', 30000)).bytes); return [box, list.join(), f.map(x => x.name).join(), f[f.length - 1].data.toString()].join('|'); };
+  await start('phA', 'Words of A, Image 2.'); const a0 = await zip(); ok(/phA/.test(a0) && /Words of A/.test(a0), 'set-up: ' + a0);
+  await start('phB', 'Words of B, Image 2.'); ok(/phB/.test(await zip()), 'set-up B'); 
+  for (let i = 0; i < 12 && await p.evaluate(() => !JSON.stringify(window.__shotref.state.objects).includes('phA')); i++) { await p.evaluate(() => document.querySelector('#bUndo').click()); await settle(p, 100); }
+  await openExport(p); const a1 = await zip(); ok(a1 === a0, 'came back as: ' + a1 + '\nwas: ' + a0); noErrors(p);
+}, { timeout: 60000 });
+
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 /* end of audit: scene */
