@@ -9426,18 +9426,18 @@ function finishRecord() {
 /* Re-times one track with map(t) and snaps it to frames so no two keys share a frame (A6).
    A clash moves forward a frame, or back if that would pass the last frame. Only when the track has
    more keys than frames do keys on the same frame merge (the later key's values win). */
-function resnapKeys(keys, map, last = frames() - 1, firsts = null, within = -1) { /* within: where the shot ended before: a track that ended in it still does. */ /* firsts: a camera's keys: the later sides of its cuts (camFirsts, as they were) */
+function resnapKeys(keys, map, last = frames() - 1, firsts = null, ends = []) { /* ends: at another frame rate: capAt's */ /* firsts: a camera's keys: the later sides of its cuts (camFirsts, as they were) */
   if (!keys || !keys.length) return;
   const fps = state.settings.fps;
   keys.sort((a, b) => a.t - b.t);
-  const inside = keys[keys.length - 1].t <= within + 1e-6, want = keys.map(k => Math.round(map(k.t) * fps));
-  const start = Math.min(0, want[0]), end = inside ? last : Math.max(last, want[want.length - 1]);
-  if (keys.length > end - start + 1) {
+  const caps = keys.map(k => capAt(ends, k.t)), want = keys.map((k, i) => Math.min(Math.round(map(k.t) * fps), caps[i])), most = caps[caps.length - 1];
+  const start = Math.min(0, want[0]), end = most < Infinity ? most : Math.max(last, want[want.length - 1]);
+  const merge = () => {
     const byFrame = new Map();
     keys.forEach((k, i) => { const f = Math.min(want[i], end); k.t = f / fps; byFrame.set(f, k); });
     keys.splice(0, keys.length, ...byFrame.values()); if (firsts) keepCuts(keys, firsts);
-    return;
-  }
+  };
+  if (keys.length > end - start + 1) { merge(); return; }
   const f = want.slice(); let gap = keys.map(() => 1);
   if (firsts) { /* a cut stays one frame wide, and only a cut is: stops with speeds keep the few frames a stretch needs, where there is room */
     const starts = new Set(CP.stopsOf(keys).map(q => q.i0)), paced = CP.isPaced(keys), room = g => g.reduce((a, b) => a + b, 0) <= end - start;
@@ -9445,41 +9445,54 @@ function resnapKeys(keys, map, last = frames() - 1, firsts = null, within = -1) 
   }
   for (let i = 1; i < f.length; i++) { if (firsts && firsts.has(keys[i])) f[i] = Math.max(f[i], f[i - 1] + 1); else f[i] = Math.max(f[i], f[i - 1] + gap[i]); for (let j = i; j > 0 && firsts && firsts.has(keys[j]); j--) f[j - 1] = f[j] - 1; } /* (cuts on frames in a row move together) */
   f[f.length - 1] = Math.min(f[f.length - 1], end);
-  for (let i = f.length - 2; i >= 0; i--) f[i] = Math.min(f[i], f[i + 1] - gap[i + 1]);
+  for (let i = f.length - 2; i >= 0; i--) f[i] = Math.min(f[i], f[i + 1] - gap[i + 1], caps[i]);
+  if (f[0] < start) { merge(); return; } /* (more keys in a short shot than it has frames now, in a track that goes on after it) */
   keys.forEach((k, i) => { k.t = f[i] / fps; }); if (firsts) keepCuts(keys, firsts);
 }
+/* at another frame rate what a shot showed stays in it (audit A28): its last frame comes earlier at a lower rate, and 59/60 s rounds to 1 s, just past a
+   1 s shot's last frame at 24. ends: for every shot [when it ended, its last frame now]; what was at t may not come later than any of those that showed it.
+   The scene is shared, so an item keeps to all of them; a camera to its own shot */
+const capAt = (ends, t) => ends.reduce((m, [z, n]) => (t <= z + 1e-6 ? Math.min(m, n) : m), Infinity);
+const shotFrames = (d, fps) => Math.max(2, Math.round(d * fps));
 /* pose changes keep to whole frames too; two on one frame merge (the later wins) */
-function resnapActs(o, map) {
+function resnapActs(o, map, ends = []) {
   if (!o.acts) return;
   const fps = state.settings.fps, byFrame = new Map();
   const start = o.acts.some(a => a.start); /* sitting in a vehicle from the start is the first frame's, at any length; what comes next keeps clear of it */
-  for (const a of o.acts) { a.t = (a.start ? 1 : Math.max(start ? 3 : 0, Math.round(map(a.t) * fps))) / fps; byFrame.set(Math.round(a.t * fps), a); }
+  for (const a of o.acts) { a.t = (a.start ? 1 : Math.max(start ? 3 : 0, Math.min(Math.round(map(a.t) * fps), capAt(ends, a.t)))) / fps; byFrame.set(Math.round(a.t * fps), a); }
   setActs(o, [...byFrame.values()]);
 }
-const resnapAll = (map, firsts = camFirsts(), within) => { resnapKeys(state.camera.keys, map, undefined, firsts, within); state.objects.forEach(o => { resnapKeys(o.keys, map, undefined, null, within); resnapActs(o, map); }); };
+const resnapItems = (map, ends) => state.objects.forEach(o => { resnapKeys(o.keys, map, undefined, null, ends); resnapActs(o, map, ends); });
 /* after an fps change: the other shots' camera keys onto the new frames too, each within its own length (the current shot's are state.camera's) */
+const shotEnd = (s, old) => { const d = (s && s.id !== state.shotId && s.duration) || state.settings.duration; return [(shotFrames(d, old) - 1) / old, shotFrames(d, state.settings.fps) - 1]; };
 const resnapOtherShots = (cuts, old) => (state.shots || []).forEach(s => {
-  if (s.id === state.shotId || !s.camera) return; const n = Math.max(2, Math.round((s.duration || state.settings.duration) * state.settings.fps)) - 1;
-  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), (Math.max(2, Math.round((s.duration || state.settings.duration) * old)) - 1) / old); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); } warpWays(s.camera);
+  if (s.id === state.shotId || !s.camera) return; const end = shotEnd(s, old), n = end[1];
+  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), [end]); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); } warpWays(s.camera);
 });
 /* another frame rate, in the state only. Where the cuts are is asked at the old rate: at the new one, two keys a frame apart are not a frame apart */
 function refps(n) {
-  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), end = lastT(), old = state.settings.fps;
+  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), old = state.settings.fps;
   for (const s of state.shots || []) if (s.id !== state.shotId && s.camera) noteWays(s.camera); if (!wayWas.has(state.camera)) noteWays(state.camera);
-  state.settings.fps = n; resnapAll(t => t, own, end); resnapOtherShots(cuts, old); /* (what was in the shot stays in it: its last frame is earlier at a lower rate) */
+  state.settings.fps = n; const mine = shotEnd(null, old), same = t => t; resnapKeys(state.camera.keys, same, undefined, own, [mine]); resnapItems(same, [mine, ...(state.shots || []).map(s => shotEnd(s, old))]); resnapOtherShots(cuts, old);
 }
 
 /* ---- shot length presets (stretch animation to fit) ---- */
 /* the shot's new length and what is in it stretched or squeezed to fit, in the state only: the Length field's rule, which the box's Length uses too
    (askStep, also on a preview's copy). Returns how much longer it got (1: nothing moved) */
+/* What runs on past the shot's end was made for a longer one (a shot that is gone, or a length the assistant cut): it keeps its times, and a longer shot shows
+   it again. Stretched along, a key at 100 s went to 12,000 s, and opening the file drops what is past TIME_MAX (audit A9). The items are asked together, so
+   everybody keeps in step; a frame over is an older file's rounding and still counts as inside */
 function retimeShot(v) {
-  const old = lastT(); state.settings.duration = v; const k = old > 0 ? lastT() / old : 1;
+  const old = lastT(), over = old + 1 / state.settings.fps + 1e-6, on = l => (l || []).some(x => x.t > over); state.settings.duration = v; const k = old > 0 ? lastT() / old : 1;
   /* with several shots the action is shared: only this shot's camera is re-timed */
-  if (Math.abs(k - 1) > 1e-6) { if (state.shots && state.shots.length > 1) resnapKeys(state.camera.keys, t => t * k, undefined, camFirsts()); else resnapAll(t => t * k); }
+  if (Math.abs(k - 1) > 1e-6) {
+    const map = t => Math.min(t, old) * k; if (!on(state.camera.keys)) resnapKeys(state.camera.keys, map, undefined, camFirsts());
+    if (!(state.shots && state.shots.length > 1) && !state.objects.some(o => on(o.keys) || on(o.acts))) resnapItems(map);
+  }
   return k;
 }
 /* the project's frame rate (Export, Change): every key in every shot moves to the nearest whole frame */
-function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); refps(n); setTime(snapT(T)); changed(true, true); }
+function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); refps(n); setTime(clamp(snapT(T), 0, lastT())); changed(true, true); }
 function setDuration(v) {
   if (exporting) return;
   v = clamp(v, 1, 120);
