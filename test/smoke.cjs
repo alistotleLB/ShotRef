@@ -26435,6 +26435,12 @@ check('audit A11: in a browser a photo, picture or model belongs to the project,
   for (const [what, sel, name, buffer] of [['Image', '#fImage', 'card.jpg', jpg], ['Model .glb', '#fModel', 'cube.glb', glb]]) { const at = await n(); await p.evaluate(w => [...document.querySelectorAll('button.tile')].find(b => b.textContent.trim() === w).click(), what); await openFile(p, 'b.shotref', B); await put(sel, name, buffer); ok(await n() === 0 && /a different scene is open now/.test(await filesToast(p)), what + ' landed in another project: ' + [at, await n(), await filesToast(p)]); }
   await box(); await openFile(p, 'b.shotref', B); await put('#fPlate', 'late.jpg', jpg); ok(await loc() === null && /a different scene is open now/.test(await filesToast(p)), 'a location photo in another project: ' + await loc()); noErrors(p);
 }, { timeout: 60000 });
+check('audit I5: a location photo still being unpacked when the practice stage opens is there again afterwards', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { const g = window.createImageBitmap; window.__gos = []; window.createImageBitmap = async (...a) => { if (!(a[0] instanceof File)) await new Promise(r => window.__gos.push(r)); return g(...a); }; }); /* (the file itself is read at once; the photo to show waits) */
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate && window.__gos.length); ok(await p.evaluate(() => window.__shotref.practice.enter()), 'setup: practice');
+  await p.evaluate(() => { for (const g of window.__gos.splice(0)) g(); }); await settle(p, 400); await p.evaluate(() => window.__shotref.practice.leave()); await settle(p, 500);
+  const src = await p.evaluate(() => [...document.querySelectorAll('.plateImg')].map(i => String(i.getAttribute('src')).slice(0, 10))); ok(src.length && src.every(x => x === 'data:image'), 'the photo behind the scene: ' + src); noErrors(p);
+});
 /* end of audit: files */
 /* ======================= audit of 27 Dec 2026: recent ======================= */
 /* IndexedDB as it fails for real: the request is accepted and fails later (the add of a key that is taken). which(store, key, value) picks the puts that fail */

@@ -5315,10 +5315,10 @@ function plateDecode(key) {
   if (plateCache.has(key)) return Promise.resolve(plateCache.get(key));
   if (plateBad.has(key)) return Promise.resolve(null);
   let job = plateJobs.get(key); if (job) return job;
-  const a = assets[key]; if (!a) return Promise.resolve(null);
+  const a = assets[key]; if (!a) return Promise.resolve(null); const url = assetURL(key); /* (now: the practice stage may have the files put away when it is ready) */
   job = Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { if (plateJobs.get(key) !== job) return null; /* (a bad copy of the bytes lands in the catch below) */
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    const e = { tex, url: assetURL(key) }; plateCache.set(key, e);
+    const e = { tex, url }; plateCache.set(key, e);
     for (const k of [...plateCache.keys()]) { if (plateCache.size <= PLATE_KEEP) break; if (k !== key && k !== plateKey) { plateCache.get(k).tex.dispose(); plateCache.delete(k); } }
     return e;
   }).catch(() => { if (plateJobs.get(key) === job) { plateBad.add(key); toast('Could not read the location photo', null, 'bad'); } return null; })
