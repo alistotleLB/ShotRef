@@ -545,7 +545,7 @@ const { sampleField } = K;
 const keyIndexAt = (keys, t) => K.keyIndexAt(keys, t, state.settings.fps);
 const setKey = (keys, t, vals) => K.setKey(keys, t, vals, state.settings.fps);
 const neighborKey = (keys, t) => K.neighborKey(keys, t, state.settings.fps);
-const unwrap = (v, ref) => { while (v - ref > 180) v -= 360; while (v - ref < -180) v += 360; return v; };
+const unwrap = K.wrapNear, wrapNear = K.wrapNear;
 
 /* ---- riding on a parent (o.parent): the base and keys are stored relative to the parent ----
    evalLocal  the stored pose at time t (relative to the parent, if there is one)
@@ -3448,9 +3448,8 @@ function actPlace(o, tr, lay, t) {
   const to = actSpot(o, lay.cur, t), from = actSpot(o, lay.prev, t);
   if (!to && !from) return tr;
   const src = from || { p: tr.p, yaw: tr.r[1] }, dst = to || { p: tr.p, yaw: tr.r[1] };
-  const turn = (a, b) => { while (b - a > 180) b -= 360; while (b - a < -180) b += 360; return b; };
   const out = { p: tr.p.slice(), r: tr.r.slice(), s: tr.s };
-  out.p = src.p.map((v, i) => lerp(v, dst.p[i], lay.w)); out.r[1] = lerp(src.yaw, turn(src.yaw, dst.yaw), lay.w);
+  out.p = src.p.map((v, i) => lerp(v, dst.p[i], lay.w)); out.r[1] = lerp(src.yaw, unwrap(dst.yaw, src.yaw), lay.w);
   return out;
 }
 /* the numbers gait.js needs from a mannequin, read from its joints as built */
@@ -3704,7 +3703,7 @@ function steerAt(o, t, base = 2.7, max = 0.6, moving = personMotion(o, t).moving
   const a = travelYaw(o, t - 0.12), l = travelYaw(o, t + 0.12), tc = x => clamp(x, 0, lastT());
   const p1 = evalLocal(o, tc(t - 0.12)).p, p2 = evalLocal(o, tc(t + 0.12)).p, u = Math.hypot(p2[0] - p1[0], p2[2] - p1[2]);
   if (a == null || l == null || u <= 0.02) return 0;
-  let d = l - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+  const d = wrapNear(l - a, 0, TAU_);
   return clamp(Math.atan(base * d / u), -max, max);
 }
 /* a point on a bike's turning front (its bars and grips, in bike space) turned by `steer` about the raked steering axis, as bikeRun's pivot turns it */
@@ -3753,7 +3752,7 @@ function camHistory(t) {
     return { p: c.p, f, show: Math.min(1, NEAR_M / Math.max(1e-6, Math.min(l, FLOOR_VIEW * Math.abs(c.p[1])))), yaw: lv > 1e-6 ? Math.atan2(f[0], f[2]) : null, tilt: Math.asin(clamp(f[1], -1, 1)), right: lv > 1e-6 ? [-f[2] / lv, 0, f[0] / lv] : [1, 0, 0], ahead: lv > 1e-6 ? [f[0] / lv, 0, f[2] / lv] : [0, 0, -1] };
   };
   /* heading unwrapped across ±180°, and held where the camera looks straight up or down */
-  const unwrap = list => { for (let i = 0; i < list.length; i++) { const y = list[i].yaw, prev = i ? list[i - 1].yaw : null; if (y == null) list[i].yaw = prev == null ? 0 : prev; else if (prev != null) { let d = y - prev; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; list[i].yaw = prev + d; } } return list; };
+  const unwrap = list => { for (let i = 0; i < list.length; i++) { const y = list[i].yaw, prev = i ? list[i - 1].yaw : null; if (y == null) list[i].yaw = prev == null ? 0 : prev; else if (prev != null) list[i].yaw = prev + wrapNear(y - prev, 0, TAU_); } return list; };
   const smp = unwrap(Array.from({ length: last + 1 }, (_, j) => look(t - j * h)));
   /* what a sample's neighbours say: a, b, c are later, this one and earlier */
   const acc2 = (a, b, c) => [(a.p[0] - 2 * b.p[0] + c.p[0]) / (h * h), (a.p[1] - 2 * b.p[1] + c.p[1]) / (h * h), (a.p[2] - 2 * b.p[2] + c.p[2]) / (h * h)];
@@ -11007,7 +11006,6 @@ function frameCrossings(o, end, t0 = 0, t1 = end) { /* t0..t1: while they move; 
 const aboutT = t => String(Math.round(t * 2) / 2); /* "at about 1.5 s" */
 /* a short name for a second mention: "the man", or a person's own name; two of a kind keep their tops ("the man in a blue top") */
 const shortOf = (o, twin) => /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? (twin ? theOf(describeObj(o)) : 'the ' + kindLabel(o)) : o.name;
-const wrapNear = (n, ref) => { while (n - ref > 180) n -= 360; while (n - ref < -180) n += 360; return n; };
 /* the shot description at time t (the camera and people are posed there for a moment) */
 function atTime(t, fn) { applyAll(t); try { return fn(); } finally { applyAll(T); } }
 const pluralWord = (label, n) => {
@@ -15524,7 +15522,7 @@ function askWalk(o, s) { /* to an item or in a direction, from where they are at
     if (was.many) {
       if (was.pace) q.opts.evenPace = was.pace; else delete q.opts.evenPace;
       if (!was.face) { /* turned by hand: the new stretch is turned the way it goes */
-        q.opts.faceTravel = was.face; for (let i = 1; i < fresh.length; i++) { const a = fresh[i - 1], b = fresh[i]; let y = Math.atan2(b.p[0] - a.p[0], b.p[2] - a.p[2]) / D2R; while (y - a.r[1] > 180) y -= 360; while (y - a.r[1] < -180) y += 360; b.r = [a.r[0], r4(y), a.r[2]]; }
+        q.opts.faceTravel = was.face; for (let i = 1; i < fresh.length; i++) { const a = fresh[i - 1], b = fresh[i]; b.r = [a.r[0], r4(unwrap(Math.atan2(b.p[0] - a.p[0], b.p[2] - a.p[2]) / D2R, a.r[1])), a.r[2]]; }
       }
     }
     if (person && !was.many && q.opts.pose === 'stand' && !(q.acts || []).some(a => a.t <= t0)) q.opts.pose = gait; /* standing until they set off: the walk pose stands while they are still */

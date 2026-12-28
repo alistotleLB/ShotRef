@@ -25,6 +25,10 @@ const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const clampN = (v, a, b, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d);
 /* a place of the camera: a damaged one far outside any set (1000 km) counts as missing */
 const place = (v, d) => (Array.isArray(v) && v.some(x => typeof x === 'number' && Math.abs(x) >= 1e6) ? d.slice() : vec3(v, d));
+/* an angle of millions of turns is damage too, and counts as missing (it froze the page: audit A8). Whole turns an animation makes are far below it: 27,000 of them */
+export const ANGLE_MAX = 1e7; /* degrees */
+const angle = (v, d) => (Math.abs(num(v, Infinity)) <= ANGLE_MAX ? v : d);
+const turns = (v, d) => { const r = vec3(v, d); return r.every(x => Math.abs(x) <= ANGLE_MAX) ? r : d.slice(); };
 const vec3 = (v, d) => (Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x)) ? v.slice() : d.slice());
 const copy = v => JSON.parse(JSON.stringify(v));
 const FEELS = ['constant', 'gentle', 'strong'];
@@ -83,7 +87,7 @@ function cleanCamera(c, defaults, ids) {
   const dc = defaults.camera || {};
   const dcb = dc.base || { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 };
   const cb = isObj(c.base) ? c.base : {};
-  const base = { ...cb, p: place(cb.p, dcb.p), tg: place(cb.tg, dcb.tg), f: lens(cb.f, dcb.f), roll: num(cb.roll, dcb.roll) };
+  const base = { ...cb, p: place(cb.p, dcb.p), tg: place(cb.tg, dcb.tg), f: lens(cb.f, dcb.f), roll: angle(cb.roll, dcb.roll) };
   base.fd = num(cb.fd, 0) > 0 ? cb.fd : Math.hypot(base.p[0] - base.tg[0], base.p[1] - base.tg[1], base.p[2] - base.tg[2]);
   /* a mount or aim target that is not in the file is let go with the stored values kept as they are: its pose is not in the file, so there is nothing to convert from */
   const lineKeys = ks => { if (!ks.some(k => k.sp)) for (const k of ks) delete k.on; else if (ks.length) { delete ks[0].on; delete ks[ks.length - 1].on; } ks.forEach((k, i) => { if (k.on) delete k.cut; if (k.cut && i) delete ks[i - 1].on; }); return ks; }; /* a lens change on the way stands between two stops of a path with speeds, never at a cut */
@@ -91,7 +95,7 @@ function cleanCamera(c, defaults, ids) {
     ...c,
     base,
     keys: lineKeys(cleanKeys(c.keys, k => {
-      const o = { ...k, p: place(k.p, base.p), tg: place(k.tg, base.tg), f: lens(k.f, base.f), roll: num(k.roll, base.roll) };
+      const o = { ...k, p: place(k.p, base.p), tg: place(k.tg, base.tg), f: lens(k.f, base.f), roll: angle(k.roll, base.roll) };
       if (k.fd !== undefined && !(num(k.fd, 0) > 0)) delete o.fd;
       if ('sp' in o) { if (num(k.sp, 0) > 0) o.sp = Math.min(1000, Math.max(0.001, k.sp)); else delete o.sp; } /* the speed after this stop (campath.js); any key with one makes it a paced path */
       if ('sec' in o && !(o.sp && num(k.sec, 0) > 0 && k.sec <= 1000)) delete o.sec; /* the seconds set for the way after this stop */
@@ -150,7 +154,7 @@ export function normalizeProject(raw, defaults = {}) {
   const seen = new Set(); /* a repeated id gets a fresh one; the first keeps it (and any lookAtId that points at it) */
   st.objects = objects.filter(o => isObj(o) && typeof o.type === 'string' && o.type).map(o => {
     const b = isObj(o.base) ? o.base : {};
-    const base = { p: vec3(b.p, [0, 0, 0]), r: vec3(b.r, [0, 0, 0]), s: vec3(b.s, [1, 1, 1]) };
+    const base = { p: vec3(b.p, [0, 0, 0]), r: turns(b.r, [0, 0, 0]), s: vec3(b.s, [1, 1, 1]) };
     let id = o.id != null && o.id !== '' ? String(o.id) : uid();
     while (seen.has(id)) id = uid();
     seen.add(id);
@@ -160,7 +164,7 @@ export function normalizeProject(raw, defaults = {}) {
       name: typeof o.name === 'string' ? o.name : o.type,
       opts: isObj(o.opts) ? o.opts : {},
       base,
-      keys: cleanKeys(o.keys, k => ({ ...k, p: vec3(k.p, base.p), r: vec3(k.r, base.r), s: vec3(k.s, base.s) })),
+      keys: cleanKeys(o.keys, k => ({ ...k, p: vec3(k.p, base.p), r: turns(k.r, base.r), s: vec3(k.s, base.s) })),
       visible: o.visible !== false,
     };
   });
@@ -176,7 +180,7 @@ export function normalizeProject(raw, defaults = {}) {
     if ('acts' in o) {
       const acts = (Array.isArray(o.acts) ? o.acts : []).filter(a => isObj(a) && typeof a.pose === 'string' && a.pose && inTime(a.t)).map(a => {
         const out = { ...a };
-        if ('at' in a) { if (isObj(a.at) && Array.isArray(a.at.p) && a.at.p.length === 3 && a.at.p.every(x => typeof x === 'number' && Number.isFinite(x))) out.at = { ...a.at, p: a.at.p.slice(), yaw: num(a.at.yaw, 0) }; else delete out.at; if (out.at && 'size' in out.at && !(Array.isArray(out.at.size) && out.at.size.length === 3 && out.at.size.every(x => typeof x === 'number' && Number.isFinite(x) && x > 0))) delete out.at.size; /* (the vehicle's size the seat was kept at) */ if (out.at && !(has(ids, out.at.on) && Array.isArray(out.at.seat) && out.at.seat.length === 4 && out.at.seat.every(x => typeof x === 'number' && Number.isFinite(x)))) { delete out.at.on; delete out.at.seat; } else if (out.at) out.at.seat = out.at.seat.slice(); } /* on, seat: the moving thing the seat is on, and the place on it */
+        if ('at' in a) { if (isObj(a.at) && Array.isArray(a.at.p) && a.at.p.length === 3 && a.at.p.every(x => typeof x === 'number' && Number.isFinite(x))) out.at = { ...a.at, p: a.at.p.slice(), yaw: angle(a.at.yaw, 0) }; else delete out.at; if (out.at && 'size' in out.at && !(Array.isArray(out.at.size) && out.at.size.length === 3 && out.at.size.every(x => typeof x === 'number' && Number.isFinite(x) && x > 0))) delete out.at.size; /* (the vehicle's size the seat was kept at) */ if (out.at && !(has(ids, out.at.on) && Array.isArray(out.at.seat) && out.at.seat.length === 4 && out.at.seat.every(x => typeof x === 'number' && Number.isFinite(x)))) { delete out.at.on; delete out.at.seat; } else if (out.at) out.at.seat = [...out.at.seat.slice(0, 3), angle(out.at.seat[3], 0)]; } /* on, seat: the moving thing the seat is on, and the place on it */
         if ('look' in out && !(out.look === 'camera' || (has(ids, out.look) && String(out.look) !== o.id))) delete out.look; /* look: who they look at during this action (else opts.lookAt) */
         return out;
       }).sort((a, b) => a.t - b.t);

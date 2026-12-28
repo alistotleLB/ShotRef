@@ -120,7 +120,7 @@ export function armReach(d, a, b) {
   const el = Math.acos(clamp((L * L - a * a - b * b) / (2 * a * b), -1, 1)), P = a + b * Math.cos(el), Q = b * Math.sin(el);
   const out = Math.asin(clamp(d[0] * k / P, -1, 1));
   let lift = Math.atan2(Q, -P * Math.cos(out)) - Math.atan2(d[2] * k, d[1] * k);
-  while (lift > Math.PI) lift -= 2 * Math.PI; while (lift <= -Math.PI) lift += 2 * Math.PI;
+  lift -= 2 * Math.PI * Math.ceil((lift - Math.PI) / (2 * Math.PI)); /* (to above -pi, at most pi) */
   return [lift * R2D, out * R2D, el * R2D];
 }
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); };

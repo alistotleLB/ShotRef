@@ -78,7 +78,10 @@ const kindOf = kind => {
 };
 /* how much of a run a kind is (0 walk, 1 run) */
 const runShare = kind => typeof kind === 'number' ? clamp(kind, 0, 1) : kind === 'run' ? 1 : 0;
-const refSpeed = (speed, H) => Math.max(0, speed || 0) / Math.sqrt(H / 1.75);
+/* faster than a sprint the speed counts for less and less, up to 14 m/s: the walk's stride law turns back and would go below nothing at 22 m/s, and the
+   legs would run backwards (audit A30). Every speed up to SPRINT is itself, to the digit */
+const SPRINT = 12.5, OVER = 1.5;
+const refSpeed = (speed, H) => { const v = Math.max(0, speed || 0) / Math.sqrt(H / 1.75); return v <= SPRINT ? v : SPRINT + OVER * (1 - Math.exp((SPRINT - v) / OVER)); };
 
 /* metres per full cycle (two steps) at this speed (m/s) for a person H metres tall */
 /* the stride's own law, (s0 + s1 v + s2 v^2), of a speed that grows only a quarter as fast past vSat: faster than that the extra speed comes
