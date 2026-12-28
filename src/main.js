@@ -59,7 +59,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * bootLink                      the document whose file a slow start is still finding, so Save waits for it: boot, doSaveProject
  * aiInterrupt                   ends an assistant answer under way (replaceProject, undo and redo into another project, enterPractice, deleting the answer's shot): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
- * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t }): aiPinned (set at ask, cleared when it ends),
+ * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t, doc, take }): aiPinned (set at ask, cleared when it ends), aiEngine.run (take),
  *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
  *                                aiSwapped: the person's shot set aside while aiOnShot has the answer's in place. aiLastPin: the last answer's (aiPinned)
  * tourHandle, startFirst           the running tour's handle (null when none), and the first-run start screen is open (closing it starts the guide): runStops, startTour, openStarters, closeModal
@@ -908,7 +908,7 @@ function settleSpot(quiet = false) {
 /* ---- history ---- */
 let hist = [], hi = -1;
 let aiInterrupt = () => {}; /* set once the assistant exists: another project or the practice stage is taking over, so an answer under way ends now */
-let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
+let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t, doc, take } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
 const aiFirstTakes = new Set(); /* the ids given to a project's one take when it got a list: the same take as before it had one (aiPlaceOf) */
 let aiLastPin = null; /* the last answer's shot { agent, shot, t, doc, take }: a retry or Keep going of it stays there (aiPinned) */
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
@@ -15112,7 +15112,7 @@ function aiShotOf() {
    its second shot ('_' until then). aiPlaceOf finds it again: { at: 'here' | 'away' (another shot is on screen) | 'take' (another take is) | 'gone', id, name } */
 function aiPlace() {
   const live = aiAns && aiAns.agent === aiAgent, a = live ? aiAns : aiLastPin, shot = live ? aiShotOf() : a ? aiPinOf(a) : aiCurShot();
-  return { ...(live || !a ? { doc: platform.getDoc(), take: state.takeId || null } : { doc: a.doc, take: a.take }), shot, root: aiIsRoot(shot) || !!(a && a.root) };
+  return { ...(a ? { doc: a.doc, take: a.take } : { doc: platform.getDoc(), take: state.takeId || null }), shot, root: aiIsRoot(shot) || !!(a && a.root) };
 }
 const aiIsRoot = id => id === '_' || (state.shots || []).some(s => s.id === id && s.root);
 function aiPlaceOf(r) {
@@ -15166,10 +15166,10 @@ function aiPinned(agent) {
     ask(text, opts) {
       if (agent.busy || (aiAns && aiAns.agent.busy)) return agent.ask(text, opts); /* refused as busy (or another answer has the shot) */
       const L = aiLastPin, doc = platform.getDoc(), w = opts && opts.continue && L && L.agent === agent ? aiPlaceOf(L) : null;
-      const me = w && (w.at === 'here' || w.at === 'away') ? { agent, shot: w.id, t: L.t } : { agent, shot: aiCurShot() };
+      const me = { agent, doc, take: state.takeId || null, ...(w && (w.at === 'here' || w.at === 'away') ? { shot: w.id, t: L.t } : { shot: aiCurShot() }) };
       settleNow(); /* the person's last edit finishes settling before the answer reads the scene, not while the model thinks */
       aiAns = me;
-      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { agent, shot: me.shot, one: me.one, root: !!me.one || aiIsRoot(aiPinOf(me)), t: me.t, doc, take: state.takeId || null }; } });
+      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { ...me, root: me.shot === me.one || aiIsRoot(aiPinOf(me)) }; } }); /* (one: the answer may have gone on to a shot it added) */
     },
   });
 }
@@ -15678,6 +15678,7 @@ const aiEngine = Object.assign(Object.create(aiEngineCore), {
     const r = aiOnShot(() => aiEngineCore.run(name, input));
     /* a checkpoint restore can take away the shot the answer had moved to (add_shot after the save): the answer goes on on the shot it made current */
     if (name === 'checkpoint' && r && r.changed && aiAns && aiShotGone()) aiAns.shot = aiCurShot();
+    if (r && r.changed && aiAns) aiAns.take = state.takeId || null; /* the take it works in: another only by its own doing (a person's switch ends the answer first, and its request settles later) */
     return r;
   },
 });

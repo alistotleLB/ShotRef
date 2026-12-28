@@ -26659,6 +26659,50 @@ check('audit A37: "looked at the scene" is each app\'s own: one that never looke
   ok(r.b[0] && r.old[0] === false && /scene changed since your last turn/.test(r.old[1]) && !r.names.includes('D'), 'the first app builds on a look from before the second one\'s work: ' + JSON.stringify([r.b, r.old]).slice(0, 600));
   ok(r.back[0] && r.ended[0] === false && /turn was ended/.test(r.ended[1]), 'after its own look it builds; a forced end still asks for a look: ' + JSON.stringify([r.back[0], r.ended])); noErrors(p);
 });
+check('audit A34: a shot the assistant added itself is its own: once deleted, Play and the countdown don\'t turn to Shot 1', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ content: [auditUse('a', 'add_shot', {})] }, {}]); await auditSay(p, 'Another shot');
+  await p.waitForSelector('#assistant .aiPlay'); await p.waitForFunction(() => !window.__shotref.ai.agent().busy);
+  const at = () => p.evaluate(() => { const S = window.__shotref, b = document.querySelector('#assistant .aiPlay'); return { names: (S.state.shots || []).map(s => s.name).join(), on: (S.state.shots || []).findIndex(s => s.id === S.state.shotId), off: b.disabled, tip: b.title }; });
+  let a = await at(); ok(a.names === 'Shot 1,Shot 2' && a.on === 1 && !a.off, 'set-up: ' + JSON.stringify(a));
+  await p.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[1].id); }); await p.waitForTimeout(700); a = await at(); ok(a.names === 'Shot 1' && a.off && /deleted/.test(a.tip), 'deleted: ' + JSON.stringify(a));
+  await p.evaluate(() => window.__shotref.undo()); await p.waitForTimeout(700); a = await at(); ok(!a.off && a.on === 1, 'back with Undo: ' + JSON.stringify(a));
+  await p.evaluate(() => { window.__shotref.undo(); }); await p.waitForTimeout(700); a = await at(); ok(!a.names && a.off, 'the answer undone, no list left: ' + JSON.stringify(a)); noErrors(p);
+  const q = await open(); await q.evaluate(AUDIT_AI, [{ content: [auditUse('a', 'add_shot', {})] }, { busy: 40 }]); await q.click('#bAssist'); await q.waitForSelector('#assistant .aiText'); await auditSay(q, 'Another shot'); await auditCounting(q);
+  await q.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[1].id); }); await q.waitForTimeout(3500); const e = await auditErr(q); ok(e.sent === 2 && /stopped trying/.test(e.text) && e.btns.join() === 'Try again', 'the countdown: ' + JSON.stringify(e)); noPageErrors(q);
+});
+check('audit A34: an answer belongs to the take it worked in, not the one in front when its stopped request ends; a take it makes itself is its own', async ({ open, ctx }) => {
+  const box = n => auditUse(n, 'add_items', { items: [{ type: 'box', name: n, x: 1, z: 1 }] });
+  const p = await auditChat(open, ctx, [{ content: [box('One')] }, { hold: true }, { content: [auditUse('t', 'manage_take', { action: 'new', name: 'Mine \u0643' }), box('Two')] }, { hold: true }]);
+  const play = async () => { await p.waitForFunction(() => !window.__shotref.ai.agent().busy); await p.waitForTimeout(700); return p.evaluate(() => { const b = [...document.querySelectorAll('#assistant .aiPlay')].pop(), S = window.__shotref; return { take: (S.state.takes || []).findIndex(t => t.id === S.state.takeId), off: b.disabled, tip: b.title }; }); };
+  await auditSay(p, 'A box'); await p.waitForFunction(() => window.__ai.hold); await p.evaluate(() => { window.__ai.hold = null; window.__shotref.newTake(true); }); let a = await play();
+  ok(a.take === 1 && a.off && /This shot is in Take 1/.test(a.tip), 'stopped by a new take: ' + JSON.stringify(a));
+  await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); a = await play(); ok(!a.off, 'back in its take: ' + JSON.stringify(a));
+  await auditSay(p, 'A take'); await p.waitForFunction(() => window.__ai.hold); await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); a = await play();
+  ok(a.take === 0 && a.off && /This shot is in Mine \u0643/.test(a.tip), 'the take it made: ' + JSON.stringify(a)); noErrors(p);
+});
+check('audit A32: the countdown rests while an export runs, also when it shows other shots; nothing is sent then, the button stays, and it goes on afterwards', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ busy: 40 }, { busy: 40 }]);
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); for (const s of S.state.shots) s.duration = 1; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); const V = VideoEncoder.prototype, f = V.flush; window.__held = 0; V.flush = function () { window.__held++; return new Promise(r => { window.__go = () => { r(f.call(this)); }; }); }; });
+  const left = () => p.evaluate(() => { const c = [...document.querySelectorAll('#assistant .aiErr')].pop(), s = c && c.querySelector('p span'); return s && Number(s.textContent); });
+  await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#xoAll', { state: 'attached' }); await auditSay(p, 'Frame it'); await auditCounting(p); await p.evaluate(() => document.querySelector('#xoAll').click());
+  for (const n of [1, 2]) {
+    await p.waitForFunction(n => window.__held === n, n, { timeout: 20000 }); await p.waitForTimeout(600); const n0 = await left(); await p.waitForTimeout(n === 1 ? 3000 : 700); await p.evaluate(() => { const b = [...document.querySelectorAll('#assistant .aiErr button')].pop(); if (b) b.click(); });
+    const e = await auditErr(p); ok(e && e.sent === 1 && /Trying again in/.test(e.text) && e.btns.join() === 'Try now' && await left() === n0 && n0 > 0, 'every shot, on Shot ' + n + ': ' + JSON.stringify([e, n0])); await p.evaluate(() => window.__go());
+  }
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 }); await p.click('#exDoneBtn'); await p.waitForFunction(() => window.__ai.streams === 2, null, { timeout: 10000 }); await auditCounting(p);
+  await p.evaluate(() => { window.__shotref.exportVideo(); }); await p.waitForFunction(() => window.__held === 3, null, { timeout: 20000 }); await p.waitForTimeout(3000); const e = await auditErr(p); ok(e && e.sent === 2 && /Trying again in/.test(e.text), 'its own shot in an export: ' + JSON.stringify(e));
+  await p.click('#exCancel'); await p.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent), null, { timeout: 10000 }); ok(await p.evaluate(() => window.__ai.streams) === 3, 'and it goes on after Cancel'); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A32: the countdown waits for another app that is building in the scene, and retries once it is done', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_DESKTOP + `;(() => { const si = window.setInterval.bind(window); window.setInterval = (f, ms, ...x) => si(f, ms === 1000 ? 50 : ms, ...x); window.__sent = 0; const off = { on: true, listening: true, error: null, connected: true, client: 'Claude' };
+    window.shotrefDesktop.ai = { status: async () => ({ hasKey: true, canStore: true }), onEvent() {}, cancel() {}, send: async () => ++window.__sent === 1 ? { ok: false, code: 'busy', error: 'busy', retryable: true, wait: 40 } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 0, output_tokens: 5 } } } };
+    window.shotrefDesktop.link = { ready() {}, onCall() {}, onDrop() {}, onState() {}, status: async () => off, result() {} }; })();`);
+  const p = await fc.open(); await p.click('#bAssist'); await p.waitForSelector('#assistant .aiText'); await auditSay(p, 'Frame it'); await auditCounting(p);
+  ok(await p.evaluate(async () => { const L = window.__shotref.ai.link; await L.call('look_at_scene', {}, { from: 1 }); await L.call('add_items', { items: [{ type: 'box', name: 'A', x: 1, z: 1 }] }, { from: 1 }); return L.busy; }), 'set-up: the other app is building');
+  await p.waitForTimeout(3500); const e = await p.evaluate(() => { const c = document.querySelector('#assistant .aiErr'); return { sent: window.__sent, text: c && c.querySelector('p').textContent, btns: c && [...c.querySelectorAll('button')].map(b => b.textContent).join() }; });
+  ok(e.sent === 1 && /Trying again in 1 s/.test(e.text) && e.btns === 'Try now', 'it waits, with its button: ' + JSON.stringify(e));
+  await p.evaluate(() => window.__shotref.ai.link.stop()); await p.waitForFunction(() => window.__sent === 2, null, { timeout: 8000 }); noPageErrors(p);
+});
 /* end of audit: ai */
 /* ======================= audit of 27 Dec 2026: tools ======================= */
 const toolsTmp = async fn => { const d = fs.mkdtempSync(path.join(require('os').tmpdir(), 'shotref-tools-')); try { return await fn(d); } finally { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } };
