@@ -26059,6 +26059,66 @@ check('audit A18: File > Save while an item is being placed: the item is not in 
   const d = await desktopPage(freshContext); await d.evaluate(() => window.__shotref.addObject('box', null, true)); await fileCmd(d, 'save'); await d.waitForFunction(() => window.__dsk.files); ok(await d.evaluate(() => JSON.parse(Object.values(window.__dsk.files)[0]).state.objects.length) === n, 'the Windows menu'); noErrors(d);
 });
 
+check('audit A11: a photo that is read late never lands in another shot, take or project; it says so, and one still wanted lands', async ({ open, fixtures }) => {
+  const p = await open(); await filesSlow(p); const plates = () => p.evaluate(() => { const S = window.__shotref; return [S.state.plate, ...(S.stateForSave().shots || []).map(s => s.plate)].filter(Boolean).length; });
+  const late = async then => { await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__go); await p.evaluate(then); await settle(p, 200); await filesGo(p); await settle(p, 500); return [await plates(), await filesToast(p)]; };
+  let r = await late(() => { window.__shotref.newShot(false); }); ok(r[0] === 0 && /wasn't added/.test(r[1]), 'another shot: ' + JSON.stringify(r));
+  r = await late(() => { window.__shotref.newTake(true); }); ok(r[0] === 0 && /wasn't added/.test(r[1]), 'another take: ' + JSON.stringify(r));
+  r = await late(() => { window.__shotref.loadStarter('empty'); }); ok(r[0] === 0 && /wasn't added/.test(r[1]), 'another project: ' + JSON.stringify(r));
+  r = await late(() => { window.__shotref.addObject('box'); }); ok(r[0] === 1 && /Location photo loaded/.test(r[1]), 'an edit of the same shot is fine: ' + JSON.stringify(r)); noErrors(p);
+});
+
+check('audit A11: a model or a picture that is read late never lands in another project or take', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { const o = FileReader.prototype.readAsArrayBuffer; FileReader.prototype.readAsArrayBuffer = function (f) { if (!/^late/.test(f.name || '')) return o.call(this, f); window.__go = () => o.call(this, f); }; });
+  const glb = fs.readFileSync(path.join(fixtures, 'cube.glb')), jpg = Buffer.from(filesJpg(fixtures), 'base64'), found = () => p.evaluate(() => window.__shotref.state.objects.filter(o => ['model', 'image'].includes(o.type)).length);
+  for (const [sel, file] of [['#fModel', { name: 'late.glb', mimeType: 'model/gltf-binary', buffer: glb }], ['#fImage', { name: 'late.jpg', mimeType: 'image/jpeg', buffer: jpg }]]) for (const what of ['project', 'take']) {
+    await p.setInputFiles(sel, file); await p.waitForFunction(() => window.__go); await p.evaluate(w => (w === 'take' ? window.__shotref.newTake(true) : window.__shotref.loadStarter('empty')), what); await settle(p, 200); await filesGo(p); await settle(p, 500);
+    ok(await found() === 0 && /wasn't added/.test(await filesToast(p)) && !(await p.evaluate(() => window.__shotref.placing)), sel + ' landed in another ' + what + ': ' + await filesToast(p));
+  }
+  await p.setInputFiles('#fModel', { name: 'late.glb', mimeType: 'model/gltf-binary', buffer: glb }); await p.waitForFunction(() => window.__go); await filesGo(p); await settle(p, 600); ok(await found() === 1, 'one still wanted lands'); noErrors(p);
+});
+
+check('audit A11: a photo that is ready during an export is left out and says so, so no video changes halfway', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 2; window.__shotref.changed(true, true); }); await filesSlow(p);
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__go);
+  await p.evaluate(() => { window.__ex = window.__shotref.exportVideo().then(() => { window.__exDone = true; }); }); await p.waitForFunction(() => window.__shotref.tour.exporting() && /Rendering frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 20000 });
+  await p.evaluate(() => { window.__mid = 0; window.__iv = setInterval(() => { if (window.__shotref.tour.exporting() && window.__shotref.state.plate) window.__mid++; }, 5); }); await filesGo(p); await p.waitForFunction(() => /wasn't added: an export is running/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+  await p.waitForFunction(() => window.__exDone, null, { timeout: 50000 }); await settle(p, 300); ok(await p.evaluate(() => { clearInterval(window.__iv); return window.__mid; }) === 0 && !(await p.evaluate(() => window.__shotref.state.plate)), 'the picture changed during the export'); noErrors(p);
+}, { timeout: 90000 });
+
+check('audit A11: a project dropped together with a photo: only the project opens, whichever comes first, and it says so', async ({ open, fixtures }) => {
+  for (const first of [true, false]) for (const dirty of [true, false]) {
+    const p = await open(), st = await stateOf(p); st.objects = st.objects.slice(0, 1); const proj = ['مشروع.shotref', 'application/json', Buffer.from(filesText(st)).toString('base64')], pic = ['pic.jpg', 'image/jpeg', filesJpg(fixtures)];
+    if (dirty) await dirtyEdit(p); const n = await p.evaluate(() => window.__shotref.state.objects.length);
+    await filesDrop(p, first ? [proj, pic] : [pic, proj]); await settle(p, 800); const imgs = () => p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'image').length);
+    if (dirty) { ok(await isOpen(p, 'mConfirm') && await imgs() === 0 && await p.evaluate(() => window.__shotref.state.objects.length) === n, 'the photo went into the project being left'); await p.click('#cfOk'); await settle(p, 300); }
+    ok(await imgs() === 0 && await p.evaluate(() => window.__shotref.state.objects.length) === 1, 'after opening: ' + JSON.stringify([first, dirty, await imgs()])); if (!dirty) ok(/drop the other files again/i.test(await filesToast(p)), await filesToast(p)); noErrors(p); await p.close();
+  }
+}, { timeout: 90000 });
+
+check('audit A21: files far too big are refused before they are read, with a plain message', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => {
+    const d = Object.getOwnPropertyDescriptor(Blob.prototype, 'size'); Object.defineProperty(Blob.prototype, 'size', { configurable: true, get() { const m = /^big(\d+)MB/.exec(this.name || ''); return m ? +m[1] * 1048576 : d.get.call(this); } });
+    window.__reads = 0; for (const k of ['readAsText', 'readAsArrayBuffer']) { const o = FileReader.prototype[k]; FileReader.prototype[k] = function (f) { if (/^big/.test(f.name || '')) window.__reads++; return o.call(this, f); }; }
+    const g = window.createImageBitmap; window.createImageBitmap = (b, ...a) => { window.__bmp = (window.__bmp || 0) + 1; return g(b, ...a); };
+  });
+  const s0 = await p.evaluate(() => JSON.stringify(window.__shotref.stateForSave())), jpg = Buffer.from(filesJpg(fixtures), 'base64');
+  for (const [sel, name, buffer] of [['#fModel', 'big900MB.glb', fs.readFileSync(path.join(fixtures, 'cube.glb'))], ['#fImage', 'big900MB.jpg', jpg], ['#fPlate', 'big900MB.jpg', jpg], ['#fOpen', 'big900MB.shotref', Buffer.from(filesText(await stateOf(p)))]]) {
+    await p.evaluate(() => window.__shotref.toast('-')); await p.setInputFiles(sel, { name, mimeType: /jpg/.test(name) ? 'image/jpeg' : '', buffer }); await settle(p, 400); ok(/is too big/.test(await filesToast(p)), sel + ': ' + await filesToast(p));
+  }
+  ok(await p.evaluate(() => window.__reads + (window.__bmp || 0)) === 0 && await p.evaluate(() => JSON.stringify(window.__shotref.stateForSave())) === s0, 'one was read, or changed the scene');
+  /* a small file that claims a picture of 1.6 billion pixels */
+  const png = Buffer.alloc(64); Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(png); png.writeUInt32BE(40000, 16); png.writeUInt32BE(40000, 20);
+  for (const sel of ['#fPlate', '#fImage']) { await p.setInputFiles(sel, { name: 'wide.png', mimeType: 'image/png', buffer: png }); await settle(p, 400); ok(/too many pixels/.test(await filesToast(p)), sel + ' pixels: ' + await filesToast(p)); }
+  ok(await p.evaluate(() => window.__bmp || 0) === 0, 'it was unpacked'); await p.setInputFiles('#fPlate', { name: 'big90MB.jpg', mimeType: 'image/jpeg', buffer: jpg }); await p.waitForFunction(() => window.__shotref.state.plate); noErrors(p);
+});
+
+check('audit A21: a file that can\'t be read says so instead of failing without a word', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { for (const k of ['readAsText', 'readAsArrayBuffer']) FileReader.prototype[k] = function () { setTimeout(() => this.onerror && this.onerror(new Event('error'))); }; });
+  for (const [sel, name] of [['#fModel', 'cube.glb'], ['#fImage', 'location.jpg']]) { await p.evaluate(() => window.__shotref.toast('-')); await p.setInputFiles(sel, path.join(fixtures, name)); await settle(p, 400); ok(/couldn't be read/.test(await filesToast(p)), sel + ': ' + await filesToast(p)); }
+  await p.evaluate(() => window.__shotref.toast('-')); await openFile(p, 'a.shotref', filesText(await stateOf(p))); ok(/couldn't be read/.test(await filesToast(p)), 'a project: ' + await filesToast(p)); noErrors(p);
+});
+
 check('audit U1: a photo missing from the opened file is reported as missing, not taken from the project that was open; undo still finds the old one', async ({ open, fixtures }) => {
   const p = await open(); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate); await settle(p, 600);
   const a = JSON.parse(await p.evaluate(() => window.__shotref.projectText())), id = a.state.plate.asset; ok(a.assets[id], 'setup');

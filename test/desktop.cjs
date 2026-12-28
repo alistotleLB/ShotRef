@@ -2944,6 +2944,15 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(r.canceled && onDisk() === n + 3 && (await dlgCounts(app)).save === asks + 1 && !fs.existsSync(copy), 'an older version was written over the newer save: ' + JSON.stringify(r)); await kill(app);
   });
 
+  await check('audit A21: a photo, model or project file far too big is refused before it is read', async () => {
+    const { app, page } = await launch(); const n = await objCount(page), files = [['huge.glb', 330e6], ['huge.png', 330e6], ['huge.shotref', 650e6]].map(([k, size]) => { const x = path.join(tmp, k), h = fs.openSync(x, 'w'); fs.ftruncateSync(h, size); fs.closeSync(h); return x; }); /* (only their length is set: nothing is written) */
+    try {
+      await stubMsg(app, []); await stubDialogs(app, [], files); await app.evaluate(() => { const F = process.getBuiltinModule('fs').promises, o = F.readFile; globalThis.__read = 0; F.readFile = function (x) { if (/huge/.test(String(x))) globalThis.__read++; return o.apply(this, arguments); }; });
+      for (const [sel, want] of [['Model .glb', 'huge.glb'], ['Image', 'huge.png']]) { await page.click('#addPanel button.tile:has-text("' + sel + '"), button.tile:has-text("' + sel + '")'); await page.waitForFunction(w => new RegExp('"' + w + '" is too big for ShotRef \\(315 MB\\)').test(document.querySelector('#toast').textContent), want, { timeout: 8000 }); }
+      await fileCmd(app, 'open'); const m = await waitMsgs(app, 1); ok(/too big for ShotRef \(620 MB\)/.test(m[0][1]), JSON.stringify(m)); ok(await app.evaluate(() => globalThis.__read) === 0 && await objCount(page) === n, 'one was read');
+    } finally { for (const x of files) fs.unlinkSync(x); await kill(app); }
+  });
+
   await check('a project restored without one of its photos is not linked to its file, so Save cannot write over the complete one', async () => {
     const userData = path.join(tmp, 'lost-photo'), f = path.join(tmp, 'with-photo.shotref');
     const jpg = fs.readFileSync(path.join(__dirname, 'fixtures', 'location.jpg')).toString('base64');

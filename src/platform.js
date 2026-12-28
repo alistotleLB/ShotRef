@@ -18,7 +18,7 @@
  *   deleteProject(path, mtime)               a recent project's file goes to the Recycle Bin, if it is still as projectFile read it -> Promise<{ ok, gone? } | { ok:false, changed?, error }>
  *   fileMenu()                               opens the window's File menu (Help, How do I... Save and reopen my work)
  *   setRecentMenu([{ id, name }])            File > Open recent: the page's recent projects; a click sends the menu command 'recent:<id>'
- *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | null>
+ *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | { tooBig, name, size } | null>
  *   setTitle(str)                            window title
  *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'save-template' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
  *   whatsNew(), checkUpdates()               the main process shows What's new (the web page has its own window) / runs a manual update check
@@ -213,13 +213,14 @@ async function renameProject(newName) {
 }
 
 /* Desktop: the native Open dialog. Web: the browser's own, which gives a file Save can write back to ({ text, name, mtime, handle });
-   without one it opens the page's file input (its change handler loads the file) and answers null. { failed }: the file can't be read. */
+   without one it opens the page's file input (its change handler loads the file) and answers null. { failed }: the file can't be read;
+   { tooBig, name, size }: it was not read. */
 async function openProject(webInput) {
   if (canPick('showOpenFilePicker')) {
     let handle = null;
     try { [handle] = await window.showOpenFilePicker({ id: PICK_ID, multiple: false, types: [{ description: 'ShotRef project', accept: { 'application/x-shotref': ['.shotref'], 'application/json': ['.json'] } }] }); }
     catch (e) { if (e && e.name === 'AbortError') return null; console.error('ShotRef: the browser\'s Open box is not available', e && e.name); }
-    if (handle) try { const f = await handle.getFile(); return { text: await f.text(), name: f.name, mtime: f.lastModified, handle }; } catch (e) { console.error('ShotRef: could not read the file', e); return { failed: true }; }
+    if (handle) try { const f = await handle.getFile(); if (f.size > 600e6) return { tooBig: true, name: f.name, size: f.size }; /* (main.js, FILE_MAX) */ return { text: await f.text(), name: f.name, mtime: f.lastModified, handle }; } catch (e) { console.error('ShotRef: could not read the file', e); return { failed: true }; }
   }
   if (!desk) { if (webInput) webInput.click(); return null; }
   try { return (await desk.openProject()) || null; }
@@ -237,10 +238,10 @@ function dropHandles(dt) {
   });
 }
 
-/* Desktop: pick a file to import (native dialog, remembers the folder) as a File. null = cancelled. undefined = not desktop: use the page's own file input. */
+/* Desktop: pick a file to import (native dialog, remembers the folder) as a File ({ tooBig, name, size } for one too big to read). null = cancelled. undefined = not desktop: use the page's own file input. */
 async function pickFile(filters) {
   if (!desk || typeof desk.pickFile !== 'function') return undefined;
-  try { const r = await desk.pickFile('import', filters || []); return r && r.data ? new File([r.data], r.name, { type: r.type || '' }) : null; }
+  try { const r = await desk.pickFile('import', filters || []); if (r && r.tooBig) return r; return r && r.data ? new File([r.data], r.name, { type: r.type || '' }) : null; }
   catch (e) { console.error('ShotRef: could not pick a file', e); return null; }
 }
 

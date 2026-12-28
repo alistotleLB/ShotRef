@@ -5167,8 +5167,11 @@ let plateTex = null, plateKey = null, plateURL = null, plateBusy = null, exporti
 const shadowMat = new THREE.ShadowMaterial({ opacity: 0.38, depthWrite: false }); /* no depth: the location photo under it stays the photo for depth of field (never blurred or tone-mapped) */
 function plateAsset() { const pl = state.plate; return pl && assets[pl.asset] ? assets[pl.asset] : null; }
 // Decodes an image without object URLs (they can be blocked inside sandboxed viewers) and scales it down.
+const PHOTO_PIXELS = 300e6, TOO_WIDE = 'That picture has too many pixels for ShotRef. Save a smaller copy of it and try again.'; /* (unpacked, 300 million take 1.2 GB) */
+const tooWide = buf => { const z = pictureSize(buf); return !!z && z[0] * z[1] > PHOTO_PIXELS; };
 async function decodeToCanvas(blob, maxSide = 2560) {
   let src = null;
+  if (tooWide(await blob.slice(0, 1 << 20).arrayBuffer())) throw Object.assign(new Error('too many pixels'), { friendly: TOO_WIDE }); /* its first bytes give its size: known before it is unpacked */
   try { src = await createImageBitmap(blob); } catch (e) { src = null; }
   if (!src) {
     const url = 'data:' + (blob.type || 'image/jpeg') + ';base64,' + bufToB64(await blob.arrayBuffer());
@@ -10281,13 +10284,33 @@ function ownFileIds(d) {
 }
 function readFile(file, as) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; if (as === 'text') r.readAsText(file); else r.readAsArrayBuffer(file); }); }
 const IMG_FILTER = [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }], PLATE_FILTER = [{ name: 'Photos', extensions: ['jpg', 'jpeg', 'png', 'webp'] }], MODEL_FILTER = [{ name: '3D models', extensions: ['glb', 'gltf'] }];
+/* the biggest files worth reading, in bytes (electron/main.cjs has the same): a bigger model could never be saved in a project (PROJECT_MAX), a
+   bigger project is more than one text can hold. tooBig says so before a byte is read; readPicked: the contents, or null after saying why not */
+const FILE_MAX = { model: 315e6, photo: 300e6, project: 600e6 };
+const sayTooBig = f => toast('"' + f.name + '" is too big for ShotRef (' + Math.round(f.size / 1048576) + ' MB).', 5000, 'bad');
+function tooBig(file, kind) { if (!(file.size > FILE_MAX[kind])) return false; sayTooBig(file); return true; }
+async function readPicked(file, as) {
+  try { return await readFile(file, as); }
+  catch (e) { console.warn('ShotRef: could not read a file', e); toast('"' + file.name + '" couldn\'t be read. It may have been moved, or another program has it open.', 5000, 'bad'); return null; }
+}
+async function openPickedFile(f, more) { if (tooBig(f, 'project')) return false; const text = await readPicked(f, 'text'); return text !== null && loadProjectText(text, more && await more()); }
+/* what a photo or model being read is for: the project and take on screen when it was chosen, and the shot (a location photo is one shot's own).
+   importFits, just before it is put in: is that still what is open? If not, or while an export draws the scene, it is left out and says so */
+const shotKey = () => { const s = activeShot(); return !s || s.root ? '_' : s.id; };
+const importAt = () => ({ stamp: pickStamp(), shot: shotKey() });
+function importFits(at, file, ofShot = false) {
+  const why = at.stamp !== pickStamp() ? 'a different scene is open now.' : ofShot && at.shot !== shotKey() ? 'another shot is open now.' : exporting ? 'an export is running.' : null;
+  if (why) toast('"' + file.name + '" wasn\'t added: ' + why, 5000, 'bad');
+  return !why;
+}
 /* desktop: native dialog that remembers the import folder; web: the hidden file input */
 async function pickImport(sel, handler, filters) {
-  const f = await platform.pickFile(filters);
-  if (f === undefined) $(sel).click(); else if (f) handler(f);
+  const at = importAt(), f = await platform.pickFile(filters); /* (a big file is still being read after the dialog has closed) */
+  if (f === undefined) $(sel).click(); else if (f && f.tooBig) sayTooBig(f); else if (f) handler(f, at);
 }
-async function importModel(file) {
-  const buf = await readFile(file, 'buf');
+async function importModel(file, at = importAt()) {
+  if (tooBig(file, 'model')) return;
+  const buf = await readPicked(file, 'buf'); if (!buf || !importFits(at, file)) return;
   if (/\.gltf$/i.test(file.name)) { const txt = new TextDecoder().decode(buf); if (/"uri"\s*:\s*"(?!data:)/.test(txt)) { toast('This .gltf uses separate files. Please export it as a single .glb.', 4000, 'bad'); return; } }
   addModelBytes(buf, file.name, file.name.replace(/\.(glb|gltf)$/i, ''));
 }
@@ -10561,11 +10584,12 @@ const lookAsk = new Map(); /* item id -> the number of its last photo request: c
 const askLook = id => { const n = (lookAsk.get(id) || 0) + 1; lookAsk.set(id, n); return { id, n, stamp: pickStamp() }; };
 async function addLookPhoto(ask, file) { /* ask: made when the file box was opened, so a project or take opened meanwhile gets nothing */
   if (file.type && !/^image\//.test(file.type)) { toast(NOT_IMAGE, 4500, 'bad'); return false; }
+  if (tooBig(file, 'photo')) return false;
   let c = null;
   try {
     const src = await decodeToCanvas(file, LOOK_SIDE); c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
     const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0);
-  } catch (e) { toast('Could not read that photo. Try a JPG or PNG.', 4500, 'bad'); return false; }
+  } catch (e) { toast(e.friendly || 'Could not read that photo. Try a JPG or PNG.', 4500, 'bad'); return false; }
   const o = getObj(ask.id);
   if (!o || ask.stamp !== pickStamp() || lookAsk.get(ask.id) !== ask.n) return false;
   const url = c.toDataURL('image/jpeg', 0.9), b64 = url.slice(url.indexOf(',') + 1);
@@ -10605,13 +10629,15 @@ function lookSection(o) {
   if (hasLook(o) || (o.real && o.real.does)) s.dataset.inuse = '1'; else if (STILL_TYPES.includes(o.type)) s.dataset.fold = '1';
   return s;
 }
-async function importPlate(file) {
+async function importPlate(file, at = importAt()) {
   if (file.type && !/^image\//.test(file.type)) { toast('Please pick an image file (JPG, PNG or WebP)', null, 'bad'); return; }
+  if (tooBig(file, 'photo')) return;
   toast('Loading photo…', 8000);
   let c;
   const pinAt = pinNow(); /* the view the photo was chosen in (playback may move on while it decodes) */
   try { c = await decodeToCanvas(file, 2560); }
-  catch (e) { toast('Could not read that image. Try a JPG or PNG.', 4500, 'bad'); return; }
+  catch (e) { toast(e.friendly || 'Could not read that image. Try a JPG or PNG.', 4500, 'bad'); return; }
+  if (!importFits(at, file, true)) return;
   const dataURL = c.toDataURL('image/jpeg', 0.9), b64 = dataURL.slice(dataURL.indexOf(',') + 1);
   const ia = c.width / c.height;
   const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) };
@@ -10672,13 +10698,17 @@ function plateSectionInner() {
     h('p', { class: 'note' }, 'How to match it: set the lens to roughly what the photo was shot with, and the camera at eye height (about 1.6 m) unless it was high or low. Then raise See-through and adjust until the 3D grid floor sits on the photo floor. Depth and Normals exports leave the photo out.'));
 }
 const NOT_IMAGE = "That file isn't an image. Use a JPG, PNG or WebP.";
-async function importImage(file) {
+async function importImage(file, at = importAt()) {
   if (file.type && !/^image\//.test(file.type)) { toast(NOT_IMAGE, 4500, 'bad'); return; }
-  const buf = await readFile(file, 'buf');
+  if (tooBig(file, 'photo')) return;
+  const buf = await readPicked(file, 'buf'); if (!buf) return;
+  if (tooWide(buf)) { toast(TOO_WIDE, 4500, 'bad'); return; }
   const b64 = bufToB64(buf), mime = file.type || 'image/png';
   const img = new Image();
   await new Promise(r => { img.onload = r; img.onerror = r; img.src = 'data:' + mime + ';base64,' + b64; });
   if (!img.naturalWidth || !img.naturalHeight) { toast(NOT_IMAGE, 4500, 'bad'); return; }
+  if (!importFits(at, file)) return;
+  if (!projectRoom(b64.length)) { toast('This project is as big as a file can be, so the picture wasn\'t added. Delete a model or picture you don\u2019t need first.', 5000, 'bad'); return; }
   const aspect = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1.5;
   const id = uid(); assets[id] = { kind: 'image', name: file.name, b64, mime };
   const o = addObject('image', { asset: id }, true);
@@ -13305,7 +13335,8 @@ async function openDialog() {
   if (practicing) return endPracticeFirst(openDialog);
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   const f = await platform.openProject($('#fOpen'));
-  if (f && f.failed) toast("That file couldn't be read, so nothing was opened.", 4000, 'bad');
+  if (f && f.failed) toast(CANT_READ, 4000, 'bad');
+  else if (f && f.tooBig) sayTooBig(f);
   else if (f && typeof f.text === 'string') loadProjectText(f.text, f);
 }
 /* The desktop window asked to close. Nothing unsaved: allow it. Otherwise ask, and only allow it once it is safe. */
@@ -13833,6 +13864,7 @@ async function filePicked() {
   catch (e) { console.error('ShotRef: could not write the template file', e); toast("Couldn't save the file. Try again.", 4000, 'bad'); }
 }
 async function addPickedFile(file) {
+  if (tooBig(file, 'project')) return;
   const was = [startSel, startView]; let r; try { r = await addTemplateFile(await readFile(file, 'text'), file.name); } catch (e) { console.error('ShotRef: could not read the template file', e); r = { ok: false }; }
   if (!r.ok) { toast(BAD_FILE, 4000, 'bad'); return; }
   const still = startSel === was[0] && startView === was[1]; /* picked something else while a heavy file was read: that stays picked */
@@ -16735,7 +16767,7 @@ function wire() {
   // files
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };
   $('#recNew').onclick = () => { closeModal($('#mRecent')); openStarters(); };
-  $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadProjectText(await readFile(f, 'text')); };
+  $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openPickedFile(f); };
   $('#fModel').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importModel(f); };
   $('#fImage').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importImage(f); };
   $('#fLook').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f && lookFor) addLookPhoto(lookFor, f); };
@@ -16753,11 +16785,17 @@ function wire() {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
     if (hasFiles(e)) { stopLooking(); endModes(); } /* it lands on the live set, which then shows */
-    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer); /* before any await */
-    for (const [i, f] of files.entries()) {
-      if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f);
-      else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f); else await importImage(f); }
-      else if (/\.(json|shotref)$/i.test(f.name)) { const text = await readFile(f, 'text'), handle = await handles[i]; loadProjectText(text, { name: f.name, ...(handle ? { handle, mtime: f.lastModified } : {}) }); }
+    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer), at = importAt(); /* before any await */
+    /* a project among them: only that opens. The rest would land in the project being left, or in it before the question is answered */
+    const pj = files.findIndex(f => /\.(json|shotref)$/i.test(f.name));
+    if (pj >= 0) {
+      const f = files[pj], opened = await openPickedFile(f, async () => { const handle = await handles[pj]; return { name: f.name, ...(handle ? { handle, mtime: f.lastModified } : {}) }; });
+      if (opened && files.length > 1) toast('A project opens on its own. Drop the other files again once it is open.', 6000);
+      return;
+    }
+    for (const f of files) {
+      if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f, at);
+      else if (/^image\//.test(f.type)) { if (view === 'camera' || (splitOn() && paneOf(e) === 'cam')) await importPlate(f, at); else await importImage(f, at); }
     }
   });
   // modals
