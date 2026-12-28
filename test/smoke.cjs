@@ -26162,6 +26162,14 @@ check('audit U3: where the graphics card can\'t make the buffers for depth of fi
   const says = await p.evaluate(() => window.__says); ok(says.length === 1, 'the notice: ' + JSON.stringify(says)); noErrors(p);
 });
 
+check('audit U4: a zip that would pass the format\'s limits is refused in plain words before it is built, and long names are cut', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => { const S = window.__shotref, f = (name, length) => ({ name, data: { length } }), G = 2 ** 30; return { small: S.zipFits([f('a', 1000)]), three: S.zipFits([f('a', 3 * G), f('b', 0.9 * G)]), over: S.zipFits([f('a', 3 * G), f('b', 1.1 * G)]), edge: S.zipFits([f('a', 2 ** 32 - 1)]), many: S.zipFits(Array.from({ length: 65535 }, (_, i) => f('x' + i, 1))), empty: S.zipFits([]) }; });
+  ok(r.small && r.three && r.empty && !r.over && !r.edge && !r.many, JSON.stringify(r));
+  await lookSetup(p, 'editor'); await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.changed(true, true); S.zipLimit(60000); window.__dl.length = 0; window.__r = null; S.still.saveAll().then(x => { window.__r = [x]; }); }); await p.waitForFunction(() => window.__r, null, { timeout: 30000 });
+  ok(/too big for one zip/.test(await p.textContent('#toast')) && !await p.evaluate(() => window.__dl.length || window.__r[0]) && !(await exWin(p)).locked, await p.textContent('#toast'));
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.zipLimit(2000); S.state.settings.duration = 1; S.exportVideo({ pack: true }); }); await p.waitForSelector('#exFail:not([hidden])', { timeout: 30000 }); ok(/too big for one zip/.test(await p.textContent('#exErr')), await p.textContent('#exErr')); noPageErrors(p);
+}, { timeout: 60000 });
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 /* end of audit: scene */

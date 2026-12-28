@@ -11415,8 +11415,14 @@ const uploadSection = (rows, tip, save) => sec('Upload with this prompt',
 /* ---- a zip with no compression: enough to bundle PNGs and a text file ---- */
 const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+/* what this kind of zip can hold: under 4 GB in all (its sizes and places are 32-bit numbers) and under 65,535 files */
+let zipMax = 0xFFFFFFFF;
+const ZIP_BIG = 'These files are too big for one zip. Choose a smaller export size, or save them one at a time.';
+const zipFits = files => files.length < 0xFFFF && files.reduce((n, f) => n + f.data.length + 76 + 6 * f.name.length, 22) < zipMax; /* (76 and 22: its own headers; a letter is up to 3 bytes, twice) */
+const zipOr = files => { if (zipFits(files)) return zipStore(files); toast(ZIP_BIG, 7000, 'bad'); return null; }; /* the zip, or null once it has said why not */
 /* files: [{ name, data: Uint8Array }] -> a zip Blob */
 function zipStore(files) {
+  if (!zipFits(files)) { const e = new Error(ZIP_BIG); e.plain = true; throw e; }
   const enc = new TextEncoder(), parts = [], central = [], d = new Date();
   const time = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xFFFF, date = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xFFFF;
   let offset = 0;
@@ -11545,7 +11551,7 @@ async function buildFramePack() {
   } catch (e) { console.error(e); applyAll(T); requestRender(); toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
   applyAll(T); requestRender();
   files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt().replace(VIDEO_LINE + ' ', '') + '\n') }); /* (no clip in this zip) */
-  return { name: base + ' - frames.zip', blob: zipStore(files) };
+  const blob = zipOr(files); return blob && { name: base + ' - frames.zip', blob };
 }
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
 let sheetBlob = null;
@@ -12524,7 +12530,7 @@ async function saveStillPack(id) {
   const zip = await whileLocked(async () => { /* (nothing can change the scene or the project meanwhile) */
     try {
       const f = id == null ? null : pics()[picIndex(id)], images = stillUpload(id), prompt = stillBoxText(), blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
-      return blob ? zipStore([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]) : null;
+      return blob ? zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]) || undefined : null;
     } catch (e) { console.error(e); return null; }
   }, { ...(pic ? { pics: [pic] } : {}), again: () => saveStillPack(id) });
   if (zip === undefined) return false;
@@ -12589,13 +12595,14 @@ async function buildPictureZip() {
     try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; if (r && prompt != null) data = new Uint8Array(await r.blob.arrayBuffer()); } catch (e) { console.error(e); }
     if (!data) { skipped.push(i + 1); continue; } /* named in the red message at the end */
     files.push({ name: 'picture-' + picNo(i) + '.png', data });
+    if (!zipFits(files)) return zipOr(files); /* now, not once every picture is in memory */
     /* the photos its prompt names: once each in the zip, and which number each is in this picture's prompt */
-    const im = stillImages, names = im.map(x => { let e = photos.get(x.id); if (!e) { let nm = fileSafe(x.name) || 'photo'; for (let k = 2, nm0 = nm; [...photos.values()].some(y => y.toLowerCase() === (nm + '.jpg').toLowerCase()); k++) nm = nm0 + ' ' + k; /* (Windows: Man.jpg and man.jpg are one file) */ e = nm + '.jpg'; photos.set(x.id, e); files.push({ name: e, data: lookFiles([x])[0].data }); } return `Image ${x.n}: ${e}`; });
+    const im = stillImages, names = im.map(x => { let e = photos.get(x.id); if (!e) { let nm = fileSafe(x.name).slice(0, 60).trim() || 'photo'; for (let k = 2, nm0 = nm; [...photos.values()].some(y => y.toLowerCase() === (nm + '.jpg').toLowerCase()); k++) nm = nm0 + ' ' + k; /* (Windows: Man.jpg and man.jpg are one file) */ e = nm + '.jpg'; photos.set(x.id, e); files.push({ name: e, data: lookFiles([x])[0].data }); } return `Image ${x.n}: ${e}`; });
     texts.push(`Picture ${i + 1}\n${prompt}\n` + (names.length ? `Upload: Image 1: picture-${picNo(i)}.png, ${names.join(', ')}\n` : ''));
   }
   if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
   files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
-  return { blob: zipStore(files), skipped };
+  const blob = zipOr(files); return blob && { blob, skipped };
 }
 /* the contact sheet: every picture in its own shape, fitted in a cell, with its number and shot size */
 async function makeStillSheet() {
@@ -17527,7 +17534,7 @@ async function boot() {
       for (const id of ids) { const v = views.get(id); if (!v || !v.group.visible) continue; v.group.updateMatrixWorld(true); const h = rc.intersectObject(v.group, true).find(x => x.object.isMesh && !x.object.userData.seeThrough); if (h && (!best || h.distance < best.distance)) best = { id, distance: h.distance, point: h.point.toArray() }; }
       return best;
     },
-    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPatience: ms => { exPatience = ms; }, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
+    setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPatience: ms => { exPatience = ms; }, zipFits, zipLimit: n => { zipMax = n; }, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
     get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
