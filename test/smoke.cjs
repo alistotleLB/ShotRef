@@ -25988,6 +25988,125 @@ check('camera path faults: a number typed in the row goes to its own stop when a
 /* ======================= audit of 27 Dec 2026: files ======================= */
 /* end of audit: files */
 /* ======================= audit of 27 Dec 2026: recent ======================= */
+/* IndexedDB as it fails for real: the request is accepted and fails later (the add of a key that is taken). which(store, key, value) picks the puts that fail */
+const failPuts = (p, which) => p.evaluate(w => {
+  const f = eval('(' + w + ')'), P = IDBObjectStore.prototype; window.__put = window.__put || P.put; window.__failed = 0;
+  P.put = function (v, k) { if (!f(this.name, k, v)) return window.__put.apply(this, arguments); window.__failed++; return this.name === 'projects' ? P.add.call(this, { ...v, id: 'old5' }) : P.add.call(this, 1, '#autosave'); };
+}, which.toString());
+const putsWork = p => p.evaluate(() => { IDBObjectStore.prototype.put = window.__put; });
+const seedRows = (p, n = 6) => p.evaluate(n => new Promise(res => { const rq = indexedDB.open('shotref'); rq.onsuccess = () => { const tx = rq.result.transaction('projects', 'readwrite'), st = tx.objectStore('projects'); for (let i = 0; i < n; i++) st.put({ id: 'old' + i, name: 'Old ' + i, updated: 1000 + i, thumb: '', data: '{"n":' + i + '}' }); tx.oncomplete = () => { rq.result.close(); res(); }; }; }), n);
+const rowsOf = async p => Object.fromEntries((await idbRows(p)).rows.map(r => [r.id, r]));
+const rowCount = r => JSON.parse(r.data).state.objects.length;
+const setPhoto = async (p, fixtures) => { const was = await p.evaluate(() => (window.__shotref.state.plate || {}).asset); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(w => { const x = window.__shotref.state.plate; return x && x.asset && x.asset !== w; }, was); return p.evaluate(() => window.__shotref.state.plate.asset); };
+check('audit A6: a write that fails halfway changes nothing: the Recent list keeps its older projects, the autosave its scene and photo', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); const P = await setPhoto(p, fixtures); await settle(p, 1200); ok((await idbKeys(p)).includes(P), 'set-up: the photo is not stored');
+  await seedRows(p); const seeds = async () => Object.keys(await rowsOf(p)).sort().join();
+  /* no room for the row (the first put says so at once), and the second try fails too, after the older half was deleted */
+  await failPuts(p, s => s === 'projects'); await p.evaluate(() => { const later = IDBObjectStore.prototype.put; let first = true; IDBObjectStore.prototype.put = function () { if (this.name === 'projects' && first) { first = false; throw new DOMException('full', 'QuotaExceededError'); } return later.apply(this, arguments); }; });
+  await dirtyEdit(p); ok(await recentNow(p) === false && await p.evaluate(() => window.__failed) === 1, 'set-up: the write did not fail'); await settle(p, 300);
+  ok(await seeds() === 'old0,old1,old2,old3,old4,old5', 'older projects lost: ' + await seeds()); await putsWork(p); await settle(p, 800);
+  /* another photo takes its place, and that one can't be stored */
+  await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); const Q = await setPhoto(p, fixtures); await settle(p, 1200);
+  const got = await p.evaluate(() => new Promise(res => { const rq = indexedDB.open('shotref'); rq.onsuccess = () => { const st = rq.result.transaction('assets').objectStore('assets'), a = st.get('#autosave'), k = st.getAllKeys(); k.onsuccess = () => { rq.result.close(); res({ text: a.result.text, keys: k.result.map(String) }); }; }; }));
+  ok(await p.evaluate(() => window.__failed) >= 1 && got.keys.includes(P) && !got.keys.includes(Q) && got.text.includes(P) && !got.text.includes(Q), 'the stored scene lost its photo: ' + JSON.stringify(got.keys));
+  ok(await p.evaluate(q => window.__shotref.autosaveKept() === 'partial' && localStorage.getItem('shotref.autosave').includes(q), Q), 'the new scene is not kept without its photo: ' + await p.evaluate(() => window.__shotref.autosaveKept()));
+  await putsWork(p); await dirtyEdit(p); await settle(p, 1200); const keys = await idbKeys(p); ok(keys.includes(Q) && !keys.includes(P) && await p.evaluate(() => window.__shotref.autosaveKept()) === 'ok', 'with room again: ' + keys);
+  ok(await recentNow(p) === true, 'the list takes a project again'); noPageErrors(p);
+});
+check('audit A6: a scene too big for localStorage whose new photo can\'t be stored is still kept, and a file the browser can\'t remember never costs the scene', async ({ freshContext, fixtures }) => {
+  const { p } = await fsPage(freshContext); await p.evaluate(() => { const S = window.__shotref, pad = 'x'.repeat(100000); S.state.frames = Array.from({ length: 70 }, (_, i) => ({ id: 'pic' + i, t: 0, snap: JSON.stringify({ objects: S.state.objects, pad: pad + i }) })); S.changed(true); }); await settle(p, 1500);
+  await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); await setPhoto(p, fixtures); await p.evaluate(() => { window.__shotref.addObject('box').name = 'سيارة 🚗 é'; window.__shotref.changed(true); }); await settle(p, 1800);
+  ok(await p.evaluate(async () => { const r = await window.__shotref.readAutosave(); return r.raw.includes('سيارة 🚗 é') && window.__shotref.autosaveKept() === 'partial'; }), 'the newest scene is not kept: ' + await p.evaluate(() => window.__shotref.autosaveKept()));
+  await putsWork(p); await p.evaluate(() => { window.__fs.next = 'A.shotref'; }); await failPuts(p, (s, k) => s === 'assets' && String(k).startsWith('#') && String(k).includes('file')); await fsSave(p); await settle(p, 1500);
+  ok(await p.evaluate(async () => window.__failed > 0 && window.__shotref.autosaveKept() === 'ok' && JSON.parse((await window.__shotref.readAutosave()).raw).dirty === false), 'the scene was lost with its file: ' + await p.evaluate(() => window.__failed + ' ' + window.__shotref.autosaveKept())); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A3: undo back into the project before writes that project\'s own Recent entry, and redo the other\'s again', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { delete window.__shotref.state.meta; }); await dirtyEdit(p); const nA = await nObj(p); ok(await recentNow(p), 'A'); const a = Object.keys(await rowsOf(p))[0];
+  await loadEmptyStarter(p); await p.evaluate(() => { delete window.__shotref.state.meta; }); await dirtyEdit(p); ok(await recentNow(p), 'B'); let r = await rowsOf(p); const b = Object.keys(r).find(k => k !== a); ok(b && rowCount(r[a]) === nA && rowCount(r[b]) === 1, 'set-up: ' + Object.keys(r));
+  for (let i = 0; i < 5 && await nObj(p) !== nA; i++) await p.evaluate(() => window.__shotref.undo()); ok(await nObj(p) === nA && await recentNow(p), 'back in A');
+  r = await rowsOf(p); ok(Object.keys(r).length === 2 && rowCount(r[a]) === nA && rowCount(r[b]) === 1, 'after undo: ' + Object.entries(r).map(([k, v]) => [k === a ? 'A' : k === b ? 'B' : k, rowCount(v)]));
+  await p.evaluate(() => { window.__shotref.redo(); window.__shotref.redo(); }); await dirtyEdit(p); ok(await nObj(p) === 2 && await recentNow(p), 'in B again'); r = await rowsOf(p);
+  ok(Object.keys(r).length === 2 && rowCount(r[a]) === nA && rowCount(r[b]) === 2, 'after redo: ' + Object.values(r).map(rowCount)); noErrors(p);
+});
+const openCard = async (p, id) => { await fileCmd(p, 'open'); await settle(p, 200); /* (a click right after a menu closed opens nothing) */ await p.click('#recentGrid .rcard[data-id="' + id + '"]'); await settle(p, 500); if (await p.isVisible('#mConfirm')) await p.click('#cfOk'); await settle(p, 500); };
+check('audit A4: an unnamed scene opened from Recent goes on in its own entry, also after the page reloads and once it gets a name', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { delete window.__shotref.state.meta; }); await dirtyEdit(p); ok(await recentNow(p), 'set-up'); const [id] = Object.keys(await rowsOf(p)), n = await nObj(p);
+  await p.evaluate(() => window.__shotref.newProject()); await settle(p, 500); await openCard(p, id); ok(await nObj(p) === n, 'set-up: it did not open'); await dirtyEdit(p); await recentNow(p); let r = await rowsOf(p); const more = Object.keys(r).length;
+  ok(rowCount(r[id]) === n + 1 && !Object.entries(r).some(([k, v]) => k !== id && rowCount(v) >= n), 'a second entry: ' + Object.entries(r).map(([k, v]) => [k === id, rowCount(v)]));
+  await settle(p, 1000); await reloaded(p); await dirtyEdit(p); await recentNow(p); r = await rowsOf(p); ok(Object.keys(r).length === more && rowCount(r[id]) === n + 2, 'after a reload: ' + Object.entries(r).map(([k, v]) => [k === id, rowCount(v)]));
+  await renameProject(p, 'مقهى ☕'); await recentNow(p); r = await rowsOf(p); ok(Object.keys(r).length === more && r[id].name === 'مقهى ☕', 'named: ' + Object.values(r).map(x => x.name)); noErrors(p);
+});
+check('audit A4: the copies two tabs keep of one project stay two when they are opened again, also in each other\'s tab', async ({ open }) => {
+  const a = await open(); await settle(a, 300); await a.evaluate(() => { const S = window.__shotref; S.state.meta = { id: 'proj1', name: 'Two tabs' }; S.addObject('box'); S.changed(true); }); await settle(a, 1000);
+  const b = await open(); await b.waitForFunction(() => /another tab/i.test(document.querySelector('#toast').textContent)); const n = await nObj(a), own = await b.evaluate(() => window.__shotref.recentId()); ok(own !== 'proj1', 'set-up');
+  ok(await recentNow(a), 'a'); await dirtyEdit(b); ok(await recentNow(b), 'b');
+  await b.evaluate(() => window.__shotref.newProject()); await settle(b, 500); await openCard(b, own); ok(await nObj(b) === n + 1, 'set-up: the card did not open'); await dirtyEdit(b); await recentNow(b); let r = await rowsOf(b);
+  ok(rowCount(r.proj1) === n && rowCount(r[own]) === n + 2, 'tab b wrote over the other: ' + rowCount(r.proj1) + ' ' + rowCount(r[own]));
+  await settle(b, 900); await reloaded(b); await dirtyEdit(b); await recentNow(b); r = await rowsOf(b); ok(rowCount(r.proj1) === n && Object.values(r).some(x => rowCount(x) === n + 3), 'after a reload: ' + Object.values(r).map(rowCount));
+  /* the project tab a has open, opened from the list in tab b: two people's work, two entries */
+  const m = Object.keys(r).length; await openCard(b, 'proj1'); await dirtyEdit(b); await dirtyEdit(b); await recentNow(b); r = await rowsOf(b); ok(rowCount(r.proj1) === n && Object.keys(r).length === m + 1, 'the entry open in tab a: ' + rowCount(r.proj1) + ' of ' + Object.keys(r).length); noErrors(a); noErrors(b);
+});
+check('audit A4: Save as and a copied file each get their own Recent entry, and opening a file again goes on in its entry (web files)', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await renameProject(p, 'Caffè 🎬'); await dirtyEdit(p); const n = await nObj(p), save = async (f, as) => { await p.evaluate(x => { window.__fs.next = x; }, f); ok((await fsSave(p, as)).ok, 'save ' + f); await settle(p, 700); };
+  const files = async () => Object.values(await rowsOf(p)).map(r => r.file.name + ':' + rowCount(r)).sort().join(), openIt = async f => { await p.evaluate(x => { window.__fs.next = x; }, f); await fileCmd(p, 'open'); await p.click('#recFile'); await settle(p, 900); if (await p.isVisible('#mConfirm')) await p.click('#cfOk'); await settle(p, 1800); };
+  await save('A é.shotref'); await dirtyEdit(p); await save('B.shotref', true); ok(await files() === `A é.shotref:${n},B.shotref:${n + 1}`, 'Save as: ' + await files());
+  await dirtyEdit(p); await save('B.shotref'); await dirtyEdit(p); await save('B.shotref', true); ok(await files() === `A é.shotref:${n},B.shotref:${n + 3}`, 'Save, and Save as over the same file: ' + await files());
+  await openIt('A é.shotref'); await dirtyEdit(p); await recentNow(p); ok(await files() === `A é.shotref:${n + 1},B.shotref:${n + 3}`, 'A opened again: ' + await files()); await save('A é.shotref');
+  await p.evaluate(async () => { await window.__fs.write('C.shotref', await window.__fs.read('B.shotref')); }); await openIt('C.shotref'); ok(await files() === `A é.shotref:${n + 1},B.shotref:${n + 3},C.shotref:${n + 3}`, 'a copied file: ' + await files());
+  await openIt('B.shotref'); await openIt('C.shotref'); ok(await files() === `A é.shotref:${n + 1},B.shotref:${n + 3},C.shotref:${n + 3}`, 'opened in turns: ' + await files()); noErrors(p);
+}, { timeout: 90000 });
+check('audit A4: one file open in two tabs keeps an entry for each tab\'s work', async ({ freshContext }) => {
+  const { p: a, fc } = await fsPage(freshContext); await renameProject(a, 'Pier'); await dirtyEdit(a); await a.evaluate(() => { window.__fs.next = 'Pier.shotref'; }); await fsSave(a); await dirtyEdit(a); ok(await recentNow(a), 'set-up'); const n = await nObj(a);
+  const b = await fc.open(); await settle(b, 800); await b.evaluate(() => { window.__fs.next = 'Pier.shotref'; }); await fileCmd(b, 'open'); await b.click('#recFile'); await settle(b, 900); if (await b.isVisible('#mConfirm')) await b.click('#cfOk'); await settle(b, 1800); await recentNow(b);
+  const r = Object.values(await rowsOf(b)).map(rowCount).sort().join(); ok(r === [n - 1, n].join(), 'entries: ' + r + ', want ' + [n - 1, n]); noErrors(a); noErrors(b);
+});
+check('audit A4: on the desktop each file has its own Recent entry (Save as, a copied file, an unnamed scene\'s file), a renamed or moved one keeps it', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await settle(p, 1800); await p.evaluate(() => { delete window.__shotref.state.meta; }); await dirtyEdit(p); const n = await nObj(p);
+  const files = async () => Object.values(await rowsOf(p)).map(r => (r.file ? r.file.name : '-') + ':' + rowCount(r)).sort().join(), openIt = async f => { await p.evaluate(f => { const d = window.__dsk, t = d.files['C:/shots/' + f]; d.openCb({ name: f, path: 'C:/shots/' + f, text: t, mtime: 1 }); }, f); await settle(p, 2300); };
+  const as = async (f, to) => { await p.evaluate(([f, to]) => { const s = window.shotrefDesktop; s.__save = s.__save || s.saveProject; s.saveProject = (t, o) => s.__save(t, to ? { ...o, name: f } : o); }, [f, to]); ok((await p.evaluate(x => window.__shotref.saveProject(x), to)).ok, 'save ' + f); await settle(p, 700); };
+  await as('مشهد.shotref', true); await openIt('مشهد.shotref'); await openIt('مشهد.shotref'); ok(await files() === 'مشهد.shotref:' + n, 'the file of an unnamed scene opened twice: ' + await files());
+  await dirtyEdit(p); await as('B.shotref', true); ok(await files() === `B.shotref:${n + 1},مشهد.shotref:${n}`, 'Save as: ' + await files());
+  await openIt('مشهد.shotref'); await dirtyEdit(p); await as('', false); await openIt('B.shotref'); ok(await files() === `B.shotref:${n + 1},مشهد.shotref:${n + 1}`, 'opened in turns: ' + await files());
+  await renameProject(p, 'Bee'); await settle(p, 900); await openIt('مشهد.shotref'); await openIt('Bee.shotref'); ok(await files() === `Bee.shotref:${n + 1},مشهد.shotref:${n + 1}`, 'renamed: ' + await files());
+  await p.evaluate(() => { const f = window.__dsk.files; f['C:/shots/Copy.shotref'] = f['C:/shots/Bee.shotref']; }); await openIt('Copy.shotref'); ok(await files() === `Bee.shotref:${n + 1},Copy.shotref:${n + 1},مشهد.shotref:${n + 1}`, 'a copied file: ' + await files());
+  await p.evaluate(() => { const f = window.__dsk.files; f['C:/shots/Moved.shotref'] = f['C:/shots/Copy.shotref']; delete f['C:/shots/Copy.shotref']; }); await openIt('Moved.shotref'); const m = await files(); ok(/Moved/.test(m) && /Bee/.test(m), 'moved: ' + m); noErrors(p);
+}, { timeout: 90000 });
+check('audit A5: a new take and changes to the picture strip alone reach Recent projects, a look at a picture doesn\'t', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await renameProject(p, 'Alpha'); await dirtyEdit(p); ok(await recentNow(p), 'set-up'); const id = await p.evaluate(() => window.__shotref.recentId()), row = async () => JSON.parse((await rowsOf(p))[id].data).state;
+  const w = () => p.evaluate(() => window.__shotref.recentStats.writes), step = async (fn, what) => { const was = await w(); await p.evaluate(fn); await p.evaluate(() => window.__shotref.recentFlush()); await settle(p, 500); ok(await w() === was + 1, what + ': not written'); return row(); };
+  let r = await step(() => window.__shotref.newTake(true), 'New take'); ok(r.takes.length === 2, 'takes: ' + r.takes.length); const other = r.takes.find(t => t.id !== r.takeId).id; r = await step('window.__shotref.switchTake("' + other + '")', 'another take'); ok(r.takeId === other, 'the take on screen');
+  r = await step(() => window.__shotref.still.take(), 'a picture'); ok(r.frames.length === 1, 'pictures: ' + r.frames.length); await p.evaluate(() => { const S = window.__shotref; S.setT(1); S.still.take(); }); 
+  await loadEmptyStarter(p); await settle(p, 800); r = await row(); ok(r.takes.length === 2 && r.frames.length === 2, 'opening something else straight after a picture lost it: ' + r.frames.length); const n = await w();
+  await p.evaluate(() => window.__shotref.recentFlush()); await settle(p, 300); ok(await w() === n, 'an untouched project was written'); noErrors(p);
+});
+/* a page that goes while a photo or model is not stored yet: IndexedDB is stuck (hold), and what the closing page itself asks for is refused (dead) */
+const leaveNow = async (p, dead) => { p.on('dialog', d => d.accept().catch(() => {})); await p.evaluate(dead => { const S = window.__shotref; if (dead) { const o = IDBDatabase.prototype.transaction; IDBDatabase.prototype.transaction = function (s, m) { if (m === 'readwrite') throw new DOMException('closing', 'InvalidStateError'); return o.apply(this, arguments); }; } }, dead); await reloaded(p); };
+const missingNow = p => p.evaluate(() => { const S = window.__shotref, st = S.state, ids = [st.plate && st.plate.asset, ...st.objects.map(o => o.asset)].filter(Boolean); return { ids, gone: ids.filter(i => !S.assets[i] || !S.assets[i].b64), n: st.objects.length, toast: document.querySelector('#toast').textContent }; });
+const bigModel = p => p.evaluate(() => { const S = window.__shotref; let b = ''; const c = new Uint8Array(3e6); for (let i = 0; i < c.length; i++) c[i] = (i * 2654435761) >>> 24; for (let i = 0; i < c.length; i += 30000) b += String.fromCharCode(...c.subarray(i, i + 30000)); const one = btoa(b); S.assets.big = { kind: 'image', name: 'big.png', mime: 'image/png', aspect: 1, b64: one + one }; const o = S.addObject('box'); o.type = 'image'; o.asset = 'big'; S.changed(true); return S.state.objects.length; });
+check('audit A7: leaving asks first while a new photo is not stored yet, and a small one comes back after an immediate reload', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); ok(!(await p.evaluate(() => window.__shotref.leaveUnsafe())), 'set-up: stored work asks');
+  await p.evaluate(() => window.__shotref.idbHold(60000)); const P = await setPhoto(p, fixtures); ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'leaving with a photo that is not stored does not ask'); await settle(p, 700); ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'nor while its write waits');
+  await leaveNow(p, true); let r = await missingNow(p); ok(r.ids.includes(P) && !r.gone.length, 'after the reload: ' + JSON.stringify(r)); await settle(p, 800); ok((await idbKeys(p)).includes(P) && !(await p.evaluate(() => window.__shotref.leaveUnsafe())), 'the photo that travelled is not stored afterwards');
+  await reloaded(p); r = await missingNow(p); ok(r.ids.includes(P) && !r.gone.length, 'after another reload: ' + JSON.stringify(r)); noPageErrors(p);
+});
+check('audit A7: a model too big to travel is written as the page closes; when even that fails, the last whole scene comes back, never one without its files', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); const n = await nObj(p); await p.evaluate(() => window.__shotref.idbHold(60000)); await bigModel(p); await settle(p, 100); ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'leaving does not ask');
+  await leaveNow(p, true); let r = await missingNow(p); ok(!r.gone.length && r.n === n && !/couldn't be restored/.test(r.toast), 'nothing could be written: ' + JSON.stringify(r));
+  await p.evaluate(() => window.__shotref.idbHold(60000)); await bigModel(p); await leaveNow(p, false); r = await missingNow(p); ok(!r.gone.length && r.n === n + 1, 'the closing page\'s own write: ' + JSON.stringify(r)); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A7: storage that was full for a while: the newest scene comes back without the photo rather than an old one', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); await bigModel(p); await settle(p, 1000); await dirtyEdit(p); await settle(p, 1000); const n = await nObj(p); await dirtyEdit(p);
+  await leaveNow(p, true); const r = await missingNow(p); ok(r.n === n + 1, 'the newest work is gone: ' + JSON.stringify(r)); noPageErrors(p);
+});
+check('audit A19: Don\'t save while the Recent list is full: the second try writes nothing and drops nothing, whenever the answer comes', async ({ freshContext }) => {
+  for (const when of ['before', 'during']) {
+    const p = await desktopPage(freshContext); await settle(p, 300); await seedRows(p); await dirtyEdit(p); await p.evaluate(() => { window.__shotref.openDemo(); }); await p.waitForSelector('#mConfirm:not(.hidden)'); const id = await p.evaluate(() => window.__shotref.recentId());
+    const r = await p.evaluate(async when => { const P = IDBObjectStore.prototype, put = P.put, X = IDBIndex.prototype, cur = X.openKeyCursor, no = () => document.querySelector('#cfAlt').click(); let full = true;
+      P.put = function () { if (this.name !== 'projects' || !full) return put.apply(this, arguments); full = false; if (when === 'before') no(); else X.openKeyCursor = function () { X.openKeyCursor = cur; no(); return cur.apply(this, arguments); }; throw new DOMException('full', 'QuotaExceededError'); };
+      const ok = await window.__shotref.saveRecentNow(); P.put = put; X.openKeyCursor = cur; return { ok, full, open: !document.querySelector('#mConfirm').classList.contains('hidden') }; }, when);
+    await settle(p, 900); const rows = Object.keys(await rowsOf(p)); ok(r.ok === false && !r.full && !r.open, 'set-up: ' + JSON.stringify(r)); ok(!rows.includes(id) && [0, 1, 2, 3, 4, 5].every(i => rows.includes('old' + i)), when + ': ' + rows);
+  }
+});
 /* end of audit: recent */
 /* ======================= audit of 27 Dec 2026: export ======================= */
 /* end of audit: export */
