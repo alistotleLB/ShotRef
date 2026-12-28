@@ -2358,10 +2358,13 @@ function uvPx(tex, u, v, W, H) {
   const p = new THREE.Vector2(u, v); if (tex.matrixAutoUpdate) tex.updateMatrix(); p.applyMatrix3(tex.matrix);
   return [p.x * W, (tex.flipY ? 1 - p.y : p.y) * H];
 }
-/* full: however long it takes (an item with saved colours keeps them, as before there was a limit) */
-function paintInfo(src, full = false) {
-  let info = paintCache.get(src); if (info && !(full && info.limited)) return info;
-  info = { parts: [], tex: new Map(), total: 0, shape: false, detailed: false };
+const paintNm = mat => String(mat.name || '').slice(0, 60); /* a material's name as the part keys carry it */
+/* paint: an item's saved colours. The painted images they name are worked out however long it takes (they keep their colours, as before there was a
+   limit); any other keeps the limit: one plain colour held the app for seconds over an image nobody had recoloured (audit I3) */
+function paintInfo(src, paint = null) {
+  const was = paintCache.get(src), whole = new Set(Object.keys(paint || {}).filter(k => k[0] === 't').map(k => k.slice(2, -8)));
+  if (was && ![...was.done].some(([mat, d]) => d.an.limited && whole.has(paintNm(mat)))) return was;
+  const info = { parts: [], tex: new Map(), total: 0, shape: false, detailed: false, done: new Map() }; /* done: material -> { img, an, W, H }, what is known of its image (kept when another one is worked out in full) */
   src.updateMatrixWorld(true);
   const area = new Map(), texTris = new Map(), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
   src.traverse(m => {
@@ -2385,24 +2388,28 @@ function paintInfo(src, full = false) {
   });
   const byKey = new Map(), add = p => { const q = byKey.get(p.key); if (q) { q.weight += p.weight; for (const mt of p.mats) if (!q.mats.includes(mt)) q.mats.push(mt); } else { byKey.set(p.key, p); info.parts.push(p); } };
   for (const [mat, w] of area) {
-    const list = texTris.get(mat), nm = String(mat.name || '').slice(0, 60);
+    const list = texTris.get(mat), nm = paintNm(mat);
     if (!list) { add({ key: 'm:' + nm + ':#' + mat.color.getHexString(), kind: 'm', mats: [mat], name: partName(mat.name), hex: '#' + mat.color.getHexString(), weight: w }); continue; }
     try {
-      const im = mat.map.image, iw = im.width || im.videoWidth, ih = im.height || im.videoHeight, k = Math.min(1, PAINT_SIZE / Math.max(iw, ih));
-      const W = Math.max(1, Math.round(iw * k)), H = Math.max(1, Math.round(ih * k));
-      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-      const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0, W, H);
-      const img = cx.getImageData(0, 0, W, H), tris = new Float64Array(list.length);
-      for (let i = 0; i < list.length; i += 7) {
-        const us = [list[i], list[i + 2], list[i + 4]], vs = [list[i + 1], list[i + 3], list[i + 5]];
-        const su = mat.map.wrapS === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...us)), sv = mat.map.wrapT === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...vs)); /* a face across the image's edge keeps its shape */
-        for (let q = 0; q < 3; q++) { const [x, y] = uvPx(mat.map, us[q] - su, vs[q] - sv, W, H); tris[i + q * 2] = x; tris[i + q * 2 + 1] = y; }
-        tris[i + 6] = list[i + 6];
+      let d = was && was.done.get(mat); if (d && d.an.limited && whole.has(nm)) d = null;
+      if (!d) {
+        const im = mat.map.image, iw = im.width || im.videoWidth, ih = im.height || im.videoHeight, k = Math.min(1, PAINT_SIZE / Math.max(iw, ih));
+        const W = Math.max(1, Math.round(iw * k)), H = Math.max(1, Math.round(ih * k));
+        const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+        const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0, W, H);
+        const img = cx.getImageData(0, 0, W, H), tris = new Float64Array(list.length);
+        for (let i = 0; i < list.length; i += 7) {
+          const us = [list[i], list[i + 2], list[i + 4]], vs = [list[i + 1], list[i + 3], list[i + 5]];
+          const su = mat.map.wrapS === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...us)), sv = mat.map.wrapT === THREE.ClampToEdgeWrapping ? 0 : Math.floor(Math.min(...vs)); /* a face across the image's edge keeps its shape */
+          for (let q = 0; q < 3; q++) { const [x, y] = uvPx(mat.map, us[q] - su, vs[q] - sv, W, H); tris[i + q * 2] = x; tris[i + q * 2 + 1] = y; }
+          tris[i + 6] = list[i + 6];
+        }
+        const an = analyzeTexture(img, tris, whole.has(nm) ? Infinity : undefined);
+        d = an.detailed ? { an: { detailed: true, limited: an.limited } } : { img, an, W, H };
       }
-      const an = analyzeTexture(img, tris, full ? Infinity : undefined);
-      if (an.limited) info.limited = true;
+      info.done.set(mat, d); const an = d.an;
       if (an.detailed) { info.detailed = true; continue; }
-      info.tex.set(mat, { img, an, W, H });
+      info.tex.set(mat, d);
       an.parts.forEach((p, k2) => add({ key: 't:' + nm + ':' + p.hex, kind: 't', mats: [mat], k: k2, name: null, hex: p.hex, weight: p.weight }));
     } catch (e) { console.error('ShotRef: could not read a model image for its colours', e); info.detailed = true; }
   }
@@ -2429,7 +2436,7 @@ function applyPaint(v, o) {
   if (v.paintSig === sig) return;
   v.paintSig = sig; wx.caps.drop(v);
   if (!paint && !hi && !(v.paintOwn && v.paintOwn.size)) return; /* its own colours: nothing to work out (a detailed model's parts take a while) */
-  const info = paintInfo(src, !!paint), want = new Map(); /* part -> colour */
+  const info = paintInfo(src, paint), want = new Map(); /* part -> colour */
   if (paint) for (const [k, hex] of Object.entries(paint)) { const p = paintPart(info, k); if (p) want.set(p, hex); }
   if (hi) { const p = info.parts.find(q => q.key === hi); if (p) want.set(p, HI_COLOUR); }
   const own = v.paintOwn || (v.paintOwn = new Map()); /* source material -> { mat, tex, cv, cx, out } this view owns */
@@ -6785,7 +6792,7 @@ function paintSection(o) {
   if (paintLocked(o)) return box(line('Locked: its licence allows no changes.'));
   if (!src) return box(line(modelFailed.has(o.asset) ? 'This model could not be read, so its colours can\u2019t be changed.' : 'Its colours can be changed once the model has loaded.'));
   if (!paintCache.has(src)) {
-    setTimeout(() => { try { paintInfo(src); } catch (e) { console.error('ShotRef: could not find the model\u2019s parts', e); paintCache.set(src, { parts: [], tex: new Map(), total: 0, shape: false, detailed: true }); } propsDirty = true; requestRender(); }, 30);
+    setTimeout(() => { try { paintInfo(src); } catch (e) { console.error('ShotRef: could not find the model\u2019s parts', e); paintCache.set(src, { parts: [], tex: new Map(), total: 0, shape: false, detailed: true, done: new Map() }); } propsDirty = true; requestRender(); }, 30);
     return box(line('Finding its parts\u2026'));
   }
   const info = paintCache.get(src);

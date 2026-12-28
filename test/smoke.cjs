@@ -26589,4 +26589,27 @@ check('audit I1: a vehicle\'s wheels turn with the whole distance, late in a lon
   });
   ok(r.R > 0.2 && r.R < 0.6 && r.worst < 1e-7 && r.n > 35, 'the same distance as counted from the first key: ' + JSON.stringify(r)); ok(r.work < 100, 'a pose late in the shot looks at the path a few times, not thousands: ' + r.work); noErrors(p);
 });
+/* a model of two materials: "Paint", one plain red, and "Skin", a grey painted image under 70 faces piled over all of it: too much work for the limit, one part when worked out in full */
+const pileGlb = () => {
+  const zlib = require('zlib'), crc = b => { let r = ~0; for (const x of b) { let c = (r ^ x) & 255; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; r = (r >>> 8) ^ c; } return ~r >>> 0; }, be = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; }, le = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const chunk = (t, d) => { const x = Buffer.concat([Buffer.from(t), d]); return Buffer.concat([be(d.length), x, be(crc(x))]); }, W = 1024, raw = Buffer.alloc((W * 3 + 1) * W, 120); for (let y = 0; y < W; y++) raw[y * (W * 3 + 1)] = 0;
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', Buffer.concat([be(W), be(W), Buffer.from([8, 2, 0, 0, 0])])), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  const f32 = a => { const b = Buffer.alloc(a.length * 4); a.forEach((v, i) => b.writeFloatLE(v, i * 4)); return b; }, tri = (x, z) => [x, 0, z, x + 1, 0, z, x, 1, z], P = [], U = []; for (let i = 0; i < 70; i++) { P.push(...tri(2, i / 100)); U.push(0, 0, 1, 0, 0, 1); }
+  const parts = [f32(tri(0, 0)), f32(P), f32(U), Buffer.concat([png, Buffer.alloc((4 - png.length % 4) % 4)])]; let at = 0; const views = parts.map(b => { const v = { buffer: 0, byteOffset: at, byteLength: b.length }; at += b.length; return v; }); views[3].byteLength = png.length; const bin = Buffer.concat(parts);
+  let js = Buffer.from(JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }, { attributes: { POSITION: 1, TEXCOORD_0: 2 }, material: 1 }] }],
+    materials: [{ name: 'Paint', pbrMetallicRoughness: { baseColorFactor: [0.6, 0.02, 0.02, 1] } }, { name: 'Skin', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }], textures: [{ source: 0 }], images: [{ bufferView: 3, mimeType: 'image/png' }], bufferViews: views, buffers: [{ byteLength: bin.length }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }, { bufferView: 1, componentType: 5126, count: 210, type: 'VEC3', min: [2, 0, 0], max: [3, 1, 0.69] }, { bufferView: 2, componentType: 5126, count: 210, type: 'VEC2' }] }));
+  js = Buffer.concat([js, Buffer.alloc((4 - js.length % 4) % 4, 32)]); return Buffer.concat([Buffer.from('glTF'), le(2), le(28 + js.length + bin.length), le(js.length), le(0x4E4F534A), js, le(bin.length), le(0x004E4942), bin]).toString('base64');
+};
+check('audit I3: a plain colour on a model leaves its detailed image alone, and an image with a saved colour is still worked out in full, so it keeps it', async ({ open }) => {
+  const p = await open(), r = await p.evaluate(async b64 => {
+    const S = window.__shotref; S.assets.pile = { kind: 'model', name: 'p.glb', b64, mime: 'model/gltf-binary' }; const a = S.addObject('model', { asset: 'pile' }), b = S.addObject('model', { asset: 'pile' }); S.select(null);
+    for (let i = 0; i < 100 && !S.modelParsed('pile'); i++) await new Promise(r => setTimeout(r, 50)); await new Promise(r => setTimeout(r, 200));
+    const keys = () => S.paint.parts(a.id).map(q => q.key), put = (o, c) => { o.opts.paint = c; S.changed(true, true); S.syncScene(); }, red = keys()[0], out = { first: keys() };
+    put(a, { [red]: '#2050c0' }); out.plain = keys(); out.drawn = S.paint.view(a.id); put(b, { 't:Skin:#787878': '#20c050' }); out.full = keys(); const skin = out.full.find(k => k[0] === 't'); out.skin = skin && [S.paint.px(b.id, skin), S.paint.px(a.id, skin)];
+    put(a, { [red]: '#c0c020' }); out.stays = keys(); out.both = [S.paint.view(a.id), S.paint.view(b.id)]; return out;
+  }, pileGlb());
+  ok(r.first.length === 1 && /^m:Paint/.test(r.first[0]) && r.plain.join() === r.first.join(), 'a plain colour asks nothing of the image: ' + JSON.stringify(r)); ok(r.drawn[0].hex === '#2050c0' && !r.drawn[0].own && r.drawn[1].own, 'and is drawn: ' + JSON.stringify(r.drawn));
+  ok(r.full.length === 2 && r.skin && rgbOf(r.skin[0])[1] > rgbOf(r.skin[0])[0] + 60 && r.skin[1] === '#787878', 'the image\'s own saved colour is found and drawn, on its item only: ' + JSON.stringify(r)); ok(r.stays.join() === r.full.join() && r.both[0][0].hex === '#c0c020' && r.both[1][1].painted && !r.both[0][1].painted, 'both stay: ' + JSON.stringify(r)); noErrors(p);
+});
 /* end of audit: speed */
