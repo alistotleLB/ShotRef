@@ -19,8 +19,8 @@
  *
  *   guide()          ShotRef's working guide (the assistant's instructions, the catalogue, and what differs here). It goes out with
  *                    look_at_scene unless the app says it has it (have_guide): the app may cut a long server instruction, never a tool
- *                    answer, and a tool can't know which chat it is in. A turn that starts with another tool is refused when no
- *                    look_at_scene was answered in the last `fresh` ms.
+ *                    answer, and a tool can't know which chat it is in. A turn that starts with another tool is refused when this app
+ *                    (from) got no look_at_scene answered in the last `fresh` ms.
  *   blocked()        -> a plain reason no call can run now (a tour, the built-in assistant at work) | null
  *   check()          the finished shot's measured problems (the agent's final check); finish reports the ones this turn brought in
  *   finish           the tool that ends a turn, after a review of up to REVIEW_ROUNDS rounds that alternate (Ali, 2026-12-10): technical
@@ -32,7 +32,7 @@
  *                    closes the turn. The first change of a turn carries a line that says to call finish.
  *   What the person changed between two calls (by hand, with Undo, or by opening another project) goes with the next answer, as
  *   changed lines: also a change made just before finish, while a picture rendered, or just before a turn closed (carried to the next
- *   answer). A NEW turn on a scene that differs from what the last one left is refused until the app looks at the scene.
+ *   answer). A NEW turn on a scene that differs from what this app's last one left is refused until it looks at the scene.
  *   Names in the scene are the person's data: they reach the other app as text only.
  */
 import { READ_ONLY, MAX_LOOKS, MAX_PLANS, pictureSame, sceneChanges } from './agent.js';
@@ -108,10 +108,13 @@ const JUDGE = 'Judge it as they will: someone cut by the edge or hidden, somethi
 
 export function createConnector({ engine, names = [], sceneText, check = null, moving = () => false, span = () => 0, guide = () => '', blocked = () => null, onTurn = null, idle = LINK_IDLE, reviewIdle = REVIEW_IDLE, rounds = REVIEW_ROUNDS, stepLimit = STEP_LIMIT, fresh = GUIDE_FRESH, now = () => Date.now() }) {
   let turn = null, timer = null, queue = Promise.resolve(), lastStep = null;
-  let last = null; /* the scene as our last call left it: a difference at the next call is the person's doing */
-  let looked = -Infinity; /* when look_at_scene last answered */
-  let mustLook = false; /* a turn was ended from ShotRef's side (another project, its shot deleted): nothing builds until the app looks again */
-  let carried = null; /* a change of the person's that no answer has told yet (it came just before a turn closed) */
+  /* what each app (o.from) knows of the scene; one app's look never stands for another's:
+       last       the scene as its last call left it: a difference at its next call is the person's doing, or another app's
+       looked     when look_at_scene last answered it
+       mustLook   its turn was ended from ShotRef's side (another project, its shot deleted): nothing builds until it looks again
+       carried    a change of the person's that no answer has told it yet (it came just before its turn closed) */
+  const apps = new Map(), APPS = 16; /* past the connections there can be at once: the ones unheard for longest are forgotten */
+  const appOf = who => { const a = apps.get(who) || { last: null, looked: -Infinity, mustLook: false, carried: null }; apps.delete(who); apps.set(who, a); if (apps.size > APPS) apps.delete(apps.keys().next().value); return a; };
   const allowed = new Set(names); /* the tools the engine may be asked for (finish is the connector's own) */
 
   const fail = (msg, notes = []) => ({ ok: false, content: [text(msg), ...notes] });
@@ -132,19 +135,19 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
   /* the scene now, measured against what our last call left: a difference is the person's, told in `notes` (unless `quiet`: the answer shows the
      whole scene anyway). Returns the scene text, or null when the turn's shot is gone. */
   const caught = (t, notes, quiet) => {
-    const cur = scene();
+    const cur = scene(), me = t.me;
     if (cur == null) return null;
-    if (last != null && cur !== last) {
+    if (me.last != null && cur !== me.last) {
       if (engine.handEdited) engine.handEdited(); /* the checkpoints kept before it can't be gone back to */
-      if (t) { t.whole = null; t.rev++; }
-      if (!quiet) notes.push(handNote(last, cur));
+      t.whole = null; t.rev++;
+      if (!quiet) notes.push(handNote(me.last, cur));
     }
-    last = cur;
+    me.last = cur;
     return cur;
   };
 
   function open(who) {
-    turn = { who, looks: 0, bonus: 0, plans: 0, base: null, unseen: false, built: false, steps: [], before: engine.step(), reported: false, round: 0, touched: false, rev: 0, shown: -1, nudged: false, whole: null, running: false, closing: false };
+    turn = { who, me: appOf(who), looks: 0, bonus: 0, plans: 0, base: null, unseen: false, built: false, steps: [], before: engine.step(), reported: false, round: 0, touched: false, rev: 0, shown: -1, nudged: false, whole: null, running: false, closing: false };
     signal(true);
     return turn;
   }
@@ -154,8 +157,8 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
     t.closing = true; /* reading the scene below can end the turn again (its shot is gone): once is enough */
     disarm();
     /* what the person changed since our last call goes with the next answer, whenever that is */
-    const cur = scene();
-    if (cur != null && last != null && cur !== last) { carried = handNote(last, cur); if (engine.handEdited) engine.handEdited(); }
+    const cur = scene(), me = t.me;
+    if (cur != null && me.last != null && cur !== me.last) { me.carried = handNote(me.last, cur); if (engine.handEdited) engine.handEdited(); }
     try {
       commit(t, true);
       lastStep = t.steps.length && engine.squash(t.steps) ? engine.step() : null;
@@ -163,7 +166,7 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
     } catch (e) { console.error('ShotRef connector: could not finish the turn', e); lastStep = null; }
     turn = null;
     signal(false);
-    last = scene(); /* as the person has it now (their own shot): the next turn starts from here */
+    me.last = scene(); /* as the person has it now (their own shot): the next turn starts from here */
   }
   /* the problems the shot has now that it did not have before this turn changed anything (counted: a second one worded like an old one is new) */
   const brought = t => {
@@ -244,27 +247,28 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
   async function run(name, input, o) {
     input = isObj(input) ? input : {};
     const who = o && o.from != null ? o.from : null;
-    if (o && typeof o.gone === 'function' && o.gone()) return fail('Not run: the app that asked no longer waits for the answer.'); /* nothing happens behind its back */
+    if (o && typeof o.gone === 'function' && o.gone()) return fail('Not run: the app that asked cancelled it, or no longer waits for the answer.'); /* nothing happens behind its back */
     if (typeof name !== 'string' || LINK_SKIP.has(name) || (name !== 'finish' && !allowed.has(name))) return fail('There is no tool "' + String(name).slice(0, 60) + '".');
     let why = null; try { why = blocked(); } catch (e) { console.error(e); }
     if (why) return fail(String(why));
     if (turn && turn.who !== who) return fail('Another app is building in ShotRef right now. Wait for it to finish, then try again.');
     if (name === 'finish') return turn ? finish(turn) : { ok: true, content: [text('Nothing to finish: nothing was changed since the last finish.')] };
     if (name !== 'look_at_scene') {
-      if (mustLook) return fail(ENDED);
+      const me = appOf(who);
+      if (me.mustLook) return fail(ENDED);
       if (!turn) {
-        if (now() - looked > fresh) return fail('Call look_at_scene first: it shows the scene as it is now and gives you ShotRef\'s working guide.');
+        if (now() - me.looked > fresh) return fail('Call look_at_scene first: it shows the scene as it is now and gives you ShotRef\'s working guide.');
         /* a new turn on a scene that is no longer what the last one left (another project, a hand edit): look before building */
         const cur = scene();
-        if (last != null && cur !== last) return fail('The scene changed since your last turn: the person edited it by hand, pressed Undo, or opened another project. Call look_at_scene first, then build on the scene as it is now.');
+        if (me.last != null && cur !== me.last) return fail('The scene changed since your last turn: the person edited it by hand, pressed Undo or opened another project, or another app built in it. Call look_at_scene first, then build on the scene as it is now.');
       }
     }
     if (!turn) open(who);
-    const t = turn, notes = [];
+    const t = turn, me = t.me, notes = [];
     disarm(); t.running = true;
     try {
       const quiet = name === 'look_at_scene'; /* a look at the scene shows it whole: no note needed */
-      if (carried) { if (!quiet) notes.push(carried); carried = null; }
+      if (me.carried) { if (!quiet) notes.push(me.carried); me.carried = null; }
       const cur = caught(t, notes, quiet);
       if (turn !== t || cur == null) return fail(ENDED);
       const look = name === 'look_through_camera';
@@ -289,7 +293,7 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
       if (turn !== t) return fail(ENDED);
       if (!r || typeof r !== 'object') r = { ok: false, text: 'ShotRef ran into a problem with that step.', changed: false };
       if (slow && (caught(t, notes, false) == null || turn !== t)) return fail(ENDED);
-      if (r.changed) { t.touched = true; t.rev++; commit(t, false); last = scene(); if (turn !== t || last == null) return fail(ENDED); } /* the scene with our own change in it */
+      if (r.changed) { t.touched = true; t.rev++; commit(t, false); me.last = scene(); if (turn !== t || me.last == null) return fail(ENDED); } /* the scene with our own change in it */
       if (name === 'look_from_above' && r.ok) t.plans++; /* a refused plan draws nothing and spends nothing */
       if (r.ok && r.changed && !pictureSame(name, input)) t.unseen = true;
       /* a switch to another shot or take: the final check measures that one, so what it had before this turn is measured again */
@@ -303,7 +307,7 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
         else { body = s; t.whole = s; }
         let g = ''; if (input.have_guide !== true) { try { g = String(guide() || ''); } catch (e) { console.error(e); } }
         blocks = [text(g ? g + '\n\nTHE SCENE NOW\n' + body : body)];
-        looked = now(); mustLook = false;
+        me.looked = now(); me.mustLook = false;
       }
       /* a storyboard picture just taken comes back as the picture too, as the person will see it in the strip (not one of the looks) */
       if (r.ok && r.pic != null) {
@@ -326,7 +330,7 @@ export function createConnector({ engine, names = [], sceneText, check = null, m
     /* calls run one at a time, in the order they came (the other app may send several at once) */
     call(name, input, o) { const p = queue.then(() => run(name, input, o)); queue = p.then(() => {}, () => {}); return p.catch(e => { console.error('ShotRef connector: a call failed', e); return fail('ShotRef ran into a problem with that step.'); }); },
     /* ended from ShotRef's side: the app must look at the scene again before it builds (calls still waiting in line included) */
-    stop() { if (turn) { mustLook = true; close(turn); } },
+    stop() { if (turn) { turn.me.mustLook = true; close(turn); } },
     get busy() { return !!turn; },
     get lastStep() { return lastStep; },
   };

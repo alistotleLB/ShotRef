@@ -14,14 +14,22 @@
  * by Windows (the Claude app is) keeps its own private copy of what it writes under AppData.
  *
  * Who is on the other end: `key` is a random secret only this Windows user's programs can read (the file is in their AppData).
- * ShotRef shows it in its hello, so the bridge knows this pipe is ShotRef and not another account's program that took the name; the
- * bridge then shows it back (auth), and only after that are its calls run.
+ * Each side proves to the other that it has it, over two random numbers of this connection (an HMAC), so the key itself is not on the
+ * pipe: the bridge then knows this pipe is ShotRef and not another account's program that took the name, and only after the bridge's own
+ * proof (auth) are its calls run. Bridges up to 1.19.0 (an installed one never updates) wait to be shown the key itself and show it back:
+ * they still get it, only as the answer to their own hello. Windows gives other accounts at most read access to the pipe, so whoever can
+ * say hello runs as this user and can read the key file anyway. Nothing is ever sent to a connection that has said nothing, and one that
+ * has not signed in after SIGN_IN is ended.
  *
  * The pipe (version 1; only ever add fields, an installed bridge is older than the app):
- *   bridge -> { op: 'hello', v, client: { name, version } }     <- { op: 'hello', v, app, version, key, tools }   (tools: null while the page loads)
+ *   bridge -> { op: 'hello', v, client: { name, version }, nonce }   <- { op: 'hello', v, app, version, nonce, proof, tools }   (tools: null while the page
+ *                                                               loads: sent again when it is ready; no nonce: an old bridge, answered with key
+ *                                                               in place of nonce and proof; once signed in a hello carries neither)
  *                                                               (each tool: { name, description, input_schema, readOnly, destructive, openWorld? })
- *   bridge -> { op: 'auth', key }                               (no answer; calls before it are refused)
+ *   bridge -> { op: 'auth', proof } or, an old one, { op: 'auth', key }   (no answer; calls before it are refused)
  *   bridge -> { op: 'call', id, name, input }                   <- { op: 'result', id, ok, content }
+ *   bridge -> { op: 'cancel', id }                              (the other app cancelled that call: it is not run if it has not started; its
+ *                                                               result says which. An old bridge never sends it, an old ShotRef ignores it)
  *
  * IPC (preload.cjs, window.shotrefDesktop.link):
  *   shotref:link-status          -> { on, listening, error, connected, client, lastUsed, claude, file, other }
@@ -49,6 +57,7 @@ const { spawn } = require('child_process');
 const PROTOCOL = 1;
 const MAX_LINE = 1024 * 1024; /* one message from the bridge (a call's input is a few KB; this stops a runaway sender) */
 const MAX_SOCKS = 8, MAX_WAITING = 32; /* connections at once, and calls one connection may have waiting */
+const SIGN_IN = 10 * 1000; /* a connection that has not shown it has the key by then is ended (the bridge does it at once), so it takes up no place */
 const CALL_LIMIT = 5 * 60 * 1000; /* a call the page never answers */
 const PAGE_WAIT = 30 * 1000; /* a call that arrives while the page is still loading waits this long for it */
 const PAGES = { claude: 'https://claude.com/download' };
@@ -126,7 +135,9 @@ function cleanResult(r) {
   return { ok: !!(r && r.ok), content };
 }
 const refuse = (sock, id, msg) => write(sock, { op: 'result', id, ok: false, content: [{ type: 'text', text: msg }] });
-const sameKey = k => { try { const a = Buffer.from(String(k || ''), 'utf8'), b = Buffer.from(String(st.key || ''), 'utf8'); return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b); } catch (e) { return false; } };
+/* the proof of having the key: side 'app' or 'bridge' (so one side's can't be sent back as the other's), and both random numbers (connector/bridge.mjs makes the same) */
+const proofOf = (side, [bridge, mine]) => crypto.createHmac('sha256', st.key).update('shotref-link:' + side + ':' + bridge + ':' + mine).digest('hex');
+const same = (k, want) => { try { const a = Buffer.from(String(k || ''), 'utf8'), b = Buffer.from(String(want || ''), 'utf8'); return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b); } catch (e) { return false; } };
 
 /* the page, once it has said it is ready (a call that arrives while ShotRef is still starting waits for it) */
 function pageReady() {
@@ -136,11 +147,22 @@ function pageReady() {
     waiting.push(w);
   });
 }
+/* a call that is over: the one it was, or nothing when it is forgotten already */
+function settled(rid) {
+  const p = pending.get(rid); if (!p) return null;
+  clearTimeout(p.t); pending.delete(rid); p.sock.waiting = Math.max(0, (p.sock.waiting || 0) - 1);
+  if (p.sock.calls.get(p.id) === p.call) p.sock.calls.delete(p.id);
+  return p;
+}
 /* calls nobody waits for any more: forgotten here, and the page is told so it runs none that has not started */
 function drop(rids) {
-  const ids = [];
-  for (const rid of rids) { const p = pending.get(rid); if (!p) continue; clearTimeout(p.t); pending.delete(rid); p.sock.waiting = Math.max(0, (p.sock.waiting || 0) - 1); ids.push(rid); }
+  const ids = rids.filter(settled);
   if (ids.length) toPage('shotref:link-drop', ids);
+}
+/* the other app cancelled a call: the page runs it no more if it has not started, and its answer still comes (what happened, either way) */
+function cancel(sock, id) {
+  const c = sock.calls.get(id); if (!c) return;
+  c.off = true; if (c.rid != null) toPage('shotref:link-drop', [c.rid]);
 }
 
 async function onCall(sock, m) {
@@ -151,24 +173,28 @@ async function onCall(sock, m) {
   if ((sock.waiting || 0) >= MAX_WAITING) return refuse(sock, id, 'Too many steps are waiting in ShotRef. Wait for their answers, then carry on.');
   sock.waiting = (sock.waiting || 0) + 1; /* counted from here: a page that is still loading holds calls too */
   let rid = null;
+  const call = { rid: null, off: false }; sock.calls.set(id, call);
   try {
     if (!(await pageReady()) || sock.destroyed) return refuse(sock, id, 'ShotRef is still starting. Try again in a moment.');
+    if (call.off) return refuse(sock, id, 'Not run: it was cancelled before it started.');
     const w = getWin();
     if (!w || w.isDestroyed()) return refuse(sock, id, 'ShotRef has no window open. Ask the person to open ShotRef, then try again.');
     if (w.isMinimized()) w.restore(); /* a minimised window draws nothing, and the person is meant to watch */
-    rid = ++seq;
+    rid = call.rid = ++seq;
     const mine = rid;
     const t = setTimeout(() => { if (pending.has(mine)) { drop([mine]); refuse(sock, id, 'ShotRef did not answer that step in time, and it was given up. Call look_at_scene to see what was done.'); } }, CALL_LIMIT);
-    pending.set(rid, { sock, id, t });
+    pending.set(rid, { sock, id, t, call });
     st.lastUsed = Date.now();
     w.webContents.send('shotref:link-call', { id: rid, name: m.name, input: m.input && typeof m.input === 'object' && !Array.isArray(m.input) ? m.input : {}, client: sock.client || null, from: sock.n });
-  } finally { if (rid == null) sock.waiting = Math.max(0, sock.waiting - 1); } /* refused before it reached the page */
+  } finally { if (rid == null) { sock.waiting = Math.max(0, sock.waiting - 1); if (sock.calls.get(id) === call) sock.calls.delete(id); } } /* refused before it reached the page */
 }
 
+const sayHello = (sock, who = {}) => write(sock, { op: 'hello', v: PROTOCOL, app: 'ShotRef', version: app.getVersion(), ...who, tools: info ? info.tools : null });
 function onSock(sock) {
   if (socks.size >= MAX_SOCKS) { sock.destroy(); return; }
-  socks.add(sock); sock.setEncoding('utf8'); sock.n = ++socketSeq; sock.authed = false; sock.waiting = 0;
-  let buf = '';
+  socks.add(sock); sock.setEncoding('utf8'); sock.n = ++socketSeq; sock.authed = false; sock.waiting = 0; sock.calls = new Map();
+  let buf = '', nonces = null, told = true; /* told: its hello had the tools (or it had none yet) */
+  const signIn = setTimeout(() => { if (!sock.authed) sock.destroy(); }, SIGN_IN);
   sock.on('data', d => {
     buf += d;
     let i;
@@ -180,18 +206,24 @@ function onSock(sock) {
       if (m.op === 'hello') {
         const name = friendly(m.client && m.client.name);
         if (name) { sock.client = name; if (sock.authed) { st.client = name; save(); } }
-        write(sock, { op: 'hello', v: PROTOCOL, app: 'ShotRef', version: app.getVersion(), key: st.key, tools: info ? info.tools : null });
+        let who = {};
+        if (!sock.authed && typeof m.nonce === 'string' && /^[0-9a-f]{64}$/.test(m.nonce)) { nonces = [m.nonce, crypto.randomBytes(32).toString('hex')]; who = { nonce: nonces[1], proof: proofOf('app', nonces) }; }
+        else if (!sock.authed) who = { key: st.key }; /* an old bridge */
+        sayHello(sock, who); told = !!info;
         tell();
       } else if (m.op === 'auth') {
-        if (!sameKey(m.key)) { sock.destroy(); return; }
-        sock.authed = true;
+        if (!(typeof m.proof === 'string' ? nonces && same(m.proof, proofOf('bridge', nonces)) : same(m.key, st.key))) { sock.destroy(); return; }
+        sock.authed = true; clearTimeout(signIn);
+        if (info && !told) { told = true; sayHello(sock); } /* the page got ready between its hello and this */
         if (sock.client) st.client = sock.client;
         st.lastUsed = Date.now(); save(); tell();
       } else if (m.op === 'call') onCall(sock, m).catch(e => console.error('ShotRef connector: a call failed', e));
+      else if (m.op === 'cancel') cancel(sock, m.id);
     }
     if (buf.length > MAX_LINE) sock.destroy(); /* a line that never ends */
   });
   const gone = () => {
+    clearTimeout(signIn);
     if (!socks.delete(sock)) return;
     drop([...pending].filter(([, p]) => p.sock === sock).map(([rid]) => rid)); /* its answers have nowhere to go */
     if (sock.authed) save();
@@ -266,12 +298,11 @@ function register(opts) {
     const tools = Array.isArray(i && i.tools) ? i.tools.filter(t => t && typeof t.name === 'string' && typeof t.description === 'string' && t.input_schema && typeof t.input_schema === 'object').slice(0, 80).map(t => ({ name: t.name.slice(0, 64), description: t.description, input_schema: t.input_schema, readOnly: t.readOnly === true, destructive: t.destructive !== false, ...(t.openWorld === true ? { openWorld: true } : {}) })) : [];
     info = { tools };
     for (const w of waiting.splice(0)) { clearTimeout(w.t); w.res(true); }
-    for (const s of socks) write(s, { op: 'hello', v: PROTOCOL, app: 'ShotRef', version: app.getVersion(), key: st.key, tools }); /* a bridge that came first learns the list now */
+    for (const s of linked()) sayHello(s); /* a bridge that came first learns the list now (one still signing in: when it has) */
   });
   ipcMain.on('shotref:link-result', (e, rid, r) => {
     if (!trusted(e)) return;
-    const p = pending.get(rid); if (!p) return;
-    clearTimeout(p.t); pending.delete(rid); p.sock.waiting = Math.max(0, (p.sock.waiting || 0) - 1);
+    const p = settled(rid); if (!p) return;
     write(p.sock, { op: 'result', id: p.id, ...cleanResult(r) });
   });
 }
@@ -280,7 +311,7 @@ function init() { load(); save(); if (st.on) start(); }
 /* the page went (a reload, a crash, the window closed): calls it had not answered are refused now, and new ones wait for the next page */
 function pageGone() {
   info = null;
-  for (const [rid, p] of pending) { clearTimeout(p.t); pending.delete(rid); p.sock.waiting = Math.max(0, (p.sock.waiting || 0) - 1); refuse(p.sock, p.id, 'ShotRef was restarting. Call look_at_scene and carry on.'); }
+  for (const rid of [...pending.keys()]) { const p = settled(rid); refuse(p.sock, p.id, 'ShotRef was restarting. Call look_at_scene and carry on.'); }
 }
 
 module.exports = { register, init, pageGone, stop, status, _pipeName: pipeName, _stateFile: stateFile };

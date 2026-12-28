@@ -9,8 +9,8 @@
  *   - It opens ShotRef through Windows Explorer: started straight from an app Windows packages (the Claude app is one), ShotRef would
  *     get that app's private copy of its settings folder. For the same reason this program only ever reads ShotRef's files.
  *   - stdout carries the protocol only; anything to say goes to stderr (the other app keeps it in its log).
- *   - It believes a pipe is ShotRef only after the other end has shown the key in ShotRef's connector file, and shows it back before
- *     any call (electron/connector.cjs: who is on the other end). The program path in that file is used only if it is a local .exe.
+ *   - It believes a pipe is ShotRef only after the other end has proved that it has the key in ShotRef's connector file, and proves the
+ *     same before any call (electron/connector.cjs: who is on the other end). A ShotRef up to 1.19.0 shows the key itself: then it is shown back. The program path in that file is used only if it is a local .exe.
  * Environment (tests): SHOTREF_CONNECTOR_PIPE (the pipe), SHOTREF_CONNECTOR_STATE (ShotRef's connector file),
  * SHOTREF_CONNECTOR_LAUNCH (a JSON array: the command that opens ShotRef), SHOTREF_CONNECTOR_WAIT (ms to wait for ShotRef to open).
  */
@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AI_TOOLS } from '../src/ai/tools.js';
 import { linkTools, LINK_INSTRUCTIONS } from '../src/ai/connector.js';
 
@@ -57,13 +57,15 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const why = await ensure();
   if (why) return say(why);
   if (extra && extra.signal && extra.signal.aborted) return say('Cancelled before it was sent to ShotRef: nothing was changed.'); /* the app gave up while ShotRef was opening */
-  const r = await call(name, input);
+  const r = await call(name, input, extra && extra.signal);
   return { content: r.content, isError: !r.ok };
 });
 server.oninitialized = () => { started = true; hello(); };
 
 const readState = () => { try { const j = JSON.parse(fs.readFileSync(STATE, 'utf8')); return j && typeof j === 'object' ? j : null; } catch (e) { return null; } };
 const clientName = () => { try { const c = server.getClientVersion(); return c ? { name: String(c.name || ''), version: String(c.version || '') } : null; } catch (e) { return null; } };
+const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
+const proofOf = (key, side, mine, app) => createHmac('sha256', key).update('shotref-link:' + side + ':' + mine + ':' + app).digest('hex'); /* as electron/connector.cjs */
 const send = obj => { try { if (sock && !sock.destroyed) sock.write(JSON.stringify(obj) + '\n'); } catch (e) { /* gone */ } };
 const hello = () => send({ op: 'hello', v: PROTOCOL, bridge: VERSION, client: clientName() });
 
@@ -82,18 +84,18 @@ function onMessage(m) {
 }
 
 /* one try at the pipe: true when ShotRef is there with its link on, and it is ShotRef. The pipe's name can be taken by any program
-   while ShotRef is closed (another Windows account's too), so nothing is believed until the other end has shown the key from ShotRef's
-   own connector file, which only this Windows user's programs can read. Then this program shows the key back, and calls can go. */
+   while ShotRef is closed (another Windows account's too), so nothing is believed until the other end has proved that it has the key from
+   ShotRef's own connector file, which only this Windows user's programs can read. Then this program proves the same, and calls can go. */
 function connect() {
   if (sock) return Promise.resolve(true);
   if (connecting) return connecting;
   connecting = new Promise(res => {
-    const s = net.connect(PIPE);
+    const s = net.connect(PIPE), nonce = randomBytes(32).toString('hex');
     let buf = '', done = false, trusted = false, wait = null;
     const end = ok => { if (!done) { done = true; connecting = null; clearTimeout(wait); res(ok); } };
     const no = why => { stranger = why; log(why); try { s.destroy(); } catch (e) { /* gone */ } end(false); };
     s.setEncoding('utf8');
-    s.once('connect', () => { try { s.write(JSON.stringify({ op: 'hello', v: PROTOCOL, bridge: VERSION, client: clientName() }) + '\n'); } catch (e) { /* gone */ } wait = setTimeout(() => no('the program on ShotRef\'s link did not say who it is'), HELLO_WAIT); });
+    s.once('connect', () => { try { s.write(JSON.stringify({ op: 'hello', v: PROTOCOL, bridge: VERSION, client: clientName(), nonce }) + '\n'); } catch (e) { /* gone */ } wait = setTimeout(() => no('the program on ShotRef\'s link did not say who it is'), HELLO_WAIT); });
     s.on('data', d => {
       buf += d;
       let i;
@@ -106,9 +108,10 @@ function connect() {
           if (m.op !== 'hello') continue;
           const st = readState(), key = st && typeof st.key === 'string' ? st.key : null;
           if (!key) return no('ShotRef\'s connector file could not be read, so its link could not be checked');
-          if (typeof m.key !== 'string' || m.key.length !== key.length || !timingSafeEqual(Buffer.from(m.key), Buffer.from(key))) return no('the program on ShotRef\'s link is not ShotRef');
+          const proves = typeof m.proof === 'string' && typeof m.nonce === 'string';
+          if (!(proves ? same(m.proof, proofOf(key, 'app', nonce, m.nonce)) : typeof m.key === 'string' && same(m.key, key))) return no('the program on ShotRef\'s link is not ShotRef');
           trusted = true; stranger = null; sock = s;
-          send({ op: 'auth', key });
+          send(proves ? { op: 'auth', proof: proofOf(key, 'bridge', nonce, m.nonce) } : { op: 'auth', key }); /* the key itself only to an older ShotRef, which has just shown it */
           onMessage(m);
           end(true);
         } else onMessage(m);
@@ -160,13 +163,15 @@ async function ensure() {
   return 'ShotRef did not open in time. Ask the person to open ShotRef and check that Settings > Assistant has "Use with Claude or another app" turned on. Then try again.';
 }
 
-function call(name, input) {
+/* signal: the other app's cancel, passed on by the call's id: ShotRef leaves a step out that has not started, and answers either way */
+function call(name, input, signal) {
   return new Promise(res => {
     const id = ++seq;
     const t = setTimeout(() => { if (pending.delete(id)) res({ ok: false, content: [{ type: 'text', text: 'ShotRef did not answer that step in time.' }] }); }, CALL_LIMIT);
     pending.set(id, { res, t });
     if (!sock) { pending.delete(id); clearTimeout(t); res({ ok: false, content: [{ type: 'text', text: 'ShotRef was closed before this step could be sent. Call look_at_scene to open it again and carry on.' }] }); return; } /* closed in the moment since it was checked */
     send({ op: 'call', id, name, input });
+    if (signal) signal.addEventListener('abort', () => { if (pending.has(id)) send({ op: 'cancel', id }); }, { once: true });
   });
 }
 
