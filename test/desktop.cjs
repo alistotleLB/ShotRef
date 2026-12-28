@@ -66,6 +66,7 @@ function startFeed(version, opts = {}) {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0]; hits.push(u);
     if (u === '/latest.yml') setTimeout(() => { res.writeHead(200, { 'Content-Type': 'text/yaml' }); res.end(yml); }, opts.delay || 0);
+    else if (u === '/' + name && opts.sendTo) { res.writeHead(302, { Location: opts.sendTo + u }); res.end(); }
     else if (u === '/' + name && !opts.noExe) { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': INSTALLER.length }); res.end(INSTALLER); }
     else { res.writeHead(404); res.end('no'); }
   });
@@ -547,6 +548,19 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(!(await app.evaluate(() => globalThis.__shotrefUpdater.pending())).busy, 'busy stayed on');
     ok((await msgs(app)).length === 0, 'a box opened as well');
     await kill(app); feed.close();
+  });
+
+  await check('audit A43: the updater\'s own connection goes only to GitHub (here: the test feed), redirects included', async () => {
+    const asked = [], other = http.createServer((req, res) => { asked.push(req.url); res.writeHead(200, { 'Content-Length': INSTALLER.length }); res.end(INSTALLER); }); await new Promise(r => other.listen(0, '127.0.0.1', r));
+    const away = 'http://127.0.0.1:' + other.address().port, feed = await startFeed('99.0.1', { noExe: true, sendTo: away });
+    const { app, page } = await launch([], { env: { SHOTREF_UPDATE_URL: feed.url, ...NOAUTO } });
+    try {
+      await stubMsg(app, []); await helpClick(app, 'Check for updates…'); await waitAbout(page, /available/); await aboutBtn(page, 'Update now');
+      const t0 = Date.now(); let u; while (Date.now() - t0 < 20000) { u = await aboutUpd(page); if (/did not download/.test(u.note)) break; await sleep(200); }
+      ok(feed.hits.some(h => /\.exe$/.test(h)) && !asked.length && /did not download/.test(u.note), 'the feed sent it elsewhere, and it didn\'t go: ' + JSON.stringify([asked, u]));
+      const may = await app.evaluate((_, l) => l.map(url => globalThis.__shotrefUpdater.allows({ url })), ['https://github.com/alistotleLB/ShotRef/releases.atom', 'https://github.com/alistotleLB/ShotRef/releases/download/v9.9.9/latest.yml', 'https://api.github.com/repos/x', 'https://objects.githubusercontent.com/github-production-release-asset-2e65be/1?X-Amz=1', 'https://release-assets.githubusercontent.com/github-production-release-asset/1?sp=r', 'http://github.com/x', 'https://github.com.example.com/x', 'https://example.com/github.com/', 'https://githubusercontent.com.example.com/']);
+      ok(may.join() === 'true,true,true,true,true,false,false,false,false', 'the addresses GitHub Releases uses, and no others: ' + may);
+    } finally { await kill(app); feed.close(); other.close(); other.closeAllConnections(); }
   });
 
   await check('updates: an automatic offer that comes while a window is open waits, then focuses the close button, not Update now', async () => {
@@ -2526,7 +2540,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   /* ---- Find a model, Sketchfab (electron/sketchfab.cjs): a local stand-in for the site, its API, its pictures and its downloads, so no check reaches
      the real one or anyone's account ---- */
   function startSketchfab(opts = {}) {
-    const hits = [], st = { access: 'tok-first', n: 0, challenge: null, refuseRefresh: false };
+    const hits = [], st = { access: 'tok-first', n: 0, challenge: null, refuseRefresh: false, page: null };
+    const CLEAN = '<!doctype html><html><head><meta name="robots" content="index, follow"></head><body>A chair</body></html>'; /* st.page: { [number]: html, or [status, headers, body] } for a model's public page; the others say nothing about AI */
     const uid = n => String(n).padStart(32, 'a');
     const srv = http.createServer((req, res) => {
       const u = new URL(req.url, 'http://x'), base = 'http://127.0.0.1:' + srv.address().port, auth = req.headers.authorization || null;
@@ -2552,6 +2567,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
           if (auth !== 'Bearer ' + st.access) return json({ detail: 'no' }, 401);
           return json(u.pathname === '/v3/me' ? { username: 'mara.films' } : { glb: { url: base + '/files/' + u.pathname.split('/')[3] + '.glb?sig=1', size: GLB.length, expires: 300 } });
         }
+        const at = /^\/3d-models\/(a-chair-)?a+(\d+)$/.exec(u.pathname);
+        if (at) { if (!at[1]) { res.writeHead(301, { Location: '/3d-models/a-chair-' + uid(at[2]) }); res.end(); return; } const p = (st.page && st.page[at[2]]) || CLEAN, [code, head, text] = Array.isArray(p) ? p : [200, {}, p]; res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', ...head }); res.end(text); return; }
+        const more = /^\/v3\/models\/a+([2-4]\d)$/.exec(u.pathname); if (more) return json(m(+more[1], 'Chair ' + more[1], 'CC Attribution')); /* 20 to 49: any number of ordinary models */
         const one = all.find(x => u.pathname === '/v3/models/' + x.uid); return one ? json(one) : json({}, 404);
       });
     });
@@ -2609,6 +2627,46 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok((await S('signOut')).ok && !fs.existsSync(path.join(userData, 'shotref-sketchfab.json')) && !(await S('status')).signedIn, 'signing out deletes it');
       ok(/!app\.isPackaged[^\n]*SHOTREF_SKETCHFAB_URL/.test(fs.readFileSync(path.join(ROOT, 'electron', 'sketchfab.cjs'), 'utf8')), 'the test switch is for unpackaged runs only');
       ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { sk.close(); await kill(app); }
+  });
+
+  await check('audit A38: a Sketchfab model whose page says NoAI is refused, a clean page goes on, and a page that can\'t be read is never guessed', async () => {
+    const sk = await startSketchfab(); const { app, page, errors } = await skfbLaunch(sk);
+    try {
+      const S = (fn, ...a) => page.evaluate(async ([fn, a]) => { const r = await window.shotrefDesktop.sketchfab[fn](...a); return r && r.bytes ? { ...r, bytes: r.bytes.byteLength } : r; }, [fn, a]);
+      const reads = n => sk.hits.filter(h => h.path === '/3d-models/a-chair-' + sk.uid(n)).length, files = n => sk.hits.filter(h => h.path.startsWith('/files/' + sk.uid(n))).length;
+      const p = S('signIn'); await sk.visit(app); ok((await p).ok, 'setup: signed in');
+      const meta = t => '<!doctype html><head><title>كرسي 🪑</title>' + t + '</head><body></body>', no = [meta('<meta name="robots" content="index, noAI">'), meta("<META  content = 'NOAI ,index'\n NAME = 'Robots' />"), meta('<meta name=robots content=noai>'), meta('<meta name="robots" content="index"><meta name="robots" content="noai, noimageai">'), meta('<meta name="robots" content="index">') + '<div class="model-meta-row --noAi">x</div>'];
+      const unsure = { 30: [202, { 'x-amzn-waf-action': 'challenge' }, ''], 31: meta('<title>x</title>'), 32: [500, {}, 'no'], 33: meta('<meta name="robots" content="index">') + 'x'.repeat(5e6), 34: [302, { Location: 'http://127.0.0.1:1/3d-models/a-' + sk.uid(34) }, ''] };
+      sk.st.page = { ...unsure, ...Object.fromEntries(no.map((t, i) => [20 + i, t])) };
+      for (let i = 0; i < no.length; i++) { const r = await S('get', sk.uid(20 + i)); ok(!r.ok && r.code === 'noai' && !files(20 + i), 'NoAI page ' + i + ' is refused before the download: ' + JSON.stringify(r)); }
+      ok((await S('get', sk.uid(20), true)).code === 'noai' && reads(20) === 1, 'remembered, and never talked round');
+      ok((await S('get', sk.uid(1))).ok && reads(1) === 1 && (await S('get', sk.uid(1))).ok && reads(1) === 1, 'a clean page goes on, read once');
+      for (const n of [31, 32, 33, 34]) { const r = await S('get', sk.uid(n)); ok(!r.ok && r.code === 'unsure' && !files(n) && reads(n) <= 1, 'page ' + n + ' can\'t be judged: ' + JSON.stringify(r)); }
+      ok((await S('get', sk.uid(35), true)).ok && reads(35) === 1, 'saying yes to a model that was never checked still reads its page');
+      ok((await S('get', sk.uid(31), true)).ok && files(31) === 1, 'the person looked and says yes');
+      ok((await S('get', sk.uid(30))).code === 'unsure' && reads(30) === 1, 'the challenge is not an answer');
+      ok((await S('get', sk.uid(36))).code === 'unsure' && !reads(36) && (await S('get', sk.uid(30))).code === 'unsure' && reads(30) === 1, 'after a challenge no page is asked for again for a while');
+      ok(sk.hits.filter(h => h.path.startsWith('/3d-models/')).every(h => !h.auth), 'the sign-in never goes to a page');
+      sk.st.page[2] = no[0]; ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { sk.close(); await kill(app); }
+  });
+
+  await check('audit A38: the drawer takes a NoAI model away, and asks before it adds one it couldn\'t check', async () => {
+    const sk = await startSketchfab(); const { app, page, errors } = await skfbLaunch(sk);
+    try {
+      const tile = n => '#findModel .fmTile[data-id="' + sk.uid(n) + '"]', asked = () => page.waitForSelector('#mConfirm:not(.hidden)'), shut = () => page.waitForSelector('#mConfirm', { state: 'hidden' });
+      const p = page.evaluate(() => window.shotrefDesktop.sketchfab.signIn()); await sk.visit(app); await p;
+      sk.st.page = { 2: '<meta name="robots" content="noAI, index">', 1: '<p>nothing</p>' };
+      await page.click('#bFindModel'); await page.click('#findModel [data-lib="sketchfab"]'); await page.fill('#fmQ', 'chair'); await page.waitForSelector(tile(2)); await page.waitForFunction(() => /Signed in/.test(document.querySelector('#findModel .fmFoot').textContent));
+      await page.click(tile(2)); await page.waitForSelector(tile(2), { state: 'detached' }); ok(/doesn't allow/.test(await page.textContent('#toast')) && await page.$(tile(7)) && !(await page.$('#mConfirm:not(.hidden)')), 'said plainly, and the others stay: ' + (await page.textContent('#toast')));
+      await page.fill('#fmQ', 'chairs'); await page.waitForFunction(() => !document.querySelector('#findModel .ghost') && document.querySelectorAll('#findModel .fmTile').length); await sleep(700); await page.waitForSelector(tile(1)); ok(!(await page.$(tile(2))), 'not offered by the next search either');
+      await app.evaluate(() => { globalThis.__shotrefOpened.length = 0; }); await page.click(tile(1)); await asked();
+      ok(/couldn't check/.test(await page.textContent('#cfText')) && (await page.$$eval('#mConfirm .btns button', b => b.filter(x => x.style.display !== 'none').map(x => x.textContent))).join() === 'Cancel,Add it,Open its page', 'it asks: ' + (await page.textContent('#mConfirm')));
+      await page.click('#cfOk'); await sleep(200); await asked(); ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).join() === 'https://sketchfab.com/3d-models/' + sk.uid(1), 'the page opens and the question stays');
+      await page.click('#mConfirm [data-close]'); await shut(); await sleep(300); ok(!(await page.evaluate(() => window.__shotref.placing)), 'Cancel adds nothing');
+      await page.click(tile(1)); await asked(); await page.click('#cfAlt'); await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 });
+      await page.keyboard.press('Escape'); ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     } finally { sk.close(); await kill(app); }
   });
 

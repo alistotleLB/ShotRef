@@ -317,7 +317,7 @@ const sketchfab = {
   signOut: () => ask(() => skfb.signOut(), NO_SKFB),
   search: (q, opts) => ask(() => skfb.search(q, opts), NO_SKFB),
   thumb: url => ask(() => skfb.thumb(url), null),
-  get: id => ask(() => skfb.get(id), NO_SKFB),
+  get: (id, sure) => ask(() => skfb.get(id, sure), NO_SKFB),
   open(what, id) { if (skfb) skfb.open(what, id).catch(() => {}); },
   onProgress(fn) { if (skfb) try { skfb.onProgress(fn); } catch (e) { console.error('ShotRef: Sketchfab progress', e); } },
 };
