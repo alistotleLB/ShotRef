@@ -1081,7 +1081,7 @@ const ownKits = () => (state.kits || []).filter(k => !kitInLibrary(k) && (!k.del
 function usedAssetIds(st) {
   const ids = new Set();
   if (st.plate && st.plate.asset) ids.add(st.plate.asset);
-  for (const s of st.shots || []) if (s && s.plate && s.plate.asset) ids.add(s.plate.asset); /* each shot's own location photo */
+  for (const s of st.shots || []) if (s && !(st.shotId && s.id === st.shotId) && s.plate && s.plate.asset) ids.add(s.plate.asset); /* each other shot's own location photo (the one on screen's is st.plate: its copy in the list may still name a photo that was removed or replaced) */
   for (const o of st.objects || []) { const id = o.asset || (o.opts && o.opts.asset); if (id) ids.add(id); if (o.real && o.real.photo) ids.add(o.real.photo); }
   for (const x of [st, ...(st.shots || [])]) if (x && x.ownPrompt) for (const p of x.ownPrompt.photos || []) ids.add(p.id); /* the photos an edited prompt names by number */
   for (const t of st.takes || []) if (t.id !== st.takeId && typeof t.snap === 'string') for (const id of takeAssetIds(t.snap)) ids.add(id); /* a photo only an inactive take uses is still part of the project */
@@ -10131,6 +10131,7 @@ let saving = false;
 async function saveProject(saveAs = false) {
   if (practicing) return endPracticeFirst(() => saveProject(saveAs));
   if (saving || renaming) return { ok: false, busy: true }; /* (a rename moving the file: Save would write to the old path) */
+  endModes(); /* from a menu too, not only Ctrl+S: an item still being placed is not in the scene yet, so it must not be in the file */
   saving = true;
   try { return await doSaveProject(saveAs); } finally { saving = false; }
 }

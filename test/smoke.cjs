@@ -26041,6 +26041,24 @@ check('audit A2: an edit made while Save runs, before opening something else, is
   await p.click('#mConfirm [data-close]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.docInfo().dirty && window.__shotref.state.objects.some(o => o.type === 'image')), 'Cancel keeps it'); noErrors(p);
 });
 
+check('audit A17: a location photo that was removed is not in the saved file, a template or the autosave; undo brings it back into them', async ({ open, fixtures }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.newShot(false); }); await settle(p, 200);
+  await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate); const id = await p.evaluate(() => window.__shotref.state.plate.asset);
+  await p.evaluate(() => { const S = window.__shotref, [a, b] = S.state.shots; S.switchShot(a.id); S.switchShot(b.id); }); await settle(p, 200);
+  await p.evaluate(() => { const S = window.__shotref; S.state.plate = null; S.changed(true, true); }); await settle(p, 900);
+  const has = () => p.evaluate(async id => { const S = window.__shotref; S.flushAutosave(); await new Promise(r => setTimeout(r, 500)); return [S.projectText().includes(id), (await S.readAutosave()).raw.includes(id)]; }, id);
+  let r = await has(); ok(r.join() === 'false,false', 'still inside the file, the autosave: ' + r);
+  await p.keyboard.press('Control+z'); await settle(p, 300); r = await has(); ok(r.join() === 'true,true', 'undone, it belongs there again: ' + r); noErrors(p);
+});
+
+check('audit A18: File > Save while an item is being placed: the item is not in the file (nor half placed), as with Ctrl+S', async ({ open, freshContext, downloads }) => {
+  const p = await open(), n = await p.evaluate(() => window.__shotref.state.objects.length);
+  await p.evaluate(() => window.__shotref.addObject('box', null, true)); ok(await p.evaluate(() => !!window.__shotref.placing), 'setup: placing');
+  await fileCmd(p, 'save'); const f = await downloads(p).wait('.shotref'), saved = JSON.parse(f.bytes.toString('utf8')).state.objects.length; await p.keyboard.press('Escape'); await settle(p, 200);
+  ok(saved === n && await p.evaluate(() => window.__shotref.state.objects.length) === n && !(await p.evaluate(() => window.__shotref.placing)), 'saved ' + saved + ' of ' + n); noErrors(p);
+  const d = await desktopPage(freshContext); await d.evaluate(() => window.__shotref.addObject('box', null, true)); await fileCmd(d, 'save'); await d.waitForFunction(() => window.__dsk.files); ok(await d.evaluate(() => JSON.parse(Object.values(window.__dsk.files)[0]).state.objects.length) === n, 'the Windows menu'); noErrors(d);
+});
+
 check('audit U1: a photo missing from the opened file is reported as missing, not taken from the project that was open; undo still finds the old one', async ({ open, fixtures }) => {
   const p = await open(); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate); await settle(p, 600);
   const a = JSON.parse(await p.evaluate(() => window.__shotref.projectText())), id = a.state.plate.asset; ok(a.assets[id], 'setup');
