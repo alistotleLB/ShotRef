@@ -666,7 +666,7 @@ body.simple #bUnkey:disabled{visibility:hidden} /* Simple: only where there is a
 #bTake{color:var(--ink2);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cmpgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
 .cmpgrid figure{margin:0}
-.cmpgrid img{width:100%;display:block;border-radius:6px;background:var(--bg);border:1px solid var(--line2)}
+.cmpgrid img{box-sizing:content-box;width:calc(100% - 2px);display:block;object-fit:contain;border-radius:6px;background:var(--bg);border:1px solid var(--line2)}
 .cmpgrid figcaption{font-size:13px;color:var(--mute);margin-top:4px}
 #projName::placeholder{color:var(--mute);font-weight:400}
 #projName:hover{border-color:var(--line2)}

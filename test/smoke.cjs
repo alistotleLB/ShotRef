@@ -26125,6 +26125,21 @@ check('audit A14: a WebM recorder that fails or whose picture track ends saves n
     await p.waitForFunction(() => !document.querySelector('#exFail').hidden || !document.querySelector('#exDone').hidden, null, { timeout: 30000 }); ok(await p.evaluate(() => document.querySelector('#exDone').hidden && !window.__dl.length) && /stopped because of an error/.test(await p.textContent('#exErr')), how + ': ' + await p.evaluate(() => (document.querySelector('#exDone').hidden ? '' : document.querySelector('#exDoneT').textContent) + ' / ' + document.querySelector('#exErr').textContent)); noPageErrors(p);
   }
 }, { timeout: 60000 });
+check('audit A24: Compare takes draws each take in its own shape: a square ball is round in both, and both get the same room', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); const o = S.addObject('ball', null, false, [0, 0, 0], q => { q.color = '#ff0000'; }); o.base.p = [0, 0, 0]; o.base.s = [8, 8, 8]; const c = S.state.camera; c.keys = []; c.base = { p: [0, 0.9, 6], tg: [0, 0.9, 0], f: 35, roll: 0, fd: 6 }; Object.assign(S.state.settings, { duration: 1, aspect: '16:9', shadows: false }); S.changed(true, true); });
+  await takeCmd(p, 'newtake'); await settle(p, 300);
+  await p.evaluate(() => { const r = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = f => r(t => f(t - 40)); }); /* a first tick from just before the pictures were ready: no picture before the first */
+  for (const asp of ['9:16', '1:1', '2.39:1', '16:9']) {
+    await p.evaluate(a => { const S = window.__shotref; S.state.settings.aspect = a; S.changed(true, true); }, asp); await settle(p, 200); await takeCmd(p, 'compare'); await p.waitForFunction(() => !document.querySelector('#cmpView').hidden, null, { timeout: 30000 }); await settle(p, 200);
+    const r = await p.evaluate(async () => { const out = []; for (const id of ['#cmpImgA', '#cmpImgB']) { const im = document.querySelector(id), b = im.getBoundingClientRect(), c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1; for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; if (d[i] > 35 && d[i + 1] < d[i] * 0.3) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } } out.push({ ar: c.width / c.height, ball: (x1 - x0 + 1) / (y1 - y0 + 1), box: [b.width, b.height], fit: getComputedStyle(im).objectFit, view: innerHeight }); } return out; });
+    const want = { '16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1, '2.39:1': 2.39 }, [A, B] = r;
+    ok(Math.abs(A.ar / want[asp] - 1) < 0.02 && Math.abs(B.ar / (16 / 9) - 1) < 0.02, asp + ': pictures of ' + A.ar.toFixed(2) + ' and ' + B.ar.toFixed(2)); ok([A, B].every(x => Math.abs(x.ball - 1) < 0.06), asp + ': the ball is ' + A.ball + ' and ' + B.ball);
+    ok(Math.abs(A.box[0] - B.box[0]) < 1 && Math.abs(A.box[1] - B.box[1]) < 1 && [A, B].every(x => x.fit === 'contain' && x.box[1] < x.view * 0.7), asp + ': the room ' + JSON.stringify([A.box, B.box])); await p.keyboard.press('Escape'); await settle(p, 150);
+  }
+  noErrors(p);
+}, { timeout: 120000 });
+
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 /* end of audit: scene */

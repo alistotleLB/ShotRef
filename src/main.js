@@ -11833,24 +11833,27 @@ function openCompare() {
 }
 /* another take's scene for Compare, drawn with the project's custom models */
 const compareScene = (t, keep) => withProjectKits(takeState(t.snap), undefined, keep.kits);
+/* the shape of the room each take gets, the same for both: the taller one's, but never upright (two upright takes would not fit the window) */
+const cmpBox = ars => Math.max(1, Math.min(...ars));
 async function renderCompare() {
   if (exporting || cmpBusy) return;
   cmpBusy = true; cmp = null; $('#cmpView').hidden = true; $('#cmpMsg').textContent = 'Rendering…';
   const ids = [$('#cmpA').value, $('#cmpB').value], keep = { state, T, selected, selIds: selIds.slice() }, out = {};
   setPlaying(false); flushAutosave(); cmpStop = false; $('#cmpCancel').hidden = false;
-  const cw = 400, ch = Math.max(2, Math.round(cw / arOf(state.settings.aspect) / 2) * 2), fps = 10;
+  const fps = 10, even = x => Math.max(2, Math.round(x / 2) * 2);
   let failed = false;
   try {
     await whileLocked(async () => {
       try {
-        const r = getExportRenderer(cw, ch);
+        const box = cmpBox(ids.map(id => { const t = keep.state.takes.find(x => x.id === id) || activeTake(); return arOf((t.id === keep.state.takeId ? keep.state : takeState(t.snap)).settings.aspect); }));
         for (const id of ids) {
           const t = keep.state.takes.find(x => x.id === id) || activeTake();
           const ns = t.id === keep.state.takeId ? keep.state : compareScene(t, keep.state);
           if (ns !== keep.state) { ns.takes = keep.state.takes; ns.takeId = keep.state.takeId; }
           if (cmpStop) throw new Error('cancelled');
           swapping = true; state = ns; syncScene(); applyEnv(); ensurePlate(); editRev++;
-          for (let i = 0; i < 40 && !cmpStop && (plateBusy || [...views.values()].some(v => v.pending)); i++) await sleep(50); /* a model or photo still loading */
+          await filesReady({}, () => { $('#cmpMsg').textContent = EX_LOADING; }, () => cmpStop); /* (one that can't be read is left out, as in an export) */
+          const ar = arOf(state.settings.aspect), cw = even(Math.min(400, 400 / box * ar)), ch = even(cw / ar), r = getExportRenderer(cw, ch); /* its own shape, as large as fits the room both get */
           const end = lastT(), n = clamp(Math.round(state.settings.duration * fps), 2, 150), frames = [];
           for (let f = 0; f < n; f++) {
             if (cmpStop) throw new Error('cancelled');
@@ -11858,7 +11861,7 @@ async function renderCompare() {
             if (f % 10 === 0) { $('#cmpMsg').textContent = `Rendering ${t.name}: ${f + 1}/${n}`; await sleep(0); }
           }
           const sh = activeShot();
-          out[id] = { name: t.name, frames, len: end, shot: sh ? sh.name : 'Shot 1', move: detectMove().title };
+          out[id] = { name: t.name, frames, box, len: end, shot: sh ? sh.name : 'Shot 1', move: detectMove().title };
         }
       } finally {
         state = keep.state; swapping = false; selected = keep.selected; selIds = keep.selIds; setTime(keep.T);
@@ -11872,7 +11875,7 @@ async function renderCompare() {
   $('#cmpMsg').textContent = '';
   cmp = { A: out[ids[0]], B: out[ids[1]], idB: ids[1], u: 0, playing: true, last: performance.now() };
   $('#cmpLA').textContent = `${cmp.A.name} · ${cmp.A.shot} · ${cmp.A.move}`; $('#cmpLB').textContent = `${cmp.B.name} · ${cmp.B.shot} · ${cmp.B.move}`;
-  const ar = String(arOf(state.settings.aspect)); $('#cmpImgA').style.aspectRatio = $('#cmpImgB').style.aspectRatio = ar;
+  $('#cmpImgA').style.aspectRatio = $('#cmpImgB').style.aspectRatio = String(cmp.A.box);
   $('#cmpView').hidden = false; showCompareFrame(); requestAnimationFrame(compareTick);
 }
 function showCompareFrame() {
@@ -11885,7 +11888,7 @@ function showCompareFrame() {
 }
 function compareTick(now) {
   if (!cmp || $('#mCompare').classList.contains('hidden')) { if (cmp) cmp.playing = false; return; }
-  const dt = (now - cmp.last) / 1000; cmp.last = now;
+  const dt = Math.max(0, now - cmp.last) / 1000; cmp.last = now; /* (the first tick's time may lie before the click's) */
   if (cmp.playing) { cmp.u += dt / Math.max(cmp.A.len, cmp.B.len, 0.5); if (cmp.u > 1) cmp.u = 0; }
   showCompareFrame(); requestAnimationFrame(compareTick);
 }
