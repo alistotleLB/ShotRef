@@ -26269,6 +26269,25 @@ check('audit A19: Don\'t save while the Recent list is full: the second try writ
     await settle(p, 900); const rows = Object.keys(await rowsOf(p)); ok(r.ok === false && !r.full && !r.open, 'set-up: ' + JSON.stringify(r)); ok(!rows.includes(id) && [0, 1, 2, 3, 4, 5].every(i => rows.includes('old' + i)), when + ': ' + rows);
   }
 });
+/* ---- corrections after the review ---- */
+check('audit A7: undo of a removed photo while its deletion is still being written, then a reload at once: the photo is there', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); const P = await setPhoto(p, fixtures); await settle(p, 1200); ok((await idbKeys(p)).includes(P), 'set-up: not stored');
+  /* the deletion is asked for, and the page is not told that it is done */
+  await p.evaluate(P => { const o = IDBDatabase.prototype.transaction, D = IDBObjectStore.prototype.delete; IDBObjectStore.prototype.delete = function (k) { if (k === P) window.__pruned = true; return D.apply(this, arguments); };
+    IDBDatabase.prototype.transaction = function (s, m) { const tx = o.apply(this, arguments); if (m === 'readwrite') Object.defineProperty(tx, 'oncomplete', { configurable: true, set() { }, get() { return null; } }); return tx; };
+    const S = window.__shotref; S.state.plate = null; S.changed(true); }, P);
+  await p.waitForFunction(() => window.__pruned); await settle(p, 200); ok(!(await idbKeys(p)).includes(P), 'set-up: not deleted'); await p.evaluate(() => window.__shotref.undo());
+  ok(await p.evaluate(() => window.__shotref.leaveUnsafe()), 'leaving does not ask'); await leaveNow(p, true); const r = await missingNow(p); ok(r.ids.includes(P) && !r.gone.length, 'after the reload: ' + JSON.stringify(r)); noPageErrors(p);
+});
+check('audit A7: a photo that comes back with an older autosave replaces another one stored under the same id', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); const P = await setPhoto(p, fixtures); await settle(p, 1200); const mine = await p.evaluate(() => { const c = document.createElement('canvas'); c.width = 32; c.height = 18; return c.toDataURL('image/jpeg').split(',')[1]; });
+  await p.evaluate(async ([P, b64]) => { const S = window.__shotref, rec = JSON.parse((await S.readAutosave()).raw); delete rec.recent; rec.assets = { [P]: { ...S.assets[P], b64 } }; const set = Storage.prototype.setItem; set.call(localStorage, 'shotref.autosave', JSON.stringify(rec)); }, [P, mine]);
+  const bytes = () => p.evaluate(P => window.__shotref.assets[P].b64, P); await reloaded(p); ok(await bytes() === mine, 'set-up: the older autosave did not open'); await dirtyEdit(p); await settle(p, 1200); await reloaded(p); ok(await bytes() === mine, 'the other photo of that id came back'); noPageErrors(p);
+});
+check('audit A7: a reload straight after the first Save keeps the project linked to its file (web files)', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await settle(p, 1000); await p.evaluate(() => { window.__fs.next = 'Fast.shotref'; window.__shotref.idbHold(60000); }); ok((await fsSave(p)).ok, 'set-up'); await reloaded(p);
+  let i = await fsInfo(p); ok(i.name === 'Fast.shotref' && !i.dirty, 'not linked: ' + JSON.stringify(i)); await dirtyEdit(p); await fsSave(p); i = await fsInfo(p); ok(i.saves === 0 && !i.dirty && await fsCount(p, 'Fast.shotref') === i.n, 'Save asked where: ' + JSON.stringify(i)); noPageErrors(p);
+});
 /* end of audit: recent */
 /* ======================= audit of 27 Dec 2026: export ======================= */
 /* a project with a textured model, an image card and a location photo; a gate holds every picture it decodes until __openGate() */
