@@ -36,7 +36,7 @@ export const WHERE = [
   { id: 'window', name: 'A window of its own: title, menus, files opened from Windows, asks before closing', desktop: true, web: false, claude: false, why: { web: 'The browser has these; the page has its own File menu, and the browser asks before leaving unsaved work.', claude: 'As on the web.' }, has: () => platform.kind === 'desktop', uses: ['fileMenu', 'setRecentMenu', 'onMenu', 'onOpenFile', 'closeOk', 'closeAsked'], bridge: ['fileMenu', 'setRecentMenu', 'onMenu', 'onOpenFile', 'closeOk', 'closeAsked', 'setTitle'] },
 ];
 /* works everywhere, each version in its own way */
-const EVERYWHERE = { platform: ['kind', 'hosted', 'version', 'saveBlob', 'saveProject', 'openProject', 'pickFile', 'currentName', 'fileRev', 'getDoc', 'startDoc', 'restoreDoc', 'isDirty', 'hold', 'setDirty', 'setCurrent', 'newProject'], bridge: ['version', 'saveBlob', 'saveProject', 'openProject', 'pickFile'] };
+const EVERYWHERE = { platform: ['kind', 'hosted', 'version', 'saveBlob', 'saveProject', 'openProject', 'pickFile', 'currentName', 'fileRev', 'getDoc', 'startDoc', 'restoreDoc', 'isDirty', 'dirtyRev', 'hold', 'setDirty', 'setCurrent', 'newProject'], bridge: ['version', 'saveBlob', 'saveProject', 'openProject', 'pickFile'] };
 
 /* for the checks: what is wrong with the list where this copy runs, in plain words ([]: nothing) */
 export function parityProblems() {

@@ -140,9 +140,13 @@ async function readProject(file) {
   rememberFolder('project', file); addRecent(file);
   return { text, name: path.basename(file), path: file, mtime };
 }
-async function openPath(file) { /* argv, second launch, recent menu */
+/* a file somebody asked for is about to be read: the page is told first, so a slow one never opens over one asked for later (askOpen in src/main.js) */
+let openAsked = 0;
+const sayAsked = () => { send('shotref:open-file', { asked: ++openAsked }); return openAsked; };
+async function openPath(file) { /* argv, second launch */
   if (win && !pageReady) { pendingFile = file; return; } /* the page is not listening yet: open it once it is */
-  try { send('shotref:open-file', await readProject(file)); }
+  const asked = sayAsked();
+  try { send('shotref:open-file', { ...(await readProject(file)), asked }); }
   catch (e) {
     if (e && e.code === 'ENOENT') { settings.recent = settings.recent.filter(p => p !== file); saveSettings(); buildMenu(); }
     popup.show(win, { type: 'error', title: 'Open', message: 'Could not open that file.', detail: String((e && e.message) || e) });
@@ -249,14 +253,14 @@ ipcMain.handle('shotref:delete-project', async (e, file, mtime) => {
   return { ok: true, gone };
 });
 /* open a saved file again (the crash box's Discard, a saved file in the recent list): only a project file ShotRef opened or saved lately */
-ipcMain.handle('shotref:open-path', async (e, file) => {
+ipcMain.handle('shotref:open-path', async (e, file, n) => { /* n: the page's own number for it, sent back with the text */
   if (typeof file !== 'string' || !isProjectFile(file) || !(settings.recent.includes(file) || allowedPaths.has(file))) return false;
   try {
     const f = await readProject(file);
     /* the loader's own test (normalizeProject): an older file may have no app marker; a file with no scene in it is not one */
     const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
     try { const j = JSON.parse(f.text); if (!isObj(j) || (j.app !== undefined && j.app !== 'ShotRef') || !isObj(j.state) || !isObj(j.state.camera)) return false; } catch (e) { return false; } /* damaged: the caller keeps what it has */
-    send('shotref:open-file', f); return true;
+    send('shotref:open-file', { ...f, ...(Number.isInteger(n) ? { n } : {}) }); return true;
   }
   catch (err) { console.error('ShotRef: could not open the saved file again', err); return false; }
 });
@@ -276,7 +280,7 @@ ipcMain.handle('shotref:open-project', async () => {
   try {
     const r = await dialog.showOpenDialog(win, { defaultPath: folderFor('project'), properties: ['openFile'], filters: PROJECT_FILTERS });
     if (r.canceled || !r.filePaths[0]) return null;
-    return await readProject(r.filePaths[0]);
+    const asked = sayAsked(); return { ...(await readProject(r.filePaths[0])), asked };
   } catch (err) {
     console.error('ShotRef: open failed', err);
     popup.show(win, { type: 'error', title: 'Open', message: 'Could not open that file.', detail: String((err && err.message) || err) });

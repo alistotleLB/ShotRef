@@ -11,9 +11,9 @@
  *                                            file, else it shows the Save dialog (name = suggested file name)
  *                                            -> Promise<{ ok, name, path, mtime, canceled?, error? }> (mtime: the file's last-modified time;
  *                                            opts.mtime lets a project restored after a restart write to its recent file only while unchanged)
- *   openProject()                            native Open dialog -> Promise<{ text, name, path, mtime } | null>
+ *   openProject()                            native Open dialog -> Promise<{ text, name, path, mtime, asked } | null> (asked: see onOpenFile)
  *   renameProject(path, name, mtime)         renames that file in its folder (never over another) -> Promise<{ ok, name, path, mtime } | { ok:false, exists? }>
- *   openPath(path)                           opens a file from the recent list again (as onOpenFile) -> Promise<boolean>
+ *   openPath(path, n)                        opens a file from the recent list again (as onOpenFile, with the page's own number n) -> Promise<boolean>
  *   projectFile(path, withText)              a recent project's file, without opening it -> Promise<{ ok, mtime, text? } | { ok:false, gone? }>
  *   deleteProject(path, mtime)               a recent project's file goes to the Recycle Bin, if it is still as projectFile read it -> Promise<{ ok, gone? } | { ok:false, changed?, error }>
  *   fileMenu()                               opens the window's File menu (Help, How do I... Save and reopen my work)
@@ -38,7 +38,9 @@
  *                                            open(what, id) / onProgress(cb): Find a model's other library (electron/sketchfab.cjs)
  *   On the web a document may carry a FileSystemFileHandle where the desktop has a path (Chrome and Edge, kind 'web'): saveProject and
  *   openProject below do the browser's side, and name, mtime and handle move together (docs, cur)
- *   onOpenFile(cb)                           cb({ text, name, path }): a file passed on launch, double-clicked or picked from Recent
+ *   onOpenFile(cb)                           cb({ text, name, path, asked | n }): a file passed on launch, double-clicked or picked from Recent.
+ *                                            Before it reads one a person asked for in Windows or picked in the Open dialog: cb({ asked }), so the
+ *                                            page knows the order they were asked for in (main.js askOpen)
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
  *   Queue onOpenFile / menu events that arrive before the page registers its callbacks. Cancel the window's page-title-updated
@@ -214,13 +216,13 @@ async function renameProject(newName) {
 
 /* Desktop: the native Open dialog. Web: the browser's own, which gives a file Save can write back to ({ text, name, mtime, handle });
    without one it opens the page's file input (its change handler loads the file) and answers null. { failed }: the file can't be read;
-   { tooBig, name, size }: it was not read. */
-async function openProject(webInput) {
+   { tooBig, name, size }: it was not read. ask: called once the file is chosen, before it is read; its answer comes back as n. */
+async function openProject(webInput, ask) {
   if (canPick('showOpenFilePicker')) {
     let handle = null;
     try { [handle] = await window.showOpenFilePicker({ id: PICK_ID, multiple: false, types: [{ description: 'ShotRef project', accept: { 'application/x-shotref': ['.shotref'], 'application/json': ['.json'] } }] }); }
     catch (e) { if (e && e.name === 'AbortError') return null; console.error('ShotRef: the browser\'s Open box is not available', e && e.name); }
-    if (handle) try { const f = await handle.getFile(); if (f.size > 600e6) return { tooBig: true, name: f.name, size: f.size }; /* (main.js, FILE_MAX) */ return { text: await f.text(), name: f.name, mtime: f.lastModified, handle }; } catch (e) { console.error('ShotRef: could not read the file', e); return { failed: true }; }
+    const n = handle && ask ? ask() : undefined; if (handle) try { const f = await handle.getFile(); if (f.size > 600e6) return { tooBig: true, name: f.name, size: f.size }; /* (main.js, FILE_MAX) */ return { text: await f.text(), name: f.name, mtime: f.lastModified, handle, n }; } catch (e) { console.error('ShotRef: could not read the file', e); return { failed: true }; }
   }
   if (!desk) { if (webInput) webInput.click(); return null; }
   try { return (await desk.openProject()) || null; }
@@ -365,7 +367,7 @@ export const platform = {
   kind, hosted, version: desk ? desk.version : null,
   saveBlob, saveProject, openProject, pickFile, renameProject,
   /* desktop: open a file from the recent list again (the crash box's Discard); resolves false when it can't */
-  async openPath(p) { if (!desk || typeof desk.openPath !== 'function') return false; try { return !!(await desk.openPath(p)); } catch (e) { return false; } },
+  async openPath(p, n) { if (!desk || typeof desk.openPath !== 'function') return false; try { return !!(await desk.openPath(p, n)); } catch (e) { return false; } },
   /* desktop, for a project in the recent list that isn't the open one (its Rename and Delete). Never throw */
   async projectFile(p, withText = false) { if (!desk || typeof desk.projectFile !== 'function') return { ok: false }; try { return (await desk.projectFile(p, withText)) || { ok: false }; } catch (e) { return { ok: false }; } },
   async renameFile(p, name, mtime) { if (!desk || typeof desk.renameProject !== 'function') return { ok: false }; try { return (await desk.renameProject(p, name, mtime)) || { ok: false }; } catch (e) { return { ok: false, error: errText(e) }; } },
@@ -391,6 +393,7 @@ export const platform = {
   /* undo/redo moved to a step that belongs to another file (or none) */
   restoreDoc(id) { const d = docs[id]; if (!d || held) return; cur.doc = id; cur.name = d.name; cur.path = d.path; cur.mtime = d.mtime == null ? null : d.mtime; cur.handle = d.handle || null; updateTitle(); },
   isDirty: () => cur.dirty,
+  dirtyRev: () => cur.rev, /* rises with every change that marks the project unsaved */
   /* while the practice stage shows, edits must not change the unsaved mark or the title (main.js enterPractice / leavePractice) */
   hold(on) { held = !!on; },
   setDirty(d) { if (held) return; d = !!d; if (d) cur.rev++; if (cur.dirty !== d) { cur.dirty = d; updateTitle(); } },
