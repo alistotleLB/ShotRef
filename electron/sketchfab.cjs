@@ -239,16 +239,17 @@ function signIn(getWin) {
 
 /* ---------- searching and adding ---------- */
 const noAI = m => (Array.isArray(m.tags) ? m.tags : []).some(t => t && /^no-?ai$/i.test(String(t.slug || t.name || '').trim()));
-/* what a model's public page says about AI: 'no' (its robots tag or its details say NoAI), 'yes' (a robots tag, and no word of it anywhere) or null (can't tell) */
-function pageSays(html) {
-  let robots = false;
+/* what a model's public page says about AI: 'no' (its robots tag or its details say NoAI), 'yes' (it is this model's
+   whole page, details included, and has no word of it anywhere: such a page has no robots tag at all, seen 2026-12-28) or null (can't tell) */
+function pageSays(html, id) {
   for (const [tag] of html.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
     const at = {}; for (const [, k, a, b, c] of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) at[k.toLowerCase()] = a ?? b ?? c ?? '';
     if (String(at.name).trim().toLowerCase() !== 'robots') continue;
-    robots = true; if (/(?:^|[\s,])no-?(?:image-?)?ai(?=$|[\s,])/i.test(at.content || '')) return 'no';
+    if (/(?:^|[\s,])no-?(?:image-?)?ai(?=$|[\s,])/i.test(at.content || '')) return 'no';
   }
   if (/model-meta-row[^"'>]*--no-?ai\b/i.test(html)) return 'no';
-  return robots && !/\bno-?ai\b/i.test(html) ? 'yes' : null;
+  const own = new RegExp('<link\\b[^>]*\\brel=["\']?canonical\\b[^>]*/3d-models/[^"\'>]*' + id, 'i').test(html) && /model-meta-row/.test(html);
+  return own && !/\bno-?ai\b/i.test(html) ? 'yes' : null;
 }
 /* the page is read at most once a press, sent no sign-in, and its answer kept for this session. Sketchfab may answer with a check that it
    is a person (202, "challenge"): that is not worked around, and no page is asked for again for a while */
@@ -262,7 +263,7 @@ async function mayUse(id) {
   try {
     const { buf, status } = await request(WEB + '/3d-models/' + id, at, { max: PAGE_MAX, timeout: 10000 });
     if (status !== 200) { restUntil = Date.now() + PAGE_REST; return null; }
-    const v = pageSays(buf.toString('utf8')); if (v) said.set(id, v);
+    const v = pageSays(buf.toString('utf8'), id); if (v) said.set(id, v);
     return v;
   } catch (e) { if (e && e.code === 'busy') restUntil = Date.now() + PAGE_REST; return null; }
 }

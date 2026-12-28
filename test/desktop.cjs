@@ -2615,7 +2615,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
      the real one or anyone's account ---- */
   function startSketchfab(opts = {}) {
     const hits = [], st = { access: 'tok-first', n: 0, challenge: null, refuseRefresh: false, page: null };
-    const CLEAN = '<!doctype html><html><head><meta name="robots" content="index, follow"></head><body>A chair</body></html>'; /* st.page: { [number]: html, or [status, headers, body] } for a model's public page; the others say nothing about AI */
+    const CLEAN = id => '<!doctype html><html><head><title>A chair</title><link rel="canonical" href="https://sketchfab.com/3d-models/a-chair-' + id + '"></head><body><section class="model-meta-row">CC Attribution</section></body></html>'; /* as the real ones: no robots tag */ /* st.page: { [number]: html, or [status, headers, body] } for a model's public page; the others say nothing about AI */
     const uid = n => String(n).padStart(32, 'a');
     const srv = http.createServer((req, res) => {
       const u = new URL(req.url, 'http://x'), base = 'http://127.0.0.1:' + srv.address().port, auth = req.headers.authorization || null;
@@ -2642,7 +2642,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
           return json(u.pathname === '/v3/me' ? { username: 'mara.films' } : { glb: { url: base + '/files/' + u.pathname.split('/')[3] + '.glb?sig=1', size: GLB.length, expires: 300 } });
         }
         const at = /^\/3d-models\/(a-chair-)?a+(\d+)$/.exec(u.pathname);
-        if (at) { if (!at[1]) { res.writeHead(301, { Location: '/3d-models/a-chair-' + uid(at[2]) }); res.end(); return; } const p = (st.page && st.page[at[2]]) || CLEAN, [code, head, text] = Array.isArray(p) ? p : [200, {}, p]; res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', ...head }); res.end(text); return; }
+        if (at) { if (!at[1]) { res.writeHead(301, { Location: '/3d-models/a-chair-' + uid(at[2]) }); res.end(); return; } const p = (st.page && st.page[at[2]]) || CLEAN(uid(at[2])), [code, head, text] = Array.isArray(p) ? p : [200, {}, p]; res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', ...head }); res.end(text); return; }
         const more = /^\/v3\/models\/a+([2-4]\d)$/.exec(u.pathname); if (more) return json(m(+more[1], 'Chair ' + more[1], 'CC Attribution')); /* 20 to 49: any number of ordinary models */
         const one = all.find(x => u.pathname === '/v3/models/' + x.uid); return one ? json(one) : json({}, 404);
       });
@@ -2711,12 +2711,12 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const reads = n => sk.hits.filter(h => h.path === '/3d-models/a-chair-' + sk.uid(n)).length, files = n => sk.hits.filter(h => h.path.startsWith('/files/' + sk.uid(n))).length;
       const p = S('signIn'); await sk.visit(app); ok((await p).ok, 'setup: signed in');
       const meta = t => '<!doctype html><head><title>كرسي 🪑</title>' + t + '</head><body></body>', no = [meta('<meta name="robots" content="index, noAI">'), meta("<META  content = 'NOAI ,index'\n NAME = 'Robots' />"), meta('<meta name=robots content=noai>'), meta('<meta name="robots" content="index"><meta name="robots" content="noai, noimageai">'), meta('<meta name="robots" content="index">') + '<div class="model-meta-row --noAi">x</div>'];
-      const unsure = { 30: [202, { 'x-amzn-waf-action': 'challenge' }, ''], 31: meta('<title>x</title>'), 32: [500, {}, 'no'], 33: meta('<meta name="robots" content="index">') + 'x'.repeat(5e6), 34: [302, { Location: 'http://127.0.0.1:1/3d-models/a-' + sk.uid(34) }, ''] };
+      const unsure = { 30: [202, { 'x-amzn-waf-action': 'challenge' }, ''], 31: meta('<title>x</title>'), 32: [500, {}, 'no'], 33: meta('<meta name="robots" content="index">') + 'x'.repeat(5e6), 37: meta('<link rel="canonical" href="https://sketchfab.com/3d-models/a-chair-' + sk.uid(1) + '">') + '<p class="model-meta-row">another model</p>', 38: meta('<link rel="canonical" href="https://sketchfab.com/3d-models/a-chair-' + sk.uid(38) + '">') + '<p class="model-meta-row">x</p><p>Please, noAI!</p>', 34: [302, { Location: 'http://127.0.0.1:1/3d-models/a-' + sk.uid(34) }, ''] };
       sk.st.page = { ...unsure, ...Object.fromEntries(no.map((t, i) => [20 + i, t])) };
       for (let i = 0; i < no.length; i++) { const r = await S('get', sk.uid(20 + i)); ok(!r.ok && r.code === 'noai' && !files(20 + i), 'NoAI page ' + i + ' is refused before the download: ' + JSON.stringify(r)); }
       ok((await S('get', sk.uid(20), true)).code === 'noai' && reads(20) === 1, 'remembered, and never talked round');
       ok((await S('get', sk.uid(1))).ok && reads(1) === 1 && (await S('get', sk.uid(1))).ok && reads(1) === 1, 'a clean page goes on, read once');
-      for (const n of [31, 32, 33, 34]) { const r = await S('get', sk.uid(n)); ok(!r.ok && r.code === 'unsure' && !files(n) && reads(n) <= 1, 'page ' + n + ' can\'t be judged: ' + JSON.stringify(r)); }
+      for (const n of [37, 38, 31, 32, 33, 34]) { const r = await S('get', sk.uid(n)); ok(!r.ok && r.code === 'unsure' && !files(n) && reads(n) <= 1, 'page ' + n + ' can\'t be judged: ' + JSON.stringify(r)); }
       ok((await S('get', sk.uid(35), true)).ok && reads(35) === 1, 'saying yes to a model that was never checked still reads its page');
       ok((await S('get', sk.uid(31), true)).ok && files(31) === 1, 'the person looked and says yes');
       ok((await S('get', sk.uid(30))).code === 'unsure' && reads(30) === 1, 'the challenge is not an answer');
