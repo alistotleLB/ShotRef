@@ -14,7 +14,7 @@ const HTML = path.join(ROOT, 'dist', 'ShotRef.html');
 const args = process.argv.slice(2);
 const onlyAt = args.indexOf('--only');
 const only = onlyAt >= 0 ? args[onlyAt + 1] : null;
-const OUT = path.resolve(args.find((a, i) => !a.startsWith('--') && i !== onlyAt + 1) || path.join(ROOT, 'dist', 'visual'));
+const OUT = path.resolve(args.find((a, i) => !a.startsWith('--') && (onlyAt < 0 || i !== onlyAt + 1)) || path.join(ROOT, 'dist', 'visual'));
 
 
 /* Still mode: four pictures of the starter scene (one person, a tree, a box) that differ clearly at tile size. Each picture is the starter
