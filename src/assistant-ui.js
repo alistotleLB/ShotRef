@@ -549,7 +549,7 @@ export function createAssistantUI(host) {
     const p = el('p', { text: (text ? text + ' ' : '') + (quiet ? '' : changed.trim()) });
     const btns = el('div.aiBtns');
     const card = el('div.aiErr', { role: 'alert' }, el('b', null, icon('warn'), title), p, btns);
-    const tryBtn = (label, go = again) => el('button.aiLine', { type: 'button', on: { click: () => { if (agent.busy || linkHold()) return; stopCountdown(); card.remove(); go(); } } }, label);
+    const tryBtn = (label, go = again) => el('button.aiLine', { type: 'button', on: { click: () => { if (agent.busy || host.blocked() || linkHold()) return; stopCountdown(); card.remove(); go(); } } }, label);
     if (res.code === 'credit') btns.append(el('button.aiLine', { type: 'button', on: { click: () => ai.open('billing') } }, 'Add credit'), tryBtn('Try again'));
     else if (res.code === 'key' || res.code === 'nokey') btns.append(el('button.aiLine', { type: 'button', on: { click: () => host.openSettings() } }, 'Open Settings'), tryBtn('Try again'));
     else if (res.code === 'long' || res.code === 'model') btns.append(el('button.aiLine', { type: 'button', on: { click: () => { if (!agent.busy) newChat(); } } }, 'New chat'));
@@ -562,8 +562,10 @@ export function createAssistantUI(host) {
       let n = Math.round(Math.min(120, Math.max(20, typeof res.wait === 'number' ? res.wait : 20))); const t = el('span', { text: String(n) }); /* Anthropic's own "retry after" when it gives one */
       const retry = () => { busyTries++; again(); }, btn = tryBtn('Try now', retry), at = host.place(); let still = true;
       /* the countdown is for the shot the message was about: once that is not the one in front it stops for good (coming back doesn't start it
-         again), and the message waits for a click. True when it has stopped */
+         again), and the message waits for a click. It rests while the scene is taken (an export, Compare, a tour, a recording): the shot in
+         front may not be the person's then, and nothing may be sent. True when it has stopped or rests */
       parked = () => {
+        if (host.blocked()) return true;
         const w = host.placeOf(at); if (still && w.at === 'here') return false;
         if (still) { still = false; stopCountdown(); btn.textContent = 'Try again'; }
         const s = 'I stopped trying when you opened another ' + (w.at === 'take' ? 'take' : 'shot') + '.' + (w.at === 'away' ? ' Try again still works on ' + w.name + '.' : w.at === 'here' ? '' : ' Try again works on the shot you have open now.') + (res.built ? changed : '');
@@ -571,7 +573,7 @@ export function createAssistantUI(host) {
         return true;
       };
       p.replaceChildren('Trying again in ', t, ' s.', res.built ? changed : ''); btns.append(btn);
-      busyTimer = setInterval(() => { if (parked && parked()) return; n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); if (agent.busy) { p.textContent = 'Not retried: a newer message went first.'; return; } card.remove(); retry(); } }, 1000);
+      busyTimer = setInterval(() => { if ((parked && parked()) || (n <= 1 && linkBusy())) return; /* (another app is building: the retry waits for it) */ n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); if (agent.busy) { p.textContent = 'Not retried: a newer message went first.'; return; } card.remove(); retry(); } }, 1000);
     } else if (res.code === 'busy') { p.textContent = 'It\'s still busy after ' + BUSY_TRIES + ' tries. Wait a minute, then try again.' + changed; btns.append(tryBtn('Try again')); }
     else if (res.code === 'request') { if (res.retryable) btns.append(tryBtn('Try again')); }
     else if (res.code !== 'refusal') btns.append(tryBtn('Try again'));
