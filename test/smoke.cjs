@@ -4236,7 +4236,7 @@ check('every shot renders one video per shot, named after the shot, with each sh
   ok(s.shotId === s.shots[0].id && s.settings.duration === 1, 'the first shot is not active again: ' + JSON.stringify([s.shotId, s.settings.duration]));
   ok(await p.evaluate(() => [...document.body.children].every(e => !e.inert)), 'page still locked');
   const fin = await p.evaluate(() => ({ shown: !document.querySelector('#exDone').hidden, head: document.querySelector('#exDoneT').textContent, file: document.querySelector('#exFile').textContent }));
-  ok(fin.shown && fin.head === '2 videos saved' && /and 1 more/.test(fin.file), 'the finish window after every shot: ' + JSON.stringify(fin));
+  ok(fin.shown && fin.head === '2 videos ready' && /and 1 more/.test(fin.file), 'the finish window after every shot: ' + JSON.stringify(fin));
   noErrors(p);
 }, { timeout: 120000 });
 
@@ -7529,7 +7529,7 @@ check('roomier picture: folded at 1100 x 700 and in split view, the camera butto
   noErrors(p);
 });
 
-check('export finish: the panel button shows only the progress (no Aspect), then "Video saved" with Done focused; Esc closes it', async ({ open, downloads }) => {
+check('export finish: the panel button shows only the progress (no Aspect), then "Video ready" with Done focused; Esc closes it', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const s = window.__shotref.state.settings; s.size = 1280; s.duration = 2; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoVideo');
@@ -7539,7 +7539,7 @@ check('export finish: the panel button shows only the progress (no Aspect), then
   const f = await downloads(p).wait('.mp4', 50000);
   await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 });
   const d = await p.evaluate(() => ({ head: document.querySelector('#exDoneT').textContent, file: document.querySelector('#exFile').textContent, where: document.querySelector('#exWhere').textContent, focus: document.activeElement && document.activeElement.id, main: document.querySelector('#exDoneBtn').classList.contains('primary'), tick: getComputedStyle(document.querySelector('.extick svg')).stroke, btns: [...document.querySelectorAll('#mExport button')].filter(e => e.getClientRects().length).map(e => e.textContent.trim()) }));
-  ok(d.head === 'Video saved' && d.file.startsWith(f.name + ' · ') && d.where === 'Look in your Downloads folder.', 'finish: ' + JSON.stringify(d));
+  ok(d.head === 'Video ready' && d.file.startsWith(f.name + ' · ') && d.where === 'Sent to your Downloads folder.', 'finish: ' + JSON.stringify(d));
   ok(d.focus === 'exDoneBtn' && d.main && d.tick === 'rgb(89, 209, 138)', 'Done focused and main, tick green: ' + JSON.stringify(d));
   ok(d.btns.join() === '×,Copy prompt,Done', 'buttons (no Show in folder in a browser): ' + d.btns.join());
   ok(f.name === 'Untitled scene - Shot 1.mp4', 'video file name: ' + f.name);
@@ -7739,7 +7739,7 @@ check('export: the progress text is not a live region; only the start, the finis
   await startExport(p, 1280, 2);
   await p.waitForFunction(() => document.querySelector('#exLive').textContent === 'Exporting video', null, { timeout: 5000 });
   await downloads(p).wait('.mp4', 50000);
-  await p.waitForFunction(() => /^Video saved\. /.test(document.querySelector('#exLive').textContent), null, { timeout: 10000 });
+  await p.waitForFunction(() => /^Video ready\. /.test(document.querySelector('#exLive').textContent), null, { timeout: 10000 });
   noErrors(p);
 }, { timeout: 80000 });
 
@@ -9491,12 +9491,12 @@ check('still: Save all says in its one saved message when the live set is not in
   const ids = await lookSetup(p, 'editor');
   await p.evaluate(TOAST_LOG);
   await p.evaluate(() => window.__shotref.state.settings.size = 1280);
-  const press = async () => { await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; }); await p.click('#stripAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600); return p.evaluate(() => ({ all: window.__toasts.filter(t => /^Saved |not in a picture/.test(t)), now: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') })); };
+  const press = async () => { await dlClear(p); await p.evaluate(() => { window.__toasts.length = 0; }); await p.click('#stripAll'); await downloads(p).wait('.zip', 40000); await settle(p, 600); return p.evaluate(() => ({ all: window.__toasts.filter(t => /sent to your downloads|not in a picture/.test(t)), now: document.querySelector('#toast').textContent, ok: document.querySelector('#toast').classList.contains('ok') })); };
   let r = await press();
-  ok(r.all.length === 1 && /^Saved .* - pictures\.zip$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
+  ok(r.all.length === 1 && /^.* - pictures\.zip was sent to your downloads\.$/.test(r.all[0]) && r.ok, 'the live set is picture 3: ' + JSON.stringify(r));
   await paintLive(p, ids.o, '#ff8000'); await settle(p, 300);
   r = await press();
-  ok(r.all.length === 1 && /^Saved .* - pictures\.zip The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
+  ok(r.all.length === 1 && /^.* - pictures\.zip was sent to your downloads\. The set on stage is not in a picture yet, so it is not in the zip\.$/.test(r.all[0]), 'in the Build step: ' + JSON.stringify(r));
   await p.evaluate(i => window.__shotref.still.look(i), ids.a); await waitBig(p, ids.a);
   r = await press();
   ok(r.all.length === 1 && /not in the zip\.$/.test(r.all[0]) && (await lookInfo(p)).looking === ids.a, 'while looking: ' + JSON.stringify(r));
@@ -13338,7 +13338,7 @@ check('motion blur: without half-float buffers the fallback gives the same pictu
   noErrors(p);
 });
 
-check('motion blur: an export with it on has the same number of frames and length, and ends on "Video saved"', async ({ open, downloads }) => {
+check('motion blur: an export with it on has the same number of frames and length, and ends on "Video ready"', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300); await blurKit(p);
   const one = async on => {
     await p.evaluate(on => { const S = window.__shotref; window.__dl.length = 0; Object.assign(S.state.settings, { motionBlur: on, size: 640, duration: 1 }); S.changed(true, true); }, on);
@@ -13353,7 +13353,7 @@ check('motion blur: an export with it on has the same number of frames and lengt
   console.log('    motion blur export, 640 px, 1 s: off ' + off.ms + ' ms, on ' + on.ms + ' ms');
   ok(off.info && on.info && off.info.frames === 24 && on.info.frames === off.info.frames, 'frames: ' + JSON.stringify([off.info, on.info]));
   ok(on.info.seconds === off.info.seconds && Math.abs(on.info.seconds - 1) < 0.05, 'length: ' + JSON.stringify([off.info, on.info]));
-  ok(on.head === 'Video saved' && off.head === 'Video saved', 'finish: ' + on.head);
+  ok(on.head === 'Video ready' && off.head === 'Video ready', 'finish: ' + on.head);
   noErrors(p);
 }, { timeout: 180000 });
 
@@ -13425,7 +13425,7 @@ check('motion blur: Cancel in the middle of an export leaves the page usable and
   ok(mp4Info(f.bytes).frames === 24, 'the next export: ' + JSON.stringify(mp4Info(f.bytes)));
   await p.click('#exDoneBtn'); await settle(p, 200);
   const blur = await p.evaluate(() => window.__shotref.blurInfo());
-  ok(head === 'Video saved' && blur.live === 0 && (blur.path === 'gpu' || blur.path === 'cpu'), 'the next, blurred export: ' + JSON.stringify({ head, blur }));
+  ok(head === 'Video ready' && blur.live === 0 && (blur.path === 'gpu' || blur.path === 'cpu'), 'the next, blurred export: ' + JSON.stringify({ head, blur }));
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.motionBlur = false; S.changed(true, true); });
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
   const was = before.split(','), now = await p.evaluate(() => Array.from(window.__shotref.shotPixels(1, 160))), off = now.map((v, i) => Math.abs(v - was[i])).filter(d => d);
@@ -20058,12 +20058,12 @@ check('UX 1.13 batch 3a: file names say the scene and shot ("Park meeting - Shot
   noErrors(p);
 }, { timeout: 150000 });
 
-check('UX 1.13 batch 3a: "Video saved" has no Show in folder in a browser and still says Downloads', async ({ open }) => {
+check('UX 1.13 batch 3a: "Video ready" has no Show in folder in a browser and still says Downloads', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await startExport(p, 320, 0.5);
   await p.waitForSelector('#exDone:not([hidden])', { timeout: 40000 });
   const r = await p.evaluate(() => ({ where: document.querySelector('#exWhere').textContent, show: !!document.querySelector('#exShow').getClientRects().length }));
-  ok(r.where === 'Look in your Downloads folder.' && !r.show, 'browser finish: ' + JSON.stringify(r));
+  ok(r.where === 'Sent to your Downloads folder.' && !r.show, 'browser finish: ' + JSON.stringify(r));
   await p.click('#exDoneBtn');
   await p.click('#xoPng'); await waitDl(p, 2);
   await settle(p, 200);
@@ -23180,7 +23180,7 @@ check('save: Ctrl+S while the stored photos are still loading waits for them, so
   await p.waitForFunction(() => window.__dl.length, null, { timeout: 8000 });
   const f = JSON.parse(Buffer.from(await p.evaluate(() => window.__dl[0].b64), 'base64').toString('utf8'));
   ok(f.state.plate.asset === id && f.assets[id] && f.assets[id].b64 === await p.evaluate(i => window.__shotref.assets[i].b64, id), 'the photo in the file: ' + Object.keys(f.assets));
-  await p.waitForFunction(() => /^Saved /.test(document.querySelector('#toast').textContent) && !window.__shotref.docInfo().dirty, null, { timeout: 4000 });
+  await p.waitForFunction(() => /sent to your downloads/.test(document.querySelector('#toast').textContent) && !window.__shotref.docInfo().dirty, null, { timeout: 4000 });
   /* the project on screen changes while Save waits: neither one is written under the other's name */
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state && window.__release);
   await p.keyboard.press('Control+s'); await p.evaluate(() => { window.__shotref.loadStarter('cafe'); window.__release(); });
@@ -24466,7 +24466,7 @@ check('upload list: the clip and the photos in one zip, numbered as in the promp
   ok((await p.$$eval('.uplist li', l => l.map(x => x.textContent))).join('|') === 'Video 1This shot|Image 1Detective: old/tired|Image 2Man 2', JSON.stringify(await p.$$eval('.uplist li', l => l.map(x => x.textContent))));
   await p.fill('#props .promptbox', 'Mine, Image 1.'); await p.locator('#props .promptbox').blur(); await p.click('#xoUpload'); const z = await downloads(p).wait('.zip', 60000), f = readZip(z.bytes);
   ok(f.map(x => x.name).join('|') === 'Video 1 - Untitled scene - Shot 1.mp4|Image 1 - Detective_ old_tired.jpg|Image 2 - Man 2.jpg|Prompt.txt' && z.name === 'Untitled scene - Shot 1 - for the AI model.zip', z.name + ': ' + f.map(x => x.name).join('|'));
-  ok(f[0].data.length > 1024 && f[1].data.equals(Buffer.from(b64, 'base64')) && f[3].data.toString() === 'Mine, Image 1.\n', 'what is in it'); ok(await p.textContent('#exDoneT') === 'Files saved', await p.textContent('#exDoneT'));
+  ok(f[0].data.length > 1024 && f[1].data.equals(Buffer.from(b64, 'base64')) && f[3].data.toString() === 'Mine, Image 1.\n', 'what is in it'); ok(await p.textContent('#exDoneT') === 'Files ready', await p.textContent('#exDoneT'));
   await p.click('#exDoneBtn'); await p.click('#xoRewrite'); await p.evaluate(() => { window.__dl.length = 0; }); await p.click('#xoPack'); const k = readZip((await downloads(p).wait('.zip', 40000)).bytes), txt = k[k.length - 1].data.toString();
   ok(k.length === 6 && k.filter(x => /^Image \d - /.test(x.name)).length === 2 && !/Video 1/.test(txt) && /Image 2/.test(txt), 'frame pack: ' + k.map(x => x.name).join('|') + ' ' + txt); noErrors(p);
 }, { timeout: 120000 });
@@ -26117,6 +26117,16 @@ check('audit A21: a file that can\'t be read says so instead of failing without 
   const p = await open(); await p.evaluate(() => { for (const k of ['readAsText', 'readAsArrayBuffer']) FileReader.prototype[k] = function () { setTimeout(() => this.onerror && this.onerror(new Event('error'))); }; });
   for (const [sel, name] of [['#fModel', 'cube.glb'], ['#fImage', 'location.jpg']]) { await p.evaluate(() => window.__shotref.toast('-')); await p.setInputFiles(sel, path.join(fixtures, name)); await settle(p, 400); ok(/couldn't be read/.test(await filesToast(p)), sel + ': ' + await filesToast(p)); }
   await p.evaluate(() => window.__shotref.toast('-')); await openFile(p, 'a.shotref', filesText(await stateOf(p))); ok(/couldn't be read/.test(await filesToast(p)), 'a project: ' + await filesToast(p)); noErrors(p);
+});
+
+check('audit A20: a browser download is said to be sent, not saved; it clears the unsaved mark, and where nothing is autosaved leaving asks once more', async ({ open, freshContext, downloads }) => {
+  const p = await open(); await dirtyEdit(p); await fileCmd(p, 'save'); await downloads(p).wait('.shotref'); await settle(p, 200); let t = await filesToast(p);
+  ok(/sent to your downloads/.test(t) && !/Saved/.test(t) && !(await p.evaluate(() => window.__shotref.docInfo().dirty)), t);
+  const leave = q => q.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+  ok(!(await leave(p)), 'autosaved: leaving asks nothing'); noErrors(p);
+  const fc = await freshContext(); await fc.ctx.addInitScript("Storage.prototype.setItem = () => { throw new Error('blocked'); }; Object.defineProperty(window, 'indexedDB', { get: () => undefined });"); const q = await fc.open(); await settle(q, 300);
+  await dirtyEdit(q); ok(await leave(q), 'setup: unsaved, nothing kept'); await fileCmd(q, 'save'); await settle(q, 500); ok(!(await q.evaluate(() => window.__shotref.docInfo().dirty)) && await leave(q) && !(await leave(q)), 'after the download it asks once');
+  await dirtyEdit(q); ok(await leave(q) && await leave(q), 'a new edit asks as always');
 });
 
 check('audit U1: a photo missing from the opened file is reported as missing, not taken from the project that was open; undo still finds the old one', async ({ open, fixtures }) => {

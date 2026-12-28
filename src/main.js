@@ -293,10 +293,11 @@ const showFolderAct = r => platform.canShowFolder && r && r.path ? { label: 'Sho
 const showInFolder = async f => { if (!(await platform.showInFolder(f))) toast("Can't find that file. It may have been moved or deleted.", null, 'bad'); };
 const SAVE_BLOCKED = "claude.ai isn't letting this page save files, so nothing was saved."; /* r.blocked: the downloads capability was refused */
 /* quiet: the caller shows the result itself (the Export window's "Video saved" / "Video not saved"); a cancelled Save still says so */
+const savedWords = (r, name) => r.sent ? name + ' was sent to your downloads' : 'Saved ' + name; /* sent: a plain browser download, which the browser may still block or the person cancel: nobody tells the page */
 async function saveFile(filename, blob, quiet = false) {
   const k = SAVE_KINDS[(filename.split('.').pop() || '').toLowerCase()];
   const r = await platform.saveBlob(filename, blob, { filters: k ? [{ name: k[0], extensions: k[1] }] : [] });
-  if (r.ok) { if (!quiet) toast('Saved ' + (r.name || filename), null, 'ok', showFolderAct(r)); }
+  if (r.ok) { if (!quiet) toast(savedWords(r, r.name || filename), null, 'ok', showFolderAct(r)); }
   else if (r.canceled) toast('Save cancelled');
   else if (!quiet) toast(r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again.", 4000, 'bad');
   return r;
@@ -10193,6 +10194,13 @@ function projectText(tpl = null) {
 /* web: why Save didn't write to the open file (platform.saveProject) */
 const notSavedOver = (why, was) => (why === 'changed' ? 'Something else changed ' + was + ' since ShotRef opened or saved it, so ShotRef didn\u2019t write over it.'
   : why === 'gone' ? was + ' isn\u2019t where it was: it may have been moved or deleted.' : 'The browser doesn\u2019t let ShotRef change ' + was + '.');
+/* the project was last saved as a plain download, which may not have arrived. It counts as saved (asking for ever after each one would be worse), but
+   where nothing is autosaved, leaving asks one more time: that download would be the only copy */
+let sentDoc = null;
+function leaveAfterDownload() {
+  if (sentDoc === null || sentDoc !== platform.getDoc() || platform.isDirty() || !(autosaveOff || !pref('autosave') || autosaveKept === 'failed' || autosaveKept === 'partial')) return false;
+  sentDoc = null; return true;
+}
 let bootLink = null; /* the document whose file link a slow start is still bringing back (boot); null: none, or done */
 async function doSaveProject(saveAs) {
   if (filesLoading()) { /* Save right after a start: wait for the stored photos and models, or the file would miss them */
@@ -10209,7 +10217,7 @@ async function doSaveProject(saveAs) {
   }
   let data; try { data = projectText(); } catch (e) { console.error('ShotRef: the project is too big to write', e); toast('This project is too big to save. Delete a model or a photo you don\u2019t need, then save again.', 7000, 'bad'); return { ok: false, error: 'too big' }; }
   const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName(), onWhy: (why, was) => toast(notSavedOver(why, was) + ' Choose where to save.', 10000) });
-  if (r.ok) { nameFromFile(); toast(r.why && r.name !== r.was ? 'Saved ' + r.name + '. ' + (r.why === 'gone' ? '' : r.was + ' was left as it is.') : 'Saved ' + (r.name || 'project'), r.why ? 6000 : null, 'ok'); autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
+  if (r.ok) { nameFromFile(); toast(r.why && r.name !== r.was ? 'Saved ' + r.name + '. ' + (r.why === 'gone' ? '' : r.was + ' was left as it is.') : savedWords(r, r.name || 'project'), r.why ? 6000 : null, 'ok'); sentDoc = r.sent ? platform.getDoc() : null; autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
   else if (r.canceled) toast(r.why ? 'Not saved. ' + notSavedOver(r.why, r.was) : 'Save cancelled', r.why ? 7000 : null);
   else toast(r.blocked ? SAVE_BLOCKED + ' Your changes are still here.' : "Couldn't save the project. Your changes are still here, so try again.", 5000, 'bad');
   return r;
@@ -12550,7 +12558,7 @@ async function saveAllPictures() {
   const r = await whileLocked(buildPictureZip);
   if (!r) return false;
   const res = await saveFile(nameFrom([sceneWord(), 'pictures']) + '.zip', r.blob, true);
-  if (res.ok) toast([`Saved ${res.name || nameFrom([sceneWord(), 'pictures']) + '.zip'}`, r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok', showFolderAct(res));
+  if (res.ok) toast([savedWords(res, res.name || nameFrom([sceneWord(), 'pictures']) + '.zip') + (res.sent ? '.' : ''), r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok', showFolderAct(res));
   else if (!res.canceled) toast("Couldn't save the file. Try again.", 4000, 'bad');
   return true;
 }
@@ -12844,7 +12852,8 @@ function exBody(k) {
 }
 function showExDone() {
   const n = exSaved.length, f0 = exSaved[0], total = exSaved.reduce((a, f) => a + f.size, 0), folder = (exSaved.find(f => f.folder) || {}).folder;
-  $('#exDoneT').textContent = n > 1 ? n + ' videos saved' : /\.zip$/i.test(f0.name) ? 'Files saved' : 'Video saved';
+  const sent = platform.kind === 'web', done = sent ? ' ready' : ' saved'; /* a browser download: nobody tells the page whether it arrived */
+  $('#exDoneT').textContent = n > 1 ? n + ' videos' + done : (/\.zip$/i.test(f0.name) ? 'Files' : 'Video') + done;
   const sz = b => fmtSize(b).replace(' ', ' '); /* "0.3 MB" never splits over two lines */
   putText($('#exFile'), n > 1 ? `${f0.name} and ${n - 1} more · ${sz(total)}` : `${f0.name} · ${sz(f0.size)}`);
   $('#exFile').title = exSaved.map(f => f.name).join('\n');
@@ -12852,7 +12861,7 @@ function showExDone() {
   const fname = folder ? folder.split(/[\\/]/).filter(Boolean).pop() || folder : '';
   /* videos saved in different folders (Every shot, a folder picked for each): "Saved in 2 folders.", and Show in folder opens each one */
   const folders = [...new Set(exSaved.map(f => f.folder).filter(Boolean))];
-  putText($('#exWhere'), platform.kind === 'desktop' ? (folders.length > 1 ? `Saved in ${folders.length} folders.` : folder ? 'Saved in the ' + fname + ' folder.' : 'Look in the folder you chose.') : 'Look in your Downloads folder.');
+  putText($('#exWhere'), platform.kind === 'desktop' ? (folders.length > 1 ? `Saved in ${folders.length} folders.` : folder ? 'Saved in the ' + fname + ' folder.' : 'Look in the folder you chose.') : !sent ? 'Look in your Downloads folder.' : 'Sent to your Downloads folder.' + (n > 1 ? ' If one is missing, allow downloads for this page in your browser, then export that shot again.' : ''));
   $('#exWhere').title = platform.kind === 'desktop' && folder ? folders.join('\n') : '';
   const shown = folders.length > 1 ? folders.map(d => exSaved.find(f => f.folder === d && f.path)).filter(Boolean).map(f => f.path) : [(exSaved.find(f => f.path) || {}).path].filter(Boolean);
   $('#exShow').hidden = !(platform.canShowFolder && shown.length); $('#exShow').dataset.path = JSON.stringify(shown);
@@ -17429,7 +17438,7 @@ async function boot() {
   if (!pref('autosave')) clearAutosave(); /* off: an autosave left from before is not kept either */
   setTimeout(() => syncRecentMenu().catch(e => console.error('ShotRef: recent menu', e)), 1500); /* File > Open recent */
   window.addEventListener('storage', onTabMessage); tabSay('hello'); /* another ShotRef tab (A5) */
-  window.addEventListener('beforeunload', e => { if (!reloadAnyway && leaveUnsafe()) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
+  window.addEventListener('beforeunload', e => { if (!reloadAnyway && (leaveUnsafe() || leaveAfterDownload())) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { flushAutosave(true); recentFlush(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
   window.__shotref = { weather: { caps: (id, off) => { const v = views.get(id), turns = new Set(v.wheels ? v.wheels.list.flatMap(w => [w.piv, w.spin]) : []), L = []; if (off != null) v.noCaps = off; const walk = (n, t) => { t = t || turns.has(n); if (n.isMesh) { L.push({ mat: n.material, wheel: t, screen: !!n.userData.windscreen, indoors: arr(n.material).some(q => q.userData.noSnow), snow: !!n.geometry.getAttribute('aCap') }); } n.children.forEach(c => walk(c, t)); }; walk(v.group, false); return L; }, /* an item's parts and which of them snow settles on; off: true takes it off, false gives it back */

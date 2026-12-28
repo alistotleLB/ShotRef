@@ -87,7 +87,7 @@ function updateTitle() {
 }
 const errText = e => (e && (e.message || e.error)) || String(e || 'unknown error');
 
-/* Save a file. Returns { ok, name, folder?, path? (desktop only) } | { ok:false, canceled } | { ok:false, error, blocked? (claude.ai lets nothing be saved) } */
+/* Save a file. Returns { ok, name, folder?, path? (desktop only), sent? (a plain browser download: asked for, but the page never learns whether it arrived) } | { ok:false, canceled } | { ok:false, error, blocked? (claude.ai lets nothing be saved) } */
 async function saveBlob(filename, blob, opts = {}) {
   try {
     if (desk) return (await desk.saveBlob(filename, await blob.arrayBuffer(), opts.filters || [])) || { ok: false, error: 'no answer' };
@@ -100,7 +100,7 @@ async function saveBlob(filename, blob, opts = {}) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    return { ok: true, name: filename };
+    return { ok: true, name: filename, sent: true };
   } catch (e) { console.error('ShotRef: could not save', e); return { ok: false, error: errText(e) }; }
 }
 
