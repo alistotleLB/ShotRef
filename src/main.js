@@ -7362,9 +7362,10 @@ function propsMulti(p) {
 function propsObject(p, o) {
   const still = isStill(); /* Still mode: no path, key or animation control (they stay stored; Video mode shows them) */
   const tr = () => evalObj(o, T);
-  const setPart = (part) => (v, cm) => { const cur = clone(tr()); cur[part] = v; writeObj(o, cur, cm); };
+  const put = (cur, cm) => { if (!keysHeld(o, cm)) writeObj(o, cur, cm); };
+  const setPart = (part) => (v, cm) => { const cur = clone(tr()); cur[part] = v; put(cur, cm); };
   /* Size: an item with no move of its own re-seats a camera on its spot (a keyed size is left to settleSpot) */
-  const sizeTo = (cur, cm) => { if (o.keys.length) { writeObj(o, cur, cm); return; } reseatSpot(o, () => writeObj(o, cur, false)); if (cm) changed(true); };
+  const sizeTo = (cur, cm) => { if (o.keys.length) { put(cur, cm); return; } reseatSpot(o, () => writeObj(o, cur, false)); if (cm) changed(true); };
   /* every axis by the same amount, so the shape stays; an item stops at BIGGEST metres (past that the views can't show it whole) */
   const setSize = (v, cm) => {
     const cur = clone(tr()), was = cur.s[0] || 1, vw = views.get(o.id); let held = false;
@@ -7511,10 +7512,10 @@ function propsObject(p, o) {
   const wall = o.type === 'wall' ? [side('Length', 0, 40), side('Height', 1, 12)] : null;
   /* Placement is always the panel's first section, above the name, and starts the same in both modes; Advanced adds the exact numbers under it */
   p.insertBefore(sec('Placement',
-    slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; writeObj(o, cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
+    slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; put(cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
     roadRow,
     ...(wall || [sizeRow(() => tr().s[0], setSize)]),
-    grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; writeObj(o, cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
+    grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; put(cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
     simple ? null : vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
     wall ? expert(() => posesOf(o).some(k => Math.abs(Math.abs(k.s[2]) - 1) > 0.01), () => side('Thickness', 2, 1, 0.02, 0.01), () => { for (const k of [o.base, ...o.keys]) k.s[2] = 1; }) : null,
     expert(() => isTilted(o), () => vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }), () => standUpright(o), 'Stand upright'),
@@ -7691,7 +7692,7 @@ function keyDrag(d, id, k, laneEl) {
     /* the tracks may be built again under the hand (the window's size): then the marker and its row are other ones */
     let box = laneEl.getBoundingClientRect(); const dia = () => (d.isConnected ? d : [...$$('#tlRows .dia')].find(x => x._k === k)), timeAt = x => { const q = dia(), r = q && q.parentElement ? q.parentElement.getBoundingClientRect() : box; if (r.width > 0) box = r; return clamp((x - box.left) / box.width, 0, 1) * lastT(); };
     const mv = ev => {
-      if (ev.pointerId !== e.pointerId || !live()) return; if (ev.isTrusted && !ev.buttons) { up({ type: 'pointerup', pointerId: e.pointerId }); return; } /* (let go where the page didn't hear it) */ if (Math.abs(ev.clientX - sx) > 3) { if (own && own.locked) { if (!moved) toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; }
+      if (ev.pointerId !== e.pointerId || !live()) return; if (ev.isTrusted && !ev.buttons) { up({ type: 'pointerup', pointerId: e.pointerId }); return; } /* (let go where the page didn't hear it) */ if (moved === 'no') return; if (Math.abs(ev.clientX - sx) > 3) { if (!moved && own && own.locked) { toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; } /* (refused once is refused until it is let go) */
       if (!moved) return;
       if (cut) { if (cut.to(timeAt(ev.clientX))) { const L = lastT(); for (const x of $$('#tlRows .dia')) if (cut.keys.includes(x._k)) x.style.left = (x._k.t / L * 100) + '%'; setTime(k.t, false); } return; }
       let nt = snapT(timeAt(ev.clientX)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */ if (nt === k.t && gone) return; gone = true;
@@ -7732,7 +7733,7 @@ function actDrag(tag, o, act, laneEl) {
     tag.setPointerCapture(e.pointerId);
     const sx = e.clientX, link = act.at ? boardLink(o, act.t) : null, was = clone(o), had = !!askClash(o); let moved = false;
     const mv = ev => {
-      if (Math.abs(ev.clientX - sx) > 3) { if (o.locked) { if (!moved) toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } moved = true; }
+      if (moved === 'no') return; if (Math.abs(ev.clientX - sx) > 3) { if (!moved && o.locked) { toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } moved = true; }
       if (!moved) return;
       const nt = Math.max(1 / state.settings.fps, snapT(timeFromX(ev.clientX, laneEl)));
       act.t = nt; tag.style.left = (nt / lastT() * 100) + '%'; setTime(nt, false); editRev++;
@@ -7761,7 +7762,7 @@ function barKeysTarget() { return !splitOn() ? selKeysTarget() : selected === 's
 function addKeySel(id = selKeysTarget()) {
   if (!id) { toast('Select something first (or switch to Camera view to key the camera)', null, 'bad'); return; }
   if (id === 'camera') { const cur = clone(evalCamRaw(T)); putCamKey(T, cur, []); }
-  else { const o = getObj(id); setKey(o.keys, T, clone(evalLocal(o, T))); } /* keys are stored relative to the parent */
+  else { const o = getObj(id); if (o.locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; } setKey(o.keys, T, clone(evalLocal(o, T))); } /* keys are stored relative to the parent */
   changed(true, true); toast('◆ Key added at ' + fmtTime(snapT(T)));
 }
 /* takes out of a holder (an object or the camera) the keys `drop(key, index)` says yes to, and returns how many went. The one rule for every way of
@@ -7775,6 +7776,8 @@ function cutKeys(holder, isCam, drop) {
   return n;
 }
 const LOCKED_KEYS = 'Keys on a locked item stay. Unlock it first (Ctrl L).';
+/* true: this item is locked and moves by keys, so changing its place or turn by hand would write one (audit A26). say: with the reason, and the control goes back */
+function keysHeld(o, say = true) { if (!o.locked || !o.keys.length) return false; if (say) { toast(LOCKED_KEYS, 4000, 'bad'); propsDirty = true; } return true; }
 function removeKey(id, idx) {
   const isCam = id === 'camera';
   const holder = isCam ? state.camera : getObj(id);
@@ -8768,7 +8771,7 @@ function stretchWalk(o) { if (travelOf(o)) retimeWalk(o, 0, lastT()); }
 /* mode (people): 'new' draws a walk that replaces theirs and starts at 0:00 (Draw walk path, Redraw walk); 'continue' adds a stretch from
    the playhead, keeping the walk before it (Continue from here). Without a mode (things and vehicles): from the playhead, as before. */
 function startPath(id, mode) {
-  const o = getObj(id); if (!o) return;
+  const o = getObj(id); if (!o) return; if (o.locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; }
   if (placing) commitPlacing();
   if (view === 'camera') setView('top');
   if (o.type === 'person') mode = mode || 'new'; else mode = undefined;
@@ -8896,7 +8899,7 @@ function nextMarkLetter() {
   return '#';
 }
 function walkToMark(o, markId, arrive) {
-  const m = getObj(markId); if (!m) return;
+  const m = getObj(markId); if (!m) return; if (o.locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; }
   const t0 = snapT(T), tA = snapT(arrive), eps = 0.5 / state.settings.fps;
   if (!(tA > t0 + eps)) { toast('The arrival time must be after the playhead (' + t0.toFixed(2) + ' s)', null, 'bad'); return; }
   const cur = clone(evalObj(o, t0)), mp = evalObj(m, t0).p;
@@ -8910,6 +8913,7 @@ function walkToMark(o, markId, arrive) {
   changed(true, true); toast(`${o.name} reaches ${m.name} at ${tA.toFixed(1)} s`);
 }
 function faceToward(o, pt, label) {
+  if (keysHeld(o)) return;
   const cur = clone(evalObj(o, T));
   cur.r[1] = Math.atan2(pt[0] - cur.p[0], pt[2] - cur.p[2]) * R2D;
   o.opts.faceTravel = false; /* turned by hand, so the path no longer steers them */
@@ -8957,7 +8961,7 @@ function freeSeat(item, person, which = null) {
 const seatHeight = (o, seat, sy) => { const y = seat.w.top - 0.21 * (o.opts.height || 1.75) * sy; return y < 0.25 && !carriesRiders(seat.o) ? 0 : y; }; /* a car seat (or a bike's) is always sat on: a tall rider does not drop to the car's floor */
 const seatY = (o, seat) => seatHeight(o, seat, evalObj(o, T).s[1]);
 function sitPerson(o, seat) {
-  o = getObj(o.id); if (!o) return; if (!seat) { toast('Every seat there is taken.', null, 'bad'); return; }
+  o = getObj(o.id); if (!o || keysHeld(o)) return; if (!seat) { toast('Every seat there is taken.', null, 'bad'); return; }
   const cur = clone(evalObj(o, T));
   cur.p = [r4(seat.w.x), r4(seatY(o, seat)), r4(seat.w.z)]; cur.r[1] = r4(seat.w.yaw);
   o.opts.pose = isBike(seat.o) ? 'ride' : atWheel(seat) ? 'drive' : 'sit'; o.opts.seated = seat.o.id; o.opts.faceTravel = false;
@@ -8966,7 +8970,7 @@ function sitPerson(o, seat) {
   changed(true, true); toast(o.name + (isBike(seat.o) ? ' gets on ' : atWheel(seat) ? ' sits at the wheel of ' : carriesRiders(seat.o) ? ' sits in ' : ' sits on ') + seat.o.name + (rides ? ' and rides along' : ''));
 }
 function standPerson(o) {
-  o = getObj(o.id); if (!o) return;
+  o = getObj(o.id); if (!o || keysHeld(o)) return;
   if (o.parent && carriesRiders(parentOf(o))) attachTo(o, null); /* out of the car (or off the bike), where they sit */
   const cur = clone(evalObj(o, T)); cur.p[1] = 0;
   const bike = isBike(getObj(o.opts.seated)) ? getObj(o.opts.seated) : null;
