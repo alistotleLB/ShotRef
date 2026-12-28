@@ -1200,7 +1200,7 @@ function idbWriteScene(text, ids, seq, link) {
       k.onsuccess = () => {
         try {
           const have = new Set(k.result.map(String));
-          for (const id of job.ids) if (!have.has(id) && job.src[id]) st.put(job.src[id], id);
+          for (const id of job.ids) if ((!have.has(id) || (!filesKept.has(id) && !idb.keep.has(id))) && job.src[id]) st.put(job.src[id], id); /* (filesKept: one stored under this id by a project left since is not this one) */
           if (!idb.noPrune) for (const id of have) if (isFileKey(id) && !job.ids.includes(id) && !idb.keep.has(id)) st.delete(id);
         } catch (e) { idb.lastErr = e; console.error('ShotRef: could not autosave photos and models', e); try { k.transaction.abort(); } catch (e2) { } }
       };
@@ -9973,7 +9973,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
-    snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool(); if (fresh) pruneModels();
+    snapHold = false; if (fresh || snapLive > snapPruneAt) pruneSnapPool(); if (fresh) pruneModels(0, true);
     if (label) toast(label, null, quiet ? 'info' : 'ok');
   } catch (e) {
     snapHold = false;
@@ -10414,10 +10414,11 @@ function addModelBytes(buf, fileName, name, src, at) {
 const PROJECT_MAX = 420e6, PROJECT_FULL = 'This project holds as many models as a file can. Delete some you don\u2019t need first.';
 function projectRoom(more) { let n = more; for (const id of usedAssetIds(state)) if (assets[id] && assets[id].b64) n += assets[id].b64.length; return n <= PROJECT_MAX; }
 /* model files nothing needs (tried and not placed, or from a project whose steps are gone) leave memory, but for the newest `keep`.
-   Kept: what the scene, its takes and pictures use, what an undo or redo can bring back, and what the assistant is working with */
-function pruneModels(keep = 0) {
-  const used = usedAssetIds(state), spare = Object.keys(assets).filter(id => assets[id] && assets[id].kind === 'model' && !used.has(id) && !aiFresh.has(id) && !aiHeld.has(id) && !histUses(id));
-  for (const id of spare.slice(0, Math.max(0, spare.length - keep))) { delete assets[id]; dropModel(id); modelIcons.delete(id); pizzaFresh.delete(id); }
+   Kept: what the scene, its takes and pictures use, what an undo or redo can bring back, what the assistant is working with, and the files of a
+   template somebody looks at. photos: photos too (an opened file with a history of its own: the photos of every project opened before it stayed, audit I5) */
+function pruneModels(keep = 0, photos = false) {
+  const used = usedAssetIds(state), spare = Object.keys(assets).filter(id => assets[id] && (photos || assets[id].kind === 'model') && !used.has(id) && !aiFresh.has(id) && !aiHeld.has(id) && !asideAssets.has(id) && !histUses(id));
+  for (const id of spare.slice(0, Math.max(0, spare.length - keep))) { delete assets[id]; urlCache.delete(id); filesKept.delete(id); /* (another file may come under this id: the autosave then stores that one) */ dropModel(id); modelIcons.delete(id); pizzaFresh.delete(id); }
 }
 /* one more item of a model the project already holds (This project's tiles, or Find a model picking the same model again): placed
    like any new item, or put straight down at `at` ([x, 0, z], a drop that came before the download finished) */
