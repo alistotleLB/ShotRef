@@ -2953,12 +2953,21 @@ function personMotion(o, t) {
     res.dist = r.dist; res.phase = r.phase; res.lspeed = r.v; res.gait = g;
     return res;
   }
-  const tc = clamp(t, k0, k1), dt = 1 / 40;
-  let d = 0, prev = pos(k0);
-  for (let tt = k0 + dt; tt < tc; tt += dt) { const q = pos(tt); d += Math.hypot(q[0] - prev[0], q[2] - prev[2]); prev = q; }
-  const q = pos(tc); d += Math.hypot(q[0] - prev[0], q[2] - prev[2]);
-  res.dist = d;
+  res.dist = rollDist(o, clamp(t, k0, k1), pos);
   return res;
+}
+/* how far a vehicle has rolled from its first key to time tc: added up in 1/40 s steps, with a short last one. The steps are kept (each time, place and
+   sum so far), and only as far as anyone has asked, until a key's time or place or the interpolation differs from what they were made from (compared
+   value by value, as paceOf does): late in a long shot every pose counted the whole drive again (audit I1). The sums are those of the plain loop, bit for bit */
+const rollCache = new WeakMap(); /* item -> { m, F (each key's t, x, y, z), t, x, z, d } */
+function rollDist(o, tc, pos) {
+  const ks = o.keys, m = state.settings.interp; let c = rollCache.get(o);
+  if (!c || c.m !== m || c.F.length !== 4 * ks.length || !ks.every((k, i) => c.F[4 * i] === k.t && c.F[4 * i + 1] === k.p[0] && c.F[4 * i + 2] === k.p[1] && c.F[4 * i + 3] === k.p[2])) {
+    const q = pos(ks[0].t); rollCache.set(o, c = { m, F: ks.flatMap(k => [k.t, k.p[0], k.p[1], k.p[2]]), t: [ks[0].t], x: [q[0]], z: [q[2]], d: [0] });
+  }
+  for (let n = c.t.length, tt; (tt = c.t[n - 1] + GAIT_DT) < tc; n++) { const q = pos(tt); c.d.push(c.d[n - 1] + Math.hypot(q[0] - c.x[n - 1], q[2] - c.z[n - 1])); c.t.push(tt); c.x.push(q[0]); c.z.push(q[2]); }
+  let i = clamp(Math.ceil((tc - c.t[0]) / GAIT_DT), 0, c.t.length - 1); while (i > 0 && c.t[i] >= tc) i--; while (i < c.t.length - 1 && c.t[i + 1] < tc) i++;
+  const q = pos(tc); return c.d[i] + Math.hypot(q[0] - c.x[i], q[2] - c.z[i]);
 }
 /* ---- the gait along a person's path: walked once in 1/40 s steps from the first key to the last (as the old stride did), giving the
    distance, their speed in their own size and the gait's phase, which turns with the distance over the stride at that speed (gait.js)

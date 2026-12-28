@@ -26575,4 +26575,18 @@ check('audit A39: a page with nothing to offer doesn\'t end a search that has mo
 });
 /* end of audit: tools */
 /* ======================= audit of 27 Dec 2026: speed ======================= */
+check('audit I1: a vehicle\'s wheels turn with the whole distance, late in a long shot too, without counting the drive again for every pose; scrubbing, waits, reversing, edits and undo', async ({ open }) => {
+  const p = await open(), r = await p.evaluate(() => {
+    const S = window.__shotref, end = 60; S.state.objects.length = 0; S.state.settings.duration = end; S.state.settings.interp = 'smooth';
+    /* there, a wait, back the same way, then on in a curve */
+    const c = S.addObject('car', null, false, [0, 0, 0]); c.keys = Array.from({ length: 61 }, (_, i) => ({ t: i, p: i < 10 ? [0, 0, i * 4] : i < 14 ? [0, 0, 40] : i < 20 ? [0, 0, 40 - (i - 14) * 5] : [Math.sin(i / 5) * 30, 0, i * 3 - 50], r: [0, 0, 0], s: [1, 1, 1] })); S.changed(true, true); S.syncScene();
+    const id = c.id, get = () => S.state.objects.find(o => o.id === id), spin = t => { S.applyAll(t); return S.viewOf(id).wheels[0].spin; };
+    const plain = t => { const o = get(), k0 = o.keys[0].t, tc = Math.max(k0, Math.min(o.keys[o.keys.length - 1].t, t)), at = u => S.evalLocal(id, u).p; let d = 0, a = at(k0); for (let u = k0 + 1 / 40; u < tc; u += 1 / 40) { const b = at(u); d += Math.hypot(b[0] - a[0], b[2] - a[2]); a = b; } const b = at(tc); return d + Math.hypot(b[0] - a[0], b[2] - a[2]); };
+    const rest = spin(0), R = plain(60) / (spin(60) - rest); let worst = 0, n = 0; const same = ts => { for (const t of ts) { worst = Math.max(worst, Math.abs((spin(t) - rest) * R - plain(t))); n++; } };
+    same([59.9, 3, 41.237, 12, 12.5, 16.01, 0, 0.025, 0.05, 25, 24.999, 59.9, -1, 70]);
+    get().keys[8].p[2] += 6; S.changed(true, true); same([5, 7.5, 33, 58]); S.state.settings.interp = 'linear'; S.changed(true, true); same([5, 33.3]); get().keys.splice(30, 5); S.changed(true, true); same([29, 32, 59]); get().keys[3].t += 0.4; S.changed(true, true); same([4, 59]); for (let i = 0; i < 4; i++) { S.undo(); same([6, 31.7, 59.5]); } S.redo(); same([6, 59.5]);
+    spin(59.5); const w = S.gaitWork(); for (let i = 0; i < 10; i++) spin(59.5 + i / 100); return { R, worst, n, work: (S.gaitWork() - w) / 10 };
+  });
+  ok(r.R > 0.2 && r.R < 0.6 && r.worst < 1e-7 && r.n > 35, 'the same distance as counted from the first key: ' + JSON.stringify(r)); ok(r.work < 100, 'a pose late in the shot looks at the path a few times, not thousands: ' + r.work); noErrors(p);
+});
 /* end of audit: speed */
