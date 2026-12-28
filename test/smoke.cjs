@@ -26451,6 +26451,28 @@ check('audit U4: a zip that would pass the format\'s limits is refused in plain 
   ok(/too big for one zip/.test(await p.textContent('#toast')) && !await p.evaluate(() => window.__dl.length || window.__r[0]) && !(await exWin(p)).locked, await p.textContent('#toast'));
   await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.zipLimit(2000); S.state.settings.duration = 1; S.exportVideo({ pack: true }); }); await p.waitForSelector('#exFail:not([hidden])', { timeout: 30000 }); ok(/too big for one zip/.test(await p.textContent('#exErr')), await p.textContent('#exErr')); noPageErrors(p);
 }, { timeout: 60000 });
+check('audit A10: a copied frame that can\'t be drawn after the wait says so, with no error left over', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await slowFiles(p); await openFiles(p);
+  for (const old of [false, true]) { /* old: a browser that can't copy pictures */
+    await p.evaluate(old => { navigator.clipboard.write = async l => { await l[0].getType('image/png'); }; if (old) delete window.ClipboardItem; window.__blob = window.__blob || HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = () => { throw new Error('test: no picture'); }; const S = window.__shotref; document.querySelector('#toast').textContent = ''; S.select('export', 'single'); }, old);
+    await p.click('#xoCopy'); if (!old) { await settle(p, 500); ok((await exWin(p)).open, 'set-up: it did not wait'); await p.evaluate(() => window.__openGate()); }
+    await p.waitForFunction(() => /Could not copy the frame/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 }).catch(async () => { throw new Error((old ? 'no clipboard: ' : 'clipboard: ') + 'nothing said why: ' + await p.textContent('#toast')); });
+  }
+  await settle(p, 300); noPageErrors(p);
+}, { timeout: 60000 });
+check('audit A22: Cancel works during the checksum of a big zip and up to the hand-over; a zip packed in pieces is right', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); const B = window.Blob, press = () => document.querySelector('#exCancel').click();
+    window.__pack = (bytes, when) => { let first = true; const real = B.prototype.arrayBuffer; window.__dl.length = 0;
+      window.Blob = class extends B { constructor(a, o) { super(a, o); if (when === 'last' && o && o.type === 'application/zip') { const c = new MessageChannel(); c.port1.onmessage = press; c.port2.postMessage(0); } } };
+      B.prototype.arrayBuffer = function () { if (!first) return real.call(this); first = false; const d = new Uint8Array(bytes); for (let i = 0; i < d.length; i += 997) d[i] = i % 251; if (when === 'sum') setTimeout(press, 60); return Promise.resolve(d.buffer); };
+      S.exportVideo({ pack: true }).then(r => { window.__end = r; window.Blob = B; B.prototype.arrayBuffer = real; }); window.__end = null; }; });
+  for (const [when, bytes] of [['sum', 24e7], ['last', 5e6]]) {
+    await p.evaluate(a => window.__pack(...a), [bytes, when]); await p.waitForFunction(() => window.__end !== null, null, { timeout: 30000 }); await settle(p, 300);
+    const r = await p.evaluate(() => ({ end: window.__end, n: window.__dl.length, t: document.querySelector('#toast').textContent, done: !document.querySelector('#exDone').hidden })); ok(r.end === false && !r.n && /Export cancelled/.test(r.t) && !r.done, when + ': ' + JSON.stringify(r));
+  }
+  await p.evaluate(() => window.__pack(9e6 + 3)); const z = readZip((await downloads(p).wait('.zip', 30000)).bytes); ok(z.length === 2 && z[0].data.length === 9e6 + 3 && z[0].data[997 * 9] === 997 * 9 % 251, 'the zip: ' + z.map(x => x.name + ' ' + x.data.length)); noErrors(p);
+}, { timeout: 90000 });
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 const inTimeOr = (job, s, why) => Promise.race([job, new Promise((_, no) => setTimeout(() => no(new Error(why)), s * 1000))]);
