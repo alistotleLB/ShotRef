@@ -1331,7 +1331,7 @@ function clearAutosave() {
     return true;
   }));
 }
-const sameFile = (a, mark) => typeof mark !== 'string' || assetMark(a) === mark; /* (no mark: an older ShotRef's autosave) */
+const isMarked = (a, mark) => typeof mark !== 'string' || assetMark(a) === mark; /* (no mark: an older ShotRef's autosave) */
 /* The autosave to restore. localStorage holds one only when it is newer than the IndexedDB copy (written by an older ShotRef, where
    IndexedDB can't be used, or after an IndexedDB write failed), so it wins. Resolves { raw, from: 'ls' | 'idb' | null, brokenIds }:
    brokenIds are the files a scene kept aside in IndexedDB lists. */
@@ -1348,7 +1348,7 @@ async function readStoredAutosave() {
   if (raw && idbRaw && raw.includes('"waiting":[')) { /* left by a closing page, naming files that may not have been stored in time: the last whole scene then, if there is one */
     const have = new Set((got.keys.result || []).map(String)); let waits = [], marks = {}; try { const d = JSON.parse(raw); waits = d.waiting; marks = d.marks || {}; } catch (e) { }
     const there = Array.isArray(waits) ? await idbLoad(waits.filter(id => have.has(id))) : {}; /* (one there under that id may be an older one) */
-    if (Array.isArray(waits) && waits.some(id => !there[id] || !sameFile(there[id], marks[id])) && brokenAssetIds(idbRaw).every(id => have.has(id))) return { raw: idbRaw, from: 'idb', brokenIds };
+    if (Array.isArray(waits) && waits.some(id => !there[id] || !isMarked(there[id], marks[id])) && brokenAssetIds(idbRaw).every(id => have.has(id))) return { raw: idbRaw, from: 'idb', brokenIds };
   }
   if (raw) return { raw, from: 'ls', brokenIds };
   return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds };
@@ -17854,7 +17854,7 @@ async function boot() {
   const linkBack = restoredFile ? readLink(LINK_KEY, restoredFile.link).catch(() => null) : Promise.resolve(null); /* web: read before any autosave replaces it */
   idbLoad(want).then(async got => {
     const back = await linkBack;
-    for (const id of Object.keys(got)) if (!sameFile(got[id], marks[id])) delete got[id]; /* another file under that id: missing, rather than the wrong picture */
+    for (const id of Object.keys(got)) if (!isMarked(got[id], marks[id])) delete got[id]; /* another file under that id: missing, rather than the wrong picture */
     const n = Object.keys(got).length;
     if (n) {
       /* a hands-on tour may be running: the files belong to the real scene it set aside, not to the practice stage */
