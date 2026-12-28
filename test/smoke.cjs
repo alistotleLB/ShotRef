@@ -20552,7 +20552,7 @@ check('connector: a turn belongs to the app that opened it, a step nobody waits 
     const b = S.addObject('person'); b.name = 'Second hand'; S.changed(true, true);
     await new Promise(res => setTimeout(res, 500));
     const closed = !L.busy;
-    const next = await L.call('check_shot', {}, { from: 2 }); /* and now the other app may work */
+    const next = await L.call('check_shot', {}, { from: 1 });
     L.stop();
     return { other: [other.ok, say(other)], mine: mine.ok, gone: [gone.ok, say(gone), S.state.objects.length === n0 + 1, S.state.objects.some(x => x.name === 'Ghost')], fin: say(fin), closed, next: [next.ok, say(next)] };
   });
@@ -26088,6 +26088,20 @@ check('audit A34: angle cards keep the shot they were made for: preview works ag
   await p.click(card(2) + ' .aiLine'); await settle(p, 300); a = await at(); ok(a.names.join() === 'Shot 1,Shot 3,Shot 2' && a.len === 4 && a.h === h + 1, 'added after Shot 1, with its length, in one step: ' + JSON.stringify(a));
   await p.evaluate(() => window.__shotref.undo()); await settle(p, 700); a = await at(); ok(a.names.join() === 'Shot 1,Shot 2' && a.len === 9 && a.btns[1] === 'Add as Shot 3', 'one Undo goes back to Shot 2: ' + JSON.stringify(a));
   await p.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[0].id); }); await settle(p, 700); a = await at(); ok(/\(off\)/.test(a.btns[1]) && /\(off\)/.test(a.btns[2]) && /deleted/.test(a.tip) && await see(3) === null, 'its shot is gone: ' + JSON.stringify(a)); noErrors(p);
+});
+check('audit A37: "looked at the scene" is each app\'s own: one that never looked, or whose last look is out of date, must look before it builds', async ({ open }) => {
+  const p = await open();
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => [x.ok, x.content.map(b => b.text || '').join('\n')], box = (n, from) => L.call('add_items', { items: [{ type: 'box', name: n, x: 1, z: 1 }] }, { from });
+    const done = async from => { for (let i = 0; i < 6 && L.busy; i++) await L.call('finish', {}, { from }); };
+    await L.call('look_at_scene', {}, { from: 1 }); await box('A', 1); await done(1);
+    const other = say(await box('B', 2)); await L.call('look_at_scene', {}, { from: 2 }); const b = say(await box('C', 2)); await done(2);
+    const old = say(await box('D', 1)); await L.call('look_at_scene', { have_guide: true }, { from: 1 }); const back = say(await box('E', 1)); L.stop();
+    const ended = say(await box('F', 1)); return { other, b, old, back, ended, names: S.state.objects.map(o => o.name) };
+  });
+  ok(r.other[0] === false && /Call look_at_scene first/.test(r.other[1]) && !r.names.includes('B'), 'a second app builds on the first one\'s look: ' + JSON.stringify(r.other));
+  ok(r.b[0] && r.old[0] === false && /scene changed since your last turn/.test(r.old[1]) && !r.names.includes('D'), 'the first app builds on a look from before the second one\'s work: ' + JSON.stringify([r.b, r.old]).slice(0, 600));
+  ok(r.back[0] && r.ended[0] === false && /turn was ended/.test(r.ended[1]), 'after its own look it builds; a forced end still asks for a look: ' + JSON.stringify([r.back[0], r.ended])); noErrors(p);
 });
 /* end of audit: ai */
 /* ======================= audit of 27 Dec 2026: tools ======================= */

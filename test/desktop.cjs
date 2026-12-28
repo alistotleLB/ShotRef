@@ -2119,7 +2119,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const t0 = Date.now(), t = setInterval(() => { const m = got.find(x => x.id === n); if (m) { clearInterval(t); res(m.result || m); } else if (Date.now() - t0 > 60000) { clearInterval(t); rej(new Error(method + ' got no answer: ' + err.join(' | '))); } }, 20);
     });
     const start = async (name = 'claude-ai') => { const r = await req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version: '1.0' } }); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'); return r; };
-    return { start, req, call: (name, args) => req('tools/call', { name, arguments: args || {} }), notes: () => got.filter(x => x.method).map(x => x.method), err, end: () => { try { p.stdin.end(); } catch (e) { /* gone */ } try { p.kill(); } catch (e) { /* gone */ } } };
+    return { start, req, call: (name, args) => req('tools/call', { name, arguments: args || {} }), cancelLast: () => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'stopped' } }) + '\n'), notes: () => got.filter(x => x.method).map(x => x.method), err, end: () => { try { p.stdin.end(); } catch (e) { /* gone */ } try { p.kill(); } catch (e) { /* gone */ } } };
   }
   const said = r => (r.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
   const canConnect = pipe => new Promise(res => { const s = net.connect(pipe); s.once('connect', () => { s.destroy(); res(true); }); s.once('error', () => res(false)); });
@@ -2287,6 +2287,79 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       const r = await c.call('look_at_scene');
       ok(r.isError === true && /could not be trusted/.test(said(r)), 'and nothing is sent to it: ' + said(r));
     } finally { c.end(); fake.close(); }
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+
+  const linkKey = userData => JSON.parse(fs.readFileSync(path.join(userData, 'shotref-connector.json'), 'utf8')).key;
+  const linkProof = (key, side, bridge, app) => require('crypto').createHmac('sha256', key).update('shotref-link:' + side + ':' + bridge + ':' + app).digest('hex');
+  await check('audit A35: the link\'s key never goes to a program that has not asked as an old bridge does; a new bridge and ShotRef prove they have it without sending it', async () => {
+    const pipe = pipeFor();
+    const { app, page, errors, userData } = await launch([], { env: { SHOTREF_CONNECTOR_PIPE: pipe } });
+    await page.evaluate(() => window.shotrefDesktop.link.set(true)); await sleep(200);
+    const key = linkKey(userData), has = c => JSON.stringify(c.got).includes(key), nb = 'ab'.repeat(32), up = async () => (await page.evaluate(() => window.shotrefDesktop.link.status())).connected;
+    /* silent says nothing; fresh signs in as a new bridge does; old as every bridge up to 1.19.0 does (it shows the key back only after ShotRef's) */
+    const silent = await rawLink(pipe), fresh = await rawLink(pipe), old = await rawLink(pipe);
+    fresh.send({ op: 'hello', v: 1, bridge: '9.9.9', client: { name: 'claude-ai' }, nonce: nb });
+    const h = await fresh.wait(m => m.op === 'hello');
+    ok(h && !('key' in h) && /^[0-9a-f]{64}$/.test(h.nonce) && h.proof === linkProof(key, 'app', nb, h.nonce), 'the hello proves the key and does not carry it: ' + JSON.stringify(Object.keys(h || {})));
+    fresh.send({ op: 'auth', proof: linkProof(key, 'bridge', nb, h.nonce) }); await sleep(200); ok(await up(), 'the proof signs it in');
+    old.send({ op: 'hello', v: 1, bridge: '1.19.0', client: { name: 'claude-ai' } }); const ho = await old.wait(m => m.op === 'hello'); ok(ho && ho.key === key, 'an old bridge still gets what it checks');
+    old.send({ op: 'auth', key }); await sleep(200);
+    const heard = [silent, fresh, old].map(c => c.got.length); old.got.length = 0;
+    await page.reload(); await page.waitForFunction(() => window.__shotref && window.__shotref.state); await sleep(1200);
+    ok(silent.got.length === 0, 'a program that said nothing hears nothing when the page is ready: ' + silent.got.length);
+    ok(!has(fresh) && fresh.got.length > heard[1] && old.got.some(m => m.op === 'hello' && Array.isArray(m.tools)) && !has(old), 'the signed-in ones get the tools, without the key');
+    /* a wrong proof, and ShotRef's own proof sent back to it, end the connection */
+    for (const side of ['app', 'wrong']) { const x = await rawLink(pipe); x.send({ op: 'hello', v: 1, nonce: nb }); const m = await x.wait(q => q.op === 'hello'); x.send({ op: 'auth', proof: side === 'app' ? m.proof : linkProof('0'.repeat(64), 'bridge', nb, m.nonce) }); await sleep(250); ok(x.closed(), 'a false proof (' + side + ') was let in'); }
+    /* the real bridge: it signs in with no key on the pipe (a listener in between would see it), and still works with a ShotRef that only knows the old way */
+    await page.evaluate(() => window.shotrefDesktop.link.set(false)); await sleep(300);
+    const seen = [], way = async reply => { seen.length = 0; const srv = net.createServer(k => { k.setEncoding('utf8'); k.on('error', () => {}); let b = ''; k.on('data', t => { b += t; let i; while ((i = b.indexOf('\n')) >= 0) { const m = JSON.parse(b.slice(0, i)); b = b.slice(i + 1); seen.push(m); const r = reply(m); if (r) k.write(JSON.stringify(r) + '\n'); } }); }); await new Promise(r => srv.listen(pipe, r));
+      const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: path.join(userData, 'shotref-connector.json') }); try { await c.start(); return await c.call('look_at_scene'); } finally { c.end(); srv.close(); await sleep(200); } };
+    const done = m => (m.op === 'call' ? { op: 'result', id: m.id, ok: true, content: [{ type: 'text', text: 'fine' }] } : null), na = 'cd'.repeat(32);
+    const r1 = await way(m => (m.op === 'hello' ? { op: 'hello', v: 1, app: 'ShotRef', nonce: na, proof: linkProof(key, 'app', m.nonce, na), tools: null } : done(m)));
+    ok(!r1.isError && !JSON.stringify(seen).includes(key) && seen.some(m => m.op === 'auth' && m.proof === linkProof(key, 'bridge', seen[0].nonce, na)), 'the bridge proves the key and never sends it: ' + seen.map(m => m.op + ':' + Object.keys(m).join('+')).join(' '));
+    const r2 = await way(m => (m.op === 'hello' ? { op: 'hello', v: 1, app: 'ShotRef', key, tools: null } : done(m))); ok(!r2.isError && seen.some(m => m.op === 'auth' && m.key === key), 'with an older ShotRef it signs in the old way');
+    const r3 = await way(m => (m.op === 'hello' ? { op: 'hello', v: 1, app: 'ShotRef', nonce: na, proof: linkProof('0'.repeat(64), 'app', m.nonce, na), tools: null } : done(m))); ok(r3.isError && /could not be trusted/.test(said(r3)) && !seen.some(m => m.op !== 'hello'), 'a program that cannot prove it gets nothing');
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+  await check('audit A36: a step the other app cancels while it waits in line never runs; one that had started is answered as it went; other steps are untouched', async () => {
+    const pipe = pipeFor();
+    const { app, page, errors, userData } = await launch([], { env: { SHOTREF_CONNECTOR_PIPE: pipe } });
+    await page.evaluate(() => window.shotrefDesktop.link.set(true)); await sleep(200);
+    const names = () => page.evaluate(() => window.__shotref.state.objects.map(o => o.name)), key = linkKey(userData);
+    /* on the pipe itself: a look runs, a change waits behind it and is cancelled, the next one is not */
+    const a = await rawLink(pipe); a.send({ op: 'hello', v: 1 }); await a.wait(m => m.op === 'hello'); a.send({ op: 'auth', key }); const at = (id, ms) => a.wait(m => m.op === 'result' && m.id === id, ms || 20000), box = n => ({ items: [{ type: 'box', name: n, x: 1, z: 1 }] });
+    a.send({ op: 'call', id: 1, name: 'look_at_scene', input: {} }); await at(1);
+    a.send({ op: 'call', id: 2, name: 'look_through_camera', input: { strip: true } }); a.send({ op: 'call', id: 3, name: 'add_items', input: box('Ghost') }); a.send({ op: 'call', id: 4, name: 'add_items', input: box('Kept') });
+    a.send({ op: 'cancel', id: 3 }); a.send({ op: 'cancel', id: 99 }); a.send({ op: 'cancel' });
+    const r3 = await at(3), r4 = await at(4); ok(r3 && !r3.ok && /cancelled/i.test(r3.content[0].text) && r4 && r4.ok, 'the cancelled one is answered as not run: ' + JSON.stringify([r3, r4 && r4.ok]).slice(0, 300));
+    let n = await names(); ok(!n.includes('Ghost') && n.includes('Kept'), 'built: ' + n.join());
+    a.send({ op: 'call', id: 5, name: 'add_items', input: box('Done') }); const r5 = await at(5); a.send({ op: 'cancel', id: 5 }); await sleep(200); ok(r5.ok && (await names()).includes('Done'), 'a cancel that comes too late changes nothing');
+    /* another connection's cancel never reaches this one's steps */
+    const b = await rawLink(pipe); b.send({ op: 'hello', v: 1 }); await b.wait(m => m.op === 'hello'); b.send({ op: 'auth', key });
+    a.send({ op: 'call', id: 6, name: 'look_through_camera', input: { strip: true } }); a.send({ op: 'call', id: 7, name: 'add_items', input: box('Mine') }); await sleep(30); b.send({ op: 'cancel', id: 7 }); ok((await at(7)).ok, 'cancelled by another connection');
+    a.s.destroy(); b.s.destroy(); await page.evaluate(() => window.__shotref.ai.link.stop());
+    /* the whole way: the app's own cancel through the real bridge */
+    const c = mcp({ SHOTREF_CONNECTOR_PIPE: pipe, SHOTREF_CONNECTOR_STATE: path.join(userData, 'shotref-connector.json') });
+    try {
+      await c.start(); await c.call('look_at_scene');
+      const slow = c.call('look_through_camera', { strip: true }); c.call('add_items', box('Spirit')).catch(() => {}); c.cancelLast(); const after = await c.call('add_items', box('After')); await slow;
+      n = await names(); ok(!after.isError && !n.includes('Spirit') && n.includes('After'), 'through the bridge: ' + n.join());
+    } finally { c.end(); }
+    ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    await kill(app);
+  });
+  await check('audit A37: a connection that never signs in is ended after a while, so eight of them cannot keep the real app out; a signed-in one stays', async () => {
+    const pipe = pipeFor();
+    const { app, page, errors, userData } = await launch([], { env: { SHOTREF_CONNECTOR_PIPE: pipe } });
+    await page.evaluate(() => window.shotrefDesktop.link.set(true)); await sleep(200);
+    const key = linkKey(userData), a = await rawLink(pipe); a.send({ op: 'hello', v: 1 }); await a.wait(m => m.op === 'hello'); a.send({ op: 'auth', key });
+    const idle = []; for (let i = 0; i < 7; i++) { const s = await rawLink(pipe); if (i % 2) s.send({ op: 'hello', v: 1 }); idle.push(s); }
+    await sleep(12000);
+    ok(idle.every(s => s.closed()) && !a.closed(), 'after 12 s: ' + idle.map(s => s.closed()).join() + ', signed in: ' + a.closed());
+    a.send({ op: 'call', id: 1, name: 'look_at_scene', input: {} }); ok((await a.wait(m => m.op === 'result' && m.id === 1, 20000)).ok, 'the signed-in one still works');
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await kill(app);
   });
