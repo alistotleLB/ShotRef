@@ -93,7 +93,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * autosaveReady, autosaveWaiting boot has loaded stored assets / a save is waiting for that: boot, writeAutosave
  * inlineTooBig, saveTimer        autosave fallback state and the debounce timer: writeAutosave, autosave, flushAutosave, clearAutosave
  * scenePending, sceneQueued      the newest scene waiting for its IndexedDB write: idbWriteScene
- * ownRecent, tabWarned           another tab was open first, so this one has its own Recent entry / the warning was shown: onTabMessage
+ * tabWarned                      the warning that another tab is open was shown: onTabMessage
  * topInit, skyTex                top view framed once: setView, frameEditorView; flat sky gradient (fog colour and the backdrop where the dome is hidden): applyEnv
  * edFramePending                 frame the editor view on the next drawn frame that shows the editor (boot, replaceProject): frameEditorSoon, frame
  * starterPicJob                  the Start window's picture run (a newer one stops the old): fillStarterPics (the pictures: the const starterPics)
@@ -140,9 +140,9 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * layout, pane                  single or split view (Settings, #bSplit: setLayout), and the half the pointer is in: setPane (paneOf)
  * libraryMem, libraryBad           My sets kept for this visit when storage is blocked, and unreadable stored text: writeLibrary
  * placeRest, placeSetName          the rest of a set being placed and its name: placeSet, commitPlacing, cancelPlacing
- * recentSession, recentTimer       id of a project without meta.id (renewed by replaceProject), recent-list save timer: markRecentDirty / recentTick
+ * recentDoc, recentTimer           which Recent projects entry the open project writes (replaceProject, undo and redo across an Open), recent-list save timer: markRecentDirty / recentTick
  * recentFull                     the recent list had no room at its last write: writeRecentNow
- * recentForgot, recentBefore     "Don't save" count (a waiting recent write then writes nothing) and a never-saved project's row before it first wrote it: forgetRecentEdits, saveRecentNow
+ * recentForgot                   "Don't save" count (a waiting recent write then writes nothing): forgetRecentEdits, saveRecentNow
  * focusPick, lastWorkView        picking focus in the view: start/finishFocusPick; last non-camera view: setView
  * paintHi, paintPick, paintOpen   an imported model's part colours: the part lit orange (setPaintHi), the model a click picks a part on
  *                                (startPaintPick / endPaintPick, select ends it), the part just picked whose colour the panel opens
@@ -995,9 +995,9 @@ function restore(s, notes) { /* notes: another project's notes (an undo or redo 
 /* each project's assistant notes as they were when it was left (an Open or New, or an undo or redo across one), by document id: an undo
    back into that project brings them back. The notes are never in the steps themselves, so a step's text never depends on them. */
 const docNotes = new Map();
-const leaveDoc = d => { if (d != null) docNotes.set(d, { notes: state.aiNotes || null, still: looking === null ? stillEdit : null }); }; /* and the Still prompt they had written themselves (a looked-at picture's goes with the look; a video prompt is saved with its shot) */
+const leaveDoc = d => { if (d != null) docNotes.set(d, { notes: state.aiNotes || null, still: looking === null ? stillEdit : null, recent: recentDoc }); }; /* and the Still prompt they had written themselves (a looked-at picture's goes with the look; a video prompt is saved with its shot), and which entry of Recent projects is its own */
 const docNotesOf = d => (docNotes.has(d) ? docNotes.get(d).notes : null);
-const docDrafts = d => { const x = docNotes.get(d); stillEdit = x ? x.still : null; };
+const docDrafts = d => { const x = docNotes.get(d); stillEdit = x ? x.still : null; if (x) recentDoc = x.recent; };
 /* in Still mode the current undo step learns the playhead as it is now, so undoing the next step (going back to a picture's setup) returns this moment */
 function stampStepTime() {
   if (!isStill() || hi < 0 || !hist[hi]) return;
@@ -1328,17 +1328,18 @@ async function readStoredAutosave() {
   return { raw: idbRaw, from: idbRaw ? 'idb' : null, brokenIds };
 }
 /* other ShotRef tabs (A5): a starting tab says hello through localStorage and a tab already open answers. Both warn once; the newer
-   tab keeps its own Recent projects entry (ownRecent), so the two tabs' work can't overwrite each other there. */
+   tab keeps its own Recent projects entry (recentDoc.row), so the two tabs' work can't overwrite each other there. */
 const TAB_KEY = 'shotref.tab' + (EMBED && EMBED.key ? '.' + EMBED.key : '');
 const TAB_ID = Math.random().toString(36).slice(2);
-let ownRecent = false, tabWarned = false;
-function tabSay(kind, to) { try { localStorage.setItem(TAB_KEY, JSON.stringify({ from: TAB_ID, kind, to, at: Date.now() + Math.random() })); } catch (e) { } }
+let tabWarned = false;
+function tabSay(kind, to) { try { localStorage.setItem(TAB_KEY, JSON.stringify({ from: TAB_ID, kind, to, row: recentId(), at: Date.now() + Math.random() })); } catch (e) { } }
 function onTabMessage(e) {
   if (e.key !== TAB_KEY || !e.newValue) return;
   let m = null; try { m = JSON.parse(e.newValue); } catch (err) { }
   if (!m || m.from === TAB_ID) return;
-  if (m.kind === 'hello') tabSay('here', m.from);
-  else if (m.kind === 'here' && m.to === TAB_ID) ownRecent = true;
+  if (m.kind === 'hello' || (m.kind === 'row' && m.row === recentId())) tabSay('here', m.from); /* row: that tab opened an entry of the list; it may be this tab's */
+  else if (m.kind === 'row') return;
+  else if (m.kind === 'here' && m.to === TAB_ID) { if (m.row === undefined || m.row === recentId()) { recentDoc.row = uid(); recentDoc.find = null; } } /* (undefined: a tab still on an older ShotRef) */
   else return;
   if (!tabWarned) { tabWarned = true; toast('ShotRef is open in another tab. Changes here may overwrite it.', 6000, 'bad'); }
 }
@@ -9922,11 +9923,11 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   recentFlush(); /* the project being left, if it has edits the list does not have */
   endModes(); /* Open, New, a starter or a dropped project while placing, drawing a path or recording */
   snapHold = true;
-  const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), doc: platform.getDoc(), hi };
+  const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), doc: platform.getDoc(), hi, recent: recentDoc };
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentSession = uid(); ownRecent = false; recentBefore = null; state = newState; cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
+    recentDoc = newRecentDoc(); state = newState; cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
@@ -9934,7 +9935,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
     if (label) toast(label, null, quiet ? 'info' : 'ok');
   } catch (e) {
     snapHold = false;
-    state = prev.state; assets = prev.assets; selected = prev.selected; selIds = prev.selIds; setTime(prev.T); hist = prev.hist; histDoc = prev.histDoc; histId = prev.histId; platform.restoreDoc(prev.doc); hi = prev.hi;
+    state = prev.state; assets = prev.assets; selected = prev.selected; selIds = prev.selIds; setTime(prev.T); hist = prev.hist; histDoc = prev.histDoc; histId = prev.histId; platform.restoreDoc(prev.doc); hi = prev.hi; recentDoc = prev.recent;
     try { restore(snapshot()); } catch (e2) { console.error('ShotRef: could not put the previous scene back', e2); }
     if (stillBack) { try { setStill(true); } catch (e3) { console.error('ShotRef: could not put Still back', e3); } }
     throw e;
@@ -10185,7 +10186,7 @@ const projectFileName = () => (sceneName().replace(/[\\/:*?"<>|\u0000-\u001f]/g,
 function nameFromFile() {
   if (!linkedFile()) return;
   const nm = fileBase(platform.currentName()).slice(0, 80);
-  if (!state.meta) state.meta = { id: recentSession, name: '' };
+  if (!state.meta) state.meta = { id: recentId(), name: '' };
   if (state.meta.name !== nm && !(autoNamed(nm) && state.meta.name)) {
     state.meta.name = nm; markRecentDirty();
     if (hist[hi] && !dragActive) hist[hi] = snapshot(); /* part of the step on screen, so undo doesn't bring the old name back (not mid-drag: that edit is not a step yet) */
@@ -10200,7 +10201,7 @@ async function renameProject(v) {
   if (!linkedFile()) {
     const old = (state.meta && state.meta.name) || '';
     if (v === old) { pn.value = old; return; }
-    if (!state.meta) state.meta = { id: recentSession, name: '' }; /* (the id its recent entry has already) */
+    if (!state.meta) state.meta = { id: recentId(), name: '' }; /* (the id its recent entry has already) */
     state.meta.name = v; changed(true); pn.value = v; return;
   }
   if (!v || v === sceneName() || renaming || saving || practicing) { pn.value = sceneName(); return; } /* (the practice stage never touches the real file) */
@@ -10236,8 +10237,10 @@ async function doSaveProject(saveAs) {
     const doc = bootLink; await Promise.race([bootFiles, sleep(3000)]);
     if (platform.getDoc() !== doc || discarding || !$('#mConfirm').classList.contains('hidden')) return { ok: false, canceled: true };
   }
+  const from = platform.currentPath() || platform.currentHandle();
   let data; try { data = projectText(); } catch (e) { console.error('ShotRef: the project is too big to write', e); toast('This project is too big to save. Delete a model or a photo you don\u2019t need, then save again.', 7000, 'bad'); return { ok: false, error: 'too big' }; }
   const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName(), onWhy: (why, was) => toast(notSavedOver(why, was) + ' Choose where to save.', 10000) });
+  const to = platform.currentPath() || platform.currentHandle(); if (r.ok && from && to && from !== to && r.why !== 'gone') findRecentRow({ name: platform.currentName(), path: platform.currentPath(), handle: platform.currentHandle() }); /* another file now: the one before keeps its entry in the recent list */
   if (r.ok) { nameFromFile(); toast(r.why && r.name !== r.was ? 'Saved ' + r.name + '. ' + (r.why === 'gone' ? '' : r.was + ' was left as it is.') : 'Saved ' + (r.name || 'project'), r.why ? 6000 : null, 'ok'); autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
   else if (r.canceled) toast(r.why ? 'Not saved. ' + notSavedOver(r.why, r.was) : 'Save cancelled', r.why ? 7000 : null);
   else toast(r.blocked ? SAVE_BLOCKED + ' Your changes are still here.' : "Couldn't save the project. Your changes are still here, so try again.", 5000, 'bad');
@@ -10253,10 +10256,12 @@ const BAD_FILE = "This isn't a ShotRef project, or the file is damaged.";
 /* Open a .shotref / .json project (Open button, Ctrl+O, drag-drop and the desktop app's file events all come here). Asks first if the scene has anything in it.
    `file` is { name, path } when the desktop app knows where it came from, { name, mtime, handle } when the browser gave a file Save can write back to. */
 let launchFile = false; /* a file came from the desktop shell (launch, double-click, Recent): the starter sets must not open over it */
+let recentPick = null; /* { id, path }: the entry of the recent list whose file the desktop app is reading (openRecentRow) */
 let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
-function loadProjectText(txt, file, fromShell = false, unsaved = false) {
+function loadProjectText(txt, file, fromShell = false, unsaved = false, row = null) { /* row: the entry of the recent list it was opened from */
   const back = reDirty; reDirty = false;
-  if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved)); /* Open, Recent, a dropped file, a file from Windows */
+  if (recentPick && file && file.path) { if (row === null && samePath(recentPick.path, file.path)) row = recentPick.id; recentPick = null; }
+  if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved, row)); /* Open, Recent, a dropped file, a file from Windows */
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); if (back) platform.setDirty(true); return; }
   let d;
   try { d = normalizeProject(JSON.parse(txt), projectDefaults()); }
@@ -10268,6 +10273,7 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
     const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] && !assets[id]).length;
     try {
       replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
+      if (row !== null) takeRecentRow(row); else findRecentRow(file);
       nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
     }
@@ -10342,7 +10348,7 @@ function projectModelIds() {
   return ids;
 }
 /* what is open, for a Find a model download that ends later: the project (renewed by replaceProject), the take, and the practice stage */
-const projStamp = () => recentSession + '|' + platform.getDoc(); /* the document too: an undo back across an Open changes it */
+const projStamp = () => recentDoc.key + '|' + platform.getDoc(); /* the document too: an undo back across an Open changes it */
 let setupGen = 0; /* raised when a take or a picture's setup is loaded */
 const pickStamp = () => addStamp() + '|' + setupGen; /* Find a model: a download that ends after the setup was swapped adds nothing to the new one */
 const addStamp = () => projStamp() + '|' + (state.takeId || '') + (practicing ? '|p' : '');
@@ -11377,7 +11383,7 @@ function propsExport(p) {
 let checkFocus = null; /* where the keyboard goes once the list is drawn again: a selector */
 let shotCheck = null, checkBusy = false, checkKeyMemo = { at: null, key: '' };
 const CHECK_FIRST = 3;
-const checkOwner = () => [state.meta && state.meta.id, recentSession, practicing ? 1 : 0, state.takeId, (activeShot() || {}).id].join('|');
+const checkOwner = () => [state.meta && state.meta.id, recentDoc.key, practicing ? 1 : 0, state.takeId, (activeShot() || {}).id].join('|');
 /* everything the scan looks at; worked out once per finished edit */
 function checkKey() {
   const at = histId[hi] + '|' + state.objects.filter(o => o.type === 'model' && modelReady.has(o.asset)).length; /* (a model that has loaded since has a size now) */
@@ -11642,7 +11648,7 @@ function loadScene(ns, from = null) { /* the callers end an answer under way fir
   pathRev = -1; requestRender();
 }
 /* a take edit that is not a scene edit: nothing to settle or move */
-function takeChanged() { editRev++; uiDirty = true; propsDirty = true; pushHistory(); syncTopUI(); requestRender(); }
+function takeChanged() { editRev++; uiDirty = true; propsDirty = true; pushHistory(); markRecentDirty(); syncTopUI(); requestRender(); }
 function switchTake(id) {
   if (exporting || rec || id === '_') return false;
   const t0 = hasTakes() && id !== state.takeId ? state.takes.find(x => x.id === id) : null;
@@ -11653,7 +11659,7 @@ function switchTake(id) {
   let ns; try { ns = takeState(t.snap); } catch (e) { console.error('ShotRef: could not open the take', e); toast("That take couldn't be opened.", null, 'bad'); return false; }
   const from = activeTake(), text = takeSceneJSON();
   from.snap = text; t.snap = null; state.takeId = id;
-  loadScene(ns); pushHistory(); syncTopUI();
+  loadScene(ns); pushHistory(); markRecentDirty(); syncTopUI();
   toast(t.name);
   return true;
 }
@@ -11985,7 +11991,7 @@ function loadPicture(id) {
   aiInterrupt(); /* the picture's scene replaces the set: an answer under way ends first */
   stampStepTime();
   loadScene(ns, f.id); setTime(f.t);
-  pushHistory(); syncTopUI();
+  pushHistory(); markRecentDirty(); syncTopUI();
   toast('Back to picture ' + (i + 1) + "'s setup");
   return true;
 }
@@ -13322,10 +13328,10 @@ function closeRequested() {
    unchanged, so Open recent reads the file from disk again instead of the copy with those edits */
 async function forgetRecentEdits() {
   clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentForgot++; /* a recent-list write still waiting writes nothing (saveRecentNow) */
-  const path = platform.kind === 'desktop' && platform.currentPath(), id = recentId();
+  const path = platform.kind === 'desktop' && platform.currentPath(), who = recentDoc, meta = state.meta; if (who.find) await who.find; const id = recentId(who, meta);
   if (!path) { /* never saved to a file: its row, if this project wrote it, holds the edits thrown away; it goes back to what it was (none: removed) */
-    const was = recentBefore; if (!was || was.id !== id) return;
-    try { await recentTx('readwrite', st => { if (was.row) st.put(was.row); else st.delete(id); return true; }); recentBefore = null; syncRecentMenu((await recentRows()) || []); }
+    const was = who.before; if (!was || was.id !== id) return;
+    try { await recentTx('readwrite', st => { if (was.row) st.put(was.row); else st.delete(id); return true; }); who.before = null; syncRecentMenu((await recentRows()) || []); }
     catch (e) { console.error('ShotRef: could not update the recent list', e); }
     return;
   }
@@ -16276,8 +16282,41 @@ function setSaveSection(getObjs, what) {
 /* IndexedDB 'shotref', store 'projects' { id, name, updated, thumb (a small JPEG data: URL), data (the project file text) }, newest
    `keepRecent` of them. Where IndexedDB cannot be used (claude.ai window, private mode) the list is hidden with a plain note.
    Saving one never changes the scene. An entry this version cannot read stays in the list, with its own note, until you delete it. */
-let recentSession = uid(); /* the id of a project that has no meta.id: renewed whenever a project is opened or started */
-const recentId = () => (!ownRecent && state.meta && state.meta.id) || recentSession; /* a second tab keeps its own entry (onTabMessage) */
+/* Which entry the project on screen writes. One of these per document (replaceProject makes it, docNotes keeps it, so an undo back into a project
+   brings its own back): row: the entry it was opened from or was given for itself (a second tab, a file that is a copy of another), before
+   anything else; without one the project's own meta.id; key: the id of a project that has none. before: { id, row }: a never-saved project's
+   entry as it was before this one first wrote it (row null: none), for "Don't save". find: the search for its file's entry, while it runs */
+const newRecentDoc = () => ({ key: uid(), row: null, before: null, find: null });
+let recentDoc = newRecentDoc();
+const recentId = (d = recentDoc, meta = (practicing || { state }).state.meta) => d.row || (meta && meta.id) || d.key;
+/* the project just opened goes on in this entry of the list; another tab that has it open answers, and then it gets one of its own */
+function takeRecentRow(id) { recentDoc.row = id; if (platform.kind !== 'desktop') tabSay('row'); }
+/* A file was opened, or the project was saved under another name. Copies of a project share its meta.id, so that alone would let them take turns
+   in one entry: the entry that has this very file goes on; else the project's own, unless that one has another file; else a new one */
+function findRecentRow(file) {
+  if (!file || !file.name) return;
+  const d = recentDoc, id = recentId();
+  const job = d.find = rowOfFile(file, id).catch(e => { console.error('ShotRef: could not look for the project in the recent list', e); return id; })
+    .then(r => { if (d.find !== job) return; d.find = null; if (d !== recentDoc) { d.row = r; return; } const moved = r !== recentId(); takeRecentRow(r); if (moved) autosave(); }); /* (the autosave names the entry) */
+}
+const samePath = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(), plainName = n => fileBase(n).replace(/ ?\(\d+\)$/, ''); /* "Cafe (1)" is the browser's name for the next download of Cafe */
+async function rowOfFile(file, id) {
+  if (platform.kind === 'desktop') {
+    if (!file.path) return id;
+    if (!recentMenu) await syncRecentMenu();
+    const mine = recentMenu.filter(r => r.path && samePath(r.path, file.path)), own = recentMenu.find(r => r.id === id);
+    if (mine.length) return (mine.find(r => r.id === id) || mine[0]).id;
+    if (!own || !own.path) return id;
+    return !own.dirty && (await platform.projectFile(own.path)).gone ? id : uid(); /* gone: the file was moved, not copied */
+  }
+  const same = async h => { try { return !!h && typeof h.isSameEntry === 'function' && await h.isSameEntry(file.handle); } catch (e) { return false; } }, mine = [];
+  const got = await idbTx('readonly', st => { const all = IDBKeyRange.bound(ROW_LINK, ROW_LINK + '\uffff'); return { keys: st.getAllKeys(all), recs: st.getAll(all) }; }), recs = got && got.recs.result || [];
+  if (file.handle) for (let i = 0; i < recs.length; i++) if (recs[i] && await same(recs[i].handle)) mine.push(String(got.keys.result[i]).slice(ROW_LINK.length));
+  if (mine.length) return mine.includes(id) ? id : mine[mine.length - 1];
+  const rq = await recentTx('readonly', st => st.get(id)), f = recentFile(rq && rq.result); if (!f) return id;
+  const linked = f.link && got && got.keys.result.includes(ROW_LINK + id); /* (then its file is another one: it is not among mine) */
+  return (file.handle && linked) || plainName(f.name) !== plainName(file.name) ? uid() : id;
+}
 function recentTx(mode, fn) { return idbTx(mode, fn, 'projects'); }
 async function recentRows() {
   const rq = await recentTx('readonly', st => st.getAll());
@@ -16299,7 +16338,7 @@ function recentThumb() {
    when the page is hidden or closed, and at most once every 3 minutes while there are unsaved edits (never while dragging,
    playing, recording or exporting). Nothing happens at all where IndexedDB is unavailable. */
 let recentTimer = null, recentDirty = false;
-let recentForgot = 0, recentBefore = null; /* "Don't save" count (forgetRecentEdits); { id, row }: the open never-saved project's row before it first wrote it (row null: none) */
+let recentForgot = 0; /* "Don't save" count (forgetRecentEdits) */
 const recentStats = { writes: 0, thumbs: 0 }; /* for the smoke test */
 const RECENT_EVERY_MS = 180000; let RECENT_MAX_TEXT = 40e6; /* (tests lower it: recentMaxText) */
 const recentOn = () => pref('recentOn') && idb.ok !== false;
@@ -16326,17 +16365,19 @@ async function writeRecentNow() {
   const link = file ? linkRec(platform.currentHandle()) : null; if (link) { file.link = link.id; file.mtime = platform.currentMtime(); } /* web: the file Save writes to, kept beside the list (keepRowLink) */
   if (big && !(platform.kind === 'desktop' && file && file.path)) return false; /* (no copy and no file to open: nothing to list) */
   /* copy: false, a row with no copy of the project (too big): it opens its file from disk */
-  const row = { id: recentId(), name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
+  const who = recentDoc, meta = state.meta, row = { id: '', name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
   const forgot = recentForgot, dropped = () => discarding || forgot !== recentForgot; /* "Don't save" (closing or opening something else) came while this write waited: these edits stay thrown away */
-  await idb.queue;
+  await idb.queue; if (who.find) await who.find;
   if (dropped()) return false;
+  row.id = recentId(who, meta);
   if (platform.kind === 'desktop' && (!file || !file.path)) { /* a project never saved to a file: its row as it was before this project first wrote it, for "Don't save" (desktop only) */
-    if (!recentBefore || recentBefore.id !== row.id) { const g = await recentTx('readonly', st => st.get(row.id)); if (dropped()) return false; recentBefore = { id: row.id, row: (g && g.result) || null }; }
+    if (!who.before || who.before.id !== row.id) { const g = await recentTx('readonly', st => st.get(row.id)); if (dropped()) return false; who.before = { id: row.id, row: (g && g.result) || null }; }
   }
   recentStats.writes++;
   let ok = await recentPut(row);
   if (!ok && isQuota(idb.lastErr)) { /* out of space: once more without the oldest copies, in one step: with still no room nothing is dropped, so a full disk never empties the list */
-    ok = await recentSwap(row); if (dropped()) return false;
+    if (dropped()) return false;
+    ok = await recentSwap(row, dropped); if (dropped()) return false;
     if (!ok && !recentFull) toast('Recent projects has run out of room, so it couldn\u2019t keep this project. ' + (platform.isDirty() ? 'Use Save to keep your work.' : 'Your saved file is not affected.'), 7000, 'bad');
     recentFull = !ok;
   } else if (ok) recentFull = false;
@@ -16365,11 +16406,12 @@ const recentPut = row => recentTx('readwrite', st => {
   return true;
 });
 let recentFull = false; /* the last write found no room, and the message said so */
-/* quota: the older half of the list (at least one) makes way for the row. One transaction: a put that finds no room brings them all back */
-const recentSwap = row => recentTx('readwrite', st => {
+/* quota: the older half of the list (at least one) makes way for the row. One transaction: a put that finds no room brings them all back, and so does "Don't save" (dropped) */
+const recentSwap = (row, dropped) => recentTx('readwrite', st => {
   const keys = [], cur = st.index('updated').openKeyCursor(null, 'prev');
   cur.onsuccess = () => {
     const c = cur.result; if (c) { keys.push(c.primaryKey); c.continue(); return; }
+    if (dropped()) { st.transaction.abort(); return; }
     try { for (const k of keys.slice(Math.floor(keys.length / 2))) st.delete(k); st.put(row); }
     catch (e) { idb.lastErr = e; try { st.transaction.abort(); } catch (e2) { } }
   };
@@ -16385,6 +16427,7 @@ async function openRecent() {
 }
 const recentGone = () => platform.kind === 'desktop' ? 'Recent projects are not available in this window' : 'Recent projects are not available in this browser window';
 async function renderRecent() {
+  if (recentDoc.find) await recentDoc.find;
   const g = $('#recentGrid'), note = $('#recNote'), rows = await recentRows();
   g.innerHTML = ''; g.onpointerdown = () => { recHush = performance.now() - menuClosedAt < 50 || !!$('.rname', g); }; /* (the press that closed a menu, or ended a rename, opens nothing) */
   if (rows === null) { note.textContent = recentGone() + '. Use Save, then "Open a file…", instead.'; return; }
@@ -16566,7 +16609,9 @@ async function openRecentRow(r, readable, cur) {
     /* a saved file opens as it is on disk now (it may have changed since); if it can't be read (moved, deleted), the kept copy opens
        as unsaved, so Save asks where to put it. A row with no copy has nothing else to open. */
     closeModal($('#mRecent'));
+    recentPick = { id: r.id, path: f0.path };
     if (await platform.openPath(f0.path)) return;
+    recentPick = null;
     if (r.copy === false) { toast(`Can't find ${f0.name}. It may have been moved or deleted.`, 6000, 'bad'); return; }
     unread = true;
   }
@@ -16578,14 +16623,14 @@ async function openRecentRow(r, readable, cur) {
   const f = recentFile(r), file = f ? { name: f.name, path: platform.kind === 'desktop' && typeof f.path === 'string' && !unread ? f.path : undefined, mtime: typeof f.mtime === 'number' ? f.mtime : undefined } : undefined;
   /* web: Save writes to that file again where the browser still has it (and only while the file is as it was, writeHandle) */
   const handle = file && !file.path ? await readLink(ROW_LINK + r.id, f.link) : null; if (handle) file.handle = handle;
-  loadProjectText(r.data, file, false, handle ? r.dirty !== false : platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false));
+  loadProjectText(r.data, file, false, handle ? r.dirty !== false : platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false), r.id);
 }
 /* File > Open recent on the desktop: the same list as the Recent projects window, newest first (names only). rows: the whole list as
    read; put: the one row just written. The names are kept here, so a write doesn't read every stored project back */
 let recentMenu = null;
 async function syncRecentMenu(rows, put) {
   if (platform.kind !== 'desktop') return;
-  const slim = r => ({ id: String(r.id), name: String(r.name || 'Untitled scene'), updated: r.updated || 0 });
+  const slim = r => ({ id: String(r.id), name: String(r.name || 'Untitled scene'), updated: r.updated || 0, path: rowPath(r), dirty: r.dirty !== false }); /* (path, dirty: rowOfFile) */
   if (rows) recentMenu = rows.filter(r => r && r.id != null).map(slim);
   else if (!recentMenu) recentMenu = ((await recentRows()) || []).filter(r => r && r.id != null).map(slim);
   if (put) recentMenu = [slim(put), ...recentMenu.filter(r => r.id !== String(put.id))];
@@ -16594,6 +16639,7 @@ async function syncRecentMenu(rows, put) {
 }
 /* a project picked from File > Open recent */
 async function openRecentById(id) {
+  if (recentDoc.find) await recentDoc.find;
   const rows = await recentRows(), r = (rows || []).find(x => String(x.id) === id);
   if (!r) { syncRecentMenu(rows); openRecent(); return; } /* gone meanwhile: show the list */
   openRecentRow(r, recentReadable(r), r.id === recentId());
@@ -17297,6 +17343,7 @@ async function boot() {
   if (raw) {
     try { const d = normalizeProject(JSON.parse(raw), projectDefaults()); state = d.state; assets = { ...d.assets }; restored = true;
       const rec = JSON.parse(raw); /* an autosave without the field (older build) counts as unsaved if it holds anything */
+      if (typeof rec.recent === 'string' && rec.recent && rec.recent !== (state.meta && state.meta.id)) recentDoc.row = rec.recent; /* it goes on in its own entry of Recent projects */
       wasDirty = typeof rec.dirty === 'boolean' ? rec.dirty : !!(state.objects.length || state.plate);
       if (rec.file && typeof (platform.kind === 'web' ? rec.file.link : rec.file.path) === 'string' && (rec.file.path || rec.file.link) && typeof rec.file.name === 'string') restoredFile = rec.file; }
     catch (e) { broken = true; console.error('ShotRef: could not read the autosave', e); }
@@ -17318,6 +17365,7 @@ async function boot() {
   }
   /* move (not copy) the broken autosave aside: a big one would not fit twice */
   if (broken) {
+    recentDoc = newRecentDoc(); /* the fresh scene must not take its entry in Recent projects */
     if (found.from === 'idb') { for (const id of brokenAssetIds(raw)) idb.keep.add(id); idb.queue = idb.queue.then(() => idbTx('readwrite', st => { st.put({ text: raw, saved: Date.now() }, BROKEN_SCENE_KEY); st.delete(SCENE_KEY); return true; })); }
     else {
       try { localStorage.removeItem(AUTOSAVE_KEY); localStorage.setItem(AUTOSAVE_KEY + '.broken', raw); }
