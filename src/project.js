@@ -51,7 +51,7 @@ const goodAsset = a => isObj(a) && typeof a.b64 === 'string' && a.b64.length % 4
 /* where a downloaded model came from (Find a model): only its known fields, each a plain string, number or true/false; anything else goes,
    so a hand-edited file with an odd title can't stop the project opening */
 const SOURCE_KEYS = ['site', 'id', 'title', 'creator', 'licence', 'free', 'credit', 'page', 'height', 'cat'];
-function cleanAsset(a) {
+export function cleanAsset(a) {
   if (!('source' in a)) return a;
   const out = { ...a }, s = a.source;
   if (!isObj(s)) { delete out.source; return out; }

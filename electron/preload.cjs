@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('shotrefDesktop', {
   }),
   openProject: () => ipcRenderer.invoke('shotref:open-project'),
   renameProject: (file, name, mtime) => ipcRenderer.invoke('shotref:rename-project', String(file), String(name), typeof mtime === 'number' ? mtime : null),
-  openPath: file => ipcRenderer.invoke('shotref:open-path', String(file)),
+  openPath: (file, n) => ipcRenderer.invoke('shotref:open-path', String(file), Number.isInteger(n) ? n : null),
   projectFile: (file, withText) => ipcRenderer.invoke('shotref:project-file', String(file), withText === true),
   deleteProject: (file, mtime) => ipcRenderer.invoke('shotref:delete-project', String(file), typeof mtime === 'number' ? mtime : null),
   showInFolder: file => ipcRenderer.invoke('shotref:show-in-folder', String(file)),

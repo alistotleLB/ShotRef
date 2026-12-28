@@ -3097,6 +3097,20 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(r.canceled && onDisk() === n + 3 && (await dlgCounts(app)).save === asks + 1 && !fs.existsSync(copy), 'an older version was written over the newer save: ' + JSON.stringify(r)); await kill(app);
   });
 
+  await check('audit A1: of two files asked for one after the other (a double click in Windows, File > Open, Open recent) the later one stays, however long the first takes to read', async () => {
+    const { app, page } = await launch(), make = async (n, k) => { const x = path.join(tmp, n), st = await page.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.stateForSave()))); st.objects = st.objects.slice(0, k); st.meta = { id: 'order' + k, name: n }; fs.writeFileSync(x, JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets: {} })); return x; };
+    const slow = await make('بطيء é 🎬.shotref', 1), fast = await make('fast.shotref', 2); await stubMsg(app, []); await stubDialogs(app, [], [slow, slow]);
+    await app.evaluate((_, slow) => { const F = process.getBuiltinModule('fs').promises, o = F.readFile; globalThis.__held = []; F.readFile = async function (x) { if (String(x) === slow && globalThis.__hold) await new Promise(r => globalThis.__held.push(r)); return o.apply(this, arguments); }; }, slow);
+    const win = x => app.evaluate(({ app }, x) => { app.emit('second-instance', {}, ['ShotRef.exe', x], process.cwd()); }, x), hold = on => app.evaluate((_, on) => { globalThis.__hold = on; }, on), held = async () => { for (let i = 0; i < 50; i++) { if (await app.evaluate(() => globalThis.__held.length)) return; await sleep(100); } throw new Error('the slow file was never read'); }, go = async () => { await app.evaluate(() => { for (const r of globalThis.__held.splice(0)) r(); }); await sleep(700); };
+    const at = async () => path.basename(await page.evaluate(() => window.__shotref.docInfo().path || '')), opened = x => page.waitForFunction(p => window.__shotref.docInfo().path === p, x, { timeout: 8000 });
+    await win(slow); await opened(slow); await win(fast); await opened(fast); await sleep(1800); /* (both are in the recent list) */ await hold(true);
+    for (const [how, ask] of [['Windows', () => win(slow)], ['File > Open', () => fileCmd(app, 'open')], ['Open recent', () => app.evaluate(({ Menu }) => { Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.find(i => /بطيء/.test(i.label)).click(); })]]) {
+      await ask(); await held(); await win(fast); await sleep(700); await go(); ok(await at() === 'fast.shotref', how + ': the slow one replaced it: ' + await at());
+    }
+    /* the later one can't be read: the earlier one still opens */
+    await win(slow); await held(); await app.evaluate(() => { const F = process.getBuiltinModule('fs').promises, o = F.readFile; F.readFile = async function (x) { if (/fast/.test(String(x))) { F.readFile = o; throw new Error('test: locked'); } return o.apply(this, arguments); }; }); await win(fast); await waitMsgs(app, 1); await go(); ok(await at() === path.basename(slow), 'lost to one that could not be read: ' + await at()); await kill(app);
+  });
+
   await check('audit A21: a photo, model or project file far too big is refused before it is read', async () => {
     const { app, page } = await launch(); const n = await objCount(page), files = [['huge.glb', 330e6], ['huge.png', 330e6], ['huge.shotref', 650e6]].map(([k, size]) => { const x = path.join(tmp, k), h = fs.openSync(x, 'w'); fs.ftruncateSync(h, size); fs.closeSync(h); return x; }); /* (only their length is set: nothing is written) */
     try {

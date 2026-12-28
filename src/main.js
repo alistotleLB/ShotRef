@@ -7,7 +7,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX, ROAD_MIN, ROAD_MAX, ROAD_LEN } from './project.js';
+import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX, ROAD_MIN, ROAD_MAX, ROAD_LEN, cleanAsset } from './project.js';
 import * as K from './keys.js';
 import * as CP from './campath.js';
 import { platform } from './platform.js';
@@ -2530,7 +2530,7 @@ function pictureSize(buf) {
     return null;
   }
   if (b.getUint32(0) === 0x47494638) return [b.getUint16(6, true), b.getUint16(8, true)];
-  if (b.getUint16(0) === 0x424d) return [Math.abs(b.getInt32(18, true)), Math.abs(b.getInt32(22, true))];
+  if (b.getUint16(0) === 0x424d) return b.getUint32(14, true) === 12 ? [b.getUint16(18, true), b.getUint16(20, true)] /* (the oldest kind, with a 12-byte header) */ : [Math.abs(b.getInt32(18, true)), Math.abs(b.getInt32(22, true))];
   if (b.getUint16(0) === 0xffd8) for (let i = 2; i + 9 < n;) {
     if (b.getUint8(i) !== 0xff) return null; const m = b.getUint8(i + 1); if (m === 0xff) { i++; continue; }
     if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [b.getUint16(i + 7), b.getUint16(i + 5)];
@@ -2641,6 +2641,12 @@ function dropModel(id) {
   const pr = modelCache.get(id); if (!pr) return;
   modelCache.delete(id); modelReady.delete(id);
   pr.then(src => { if (src) disposeModel(src); }, () => { });
+}
+/* everything kept that was made from a file: another one may come under its id. (Not here: picPlates, picImages and picModels look at the bytes
+   or the parse themselves; small pictures and prompts are made again when picAssetRev rises) */
+function dropMade(id) {
+  urlCache.delete(id); dropModel(id); modelFailed.delete(id); modelIcons.delete(id); dropPlate(id);
+  const q = JSON.stringify(id); for (const k of [...itemPics.keys()]) if (k.includes(q)) itemPics.delete(k);
 }
 /* drop parsed models that no object in the scene and no picture on the strip uses (undo parses them again from the stored file) */
 function pruneModelCache() {
@@ -5278,18 +5284,23 @@ async function decodeToCanvas(blob, maxSide = 2560) {
 /* decoded location photos by asset id: each shot may have its own, so a switch (or an answer working on another shot) shows its
    photo at once once it was decoded. plateBad: photos that would not decode (never tried again, so no toast every frame) */
 const plateCache = new Map(), plateJobs = new Map(), plateBad = new Set(), PLATE_KEEP = 6;
+/* a file that left memory, or whose id holds another one now: what was made from it goes too (dropMade) */
+function dropPlate(id) {
+  const e = plateCache.get(id); if (e) { e.tex.dispose(); plateCache.delete(id); } plateBad.delete(id); plateJobs.delete(id); /* (a decode still under way then keeps nothing) */
+  if (plateBusy === id) plateBusy = null; if (plateKey === id) { plateKey = undefined; plateTex = null; plateURL = null; } /* undefined: no photo's key, so ensurePlate looks again */
+}
 function plateDecode(key) {
   if (plateCache.has(key)) return Promise.resolve(plateCache.get(key));
   if (plateBad.has(key)) return Promise.resolve(null);
   let job = plateJobs.get(key); if (job) return job;
   const a = assets[key]; if (!a) return Promise.resolve(null);
-  job = Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { /* (a bad copy of the bytes lands in the catch below) */
+  job = Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { if (plateJobs.get(key) !== job) return null; /* (a bad copy of the bytes lands in the catch below) */
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
     const e = { tex, url: assetURL(key) }; plateCache.set(key, e);
     for (const k of [...plateCache.keys()]) { if (plateCache.size <= PLATE_KEEP) break; if (k !== key && k !== plateKey) { plateCache.get(k).tex.dispose(); plateCache.delete(k); } }
     return e;
-  }).catch(() => { plateBad.add(key); toast('Could not read the location photo', null, 'bad'); return null; })
-    .finally(() => { plateJobs.delete(key); if (plateBusy === key) plateBusy = null; requestRender(); });
+  }).catch(() => { if (plateJobs.get(key) === job) { plateBad.add(key); toast('Could not read the location photo', null, 'bad'); } return null; })
+    .finally(() => { if (plateJobs.get(key) === job) { plateJobs.delete(key); if (plateBusy === key) plateBusy = null; } requestRender(); });
   plateJobs.set(key, job); return job;
 }
 /* the photo of the shot on screen (state.plate) as plateTex: at once from the cache, else decoded in the background */
@@ -9775,7 +9786,7 @@ function asideSet(kind) {
 function asideTidy() {
   if (!asideAssets.size || practicing) return;
   const used = usedAssetIds(state);
-  for (const id of asideAssets) if (!used.has(id) && !histUses(id)) { delete assets[id]; dropModel(id); }
+  for (const id of asideAssets) if (!used.has(id) && !histUses(id)) { delete assets[id]; dropMade(id); }
   asideAssets.clear(); prunePicCaches();
 }
 /* shows the set c to the export renderer for the length of fn(), then puts the user's scene, views, photo and playhead back. Its views are
@@ -9970,7 +9981,7 @@ function pickStarter(k) {
 function startPicked(k = startSel) { if (!k) return; closeModal($('#startGrid')); startFrom(k); }
 /* a starter set in place of the scene, after asking when there is something to lose */
 function startFrom(k) {
-  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => loadStarter(k));
+  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(n => loadStarter(k, n));
   else if (state.objects.length || state.plate) confirmBox('Replace the current scene?', 'Start from "' + setName(k) + '". You can undo this with Ctrl+Z.', () => loadStarter(k), 'Replace scene');
   else loadStarter(k);
 }
@@ -9983,8 +9994,8 @@ function buildState(fill) {
 /* The one way to swap the whole scene. Keeps undo (pushes a step) and keeps old files in memory so undo can rebuild them.
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
-function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = false) { /* fresh: an opened file starts its own undo history (nothing before it can be undone into) */
-  openSeq++; /* an older Open still being read is not for this scene (guardUnsaved) */
+function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = false, n = askOpen()) { /* fresh: an opened file starts its own undo history (nothing before it can be undone into) */
+  openSeq = Math.max(openSeq, n); /* an older Open still being read is not for this scene (askOpen) */
   aiInterrupt(); aiPizza.tidy(); /* models the assistant downloaded that the project being left doesn't use */
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
   floatQuiet = quiet; demoQueued = demoWatching = false;
@@ -10000,9 +10011,9 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   snapHold = true;
   const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), doc: platform.getDoc(), hi, recent: recentDoc };
   try {
-    for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropModel(id);
+    for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropMade(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentDoc = newRecentDoc(); state = newState; cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
+    recentDoc = newRecentDoc(); state = newState; keepLost(); cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
@@ -10016,11 +10027,11 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
     throw e;
   }
 }
-function loadStarter(kind) {
+function loadStarter(kind, n) {
   let sel = null, built;
   try { built = starterBuilt(kind, id => { sel = id; }); }
   catch (e) { console.error('ShotRef: could not read the template', e); toast("That template couldn't be opened.", 5000, 'bad'); return; }
-  replaceProject(built.state, built.assets, setName(kind) + ' ready', true);
+  replaceProject(built.state, built.assets, setName(kind) + ' ready', true, false, n);
   platform.newProject();
   if (currentStep() !== 'build') goStep('build'); /* a new scene is built first, whichever step was showing */
   if (sel) { select(sel); }
@@ -10036,11 +10047,11 @@ function openDemo(opts = { firstRun: false }) {
   const firstRun = !!(opts && opts.firstRun) && !launchFile && editRev === firstRunRev; /* otherwise the scene is not ours any more: ask like the gear menu */
   if (practicing) return endPracticeFirst(() => openDemo(opts));
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
-  const go = () => {
+  const go = n => {
     try {
       const d = normalizeProject(JSON.parse(JSON.stringify(DEMO)), projectDefaults());
       d.state.meta = { ...(d.state.meta || {}), id: uid(), name: TOUR_COPY.menu.demo }; /* its own Recent projects entry, named "Car chase demo" */
-      replaceProject(d.state, d.assets);
+      replaceProject(d.state, d.assets, undefined, false, false, n);
       platform.setCurrent(null, null); /* untitled and not unsaved: Save asks for a name */
     } catch (e) { console.error('ShotRef: could not open the demo', e); toast("The demo couldn't be opened.", null, 'bad'); return; }
     navView('camera'); setTime(0);
@@ -10340,13 +10351,14 @@ let recentPick = null; /* { id, path }: the entry of the recent list whose file 
 let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
 const CANT_READ = "That file couldn't be read, so nothing was opened.";
 const pathKey = p => String(p || '').replace(/\\/g, '/').toLowerCase(); /* Windows takes either slash and any case for the same file */
-function loadProjectText(txt, file, fromShell = false, unsaved = false, row = null) { /* row: the entry of the recent list it was opened from. -> true when it opened whole (or asks first) */
+function loadProjectText(txt, file, fromShell = false, unsaved = false, row = null, n = askOpen()) { /* row: the entry of the recent list it was opened from. n: its place in the order (askOpen). -> true when it opened whole (or asks first) */
   const back = reDirty; reDirty = false;
   if (recentPick && file && file.path) { if (row === null && samePath(recentPick.path, file.path)) row = recentPick.id; recentPick = null; }
-  if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved, row)); /* Open, Recent, a dropped file, a file from Windows */
+  if (n < openSeq) return; /* something asked for later is open, or asks its question */
+  if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved, row, n)); /* Open, Recent, a dropped file, a file from Windows */
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); if (back) platform.setDirty(true); return; }
   let d;
-  try { d = normalizeProject(JSON.parse(txt), projectDefaults()); openSeq++; }
+  try { d = normalizeProject(JSON.parse(txt), projectDefaults()); openSeq = n; }
   catch (e) { console.error('ShotRef: could not read the project file', e); toast(BAD_FILE, 4000, 'bad'); if (back) platform.setDirty(true); return; }
   /* fresh: the opened file starts a new undo history. Only the web's "Open this file?" box (unsaved work, no Save question first)
      promises Ctrl+Z back to the scene it replaces, so that one keeps the history. */
@@ -10355,7 +10367,7 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
     /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
     const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] || assetTooWide(d.assets[id])).length;
     try {
-      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
+      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh, n); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
       if (row !== null) takeRecentRow(row); else findRecentRow(file);
       nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
@@ -10375,12 +10387,12 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
     if (r.gone) return true; /* deleted meanwhile: what was read is all there is */
     toast(CANT_READ, 4000, 'bad'); return false;
   };
-  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go(), again);
+  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go(), again, n);
   else if (platform.kind === 'desktop' && file && file.path && pathKey(file.path) === pathKey(platform.currentPath()) && typeof file.mtime === 'number' && file.mtime !== platform.currentMtime()) { /* the open file, but not as ShotRef last saw it */
-    const doc = platform.getDoc(), n = openSeq; again().then(ok => {
+    const doc = platform.getDoc(); again().then(ok => {
       if (!ok) { if (back) platform.setDirty(true); }
       else if (n !== openSeq || platform.getDoc() !== doc) return; /* something else was opened, or undone into, meanwhile */
-      else if (platform.isDirty()) guardUnsaved(() => go(), again);
+      else if (platform.isDirty()) guardUnsaved(() => go(), again, n);
       else if (exporting) toast('Wait for the export to finish.', null, 'bad');
       else go();
     });
@@ -10393,15 +10405,20 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
   return true;
 }
 /* a file or template that names a photo or model another project in memory has under the same id, but holds other bytes for it or none: it gets
-   an id of its own, so it never shows (or saves) that project's file, and an undo back still finds the old one. lostIds: ids a project that was
-   open names without having the file (still being loaded after a restart, or gone): nobody else's file may take that place either. The same for an
+   an id of its own, so it never shows (or saves) that project's file, and an undo back still finds the old one. A file is the same one only when
+   its whole record is (sameFile): the same model can come with another licence, credit or colour lock. lostIds: ids a project named without
+   having the file (still being loaded after a restart, or gone), from the moment it was opened, as undo may still name them (keepLost): nobody
+   else's file may take that place either. The same for an
    id only a file set aside has (idb.keep: one that didn't load, or a damaged autosave's), which the autosave would write over */
 const lostIds = new Set();
+const keepLost = () => { for (const id of usedAssetIds(state)) if (!assets[id]) lostIds.add(id); };
+const fileFacts = a => JSON.stringify(cleanAsset(a), (k, v) => k === 'b64' ? undefined : v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort((x, y) => (x[0] < y[0] ? -1 : 1))) : v);
+const sameFile = (a, b) => a === b || (a.b64 === b.b64 && fileFacts(a) === fileFacts(b));
 function ownFileIds(d) {
-  for (const id of usedAssetIds(state)) if (!assets[id]) lostIds.add(id);
+  keepLost();
   const ids = new Map(); for (const id of new Set([...usedAssetIds(d.state), ...Object.keys(d.assets)])) {
-    const a = d.assets[id], has = assets[id]; if (has ? a && a.b64 === has.b64 : !lostIds.has(id) && !idb.keep.has(id)) continue;
-    ids.set(id, (a && Object.keys(assets).find(k => assets[k].b64 === a.b64 && assets[k].kind === a.kind)) || uid()); /* (a template looked at again finds its copy) */
+    const a = d.assets[id], has = assets[id]; if (has ? a && sameFile(a, has) : !lostIds.has(id) && !idb.keep.has(id)) continue;
+    ids.set(id, (a && Object.keys(assets).find(k => sameFile(a, assets[k]))) || uid()); /* (a template looked at again finds its copy) */
   }
   if (!ids.size) return;
   /* the fields usedAssetIds reads, in the scene and in the copies takes and pictures keep of it (snap, as text; a damaged one stays as it is) */
@@ -10421,11 +10438,12 @@ async function readPicked(file, as) {
   try { return await readFile(file, as); }
   catch (e) { console.warn('ShotRef: could not read a file', e); toast('"' + file.name + '" couldn\'t be read. It may have been moved, or another program has it open.', 5000, 'bad'); return null; }
 }
-async function openPickedFile(f, more) { if (tooBig(f, 'project')) return false; const text = await readPicked(f, 'text'); return text !== null && loadProjectText(text, more ? await more() : { name: f.name }); }
+async function openPickedFile(f, more, n = askOpen()) { if (tooBig(f, 'project')) return false; const text = await readPicked(f, 'text'); return text !== null && loadProjectText(text, more ? await more() : { name: f.name }, false, false, null, n); }
 /* what a photo or model being read is for: the project and take on screen when it was chosen, and the shot (a location photo is one shot's own).
    importFits, just before it is put in: is that still what is open? If not, or while an export draws the scene, it is left out and says so */
 const shotKey = () => { const s = activeShot(); return !s || s.root ? '_' : s.id; };
-const importAt = () => ({ stamp: pickStamp(), shot: shotKey() });
+let importNo = 0; /* n, was, pin: for a location photo: its place in the order, the photo there was, and the view it was chosen in */
+const importAt = () => ({ stamp: pickStamp(), shot: shotKey(), n: ++importNo, was: plateNow(), pin: pinNow() });
 function importFits(at, file, ofShot = false) {
   const why = at.stamp !== pickStamp() ? 'a different scene is open now.' : ofShot && at.shot !== shotKey() ? 'another shot is open now.' : exporting ? 'an export is running.' : null;
   if (why) toast('"' + file.name + '" wasn\'t added: ' + why, 5000, 'bad');
@@ -10461,7 +10479,7 @@ function projectRoom(more) { let n = more; for (const id of usedAssetIds(state))
    template somebody looks at. photos: photos too (an opened file with a history of its own: the photos of every project opened before it stayed, audit I5) */
 function pruneModels(keep = 0, photos = false) {
   const used = usedAssetIds(state), spare = Object.keys(assets).filter(id => assets[id] && (photos || assets[id].kind === 'model') && !used.has(id) && !aiFresh.has(id) && !aiHeld.has(id) && !asideAssets.has(id) && !histUses(id));
-  for (const id of spare.slice(0, Math.max(0, spare.length - keep))) { delete assets[id]; urlCache.delete(id); filesKept.delete(id); /* (another file may come under this id: the autosave then stores that one) */ dropModel(id); modelIcons.delete(id); pizzaFresh.delete(id); }
+  for (const id of spare.slice(0, Math.max(0, spare.length - keep))) { delete assets[id]; dropMade(id); filesKept.delete(id); /* (another file may come under this id: the autosave then stores that one) */ pizzaFresh.delete(id); }
 }
 /* one more item of a model the project already holds (This project's tiles, or Find a model picking the same model again): placed
    like any new item, or put straight down at `at` ([x, 0, z], a drop that came before the download finished) */
@@ -10709,8 +10727,8 @@ function findModel() {
    or another project, take or picture may be on screen, by the time it is read: then nothing changes */
 const LOOK_SIDE = 1600;
 let lookFor = null; /* the request the file box was opened for (askLook) */
-const lookAsk = new Map(); /* item id -> the number of its last photo request: choosing another photo, or removing it, drops one still being read */
-const askLook = id => { const n = (lookAsk.get(id) || 0) + 1; lookAsk.set(id, n); return { id, n, stamp: pickStamp() }; };
+const lookIn = new Map(); /* item id -> the number of the request that last changed its photo (one landed, or it was removed): one asked for before it is left out */
+const askLook = id => ({ id, n: ++importNo, stamp: pickStamp() });
 async function addLookPhoto(ask, file) { /* ask: made when the file box was opened, so a project or take opened meanwhile gets nothing */
   if (file.type && !/^image\//.test(file.type)) { toast(NOT_IMAGE, 4500, 'bad'); return false; }
   if (tooBig(file, 'photo')) return false;
@@ -10720,8 +10738,9 @@ async function addLookPhoto(ask, file) { /* ask: made when the file box was open
     const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0);
   } catch (e) { toast(e.friendly || 'Could not read that photo. Try a JPG or PNG.', 4500, 'bad'); return false; }
   const o = getObj(ask.id);
-  if (!o || ask.stamp !== pickStamp() || lookAsk.get(ask.id) !== ask.n) return false;
+  if (!o || ask.stamp !== pickStamp() || lookIn.get(ask.id) > ask.n) return false;
   if (!importFits(ask, file)) return false; /* an export, or Compare takes with another take's scene on screen */
+  lookIn.set(ask.id, ask.n);
   const url = c.toDataURL('image/jpeg', 0.9), b64 = url.slice(url.indexOf(',') + 1);
   let aid = Object.keys(assets).find(k => assets[k] && assets[k].kind === 'image' && assets[k].b64 === b64); /* the same photo on two items is one file, and one number */
   if (!aid) { aid = uid(); assets[aid] = { kind: 'image', name: file.name, b64, mime: 'image/jpeg' }; }
@@ -10752,32 +10771,31 @@ function lookSection(o) {
   }
   const photo = h('div', { class: 'lookpic' + (url ? ' has' : '') },
     h('button', { class: 'lookbtn', 'aria-label': url ? 'Choose another photo' : 'Add photo', onclick: pick }, url ? h('img', { src: url, alt: 'Photo for ' + o.name }) : h('span', { html: svgI('image') }), url ? null : 'Add photo'),
-    url ? h('button', { class: 'lookx', title: 'Remove the photo', 'aria-label': 'Remove the photo', onclick: () => { const x = getObj(o.id); askLook(o.id); if (x) setReal(x, { photo: null }, true); } }, '\u00d7') : null);
+    url ? h('button', { class: 'lookx', title: 'Remove the photo', 'aria-label': 'Remove the photo', onclick: () => { const x = getObj(o.id); lookIn.set(o.id, ++importNo); if (x) setReal(x, { photo: null }, true); } }, '\u00d7') : null);
   const s = sec('Real look', h('div', { class: 'lookrow' }, photo, box), doesBox ? h('div', { class: 'row', style: 'margin-top:8px' }, h('label', null, 'What it does'), doesBox) : null,
     hasLook(o) && shotLooks().unclear.has(o.id) ? h('p', { class: 'note keep' }, o.type === 'person' ? 'Someone else in this shot looks the same. Give one of them another top colour, so the AI model can tell them apart.' : 'Something else in this shot looks the same. ' + (hasOneColour(o) ? 'Give one of them another colour, so the AI model can tell them apart.' : 'The AI model may mix them up.')) : null,
     h('p', { class: 'note keep' }, (url ? 'The words go' : 'Goes') + ' into the prompt of every shot that shows ' + (o.type === 'person' ? 'them' : 'it') + '.' + (url ? ' Export lists the photo to upload with it.' : '') + (doesBox && o.type !== 'person' && !isVehicle(o) ? ' ShotRef moves it in one piece, so say here what its legs or wings do.' : '')));
   if (hasLook(o) || (o.real && o.real.does)) s.dataset.inuse = '1'; else if (STILL_TYPES.includes(o.type)) s.dataset.fold = '1';
   return s;
 }
-const plateAsk = new Map(); /* shotKey -> how many location photos were chosen for that shot: only the newest lands */
+const plateIn = new Map(); /* shotKey -> { n, id }: the last location photo that landed in that shot. One asked for before it (importAt) is left out; it may be
+   replaced by one asked for after it, also when that one was chosen before it landed */
 const plateNow = () => (state.plate && state.plate.asset) || null;
 async function importPlate(file, at = importAt()) {
   if (file.type && !/^image\//.test(file.type)) { toast('Please pick an image file (JPG, PNG or WebP)', null, 'bad'); return; }
   if (tooBig(file, 'photo')) return;
   toast('Loading photo…', 8000);
   let c;
-  const pinAt = pinNow(); /* the view the photo was chosen in (playback may move on while it decodes) */
-  const n = (plateAsk.get(at.shot) || 0) + 1, was = plateNow(); plateAsk.set(at.shot, n);
   try { c = await decodeToCanvas(file, 2560); }
   catch (e) { toast(e.friendly || 'Could not read that image. Try a JPG or PNG.', 4500, 'bad'); return; }
-  if (plateAsk.get(at.shot) !== n || !importFits(at, file, true)) return;
-  if (plateNow() !== was) { toast('"' + file.name + '" wasn\'t added: the location photo was removed or replaced while it loaded.', 5000, 'bad'); return; }
+  const last = plateIn.get(at.shot); if ((last && last.n > at.n) || !importFits(at, file, true)) return;
+  if (plateNow() !== at.was && !(last && plateNow() === last.id)) { toast('"' + file.name + '" wasn\'t added: the location photo was removed or replaced while it loaded.', 5000, 'bad'); return; }
   const dataURL = c.toDataURL('image/jpeg', 0.9), b64 = dataURL.slice(dataURL.indexOf(',') + 1);
   const ia = c.width / c.height;
-  const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) };
+  const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) }; plateIn.set(at.shot, { n: at.n, id });
   const prev = state.plate || {};
   state.plate = { asset: id, overlay: prev.overlay ?? 0, export: prev.export ?? true, ground: prev.ground || 'shadow', parallax: prev.asset ? !!prev.parallax : expOn(), ...(prev.build === false ? { build: false } : {}) }; /* a new place: the backdrop finds its own distance; a first photo moves like a set */
-  if (state.plate.parallax) state.plate.from = pinAt; /* taken from the view it was chosen in */
+  if (state.plate.parallax) state.plate.from = at.pin; /* taken from the view it was chosen in (playback may have moved on while it was read) */
   const close = ASPECTS.reduce((b, a) => Math.abs(Math.log(a[1] / ia)) < Math.abs(Math.log(b[1] / ia)) ? a : b);
   if (Math.abs(Math.log(close[1] / ia)) < 0.04 && close[0] !== state.settings.aspect) state.settings.aspect = close[0];
   askSettings(); setPref('camTab', 'shot'); revealSec = 'Location photo'; /* the panel opens at the new photo's settings */
@@ -13588,18 +13606,24 @@ let cfCb = null;
 let cfAltCb = null;
 /* desktop: before replacing the project, offer to save unsaved changes (Save / Don't save / Cancel). ready (optional): awaited once the answer is
    in, false: nothing to open after all. Like closeSave, Save goes on only when nothing is unsaved afterwards: an edit that landed during it asks
-   again, and so does one made after "Don't save" while ready still runs. openSeq counts what was asked to open or opened: only the newest goes on
-   (another file can come from Windows meanwhile). Nothing is awaited between the last look and go() */
-let openSeq = 0;
-function guardUnsaved(go, ready = async () => true) {
-  const nm = platform.currentName(), n = ++openSeq, doc = platform.getDoc();
+   again, and so does one made after "Don't save" while ready still runs (dirtyRev: whatever marks the project unsaved, its notes too). Only the
+   newest goes on (openSeq; another file can come from Windows meanwhile). Nothing is awaited between the last look and go() */
+let openAsked = 0, openSeq = 0;
+/* the one place that hands out the numbers, called the moment the person asks (the click, the drop, the file picked), before anything is read.
+   openSeq: the highest number that was opened or got as far as its question; one asked for earlier that is read later is left out. One that
+   can't be opened never gets there, so it costs an earlier one nothing. openAsks: what the desktop's main process asked for (a file from
+   Windows, File > Open): it says so before it reads the file ({ asked }), and the text comes with the same mark */
+const askOpen = () => ++openAsked, openAsks = new Map();
+const openNo = f => { const n = f.n || openAsks.get(f.asked) || askOpen(); openAsks.delete(f.asked); return n; };
+function guardUnsaved(go, ready = async () => true, n = askOpen()) { /* go(n) */
+  const nm = platform.currentName(), doc = platform.getDoc(); openSeq = n;
   const next = async kept => {
-    const rev = editRev;
+    const rev = platform.dirtyRev();
     if (n !== openSeq || !(await ready()) || n !== openSeq) return;
-    if (platform.isDirty() && (kept || platform.getDoc() !== doc || editRev !== rev)) { guardUnsaved(go, ready); return; }
+    if (platform.isDirty() && (kept || platform.getDoc() !== doc || platform.dirtyRev() !== rev)) { guardUnsaved(go, ready, n); return; }
     if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
     if (!kept) forgetRecentEdits().catch(e => console.error('ShotRef: could not update the recent list', e)); /* it takes note of the project being left at once; its writing may take a while */
-    go();
+    go(n);
   };
   confirmBox('Save changes first?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved. Opening something else replaces it.',
     async () => { const r = await saveProject(false); if (r.ok) await next(true); }, 'Save', { label: "Don't save", cb: () => next(false) });
@@ -13615,10 +13639,10 @@ function confirmBox(title, text, cb, okLabel = 'OK', alt = null, noCancel = fals
 async function openDialog() {
   if (practicing) return endPracticeFirst(openDialog);
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
-  const f = await platform.openProject($('#fOpen'));
+  const f = await platform.openProject($('#fOpen'), askOpen);
   if (f && f.failed) toast(CANT_READ, 4000, 'bad');
   else if (f && f.tooBig) sayTooBig(f);
-  else if (f && typeof f.text === 'string') loadProjectText(f.text, f);
+  else if (f && typeof f.text === 'string') loadProjectText(f.text, f, false, false, null, openNo(f));
 }
 /* The desktop window asked to close. Nothing unsaved: allow it. Otherwise ask, and only allow it once it is safe. */
 /* closeBusy: its Save or "Don't save" is still running (a second close click then is the same close). Save closes only when nothing is
@@ -16959,7 +16983,7 @@ const recentReadable = r => {
   try { normalizeProject(JSON.parse(r.data), projectDefaults()); return true; } catch (e) { return false; }
 };
 const recentKind = r => recentFile(r) ? 'Saved file' : 'Not saved to a file';
-async function openRecentRow(r, readable, cur) {
+async function openRecentRow(r, readable, cur, n = askOpen()) {
   const f0 = recentFile(r);
   let unread = false;
   if (!cur && platform.kind === 'desktop' && f0 && typeof f0.path === 'string' && (r.dirty === false || r.copy === false)) {
@@ -16967,7 +16991,7 @@ async function openRecentRow(r, readable, cur) {
        as unsaved, so Save asks where to put it. A row with no copy has nothing else to open. */
     closeModal($('#mRecent'));
     recentPick = { id: r.id, path: f0.path };
-    if (await platform.openPath(f0.path)) return;
+    if (await platform.openPath(f0.path, n)) return;
     recentPick = null;
     if (r.copy === false) { toast(`Can't find ${f0.name}. It may have been moved or deleted.`, 6000, 'bad'); return; }
     unread = true;
@@ -16980,7 +17004,7 @@ async function openRecentRow(r, readable, cur) {
   const f = recentFile(r), file = f ? { name: f.name, path: platform.kind === 'desktop' && typeof f.path === 'string' && !unread ? f.path : undefined, mtime: typeof f.mtime === 'number' ? f.mtime : undefined } : undefined;
   /* web: Save writes to that file again where the browser still has it (and only while the file is as it was, writeHandle) */
   const handle = file && !file.path ? await readLink(ROW_LINK + r.id, f.link) : null; if (handle) file.handle = handle;
-  loadProjectText(r.data, file, false, handle ? r.dirty !== false : platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false), r.id);
+  loadProjectText(r.data, file, false, handle ? r.dirty !== false : platform.kind === 'desktop' && (!file || !file.path || r.dirty !== false), r.id, n);
 }
 /* File > Open recent on the desktop: the same list as the Recent projects window, newest first (names only). rows: the whole list as
    read; put: the one row just written. The names are kept here, so a write doesn't read every stored project back */
@@ -16995,12 +17019,12 @@ async function syncRecentMenu(rows, put) {
   platform.setRecentMenu(recentMenu.map(r => ({ id: r.id, name: r.name })));
 }
 /* a project picked from File > Open recent */
-async function openRecentById(id) {
+async function openRecentById(id, n = askOpen()) {
   if (recentDoc.find) await recentDoc.find;
   const one = await recentTx('readonly', st => st.get(id)); let r = one && one.result, rows = null; /* (only this one: the others can hold many MB) */
   if (!r || typeof r !== 'object') { rows = await recentRows(); r = (rows || []).find(x => String(x.id) === id); }
   if (!r) { syncRecentMenu(rows); openRecent(); return; } /* gone meanwhile: show the list */
-  openRecentRow(r, recentReadable(r), r.id === recentId());
+  openRecentRow(r, recentReadable(r), r.id === recentId(), n);
 }
 /* Open: the recent projects (web, claude.ai); the desktop app keeps its own native dialog (File > Recent projects shows the list) */
 const openProjectUI = () => platform.kind === 'desktop' ? openDialog() : openRecent();
@@ -17148,7 +17172,7 @@ function wire() {
     e.preventDefault(); drop.style.display = 'none';
     if (practicing && hasFiles(e)) endPracticeFirst(() => {}); /* the file goes into the real scene, as it would with no tour */
     if (hasFiles(e)) { stopLooking(); endModes(); } /* it lands on the live set, which then shows */
-    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer), at = importAt(), toCam = view === 'camera' || (splitOn() && paneOf(e) === 'cam'); /* before any await */
+    const files = [...e.dataTransfer.files], handles = platform.dropHandles(e.dataTransfer), ats = files.map(() => importAt()), toCam = view === 'camera' || (splitOn() && paneOf(e) === 'cam'); /* before any await */
     /* a project among them: only that opens. The rest would land in the project being left, or in it before the question is answered */
     const pj = files.findIndex(f => /\.(json|shotref)$/i.test(f.name));
     if (pj >= 0) {
@@ -17156,8 +17180,8 @@ function wire() {
       if (opened && files.length > 1) toast('A project opens on its own. Drop the other files again once it is open.', 6000);
       return;
     }
-    for (const f of files) {
-      if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f, at);
+    for (const [i, f] of files.entries()) {
+      const at = ats[i]; if (/\.(glb|gltf)$/i.test(f.name)) await importModel(f, at);
       else if (/^image\//.test(f.type)) { if (toCam) await importPlate(f, at); else await importImage(f, at); }
     }
   });
@@ -17674,7 +17698,7 @@ async function discardRecovered(file) {
   if (file && file.path) {
     platform.setDirty(false); /* (so opening it doesn't ask to save the changes being discarded) */
     reDirty = true; /* (if the page then can't read the file, the recovered changes stay marked unsaved) */
-    if (await platform.openPath(file.path)) return;
+    if (await platform.openPath(file.path, askOpen())) return;
     reDirty = false; platform.setDirty(true);
     toast("Couldn't open the saved " + fileBase(file.name) + ', so nothing was discarded. Your changes are still here.', 6000, 'bad'); return;
   }
@@ -17718,6 +17742,7 @@ async function boot() {
     catch (e) { console.error('ShotRef: could not read the embedded project', e); state = defaultState(); assets = {}; }
   }
   if (!restored && !embedded) seedScene();
+  keepLost(); /* (the stored photos and models come later) */
   wire();
   try { syncScene(); applyEnv(); }
   catch (e) {
@@ -17746,7 +17771,7 @@ async function boot() {
     platform.connector.onState(s => { for (const f of [...aiLinkWatch]) try { f(s); } catch (e) { console.error(e); } });
     platform.connector.serve({ tools: linkTools(AI_TOOLS) }, c => { if (!aiLink.busy) aiLinkClient = c.client || aiLinkClient; return aiLink.call(c.name, c.input, { from: c.from, gone: c.gone }); });
   }
-  platform.onOpenFile(f => { if (f && typeof f.text === 'string') { launchFile = true; startFirst = false; closeModal($('#mStart')); loadProjectText(f.text, f, true); } });
+  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) openAsks.set(f.asked, askOpen()); /* it is being read */ else if (f && typeof f.text === 'string') { const n = openNo(f); if (n >= openSeq) { launchFile = true; startFirst = false; closeModal($('#mStart')); } loadProjectText(f.text, f, true, false, null, n); } });
  { let counted = false; try { counted = sessionStorage.getItem('shotref.counted'); sessionStorage.setItem('shotref.counted', '1'); } catch (e) { } if (!counted) setPref('launchCount', Math.min(1e6, (+getPref('launchCount', 0) || 0) + 1)); } /* once per browser session, not per page load */
   applyPrefs(); setView('editor'); setGizmoMode('translate');
   requestAnimationFrame(frame);
@@ -17776,7 +17801,7 @@ async function boot() {
       }
     }
     /* a file that failed to load (maybe a passing error) must not be pruned this session (C5) */
-    for (const id of want) if (got[id]) filesKept.set(id, got[id].b64); else idb.keep.add(id);
+    for (const id of want) if (got[id]) { filesKept.set(id, got[id].b64); lostIds.delete(id); } else idb.keep.add(id);
     const missing = want.length - n;
     /* still linked to its file (title, Ctrl+S writes there), once every photo and model is back: a scene missing one must never be saved
        over the file that still has it. Not if another project was opened meanwhile, or during the practice stage (its title is held). */
