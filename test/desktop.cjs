@@ -2643,7 +2643,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
         }
         const at = /^\/3d-models\/(a-chair-)?a+(\d+)$/.exec(u.pathname);
         if (at) { if (!at[1]) { res.writeHead(301, { Location: '/3d-models/a-chair-' + uid(at[2]) }); res.end(); return; } const p = (st.page && st.page[at[2]]) || CLEAN(uid(at[2])), [code, head, text] = Array.isArray(p) ? p : [200, {}, p]; res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', ...head }); res.end(text); return; }
-        const more = /^\/v3\/models\/a+([2-4]\d)$/.exec(u.pathname); if (more) return json(m(+more[1], 'Chair ' + more[1], 'CC Attribution')); /* 20 to 49: any number of ordinary models */
+        const more = /^\/v3\/models\/a+([2-9]\d)$/.exec(u.pathname); if (more) return json(m(+more[1], 'Chair ' + more[1], 'CC Attribution')); /* 20 to 99: any number of ordinary models */
         const one = all.find(x => u.pathname === '/v3/models/' + x.uid); return one ? json(one) : json({}, 404);
       });
     });
@@ -2723,6 +2723,27 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok((await S('get', sk.uid(36))).code === 'unsure' && !reads(36) && (await S('get', sk.uid(30))).code === 'unsure' && reads(30) === 1, 'after a challenge no page is asked for again for a while');
       ok(sk.hits.filter(h => h.path.startsWith('/3d-models/')).every(h => !h.auth), 'the sign-in never goes to a page');
       sk.st.page[2] = no[0]; ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { sk.close(); await kill(app); }
+  });
+
+  await check('audit A38: a model\'s page counts as read only by its own tags: any order of attributes, this model\'s exact address, real details, the whole page', async () => {
+    const sk = await startSketchfab(); const { app, page, errors } = await skfbLaunch(sk);
+    try {
+      const get = n => page.evaluate(async id => { const r = await window.shotrefDesktop.sketchfab.get(id); return r.ok ? 'yes' : r.code; }, sk.uid(n));
+      const p = page.evaluate(() => window.shotrefDesktop.sketchfab.signIn()); await sk.visit(app); ok((await p).ok, 'setup: signed in');
+      const own = n => 'https://sketchfab.com/3d-models/chair-' + sk.uid(n), link = (n, h = own(n)) => '<link rel="canonical" href="' + h + '">', row = '<div class="row model-meta-row"><b>Licence</b> CC Attribution</div>';
+      const doc = (head, body = row, end = '</body></html>') => '<!DOCTYPE html><html><head><title>كرسي 🪑 it\'s > a chair</title>' + head + '</head><body>' + body + end;
+      const L = {
+        yes: [n => doc(link(n), row + row + row + row), n => doc('<link href="' + own(n) + '" data-x="a>b" rel="canonical"/>'), n => doc("<LINK HREF='" + own(n) + "'\n REL=Canonical>"), n => doc(link(n, 'https://sketchfab.com/3d-models/' + sk.uid(n)) + '<script>if (1 < 2) document.write("<!-- <div");</script>'), n => doc('<!-- a note --><!-->' + link(n)) + '\n<!-- made in 12 ms -->\n'],
+        unsure: [n => doc(link(n, 'https://sketchfab.com/3d-models/other?like=/3d-models/chair-' + sk.uid(n))), n => doc(link(n, own(n) + '?x=1')), n => doc(link(n, own(n) + '/embed')), n => doc(link(n, 'https://sketchfab.com.example.org/3d-models/chair-' + sk.uid(n))), n => doc(link(n, 'http://127.0.0.1/https://sketchfab.com/3d-models/chair-' + sk.uid(n))), n => doc(link(n) + link(1)),
+          n => doc('<!-- ' + link(n) + ' -->'), n => doc('<script>var a = \'' + link(n) + '\';</script>'), n => doc(link(n), '<!-- ' + row + ' -->'), n => doc(link(n), '<script>var a = \'' + row + '\';</script>'), n => doc(link(n), '<p title="model-meta-row">x</p>'), n => doc(link(n), '<p class="no-model-meta-rows">x</p>'), n => doc('<link rel="alternate" title="canonical" href="' + own(n) + '">'),
+          n => doc(link(n), row, ''), n => doc(link(n), row + '<div class="model-meta-row', ''), n => doc(link(n), row, '<!-- </body></html>'), n => doc(link(n), row, '<script>"</html>"'), n => doc(link(n), '<!-- noAI --> ' + row), n => doc(link(n), '<script>{"tags":["noai"]}</script>' + row)],
+        noai: [n => doc('<meta content="index, noAI" name="robots">' + link(n)), n => doc(link(n), row + '<section data-a="x>y" class="x model-meta-row --noAi">x</section>'), n => doc('<meta name="robots" content="noai">', '', ''), n => doc('<meta name="robots" content="noai">', row, '<div class="x')],
+      };
+      const bad = []; let n = 40; sk.st.page = {}; const all = Object.entries(L).flatMap(([want, l]) => l.map((f, i) => [want + ' ' + i, want, f, n++])); for (const [, , f, k] of all) sk.st.page[k] = f(k);
+      for (const [what, want, , k] of all) { const got = await get(k); if (got !== want) bad.push(what + ': ' + got); } ok(all.length === 28 && !bad.length, bad.length + ' of ' + all.length + ': ' + bad.join(', '));
+      /* a page of nothing but half-open tags is read in no time */
+      sk.st.page[90] = '<a "'.repeat(2e5); const t0 = Date.now(); ok(await get(90) === 'unsure' && Date.now() - t0 < 3000, 'a senseless page took ' + (Date.now() - t0) + ' ms'); ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     } finally { sk.close(); await kill(app); }
   });
 
