@@ -26570,6 +26570,46 @@ check('audit A31: a stop held while the assistant puts a new path in its place l
     await p.mouse.move(x, y + 5); await p.mouse.move(x + 60, y + 60, { steps: 3 }); await settle(p, 100); if (!fps) ok(canon(await lineKeys(p)) === k1, 'and nothing is still in the hand'); noErrors(p); await p.close();
   }
 }, { serial: true });
+const pacedK = (ts, more = {}) => ts.map((t, i) => ({ t, p: [i % 2 ? 4 : i * 3 - 4, 1.6 + i, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6, sp: 1, ...more }));
+const camFile = (keys, settings, more = {}) => crafted(more.objects || [], { state: { settings: { fps: 24, ...settings }, camera: { base: JSON.parse(CAM_BASE), keys, feel: 'gentle' }, ...more.state } });
+check('audit A28: undo and redo of another frame rate or length leave the playhead on a frame of the shot, so K never keys past its end', async ({ open }) => {
+  const p = await open(), at = () => p.evaluate(() => { const S = window.__shotref, s = S.state.settings; return { T: S.T, f: S.T * s.fps, end: Math.round(s.duration * s.fps) - 1, fps: s.fps, d: s.duration }; }), bad = [];
+  const see = async what => { await settle(p, 100); const a = await at(); if (Math.abs(a.f - Math.round(a.f)) > 1e-6 || a.f > a.end + 1e-6) bad.push([what, a]); return a; }, go = async w => { await p.evaluate(w => window.__shotref[w](), w); return see(w); };
+  for (const still of [false, true]) {
+    await openFile(p, 'head.shotref', camFile([], { duration: 1 })); await p.evaluate(() => window.__shotref.setFps(60)); if (still) await p.click('#modeSeg [data-mode="still"]'); await p.evaluate(() => window.__shotref.setT(59 / 60));
+    let a = await go('undo'); ok(a.fps === 24, 'setup: the rate is back'); if (!still) { await p.evaluate(() => { const S = window.__shotref; S.select('camera'); S.setView('camera'); }); await p.keyboard.press('k'); await settle(p, 100); const t = (await lineKeys(p)).map(k => k.t); if (!(t.length === 1 && t[0] <= 23 / 24 + 1e-6)) bad.push(['K', t]); await go('undo'); await p.evaluate(() => { const S = window.__shotref; S.setFps(60); S.undo(); }); }
+    await p.evaluate(() => window.__shotref.setT(11 / 24)); a = await go('redo'); ok(a.fps === 60, 'setup: redo');
+    if (still) { await p.click('#modeSeg [data-mode="video"]'); break; }
+    await openFile(p, 'head.shotref', camFile([], { duration: 5 })); await setDur(p, 1); await go('undo'); await p.evaluate(() => window.__shotref.setT(119 / 24)); a = await go('redo'); ok(a.d === 1, 'setup: the length again'); await setDur(p, 9); await p.keyboard.press('End'); a = await go('undo'); ok(a.d === 1, 'setup: the shorter one');
+  }
+  ok(!bad.length, JSON.stringify(bad)); await openFile(p, 'head.shotref', camFile([], { duration: 5 })); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.setT(2.5); S.undo(); }); ok((await at()).T === 2.5, 'any other undo leaves the playhead alone'); noErrors(p);
+});
+check('audit A9: a camera path with speeds that runs on past the end keeps its times too: another length, the box\'s Length, the assistant, any edit, a duplicate, another shot, another frame rate', async ({ open }) => {
+  const p = await open(), TS = [0, 0.5, 2, 60, 100], ts = async () => (await lineKeys(p)).map(k => k.t), same = async (what, by = 1e-6) => { const t = await ts(); ok(t.length === TS.length && t.every((x, i) => Math.abs(x - TS[i]) <= by), what + ': ' + JSON.stringify(t)); };
+  const fresh = () => openFile(p, 'path.shotref', camFile(pacedK(TS), { duration: 1 }));
+  for (const wait of [0, 300]) { await fresh(); await settle(p, wait); await setDur(p, 3); await same('longer, still not all of it'); await setDur(p, 120); await same('long enough'); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); }); await same('undone'); await setDur(p, 2); await same('after an undo'); }
+  await fresh(); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); }); await settle(p, 100); await same('an edit of something else'); await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys[1].p[1] += 0.5; S.changed(true, true); }); await settle(p, 100); { const t = await ts(); ok(t.length === 5 && t[4] === 100, 'a stop moved: ' + t); }
+  await fresh(); await p.evaluate(() => window.__shotref.newShot(true)); await settle(p, 200); await same('a duplicate'); await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 200); await same('back on the first');
+  await p.evaluate(() => window.__shotref.setFps(30)); await settle(p, 200); await same('another rate'); ok(near6(await p.evaluate(() => { const S = window.__shotref; return S.state.shots.find(s => s.id !== S.state.shotId).camera.keys.map(k => k.t); }), TS), 'and in the other shot');
+  for (const sp of [1, 0]) { await openFile(p, 'path.shotref', camFile(pacedK(TS, sp ? {} : { sp: undefined }), { duration: 1 })); await p.evaluate(() => window.__shotref.ask.step({ op: 'length', s: 3 })); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.duration) === 3, 'setup: the box'); await same('the box, ' + sp); }
+  for (const sp of [1, 0]) { /* the assistant's length: what ran on before stays, what was all inside is fitted */
+    await openFile(p, 'path.shotref', camFile(pacedK(TS, sp ? {} : { sp: undefined }), { duration: 1 })); await p.evaluate(() => window.__shotref.ai.run('set_scene', { duration: 4 })); await p.evaluate(() => window.__shotref.changed(true, true)); await settle(p, 100); await same('the assistant, ' + sp);
+    await openFile(p, 'path.shotref', camFile(pacedK([0, 2, 4], sp ? {} : { sp: undefined }), { duration: 5 })); await p.evaluate(() => window.__shotref.ai.run('set_scene', { duration: 2 })); await p.evaluate(() => window.__shotref.changed(true, true)); await settle(p, 100); const t = await ts(); ok(t.length === 3 && t[2] <= 47 / 24 + 1e-6 && t[2] > 1.8, 'shortened by the assistant it is fitted, ' + sp + ': ' + t);
+  }
+  noErrors(p);
+}, { timeout: 60000 });
+check('audit A28: at a lower rate only the keys that don\'t fit in a short shot are merged; later ones with room all stay, for items, this shot\'s camera and another\'s', async ({ open }) => {
+  const p = await open(), early = Array.from({ length: 40 }, (_, i) => i / 60), late = [1.5, 1.5 + 1 / 60, 1.5 + 2 / 60, 4], all = [...early, ...late], cam = ks => ({ base: JSON.parse(CAM_BASE), keys: ks });
+  const ck = more => all.map((t, i) => ({ t, p: [i * 0.05, 1.6, 6], tg: [i * 0.05, 1, 0], f: 35, roll: 0, fd: 6, ...more }));
+  for (const more of [{}, { sp: 1 }]) {
+    await openFile(p, 'crowd.shotref', crafted([boxK('a', all)], { state: { settings: { duration: 1, fps: 60 }, camera: cam(ck(more)), shots: [{ id: 's1', name: 'Shot 1', camera: cam(ck(more)), duration: 1 }, { id: 's2', name: 'Shot 2', camera: cam(ck(more)), duration: 1 }], shotId: 's1' } }));
+    await p.evaluate(() => window.__shotref.setFps(24)); await settle(p, 200);
+    const r = await p.evaluate(() => { const S = window.__shotref; return { item: S.state.objects.find(o => o.id === 'a').keys, cam: S.state.camera.keys, other: S.state.shots.find(s => s.id === 's2').camera.keys }; });
+    for (const [n, ks] of Object.entries(r)) { const f = ks.map(k => k.t * 24), l = ks.slice(-4), X = n === 'item' ? 1 : 0.05; ok(f.every((x, i) => Math.abs(x - Math.round(x)) < 1e-6 && (!i || x > f[i - 1] + 0.5)), n + ': whole frames, one key each: ' + f);
+      ok(l.every((k, i) => Math.abs(k.p[0] - (40 + i) * X) < 1e-6 && Math.abs(k.t - late[i]) < (n !== 'item' && more.sp ? 6.1 : 3.1) / 24 && k.t > 1) /* (stops with speeds stand 3 frames apart) */, n + ' ' + JSON.stringify(more) + ': the four later keys: ' + JSON.stringify(l.map(k => [k.t, k.p[0]]))); const e = ks.slice(0, -4); ok(e.length >= 16 && e.length <= 24 && e[e.length - 1].t <= 23 / 24 + 1e-6 && Math.abs(e[e.length - 1].p[0] - 39 * X) < 1e-6, n + ': the early ones in the shot: ' + e.length); }
+  }
+  noErrors(p);
+});
 /* end of audit: scene */
 /* ======================= audit of 27 Dec 2026: ai ======================= */
 /* the assistant in the page with a scripted stand-in for the SDK's client. steps: one per request, { content, stop, out } (a reply; out: its
