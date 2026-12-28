@@ -25985,3 +25985,17 @@ check('camera path faults: a number typed in the row goes to its own stop when a
   await type(); await p.evaluate(() => { const S = window.__shotref, w = S.line.info().ways[0]; S.line.add((w.t0 + w.t1) / 2); S.changed(true, true); }); await settle(p, 150); await p.keyboard.press('Tab'); await settle(p, 250); let r = await high(); ok(r.join() === '1.5,1.5,1.5,4,1.5,1.5', 'the stop it was typed for: ' + r);
   await pickCard(p, 1); await type(); await p.evaluate(() => window.__shotref.line.del(1)); await settle(p, 150); await p.keyboard.press('Tab'); await settle(p, 250); r = await high(); ok(r.join() === '1.5,1.5,4,1.5,1.5', 'gone: no other stop gets it: ' + r); noErrors(p);
 }, { serial: true });
+/* ======================= audit of 27 Dec 2026: files ======================= */
+/* end of audit: files */
+/* ======================= audit of 27 Dec 2026: recent ======================= */
+/* end of audit: recent */
+/* ======================= audit of 27 Dec 2026: export ======================= */
+/* end of audit: export */
+/* ======================= audit of 27 Dec 2026: scene ======================= */
+/* end of audit: scene */
+/* ======================= audit of 27 Dec 2026: ai ======================= */
+/* end of audit: ai */
+/* ======================= audit of 27 Dec 2026: tools ======================= */
+/* end of audit: tools */
+/* ======================= audit of 27 Dec 2026: speed ======================= */
+/* end of audit: speed */

@@ -4,8 +4,10 @@ const debug = process.argv.includes('--debug');
 /* the About window's Licences list: the libraries bundled into the page, plus the desktop app's own (shown only there) */
 /* licence files are hard-wrapped at ~80 columns: join each paragraph into one line so the window wraps it to its own width */
 const reflow = t => t.replace(/\r/g, '').trim().split(/\n\s*\n/).map(p => p.replace(/\s*\n\s*/g, ' ')).join('\n\n');
+/* a side copy (worktree) inside the project has no libraries of its own: it uses the nearest node_modules above it, as Node does */
+let NM = 'node_modules'; while (!fs.existsSync(NM + '/three') && NM.length < 60) NM = '../' + NM;
 const lic = (name, desktop) => {
-  const dir = 'node_modules/' + name;
+  const dir = NM + '/' + name;
   const file = ['LICENSE', 'LICENSE.md', 'LICENSE.txt'].map(f => dir + '/' + f).find(f => fs.existsSync(f));
   if (!file) { console.error('ShotRef build: no licence file in ' + dir); process.exit(1); }
   return { name, version: JSON.parse(fs.readFileSync(dir + '/package.json', 'utf8')).version, desktop, text: reflow(fs.readFileSync(file, 'utf8')) };
