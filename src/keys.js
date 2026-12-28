@@ -6,6 +6,15 @@ const arr = v => Array.isArray(v) ? v : [v];
 const clone = o => JSON.parse(JSON.stringify(o));
 const halfFrame = fps => 0.5 / fps;
 
+/* angle v as the same direction at most half a turn from ref (turn: 360, or 2 pi for radians). In one step, never a loop: taking 360 from a senseless
+   1e20 leaves it as it was, and a damaged file froze the page (audit A8). What is no number gives ref */
+export function wrapNear(v, ref, turn = 360) {
+  const to = Number.isFinite(ref) ? ref : 0, d = Number.isFinite(v) ? v - to : NaN, half = turn / 2;
+  if (!Number.isFinite(d)) return to;
+  if (Math.abs(d) <= half) return v;
+  const r = d % turn; return to + (r > half ? r - turn : r < -half ? r + turn : r);
+}
+
 /* do two values hold still (every number the same, to a millionth)? */
 const same = (a, b) => a.length === b.length && a.every((v, j) => Math.abs(v - b[j]) < 1e-6);
 /* slope of field f at key i (Catmull-Rom). Ends are flat, unless natural: then they follow the first/last segment. holds: a key beside a hold
