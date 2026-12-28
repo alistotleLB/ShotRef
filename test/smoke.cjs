@@ -1767,8 +1767,8 @@ check('desktop: opening a file starts a fresh undo history; Save writes to the o
   await p.waitForTimeout(300);
   ok((await p.evaluate(() => window.__shotref.state.objects.length)) === 1, 'Ctrl+Z after Open must not bring the old scene back');
   await fileCmd(p, 'save');
-  await p.waitForFunction(() => window.__dsk.calls.length === 1);
-  const c = await p.evaluate(() => window.__dsk.calls[0]);
+  await p.waitForFunction(() => window.__dsk.calls.filter(c => c.k === 'proj').length === 1);
+  const c = await p.evaluate(() => window.__dsk.calls.find(c => c.k === 'proj'));
   ok(c.o.path === 'D:/b.shotref' && !c.o.saveAs, 'Save should write to the opened file, got ' + JSON.stringify(c.o));
 });
 
@@ -25986,6 +25986,80 @@ check('camera path faults: a number typed in the row goes to its own stop when a
   await pickCard(p, 1); await type(); await p.evaluate(() => window.__shotref.line.del(1)); await settle(p, 150); await p.keyboard.press('Tab'); await settle(p, 250); r = await high(); ok(r.join() === '1.5,1.5,4,1.5,1.5', 'gone: no other stop gets it: ' + r); noErrors(p);
 }, { serial: true });
 /* ======================= audit of 27 Dec 2026: files ======================= */
+const filesText = (st, assets = {}) => JSON.stringify({ app: 'ShotRef', version: 2, state: st, assets });
+const filesToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
+const filesAsked = p => p.waitForFunction(() => !document.querySelector('#mConfirm').classList.contains('hidden'), null, { timeout: 5000 });
+const filesJpg = fixtures => fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+/* photos wait to be decoded until the check lets them go (window.__go) */
+const filesSlow = p => p.evaluate(() => { const g = window.createImageBitmap; window.__go = null; window.createImageBitmap = async (...a) => { await new Promise(r => { window.__go = r; }); return g(...a); }; });
+const filesGo = async p => { await p.waitForFunction(() => window.__go, null, { timeout: 5000 }); await p.evaluate(() => { const g = window.__go; window.__go = null; g(); }); };
+/* files dropped on the 3D view: [name, type, base64] each */
+const filesDrop = (p, list) => p.evaluate(list => { const dt = new DataTransfer(); for (const [n, type, b] of list) dt.items.add(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], n, { type })); document.querySelector('#vp').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); }, list);
+
+check('audit A1: opening the file that is open: after Save it is the saved work, after Don\'t save the file as it is on disk now, whichever way the path is written', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext), P = 'C:/shots/مشهد é 🎬.shotref', n = () => p.evaluate(() => window.__shotref.state.objects.length);
+  const st = await stateOf(p); st.objects = st.objects.slice(0, 1);
+  const send = (path, text) => p.evaluate(([path, t]) => window.__dsk.openCb({ text: t || window.__dsk.files[window.__real], name: path.split(/[\\/]/).pop(), path, mtime: 1 }), [path, text]);
+  /* Windows finds the same file under every spelling */
+  await p.evaluate(([P, t]) => { const d = window.__dsk, look = window.shotrefDesktop.projectFile; window.__real = P; d.files = { [P]: t }; const real = q => (q.replace(/\\/g, '/').toLowerCase() === P.toLowerCase() ? P : q); window.shotrefDesktop.projectFile = (q, w) => look(real(q), w); }, [P, filesText(st)]);
+  await send(P); await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  for (const [i, q] of [P, P.replace('C:/shots', 'c:\\SHOTS')].entries()) {
+    await dirtyEdit(p); const want = i + 2; ok(await n() === want, 'setup'); await send(q); await filesAsked(p); await p.click('#cfOk');
+    await p.waitForFunction(() => !window.__shotref.docInfo().dirty); await settle(p, 400);
+    ok(await n() === want && await p.evaluate(() => JSON.parse(window.__dsk.files[window.__real]).state.objects.length) === want, 'Save, then the old version came back (' + q + '): ' + await n());
+  }
+  /* Don't save: the file as another program left it while the question was open */
+  await dirtyEdit(p); await send(P); await filesAsked(p); st.objects = []; await p.evaluate(([P, t]) => { window.__dsk.files[P] = t; window.__dsk.mtime = 7; }, [P, filesText(st)]); await p.click('#cfAlt'); await settle(p, 500);
+  ok(await n() === 0 && !(await p.evaluate(() => window.__shotref.docInfo().dirty)), 'Don\'t save goes back to the file: ' + await n());
+  /* Save fails, or is cancelled: nothing is opened and the work stays */
+  for (const k of ['fail', 'cancel']) { await dirtyEdit(p); const now = await n(); await p.evaluate(k => { window.__dsk[k] = true; }, k); await send(P); await filesAsked(p); await p.click('#cfOk'); await settle(p, 400); ok(await n() === now && await p.evaluate(() => window.__shotref.docInfo().dirty), k + ' lost the work'); await p.evaluate(k => { window.__dsk[k] = false; }, k); }
+  /* the file can't be read again: the work stays, and it says so */
+  await send(P); await filesAsked(p); const now = await n(); await p.evaluate(() => { window.shotrefDesktop.projectFile = async () => ({ ok: false }); }); await p.click('#cfOk'); await settle(p, 400); ok(await n() === now && /couldn't be read/.test(await filesToast(p)), 'unreadable: ' + await filesToast(p)); noErrors(p);
+});
+
+check('audit A1: a second copy of the text of the open file, read before ShotRef\'s own save ended, never replaces the saved work', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext), P = 'C:/shots/a.shotref', st = await stateOf(p); st.objects = st.objects.slice(0, 1); const old = filesText(st);
+  await p.evaluate(([P, t]) => { window.__dsk.files = { [P]: t }; window.__dsk.openCb({ text: t, name: 'a.shotref', path: P, mtime: 1 }); }, [P, old]); await p.waitForFunction(() => window.__shotref.state.objects.length === 1);
+  await p.evaluate(() => { const d = window.shotrefDesktop, save = d.saveProject; d.saveProject = async (...a) => { const r = await save(...a); window.__dsk.mtime = 2; return { ...r, mtime: 2 }; }; });
+  await dirtyEdit(p); await p.evaluate(() => window.__shotref.saveProject(false)); await p.evaluate(([P, t]) => window.__dsk.openCb({ text: t, name: 'a.shotref', path: P, mtime: 1 }), [P, old]); await settle(p, 400);
+  ok(await p.evaluate(() => window.__shotref.state.objects.length) === 2, 'the text read before the save came back'); noErrors(p);
+});
+
+check('audit A2: an edit made while Save runs, before opening something else, is asked about again and never lost', async ({ freshContext, fixtures }) => {
+  const p = await desktopPage(freshContext), st = await stateOf(p); st.objects = []; const other = filesText(st);
+  await p.evaluate(() => { const d = window.shotrefDesktop, save = d.saveProject; d.saveProject = async (...a) => { await new Promise(r => { window.__saveGo = r; }); return save(...a); }; });
+  const run = async (open, during) => {
+    await dirtyEdit(p); await open(); await filesAsked(p); await p.click('#cfOk'); await p.waitForFunction(() => window.__saveGo); await during(); const n = await p.evaluate(() => window.__shotref.state.objects.length);
+    await p.evaluate(() => { const g = window.__saveGo; window.__saveGo = null; g(); }); await settle(p, 400);
+    ok(await isOpen(p, 'mConfirm') && /Save changes first/.test(await p.textContent('#cfTitle')) && await p.evaluate(() => window.__shotref.state.objects.length) === n && await p.evaluate(() => window.__shotref.docInfo().dirty), 'the edit made during the save is gone, or not asked about');
+  };
+  await run(() => p.evaluate(t => window.__dsk.openCb({ text: t, name: 'b.shotref', path: 'D:/b.shotref' }), other), () => dirtyEdit(p));
+  /* saved this time, with nothing new: it opens */
+  await p.click('#cfOk'); await p.waitForFunction(() => window.__saveGo); await p.evaluate(() => { const g = window.__saveGo; window.__saveGo = null; g(); }); await p.waitForFunction(() => window.__shotref.docInfo().path === 'D:/b.shotref'); ok(await p.evaluate(() => window.__shotref.state.objects.length) === 0, 'b is open');
+  /* a photo that lands during the save, before a template opens */
+  await run(async () => { await p.evaluate(() => window.__shotref.openDemo()); }, async () => { await filesDrop(p, [['صورة 🎬.jpg', 'image/jpeg', filesJpg(fixtures)]]); await p.waitForFunction(() => window.__shotref.state.objects.some(o => o.type === 'image')); await p.evaluate(() => window.__shotref.changed(true, true)); });
+  await p.click('#mConfirm [data-close]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.docInfo().dirty && window.__shotref.state.objects.some(o => o.type === 'image')), 'Cancel keeps it'); noErrors(p);
+});
+
+check('audit U1: a photo missing from the opened file is reported as missing, not taken from the project that was open; undo still finds the old one', async ({ open, fixtures }) => {
+  const p = await open(); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate); await settle(p, 600);
+  const a = JSON.parse(await p.evaluate(() => window.__shotref.projectText())), id = a.state.plate.asset; ok(a.assets[id], 'setup');
+  a.assets = {}; await openFile(p, 'b.shotref', JSON.stringify(a)); await settle(p, 300); const t = await filesToast(p);
+  ok(/1 photo or model is missing/.test(t) && !(await p.evaluate(() => Object.keys(JSON.parse(window.__shotref.projectText()).assets).length)), 'it took the other project\'s photo: ' + t);
+  await p.keyboard.press('Control+z'); await settle(p, 300); ok(await p.evaluate(id => window.__shotref.state.plate.asset === id && !!JSON.parse(window.__shotref.projectText()).assets[id], id), 'undo back'); noErrors(p);
+});
+
+check('audit U2: a file that holds other bytes under a known id shows its own photo, also in its takes, and the project that was open keeps its own', async ({ open, fixtures }) => {
+  const p = await open(); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate); await p.evaluate(() => window.__shotref.newTake()); await settle(p, 600);
+  const a = JSON.parse(await p.evaluate(() => window.__shotref.projectText())), id = a.state.plate.asset, was = a.assets[id].b64;
+  const other = await p.evaluate(() => { const c = document.createElement('canvas'); c.width = 64; c.height = 36; c.getContext('2d').fillRect(0, 0, 9, 9); return c.toDataURL('image/jpeg').split(',')[1]; });
+  a.assets[id].b64 = other; await openFile(p, 'b.shotref', JSON.stringify(a)); await settle(p, 600);
+  const r = await p.evaluate(() => { const S = window.__shotref, j = JSON.parse(S.projectText()); return { id: S.state.plate.asset, all: Object.keys(j.assets), b64: j.assets[S.state.plate.asset].b64, snaps: j.state.takes.filter(t => t.snap).map(t => JSON.parse(t.snap).plate.asset) }; });
+  ok(r.id !== id && r.b64 === other && r.all.join() === r.id && r.snaps.join() === r.id, JSON.stringify([id, r.id, r.all, r.snaps]));
+  await p.keyboard.press('Control+z'); await settle(p, 300); ok(await p.evaluate(() => { const S = window.__shotref; return S.assets[S.state.plate.asset].b64; }) === was, 'undo back shows the old one'); noErrors(p);
+  /* the same bytes under the same id (a file opened again) keep it */
+  a.assets[id].b64 = was; await openFile(p, 'c.shotref', JSON.stringify(a)); ok(await p.evaluate(() => window.__shotref.state.plate.asset) === id, 'the same file again'); noErrors(p);
+});
 /* end of audit: files */
 /* ======================= audit of 27 Dec 2026: recent ======================= */
 /* end of audit: recent */

@@ -2926,6 +2926,24 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
+  await check('audit A1: opening the file that is already open (File > Open, a double click in Windows) after Save shows the saved work, after Don\'t save the file as it is; a changed file is never written over', async () => {
+    const userData = path.join(tmp, 'same-file'), f = path.join(tmp, 'مشهد é 🎬.shotref'), copy = path.join(tmp, 'مشهد é 🎬 (2).shotref');
+    const { app, page } = await launch([], { userData }); await stubDialogs(app, [f, null]);
+    const clean = () => page.waitForFunction(() => !window.__shotref.docInfo().dirty, null, { timeout: 8000 }), onDisk = () => JSON.parse(fs.readFileSync(f, 'utf8')).state.objects.length;
+    const pick = x => app.evaluate(({ dialog }, x) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [x] }); }, x);
+    const twice = async x => { const child = require('child_process').spawn(require('electron'), [ROOT, '--user-data-dir=' + userData, x], { stdio: 'ignore' }); await new Promise((res, rej) => { child.once('exit', res); setTimeout(() => { child.kill(); rej(new Error('second process did not exit')); }, 20000); }); };
+    const answer = async b => { await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 10000 }); await page.click(b); await clean(); await sleep(700); };
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'saveas'); await clean(); const n = await objCount(page);
+    await pick(f); await page.evaluate(() => window.__edit()); await fileCmd(app, 'open'); await answer('#cfOk'); ok(await objCount(page) === n + 1 && onDisk() === n + 1, 'File > Open, Save: the old version is back: ' + [n + 1, await objCount(page), onDisk()]);
+    await page.evaluate(() => window.__edit()); await twice(f.replace(/\\/g, '/').toUpperCase().replace('.SHOTREF', '.shotref')); await answer('#cfOk'); ok(await objCount(page) === n + 2 && onDisk() === n + 2, 'a double click, the path spelled another way, Save: ' + [n + 2, await objCount(page), onDisk()]);
+    await page.evaluate(() => window.__edit()); await fileCmd(app, 'open'); await answer('#cfAlt'); ok(await objCount(page) === n + 2 && onDisk() === n + 2, 'Don\'t save goes back to the file: ' + await objCount(page));
+    /* and Save still writes straight to it */
+    await page.evaluate(() => window.__edit()); const asks = (await dlgCounts(app)).save; await fileCmd(app, 'save'); await clean(); ok((await dlgCounts(app)).save === asks && onDisk() === n + 3, 'Save after that');
+    /* a page that holds an older version of the file (its last-modified time says so) may not write over ShotRef's own newer save */
+    const r = await page.evaluate(async p => { const d = window.shotrefDesktop, a = await d.projectFile(p); return d.saveProject('{"old":1}', { path: p, mtime: a.mtime - 5000, name: 'x' }); }, await page.evaluate(() => window.__shotref.docInfo().path));
+    ok(r.canceled && onDisk() === n + 3 && (await dlgCounts(app)).save === asks + 1 && !fs.existsSync(copy), 'an older version was written over the newer save: ' + JSON.stringify(r)); await kill(app);
+  });
+
   await check('a project restored without one of its photos is not linked to its file, so Save cannot write over the complete one', async () => {
     const userData = path.join(tmp, 'lost-photo'), f = path.join(tmp, 'with-photo.shotref');
     const jpg = fs.readFileSync(path.join(__dirname, 'fixtures', 'location.jpg')).toString('base64');

@@ -10221,7 +10221,9 @@ const BAD_FILE = "This isn't a ShotRef project, or the file is damaged.";
    `file` is { name, path } when the desktop app knows where it came from, { name, mtime, handle } when the browser gave a file Save can write back to. */
 let launchFile = false; /* a file came from the desktop shell (launch, double-click, Recent): the starter sets must not open over it */
 let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
-function loadProjectText(txt, file, fromShell = false, unsaved = false) {
+const CANT_READ = "That file couldn't be read, so nothing was opened.";
+const pathKey = p => String(p || '').replace(/\\/g, '/').toLowerCase(); /* Windows takes either slash and any case for the same file */
+function loadProjectText(txt, file, fromShell = false, unsaved = false) { /* -> true when it opened whole (or asks first) */
   const back = reDirty; reDirty = false;
   if (practicing) return endPracticeFirst(() => loadProjectText(txt, file, fromShell, unsaved)); /* Open, Recent, a dropped file, a file from Windows */
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); if (back) platform.setDirty(true); return; }
@@ -10231,21 +10233,50 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false) {
   /* fresh: the opened file starts a new undo history. Only the web's "Open this file?" box (unsaved work, no Save question first)
      promises Ctrl+Z back to the scene it replaces, so that one keeps the history. */
   const go = (fresh = true) => {
+    ownFileIds(d);
     /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
-    const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] && !assets[id]).length;
+    const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id]).length;
     try {
       replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
       nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
+      return !missing;
     }
     catch (e) { console.error('ShotRef: could not open the project', e); toast(BAD_FILE, 4000, 'bad'); if (back) platform.setDirty(true); }
   };
-  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go());
+  /* desktop: the file as it is on disk now. The text came before the question (Save may have written this very file since, or another program), or
+     before a save that was still running ended. Not for a recent project's kept copy (unsaved): that is not what the file holds. -> false: nothing to open */
+  const again = async () => {
+    if (unsaved || !file || !file.path) return true;
+    const r = await platform.projectFile(file.path, true);
+    if (r.ok && typeof r.text === 'string') {
+      try { d = normalizeProject(JSON.parse(r.text), projectDefaults()); } catch (e) { console.error('ShotRef: could not read the project file again', e); toast(BAD_FILE, 4000, 'bad'); return false; }
+      file = { ...file, mtime: r.mtime }; return true;
+    }
+    if (r.gone) return true; /* deleted meanwhile: what was read is all there is */
+    toast(CANT_READ, 4000, 'bad'); return false;
+  };
+  if (platform.kind === 'desktop' && platform.isDirty()) guardUnsaved(() => go(), again);
+  else if (platform.kind === 'desktop' && file && file.path && pathKey(file.path) === pathKey(platform.currentPath()) && typeof file.mtime === 'number' && file.mtime !== platform.currentMtime()) { /* the open file, but not as ShotRef last saw it */
+    const doc = platform.getDoc(); again().then(ok => { if (!ok) { if (back) platform.setDirty(true); } else if (platform.getDoc() === doc) { if (platform.isDirty()) guardUnsaved(() => go(), again); else go(); } });
+  }
   else if (!fromShell && platform.kind !== 'desktop' && platform.isDirty()) { /* the web has no "Save changes first?": unsaved work stays one Ctrl+Z away */
     if (state.objects.length || state.plate) confirmBox('Open this file?', 'It will replace the current scene. You can undo this with Ctrl+Z.', () => go(false), 'Open file');
-    else go(false);
+    else return go(false);
   }
-  else go(); /* nothing unsaved: no question, and a fresh undo history */
+  else return go(); /* nothing unsaved: no question, and a fresh undo history */
+  return true;
+}
+/* a file that names a photo or model another project in memory has under the same id, but holds other bytes for it or none: it gets an id of
+   its own, so it never shows (or saves) that project's file, and an undo back still finds the old one */
+function ownFileIds(d) {
+  const ids = new Map(); for (const id of new Set([...usedAssetIds(d.state), ...Object.keys(d.assets)])) if (assets[id] && (!d.assets[id] || d.assets[id].b64 !== assets[id].b64)) ids.set(id, uid());
+  if (!ids.size) return;
+  /* the fields usedAssetIds reads, in the scene and in the copies takes and pictures keep of it (snap, as text; a damaged one stays as it is) */
+  const inSnap = t => { try { return JSON.stringify(swap(JSON.parse(t))); } catch (e) { return t; } };
+  const swap = (x, k, up) => typeof x === 'string' ? (k === 'snap' ? inSnap(x) : k === 'asset' || k === 'photo' || (k === 'id' && up === 'photos') ? ids.get(x) || x : x)
+    : Array.isArray(x) ? x.map(v => swap(v, k)) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([n, v]) => [n, swap(v, n, k)])) : x;
+  d.state = swap(d.state); d.assets = Object.fromEntries(Object.entries(d.assets).map(([id, a]) => [ids.get(id) || id, a]));
 }
 function readFile(file, as) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; if (as === 'text') r.readAsText(file); else r.readAsArrayBuffer(file); }); }
 const IMG_FILTER = [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }], PLATE_FILTER = [{ name: 'Photos', extensions: ['jpg', 'jpeg', 'png', 'webp'] }], MODEL_FILTER = [{ name: '3D models', extensions: ['glb', 'gltf'] }];
@@ -13245,11 +13276,21 @@ function trapTab(e) {
 }
 let cfCb = null;
 let cfAltCb = null;
-/* desktop: before replacing the project, offer to save unsaved changes (Save / Don't save / Cancel) */
-function guardUnsaved(go) {
-  const nm = platform.currentName();
+/* desktop: before replacing the project, offer to save unsaved changes (Save / Don't save / Cancel). ready (optional): awaited once the answer is
+   in, false: nothing to open after all. Like closeSave, Save goes on only when nothing is unsaved afterwards: an edit that landed during it asks
+   again. Only the newest question goes on (another file can come from Windows while a save runs) */
+let guardSeq = 0;
+function guardUnsaved(go, ready = async () => true) {
+  const nm = platform.currentName(), n = ++guardSeq, doc = platform.getDoc();
+  const next = async kept => {
+    if (n !== guardSeq || !(await ready()) || n !== guardSeq) return;
+    if (platform.isDirty() && (kept || platform.getDoc() !== doc)) { guardUnsaved(go, ready); return; }
+    if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+    if (!kept) await forgetRecentEdits();
+    go();
+  };
   confirmBox('Save changes first?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved. Opening something else replaces it.',
-    async () => { const r = await saveProject(false); if (r.ok) go(); }, 'Save', { label: "Don't save", cb: async () => { await forgetRecentEdits(); go(); } });
+    async () => { const r = await saveProject(false); if (r.ok) await next(true); }, 'Save', { label: "Don't save", cb: () => next(false) });
 }
 /* alt = { label, cb } adds a middle button (used for "Don't save") */
 function confirmBox(title, text, cb, okLabel = 'OK', alt = null, noCancel = false) { /* noCancel: only the two choices (Esc still closes it, which changes nothing) */
