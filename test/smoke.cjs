@@ -26079,6 +26079,14 @@ check('audit A30: however fast somebody goes, the legs step forward at a bounded
   const p = await open(); await openFile(p, 'fast.shotref', crafted([oneP('p', { opts: { pose: 'walk', faceTravel: true }, keys: [0, 4].map(t => ({ t, p: [0, 0, t * 25], r: [0, 0, 0], s: [1, 1, 1] })) })], { state: { settings: { duration: 5, fps: 24, interp: 'linear' } } })); await p.evaluate(() => window.__shotref.select('p'));
   const r = await p.evaluate(() => { const S = window.__shotref, out = []; for (let i = 24; i < 72; i++) { S.setT(i / 24); S.renderCamAt(i / 24); const g = S.gaitInfo('p'); out.push([g.phase, g.stride]); } return out; }); ok(r.every((q, i) => q[1] > 0 && (!i || (q[0] > r[i - 1][0] && q[0] - r[i - 1][0] < 4))), 'the legs go on forward: ' + JSON.stringify(r.slice(0, 6))); noErrors(p);
 });
+check('audit A31: a stop held while the assistant puts a new path in its place lets go of it: the new path stays as it was given', async ({ open }) => {
+  for (const [sp, fps] of [[1, 0], [0, 0], [1, 1]]) { /* (fps: the shot gets shorter instead) */
+    const p = await open(), keys = AL4.map((q, i) => ({ t: i * 1.6, p: q, ...(sp ? { sp: 1 } : {}) })); await auditKeys(p, keys); const H = () => p.evaluate(() => window.__shotref.history.length), h = await H(), [x, y] = await lineAt(p, AL4[1]); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 40, y + 20, { steps: 4 }); await settle(p, 100);
+    await p.evaluate(([sp, fps]) => { const S = window.__shotref, c = S.state.camera; if (fps) { S.state.settings.duration = 3; S.changed(true, true); } else { c.keys = [0, 1, 2, 3].map(i => ({ t: i * 1.6, p: [8 - i * 2, 3, -6], tg: [0, 1.1, 0], f: 50, roll: 0, fd: 4, ...(sp ? { sp: 1 } : {}) })); S.changed(true, true); } }, [sp, fps]);
+    const k1 = canon(await lineKeys(p)), h1 = await H(); ok(h1 === h + 1, 'the assistant\'s step'); await p.mouse.move(x + 90, y + 50, { steps: 4 }); await p.mouse.up(); await settle(p, 200); if (!fps) ok(canon(await lineKeys(p)) === k1 && await H() === h1, (sp ? 'paced' : 'older') + ': the new path is untouched: ' + (await lineKeys(p)).map(k => k.p)); else { const e = await lineKeys(p); ok(e.every(k => k.t <= 3 - 1 / 30 + 1e-6) && e.length === 4, 'another length: ' + e.map(k => k.t)); }
+    await p.mouse.move(x, y + 5); await p.mouse.move(x + 60, y + 60, { steps: 3 }); await settle(p, 100); if (!fps) ok(canon(await lineKeys(p)) === k1, 'and nothing is still in the hand'); noErrors(p); await p.close();
+  }
+}, { serial: true });
 /* end of audit: scene */
 /* ======================= audit of 27 Dec 2026: ai ======================= */
 /* end of audit: ai */

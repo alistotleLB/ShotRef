@@ -4600,14 +4600,14 @@ function speedItems(w) {
 function stopDrag(n, rc, how) {
   const inf = lineInfo(), q = inf.stops[n]; if (!q) return null;
   const s = inf.secs[q.sec], c = state.camera, k = c.keys[q.i0], cur = how === 'aim' ? evalCam(q.t).tg.slice() : camToWorld(k.p, q.t);
-  const d = { kind: 'ck', id: 'camera', how, n, i: q.i0, cur, items: [], cam: c, count: inf.stops.length, list: s.paced && how !== 'aim' ? lineList(s) : null, mine: c.keys.slice(q.i0, q.i1 + 1), firsts: camFirsts(c.keys), at: { i0: s.i0, n: s.n, t0: s.t0, t1: s.t1 }, j: q.j, ox: 0, oz: 0, y0: cur[1], gy: cur[1] }; /* (list: the whole part of the path is laid again. An aim changes no times) */
+  const d = { kind: 'ck', id: 'camera', how, n, i: q.i0, cur, items: [], cam: c, keys: c.keys, end: lastT(), count: inf.stops.length, list: s.paced && how !== 'aim' ? lineList(s) : null, mine: c.keys.slice(q.i0, q.i1 + 1), firsts: camFirsts(c.keys), at: { i0: s.i0, n: s.n, t0: s.t0, t1: s.t1 }, j: q.j, ox: 0, oz: 0, y0: cur[1], gy: cur[1] }; /* (list: the whole part of the path is laid again. An aim changes no times) */
   if (how === 'up') { const u = upHit(rc, cur); if (u == null) return null; d.gy = u; } else { const g = planeHit(rc, cur[1]); if (g) { d.ox = g.x - cur[0]; d.oz = g.z - cur[2]; } }
   return d;
 }
 /* the height the pointer is at, on a vertical plane facing the viewer through p */
 function upHit(rc, p) { const n = new THREE.Vector3(edCam.position.x - p[0], 0, edCam.position.z - p[2]).normalize(), u = new THREE.Vector3(); return rc.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3().fromArray(p)), u) ? u.y : null; }
 function moveStop(d, rc, alt) {
-  const keys = state.camera.keys, k = d.list ? keys[d.i] : d.mine[0]; if (d.dead || !k || state.camera !== d.cam || lineInfo().stops.length !== d.count || !keys.includes(k)) { d.dead = true; return; } let to; /* (the path changed under the hand) */
+  const keys = state.camera.keys, k = d.list ? keys[d.i] : d.mine[0]; if (d.dead || !k || state.camera !== d.cam || keys !== d.keys || lastT() !== d.end || lineInfo().stops.length !== d.count || !keys.includes(k)) { d.dead = true; return; } let to; /* (the path changed under the hand: another path as long as this one too, or another length of the shot) */
   if ((alt || d.how === 'up') && view !== 'top') { const u = upHit(rc, d.cur); if (u == null) return; const y = d.how === 'up' ? d.y0 + u - d.gy : u; to = [d.cur[0], r4(Math.max(d.how === 'aim' ? 0 : 0.1, snapOn && d.how === 'up' ? Math.round(y / 0.05) * 0.05 : y)), d.cur[2]]; }
   else { const g = planeHit(rc, d.cur[1]); if (!g || Math.hypot(g.x, g.z) > 400) return; to = [snapV(g.x - d.ox), d.cur[1], snapV(g.z - d.oz)]; }
   /* two stops never become one: pulled onto the one before or after it, it stays 2 cm beside it */
