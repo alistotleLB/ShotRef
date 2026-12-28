@@ -116,7 +116,7 @@ function frames(d, segs, moving, fps, least = segs.map(() => MIN_FRAMES)) {
     const free = go.filter(j => !pin.has(j)), sum = free.reduce((a, j) => a + raw[j], 0), q = (room - [...pin].reduce((a, j) => a + least[j], 0)) / (sum || 1); for (const j of free) raw[j] *= q;
     const tiny = free.filter(j => raw[j] < least[j] - 1e-6); if (!tiny.length || tiny.length === free.length) break; for (const j of tiny) { pin.add(j); raw[j] = least[j]; }
   }
-  let acc = 0, done = 0; go.forEach((j, i) => { acc += raw[j]; const v = (i === go.length - 1 ? room : Math.round(acc + 1e-9)) - done; done += v; len[j] = v; });
+  let acc = 0, done = 0; go.forEach((j, i) => { acc += raw[j]; const v = (i === go.length - 1 ? room : Math.round(acc + 1e-4)) - done; done += v; len[j] = v; });
   const at = [0]; len.forEach((v, j) => at.push(at[j] + v)); return at;
 }
 /* everything about one uncut path. end: seconds (END_EASE) */
@@ -341,7 +341,7 @@ export function lasting(list, j, sec, t0, t1, o = {}) {
   set.set(j, Math.max(least[j] / fps, Math.min(sec, now.moving / fps - taken))); give(list, set, now, fps);
   return planOf(list, t0, t1, o).d[j];
 }
-const lows = (d, fps, least) => d.map((v, j) => Math.max(least[j] / fps, Math.min(v, LEAST)));
+const lows = (d, fps, least) => d.map((v, j) => Math.max(least[j] / fps, v > LEAST - 0.5 / fps ? LEAST : v));
 /* the stretches with seconds of their own get them */
 export function keepSecs(list, t0, t1, o = {}) {
   const now = planOf(list, t0, t1, o); if (!now || now.segs.length < 2) return; const set = new Map(now.segs.map((_, i) => [i, list[i].k.sec]).filter(x => x[1] > 0)); if (set.size) give(list, set, now, o.fps || 30);

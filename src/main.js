@@ -974,7 +974,10 @@ function histUses(id) {
 function undoAct() { const id = histId[hi]; return { label: 'Undo', fn: () => { if (hi >= 0 && histId[hi] === id) undo(); } }; }
 let lateNote = null, lateTimer = 0; /* somebody can no longer get to their door in time (followExits): said once the edit is over, unless the box says it in its own message (askRun) */
 function changed(commit, props = false) { editRev++; const late = followExits(); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { settleLine(); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
-const undoSpot = k => [JSON.stringify(k.p), JSON.stringify([k.p, k.tg, k.f, k.roll])];
+const undoSpot = k => { const p = k.p.map(r4), tg = k.tg.map(r4); return [JSON.stringify(p), JSON.stringify([p, tg, k.f, k.roll])]; }; /* (rounded as a laid path is) */
+/* what stop n is known by, and its number after the path changed: the same one, or with more or fewer stops found by where it stands and looks (of several, the one nearest in number); -1: gone */
+const stopMark = n => { const st = lineInfo().stops; return n >= 0 && st[n] ? { n, of: st.length, k: undoSpot(state.camera.keys[st[n].i0]) } : null; };
+const stopAgain = pick => { const st = lineInfo().stops, by = i => st.map((q, n) => n).filter(n => undoSpot(state.camera.keys[st[n].i0])[i] === pick.k[i]).sort((a, b) => Math.abs(a - pick.n) - Math.abs(b - pick.n))[0]; return st.length === pick.of ? pick.n : by(1) ?? by(0) ?? -1; };
 /* the mode the screen shows is kept (undo never changes it); in Still mode the step's playhead comes back too */
 function restore(s, notes) { /* notes: another project's notes (an undo or redo across an Open, see docNotes); undefined keeps the current ones */
   const still = !!state && state.still === true;
@@ -983,11 +986,11 @@ function restore(s, notes) { /* notes: another project's notes (an undo or redo 
   if (still) st.still = true; else delete st.still;
   const keep = notes === undefined ? state && state.aiNotes : notes;
   if (keep) st.aiNotes = keep; else delete st.aiNotes;
-  const pick = lineSel >= 0 && notes === undefined && lineInfo().stops[lineSel] ? { n: lineSel, of: lineInfo().stops.length, k: undoSpot(state.camera.keys[lineInfo().stops[lineSel].i0]) } : null;
+  const pick = notes === undefined ? stopMark(lineSel) : null;
   state = st;
   if (still && typeof t === 'number' && Number.isFinite(t)) setTime(t);
   showState();
-  if (pick) { const st = lineInfo().stops, by = i => st.map((q, n) => n).filter(n => undoSpot(state.camera.keys[st[n].i0])[i] === pick.k[i]).sort((a, b) => Math.abs(a - pick.n) - Math.abs(b - pick.n))[0]; lineSel = st.length === pick.of ? pick.n : by(1) ?? by(0) ?? -1; } /* the picked stop is found again by its number, or with more or fewer stops by where it stands and looks (of several, the one nearest in number) */
+  if (pick) lineSel = stopAgain(pick);
 }
 /* each project's assistant notes as they were when it was left (an Open or New, or an undo or redo across one), by document id: an undo
    back into that project brings them back. The notes are never in the steps themselves, so a step's text never depends on them. */
@@ -4487,7 +4490,7 @@ function deleteStop(n) {
   if (inf.stops.length <= (twin ? 3 : 2)) { const k = clone(c.keys[twin ? a.i0 : inf.stops[1 - n] ? inf.stops[1 - n].i0 : 0]); for (const x of ['t', 'sp', 'sec', 'ah', 'cut', 'on', 'way', 'wayIn']) delete k[x]; c.base = k; c.keys = []; lineSel = -1; changed(true, true); toast('One stop is left, so the camera stays there', null, 'info', undoAct()); return; }
   const was = clone(c.keys); let ok = true;
   if (list && list.length > (twin ? 3 : 2)) ok = lineLay(s, CP.takeOut(list, q.j)); else if (twin) { const sides = camSides(); c.keys.splice(a.i1 + 1, b.i0 - a.i1 - 1); mendCuts(c.keys, sides); editRev++; } else { const sides = camSides(); c.keys.splice(q.i0, q.i1 - q.i0 + 1); mendCuts(c.keys, sides); editRev++; }
-  if (!ok || lineInfo().stops.length !== inf.stops.length - (twin ? 2 : 1)) { c.keys = was; editRev++; toast('Stop ' + (n + 1) + ' can’t go: the cut beside it leaves no room. Make the shot longer first.', 4500, 'bad'); return; }
+  if (!ok || lineInfo().stops.length !== inf.stops.length - (twin ? 2 : 1)) { c.keys = was; editRev++; uiDirty = true; toast('Stop ' + (n + 1) + ' can’t go: the cut beside it leaves no room. Make the shot longer first.', 4500, 'bad'); return; }
   lineSel = -1; changed(true, true); toast('Stop ' + (n + 1) + ' deleted', null, 'info', undoAct());
 }
 function setWait(n, sec) {
@@ -4581,7 +4584,8 @@ const WAY_LEAST = 0.2, wayTime = w => Math.round((w.t1 - w.t0) * 10) / 10; /* (a
 const stepWay = (w, d) => { const x = lineInfo().ways[w]; if (x) setWay(w, d > 0 ? (Math.floor(wayTime(x) * 2 + 1e-6) + 1) / 2 : (Math.ceil(wayTime(x) * 2 - 1e-6) - 1) / 2); };
 function evenSpeed() {
   const was = clone(state.camera.keys); let fits = true;
-  for (const s of lineInfo().secs.slice().reverse()) if (s.n > 1) { const list = lineList(s); for (const x of list) { x.sp = 1; delete x.k.sec; } if (!lineLay(s, list)) fits = false; }
+  /* (all lists first: laying one side of a cut makes the numbers of the others old, and an older move would lose its waits) */
+  for (const { s, list } of lineInfo().secs.filter(s => s.n > 1).map(s => ({ s, list: lineList(s) })).reverse()) { for (const x of list) { x.sp = 1; delete x.k.sec; } if (!lineLay(s, list)) fits = false; }
   if (!fits) { state.camera.keys = was; editRev++; uiDirty = true; toast('One speed all the way does not fit beside the cut', null, 'bad'); return; } /* all of it or nothing */
   if (lineSel >= 0 && lineInfo().stops[lineSel]) setTime(snapT(lineInfo().stops[lineSel].t));
   changed(true, true); toast(lineInfo().secs.length > 1 ? 'Between two cuts the camera now goes at one speed' : 'The camera goes at one speed all the way');
@@ -4807,11 +4811,11 @@ function syncRow() {
 }
 /* a number with − and + in the line under the strip: typed (Enter or leaving it sets it), or stepped. get(n), set(n, v), step(n, ±1) work on the picked stop */
 function rowField(cls, label, unit, by, get, set, step) {
-  const text = () => { const v = get(lineSel); return v === null ? '' : v.toFixed(1) + ' ' + unit; }, inp = h('input', { type: 'text', inputmode: 'decimal', spellcheck: 'false', autocomplete: 'off' }); let typed = false, own = null; /* own: the stop and the camera it was typed for: the pick may be another one by the time the box is left */
+  const text = () => { const v = get(lineSel); return v === null ? '' : v.toFixed(1) + ' ' + unit; }, inp = h('input', { type: 'text', inputmode: 'decimal', spellcheck: 'false', autocomplete: 'off' }); let typed = false, own = null; /* own: the stop and the camera it was typed for: the pick may be another one by the time the box is left, and the stop may have another number */
   const show = () => { if (!typed) { const t = text(); if (inp.value !== t) inp.value = t; } };
   /* takes what was typed (more: an arrow key's step on top, in the same undo step). Anything that is not a whole number or decimal is put back */
-  const done = (more = 0) => { if (!typed) return false; typed = false; const ok = /^\s*-?(\d+([.,]\d*)?|[.,]\d+)\s*[a-z]?\s*$/i.test(inp.value), v = parseFloat(inp.value.trim().replace(',', '.')) + more, was = own.cam === state.camera && own.n < lineInfo().stops.length ? get(own.n) : null; if (ok && was !== null && Math.abs(v - was) > 1e-3) set(own.n, v); show(); return ok; };
-  inp.addEventListener('input', () => { if (!typed) own = { n: lineSel, cam: state.camera }; typed = true; }); inp.addEventListener('focus', () => inp.select()); inp.addEventListener('blur', () => done());
+  const done = (more = 0) => { if (!typed) return false; typed = false; const ok = /^\s*-?(\d+([.,]\d*)?|[.,]\d+)\s*[a-z]?\s*$/i.test(inp.value), v = parseFloat(inp.value.trim().replace(',', '.')) + more, n = own.pick && own.cam === state.camera ? stopAgain(own.pick) : -1, was = n >= 0 ? get(n) : null; if (ok && was !== null && Math.abs(v - was) > 1e-3) set(n, v); show(); return ok; };
+  inp.addEventListener('input', () => { if (!typed) own = { pick: stopMark(lineSel), cam: state.camera }; typed = true; }); inp.addEventListener('focus', () => inp.select()); inp.addEventListener('blur', () => done());
   inp.addEventListener('keydown', e => {
     if (e.key === 'Tab') return; if (e.key === ' ' && !typed) { e.preventDefault(); inp.blur(); return; } /* (a click on the strip only brought the hand here: the window plays) */
     e.stopPropagation(); const back = () => { const c = rowEls.cards[lineSel]; if (c) c.firstChild.focus({ preventScroll: true }); else inp.blur(); };
@@ -7615,25 +7619,26 @@ function scrubOn(laneEl, ruler = false) {
 /* a wait is one bar between its two markers: a click picks the stop, a drag moves the whole wait, its ends make it longer or shorter. A wait at an end of the
    path or beside a cut stays: moved away from there the camera would only stand longer, or the cut would come apart */
 function waitBar(n, laneEl, L, pxs) {
-  const q0 = lineInfo().stops[n], a0 = state.camera.keys[q0.i0].t, b0 = state.camera.keys[q0.i1].t, say = 'Wait ' + q0.wait.toFixed(1) + ' s', put = (a, b) => { el.style.left = a / L * 100 + '%'; el.style.width = (b - a) / L * 100 + '%'; };
-  const el = h('div', { class: 'wbar', title: say + ' at stop ' + (n + 1) + ' · drag to move it, or drag an end · middle-click to delete the stop' }, (b0 - a0) * pxs > 76 ? say : ''); put(a0, b0);
+  const q0 = lineInfo().stops[n], a0 = state.camera.keys[q0.i0].t, b0 = state.camera.keys[q0.i1].t, say = 'Wait ' + q0.wait.toFixed(1) + ' s', put = (a, b, x = el) => { x.style.left = a / L * 100 + '%'; x.style.width = (b - a) / L * 100 + '%'; };
+  const el = h('div', { class: 'wbar', title: say + ' at stop ' + (n + 1) + ' · drag to move it, or drag an end · middle-click to delete the stop' }, (b0 - a0) * pxs > 76 ? say : ''); put(a0, b0); el._n = n;
   trackMouse(el, () => { const inf = lineInfo(), q = inf.stops[n]; return [{ head: say + ' at stop ' + (n + 1) }, ...(q && inf.secs[q.sec].tab.stops.length > 1 ? [{ id: 'nowait', label: 'Remove the wait', fn: () => setWait(n, 0) }] : []), { id: 'delstop', label: 'Delete stop', danger: true, key: 'middle-click', fn: () => deleteStop(n) }]; }, () => deleteStop(n));
   el.addEventListener('pointerdown', e => {
     if (e.button !== 0) return; e.stopPropagation(); if (rec) return; if (playing) setPlaying(false); const cam = state.camera, keys = cam.keys, inf = lineInfo(), q = inf.stops[n]; if (!q || !keys[q.i1]) return;
-    const s = inf.secs[q.sec], mine = keys.slice(q.i0, q.i1 + 1), was = mine.map(k => k.t), from = was[0], to = was[was.length - 1], fps = state.settings.fps, f1 = 1 / fps, cuts = camCuts().join(), firsts = camFirsts(), held = wayHeld(), x0 = e.clientX, width = laneEl.getBoundingClientRect().width; let moved = false, d = 0;
+    const s = inf.secs[q.sec], mine = keys.slice(q.i0, q.i1 + 1), was = mine.map(k => k.t), from = was[0], to = was[was.length - 1], fps = state.settings.fps, f1 = 1 / fps, cuts = camCuts().join(), firsts = camFirsts(), held = wayHeld(), x0 = e.clientX, width = laneEl.getBoundingClientRect().width; let moved = false, d = 0, rev = null; /* rev: the edit a key pressed before the drag began found */
     /* an older move eases over its whole length: the wait keeps the seconds the camera really stands */
     const part = keys.slice(s.i0, s.i0 + s.n), real = u => (s.paced ? u : keyWhen(part, u)), back = t => (s.paced ? t : camTime(t, part)), dur = real(to) - real(from), stuck = q.j === 0 || q.j === s.tab.stops.length - 1;
     const room = (g, on) => Math.min(g, on ? 2 * f1 : Math.max(WAY_LEAST, 3 * f1)), before = stuck ? [] : [keys[q.i0 - 1], keys[inf.stops[n - 1].i1]], after = stuck ? [] : [keys[q.i1 + 1], keys[inf.stops[n + 1].i0]]; /* (never so near that the way there is a jump) */
     const lo = Math.max(...before.map(k => k.t + room(from - k.t, k.on))), hi = Math.min(...after.map(k => k.t - room(k.t - to, k.on))), least = Math.ceil((lo - from) * fps - 1e-6), most = Math.floor(((s.paced ? hi - (to - from) : back(real(hi) - dur)) - from) * fps + 1e-6), tidy = t => (Math.abs(snapT(t) - t) < 1e-6 ? snapT(t) : t);
     const live = () => state.camera === cam && cam.keys === keys && keys[q.i0] === mine[0], lay = () => { const a = from + d * f1, b = d === 0 ? to : s.paced ? to + d * f1 : Math.max(a + f1, snapT(back(real(a) + dur))); mine.forEach((k, i) => { k.t = d ? tidy(a + (was[i] - from) * (b - a) / (to - from)) : was[i]; }); editRev++; return [a, b]; };
     const mv = ev => {
-      if (ev.pointerId !== e.pointerId) return; if (Math.abs(ev.clientX - x0) > 3 && !moved) { if (stuck) { toast('A wait at an end of the path or beside a cut stays there. Drag its other end to change how long it is.', 5000); moved = 'no'; return; } clearKeySel(); moved = true; }
-      if (moved !== true || least > most || !live()) return; const to = clamp(Math.round((ev.clientX - x0) / width * L * fps), least, most); if (to === d) return; const d0 = d; d = to; let [a, b] = lay(); if (camCuts(keys).join() !== cuts) { d = d0; [a, b] = lay(); } /* (a slower way beside a quick one could make that a cut) */ put(a, b); if (!el.isConnected) { uiDirty = true; requestRender(); }
-      const dias = laneEl.querySelectorAll('.dia'); mine.forEach((k, i) => { const x = dias[q.i0 + i]; if (x) x.style.left = k.t / L * 100 + '%'; }); setTime(a, false);
+      if (ev.pointerId !== e.pointerId) return; if (Math.abs(ev.clientX - x0) > 3 && !moved) { if (stuck) { toast('A wait at an end of the path or beside a cut stays there. Drag its other end to change how long it is.', 5000); moved = 'no'; return; } if (rev !== null && rev !== editRev) { moved = 'no'; return; } /* (that key changed the scene: the room worked out at the press is old) */ if (playing) setPlaying(false); clearKeySel(); moved = true; }
+      if (moved !== true || least > most || !live()) return; const to = clamp(Math.round((ev.clientX - x0) / width * L * fps), least, most); if (to === d) return; const d0 = d; d = to; let [a, b] = lay(); if (camCuts(keys).join() !== cuts) { d = d0; [a, b] = lay(); } /* (a slower way beside a quick one could make that a cut) */ const bar = el.isConnected ? el : [...$$('#tlRows .wbar')].find(x => x._n === n); if (bar) put(a, b, bar); /* (the tracks may be built again under the hand: then the bar and its markers are other ones) */
+      for (const x of $$('#tlRows .dia')) if (mine.includes(x._k)) x.style.left = x._k.t / L * 100 + '%'; setTime(a, false);
     };
     const up = ev => {
-      if (ev.type === 'keydown' ? /^(Shift|Control|Alt|Meta)$/.test(ev.key) : ev.pointerId !== e.pointerId) return; removeEventListener('pointermove', mv); removeEventListener('keydown', up, true); for (const x of ['pointerup', 'pointercancel']) removeEventListener(x, up); if (moved === 'no' || !live()) return;
-      if (ev.type === 'keydown' && !moved) return; if (!el.isConnected) { uiDirty = true; requestRender(); }
+      if (ev.type === 'keydown' ? /^(Shift|Control|Alt|Meta)$/.test(ev.key) : ev.pointerId !== e.pointerId) return; if (ev.type === 'keydown' && !moved) { if (rev === null) rev = editRev; return; } /* (nothing is dragged yet: the key does its own work, and letting go is still a click) */
+      removeEventListener('pointermove', mv); removeEventListener('keydown', up, true); for (const x of ['pointerup', 'pointercancel']) removeEventListener(x, up); if (moved === 'no' || !live()) return;
+      if (!el.isConnected) { uiDirty = true; requestRender(); }
       if (d) { keepCuts(keys, firsts); heldWays.set(cam, held); keepTimes(cam); changed(true, true); }
       if (ev.type === 'keydown') return; /* (what is selected stays: the key is meant for it) */
       if (lineTool) pickStop(n); else { clearKeySel(); setTime(mine[0].t); if (selected !== 'camera') select('camera'); }
@@ -9413,7 +9418,7 @@ function finishRecord() {
   const last = sm[sm.length - 1]; if (keys[keys.length - 1].t < snapT(last.t)) keys.push({ t: snapT(last.t), p: last.p, tg: last.tg, f: last.f, roll, fd });
   const c = state.camera;
   if (mountObj()) for (const k of keys) { k.p = camToLocal(k.p, k.t).map(r4); k.tg = camToLocal(k.tg, k.t).map(r4); } /* a mounted camera stores its move relative to the mount */
-  c.keys = []; for (const k of keys) setKey(c.keys, k.t, k);
+  c.keys = []; for (const k of keys) setKey(c.keys, k.t, k); lineSel = -1; /* (the picked stop was one of the old move) */
   c.lookAtId = null; c.follow = false; c.feel = 'constant'; c.base = clone(keys[0]);
   setTime(0); changed(true, true); syncTopUI();
   toast('Camera move recorded (' + stopsSaid(c.keys) + '). Press Space to watch it.', MODE_TIP_MS);
@@ -17001,7 +17006,7 @@ function wire() {
       if (d.seat) { sitPerson(o, d.seat); pdown = null; return; } /* dropped on a seat */
       if (isSeated(o)) { standPerson(o); pdown = null; return; } /* dragged away from the seat */
     }
-    if (d.moved && !d.dead) {
+    if (d.moved && (!d.dead || state.camera === d.cam)) { /* (a drag that ended early because the path changed under it: what it did until then is a step too) */
       changed(true, true);
       if (d.face) toast((d.items.length > 1 ? d.items.length + ' items now face ' : (getObj(d.id) || {}).name + ' now faces ') + d.face.name);
     }
@@ -17132,6 +17137,8 @@ function wire() {
       else if (e.key === 'Enter' && om[om.length - 1].id === 'mConfirm' && !(ae && ae.tagName === 'BUTTON' && ae.closest('#mConfirm'))) { e.preventDefault(); $('#cfOk').click(); }
       return;
     }
+    /* a stop, its height arrow, its aim or the line in hand: no view change, key, play or delete under it (T sent a stop that was being raised sideways). Shift, Alt, Ctrl and Esc stay */
+    if (drag && (drag.kind === 'ck' || drag.kind === 'bend') && !e.ctrlKey && !e.metaKey && !/^(Shift|Control|Alt|Meta|Escape|F\d+)$/.test(e.key)) { e.preventDefault(); return; }
     if (e.key === '/' && askBoxOn()) { e.preventDefault(); ask.ui.focus(); return; }
     /* a focused dropdown outside dialogs: the shortcut runs, but the browser's type-ahead must not change its choice */
     if (ae && ae.tagName === 'SELECT' && e.key.length === 1 && !e.ctrlKey && !e.metaKey) e.preventDefault();

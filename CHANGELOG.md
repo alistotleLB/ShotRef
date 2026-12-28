@@ -4,6 +4,13 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The camera's path: last small faults (2026-12-28)
+- While you drag a stop or its height arrow, a key pressed by accident (T, C, K, Space, Delete) does nothing. T used to send the stop sideways.
+- Delete right after recording a camera move no longer takes a stop out of the new move.
+- Same speed keeps the camera's waits on both sides of a cut.
+- A click on a wait on the timeline always picks its stop, and markers can still be dragged after a delete that was refused.
+- Extend the path is narrower in a small window, so the pictures get more room.
+
 ### The camera's path: clicks and Space (2026-12-28)
 - Space always plays and stops, whatever button, stop or number was clicked last.
 - Stops, Fit path and the other buttons of the bar take every press, also when the mouse slips a little. Fit path says so when the whole path is in view already.
