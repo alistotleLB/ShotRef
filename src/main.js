@@ -16571,13 +16571,15 @@ async function renderRecent() {
   if (!rows.length) { note.textContent = 'No recent projects yet. Projects you work on appear here automatically.'; return; }
   note.textContent = 'Scenes marked "Not saved to a file" are kept only ' + whereSaved() + '. Save them to keep a copy.';
   rows.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const later = []; let read = 0; /* whether each copy can be read: tried at once for the first million characters, for the rest once the cards are there, one at a time. It means reading
+     every stored project whole, and held the window for half a second (audit I4) */
   for (const r of rows) {
-    const cur = r.id === recentId(), readable = recentReadable(r);
+    const cur = r.id === recentId(); let known = r.copy === false || (read += String(r.data || '').length) <= 1e6 ? recentReadable(r) : null; const readable = () => known ?? (known = recentReadable(r)); /* (asked for sooner by a click or its menu) */
     const more = h('button', { class: 'more', title: 'Rename, delete', 'aria-label': 'Rename or delete ' + rowName(r), html: MORE_SVG });
-    const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (readable ? '' : ' bad'), role: 'button', tabindex: 0, 'data-id': String(r.id), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable, cur); } },
+    const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (known === false ? ' bad' : ''), role: 'button', tabindex: 0, 'data-id': String(r.id), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable(), cur); } },
       typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : h('div', { class: 'noimg' }),
-      h('div', { class: 'rfoot' }, h('b', null, rowName(r)), more), h('small', null, !readable ? "Can't be opened here" : [recentKind(r), cur ? 'Open now' : typeof r.updated === 'number' ? agoText(r.updated) : ''].filter(Boolean).join(' · ')));
-    const items = () => [...(readable ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
+      h('div', { class: 'rfoot' }, h('b', null, rowName(r)), more), h('small', null, known === false ? CANT_OPEN : [recentKind(r), cur ? 'Open now' : typeof r.updated === 'number' ? agoText(r.updated) : ''].filter(Boolean).join(' · ')));
+    const items = () => [...(readable() ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
       ...(rowPath(r) ? [{ id: 'unlist', label: 'Remove from this list', fn: () => {
         const go = async () => { await recentTx('readwrite', st => { st.delete(r.id); return true; }); renderRecent(); };
         if (!cur && r.dirty !== false && typeof r.data === 'string') confirmBox('Remove "' + rowName(r) + '" from this list?', 'It has changes that are not saved to ' + recentFile(r).name + '. They go with it. The file stays.', go, 'Remove'); else go();
@@ -16587,8 +16589,12 @@ async function renderRecent() {
     card.addEventListener('contextmenu', e => { if (e.target.closest('.rname')) return; e.preventDefault(); e.stopPropagation(); showMenu(e.clientX, e.clientY, items(), more); });
     card.addEventListener('keydown', e => { if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); card.click(); } });
     g.append(card);
+    if (known === null) later.push([card, readable]);
   }
+  const next = () => { const x = later.shift(); if (!x || !x[0].isConnected || $('#mRecent').classList.contains('hidden')) return; if (!x[1]()) { x[0].classList.add('bad'); $('small', x[0]).textContent = CANT_OPEN; } setTimeout(next, 16); };
+  setTimeout(next, 16);
 }
+const CANT_OPEN = "Can't be opened here";
 let recHush = false;
 const rowName = r => String(r.name || 'Untitled scene');
 /* the file of a row, where ShotRef can reach it (desktop) */
@@ -16776,7 +16782,8 @@ async function syncRecentMenu(rows, put) {
 /* a project picked from File > Open recent */
 async function openRecentById(id) {
   if (recentDoc.find) await recentDoc.find;
-  const rows = await recentRows(), r = (rows || []).find(x => String(x.id) === id);
+  const one = await recentTx('readonly', st => st.get(id)); let r = one && one.result, rows = null; /* (only this one: the others can hold many MB) */
+  if (!r || typeof r !== 'object') { rows = await recentRows(); r = (rows || []).find(x => String(x.id) === id); }
   if (!r) { syncRecentMenu(rows); openRecent(); return; } /* gone meanwhile: show the list */
   openRecentRow(r, recentReadable(r), r.id === recentId());
 }
