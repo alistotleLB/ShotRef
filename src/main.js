@@ -989,9 +989,10 @@ function restore(s, notes) { /* notes: another project's notes (an undo or redo 
   if (still) st.still = true; else delete st.still;
   const keep = notes === undefined ? state && state.aiNotes : notes;
   if (keep) st.aiNotes = keep; else delete st.aiNotes;
-  const pick = notes === undefined ? stopMark(lineSel) : null;
+  const pick = notes === undefined ? stopMark(lineSel) : null, len = q => q && q.settings.fps + '|' + q.settings.duration, other = len(state) !== len(st);
   state = st;
   if (still && typeof t === 'number' && Number.isFinite(t)) setTime(t);
+  else if (other) setTime(clamp(snapT(T), 0, lastT())); /* another frame rate or length: the playhead stands on a frame of this one (a key there would be past the end) */
   showState();
   if (pick) lineSel = stopAgain(pick);
 }
@@ -4383,11 +4384,18 @@ function saySecs(c) {
 /* true: the keys got new times. A camera seen for the first time (another shot, an undo, a file) keeps the times it came with, and so does one whose
    edit said that the times are what was meant (keepTimes) */
 const keepTimes = c => { lineSeen.set(c, lineSigOf(c)); };
+/* a move that runs on past the shot's end (made for a longer one, see retimeShot; a frame over is an older file's rounding). ranOn: the shot's move did so
+   before this edit too, as the undo step says (a duplicate: its original's): then it keeps its times, and only a shot that got shorter under its move squeezes it */
+const holdTimes = c => { if (CP.isPaced(c.keys)) keepTimes(c); }, runsOn = (keys, end = lastT(), fps = state.settings.fps) => !!(keys && keys.length) && keys[keys.length - 1].t > end + 1 / fps + 1e-6;
+function ranOn(c) {
+  if (hi < 0 || !hist[hi]) return false; const st = JSON.parse(hist[hi]), { fps, duration } = st.settings, z = c.keys[c.keys.length - 1].t, l = (st.shots || []).filter(s => s.id !== st.shotId && s.camera); l.push({ id: st.shots ? st.shotId : state.shotId, camera: st.camera, duration });
+  const on = s => runsOn(s.camera.keys, (shotFrames(s.duration || duration, fps) - 1) / fps, fps), own = l.find(s => s.id === state.shotId); return own ? on(own) : l.some(s => on(s) && Math.abs(s.camera.keys[s.camera.keys.length - 1].t - z) < 1e-6);
+}
 /* before a drag on the timeline: how long every stretch was. One that is still as long keeps the seconds that were set, also when it had less than those */
 const wayHeld = () => { const inf = lineInfo(), ks = state.camera.keys; return new Map(inf.ways.filter(w => w.set).map(w => [ks[inf.stops[w.a].i0], ks[inf.stops[w.a + 1].i0].t - ks[inf.stops[w.a].i1].t])); }, heldWays = new WeakMap();
-function settleCam(c, end) {
+function settleCam(c, end, on = ranOn) { /* on(c): it ran on past the end already */
   const seen = lineSeen.get(c), shaped = seen !== undefined && seen !== lineSigOf(c), o = { ...lineOpts(), end: CP.END_EASE[c.feel] ?? CP.END_EASE.gentle }, z = c.keys[c.keys.length - 1].t; let laid = false;
-  if (z > end + 1e-6 && end > 0.1) { resnapKeys(c.keys, t => t * end / z, Math.round(end * o.fps), camFirsts(c.keys)); laid = true; } /* the shot got shorter under it (the assistant, another frame rate): all of it, cuts and all */
+  if (z > end + 1e-6 && end > 0.1 && !(runsOn(c.keys, end) && on(c))) { resnapKeys(c.keys, t => t * end / z, Math.round(end * o.fps), camFirsts(c.keys)); laid = true; } /* the shot got shorter under it (the assistant, another frame rate): all of it, cuts and all */
   for (const s of camSections(c.keys).reverse()) {
     const ks = c.keys.slice(s.i0, s.i1 + 1); if (!CP.isPaced(ks)) continue;
     const tab = CP.pathTable(ks, o); if (tab.fits && !heldWays.has(c) && !(shaped && tab.segs.some((g, j) => ks[tab.stops[j].i0].sec && Math.abs(ks[tab.stops[j].i0].sec - g.d) > 1.01 / o.fps))) continue; /* (seconds that were set beat the speeds) */ const list = CP.open(ks, o);
@@ -9479,21 +9487,20 @@ function resnapKeys(keys, map, last = frames() - 1, firsts = null, ends = []) { 
   keys.sort((a, b) => a.t - b.t);
   const caps = keys.map(k => capAt(ends, k.t)), want = keys.map((k, i) => Math.min(Math.round(map(k.t) * fps), caps[i])), most = caps[caps.length - 1];
   const start = Math.min(0, want[0]), end = most < Infinity ? most : Math.max(last, want[want.length - 1]);
-  const merge = () => {
-    const byFrame = new Map();
-    keys.forEach((k, i) => { const f = Math.min(want[i], end); k.t = f / fps; byFrame.set(f, k); });
-    keys.splice(0, keys.length, ...byFrame.values()); if (firsts) keepCuts(keys, firsts);
+  const merge = n => { /* the first n keys: those on one frame become one */
+    const byFrame = new Map(); for (let i = 0; i < n; i++) byFrame.set(Math.min(want[i], end), i);
+    const l = [...byFrame.values()], put = (a, m) => a.splice(0, n, ...l.map(m)); put(keys, i => keys[i]); put(caps, i => caps[i]); put(want, i => Math.min(want[i], end));
   };
-  if (keys.length > end - start + 1) { merge(); return; }
+  for (let i; (i = caps.findIndex((c, j) => j > c - start)) >= 0;) merge(caps.lastIndexOf(caps[i]) + 1); /* more keys in a short shot than it has frames now: only those merge, the track goes on after it */
+  if (keys.length > end - start + 1) { merge(keys.length); keys.forEach((k, i) => { k.t = want[i] / fps; }); if (firsts) keepCuts(keys, firsts); return; }
   const f = want.slice(); let gap = keys.map(() => 1);
   if (firsts) { /* a cut stays one frame wide, and only a cut is: stops with speeds keep the few frames a stretch needs, where there is room */
-    const starts = new Set(CP.stopsOf(keys).map(q => q.i0)), paced = CP.isPaced(keys), room = g => g.reduce((a, b) => a + b, 0) <= end - start;
-    for (const least of [paced ? CP.MIN_FRAMES : 2, 2]) { const g = keys.map((k, i) => (!i ? 0 : firsts.has(k) || !starts.has(i) || (!paced && want[i] - want[i - 1] < 1) ? 1 : least)); if (room(g)) { gap = g; break; } }
+    const starts = new Set(CP.stopsOf(keys).map(q => q.i0)), paced = CP.isPaced(keys), room = g => { let x = end; for (let i = keys.length - 1; i >= 0; i--) x = Math.min(x - (i < keys.length - 1 ? g[i + 1] : 0), caps[i]); return x >= start; };
+    for (const cap of new Set(caps)) for (const least of [paced ? CP.MIN_FRAMES : 2, 2]) { const g = keys.map((k, i) => (caps[i] !== cap ? gap[i] : !i || firsts.has(k) || !starts.has(i) || (!paced && want[i] - want[i - 1] < 1) ? 1 : least)); if (room(g)) { gap = g; break; } } /* (a crowded short shot doesn't take it from what comes after) */
   }
   for (let i = 1; i < f.length; i++) { if (firsts && firsts.has(keys[i])) f[i] = Math.max(f[i], f[i - 1] + 1); else f[i] = Math.max(f[i], f[i - 1] + gap[i]); for (let j = i; j > 0 && firsts && firsts.has(keys[j]); j--) f[j - 1] = f[j] - 1; } /* (cuts on frames in a row move together) */
   f[f.length - 1] = Math.min(f[f.length - 1], end);
   for (let i = f.length - 2; i >= 0; i--) f[i] = Math.min(f[i], f[i + 1] - gap[i + 1], caps[i]);
-  if (f[0] < start) { merge(); return; } /* (more keys in a short shot than it has frames now, in a track that goes on after it) */
   keys.forEach((k, i) => { k.t = f[i] / fps; }); if (firsts) keepCuts(keys, firsts);
 }
 /* at another frame rate what a shot showed stays in it (audit A28): its last frame comes earlier at a lower rate, and 59/60 s rounds to 1 s, just past a
@@ -9512,15 +9519,15 @@ function resnapActs(o, map, ends = []) {
 const resnapItems = (map, ends) => state.objects.forEach(o => { resnapKeys(o.keys, map, undefined, null, ends); resnapActs(o, map, ends); });
 /* after an fps change: the other shots' camera keys onto the new frames too, each within its own length (the current shot's are state.camera's) */
 const shotEnd = (s, old) => { const d = (s && s.id !== state.shotId && s.duration) || state.settings.duration; return [(shotFrames(d, old) - 1) / old, shotFrames(d, state.settings.fps) - 1]; };
-const resnapOtherShots = (cuts, old) => (state.shots || []).forEach(s => {
+const resnapOtherShots = (cuts, old, long) => /* long: the shots whose move runs on past their end: it keeps its times */ (state.shots || []).forEach(s => {
   if (s.id === state.shotId || !s.camera) return; const end = shotEnd(s, old), n = end[1];
-  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), [end]); if (CP.isPaced(s.camera.keys)) { lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps); } warpWays(s.camera);
+  resnapKeys(s.camera.keys, t => t, n, cuts.get(s.id), [end]); if (CP.isPaced(s.camera.keys)) { const on = long.has(s.id); if (on) holdTimes(s.camera); else lineSeen.set(s.camera, ''); settleCam(s.camera, n / state.settings.fps, () => on); } warpWays(s.camera);
 });
 /* another frame rate, in the state only. Where the cuts are is asked at the old rate: at the new one, two keys a frame apart are not a frame apart */
 function refps(n) {
-  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), old = state.settings.fps;
+  const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), old = state.settings.fps, on = runsOn(state.camera.keys), long = new Set((state.shots || []).filter(s => s.camera && runsOn(s.camera.keys, shotEnd(s, old)[0])).map(s => s.id));
   for (const s of state.shots || []) if (s.id !== state.shotId && s.camera) noteWays(s.camera); if (!wayWas.has(state.camera)) noteWays(state.camera);
-  state.settings.fps = n; const mine = shotEnd(null, old), same = t => t; resnapKeys(state.camera.keys, same, undefined, own, [mine]); resnapItems(same, [mine, ...(state.shots || []).map(s => shotEnd(s, old))]); resnapOtherShots(cuts, old);
+  state.settings.fps = n; const mine = shotEnd(null, old), same = t => t; resnapKeys(state.camera.keys, same, undefined, own, [mine]); resnapItems(same, [mine, ...(state.shots || []).map(s => shotEnd(s, old))]); resnapOtherShots(cuts, old, long); if (on) holdTimes(state.camera);
 }
 
 /* ---- shot length presets (stretch animation to fit) ---- */
@@ -9533,7 +9540,7 @@ function retimeShot(v) {
   const old = lastT(), over = old + 1 / state.settings.fps + 1e-6, on = l => (l || []).some(x => x.t > over); state.settings.duration = v; const k = old > 0 ? lastT() / old : 1;
   /* with several shots the action is shared: only this shot's camera is re-timed */
   if (Math.abs(k - 1) > 1e-6) {
-    const map = t => Math.min(t, old) * k; if (!on(state.camera.keys)) resnapKeys(state.camera.keys, map, undefined, camFirsts());
+    const map = t => Math.min(t, old) * k; if (!on(state.camera.keys)) resnapKeys(state.camera.keys, map, undefined, camFirsts()); else holdTimes(state.camera);
     if (!(state.shots && state.shots.length > 1) && !state.objects.some(o => on(o.keys) || on(o.acts))) resnapItems(map);
   }
   return k;
@@ -15538,7 +15545,7 @@ const aiEngineCore = createEngine({
   OUTPUT: { styles: STYLES.map(x => x[0]), interps: SETTING_ENUMS.interp.slice(), fps: [24, 25, 30, 50, 60], sizes: SIZES.map(x => x[0]) },
   setFps: n => { clearKeySel(); refps(n); },
   /* a shorter shot: the camera's move is fitted into it, as the Length field does (true: it was) */
-  setLength: v => { const c = state.camera; state.settings.duration = v; const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return false; if (CP.isPaced(c.keys)) settleCam(c, end); else resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)); return true; }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
+  setLength: v => { const c = state.camera, on = runsOn(c.keys); state.settings.duration = v; if (on) { holdTimes(c); return false; } /* (it ran on already: as retimeShot) */ const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return false; if (CP.isPaced(c.keys)) settleCam(c, end); else resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)); return true; }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
   viewShot: () => aiSwapped ? aiSwapped.id : state.shotId, /* the shot on the person's screen (aiOnShot may have the answer's in its place) */
   scanShot: () => { const iss = aiScanShot(); return { issues: iss, scan: { samples: iss.samples, every: iss.every, step: iss.step, left: iss.left, leftNotes: iss.leftNotes } }; },
   /* the Video prompt worked out now (the cache is the shot on screen's), the still prompt in Still mode, and the person's hand edit when it is their shot */
@@ -16241,7 +16248,7 @@ function askBoarding(o) {
 function askLonger(n) {
   const busy = askBusy() || (exporting || rec ? 'Wait for the export or the recording to finish.' : null); if (busy) { toast(busy, null, 'bad'); return false; }
   n = clamp(Math.round(n), 1, 120); if (!(n > state.settings.duration)) return false;
-  askGhostClear(); clearKeySel(); state.settings.duration = n; changed(true, true); syncTopUI(); toast('The shot is now ' + n + ' s long', 4000, 'ok', undoAct()); return true;
+  askGhostClear(); clearKeySel(); const on = runsOn(state.camera.keys); state.settings.duration = n; if (on) holdTimes(state.camera); changed(true, true); syncTopUI(); toast('The shot is now ' + n + ' s long', 4000, 'ok', undoAct()); return true;
 }
 /* do it: true when done (one undo step, with Undo in the message) */
 function askRun(m) {
