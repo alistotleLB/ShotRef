@@ -26753,6 +26753,34 @@ check('audit A39: a page with nothing to offer doesn\'t end a search that has mo
   await p.click('[data-lib="polypizza"]'); await p.evaluate(() => { window.__asks = []; window.__reply = (q, o) => ({ ok: true, total: 70, more: o.page < 2, results: o.page ? [{ id: 'p' + o.page, title: 'p' }] : [] }); }); await p.fill('#fmQ', 'five'); await p.press('#fmQ', 'Enter'); await p.waitForTimeout(200);
   s = await drawerSees(p); ok(s.tiles.join() === 'p1' && s.more, 'Poly Pizza too: a page of unusable entries is passed: ' + JSON.stringify(s)); s = await press(); ok(s.tiles.join() === 'p1,p2' && !s.more, 'to its last page: ' + JSON.stringify(s));
 });
+check('audit A44: the checker\'s playback count comes from ShotRef\'s own drawing, not from the browser\'s callbacks', async () => {
+  /* a page whose count of its draws has nothing to do with the browser's frames: 1000 a second, then none at all */
+  for (const [draws, says] of [['Math.round(performance.now())', /playback (9[5-9]\d|10[0-4]\d) pictures drawn a second/], ['7', /playback 0 pictures drawn a second/]]) {
+    const r = await chaseRun([], t => t.replace('<head>', '<head><script>{ let S; Object.defineProperty(window, "__shotref", { configurable: true, get: () => S, set: v => { S = v; const o = v.renderStats; v.renderStats = () => ({ ...o(), draws: ' + draws + ' }); } }); }</' + 'script>')); ok(says.test(r.text), draws + ': ' + (r.text.match(/.*S8.*/) || [r.text.slice(-400)])[0]);
+  }
+}, { timeout: 180000 });
+check('audit A42: a version tag that is on GitHub already, on another commit, stops the release before anything is uploaded', async () => {
+  const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40), OBJ = 'c'.repeat(40), ref = 'refs/tags/v9.8.7';
+  await toolsTmp(async d => {
+    const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+    put('package.json', '{"version":"9.8.7","type":"commonjs"}'); put('dist/version.json', '{"version":"9.8.7"}'); put('dist/ShotRef.html', '<meta name="version" content="9.8.7">');
+    put('scripts/publish-release.mjs', fs.readFileSync(path.join(ROOT, 'scripts/publish-release.mjs'), 'utf8'));
+    /* the packaging run is fine, and git, gh and the web page's script are stand-ins: nothing here can reach GitHub */
+    const real = fs.readFileSync(path.join(ROOT, 'scripts/release-files.mjs'), 'utf8'); put('scripts/release-files.mjs', real.replace(/export (async )?function releaseProblems/, 'export async function releaseProblems() { return []; }\n$1function releaseProblems0'));
+    put('stand-in.cjs', `const cp = require('child_process'), fs = require('fs');
+      cp.execFileSync = (cmd, args) => { const a = args.join(' '); fs.appendFileSync(process.env.SAID, cmd.split(/[\\\\/]/).pop() + ' ' + a + '\\n');
+        if (cmd === 'gh' && a.startsWith('release view')) throw new Error('release not found');
+        if (cmd === 'git' && a.startsWith('ls-remote')) { if (process.env.TAGS === 'offline') throw new Error('no network'); return process.env.TAGS; }
+        return cmd === 'git' && a.startsWith('rev-parse') ? '${HEAD}' : ''; };
+      require('module').syncBuiltinESMExports();`);
+    const go = async (tags, ...args) => { const said = path.join(d, 'said.txt'); fs.writeFileSync(said, ''); const r = await nodeRun(['--require', path.join(d, 'stand-in.cjs'), 'scripts/publish-release.mjs', ...args], { cwd: d, env: { ...process.env, SAID: said, TAGS: tags } }); return { code: r.code, text: r.text, made: /^gh release create/m.test(fs.readFileSync(said, 'utf8')) }; };
+    for (const [what, tags] of [['a plain tag', OLD + '\t' + ref], ['an annotated tag', OBJ + '\t' + ref + '\n' + OLD + '\t' + ref + '^{}'], ['an annotated tag whose own id is this commit\'s', HEAD + '\t' + ref + '\n' + OLD + '\t' + ref + '^{}']]) for (const args of [[], ['--draft']]) {
+      const r = await go(tags, ...args); ok(r.code === 1 && !r.made && /v9\.8\.7/.test(r.text) && /bbbbbbb/.test(r.text) && /another commit/.test(r.text), what + ' ' + args + ': ' + JSON.stringify(r));
+    }
+    let r = await go('offline'); ok(r.code !== 0 && !r.made, 'GitHub can\'t be asked: ' + JSON.stringify(r));
+    for (const [what, tags] of [['no tag', ''], ['a plain tag on this commit', HEAD + '\t' + ref], ['an annotated tag on this commit', OBJ + '\t' + ref + '\n' + HEAD + '\t' + ref + '^{}']]) { r = await go(tags); ok(r.code === 0 && r.made, what + ': ' + JSON.stringify(r)); }
+  });
+});
 /* end of audit: tools */
 /* ======================= audit of 27 Dec 2026: speed ======================= */
 /* end of audit: speed */

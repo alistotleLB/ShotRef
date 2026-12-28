@@ -44,6 +44,13 @@ export function readFeed(text) {
 }
 
 const AGAIN = ' Run "npm run dist:win" again.';
+/* the commit a tag on GitHub names, from `git ls-remote origin refs/tags/<tag> refs/tags/<tag>^{}`, or null when it isn't there. An annotated tag
+   has an id of its own; its ^{} line is the commit */
+export function remoteTagCommit(text, tag) {
+  const at = Object.fromEntries(String(text).split(/\r?\n/).filter(Boolean).map(l => l.split(/\s+/).reverse()));
+  return at['refs/tags/' + tag + '^{}'] || at['refs/tags/' + tag] || null;
+}
+
 /* everything that keeps this build from being released as version from commit head: a list of plain sentences, empty when it is fine */
 export async function releaseProblems(root, version, head) {
   const files = releaseFiles(version), missing = files.filter(f => !existsSync(path.join(root, f)));

@@ -9,7 +9,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { RECORD, releaseFiles, releaseProblems } from './release-files.mjs';
+import { RECORD, releaseFiles, releaseProblems, remoteTagCommit } from './release-files.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -30,6 +30,10 @@ const head = run('git', ['rev-parse', 'HEAD']); /* the release is tagged on exac
 if (head !== run('git', ['rev-parse', 'origin/main'])) fail(run('git', ['rev-list', '--count', 'origin/main..HEAD']) !== '0'
   ? 'There are commits here that are not on GitHub\'s main yet. Push them there first.'
   : 'GitHub\'s main has newer commits than this folder. Run "git pull", then "npm run dist:win" again, so the release is what is on GitHub.');
+
+/* a tag that is there already keeps its commit, whatever --target says: the files would go out under older code */
+const tagged = remoteTagCommit(run('git', ['ls-remote', 'origin', 'refs/tags/' + tag, 'refs/tags/' + tag + '^{}']), tag);
+if (tagged && tagged !== head) fail('The tag ' + tag + ' is on GitHub already, on another commit (' + tagged.slice(0, 7) + ', this folder is at ' + head.slice(0, 7) + '). Nothing was uploaded. Raise the version in package.json, then run "npm run dist:win" again.');
 
 const problems = await releaseProblems(root, version, head);
 if (problems.length) fail(problems.join('\n'));
