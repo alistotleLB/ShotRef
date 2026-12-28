@@ -182,6 +182,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('a restored session keeps its unsaved mark, so a file from Windows asks before replacing it', async () => {
     const userData = path.join(tmp, 'restore-profile');
+    if (!fs.existsSync(file1)) fs.copyFileSync(path.join(ROOT, 'samples', 'street-chase.shotref'), file1); /* (run on its own: the checks before it make this file) */
     const first = await launch([], { userData });
     await first.page.evaluate(() => window.__edit());
     await first.page.waitForFunction(async () => { try { return JSON.parse((await window.__shotref.readAutosave()).raw).dirty === true; } catch (e) { return false; } }, null, { timeout: 8000 });
