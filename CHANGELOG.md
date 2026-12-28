@@ -4,6 +4,10 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 ## Unreleased
 
+### The camera's path: clicks and Space (2026-12-28)
+- Space always plays and stops, whatever button, stop or number was clicked last.
+- Stops, Fit path and the other buttons of the bar take every press, also when the mouse slips a little. Fit path says so when the whole path is in view already.
+
 ### The camera's path: cuts and deleted people (2026-12-27)
 - Dragging a yellow marker right at a cut moves the cut. It stays a cut.
 - When the person or vehicle the camera travels with is deleted, the camera keeps its way and its aim between the stops too, not only at them.

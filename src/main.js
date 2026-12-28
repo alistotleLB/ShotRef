@@ -4530,7 +4530,7 @@ function fitTick() {
   const room = rooms.filter(r => r.x1 - r.x0 > 80 && r.y1 - r.y0 > 60).sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0))[0] || all;
   const cam = view === 'top' ? topCam : edCam, px = p => { const v = p.clone().project(cam); return Math.abs(v.z) > 1 ? null : [R.x + (v.x + 1) / 2 * R.w, (1 - v.y) / 2 * H]; };
   const gap = () => { const q = S.map(px); return pairs.reduce((n, i) => Math.min(n, q[i] && q[i - 1] ? Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]) : 0), Infinity); };
-  cam.updateMatrixWorld(true); const had = gap(), hides = r => P.some(p => { const q = px(p); return !q || q[0] < r.x0 - 30 || q[0] > r.x1 + 30 || q[1] < r.y0 - 8 || q[1] > r.y1 + 8; }), out = rooms.every(hides); if (!now && !out && (row || had >= 34)) return;
+  cam.updateMatrixWorld(true); const p0 = cam.position.clone(), z0 = cam.zoom, had = gap(), hides = r => P.some(p => { const q = px(p); return !q || q[0] < r.x0 - 30 || q[0] > r.x1 + 30 || q[1] < r.y0 - 8 || q[1] > r.y1 + 8; }), out = rooms.every(hides); if (!now && !out && (row || had >= 34)) return;
   if (view === 'top') {
     const xs = P.map(p => p.x), zs = P.map(p => p.z), a = [Math.min(...xs), Math.max(...xs)], b = [Math.min(...zs), Math.max(...zs)], per = Math.max((a[1] - a[0]) / (room.x1 - room.x0), (b[1] - b[0]) / (room.y1 - room.y0), 6 / H);
     topCam.zoom = clamp(2 * TOP_HALF / (per * H), topControls.minZoom, topControls.maxZoom); const u = 2 * TOP_HALF / topCam.zoom / H; /* (its own top and bottom are set at the first draw) */
@@ -4550,6 +4550,7 @@ function fitTick() {
     const best = tries.slice().sort((a, b) => b.gap - a.gap)[0], own = tries.find(x => x.own), use = own && (!best || best.gap < 1.4 * own.gap) ? own : best; /* (the direction you look in stays unless the stops sit on each other in it) */
     if (!use || (!now && !out && use.gap < 1.4 * had)) go({ p: back.p, t: back.t }); else { go(use.q); edControls.update(); keepPivot(); follow.depth0 = null; follow.v0 = null; followDrop(); }
   }
+  if (now && !out && cam.position.distanceTo(p0) < 0.05 && Math.abs(cam.zoom - z0) < 0.01 * z0) toast('The whole path is in view already', 2500); /* (else the button looks dead) */
   requestRender();
 }
 const lineSecs = () => (state.settings.duration % 1 ? state.settings.duration.toFixed(1) : state.settings.duration) + ' s';
@@ -4753,6 +4754,19 @@ function lineCard(s, n, q, R, H, pr, dots) {
   putStyle(stem, 'display', l > 4 ? '' : 'none'); stem.style.cssText += `;left:${(ex - x).toFixed(1)}px;top:${(ey - y).toFixed(1)}px;width:${Math.max(0, l).toFixed(1)}px;transform:rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`;
 }
 function stopsBtn(b, n) { const on = rowOpen && n <= LINE_MANY; if (b.classList.contains('on') !== on) b.classList.toggle('on', on); if (b.getAttribute('aria-expanded') !== String(on)) b.setAttribute('aria-expanded', String(on)); }
+/* a button of the bar. It takes the press where it began: a hand that slips a little off it before letting go, or a bar that is built again
+   meanwhile, never loses it (Ali, 2026-12-28: "they don't always click"). Let go well away from it: nothing happens. onclick alone (detail 0): Enter, or a script */
+const BAR_SLIP = 24;
+function barBtn({ onclick: fn, ...o }, ...kids) {
+  const b = h('button', { ...o, onclick: e => { if (!e.detail) fn(); } }, ...kids);
+  b.addEventListener('pointerdown', e => {
+    if (e.button || b.disabled) return; const r = b.getBoundingClientRect(), ends = ['pointerup', 'pointercancel']; b.classList.add('down');
+    const up = v => { if (v.pointerId !== e.pointerId) return; for (const x of ends) window.removeEventListener(x, up, true); setTimeout(() => b.classList.remove('down'), 120); /* (a quick press is seen too) */
+      if (v.type === 'pointerup' && v.clientX > r.left - BAR_SLIP && v.clientX < r.right + BAR_SLIP && v.clientY > r.top - BAR_SLIP && v.clientY < r.bottom + BAR_SLIP) fn(); };
+    for (const x of ends) window.addEventListener(x, up, true);
+  });
+  return b;
+}
 function lineBar(on, pm, inf, R) {
   const el = $('#lineBar'), n = inf ? inf.stops.length : 0, tight = R.w < (pm ? 690 : 660), key = !on ? '' : (tight ? R.w < 500 && !pm ? 'n' : 't' : 'w') + (pm && !lineOn() ? 'hold' : pm ? 'draw' + (pm.pts.length ? pm.pts.length > 1 ? 2 : 1 : 0) + lineLooks().map(x => x.join()).join() : 'edit' + (n > 1 ? n > LINE_MANY ? 'M' : 'P' : '') + (inf && inf.ways.filter(w => !w.still).length > 1 ? 's' : ''));
   putStyle(el, 'display', on ? 'flex' : 'none'); if (!on) { lineEls.bar = ''; return; }
@@ -4761,22 +4775,22 @@ function lineBar(on, pm, inf, R) {
   if (lineEls.bar === key) return; lineEls.bar = key; el.innerHTML = ''; el.classList.toggle('tight', tight); /* a narrow view: the same buttons, less around them */
   const sep = () => h('span', { class: 'sep' });
   if (pm && !lineOn()) { /* another view while drawing */
-    el.append(h('span', { class: 'say' }, 'Your new path is on hold'), sep(), h('button', { class: 'primary', onclick: () => setView(lastWorkView) }, 'Go on drawing'), h('button', { class: 'quiet', onclick: () => cancelPath() }, 'Cancel')); return;
+    el.append(h('span', { class: 'say' }, 'Your new path is on hold'), sep(), barBtn({ class: 'primary', onclick: () => setView(lastWorkView) }, 'Go on drawing'), barBtn({ class: 'quiet', onclick: () => cancelPath() }, 'Cancel')); return;
   }
   if (pm) {
     const look = h('select', { 'aria-label': 'What the camera looks at', onchange: () => { if (pathMode && pathMode.cam) pathMode.look = look.value; look.blur(); } }, lineLooks().map(([v, l]) => h('option', { value: v, selected: v === pm.look }, l)));
     el.append(h('span', { class: 'say' }, pm.pts.length ? tight ? '' : 'Keep clicking, or finish' : tight ? 'Click stops, or draw' : 'Click to place stops, or hold and draw the line'), sep(), h('label', null, 'Look at ', look), sep());
-    if (pm.pts.length) el.append(h('button', { onclick: removePathPoint }, 'Undo stop'));
-    if (pm.pts.length > 1) el.append(h('button', { class: 'primary', onclick: finishLine }, 'Finish path'));
-    el.append(h('button', { class: 'quiet', onclick: () => cancelPath() }, 'Cancel')); return;
+    if (pm.pts.length) el.append(barBtn({ onclick: removePathPoint }, 'Undo stop'));
+    if (pm.pts.length > 1) el.append(barBtn({ class: 'primary', onclick: finishLine }, 'Finish path'));
+    el.append(barBtn({ class: 'quiet', onclick: () => cancelPath() }, 'Cancel')); return;
   }
   const ico = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18c5 0 4-11 9-11 3.5 0 3 5 7 5"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="12" r="1.6"/></svg>';
-  if (n < 2) { el.append(h('button', { class: 'primary', onclick: startLine }, h('span', { class: 'ico', html: ico }), 'Draw path'), sep(), h('button', { onclick: lineClose }, 'Done')); return; }
-  if (n <= LINE_MANY) { if (key[0] === 'w') el.append(h('span', { class: 'scale', title: 'The colour of the path: how fast the camera goes there' }, 'Slow', h('i'), 'Fast')); if (key.endsWith('s')) el.append(h('button', { onclick: evenSpeed, title: 'The same speed all the way. Waits stay' }, 'Same speed')); el.append(sep()); }
+  if (n < 2) { el.append(barBtn({ class: 'primary', onclick: startLine }, h('span', { class: 'ico', html: ico }), 'Draw path'), sep(), barBtn({ onclick: lineClose }, 'Done')); return; }
+  if (n <= LINE_MANY) { if (key[0] === 'w') el.append(h('span', { class: 'scale', title: 'The colour of the path: how fast the camera goes there' }, 'Slow', h('i'), 'Fast')); if (key.endsWith('s')) el.append(barBtn({ onclick: evenSpeed, title: 'The same speed all the way. Waits stay' }, 'Same speed')); el.append(sep()); }
   else el.append(h('span', { class: 'say' }, 'A recorded move: draw a new path to set speeds and waits'), sep());
-  if (n > 1) { const b = h('button', { class: 'stops', disabled: n > LINE_MANY, 'aria-controls': 'stopRow', title: n > LINE_MANY ? 'A recorded move has too many points for a row of pictures' : 'Every stop with its picture, along the time of the shot', onclick: () => { rowOpen = !rowOpen; if (rowOpen && playing) setPlaying(false); requestRender(); } }, h('span', { class: 'ico', html: '<svg viewBox="0 0 34 24" aria-hidden="true"><rect x="1.5" y="7" width="8.5" height="10" rx="1.5"/><rect x="12.8" y="7" width="8.5" height="10" rx="1.5"/><rect x="24" y="7" width="8.5" height="10" rx="1.5"/></svg>' }), 'Stops'); stopsBtn(b, n); el.append(b); }
-  el.append(h('button', { onclick: () => { lineFit = 'now'; requestRender(); }, title: 'Bring the whole path into view' }, 'Fit path'), sep(),
-    h('button', { class: 'quiet', onclick: startLine, title: 'Start over: the new path replaces this one' }, key[0] === 'n' ? 'New path' : 'Draw a new path'), h('button', { onclick: lineClose }, 'Done'));
+  if (n > 1) { const b = barBtn({ class: 'stops', disabled: n > LINE_MANY, 'aria-controls': 'stopRow', title: n > LINE_MANY ? 'A recorded move has too many points for a row of pictures' : 'Every stop with its picture, along the time of the shot', onclick: () => { rowOpen = !rowOpen; if (rowOpen && playing) setPlaying(false); requestRender(); } }, h('span', { class: 'ico', html: '<svg viewBox="0 0 34 24" aria-hidden="true"><rect x="1.5" y="7" width="8.5" height="10" rx="1.5"/><rect x="12.8" y="7" width="8.5" height="10" rx="1.5"/><rect x="24" y="7" width="8.5" height="10" rx="1.5"/></svg>' }), 'Stops'); stopsBtn(b, n); el.append(b); }
+  el.append(barBtn({ onclick: () => { lineFit = 'now'; requestRender(); }, title: 'Bring the whole path into view' }, 'Fit path'), sep(),
+    barBtn({ class: 'quiet', onclick: startLine, title: 'Start over: the new path replaces this one' }, key[0] === 'n' ? 'New path' : 'Draw a new path'), barBtn({ onclick: lineClose }, 'Done'));
 }
 
 /* ---- the row of stop pictures under the 3D view (#stopRow, step 2 of the tool): one picture per stop along the time of the shot, under them a strip with a block
@@ -4799,7 +4813,8 @@ function rowField(cls, label, unit, by, get, set, step) {
   const done = (more = 0) => { if (!typed) return false; typed = false; const ok = /^\s*-?(\d+([.,]\d*)?|[.,]\d+)\s*[a-z]?\s*$/i.test(inp.value), v = parseFloat(inp.value.trim().replace(',', '.')) + more, was = own.cam === state.camera && own.n < lineInfo().stops.length ? get(own.n) : null; if (ok && was !== null && Math.abs(v - was) > 1e-3) set(own.n, v); show(); return ok; };
   inp.addEventListener('input', () => { if (!typed) own = { n: lineSel, cam: state.camera }; typed = true; }); inp.addEventListener('focus', () => inp.select()); inp.addEventListener('blur', () => done());
   inp.addEventListener('keydown', e => {
-    if (e.key === 'Tab') return; e.stopPropagation(); const back = () => { const c = rowEls.cards[lineSel]; if (c) c.firstChild.focus({ preventScroll: true }); else inp.blur(); };
+    if (e.key === 'Tab') return; if (e.key === ' ' && !typed) { e.preventDefault(); inp.blur(); return; } /* (a click on the strip only brought the hand here: the window plays) */
+    e.stopPropagation(); const back = () => { const c = rowEls.cards[lineSel]; if (c) c.firstChild.focus({ preventScroll: true }); else inp.blur(); };
     if (e.key === 'Enter') { e.preventDefault(); done(); back(); } else if (e.key === 'Escape') { typed = false; show(); back(); } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); const d = e.key === 'ArrowUp' ? 1 : -1; if (!done(d * by)) step(lineSel, d); show(); inp.select(); }
   });
   const less = h('button', { onclick: () => step(lineSel, -1) }, '−'), more = h('button', { onclick: () => step(lineSel, 1) }, '+');
@@ -6534,7 +6549,7 @@ function renderOutliner() {
     const list = state.objects.filter(o => olCat(o) === cat); if (!list.length) continue;
     const shut = !!closed[cat], allHid = list.every(o => o.visible === false), keyed = list.some(o => o.keys.length);
     const fold = () => { const now = { ...(getPref('olClosed', {}) || {}) }; if (shut) delete now[cat]; else now[cat] = true; setPref('olClosed', now); renderOutliner(); const hd = $('#outliner .olh[data-cat="' + cat + '"]'); if (hd) hd.focus(); };
-    el.append(h('div', { class: 'olh' + (shut ? ' shut' : ''), tabindex: 0, role: 'button', 'aria-expanded': String(!shut), 'data-cat': cat, title: shut ? 'Show the ' + cat.toLowerCase() : 'Fold the ' + cat.toLowerCase(), onclick: fold, onkeydown: e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); fold(); } } },
+    el.append(h('div', { class: 'olh' + (shut ? ' shut' : ''), tabindex: 0, role: 'button', 'aria-expanded': String(!shut), 'data-cat': cat, title: shut ? 'Show the ' + cat.toLowerCase() : 'Fold the ' + cat.toLowerCase(), onclick: fold, onkeydown: e => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); fold(); } } },
       h('span', { class: 'ar', html: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>' }), h('span', { class: 'cn' }, cat, h('span', { class: 'cc' }, String(list.length))),
       shut && keyed ? h('span', { class: 'kd', title: 'Has keys' }, '◆') : null,
       h('button', { class: 'eye' + (allHid ? ' off' : ''), html: '<svg viewBox="0 0 24 24">' + IC.eye + (allHid ? '<path d="M4 4l16 16"/>' : '') + '</svg>', title: allHid ? 'Show every item in ' + cat : 'Hide every item in ' + cat, 'aria-label': (allHid ? 'Show ' : 'Hide ') + cat, onclick: e => { e.stopPropagation(); for (const o of list) o.visible = allHid; syncScene(); updateGizmo(); changed(true); } })));
@@ -6545,7 +6560,7 @@ function renderOutliner() {
   refocusRow(el, fid);
 }
 /* list rows (outliner, timeline labels) are keyboard-reachable: Enter or Space selects (U4) */
-function rowKeys(id) { return e => { if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return; e.preventDefault(); e.stopPropagation(); rowClick(id)(e); }; }
+function rowKeys(id) { return e => { if (e.target !== e.currentTarget || e.key !== 'Enter') return; e.preventDefault(); e.stopPropagation(); rowClick(id)(e); }; }
 function focusedRowId(el) { const a = document.activeElement; return a && a !== el && el.contains(a) && a.dataset ? a.dataset.id || null : null; }
 function refocusRow(el, id) { if (!id) return; const r = [...el.querySelectorAll('[data-id]')].find(x => x.dataset.id === id); if (r) r.focus(); }
 function renameObj(id) {
@@ -17148,14 +17163,13 @@ function wire() {
     }
     if (steersCam() && 'wasdqe'.includes(k) && k.length === 1) { if (ask.cur && (ask.cur.set || !ask.cur.env)) { e.preventDefault(); toast('This is a preview. Click Do it or Cancel first.', 2500); return; } flyKeys.add(k); if (e.shiftKey) flyKeys.add('shift'); e.preventDefault(); return; }
     if (k === 'escape' && (rec || placing || pathMode)) { if (rec) cancelRecord(); else if (placing) cancelPlacing(); else cancelPath(); return; }
-    if ((k === ' ' || k === 'enter') && e.target.closest && e.target.closest('#lineBar button, #lineCard button, #lineMarks button, #stopRow button') && e.target.matches(':focus-visible')) return; /* a path control reached with Tab is pressed, not Play or Finish */
-    if (pathMode && (k === 'enter')) { finishPath(); return; }
+    if (pathMode && (k === 'enter')) { e.preventDefault(); finishPath(); return; } /* (never the button that was clicked last) */
     if (pathMode && (k === 'backspace' || k === 'delete')) { e.preventDefault(); removePathPoint(); return; }
     if (rec && k === 'r' && !e.altKey) { if (!e.repeat) stopRecord(); return; } /* R again stops */
     if (rec && k !== ' ') return;
     /* Still mode has no time: play, key, start, end and the frame steps do nothing */
     if (isStill() && (k === ' ' || (k === 'r' && !axesKeys()) || k === 'k' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
-    if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); }
+    if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); } /* always, whatever button was clicked last (Ali, 2026-12-28: nobody works by keyboard alone); only text boxes, open menus and dialogs keep it */
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
     else if (k === 'w' && axesKeys()) setGizmoMode('translate'); /* W / E / R only while Precise move is on */

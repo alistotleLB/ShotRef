@@ -544,7 +544,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #lineCard .wait span{flex:1}#lineCard .wait button{width:26px;height:26px;padding:0;font-size:15px;line-height:1}#lineCard .wait output{min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
 #lineBar{display:none;bottom:12px;transform:translateX(-50%);width:max-content;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;padding:7px;background:var(--panel);border:1px solid var(--line2);border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.45);pointer-events:auto;z-index:5;font-size:13px}
 #lineBar .sep{width:1px;height:20px;background:var(--line2);margin:0 2px}
-#lineBar button{padding:7px 12px}#lineBar .primary{display:flex;align-items:center;gap:7px}
+#lineBar button{padding:7px 12px;position:relative}#lineBar button::after{content:'';position:absolute;inset:-8px -5px}/* a near miss, up to the bar's edge and halfway to the next button, counts too */#lineBar button.down{background:var(--line2);transform:translateY(1px);transition:none}#lineBar .primary.down{background:var(--acc2)}#lineBar .primary{display:flex;align-items:center;gap:7px}
 #lineBar .ico{display:flex}#lineBar .ico svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 #lineBar .scale{display:flex;align-items:center;gap:8px;color:var(--ink2);padding:0 4px}
 #lineBar .scale i{width:96px;height:6px;border-radius:3px;background:linear-gradient(90deg,#2b62e0,#22b8b0,#fff2a8)}
