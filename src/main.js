@@ -59,7 +59,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * bootLink                      the document whose file a slow start is still finding, so Save waits for it: boot, doSaveProject
  * aiInterrupt                   ends an assistant answer under way (replaceProject, undo and redo into another project, enterPractice, deleting the answer's shot): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
- * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t }): aiPinned (set at ask, cleared when it ends),
+ * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t, doc, take }): aiPinned (set at ask, cleared when it ends), aiEngine.run (take),
  *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
  *                                aiSwapped: the person's shot set aside while aiOnShot has the answer's in place. aiLastPin: the last answer's (aiPinned)
  * tourHandle, startFirst           the running tour's handle (null when none), and the first-run start screen is open (closing it starts the guide): runStops, startTour, openStarters, closeModal
@@ -908,7 +908,7 @@ function settleSpot(quiet = false) {
 /* ---- history ---- */
 let hist = [], hi = -1;
 let aiInterrupt = () => {}; /* set once the assistant exists: another project or the practice stage is taking over, so an answer under way ends now */
-let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
+let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t, doc, take } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
 const aiFirstTakes = new Set(); /* the ids given to a project's one take when it got a list: the same take as before it had one (aiPlaceOf) */
 let aiLastPin = null; /* the last answer's shot { agent, shot, t, doc, take }: a retry or Keep going of it stays there (aiPinned) */
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
@@ -11561,20 +11561,27 @@ const uploadSection = (rows, tip, save) => sec('Upload with this prompt',
 
 /* ---- a zip with no compression: enough to bundle PNGs and a text file ---- */
 const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+const crcOn = (c, bytes, i, end) => { for (; i < end; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); return c; };
+/* the page gets a turn (a waiting click, such as Cancel). A message, not a timer: a hidden tab holds those back for a second each */
+const breathe = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 /* what this kind of zip can hold: under 4 GB in all (its sizes and places are 32-bit numbers) and under 65,535 files */
 let zipMax = 0xFFFFFFFF;
 const ZIP_BIG = 'These files are too big for one zip. Choose a smaller export size, or save them one at a time.';
 const zipFits = files => files.length < 0xFFFF && files.reduce((n, f) => n + f.data.length + 76 + 6 * f.name.length, 22) < zipMax; /* (76 and 22: its own headers; a letter is up to 3 bytes, twice) */
-const zipOr = files => { if (zipFits(files)) return zipStore(files); toast(ZIP_BIG, 7000, 'bad'); return null; }; /* the zip, or null once it has said why not */
-/* files: [{ name, data: Uint8Array }] -> a zip Blob */
-function zipStore(files) {
+const zipOr = async files => { if (zipFits(files)) return zipStore(files); toast(ZIP_BIG, 7000, 'bad'); return null; }; /* the zip, or null once it has said why not */
+/* files: [{ name, data: Uint8Array }] -> a zip Blob, or null once stop() says so. The checksums of a long video take a while: the page gets a turn about every 30 ms */
+async function zipStore(files, stop = () => false) {
   if (!zipFits(files)) { const e = new Error(ZIP_BIG); e.plain = true; throw e; }
   const enc = new TextEncoder(), parts = [], central = [], d = new Date();
   const time = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xFFFF, date = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xFFFF;
-  let offset = 0;
+  let offset = 0, turn = performance.now();
   for (const f of files) {
-    const name = enc.encode(f.name), data = f.data, crc = crc32(data);
+    const name = enc.encode(f.name), data = f.data; let crc = 0xFFFFFFFF;
+    for (let i = 0; i < data.length; i += 1048576) {
+      crc = crcOn(crc, data, i, Math.min(data.length, i + 1048576));
+      if (performance.now() - turn > 30) { await breathe(); if (stop()) return null; turn = performance.now(); }
+    }
+    crc = (crc ^ 0xFFFFFFFF) >>> 0;
     const lh = new DataView(new ArrayBuffer(30));
     lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true); lh.setUint16(10, time, true); lh.setUint16(12, date, true);
     lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
@@ -11698,7 +11705,7 @@ async function buildFramePack() {
   } catch (e) { console.error(e); applyAll(T); requestRender(); toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
   applyAll(T); requestRender();
   files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt().replace(VIDEO_LINE + ' ', '') + '\n') }); /* (no clip in this zip) */
-  const blob = zipOr(files); return blob && { name: base + ' - frames.zip', blob };
+  const blob = await zipOr(files); return blob && { name: base + ' - frames.zip', blob };
 }
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
 let sheetBlob = null;
@@ -12677,7 +12684,7 @@ async function saveStillPack(id) {
   const zip = await whileLocked(async () => { /* (nothing can change the scene or the project meanwhile) */
     try {
       const f = id == null ? null : pics()[picIndex(id)], images = stillUpload(id), prompt = stillBoxText(), blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
-      return blob ? zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]) || undefined : null;
+      return blob ? (await zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }])) || undefined : null;
     } catch (e) { console.error(e); return null; }
   }, { ...(pic ? { pics: [pic] } : {}), again: () => saveStillPack(id) });
   if (zip === undefined) return false;
@@ -12749,7 +12756,7 @@ async function buildPictureZip() {
   }
   if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
   files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
-  const blob = zipOr(files); return blob && { blob, skipped };
+  const blob = await zipOr(files); return blob && { blob, skipped };
 }
 /* the contact sheet: every picture in its own shape, fitted in a cell, with its number and shot size */
 async function makeStillSheet() {
@@ -12984,7 +12991,7 @@ function copyImage(blobP, word, size, saveName) {
     const { w, h: hh } = size();
     toast(`${word} copied (${w}×${hh}, ${(STYLES.find(x => x[0] === state.settings.style) || STYLES[0])[1]}). Paste it anywhere with Ctrl+V.`, 3500, 'ok');
   }).catch(async () => {
-    const blob = await blobP; if (blob === undefined) return; /* cancelled, or a question is up */ if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
+    const blob = await Promise.resolve(blobP).catch(e => { console.error(e); return null; }); /* (drawing it failed after the wait) */ if (blob === undefined) return; /* cancelled, or a question is up */ if (!blob) { toast('Could not copy the ' + word.toLowerCase(), null, 'bad'); return; }
     const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
     $('#copyImg').src = url; copyBlob = blob; copyName = saveName; $('#mCopyT').textContent = 'Copy this ' + word.toLowerCase(); $('#copyImg').alt = word === 'Picture' ? 'Current picture' : 'Current camera frame'; openModal('mCopy');
   });
@@ -13108,11 +13115,11 @@ async function makeVideo(opts) {
   const pre = opts.label ? opts.label + ' · ' : '', cancelled = { outcome: 'cancel' };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
   /* what is saved: the clip, or (opts.pack) a zip with the clip, the photos the prompt names and the prompt */
-  const packed = async (base, ext, blob) => !opts.pack ? { name: base + ext, file: blob } : { name: base + ' - for the AI model.zip', file: zipStore([
-    { name: 'Video 1 - ' + base + ext, data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(uploadImages()), { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }]) };
+  const packed = async (base, ext, blob) => !opts.pack ? { name: base + ext, file: blob } : { name: base + ' - for the AI model.zip', file: await zipStore([
+    { name: 'Video 1 - ' + base + ext, data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(uploadImages()), { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }], () => exCancel) };
   /* handed over: saved, the Save dialog cancelled, or the file could not be written. The last moment Cancel counts */
   const handOver = async (ext, blob) => {
-    const { name, file } = await packed(outName(), ext, blob); if (exCancel) return cancelled;
+    const { name, file } = await packed(outName(), ext, blob); if (opts.pack) await breathe(); /* (a click made while the last of it was put together) */ if (exCancel) return cancelled;
     const r = await saveFile(name, file, true);
     if (r.ok) { exSaved.push({ name: r.name || name, size: file.size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return { outcome: 'done' }; }
     return r.canceled ? { outcome: 'savecancel' } : { outcome: 'fail', msg: r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again." };
@@ -15129,7 +15136,7 @@ function aiShotOf() {
    its second shot ('_' until then). aiPlaceOf finds it again: { at: 'here' | 'away' (another shot is on screen) | 'take' (another take is) | 'gone', id, name } */
 function aiPlace() {
   const live = aiAns && aiAns.agent === aiAgent, a = live ? aiAns : aiLastPin, shot = live ? aiShotOf() : a ? aiPinOf(a) : aiCurShot();
-  return { ...(live || !a ? { doc: platform.getDoc(), take: state.takeId || null } : { doc: a.doc, take: a.take }), shot, root: aiIsRoot(shot) || !!(a && a.root) };
+  return { ...(a ? { doc: a.doc, take: a.take } : { doc: platform.getDoc(), take: state.takeId || null }), shot, root: aiIsRoot(shot) || !!(a && a.root) };
 }
 const aiIsRoot = id => id === '_' || (state.shots || []).some(s => s.id === id && s.root);
 function aiPlaceOf(r) {
@@ -15183,10 +15190,10 @@ function aiPinned(agent) {
     ask(text, opts) {
       if (agent.busy || (aiAns && aiAns.agent.busy)) return agent.ask(text, opts); /* refused as busy (or another answer has the shot) */
       const L = aiLastPin, doc = platform.getDoc(), w = opts && opts.continue && L && L.agent === agent ? aiPlaceOf(L) : null;
-      const me = w && (w.at === 'here' || w.at === 'away') ? { agent, shot: w.id, t: L.t } : { agent, shot: aiCurShot() };
+      const me = { agent, doc, take: state.takeId || null, ...(w && (w.at === 'here' || w.at === 'away') ? { shot: w.id, t: L.t } : { shot: aiCurShot() }) };
       settleNow(); /* the person's last edit finishes settling before the answer reads the scene, not while the model thinks */
       aiAns = me;
-      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { agent, shot: me.shot, one: me.one, root: !!me.one || aiIsRoot(aiPinOf(me)), t: me.t, doc, take: state.takeId || null }; } });
+      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { ...me, root: me.shot === me.one || aiIsRoot(aiPinOf(me)) }; } }); /* (one: the answer may have gone on to a shot it added) */
     },
   });
 }
@@ -15695,6 +15702,7 @@ const aiEngine = Object.assign(Object.create(aiEngineCore), {
     const r = aiOnShot(() => aiEngineCore.run(name, input));
     /* a checkpoint restore can take away the shot the answer had moved to (add_shot after the save): the answer goes on on the shot it made current */
     if (name === 'checkpoint' && r && r.changed && aiAns && aiShotGone()) aiAns.shot = aiCurShot();
+    if (r && r.changed && aiAns) aiAns.take = state.takeId || null; /* the take it works in: another only by its own doing (a person's switch ends the answer first, and its request settles later) */
     return r;
   },
 });

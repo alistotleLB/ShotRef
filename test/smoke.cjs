@@ -26451,6 +26451,28 @@ check('audit U4: a zip that would pass the format\'s limits is refused in plain 
   ok(/too big for one zip/.test(await p.textContent('#toast')) && !await p.evaluate(() => window.__dl.length || window.__r[0]) && !(await exWin(p)).locked, await p.textContent('#toast'));
   await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.zipLimit(2000); S.state.settings.duration = 1; S.exportVideo({ pack: true }); }); await p.waitForSelector('#exFail:not([hidden])', { timeout: 30000 }); ok(/too big for one zip/.test(await p.textContent('#exErr')), await p.textContent('#exErr')); noPageErrors(p);
 }, { timeout: 60000 });
+check('audit A10: a copied frame that can\'t be drawn after the wait says so, with no error left over', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await slowFiles(p); await openFiles(p);
+  for (const old of [false, true]) { /* old: a browser that can't copy pictures */
+    await p.evaluate(old => { navigator.clipboard.write = async l => { await l[0].getType('image/png'); }; if (old) delete window.ClipboardItem; window.__blob = window.__blob || HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = () => { throw new Error('test: no picture'); }; const S = window.__shotref; document.querySelector('#toast').textContent = ''; S.select('export', 'single'); }, old);
+    await p.click('#xoCopy'); if (!old) { await settle(p, 500); ok((await exWin(p)).open, 'set-up: it did not wait'); await p.evaluate(() => window.__openGate()); }
+    await p.waitForFunction(() => /Could not copy the frame/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 }).catch(async () => { throw new Error((old ? 'no clipboard: ' : 'clipboard: ') + 'nothing said why: ' + await p.textContent('#toast')); });
+  }
+  await settle(p, 300); noPageErrors(p);
+}, { timeout: 60000 });
+check('audit A22: Cancel works during the checksum of a big zip and up to the hand-over; a zip packed in pieces is right', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); const B = window.Blob, press = () => document.querySelector('#exCancel').click();
+    window.__pack = (bytes, when) => { let first = true; const real = B.prototype.arrayBuffer; window.__dl.length = 0;
+      window.Blob = class extends B { constructor(a, o) { super(a, o); if (when === 'last' && o && o.type === 'application/zip') { const c = new MessageChannel(); c.port1.onmessage = press; c.port2.postMessage(0); } } };
+      B.prototype.arrayBuffer = function () { if (!first) return real.call(this); first = false; const d = new Uint8Array(bytes); for (let i = 0; i < d.length; i += 997) d[i] = i % 251; if (when === 'sum') setTimeout(press, 60); return Promise.resolve(d.buffer); };
+      S.exportVideo({ pack: true }).then(r => { window.__end = r; window.Blob = B; B.prototype.arrayBuffer = real; }); window.__end = null; }; });
+  for (const [when, bytes] of [['sum', 24e7], ['last', 5e6]]) {
+    await p.evaluate(a => window.__pack(...a), [bytes, when]); await p.waitForFunction(() => window.__end !== null, null, { timeout: 30000 }); await settle(p, 300);
+    const r = await p.evaluate(() => ({ end: window.__end, n: window.__dl.length, t: document.querySelector('#toast').textContent, done: !document.querySelector('#exDone').hidden })); ok(r.end === false && !r.n && /Export cancelled/.test(r.t) && !r.done, when + ': ' + JSON.stringify(r));
+  }
+  await p.evaluate(() => window.__pack(9e6 + 3)); const z = readZip((await downloads(p).wait('.zip', 30000)).bytes); ok(z.length === 2 && z[0].data.length === 9e6 + 3 && z[0].data[997 * 9] === 997 * 9 % 251, 'the zip: ' + z.map(x => x.name + ' ' + x.data.length)); noErrors(p);
+}, { timeout: 90000 });
 /* end of audit: export */
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 const inTimeOr = (job, s, why) => Promise.race([job, new Promise((_, no) => setTimeout(() => no(new Error(why)), s * 1000))]);
@@ -26659,6 +26681,50 @@ check('audit A37: "looked at the scene" is each app\'s own: one that never looke
   ok(r.b[0] && r.old[0] === false && /scene changed since your last turn/.test(r.old[1]) && !r.names.includes('D'), 'the first app builds on a look from before the second one\'s work: ' + JSON.stringify([r.b, r.old]).slice(0, 600));
   ok(r.back[0] && r.ended[0] === false && /turn was ended/.test(r.ended[1]), 'after its own look it builds; a forced end still asks for a look: ' + JSON.stringify([r.back[0], r.ended])); noErrors(p);
 });
+check('audit A34: a shot the assistant added itself is its own: once deleted, Play and the countdown don\'t turn to Shot 1', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ content: [auditUse('a', 'add_shot', {})] }, {}]); await auditSay(p, 'Another shot');
+  await p.waitForSelector('#assistant .aiPlay'); await p.waitForFunction(() => !window.__shotref.ai.agent().busy);
+  const at = () => p.evaluate(() => { const S = window.__shotref, b = document.querySelector('#assistant .aiPlay'); return { names: (S.state.shots || []).map(s => s.name).join(), on: (S.state.shots || []).findIndex(s => s.id === S.state.shotId), off: b.disabled, tip: b.title }; });
+  let a = await at(); ok(a.names === 'Shot 1,Shot 2' && a.on === 1 && !a.off, 'set-up: ' + JSON.stringify(a));
+  await p.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[1].id); }); await p.waitForTimeout(700); a = await at(); ok(a.names === 'Shot 1' && a.off && /deleted/.test(a.tip), 'deleted: ' + JSON.stringify(a));
+  await p.evaluate(() => window.__shotref.undo()); await p.waitForTimeout(700); a = await at(); ok(!a.off && a.on === 1, 'back with Undo: ' + JSON.stringify(a));
+  await p.evaluate(() => { window.__shotref.undo(); }); await p.waitForTimeout(700); a = await at(); ok(!a.names && a.off, 'the answer undone, no list left: ' + JSON.stringify(a)); noErrors(p);
+  const q = await open(); await q.evaluate(AUDIT_AI, [{ content: [auditUse('a', 'add_shot', {})] }, { busy: 40 }]); await q.click('#bAssist'); await q.waitForSelector('#assistant .aiText'); await auditSay(q, 'Another shot'); await auditCounting(q);
+  await q.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[1].id); }); await q.waitForTimeout(3500); const e = await auditErr(q); ok(e.sent === 2 && /stopped trying/.test(e.text) && e.btns.join() === 'Try again', 'the countdown: ' + JSON.stringify(e)); noPageErrors(q);
+});
+check('audit A34: an answer belongs to the take it worked in, not the one in front when its stopped request ends; a take it makes itself is its own', async ({ open, ctx }) => {
+  const box = n => auditUse(n, 'add_items', { items: [{ type: 'box', name: n, x: 1, z: 1 }] });
+  const p = await auditChat(open, ctx, [{ content: [box('One')] }, { hold: true }, { content: [auditUse('t', 'manage_take', { action: 'new', name: 'Mine \u0643' }), box('Two')] }, { hold: true }]);
+  const play = async () => { await p.waitForFunction(() => !window.__shotref.ai.agent().busy); await p.waitForTimeout(700); return p.evaluate(() => { const b = [...document.querySelectorAll('#assistant .aiPlay')].pop(), S = window.__shotref; return { take: (S.state.takes || []).findIndex(t => t.id === S.state.takeId), off: b.disabled, tip: b.title }; }); };
+  await auditSay(p, 'A box'); await p.waitForFunction(() => window.__ai.hold); await p.evaluate(() => { window.__ai.hold = null; window.__shotref.newTake(true); }); let a = await play();
+  ok(a.take === 1 && a.off && /This shot is in Take 1/.test(a.tip), 'stopped by a new take: ' + JSON.stringify(a));
+  await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); a = await play(); ok(!a.off, 'back in its take: ' + JSON.stringify(a));
+  await auditSay(p, 'A take'); await p.waitForFunction(() => window.__ai.hold); await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); a = await play();
+  ok(a.take === 0 && a.off && /This shot is in Mine \u0643/.test(a.tip), 'the take it made: ' + JSON.stringify(a)); noErrors(p);
+});
+check('audit A32: the countdown rests while an export runs, also when it shows other shots; nothing is sent then, the button stays, and it goes on afterwards', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ busy: 40 }, { busy: 40 }]);
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); for (const s of S.state.shots) s.duration = 1; S.state.settings.duration = 1; S.state.settings.size = 640; S.changed(true, true); const V = VideoEncoder.prototype, f = V.flush; window.__held = 0; V.flush = function () { window.__held++; return new Promise(r => { window.__go = () => { r(f.call(this)); }; }); }; });
+  const left = () => p.evaluate(() => { const c = [...document.querySelectorAll('#assistant .aiErr')].pop(), s = c && c.querySelector('p span'); return s && Number(s.textContent); });
+  await p.evaluate(() => window.__shotref.select('export', 'single')); await p.waitForSelector('#xoAll', { state: 'attached' }); await auditSay(p, 'Frame it'); await auditCounting(p); await p.evaluate(() => document.querySelector('#xoAll').click());
+  for (const n of [1, 2]) {
+    await p.waitForFunction(n => window.__held === n, n, { timeout: 20000 }); await p.waitForTimeout(600); const n0 = await left(); await p.waitForTimeout(n === 1 ? 3000 : 700); await p.evaluate(() => { const b = [...document.querySelectorAll('#assistant .aiErr button')].pop(); if (b) b.click(); });
+    const e = await auditErr(p); ok(e && e.sent === 1 && /Trying again in/.test(e.text) && e.btns.join() === 'Try now' && await left() === n0 && n0 > 0, 'every shot, on Shot ' + n + ': ' + JSON.stringify([e, n0])); await p.evaluate(() => window.__go());
+  }
+  await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 }); await p.click('#exDoneBtn'); await p.waitForFunction(() => window.__ai.streams === 2, null, { timeout: 10000 }); await auditCounting(p);
+  await p.evaluate(() => { window.__shotref.exportVideo(); }); await p.waitForFunction(() => window.__held === 3, null, { timeout: 20000 }); await p.waitForTimeout(3000); const e = await auditErr(p); ok(e && e.sent === 2 && /Trying again in/.test(e.text), 'its own shot in an export: ' + JSON.stringify(e));
+  await p.click('#exCancel'); await p.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent), null, { timeout: 10000 }); ok(await p.evaluate(() => window.__ai.streams) === 3, 'and it goes on after Cancel'); noPageErrors(p);
+}, { timeout: 90000 });
+check('audit A32: the countdown waits for another app that is building in the scene, and retries once it is done', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_DESKTOP + `;(() => { const si = window.setInterval.bind(window); window.setInterval = (f, ms, ...x) => si(f, ms === 1000 ? 50 : ms, ...x); window.__sent = 0; const off = { on: true, listening: true, error: null, connected: true, client: 'Claude' };
+    window.shotrefDesktop.ai = { status: async () => ({ hasKey: true, canStore: true }), onEvent() {}, cancel() {}, send: async () => ++window.__sent === 1 ? { ok: false, code: 'busy', error: 'busy', retryable: true, wait: 40 } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 0, output_tokens: 5 } } } };
+    window.shotrefDesktop.link = { ready() {}, onCall() {}, onDrop() {}, onState() {}, status: async () => off, result() {} }; })();`);
+  const p = await fc.open(); await p.click('#bAssist'); await p.waitForSelector('#assistant .aiText'); await auditSay(p, 'Frame it'); await auditCounting(p);
+  ok(await p.evaluate(async () => { const L = window.__shotref.ai.link; await L.call('look_at_scene', {}, { from: 1 }); await L.call('add_items', { items: [{ type: 'box', name: 'A', x: 1, z: 1 }] }, { from: 1 }); return L.busy; }), 'set-up: the other app is building');
+  await p.waitForTimeout(3500); const e = await p.evaluate(() => { const c = document.querySelector('#assistant .aiErr'); return { sent: window.__sent, text: c && c.querySelector('p').textContent, btns: c && [...c.querySelectorAll('button')].map(b => b.textContent).join() }; });
+  ok(e.sent === 1 && /Trying again in 1 s/.test(e.text) && e.btns === 'Try now', 'it waits, with its button: ' + JSON.stringify(e));
+  await p.evaluate(() => window.__shotref.ai.link.stop()); await p.waitForFunction(() => window.__sent === 2, null, { timeout: 8000 }); noPageErrors(p);
+});
 /* end of audit: ai */
 /* ======================= audit of 27 Dec 2026: tools ======================= */
 const toolsTmp = async fn => { const d = fs.mkdtempSync(path.join(require('os').tmpdir(), 'shotref-tools-')); try { return await fn(d); } finally { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } };
@@ -26752,6 +26818,34 @@ check('audit A39: a page with nothing to offer doesn\'t end a search that has mo
   s = await go('four', { first: { ok: true, results: [], next: null } }); ok(!s.more && s.asks.length === 1 && /No models found/.test(s.say), 'nothing at all: ' + JSON.stringify(s));
   await p.click('[data-lib="polypizza"]'); await p.evaluate(() => { window.__asks = []; window.__reply = (q, o) => ({ ok: true, total: 70, more: o.page < 2, results: o.page ? [{ id: 'p' + o.page, title: 'p' }] : [] }); }); await p.fill('#fmQ', 'five'); await p.press('#fmQ', 'Enter'); await p.waitForTimeout(200);
   s = await drawerSees(p); ok(s.tiles.join() === 'p1' && s.more, 'Poly Pizza too: a page of unusable entries is passed: ' + JSON.stringify(s)); s = await press(); ok(s.tiles.join() === 'p1,p2' && !s.more, 'to its last page: ' + JSON.stringify(s));
+});
+check('audit A44: the checker\'s playback count comes from ShotRef\'s own drawing, not from the browser\'s callbacks', async () => {
+  /* a page whose count of its draws has nothing to do with the browser's frames: 1000 a second, then none at all */
+  for (const [draws, says] of [['Math.round(performance.now())', /playback (9[5-9]\d|10[0-4]\d) pictures drawn a second/], ['7', /playback 0 pictures drawn a second/]]) {
+    const r = await chaseRun([], t => t.replace('<head>', '<head><script>{ let S; Object.defineProperty(window, "__shotref", { configurable: true, get: () => S, set: v => { S = v; const o = v.renderStats; v.renderStats = () => ({ ...o(), draws: ' + draws + ' }); } }); }</' + 'script>')); ok(says.test(r.text), draws + ': ' + (r.text.match(/.*S8.*/) || [r.text.slice(-400)])[0]);
+  }
+}, { timeout: 180000 });
+check('audit A42: a version tag that is on GitHub already, on another commit, stops the release before anything is uploaded', async () => {
+  const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40), OBJ = 'c'.repeat(40), ref = 'refs/tags/v9.8.7';
+  await toolsTmp(async d => {
+    const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); };
+    put('package.json', '{"version":"9.8.7","type":"commonjs"}'); put('dist/version.json', '{"version":"9.8.7"}'); put('dist/ShotRef.html', '<meta name="version" content="9.8.7">');
+    put('scripts/publish-release.mjs', fs.readFileSync(path.join(ROOT, 'scripts/publish-release.mjs'), 'utf8'));
+    /* the packaging run is fine, and git, gh and the web page's script are stand-ins: nothing here can reach GitHub */
+    const real = fs.readFileSync(path.join(ROOT, 'scripts/release-files.mjs'), 'utf8'); put('scripts/release-files.mjs', real.replace(/export (async )?function releaseProblems/, 'export async function releaseProblems() { return []; }\n$1function releaseProblems0'));
+    put('stand-in.cjs', `const cp = require('child_process'), fs = require('fs');
+      cp.execFileSync = (cmd, args) => { const a = args.join(' '); fs.appendFileSync(process.env.SAID, cmd.split(/[\\\\/]/).pop() + ' ' + a + '\\n');
+        if (cmd === 'gh' && a.startsWith('release view')) throw new Error('release not found');
+        if (cmd === 'git' && a.startsWith('ls-remote')) { if (process.env.TAGS === 'offline') throw new Error('no network'); return process.env.TAGS; }
+        return cmd === 'git' && a.startsWith('rev-parse') ? '${HEAD}' : ''; };
+      require('module').syncBuiltinESMExports();`);
+    const go = async (tags, ...args) => { const said = path.join(d, 'said.txt'); fs.writeFileSync(said, ''); const r = await nodeRun(['--require', path.join(d, 'stand-in.cjs'), 'scripts/publish-release.mjs', ...args], { cwd: d, env: { ...process.env, SAID: said, TAGS: tags } }); return { code: r.code, text: r.text, made: /^gh release create/m.test(fs.readFileSync(said, 'utf8')) }; };
+    for (const [what, tags] of [['a plain tag', OLD + '\t' + ref], ['an annotated tag', OBJ + '\t' + ref + '\n' + OLD + '\t' + ref + '^{}'], ['an annotated tag whose own id is this commit\'s', HEAD + '\t' + ref + '\n' + OLD + '\t' + ref + '^{}']]) for (const args of [[], ['--draft']]) {
+      const r = await go(tags, ...args); ok(r.code === 1 && !r.made && /v9\.8\.7/.test(r.text) && /bbbbbbb/.test(r.text) && /another commit/.test(r.text), what + ' ' + args + ': ' + JSON.stringify(r));
+    }
+    let r = await go('offline'); ok(r.code !== 0 && !r.made, 'GitHub can\'t be asked: ' + JSON.stringify(r));
+    for (const [what, tags] of [['no tag', ''], ['a plain tag on this commit', HEAD + '\t' + ref], ['an annotated tag on this commit', OBJ + '\t' + ref + '\n' + HEAD + '\t' + ref + '^{}']]) { r = await go(tags); ok(r.code === 0 && r.made, what + ': ' + JSON.stringify(r)); }
+  });
 });
 /* end of audit: tools */
 /* ======================= audit of 27 Dec 2026: speed ======================= */
