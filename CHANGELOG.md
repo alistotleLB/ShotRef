@@ -2,7 +2,7 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased
+## 1.20.0 (2026-12-28)
 
 ### The camera's path: last small faults (2026-12-28)
 - While you drag a stop or its height arrow, a key pressed by accident (T, C, K, Space, Delete) does nothing. T used to send the stop sideways.
