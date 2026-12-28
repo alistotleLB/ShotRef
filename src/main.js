@@ -9608,7 +9608,8 @@ function duplicateSel() { duplicateObjs([0.8, 0, 0.4], true); }
    its release makes the one step). Returns the map from each original's id to its copy's id. */
 function duplicateObjs(off, commit) {
   const src = targetObjs(); if (!src.length) return null;
-  const gmap = {}, made = [], idMap = new Map(src.map(o => [o.id, uid()]));
+  const gmap = {}, made = [], idMap = new Map(src.map(o => [o.id, uid()])), copies = new Set(idMap.values());
+  const copied = id => copies.has(id), by = p => p.map((v, i) => r4(v + off[i]));
   for (const o of src) {
     const c = clone(o); c.id = idMap.get(o.id); if ('locked' in c) c.locked = false; c.name = nextName(itemLabel(o));
     /* a copy of something that rides on a copied parent rides on the copy, and is not nudged again; a seat on a copied car is the copied car */
@@ -9622,13 +9623,17 @@ function duplicateObjs(off, commit) {
       delete c.acts;
     }
     for (const x of c.acts || []) if (x.at && idMap.has(x.at.on)) x.at.on = idMap.get(x.at.on); /* (and so is one taken part way through) */
-    unseat(c, id => { const x = getObj(id); return carriesRiders(x) && ![...idMap.values()].includes(id); }); /* the vehicle was not copied: its seats stay with the original */
+    unseat(c, id => { const x = getObj(id); return carriesRiders(x) && !copied(id); }); /* the vehicle was not copied: its seats stay with the original */
     for (const x of c.acts || []) if (idMap.has(x.look)) x.look = idMap.get(x.look); /* (who they talk to, copied with them, is the copy) */
+    if (idMap.has(c.opts.lookAt)) c.opts.lookAt = idMap.get(c.opts.lookAt); /* (and who they look at) */
+    /* a seat action's place goes along with the chair that was copied; on a chair that was not, they sit on that same one. An older file has only the place: whose seat it is says it */
+    if (!rides) for (const x of c.acts || []) if (x.at) { const w = x.at.on ? null : toWorldPose(o, { p: x.at.p, r: [0, 0, 0], s: [1, 1, 1] }, x.t).p, seat = w && nearestSeat(w[0], w[2], o.id, 0.3, x.t); if (x.at.on ? copied(x.at.on) : !seat || idMap.has(seat.o.id)) x.at.p = by(x.at.p); }
+    for (const g of c.opts.goals || []) if (!g.on || idMap.has(g.on)) { if (g.on) g.on = idMap.get(g.on); if (!rides) g.p = [r4(g.p[0] + off[0]), r4(g.p[1] + off[2])]; } /* (where their walk was sent) */
     if (o.grp) {
       if (!gmap[o.grp]) { gmap[o.grp] = 'g' + uid(); state.groups = state.groups || {}; state.groups[gmap[o.grp]] = { name: groupName(o.grp) + ' copy' }; }
       c.grp = gmap[o.grp];
     }
-    if (!rides) { c.base.p = c.base.p.map((v, i) => r4(v + off[i])); c.keys.forEach(k => { k.p = k.p.map((v, i) => r4(v + off[i])); }); }
+    if (!rides) { c.base.p = by(c.base.p); c.keys.forEach(k => { k.p = by(k.p); }); }
     state.objects.push(c); made.push(c);
   }
   pruneGroups(); syncScene();
