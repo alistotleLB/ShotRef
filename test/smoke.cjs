@@ -26791,6 +26791,27 @@ check('audit A28: at a lower rate only the keys that don\'t fit in a short shot 
   }
   noErrors(p);
 });
+check('audit A9: a camera path with speeds that ran on past the end keeps its times also when the new length or frame rate leaves it one frame over, and at the edits after that', async ({ open }) => {
+  const p = await open(), more = async (what, T) => { const same = async w => { const t = (await lineKeys(p)).map(k => k.t); ok(near6(t, T), what + ', ' + w + ': ' + JSON.stringify(t)); }; await same('the edit'); await p.evaluate(() => window.__shotref.addObject('box')); await settle(p, 150); await same('another edit'); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); S.redo(); S.redo(); }); await settle(p, 100); await same('undone and redone'); };
+  const TS = [0, 0.5, 2, 4], long = () => openFile(p, 'path.shotref', camFile(pacedK(TS), { duration: 1 }));
+  await long(); await setDur(p, 4); await more('the Length field', TS); await setDur(p, 6); { const t = (await lineKeys(p)).map(k => k.t); ok(t[3] > 5.8 && t[3] <= 143 / 24 + 1e-6, 'all of it inside, a longer shot stretches it: ' + t); }
+  await long(); await p.evaluate(() => window.__shotref.ask.step({ op: 'length', s: 4 })); await settle(p, 200); await more('the box', TS);
+  await long(); await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_scene', { duration: 4 }); S.changed(true, true); }); await settle(p, 200); await more('the assistant', TS);
+  /* 61 of 60 frames: two past the last one; at 24 it is 1 s, one past the last. In this shot and in another */
+  const T60 = [0, 0.25, 0.5, 61 / 60], T24 = [0, 0.25, 0.5, 1], cam = () => ({ base: JSON.parse(CAM_BASE), keys: pacedK(T60), feel: 'gentle' });
+  await openFile(p, 'rate.shotref', crafted([], { state: { settings: { duration: 1, fps: 60 }, camera: cam(), shots: [{ id: 's1', name: 'Shot 1', camera: cam(), duration: 1 }, { id: 's2', name: 'Shot 2', camera: cam(), duration: 1 }], shotId: 's1' } }));
+  await p.evaluate(() => window.__shotref.setFps(24)); await settle(p, 200); ok(near6(await p.evaluate(() => window.__shotref.state.shots.find(s => s.id === 's2').camera.keys.map(k => k.t)), T24), 'the other shot'); await more('the frame rate', T24);
+  await p.evaluate(() => window.__shotref.switchShot('s2')); await settle(p, 200); await more('the other shot, opened', T24);
+  /* what was all inside is still fitted, also a frame over (an older file's rounding) when the shot gets shorter */
+  for (const T of [[0, 1, 2, 95 / 24], TS]) for (const by of ['field', 'assistant']) { await openFile(p, 'path.shotref', camFile(pacedK(T), { duration: 4 })); if (by === 'field') await setDur(p, 2); else await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_scene', { duration: 2 }); S.changed(true, true); }); await settle(p, 100); const t = (await lineKeys(p)).map(k => k.t); ok(t[t.length - 1] <= 47 / 24 + 1e-6 && t[t.length - 1] > 1.8, 'inside, shortened by the ' + by + ': ' + t); }
+  noErrors(p);
+}, { timeout: 60000 });
+check('audit A28: where a short shot has more keys than frames at a lower rate, exactly the keys on one frame merge: every key left is within half a frame of its own time', async ({ open }) => {
+  /* 40 keys in the first 0.65 s of a 1 s shot: 24 frames could hold 24, but only by pushing the last ones up to 0.3 s later */
+  const p = await open(), ts = Array.from({ length: 40 }, (_, i) => i / 60); await openFile(p, 'crowd.shotref', crafted([boxK('a', ts)], { state: { settings: { duration: 1, fps: 60 } } })); await p.evaluate(() => window.__shotref.setFps(24)); await settle(p, 200);
+  const ks = await p.evaluate(() => window.__shotref.state.objects.find(o => o.id === 'a').keys.map(k => [k.t, k.p[0]])), frames = new Set(ts.map(t => Math.round(t * 24)));
+  ok(ks.length === frames.size && ks.every(([t, i]) => frames.has(Math.round(t * 24)) && Math.abs(t - ts[i]) <= 0.5 / 24 + 1e-6) && ks[ks.length - 1][1] === 39, 'one key for each frame that had one, on time: ' + JSON.stringify(ks)); noErrors(p);
+});
 /* end of audit: scene */
 /* ======================= audit of 27 Dec 2026: ai ======================= */
 /* the assistant in the page with a scripted stand-in for the SDK's client. steps: one per request, { content, stop, out } (a reply; out: its
@@ -26946,6 +26967,52 @@ check('audit A32: the countdown waits for another app that is building in the sc
   ok(e.sent === 1 && /Trying again in 1 s/.test(e.text) && e.btns === 'Try now', 'it waits, with its button: ' + JSON.stringify(e));
   await p.evaluate(() => window.__shotref.ai.link.stop()); await p.waitForFunction(() => window.__sent === 2, null, { timeout: 8000 }); noPageErrors(p);
 });
+/* N1: the take an answer works in is taken away by Undo or Redo. The shots of a duplicated take keep their ids, so only the take tells them apart */
+const auditCrates = p => p.evaluate(() => { const S = window.__shotref, n = l => (l || []).filter(o => /^Late/.test(o.name)).length; return { here: n(S.state.objects), takes: (S.state.takes || []).map(t => (t.snap ? n(JSON.parse(t.snap).objects) : -1)), on: (S.state.takes || []).findIndex(t => t.id === S.state.takeId), busy: S.ai.agent().busy, sent: window.__ai && window.__ai.streams }; });
+check('audit A34: Undo or Redo into another take ends an answer first: a reply or a look still on its way changes nothing in that take', async ({ open, ctx, freshContext }) => {
+  const box = n => auditUse(n, 'add_items', { items: [{ type: 'box', name: 'Late ' + n, x: 1, z: 1 }] }), late = { hold: true, content: [box('one')] }, held = p => p.waitForFunction(() => window.__ai.hold), rest = async p => { await p.waitForFunction(() => !window.__shotref.ai.agent().busy); await p.waitForTimeout(150); };
+  const go = p => p.evaluate(() => { const f = window.__ai.hold; window.__ai.hold = null; f(); });
+  /* before: what the person did first; meanwhile: while the reply is on its way */
+  const run = async (what, shots, before, meanwhile, want) => {
+    const c = await freshContext(), p = await auditChat(c.open, c.ctx, [late]); if (shots) await p.evaluate(() => window.__shotref.newShot(false)); await p.evaluate(before); await auditSay(p, 'A crate'); await held(p); await p.evaluate(meanwhile); await go(p); await rest(p);
+    const a = await auditCrates(p), h = await p.evaluate(() => { const w = window.__shotref.history; return w.length - 1 - w.at; }); ok(want(a, h), what + (shots ? ', two shots' : '') + ': ' + JSON.stringify([a, h])); noPageErrors(p); await p.close();
+  };
+  for (const shots of [false, true]) {
+    await run('undo', shots, () => { window.__shotref.newTake(true); }, () => window.__shotref.undo(), (a, h) => a.here === 0 && !a.takes.length && a.sent === 1 && h === 1);
+    await run('redo', shots, () => { const S = window.__shotref; S.newTake(true); S.undo(); }, () => window.__shotref.redo(), a => a.on === 1 && a.here === 0 && a.takes[0] === 0 && a.sent === 1);
+  }
+  /* the same take: an undo of something in it, or of a copy made beside it, leaves the answer be */
+  await run('an undo inside the take', false, () => { const S = window.__shotref; S.newTake(true); S.addObject('ball'); S.changed(true, true); }, () => window.__shotref.undo(), a => a.on === 1 && a.here === 1);
+  await run('another take put there without a word', false, () => { window.__shotref.newTake(true); }, () => { const S = window.__shotref; S.state.takeId = S.state.takes[0].id; }, a => a.here === 0 && a.sent === 1);
+  await run('a copy made and undone meanwhile', false, () => {}, () => { const S = window.__shotref; S.newTake(false); S.undo(); }, a => a.here === 1 && !a.takes.length);
+  /* a tool already running: a look that waits for the location photo, with a crate to come after it */
+  const q = await auditChat(open, ctx, [{ content: [auditUse('l', 'look_through_camera', {}), box('two')] }]);
+  await q.evaluate(() => { const S = window.__shotref, c = document.createElement('canvas'), f = window.createImageBitmap.bind(window); c.width = 60; c.height = 40; c.getContext('2d').fillRect(0, 0, 60, 40); window.__pics = 0; const gate = new Promise(r => { window.__open = r; }); window.createImageBitmap = async (...x) => { window.__pics++; await gate; return f(...x); };
+    S.ai.setReference(c.toDataURL('image/jpeg')); S.ai.run('set_plate', { photo: 'chat' }); S.changed(true, true); S.newTake(true); });
+  await auditSay(q, 'Look and add'); await q.waitForFunction(() => window.__pics && window.__ai.streams === 1 ); await q.waitForTimeout(200); ok((await auditCrates(q)).busy, 'setup: the look is waiting');
+  await q.evaluate(() => { window.__shotref.undo(); window.__open(); }); await rest(q); a = await auditCrates(q); ok(a.here === 0 && !a.takes.length && a.sent === 1, 'a look under way: ' + JSON.stringify(a)); noPageErrors(q);
+}, { timeout: 90000 });
+check('audit A34: Undo into another take ends another app\'s turn too, also while its look runs; it must look again before it builds', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref, c = document.createElement('canvas'), f = window.createImageBitmap.bind(window); c.width = 60; c.height = 40; c.getContext('2d').fillRect(0, 0, 60, 40); const gate = new Promise(r => { window.__open = r; }); window.createImageBitmap = async (...x) => { await gate; return f(...x); };
+    S.ai.setReference(c.toDataURL('image/jpeg')); S.ai.run('set_plate', { photo: 'chat' }); S.changed(true, true); S.newTake(true); });
+  const r = await p.evaluate(async () => {
+    const S = window.__shotref, L = S.ai.linkWith({ idle: 0, check: () => [] }), say = x => [x.ok, x.content.map(b => b.text || '').join('\n').slice(0, 300)], box = n => L.call('add_items', { items: [{ type: 'box', name: 'Late ' + n, x: 1, z: 1 }] }, { from: 1 }), n = () => S.state.objects.filter(o => /^Late/.test(o.name)).length;
+    await L.call('look_at_scene', {}, { from: 1 }); S.undo(); const busy = L.busy, one = say(await box('one')), n1 = n(), takes = (S.state.takes || []).length; L.stop(); /* (idle turn) */
+    S.redo(); await L.call('look_at_scene', { have_guide: true }, { from: 1 }); const look = L.call('look_through_camera', {}, { from: 1 }), next = box('two'); await new Promise(f => setTimeout(f, 150)); S.undo(); window.__open(); const seen = say(await look), two = say(await next), n2 = n();
+    await L.call('look_at_scene', { have_guide: true }, { from: 1 }); const three = say(await box('three')); const n3 = n(); L.stop(); return { busy, one, n1, takes, seen, two, n2, three, n3 };
+  });
+  ok(!r.busy && !r.one[0] && /turn was ended/.test(r.one[1]) && r.n1 === 0 && r.takes === 0, 'between two calls: ' + JSON.stringify(r)); ok(!r.seen[0] && /turn was ended/.test(r.seen[1]) && !r.two[0] && r.n2 === 0, 'while a look runs, with a call in line: ' + JSON.stringify(r)); ok(r.three[0] && r.n3 === 1, 'after a new look it builds: ' + JSON.stringify(r)); noPageErrors(p);
+});
+check('audit A34: angle cards of a second answer, on another shot or take, belong to that shot or take, not to the first answer\'s', async ({ open, ctx }) => {
+  const A = (name, position, lens) => ({ name, why: 'It reads.', position, aim: [0, 1, 0], lens }), three = { content: [auditUse('s', 'suggest_angles', { angles: [A('Low', [0, 0.4, 5], 24), A('Side', [9, 1.6, 1], 85), A('High', [0, 7, 2], 35)] })] };
+  const p = await auditChat(open, ctx, [{}, three, {}, three, {}]); await p.evaluate(() => { window.__shotref.addObject('person'); window.__shotref.changed(true, true); });
+  const done = n => p.waitForFunction(k => window.__ai.streams === k && !window.__shotref.ai.agent().busy, n); await auditSay(p, 'Hello'); await done(1);
+  const see = async () => { const l = p.locator('#assistant .aiAngles').last(); await p.hover('#assistant header'); await l.locator('.aiAngle img').nth(1).hover(); await settle(p, 100); const v = await p.evaluate(() => window.__shotref.ai.previewing()); await p.hover('#assistant header'); return [v, await l.locator('.aiNote').textContent(), await l.locator('.aiLine').first().isDisabled()]; };
+  await p.evaluate(() => window.__shotref.newShot(false)); await auditSay(p, 'Three angles'); await done(3); let s = await see(); ok(s[0] === 'Side' && /Point at one/.test(s[1]) && !s[2], 'on Shot 2: ' + JSON.stringify(s));
+  await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await p.waitForTimeout(700); s = await see(); ok(s[0] === null && /Open Shot 2 to preview/.test(s[1]), 'from Shot 1: ' + JSON.stringify(s));
+  await p.evaluate(() => window.__shotref.newTake(true)); await auditSay(p, 'Three more'); await done(5); s = await see(); ok(s[0] === 'Side' && /Point at one/.test(s[1]) && !s[2], 'in Take 2: ' + JSON.stringify(s));
+  await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); await p.waitForTimeout(700); s = await see(); ok(s[0] === null && /This shot is in Take 2/.test(s[1]) && s[2], 'from Take 1: ' + JSON.stringify(s)); noErrors(p);
+});
 /* end of audit: ai */
 /* ======================= audit of 27 Dec 2026: tools ======================= */
 const toolsTmp = async fn => { const d = fs.mkdtempSync(path.join(require('os').tmpdir(), 'shotref-tools-')); try { return await fn(d); } finally { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } };
@@ -27057,7 +27124,7 @@ check('audit A42: a version tag that is on GitHub already, on another commit, st
     put('stand-in.cjs', `const cp = require('child_process'), fs = require('fs');
       cp.execFileSync = (cmd, args) => { const a = args.join(' '); fs.appendFileSync(process.env.SAID, cmd.split(/[\\\\/]/).pop() + ' ' + a + '\\n');
         if (cmd === 'gh' && a.startsWith('release view')) throw new Error('release not found');
-        if (cmd === 'git' && a.startsWith('ls-remote')) { if (process.env.TAGS === 'offline') throw new Error('no network'); return process.env.TAGS; }
+        if (cmd === 'git' && a.startsWith('ls-remote')) { if (process.env.TAGS === 'offline') throw new Error('no network'); return process.env.TAGS.split('\\n').filter(l => args.slice(2).includes(l.split('\\t')[1])).join('\\n'); } /* as git does: only the refs that were asked for */
         return cmd === 'git' && a.startsWith('rev-parse') ? '${HEAD}' : ''; };
       require('module').syncBuiltinESMExports();`);
     const go = async (tags, ...args) => { const said = path.join(d, 'said.txt'); fs.writeFileSync(said, ''); const r = await nodeRun(['--require', path.join(d, 'stand-in.cjs'), 'scripts/publish-release.mjs', ...args], { cwd: d, env: { ...process.env, SAID: said, TAGS: tags } }); return { code: r.code, text: r.text, made: /^gh release create/m.test(fs.readFileSync(said, 'utf8')) }; };
