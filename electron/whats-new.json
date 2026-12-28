@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.20.0",
+    "items": [
+      "The whole shot at a glance: Stops shows every stop, its seconds and its waits together.",
+      "Waits you can drag: on the timeline, a camera wait is one bar to move or stretch.",
+      "Exact numbers: type the seconds, waits and heights of a camera path.",
+      "Safer changes: cuts stay cuts, and the camera keeps its way when you delete someone.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.19.0",
     "items": [
       "Draw the camera’s path: click a few stops or draw the line in one go.",

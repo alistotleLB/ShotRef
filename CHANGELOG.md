@@ -18,6 +18,8 @@ The list with all numbers is in `docs/audits/2026-12-27-technical-audit.md`. Thr
 - **Faster:** shots with several vehicles, colouring detailed models and opening Recent projects; projects with many photos use much less memory.
 - **Under the hood:** Electron 45.8.2, libraries without known warnings, one packaging run per release (`npm run dist:win` records its commit, and publishing refuses anything else), benchmarks and the car chase checker keep off real data.
 
+## 1.20.0 (2026-12-28)
+
 ### The camera's path: last small faults (2026-12-28)
 - While you drag a stop or its height arrow, a key pressed by accident (T, C, K, Space, Delete) does nothing. T used to send the stop sideways.
 - Delete right after recording a camera move no longer takes a stop out of the new move.
