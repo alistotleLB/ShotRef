@@ -24,7 +24,7 @@ const RECENT_FILES = 60;
 const WHATS_NEW_DELAY_MS = 700; /* let the window paint first */
 let closeAllowed = false;
 let pageReady = false; /* the page registered its menu callback, so it can answer a close request */
-let pendingFile = null; /* a file that arrived before the window existed */
+let pendingFiles = []; /* files asked for before the page listens, in the order they were asked for: opened in it then, so the last one stays, or the one before it when that can't be opened */
 const allowedPaths = new Map(); /* paths the page may write to (only ones that came from a dialog, argv or the recent list) -> the file's last-modified time after ShotRef last wrote it (null: only read) */
 
 /* ---------- small settings file: last folder per kind + recent list ---------- */
@@ -144,7 +144,7 @@ async function readProject(file) {
 let openAsked = 0;
 const sayAsked = () => { send('shotref:open-file', { asked: ++openAsked }); return openAsked; };
 async function openPath(file) { /* argv, second launch */
-  if (win && !pageReady) { pendingFile = file; return; } /* the page is not listening yet: open it once it is */
+  if (!win || !pageReady) { pendingFiles = [...pendingFiles.filter(f => f !== file), file]; return; } /* the page is not listening yet: open it once it is */
   const asked = sayAsked();
   try { send('shotref:open-file', { ...(await readProject(file)), asked }); }
   catch (e) {
@@ -301,7 +301,7 @@ ipcMain.handle('shotref:pick-file', async (e, kind, filters) => {
   } catch (err) { console.error('ShotRef: pick failed', err); return null; }
 });
 
-ipcMain.on('shotref:page-ready', () => { pageReady = true; send('shotref:update', updater.state()); /* a reloaded page starts from idle: give it what is known */ if (pendingFile) { const f = pendingFile; pendingFile = null; openPath(f); } });
+ipcMain.on('shotref:page-ready', () => { pageReady = true; send('shotref:update', updater.state()); /* a reloaded page starts from idle: give it what is known */ for (const f of pendingFiles.splice(0)) openPath(f); });
 ipcMain.on('shotref:set-title', (e, t) => { if (typeof t === 'string' && win && !win.isDestroyed()) win.setTitle(t.slice(0, 200)); });
 /* the page says a close request is a new one (a second click while it is still asking is not): Restart to update counts it */
 ipcMain.on('shotref:close-asked', e => { if (win && !win.isDestroyed() && e.sender === win.webContents) updater.closeAsked(); });
@@ -469,7 +469,7 @@ function contextMenuTemplate(params, wc) {
   return tpl;
 }
 global.__shotrefContextMenu = p => contextMenuTemplate(p, null).map(i => i.type === 'separator' ? '-' : i.label + (i.enabled === false ? ' (off)' : '')); /* for test/desktop.cjs */
-function createWindow(startFile) {
+function createWindow() {
   const start = startBounds();
   win = new BrowserWindow({
     ...start.opts, minWidth: MIN_W, minHeight: MIN_H, backgroundColor: '#0e0f12', icon: ICON, title: 'ShotRef', show: false, ...quiet.opts(),
@@ -502,12 +502,10 @@ function createWindow(startFile) {
       .then(r => { if (me.isDestroyed()) return; if (r.response === 0) me.webContents.reload(); else { closeAllowed = true; me.close(); } });
   });
   win.on('closed', () => { clearTimeout(saveWinTimer); win = null; pageReady = false; connector.pageGone(); });
-  startFile = startFile || pendingFile; pendingFile = null;
   wc.on('did-start-navigation', (d, url, inPlace, isMain) => { /* a reload: calls wait for the new page. Electron's current form (the event's own fields), else its older arguments */
     const main = d && typeof d.isMainFrame === 'boolean' ? d.isMainFrame : isMain, same = d && typeof d.isSameDocument === 'boolean' ? d.isSameDocument : inPlace;
     if (main && !same) connector.pageGone();
   });
-  if (startFile) wc.once('did-finish-load', () => openPath(startFile)); /* the preload queues it until the page listens */
   win.loadFile(PAGE);
 }
 
@@ -515,9 +513,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (e, argv, cwd) => {
     const f = fileFromArgs(argv.map((a, i) => i && typeof a === 'string' && !path.isAbsolute(a) && !a.startsWith('-') ? path.resolve(cwd, a) : a));
-    if (!win) { pendingFile = f || pendingFile; return; }
-    if (win.isMinimized()) win.restore();
-    quiet.focus(win);
+    if (win) { if (win.isMinimized()) win.restore(); quiet.focus(win); }
     if (f) openPath(f);
   });
   app.whenReady().then(() => {
@@ -527,7 +523,8 @@ else {
     updater.init({ getWin: () => win, getSettings: () => settings, send: s => send('shotref:update', s) });
     buildMenu();
     connector.init();
-    createWindow(fileFromArgs(process.argv));
+    const first = fileFromArgs(process.argv); if (first) pendingFiles.unshift(first); /* (before any double click since) */
+    createWindow();
     updater.scheduleAutoCheck();
   });
   app.on('window-all-closed', () => { if (updater.installRequested()) updater.install(); else app.quit(); });

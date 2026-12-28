@@ -17,7 +17,7 @@ let thrown = []; /* uncaught page errors of the check that is running: any fails
 
 async function launch(args = [], opts = {}) {
   const userData = opts.userData || path.join(tmp, 'profile' + (++launches));
-  const app = await electron.launch({ executablePath: require('electron'), args: [ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { SHOTREF_TEST_BEHIND: '1', ...process.env, ...(opts.env || {}) } }); /* real, visible windows that open behind the owner's without taking focus (Ali, 2026-12-16; electron/quiet.cjs); SHOTREF_TEST_QUIET=1 in the environment hides them instead, optional */
+  const app = await electron.launch({ executablePath: require('electron'), args: [...(opts.first || []) /* Electron's own switches */, ROOT, '--user-data-dir=' + userData, ...LINUX_ARGS, ...args], cwd: ROOT, env: { SHOTREF_TEST_BEHIND: '1', ...process.env, ...(opts.env || {}) } }); /* real, visible windows that open behind the owner's without taking focus (Ali, 2026-12-16; electron/quiet.cjs); SHOTREF_TEST_QUIET=1 in the environment hides them instead, optional */
   apps.push(app);
   const page = await app.firstWindow();
   const errors = [];
@@ -2747,6 +2747,30 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     } finally { sk.close(); await kill(app); }
   });
 
+  await check('audit A38: a page whose NoAI is written another way, or that hides its details in a template, a script or a comment, never counts as allowed; real ones still do', async () => {
+    const sk = await startSketchfab(); const { app, page, errors } = await skfbLaunch(sk);
+    try {
+      const get = n => page.evaluate(async id => { const r = await window.shotrefDesktop.sketchfab.get(id); return r.ok ? 'yes' : r.code; }, sk.uid(n));
+      const p = page.evaluate(() => window.shotrefDesktop.sketchfab.signIn()); await sk.visit(app); ok((await p).ok, 'setup: signed in');
+      const link = n => '<link rel="canonical" href="https://sketchfab.com/3d-models/chair-' + sk.uid(n) + '">', row = '<div class="model-meta-row">CC Attribution</div>', doc = (head, body = row, end = '</body>\n\n</html>') => '<!DOCTYPE html><html><head><title>كرسي 🪑</title>' + head + '</head><body>' + body + end;
+      /* as the real pages: about 97 KB, scripts with tags in their text, drawings, a page for browsers without scripts */
+      const real = n => doc('<meta charset="utf-8"><meta name=viewport content="width=device-width"><meta property="og:title" content="A &#34;chair&#34; &amp; table">' + link(n) + '<style>a>b{content:"<"}</style><script>window.x = {"html": "<\\/div><p class=\'a\'>", "n": 1 < 2};</script>', '<noscript><img src="x"></noscript><svg viewBox="0 0 1 1"><title>x</title><path d="M0 0"/></svg><input disabled value=\'a"b\'>' + row + row + '<!-- a --><textarea>x</textarea>' + '<p data-x="1">word</p>\n'.repeat(3600));
+      const L = {
+        yes: [real, n => doc(link(n), '<template><p class="x"><template><b>y</b></template></p></template>' + row), n => doc(link(n), '<!--[if IE]><p><![endif]-->' + row), n => doc(link(n), '<p title=\'"\'>5" x 3"</p>' + row), n => doc(link(n) + '<script>"</scripts>"; "</scripture>";</script>')],
+        noai: [n => doc('<meta name="robots" content="index, no&#65;i">' + link(n)), n => doc('<meta name="r&#x6f;bots" content="no&#x41;I">' + link(n)), n => doc('<meta name="robots" content="no&#65i">' + link(n)), n => doc(link(n), row + '<p class="model-meta-row --no&#65;i">x</p>')],
+        unsure: [n => doc(link(n), row, '<script>"</scripture></html>"'), n => doc(link(n), row, '<style>"</styles></html>"'), n => doc('<meta name="robots" content="index">' + link(n)), n => doc('<meta name="robots" content="no&hyphen;ai">' + link(n)), n => doc('<meta name="r&omicron;bots" content="x">' + link(n)), n => doc(link(n), row + '<p>no&#65;i</p>'),
+          n => doc(link(n), '<template><template></template>' + row + '</template>'), n => doc('<template><template></template>' + link(n) + '</template>'), n => doc(link(n), '<template>' + row), n => doc(link(n), '<!x ' + row + '>'), n => doc(link(n), '<svg><![CDATA[' + row + ']]></svg>'), n => doc(link(n), '<xmp>' + row + '</xmp>'), n => doc(link(n), '<plaintext>' + row),
+          n => doc(link(n), '<script><!-- <script></script>' + row + '--></script>'), n => doc(link(n), '<p title="a' + row), n => doc(link(n), '<p a=b"><p class="x">' + '<b title=\'' + row + '\'>')],
+      };
+      const bad = []; let n = 40; sk.st.page = {}; const all = Object.entries(L).flatMap(([want, l]) => l.map((f, i) => [want + ' ' + i, want, f, n++])); for (const [, , f, k] of all) sk.st.page[k] = f(k);
+      ok(real(40).length > 80000, 'setup: ' + real(40).length);
+      for (const [what, want, , k] of all) { const got = await get(k); if (got !== want) bad.push(what + ': ' + got); } ok(all.length === 25 && !bad.length, bad.length + ' of ' + all.length + ': ' + bad.join(', '));
+      /* senseless pages are read in no time */
+      for (const [i, t] of ['<a ='.repeat(2e5), '<!--'.repeat(2e5), '<script><!--'.repeat(8e4), '<template>'.repeat(9e4), '<a b="'.repeat(1e5), '<a' + ' '.repeat(9e5), '<!'.repeat(4e5), '<a b' + ' '.repeat(5e5) + '='].entries()) { sk.st.page[80 + i] = t; const t0 = Date.now(); ok(await get(80 + i) === 'unsure' && Date.now() - t0 < 3000, 'senseless page ' + i + ' took ' + (Date.now() - t0) + ' ms'); }
+      ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
+    } finally { sk.close(); await kill(app); }
+  });
+
   await check('audit A38: the drawer takes a NoAI model away, and asks before it adds one it couldn\'t check', async () => {
     const sk = await startSketchfab(); const { app, page, errors } = await skfbLaunch(sk);
     try {
@@ -3109,6 +3133,18 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     }
     /* the later one can't be read: the earlier one still opens */
     await win(slow); await held(); await app.evaluate(() => { const F = process.getBuiltinModule('fs').promises, o = F.readFile; F.readFile = async function (x) { if (/fast/.test(String(x))) { F.readFile = o; throw new Error('test: locked'); } return o.apply(this, arguments); }; }); await win(fast); await waitMsgs(app, 1); await go(); ok(await at() === path.basename(slow), 'lost to one that could not be read: ' + await at()); await kill(app);
+  });
+
+  await check('audit A1: of files double-clicked in Windows while the window is still starting the one asked for last opens; when that one is damaged, the one before it', async () => {
+    const make = (n, id) => { const x = path.join(tmp, n); fs.writeFileSync(x, id ? JSON.stringify({ app: 'ShotRef', version: 2, state: { camera: { base: { p: [3, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [], meta: { id, name: id } }, assets: {} }) : '{'); return x; };
+    const a = make('أول é 🎬.shotref', 'one'), b = make('second.shotref', 'two'), bad = make('damaged start.shotref', null), hook = path.join(tmp, 'start-hook.cjs');
+    /* the second and third double click come while the page loads, before it listens */
+    fs.writeFileSync(hook, "const { app } = require('electron'); app.on('web-contents-created', (e, wc) => wc.once('dom-ready', () => { for (const f of JSON.parse(process.env.SHOTREF_TEST_LATER)) app.emit('second-instance', {}, ['ShotRef.exe', f], process.cwd()); }));");
+    for (const [later, want] of [[[b], b], [[b, a, b], b], [[bad], a]]) {
+      const { app, page } = await launch([a], { raw: true, first: ['-r', hook], env: { SHOTREF_TEST_LATER: JSON.stringify(later) } });
+      await page.waitForFunction(p => window.__shotref.docInfo().path === p, want, { timeout: 8000 }).catch(() => {}); await sleep(1200); const at = await page.evaluate(() => window.__shotref.docInfo().path);
+      ok(at === want && await page.evaluate(() => document.querySelector('#mStart').classList.contains('hidden')), path.basename(want) + ' was asked for last, and this is open: ' + path.basename(String(at))); await kill(app);
+    }
   });
 
   await check('audit A21: a photo, model or project file far too big is refused before it is read', async () => {

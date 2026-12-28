@@ -239,30 +239,40 @@ function signIn(getWin) {
 
 /* ---------- searching and adding ---------- */
 const noAI = m => (Array.isArray(m.tags) ? m.tags : []).some(t => t && /^no-?ai$/i.test(String(t.slug || t.name || '').trim()));
-/* a page's own tags in order, [name, { attribute: value }] (a closing one: '/name'), read as a browser does: what stands in a comment, a script or
-   the title is no tag. whole: false when the page breaks off inside one of them */
-const RAW = /^(?:script|style|title|textarea|template|noscript|iframe)$/;
+/* a page's own tags in order, [name, { attribute: value }] (a closing one: '/name'), read as a browser does: what stands in a comment, a script, the
+   title or a template is no tag, and &#65; is an A. whole: false when the page breaks off inside one of them, or has something this doesn't follow */
+const RAW = /^(?:script|style|title|textarea|noscript|iframe|xmp|noembed|noframes)$/;
+const small = s => s.replace(/[A-Z]/g, c => c.toLowerCase());
+const plain = s => s.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (m, x, d) => { const n = x ? parseInt(x, 16) : +d; return n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd'; });
 function pageTags(html) {
-  const tags = [], cut = () => ({ tags, whole: false }), low = html.replace(/[A-Z]/g, c => c.toLowerCase()); /* (as long as html: toLowerCase alone can change the length) */
+  const tags = [], cut = () => ({ tags, whole: false }); let deep = 0; /* templates open around this place (one can hold another) */
+  const name = /<(\/?[a-z][^ \t\n\f\r\/>]*)/iy, attr = /[ \t\n\f\r\/]*(?:(>)|([^ \t\n\f\r\/>][^ \t\n\f\r\/>=]*)(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|(["'])|([^ \t\n\f\r>]*)))?)/y; /* 5: a quote that never ends */
   for (let i = 0; (i = html.indexOf('<', i)) >= 0;) {
-    if (html.startsWith('<!--', i)) { i = html.indexOf('-->', i + 2); if (i < 0) return cut(); i += 3; continue; }
-    const m = /^<(\/?[a-z][^\s\/>]*)/.exec(low.slice(i, i + 80)); if (!m) { i++; continue; }
-    let j = i + m[0].length, q = ''; for (; j < html.length; j++) { const c = html[j]; if (q) { if (c === q) q = ''; } else if (c === '"' || c === "'") q = c; else if (c === '>') break; }
-    if (j >= html.length) return cut();
-    const at = {}; for (const [, k, a, b, c] of html.slice(i + m[0].length, j).matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (!(k.toLowerCase() in at)) at[k.toLowerCase()] = a ?? b ?? c ?? '';
-    tags.push([m[1], at]); i = j + 1;
-    if (RAW.test(m[1])) { i = low.indexOf('</' + m[1], i); if (i < 0) return cut(); }
+    if (html.startsWith('<!--', i)) { const e = /--!?>/g; e.lastIndex = i + 2; const m = e.exec(html); if (!m || (m[0] === '--!>' && m.index < i + 4)) return cut(); i = e.lastIndex; continue; }
+    name.lastIndex = i; const m = name.exec(html);
+    if (!m) { if (/^<(?:[!?]|\/[^>])/.test(html.slice(i, i + 3))) { if (html.startsWith('<![CDATA[', i) || (i = html.indexOf('>', i)) < 0) return cut(); } i++; continue; } /* <!doctype>, or a comment up to its > */
+    const n = small(m[1]), at = {}; let a; attr.lastIndex = name.lastIndex;
+    while ((a = attr.exec(html)) && !a[1]) { if (a[5]) return cut(); const k = small(a[2]); if (!(k in at)) at[k] = plain(a[3] ?? a[4] ?? a[6] ?? ''); }
+    if (!a || n === 'plaintext') return cut();
+    i = attr.lastIndex;
+    if (n === 'template') deep++; else if (n === '/template') deep = Math.max(0, deep - 1); else if (!deep) tags.push([n, at]);
+    if (!RAW.test(n)) continue;
+    const e = new RegExp('</' + n + '[ \\t\\n\\f\\r/>]', 'gi'); e.lastIndex = i; const end = e.exec(html); if (!end) return cut();
+    if (n === 'script') { const t = html.slice(i, end.index), c = t.indexOf('<!--'); if (c >= 0 && /<script[ \t\n\f\r\/>]/i.test(t.slice(c))) return cut(); } /* (a browser may read on past this </script>) */
+    i = end.index;
   }
-  return { tags, whole: true };
+  return { tags, whole: !deep };
 }
 /* what a model's public page says about AI: 'no' (its robots tag or its details say NoAI), 'yes' (it is this model's whole page, to its end, by its
-   canonical address, with its details, and has no word of it anywhere: such a page has no robots tag at all, seen 2026-12-28) or null (can't tell) */
+   canonical address, with its details, and has no robots tag and no word of NoAI anywhere, as the real ones, seen 2026-12-28) or null (can't tell:
+   anything odd, as then the person is asked) */
 const NO_AI = /(?:^|[^a-z0-9])no-?(?:image-?)?ai(?![a-z0-9])/i;
 function pageSays(html, id) {
-  const { tags: all, whole } = pageTags(html), words = v => String(v || '').trim().split(/\s+/), rows = all.map(([, a]) => words(a.class)).filter(c => c.includes('model-meta-row'));
+  const { tags: all, whole } = pageTags(html), words = v => String(v || '').trim().split(/\s+/), rows = all.map(([, a]) => words(a.class)).filter(c => c.includes('model-meta-row')), names = all.filter(([n]) => n === 'meta').map(([, a]) => String(a.name || '').trim().toLowerCase());
   if (all.some(([n, a]) => n === 'meta' && String(a.name).trim().toLowerCase() === 'robots' && NO_AI.test(a.content)) || rows.some(c => c.some(w => NO_AI.test(w)))) return 'no';
   const own = all.filter(([n, a]) => n === 'link' && words(a.rel).some(w => w.toLowerCase() === 'canonical')).map(([, a]) => a.href), at = new RegExp('^https://sketchfab\\.com/3d-models/(?:[\\w%.~-]+-)?' + id + '$');
-  return whole && all.some(([n]) => n === '/html') && own.length && own.every(u => at.test(u)) && rows.length && !NO_AI.test(html) ? 'yes' : null;
+  const odd = names.some(n => n === 'robots' || n.includes('&')) || rows.some(c => c.some(w => w.includes('&'))); /* (&: a letter written by its name, which isn't looked up here) */
+  return whole && !odd && all.some(([n]) => n === '/html') && own.length && own.every(u => at.test(u)) && rows.length && !NO_AI.test(plain(html)) ? 'yes' : null;
 }
 /* the page is read at most once a press, sent no sign-in, and its answer kept for this session. Sketchfab may answer with a check that it
    is a person (202, "challenge"): that is not worked around, and no page is asked for again for a while */
