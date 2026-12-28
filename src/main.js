@@ -5315,10 +5315,10 @@ function plateDecode(key) {
   if (plateCache.has(key)) return Promise.resolve(plateCache.get(key));
   if (plateBad.has(key)) return Promise.resolve(null);
   let job = plateJobs.get(key); if (job) return job;
-  const a = assets[key]; if (!a) return Promise.resolve(null);
+  const a = assets[key]; if (!a) return Promise.resolve(null); const url = assetURL(key); /* (now: the practice stage may have the files put away when it is ready) */
   job = Promise.resolve().then(() => decodeToCanvas(new Blob([b64ToBuf(a.b64)], { type: a.mime }))).then(c => { if (plateJobs.get(key) !== job) return null; /* (a bad copy of the bytes lands in the catch below) */
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    const e = { tex, url: assetURL(key) }; plateCache.set(key, e);
+    const e = { tex, url }; plateCache.set(key, e);
     for (const k of [...plateCache.keys()]) { if (plateCache.size <= PLATE_KEEP) break; if (k !== key && k !== plateKey) { plateCache.get(k).tex.dispose(); plateCache.delete(k); } }
     return e;
   }).catch(() => { if (plateJobs.get(key) === job) { plateBad.add(key); toast('Could not read the location photo', null, 'bad'); } return null; })
@@ -10024,6 +10024,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   if (startFirst || !$('#mStart').classList.contains('hidden')) { startFirst = false; closeModal($('#mStart')); } /* File > Open, a recent project... over the first-run start screen: no guide, no picker left over it */
   if (!$('#mDelProj').classList.contains('hidden')) closeModal($('#mDelProj')); /* it may be about the project being left (not while it is deleting: that is what opens the new scene) */
   if (!$('#mTpl').classList.contains('hidden')) closeModal($('#mTpl')); /* it shows the picture and name of the project being left */
+  if (!$('#mConfirm').classList.contains('hidden')) closeModal($('#mConfirm')); /* a question still up is about the project being left ("Open this file?" for one asked for earlier): as good as Cancel */
   stopLooking(); /* the picture being looked at belongs to the project being left */
   const stillBack = tourStill; /* a quick tour had switched this project to Video: if the swap fails, Still goes back */
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
@@ -10298,7 +10299,7 @@ function nameFromFile() {
   if (!state.meta) state.meta = { id: recentId(), name: '' };
   if (state.meta.name !== nm && !(autoNamed(nm) && state.meta.name)) {
     state.meta.name = nm; markRecentDirty();
-    if (hist[hi] && !dragActive) hist[hi] = snapshot(); /* part of the step on screen, so undo doesn't bring the old name back (not mid-drag: that edit is not a step yet) */
+    if (hist[hi]) { const { _t, ...st } = JSON.parse(hist[hi]); hist[hi] = JSON.stringify({ ...st, meta: state.meta, ...(_t === undefined ? {} : { _t }) }); } /* part of the step on screen, so undo doesn't bring the old name back. Only the name: an edit under the hand is no step yet, and must still count as one to come (stepNow) */
   }
   syncTopUI();
 }
@@ -10471,17 +10472,35 @@ async function openPickedFile(f, more, n = askOpen()) { if (tooBig(f, 'project')
 /* what a photo or model being read is for: the project and take on screen when it was chosen, and the shot (a location photo is one shot's own).
    importFits, just before it is put in: is that still what is open? If not, or while an export draws the scene, it is left out and says so */
 const shotKey = () => { const s = activeShot(); return !s || s.root ? '_' : s.id; };
-let importNo = 0; /* n, was, pin: for a location photo: its place in the order, the photo there was, and the view it was chosen in */
+let importNo = 0; /* n, was, pin: for a location photo: its place in the order, the photo there was (photoStands), and the view it was chosen in */
 const importAt = () => ({ stamp: pickStamp(), shot: shotKey(), n: ++importNo, was: plateNow(), pin: pinNow() });
 function importFits(at, file, ofShot = false) {
   const why = at.stamp !== pickStamp() ? 'a different scene is open now.' : ofShot && at.shot !== shotKey() ? 'another shot is open now.' : exporting ? 'an export is running.' : null;
   if (why) toast('"' + file.name + '" wasn\'t added: ' + why, 5000, 'bad');
   return !why;
 }
-/* desktop: native dialog that remembers the import folder; web: the hidden file input */
-async function pickImport(sel, handler, filters) {
-  const at = importAt(), f = await platform.pickFile(filters); /* (a big file is still being read after the dialog has closed) */
-  if (f === undefined) $(sel).click(); else if (f && f.tooBig) sayTooBig(f); else if (f) handler(f, at);
+/* a location photo and a Real look photo take a while to read. One lands only while its place (at: the request, slot: that shot or item, now: the
+   photo there) is as the request left it: with the photo there was when it was asked for, or the last one that landed since. So the one asked for
+   last stays whatever order they are ready in, and once a photo is removed, undone or replaced by hand, those still being read are left out */
+const photoIn = new Map(); /* request's scene + slot -> the last photo that landed there: { n: its request, at: when, id } */
+const photoSlot = (at, slot) => at.stamp + '|' + slot;
+function photoStands(at, slot, now, file) {
+  const last = photoIn.get(photoSlot(at, slot)); if (last && last.n > at.n) return false;
+  if (now === (last && last.at > at.n ? last.id : at.was)) return true;
+  toast('"' + file.name + '" wasn\'t added: the photo there was removed or replaced while it loaded.', 5000, 'bad'); return false;
+}
+const photoLanded = (at, slot, id) => photoIn.set(photoSlot(at, slot), { n: at.n, at: ++importNo, id });
+/* desktop: native dialog that remembers the import folder; web: the hidden file input, whose file belongs to the request of this click (boxFor,
+   until the file comes or the box is cancelled; the next click takes its place where the browser says nothing about a cancel) */
+const boxFor = new Map();
+async function pickImport(sel, handler, filters, at = importAt()) {
+  const f = await platform.pickFile(filters); /* (a big file is still being read after the dialog has closed) */
+  if (f === undefined) { boxFor.set(sel, at); $(sel).click(); } else if (f && f.tooBig) sayTooBig(f); else if (f) handler(f, at);
+}
+/* the hidden file inputs. handler(file, at): at is undefined for a file that came without a click */
+function wireBox(sel, handler) {
+  const box = $(sel), take = () => { const at = boxFor.get(sel); boxFor.delete(sel); return at; };
+  box.onchange = () => { const f = box.files[0], at = take(); box.value = ''; if (f) handler(f, at); }; box.addEventListener('cancel', take);
 }
 async function importModel(file, at = importAt()) {
   if (tooBig(file, 'model')) return;
@@ -10755,10 +10774,10 @@ function findModel() {
 /* a photo for an item's Real look: made small enough to travel with the project, on white where it was see-through. The item may be gone,
    or another project, take or picture may be on screen, by the time it is read: then nothing changes */
 const LOOK_SIDE = 1600;
-let lookFor = null; /* the request the file box was opened for (askLook) */
-const lookIn = new Map(); /* item id -> the number of the request that last changed its photo (one landed, or it was removed): one asked for before it is left out */
-const askLook = id => ({ id, n: ++importNo, stamp: pickStamp() });
-async function addLookPhoto(ask, file) { /* ask: made when the file box was opened, so a project or take opened meanwhile gets nothing */
+const lookNow = id => { const o = getObj(id); return (o && o.real && o.real.photo) || null; };
+const askLook = id => ({ id, n: ++importNo, stamp: pickStamp(), was: lookNow(id) });
+async function addLookPhoto(file, ask) { /* ask: made when the file box was opened, so a project or take opened meanwhile gets nothing */
+  if (!ask) return false;
   if (file.type && !/^image\//.test(file.type)) { toast(NOT_IMAGE, 4500, 'bad'); return false; }
   if (tooBig(file, 'photo')) return false;
   let c = null;
@@ -10767,13 +10786,13 @@ async function addLookPhoto(ask, file) { /* ask: made when the file box was open
     const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0);
   } catch (e) { toast(e.friendly || 'Could not read that photo. Try a JPG or PNG.', 4500, 'bad'); return false; }
   const o = getObj(ask.id);
-  if (!o || ask.stamp !== pickStamp() || lookIn.get(ask.id) > ask.n) return false;
+  if (!o || ask.stamp !== pickStamp()) return false;
   if (!importFits(ask, file)) return false; /* an export, or Compare takes with another take's scene on screen */
-  lookIn.set(ask.id, ask.n);
+  if (!photoStands(ask, ask.id, lookNow(ask.id), file)) return false;
   const url = c.toDataURL('image/jpeg', 0.9), b64 = url.slice(url.indexOf(',') + 1);
   let aid = Object.keys(assets).find(k => assets[k] && assets[k].kind === 'image' && assets[k].b64 === b64); /* the same photo on two items is one file, and one number */
   if (!aid) { aid = uid(); assets[aid] = { kind: 'image', name: file.name, b64, mime: 'image/jpeg' }; }
-  setReal(o, { photo: aid }, true);
+  photoLanded(ask, ask.id, aid); setReal(o, { photo: aid }, true);
   return true;
 }
 /* one part of an item's real look ('' or null takes it away) */
@@ -10784,7 +10803,7 @@ function setReal(o, part, commit) {
 }
 const LOOK_HINT = o => o.type === 'person' ? 'Tired detective, 50s, grey wool coat' : isBike(o) ? 'Old delivery bike, rusty, front basket' : isVehicle(o) ? 'Old taxi, dented door, dirty windows' : animalKind(o) ? { cat: 'Ginger tabby, white paws, red collar', dog: 'Old golden retriever, muddy paws', horse: 'Black stallion, long mane, worn saddle' }[animalKind(o)] : treeKind(o) ? 'Old olive tree, twisted trunk' : 'Dark oak, worn edges';
 function lookSection(o) {
-  const url = lookPhoto(o) && assetURL(o.real.photo), pick = () => { const ask = lookFor = askLook(o.id); pickImport('#fLook', f => addLookPhoto(ask, f), PLATE_FILTER); };
+  const url = lookPhoto(o) && assetURL(o.real.photo), pick = () => pickImport('#fLook', addLookPhoto, PLATE_FILTER, askLook(o.id));
   const box = h('textarea', { class: 'lookbox', maxlength: REAL_MAX, spellcheck: 'false', placeholder: LOOK_HINT(o), 'aria-label': 'What ' + o.name + ' really looks like' });
   box.value = (o.real && o.real.text) || '';
   box.addEventListener('input', () => { const x = getObj(o.id); if (x) { setReal(x, { text: box.value }, false); typed(); } });
@@ -10800,15 +10819,13 @@ function lookSection(o) {
   }
   const photo = h('div', { class: 'lookpic' + (url ? ' has' : '') },
     h('button', { class: 'lookbtn', 'aria-label': url ? 'Choose another photo' : 'Add photo', onclick: pick }, url ? h('img', { src: url, alt: 'Photo for ' + o.name }) : h('span', { html: svgI('image') }), url ? null : 'Add photo'),
-    url ? h('button', { class: 'lookx', title: 'Remove the photo', 'aria-label': 'Remove the photo', onclick: () => { const x = getObj(o.id); lookIn.set(o.id, ++importNo); if (x) setReal(x, { photo: null }, true); } }, '\u00d7') : null);
+    url ? h('button', { class: 'lookx', title: 'Remove the photo', 'aria-label': 'Remove the photo', onclick: () => { const x = getObj(o.id); if (x) setReal(x, { photo: null }, true); } }, '\u00d7') : null);
   const s = sec('Real look', h('div', { class: 'lookrow' }, photo, box), doesBox ? h('div', { class: 'row', style: 'margin-top:8px' }, h('label', null, 'What it does'), doesBox) : null,
     hasLook(o) && shotLooks().unclear.has(o.id) ? h('p', { class: 'note keep' }, o.type === 'person' ? 'Someone else in this shot looks the same. Give one of them another top colour, so the AI model can tell them apart.' : 'Something else in this shot looks the same. ' + (hasOneColour(o) ? 'Give one of them another colour, so the AI model can tell them apart.' : 'The AI model may mix them up.')) : null,
     h('p', { class: 'note keep' }, (url ? 'The words go' : 'Goes') + ' into the prompt of every shot that shows ' + (o.type === 'person' ? 'them' : 'it') + '.' + (url ? ' Export lists the photo to upload with it.' : '') + (doesBox && o.type !== 'person' && !isVehicle(o) ? ' ShotRef moves it in one piece, so say here what its legs or wings do.' : '')));
   if (hasLook(o) || (o.real && o.real.does)) s.dataset.inuse = '1'; else if (STILL_TYPES.includes(o.type)) s.dataset.fold = '1';
   return s;
 }
-const plateIn = new Map(); /* shotKey -> { n, id }: the last location photo that landed in that shot. One asked for before it (importAt) is left out; it may be
-   replaced by one asked for after it, also when that one was chosen before it landed */
 const plateNow = () => (state.plate && state.plate.asset) || null;
 async function importPlate(file, at = importAt()) {
   if (file.type && !/^image\//.test(file.type)) { toast('Please pick an image file (JPG, PNG or WebP)', null, 'bad'); return; }
@@ -10817,11 +10834,10 @@ async function importPlate(file, at = importAt()) {
   let c;
   try { c = await decodeToCanvas(file, 2560); }
   catch (e) { toast(e.friendly || 'Could not read that image. Try a JPG or PNG.', 4500, 'bad'); return; }
-  const last = plateIn.get(at.shot); if ((last && last.n > at.n) || !importFits(at, file, true)) return;
-  if (plateNow() !== at.was && !(last && plateNow() === last.id)) { toast('"' + file.name + '" wasn\'t added: the location photo was removed or replaced while it loaded.', 5000, 'bad'); return; }
+  if (!importFits(at, file, true) || !photoStands(at, at.shot, plateNow(), file)) return;
   const dataURL = c.toDataURL('image/jpeg', 0.9), b64 = dataURL.slice(dataURL.indexOf(',') + 1);
   const ia = c.width / c.height;
-  const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) }; plateIn.set(at.shot, { n: at.n, id });
+  const id = uid(); assets[id] = { kind: 'plate', name: file.name, b64, mime: 'image/jpeg', aspect: r4(ia) }; photoLanded(at, at.shot, id);
   const prev = state.plate || {};
   state.plate = { asset: id, overlay: prev.overlay ?? 0, export: prev.export ?? true, ground: prev.ground || 'shadow', parallax: prev.asset ? !!prev.parallax : expOn(), ...(prev.build === false ? { build: false } : {}) }; /* a new place: the backdrop finds its own distance; a first photo moves like a set */
   if (state.plate.parallax) state.plate.from = at.pin; /* taken from the view it was chosen in (playback may have moved on while it was read) */
@@ -13635,7 +13651,8 @@ let cfCb = null;
 let cfAltCb = null;
 /* desktop: before replacing the project, offer to save unsaved changes (Save / Don't save / Cancel). ready (optional): awaited once the answer is
    in, false: nothing to open after all. Like closeSave, Save goes on only when nothing is unsaved afterwards: an edit that landed during it asks
-   again, and so does one made after "Don't save" while ready still runs (dirtyRev: whatever marks the project unsaved, its notes too). Only the
+   again, and so does one made after "Don't save" while ready still runs (dirtyRev: whatever marks the project unsaved, its notes too). For both,
+   what is on screen but no undo step yet (a slider still held, an assistant's edit waiting for a look) becomes one first (stepNow). Only the
    newest goes on (openSeq; another file can come from Windows meanwhile). Nothing is awaited between the last look and go() */
 let openAsked = 0, openSeq = 0;
 /* the one place that hands out the numbers, called the moment the person asks (the click, the drop, the file picked), before anything is read.
@@ -13644,18 +13661,23 @@ let openAsked = 0, openSeq = 0;
    Windows, File > Open): it says so before it reads the file ({ asked }), and the text comes with the same mark */
 const askOpen = () => ++openAsked, openAsks = new Map();
 const openNo = f => { const n = f.n || openAsks.get(f.asked) || askOpen(); openAsks.delete(f.asked); return n; };
+/* everything on screen as an undo step now. An item being placed, a path or a recording is cancelled and an answer under way ends, as it does when another project opens */
+function stepNow() { if (exporting) return; endModes(); aiInterrupt(); stampStepTime(); pushHistory(); }
 function guardUnsaved(go, ready = async () => true, n = askOpen()) { /* go(n) */
   const nm = platform.currentName(), doc = platform.getDoc(); openSeq = n;
   const next = async kept => {
+    if (n !== openSeq) return;
+    if (!kept) stepNow(); /* (before Save it is done already) */
     const rev = platform.dirtyRev();
-    if (n !== openSeq || !(await ready()) || n !== openSeq) return;
-    if (platform.isDirty() && (kept || platform.getDoc() !== doc || platform.dirtyRev() !== rev)) { guardUnsaved(go, ready, n); return; }
-    if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+    if (!(await ready()) || n !== openSeq) return;
+    if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; } /* (it owns the scene: nothing may become a step now) */
+    const midway = !!(placing || pathMode || rec); if (!midway) stepNow(); /* (begun since the answer, which ended any before it: asked about, not cancelled) */
+    if (midway || platform.isDirty() && (kept || platform.getDoc() !== doc || platform.dirtyRev() !== rev)) { guardUnsaved(go, ready, n); return; }
     if (!kept) forgetRecentEdits().catch(e => console.error('ShotRef: could not update the recent list', e)); /* it takes note of the project being left at once; its writing may take a while */
     go(n);
   };
   confirmBox('Save changes first?', (nm ? '"' + nm + '" has' : 'This project has') + ' changes that are not saved. Opening something else replaces it.',
-    async () => { const r = await saveProject(false); if (r.ok) await next(true); }, 'Save', { label: "Don't save", cb: () => next(false) });
+    async () => { stepNow(); const r = await saveProject(false); if (r.ok) await next(true); }, 'Save', { label: "Don't save", cb: () => next(false) });
 }
 /* alt = { label, cb } adds a middle button (used for "Don't save") */
 function confirmBox(title, text, cb, okLabel = 'OK', alt = null, noCancel = false) { /* noCancel: only the two choices (Esc still closes it, which changes nothing) */
@@ -17218,10 +17240,7 @@ function wire() {
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };
   $('#recNew').onclick = () => { closeModal($('#mRecent')); openStarters(); };
   $('#fOpen').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openPickedFile(f); };
-  $('#fModel').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importModel(f); };
-  $('#fImage').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importImage(f); };
-  $('#fLook').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f && lookFor) addLookPhoto(lookFor, f); };
-  $('#fPlate').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPlate(f); };
+  wireBox('#fModel', importModel); wireBox('#fImage', importImage); wireBox('#fLook', addLookPhoto); wireBox('#fPlate', importPlate);
   $('#cbPlate').onclick = () => { if (plateAsset()) showPhotoSettings(); else pickImport('#fPlate', importPlate, PLATE_FILTER); };
   // drag & drop
   const drop = $('#drop');
