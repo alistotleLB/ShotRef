@@ -26704,6 +26704,87 @@ check('audit A4: an edit made while a save runs, and another project opened befo
   await dirtyEdit(p); await p.evaluate(async () => { const S = window.__shotref, P = FileSystemFileHandle.prototype, o = P.createWritable; P.createWritable = async function () { await new Promise(r => setTimeout(r, 1200)); return o.call(this); }; const sv = S.saveProject(false); await new Promise(r => setTimeout(r, 200)); S.addObject('box'); S.changed(true); S.loadStarter('cafe'); await sv; }); await settle(p, 1200);
   const r = (await rowsOf(p))[id]; ok(await fsCount(p, 'Slow.shotref') === n + 1 && rowCount(r) === n + 2 && r.dirty === true, 'the entry holds ' + rowCount(r) + ' of ' + (n + 2) + ' items, dirty ' + r.dirty); noErrors(p);
 });
+/* ---- corrections after the third review ---- */
+const twoTabs = async (open, fixtures) => { const a = await open(); await settle(a, 300); await dirtyEdit(a); const P = await setPhoto(a, fixtures); await settle(a, 1200); const b = await open(); await settle(b, 900); return { a, b, P }; };
+const asksToLeave = q => q.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+check('audit A7: another tab\'s autosave removed this tab\'s photo: leaving asks, also after a download, and an edit and an immediate reload bring the photo back', async ({ open, fixtures, downloads }) => {
+  const { a, b, P } = await twoTabs(open, fixtures); ok(!(await asksToLeave(a)), 'set-up: it asks while everything is stored'); await loadEmptyStarter(b); await settle(b, 1200); ok(!(await idbKeys(b)).includes(P), 'set-up: the photo is still stored');
+  ok(await asksToLeave(a), 'leaving does not ask'); await a.evaluate(() => window.__shotref.saveProject(false)); await downloads(a).wait('.shotref'); await settle(a, 1200); ok((await idbKeys(a)).includes(P) && !(await asksToLeave(a)), 'after the download, stored again: it asks');
+  await dirtyEdit(b); await settle(b, 1200); ok(!(await idbKeys(b)).includes(P), 'set-up: the photo is still stored, 2'); ok(await asksToLeave(a), 'the download is the only copy, and leaving does not ask');
+  const n = await nObj(a); await dirtyEdit(a); await leaveNow(a, true); const r = await missingNow(a); ok(r.n === n + 1 && r.ids.includes(P) && !r.gone.length, 'after the reload: ' + JSON.stringify(r)); noPageErrors(a); noPageErrors(b);
+}, { timeout: 60000 });
+check('audit A7: a photo refused at the start because its bytes are another one\'s stays refused after the next autosaves', async ({ open, fixtures }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); const P = await setPhoto(p, fixtures); await settle(p, 1200); await failPuts(p, (s, k, v) => s === 'assets' && v && v.b64); await otherBytes(p, P, 5.2e6); await dirtyEdit(p); await settle(p, 1200); ok(await p.evaluate(() => window.__shotref.autosaveKept()) === 'partial', 'set-up');
+  p.on('dialog', d => d.accept().catch(() => {}));
+  for (const when of ['first', 'second', 'third']) { await reloaded(p); ok(await photoSize(p, P) === 0, 'the ' + when + ' start took the wrong photo: ' + await photoSize(p, P)); await dirtyEdit(p); await settle(p, 1200); } noPageErrors(p);
+}, { timeout: 60000 });
+check('audit A7: two tabs with the same model under other licences, or with one letter changed in a big one: each autosave keeps its own', async ({ open, fixtures }) => {
+  const { a, b, P } = await twoTabs(open, fixtures), licence = q => q.evaluate(P => ((window.__shotref.assets[P] || {}).source || {}).licence, P), own = (q, l) => q.evaluate(([P, l]) => { const S = window.__shotref; S.assets[P] = { ...S.assets[P], source: { site: 'sketchfab', licence: l, credit: 'مصمم 🎨 é' } }; }, [P, l]);
+  await own(a, 'CC BY-ND'); await dirtyEdit(a); await settle(a, 1200); await own(b, 'CC BY'); await dirtyEdit(b); await settle(b, 1200); const c = await open(); await settle(c, 900); ok(await licence(c) === 'CC BY', 'tab b came back with ' + await licence(c));
+  await dirtyEdit(a); await settle(a, 1200); await reloaded(c); ok(await licence(c) === 'CC BY-ND', 'tab a came back with ' + await licence(c));
+  const letter = q => q.evaluate(P => window.__shotref.assets[P].b64[2400001], P); await otherBytes(a, P, 3.2e6); await dirtyEdit(a); await settle(a, 1500); await reloaded(c); ok(await letter(c) === 'A', 'set-up: ' + await letter(c));
+  await c.evaluate(P => { const S = window.__shotref, x = S.assets[P]; S.assets[P] = { ...x, b64: x.b64.slice(0, 2400001) + 'B' + x.b64.slice(2400002) }; }, P); await dirtyEdit(c); await settle(c, 1500); await reloaded(c); ok(await letter(c) === 'B', 'the changed model is the old one again'); for (const q of [a, b, c]) noPageErrors(q);
+}, { timeout: 90000 });
+check('audit A7: a big model the closing page stored is read once at the next start, not twice', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); await settle(p, 1200); await p.addInitScript(() => { const g = IDBObjectStore.prototype.get; window.__gets = 0; IDBObjectStore.prototype.get = function (k) { if (k === 'big') window.__gets++; return g.apply(this, arguments); }; });
+  await p.evaluate(() => window.__shotref.idbHold(60000)); await bigModel(p); await leaveNow(p, false); const r = await missingNow(p), n = await p.evaluate(() => window.__gets); ok(r.ids.includes('big') && !r.gone.length && n === 1, 'read ' + n + ' times: ' + JSON.stringify(r)); noPageErrors(p);
+}, { timeout: 60000 });
+/* the entries as file:items, * for unsaved changes */
+const cards = async p => Object.values(await rowsOf(p)).map(r => (r.file ? r.file.name : '-') + ':' + rowCount(r) + (r.dirty === false ? '' : '*')).sort().join();
+const saveTo = async (p, f, as) => { await p.evaluate(f => { window.__fs.next = f; }, f); ok((await fsSave(p, as)).ok, 'save ' + f); };
+const openDisk = async (p, f) => { await p.evaluate(x => { window.__fs.next = x; }, f); await fileCmd(p, 'open'); await settle(p, 200); await p.click('#recFile'); await settle(p, 900); if (await p.isVisible('#mConfirm')) await p.click('#cfOk'); await settle(p, 1900); };
+check('audit A4: Save as while the first file\'s Recent write still waits gives two entries (web files and desktop)', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await renameProject(p, 'Café'); await dirtyEdit(p); const n = await nObj(p); await p.evaluate(() => window.__shotref.idbHold(1500)); await saveTo(p, 'A é.shotref'); await dirtyEdit(p); await saveTo(p, 'B.shotref', true); await settle(p, 3000);
+  ok(await cards(p) === `A é.shotref:${n},B.shotref:${n + 1}`, 'web: ' + await cards(p)); noErrors(p);
+  const d = await desktopPage(freshContext); await settle(d, 1800); await renameProject(d, 'مشهد'); await dirtyEdit(d); const m = await nObj(d); await d.evaluate(async () => { const S = window.__shotref, s = window.shotrefDesktop, was = s.saveProject; S.idbHold(1500); s.saveProject = (t, o) => was(t, { ...o, name: 'A.shotref' }); await S.saveProject(true); S.addObject('box'); S.changed(true); s.saveProject = (t, o) => was(t, { ...o, name: 'B.shotref' }); await S.saveProject(true); }); await settle(d, 3000);
+  ok(await cards(d) === `A.shotref:${m},B.shotref:${m + 1}`, 'desktop: ' + await cards(d)); noErrors(d);
+}, { timeout: 60000 });
+const slowSearch = p => p.evaluate(() => { const P = FileSystemFileHandle.prototype; P.isSameEntry = () => new Promise(() => { }); });
+check('audit A4: a reload before a saved or copied file\'s entry is found never makes it write over the first file\'s', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); p.on('dialog', d => d.accept().catch(() => {})); await renameProject(p, 'Pier'); await dirtyEdit(p); const n = await nObj(p); await saveTo(p, 'A.shotref'); await settle(p, 900); await dirtyEdit(p); await slowSearch(p); await saveTo(p, 'B.shotref', true); await settle(p, 1000); await reloaded(p); await settle(p, 500);
+  await dirtyEdit(p); ok(await recentNow(p), 'not written'); ok(await cards(p) === `A.shotref:${n},B.shotref:${n + 2}*`, 'Save as: ' + await cards(p)); await saveTo(p, 'B.shotref'); await settle(p, 900);
+  await p.evaluate(async () => { await window.__fs.write('نسخة 🎬.shotref', await window.__fs.read('A.shotref')); }); await slowSearch(p); await openDisk(p, 'نسخة 🎬.shotref'); await reloaded(p); await settle(p, 500); await dirtyEdit(p); ok(await recentNow(p), 'not written, 2');
+  ok(await cards(p) === `A.shotref:${n},B.shotref:${n + 2},نسخة 🎬.shotref:${n + 1}*`, 'a copied file: ' + await cards(p)); noErrors(p);
+}, { timeout: 60000 });
+check('audit A4: a file opened from disk never writes over unsaved work another tab has in Recent, however late that tab answers, and opening it day after day adds no entries', async ({ freshContext }) => {
+  const { p: a, fc } = await fsPage(freshContext); await dirtyEdit(a); await saveTo(a, 'Shared.shotref'); const n = await nObj(a); await dirtyEdit(a); await recentNow(a); await slowToAnswer(a, 1e8);
+  const b = await fc.open(); await settle(b, 900); await loadEmptyStarter(b); await settle(b, 900); await openDisk(b, 'Shared.shotref'); await dirtyEdit(b); await dirtyEdit(b); await recentNow(b); const got = (await cards(b)).split(',').filter(x => x[0] !== '-').join(); ok(got === `Shared.shotref:${n + 1}*,Shared.shotref:${n + 2}*`, 'the entries: ' + got); noErrors(a); noErrors(b); await a.close(); await b.close();
+  const { p, fc: f2 } = await fsPage(freshContext); await dirtyEdit(p); await saveTo(p, 'Daily.shotref'); await settle(p, 900); let k = await nObj(p); await p.close();
+  for (let day = 0; day < 3; day++) { const q = await f2.open(); await settle(q, 900); await openDisk(q, 'Daily.shotref'); await openDisk(q, 'Daily.shotref'); await dirtyEdit(q); await recentNow(q); await saveTo(q, 'Daily.shotref'); await settle(q, 900); k++; ok(await cards(q) === 'Daily.shotref:' + k, 'day ' + day + ': ' + await cards(q)); noErrors(q); await q.close(); }
+}, { timeout: 120000 });
+check('audit A4: a slow first Save that ends after something else was opened gives its entry the file, saved or with the edits made since', async ({ freshContext }) => {
+  for (const more of [0, 1]) {
+    const { p } = await fsPage(freshContext); await renameProject(p, 'Première'); await dirtyEdit(p); const n = await nObj(p);
+    await p.evaluate(async more => { const S = window.__shotref, F = window.__fs; F.next = 'First.shotref'; F.wait = new Promise(r => { F.go = r; }); window.__sv = S.saveProject(false); await new Promise(r => setTimeout(r, 100)); if (more) { S.addObject('box'); S.changed(true); } S.loadStarter('cafe'); }, more); await settle(p, 900); ok(await cards(p) === `-:${n + more}*`, 'set-up: ' + await cards(p));
+    await p.evaluate(async () => { window.__fs.go(); await window.__sv; }); await settle(p, 900); const r = Object.values(await rowsOf(p)).find(r => r.file && r.file.name === 'First.shotref'); ok(r && rowCount(r) === n + more && r.dirty === !!more && !(await cards(p)).includes(`-:${n + more}`), 'the entries: ' + await cards(p));
+    await p.evaluate(() => { window.__fs.wait = null; }); await openCard(p, r.id); ok((await fsInfo(p)).name === 'First.shotref' && await nObj(p) === n + more, 'the card opens ' + JSON.stringify(await fsInfo(p))); noErrors(p);
+  }
+}, { timeout: 60000 });
+check('audit A4: two Recent writes at once after another tab took the entry make one new entry, with the newest work', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); ok(await recentNow(p), 'set-up'); const id = await p.evaluate(() => window.__shotref.recentId()), n = await nObj(p);
+  await p.evaluate(id => new Promise(r => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const t = q.result.transaction('projects', 'readwrite'), s = t.objectStore('projects'), g = s.get(id); g.onsuccess = () => s.put({ ...g.result, updated: g.result.updated + 5, name: 'Other tab' }); t.oncomplete = () => { q.result.close(); r(); }; }; }), id);
+  await p.evaluate(async () => { const S = window.__shotref, add = () => { S.addObject('box'); S.changed(true); return S.saveRecentNow(); }; await Promise.all([add(), add(), add()]); }); const r = await rowsOf(p), more = Object.entries(r).filter(([k]) => k !== id).map(([, v]) => rowCount(v));
+  ok(r[id].name === 'Other tab' && more.join() === String(n + 3), 'new entries: ' + more + ', want ' + (n + 3)); noErrors(p);
+});
+check('audit A4: on the desktop a moved copy listed by ShotRef 1.19 keeps its entry; another project\'s lost file does not lend its own', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await settle(p, 1800); const st = await stateOf(p), text = id => JSON.stringify({ app: 'ShotRef', version: 2, state: { ...st, meta: { id, name: id } }, assets: {} }), names = async () => Object.values(await rowsOf(p)).filter(r => r.file).map(r => r.id + '=' + r.file.name).sort().join();
+  const openIt = (f, t) => p.evaluate(([f, t]) => { const d = window.__dsk, F = d.files = d.files || {}, D = 'C:/shots/'; F[D + f] = t; d.openCb({ name: f, path: D + f, text: t, mtime: 1 }); }, [f, t]).then(() => settle(p, 2300)); await openIt('Orig.shotref', text('orig'));
+  await p.evaluate(rows => new Promise(r => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const t = q.result.transaction('projects', 'readwrite'), s = t.objectStore('projects'); s.clear(); for (const [id, f, data] of rows) s.put({ id, name: f, updated: Date.now(), thumb: '', data, file: { name: f, path: 'C:/shots/' + f, mtime: 1 }, dirty: false }); t.oncomplete = () => { q.result.close(); r(); }; }; }), [['orig', 'Orig.shotref', text('orig')], ['old1', 'Else.shotref', text('else')], ['old2', 'Copy.shotref', text('orig')]]);
+  await fileCmd(p, 'recent'); await settle(p, 400); await p.keyboard.press('Escape'); await openIt('Moved é.shotref', text('orig')); ok(await names() === 'old1=Else.shotref,old2=Moved é.shotref,orig=Orig.shotref', 'moved: ' + await names()); noErrors(p);
+});
+check('audit A4: one saved file open in two tabs that never answer each other: whichever is written first, both tabs\' work is in Recent', async ({ freshContext }) => {
+  for (const first of ['a', 'b']) {
+    const { p: a, fc } = await fsPage(freshContext); await dirtyEdit(a); await saveTo(a, 'Both é.shotref'); const n = await nObj(a); await settle(a, 900); await slowToAnswer(a, 1e8);
+    const b = await fc.open(); await settle(b, 900); await slowToAnswer(b, 1e8); await loadEmptyStarter(b); await settle(b, 900); await openDisk(b, 'Both é.shotref'); await dirtyEdit(a); for (let i = 0; i < 2; i++) await dirtyEdit(b);
+    const turns = first === 'a' ? [a, b] : [b, a]; for (const q of [...turns, ...turns]) await recentNow(q); const got = (await cards(a)).split(',').filter(x => x[0] !== '-').join(); ok(got === `Both é.shotref:${n + 1}*,Both é.shotref:${n + 2}*`, first + ' first: ' + got);
+    /* thrown away unsaved work stays in the list, and the file opened again and again adds one entry at most */
+    await a.close(); await b.close(); for (let day = 0; day < 2; day++) { const q = await fc.open(); await settle(q, 900); await loadEmptyStarter(q); await settle(q, 600); await openDisk(q, 'Both é.shotref'); const all = (await cards(q)).split(',').filter(x => x[0] !== '-').join(); ok(all === `Both é.shotref:${n},Both é.shotref:${n + 1}*,Both é.shotref:${n + 2}*`, 'opened again: ' + all); noErrors(q); await q.close(); }
+  }
+}, { timeout: 120000 });
+check('audit A4: a search in the Recent list that fails gives the project an entry of its own, and the writes after it go on', async ({ freshContext }) => {
+  const { p } = await fsPage(freshContext); await dirtyEdit(p); await saveTo(p, 'A.shotref'); await settle(p, 900); const n = await nObj(p); await dirtyEdit(p);
+  await p.evaluate(() => { const o = IDBKeyRange.bound; IDBKeyRange.bound = () => { IDBKeyRange.bound = o; throw new Error('test: no search'); }; }); await saveTo(p, 'B.shotref', true); await settle(p, 900); await dirtyEdit(p); ok(await recentNow(p), 'not written'); ok(await cards(p) === `A.shotref:${n},B.shotref:${n + 2}*`, 'the entries: ' + await cards(p));
+});
 /* end of audit: recent */
 /* ======================= audit of 27 Dec 2026: export ======================= */
 /* a project with a textured model, an image card and a location photo; a gate holds every picture it decodes until __openGate() */
