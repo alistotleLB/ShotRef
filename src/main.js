@@ -142,7 +142,6 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * placeRest, placeSetName          the rest of a set being placed and its name: placeSet, commitPlacing, cancelPlacing
  * recentDoc, recentTimer           which Recent projects entry the open project writes (replaceProject, undo and redo across an Open), recent-list save timer: markRecentDirty / recentTick
  * recentFull                     the recent list had no room at its last write: writeRecentNow
- * recentForgot                   "Don't save" count (a waiting recent write then writes nothing): forgetRecentEdits, saveRecentNow
  * focusPick, lastWorkView        picking focus in the view: start/finishFocusPick; last non-camera view: setView
  * paintHi, paintPick, paintOpen   an imported model's part colours: the part lit orange (setPaintHi), the model a click picks a part on
  *                                (startPaintPick / endPaintPick, select ends it), the part just picked whose colour the panel opens
@@ -1020,8 +1019,8 @@ function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing()
 /* a step into another project ends an answer under way first, like opening one: what it built so far becomes a step of the project it was
    built in (so this undo then takes that back, and the next one crosses) */
 const crossing = to => { if (to >= 0 && to < hist.length && histDoc[to] !== histDoc[hi]) aiInterrupt(); };
-function undo() { if (pathMode && pathMode.cam && (pathMode.pts.length || view === 'camera') && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
-function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
+function undo() { if (pathMode && pathMode.cam && (pathMode.pts.length || view === 'camera') && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
    the scene under '#autosave', each file under its asset id). Older builds kept the scene in localStorage 'shotref.autosave', which
@@ -1164,7 +1163,7 @@ const LINK_KEY = '#autosave.file', ROW_LINK = '#file.'; /* ROW_LINK + a recent p
 const linkIds = new WeakMap();
 const linkId = handle => { if (!linkIds.has(handle)) linkIds.set(handle, uid()); return linkIds.get(handle); };
 const linkRec = handle => (handle ? { id: linkId(handle), handle } : null);
-const putLink = (st, key, rec) => { try { if (rec) st.put(rec, key).onerror = e => { e.preventDefault(); e.stopPropagation(); /* the rest is written all the same */ console.error('ShotRef: this browser can\'t remember the file', e.target.error && e.target.error.name); st.delete(key); }; else st.delete(key); } catch (e) { console.error('ShotRef: this browser can\'t remember the file', e && e.name); try { st.delete(key); } catch (e2) { } } };
+const putLink = (st, key, rec) => { try { if (rec) st.put(rec, key).onerror = e => { e.preventDefault(); e.stopPropagation(); /* the rest is written all the same */ console.error('ShotRef: this browser can\'t remember the file', e.target.error && e.target.error.name); try { st.delete(key); } catch (e2) { } }; else st.delete(key); } catch (e) { console.error('ShotRef: this browser can\'t remember the file', e && e.name); try { st.delete(key); } catch (e2) { } } };
 /* the handle kept under key, if it is the one called id; null otherwise */
 const readLink = (key, id) => (platform.kind !== 'web' || !id ? Promise.resolve(null) : idbTx('readonly', st => st.get(key)).then(r => {
   const v = r && r.result; if (!v || v.id !== id || !v.handle || typeof v.handle.getFile !== 'function') return null;
@@ -1174,16 +1173,18 @@ let scenePending = null, sceneQueued = false;
 /* seq numbers of autosaves: the newest built, the newest IndexedDB has confirmed, and the one a closing page left in localStorage */
 let sceneSeq = 0, sceneDone = 0, sceneInLs = 0;
 let sceneWaits = 0; /* when the first autosave IndexedDB has not confirmed yet was made */
-/* the photos and models known to be stored with the autosave; the ones the project uses that are not (leaveUnsafe, a closing page). During
-   practice it is about the real scene set aside */
-let filesKept = new Set();
-const filesToKeep = () => { const s = practicing || { state, assets }; return [...usedAssetIds(s.state)].filter(id => s.assets[id] && !filesKept.has(id)); };
+/* the photos and models known to be stored with the autosave (id -> its bytes: an older autosave may bring other ones under the same id); the
+   ones the project uses that are not (leaveUnsafe, a closing page). During practice it is about the real scene set aside */
+let filesKept = new Map();
+const keptOnly = ids => { filesKept = new Map([...filesKept].filter(([id]) => ids.includes(id))); };
+const filesToKeep = () => { const s = practicing || { state, assets }; return [...usedAssetIds(s.state)].filter(id => s.assets[id] && filesKept.get(id) !== s.assets[id].b64); };
 /* a closing page: no callback of ours may run any more, so the scene and its missing files are all asked for at once, and committed */
-function idbLastWrite(text, files) {
+function idbLastWrite(text, files, link) {
   try {
     const tx = idb.db.transaction('assets', 'readwrite'), st = tx.objectStore('assets');
     st.put({ text, saved: Date.now() }, SCENE_KEY); for (const id of files) st.put(assets[id], id);
     if (tx.commit) tx.commit();
+    if (platform.kind === 'web') { const t = idb.db.transaction('assets', 'readwrite'); putLink(t.objectStore('assets'), LINK_KEY, link); if (t.commit) t.commit(); } /* the file the scene names, on its own: one that can't be stored must not cost the scene */
   } catch (e) { console.error('ShotRef: the last autosave could not be written', e); }
 }
 function idbWriteScene(text, ids, seq, link) {
@@ -1202,14 +1203,15 @@ function idbWriteScene(text, ids, seq, link) {
       k.onsuccess = () => {
         try {
           const have = new Set(k.result.map(String));
-          for (const id of job.ids) if ((!have.has(id) || (!filesKept.has(id) && !idb.keep.has(id))) && job.src[id]) st.put(job.src[id], id); /* (filesKept: one stored under this id by a project left since is not this one) */
+          for (const id of job.ids) if (job.src[id] && (!have.has(id) || filesKept.get(id) !== job.src[id].b64)) st.put(job.src[id], id); /* (filesKept: one stored under this id by a project left since, or by an older autosave, is not this one) */
+          keptOnly(job.ids); /* the others are being deleted: an undo may want one back before that is done */
           if (!idb.noPrune) for (const id of have) if (isFileKey(id) && !job.ids.includes(id) && !idb.keep.has(id)) st.delete(id);
         } catch (e) { idb.lastErr = e; console.error('ShotRef: could not autosave photos and models', e); try { k.transaction.abort(); } catch (e2) { } }
       };
       return true;
     }).then(async ok => {
       if (ok) { /* a copy left in localStorage is now older (unless a closing page wrote a newer one) */
-        sceneDone = Math.max(sceneDone, job.seq); filesKept = new Set(job.ids);
+        sceneDone = Math.max(sceneDone, job.seq); filesKept = new Map(job.ids.map(id => [id, (job.src[id] || {}).b64]));
         if (job.seq >= sceneInLs) { sceneInLs = 0; try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { } }
         keptAs('ok'); return;
       }
@@ -1271,11 +1273,11 @@ function writeAutosave(final = false) {
       const files = filesToKeep(), whole = autosaveKept !== 'partial' && autosaveKept !== 'failed' && Date.now() - sceneWaits < 30000;
       if (!files.length) toLs(text);
       else if (files.reduce((n, id) => n + (assets[id].b64 || '').length, text.length) > 5e6 || !toLs(JSON.stringify({ ...rec, assets: Object.fromEntries(files.map(id => [id, assets[id]])) }))) toLs(whole ? JSON.stringify({ ...rec, waiting: files }) : text);
-      idbLastWrite(text, files);
+      idbLastWrite(text, files, link);
     }
     idbWriteScene(text, ids, seq, link); return;
   }
-  const put = a => { rec.assets = a; localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(rec)); filesKept = new Set(Object.keys(a)); };
+  const put = a => { rec.assets = a; localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(rec)); filesKept = new Map(Object.entries(a).map(([id, x]) => [id, x.b64])); };
   /* don't retry a big inline write that already failed for these same files */
   const key = ids.join();
   if (ids.length && key !== inlineTooBig) {
@@ -1301,11 +1303,11 @@ function flushAutosave(final = false) {
 }
 /* Autosave turned off: the stored scene and its files are forgotten, so nothing comes back at the next start (Recent projects keep their own copies) */
 function clearAutosave() {
-  clearTimeout(saveTimer); saveTimer = null; scenePending = null; autosaveKept = null; filesKept = new Set(); sceneInLs = 0; sceneDone = sceneSeq;
+  clearTimeout(saveTimer); saveTimer = null; scenePending = null; autosaveKept = null; keptOnly([]); sceneInLs = 0; sceneDone = sceneSeq;
   try { localStorage.removeItem(AUTOSAVE_KEY); } catch (e) { }
   if (autosaveOff || idb.ok === false) return;
   idb.queue = idb.queue.then(() => idbTx('readwrite', st => {
-    st.delete(SCENE_KEY); st.delete(LINK_KEY);
+    st.delete(SCENE_KEY); st.delete(LINK_KEY); keptOnly([]); /* (again: a write already under way may have ended since) */
     if (idb.noPrune) return true;
     const k = st.getAllKeys();
     k.onsuccess = () => { for (const id of k.result) if (isFileKey(id) && !idb.keep.has(String(id))) st.delete(id); };
@@ -1343,7 +1345,10 @@ function onTabMessage(e) {
   if (!m || m.from === TAB_ID) return;
   if (m.kind === 'hello' || (m.kind === 'row' && m.row === recentId())) tabSay('here', m.from); /* row: that tab opened an entry of the list; it may be this tab's */
   else if (m.kind === 'row') return;
-  else if (m.kind === 'here' && m.to === TAB_ID) { if (m.row === undefined || m.row === recentId()) { recentDoc.row = uid(); recentDoc.find = null; } } /* (undefined: a tab still on an older ShotRef) */
+  else if (m.kind === 'here' && m.to === TAB_ID) { /* (row undefined: a tab still on an older ShotRef) */
+    const asked = asking.get(m.row), d = asked || recentDoc;
+    if (asked || m.row === undefined || m.row === recentId()) { d.row = uid(); d.find = null; asking.delete(m.row); if (asked === recentDoc) autosave(); } /* (the autosave names the entry) */
+  }
   else return;
   if (!tabWarned) { tabWarned = true; toast('ShotRef is open in another tab. Changes here may overwrite it.', 6000, 'bad'); }
 }
@@ -9989,8 +9994,8 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   const stillBack = tourStill; /* a quick tour had switched this project to Video: if the swap fails, Still goes back */
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
   if (practicing) endPracticeFirst(() => {}); /* every caller asks first; this keeps a missed one from mixing the two scenes */
+  endModes(); if (playing) setPlaying(false); /* Open, New, a starter or a dropped project while placing, drawing a path, recording or playing: first, or the next line writes nothing */
   recentFlush(); /* the project being left, if it has edits the list does not have */
-  endModes(); /* Open, New, a starter or a dropped project while placing, drawing a path or recording */
   snapHold = true;
   const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), doc: platform.getDoc(), hi, recent: recentDoc };
   try {
@@ -10311,10 +10316,10 @@ async function doSaveProject(saveAs) {
     const doc = bootLink; await Promise.race([bootFiles, sleep(3000)]);
     if (platform.getDoc() !== doc || discarding || !$('#mConfirm').classList.contains('hidden')) return { ok: false, canceled: true };
   }
-  const from = platform.currentPath() || platform.currentHandle();
+  const from = platform.currentPath() || platform.currentHandle(), who = recentDoc, id = recentId();
   let data; try { data = projectText(); } catch (e) { console.error('ShotRef: the project is too big to write', e); toast('This project is too big to save. Delete a model or a photo you don\u2019t need, then save again.', 7000, 'bad'); return { ok: false, error: 'too big' }; }
   const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName(), onWhy: (why, was) => toast(notSavedOver(why, was) + ' Choose where to save.', 10000) });
-  const to = platform.currentPath() || platform.currentHandle(); if (r.ok && from && to && from !== to && r.why !== 'gone') findRecentRow({ name: platform.currentName(), path: platform.currentPath(), handle: platform.currentHandle() }); /* another file now: the one before keeps its entry in the recent list */
+  const to = r.path || r.handle; if (r.ok && from && to && from !== to && r.why !== 'gone') findRecentRow(r, who, id); /* another file now: the one before keeps its entry in the recent list (who: an undo may have gone to another project meanwhile) */
   if (r.ok) { nameFromFile(); toast(r.why && r.name !== r.was ? 'Saved ' + r.name + '. ' + (r.why === 'gone' ? '' : r.was + ' was left as it is.') : savedWords(r, r.name || 'project'), r.why ? 6000 : null, 'ok'); sentDoc = r.sent ? platform.getDoc() : null; autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
   else if (r.canceled) toast(r.why ? 'Not saved. ' + notSavedOver(r.why, r.was) : 'Save cancelled', r.why ? 7000 : null);
   else toast(r.blocked ? SAVE_BLOCKED + ' Your changes are still here.' : "Couldn't save the project. Your changes are still here, so try again.", 5000, 'bad');
@@ -10388,12 +10393,13 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
 }
 /* a file or template that names a photo or model another project in memory has under the same id, but holds other bytes for it or none: it gets
    an id of its own, so it never shows (or saves) that project's file, and an undo back still finds the old one. lostIds: ids a project that was
-   open names without having the file (still being loaded after a restart, or gone): nobody else's file may take that place either */
+   open names without having the file (still being loaded after a restart, or gone): nobody else's file may take that place either. The same for an
+   id only a file set aside has (idb.keep: one that didn't load, or a damaged autosave's), which the autosave would write over */
 const lostIds = new Set();
 function ownFileIds(d) {
   for (const id of usedAssetIds(state)) if (!assets[id]) lostIds.add(id);
   const ids = new Map(); for (const id of new Set([...usedAssetIds(d.state), ...Object.keys(d.assets)])) {
-    const a = d.assets[id], has = assets[id]; if (has ? a && a.b64 === has.b64 : !lostIds.has(id)) continue;
+    const a = d.assets[id], has = assets[id]; if (has ? a && a.b64 === has.b64 : !lostIds.has(id) && !idb.keep.has(id)) continue;
     ids.set(id, (a && Object.keys(assets).find(k => assets[k].b64 === a.b64 && assets[k].kind === a.kind)) || uid()); /* (a template looked at again finds its copy) */
   }
   if (!ids.size) return;
@@ -10414,7 +10420,7 @@ async function readPicked(file, as) {
   try { return await readFile(file, as); }
   catch (e) { console.warn('ShotRef: could not read a file', e); toast('"' + file.name + '" couldn\'t be read. It may have been moved, or another program has it open.', 5000, 'bad'); return null; }
 }
-async function openPickedFile(f, more) { if (tooBig(f, 'project')) return false; const text = await readPicked(f, 'text'); return text !== null && loadProjectText(text, more && await more()); }
+async function openPickedFile(f, more) { if (tooBig(f, 'project')) return false; const text = await readPicked(f, 'text'); return text !== null && loadProjectText(text, more ? await more() : { name: f.name }); }
 /* what a photo or model being read is for: the project and take on screen when it was chosen, and the shot (a location photo is one shot's own).
    importFits, just before it is put in: is that still what is open? If not, or while an export draws the scene, it is left out and says so */
 const shotKey = () => { const s = activeShot(); return !s || s.root ? '_' : s.id; };
@@ -13635,8 +13641,8 @@ function closeRequested() {
 /* "Don't save": the edits thrown away are not written to the recent list, and a project linked to its file has its row marked
    unchanged, so Open recent reads the file from disk again instead of the copy with those edits */
 async function forgetRecentEdits() {
-  clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentForgot++; /* a recent-list write still waiting writes nothing (saveRecentNow) */
-  const path = platform.kind === 'desktop' && platform.currentPath(), who = recentDoc, meta = state.meta; if (who.find) await who.find; const id = recentId(who, meta);
+  clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentDoc.forgot++; /* a recent-list write still waiting writes nothing (saveRecentNow) */
+  const path = platform.kind === 'desktop' && platform.currentPath(), who = recentDoc, meta = state.meta || null; if (who.find) await who.find; const id = recentId(who, meta);
   if (!path) { /* never saved to a file: its row, if this project wrote it, holds the edits thrown away; it goes back to what it was (none: removed) */
     const was = who.before; if (!was || was.id !== id) return;
     try { await recentTx('readwrite', st => { if (was.row) st.put(was.row); else st.delete(id); return true; }); who.before = null; syncRecentMenu((await recentRows()) || []); }
@@ -16611,21 +16617,33 @@ function setSaveSection(getObjs, what) {
 /* Which entry the project on screen writes. One of these per document (replaceProject makes it, docNotes keeps it, so an undo back into a project
    brings its own back): row: the entry it was opened from or was given for itself (a second tab, a file that is a copy of another), before
    anything else; without one the project's own meta.id; key: the id of a project that has none. before: { id, row }: a never-saved project's
-   entry as it was before this one first wrote it (row null: none), for "Don't save". find: the search for its file's entry, while it runs */
-const newRecentDoc = () => ({ key: uid(), row: null, before: null, find: null });
+   entry as it was before this one first wrote it (row null: none), for "Don't save"; forgot counts those: a write of it
+   still waiting then writes nothing. find: the search for its file's entry, while it runs; claim: the wait for another tab's answer (claimRow) */
+const newRecentDoc = () => ({ key: uid(), row: null, before: null, forgot: 0, find: null, claim: null });
 let recentDoc = newRecentDoc();
 const recentId = (d = recentDoc, meta = (practicing || { state }).state.meta) => d.row || (meta && meta.id) || d.key;
 /* the project just opened goes on in this entry of the list; another tab that has it open answers, and then it gets one of its own */
-function takeRecentRow(id) { recentDoc.row = id; if (platform.kind !== 'desktop') tabSay('row'); }
+function takeRecentRow(id) { recentDoc.row = id; claimRow(); }
+/* web: says which entry this project goes on in. A tab that has it open answers (onTabMessage); nothing is written to the list until it had time to */
+const asking = new Map(); /* an entry just asked about -> whose it is (that project may have been left before the answer comes) */
+function claimRow() {
+  if (platform.kind === 'desktop') return;
+  const d = recentDoc, id = recentId(); asking.set(id, d); tabSay('row');
+  const wait = d.claim = sleep(250).then(() => { if (d.claim !== wait) return; d.claim = null; if (asking.get(id) === d) asking.delete(id); });
+}
 /* A file was opened, or the project was saved under another name. Copies of a project share its meta.id, so that alone would let them take turns
    in one entry: the entry that has this very file goes on; else the project's own, unless that one has another file; else a new one */
-function findRecentRow(file) {
+function findRecentRow(file, d = recentDoc, id = recentId()) {
   if (!file || !file.name) return;
-  const d = recentDoc, id = recentId();
   const job = d.find = rowOfFile(file, id).catch(e => { console.error('ShotRef: could not look for the project in the recent list', e); return id; })
     .then(r => { if (d.find !== job) return; d.find = null; if (d !== recentDoc) { d.row = r; return; } const moved = r !== recentId(); takeRecentRow(r); if (moved) autosave(); }); /* (the autosave names the entry) */
 }
 const samePath = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(), plainName = n => fileBase(n).replace(/ ?\(\d+\)$/, ''); /* "Cafe (1)" is the browser's name for the next download of Cafe */
+/* a project's text without its name and id, in one order, so two can be compared; null: not one */
+function plainProject(text) {
+  try { const d = normalizeProject(JSON.parse(text), projectDefaults()); delete d.state.meta; return JSON.stringify([d.state, d.assets], (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)); }
+  catch (e) { return null; }
+}
 async function rowOfFile(file, id) {
   if (platform.kind === 'desktop') {
     if (!file.path) return id;
@@ -16633,7 +16651,11 @@ async function rowOfFile(file, id) {
     const mine = recentMenu.filter(r => r.path && samePath(r.path, file.path)), own = recentMenu.find(r => r.id === id);
     if (mine.length) return (mine.find(r => r.id === id) || mine[0]).id;
     if (!own || !own.path) return id;
-    return !own.dirty && (await platform.projectFile(own.path)).gone ? id : uid(); /* gone: the file was moved, not copied */
+    /* moved, not copied: an entry whose own file is gone, and whose kept copy holds this very project. Any other copy it keeps may be all that is left of that file */
+    const gone = []; for (const r of [own, ...recentMenu.filter(x => x !== own)]) if (r.path && !r.dirty && (await platform.projectFile(r.path)).gone) gone.push(r.id);
+    const now = gone.length && await platform.projectFile(file.path, true), text = now && typeof now.text === 'string' ? plainProject(now.text) : null;
+    if (text) for (const k of gone) { const rq = await recentTx('readonly', st => st.get(k)); if (rq && rq.result && plainProject(rq.result.data) === text) return k; }
+    return uid();
   }
   const same = async h => { try { return !!h && typeof h.isSameEntry === 'function' && await h.isSameEntry(file.handle); } catch (e) { return false; } }, mine = [];
   const got = await idbTx('readonly', st => { const all = IDBKeyRange.bound(ROW_LINK, ROW_LINK + '\uffff'); return { keys: st.getAllKeys(all), recs: st.getAll(all) }; }), recs = got && got.recs.result || [];
@@ -16664,7 +16686,6 @@ function recentThumb() {
    when the page is hidden or closed, and at most once every 3 minutes while there are unsaved edits (never while dragging,
    playing, recording or exporting). Nothing happens at all where IndexedDB is unavailable. */
 let recentTimer = null, recentDirty = false;
-let recentForgot = 0; /* "Don't save" count (forgetRecentEdits) */
 const recentStats = { writes: 0, thumbs: 0 }; /* for the smoke test */
 const RECENT_EVERY_MS = 180000; let RECENT_MAX_TEXT = 40e6; /* (tests lower it: recentMaxText) */
 const recentOn = () => pref('recentOn') && idb.ok !== false;
@@ -16691,9 +16712,9 @@ async function writeRecentNow() {
   const link = file ? linkRec(platform.currentHandle()) : null; if (link) { file.link = link.id; file.mtime = platform.currentMtime(); } /* web: the file Save writes to, kept beside the list (keepRowLink) */
   if (big && !(platform.kind === 'desktop' && file && file.path)) return false; /* (no copy and no file to open: nothing to list) */
   /* copy: false, a row with no copy of the project (too big): it opens its file from disk */
-  const who = recentDoc, meta = state.meta, row = { id: '', name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
-  const forgot = recentForgot, dropped = () => discarding || forgot !== recentForgot; /* "Don't save" (closing or opening something else) came while this write waited: these edits stay thrown away */
-  await idb.queue; if (who.find) await who.find;
+  const who = recentDoc, meta = state.meta || null, row = { id: '', name: sceneName() || 'Untitled scene', updated: Date.now(), thumb: recentThumb(), ...(big ? { copy: false } : { data: text }), file, dirty: platform.isDirty() };
+  const forgot = who.forgot, dropped = () => discarding || forgot !== who.forgot; /* "Don't save" (closing or opening something else) came while this write waited: these edits stay thrown away */
+  await idb.queue; if (who.find) await who.find; if (who.claim) await who.claim;
   if (dropped()) return false;
   row.id = recentId(who, meta);
   if (platform.kind === 'desktop' && (!file || !file.path)) { /* a project never saved to a file: its row as it was before this project first wrote it, for "Don't save" (desktop only) */
@@ -16915,7 +16936,7 @@ async function deleteProjectNow(j) {
   if (j.path && !j.gone) { const r = await platform.deleteProject(j.path, j.mtime); if (!r.ok && r.changed) return j.file + ' was changed by another program just now, so nothing was deleted. Close this window and choose Delete again.'; if (!r.ok) return "Couldn't move " + j.file + ' to the Recycle Bin, so the project was not deleted. If another program has the file open, close it there and try again.'; }
   await recentWrites;
   const open = () => j.r.id === recentId(); /* asked again: File > Open recent works behind the window */
-  if (open()) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentForgot++; } /* a write of it still waiting writes nothing */
+  if (open()) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentDoc.forgot++; } /* a write of it still waiting writes nothing */
   if (!(await recentTx('readwrite', st => { st.delete(j.r.id); return true; }))) return (j.path ? 'The file is in the Recycle Bin, but the project' : 'The project') + " couldn't be taken off this list. Close ShotRef, open it again and try once more.";
   if (platform.kind === 'web') keepRowLink(); /* and its file is forgotten (the file itself stays) */
   if (open()) { /* nothing of it stays on the screen, in undo or in the autosave */
@@ -17751,7 +17772,7 @@ async function boot() {
       }
     }
     /* a file that failed to load (maybe a passing error) must not be pruned this session (C5) */
-    for (const id of want) if (got[id]) filesKept.add(id); else idb.keep.add(id);
+    for (const id of want) if (got[id]) filesKept.set(id, got[id].b64); else idb.keep.add(id);
     const missing = want.length - n;
     /* still linked to its file (title, Ctrl+S writes there), once every photo and model is back: a scene missing one must never be saved
        over the file that still has it. Not if another project was opened meanwhile, or during the practice stage (its title is held). */
