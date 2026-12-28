@@ -6036,7 +6036,7 @@ const slowRestore = async (freshContext, fixtures, o = {}) => {
     /* boot reads the stored scene first (left alone); the photo read after it finishes late */
     IDBDatabase.prototype.transaction = function (...a) { const tx = o.apply(this, a); if (a[1] === 'readwrite' || n++ < 1) return tx; let cb = null;
       Object.defineProperty(tx, 'oncomplete', { configurable: true, set(f) { cb = f; }, get() { return cb; } });
-      tx.addEventListener('complete', ev => { const go = () => cb && cb.call(tx, ev); if (d < 0) window.__release = go; else setTimeout(go, d); }); return tx; }; })();`);
+      tx.addEventListener('complete', ev => { const go = () => cb && cb.call(tx, ev); if (d < 0) { if (window.__freed) go(); else { (window.__held = window.__held || []).push(go); window.__release = () => { window.__freed = true; for (const f of window.__held.splice(0)) f(); }; } } else setTimeout(go, d); }); return tx; }; })();`);
   const p = await fc.open(); await settle(p, 300);
   await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg'));
   await p.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset);
