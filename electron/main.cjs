@@ -129,7 +129,11 @@ async function writeAtomic(file, data, enc, same) {
 
 /* a file's last-modified time (ms), or null: a project restored after a restart writes straight to its file only while the file is unchanged */
 const mtimeOf = file => fs.promises.stat(file).then(s => s.mtimeMs, () => null);
+/* the biggest files worth reading (the page's FILE_MAX in src/main.js): looked at before a byte is read */
+const PROJECT_MAX = 600e6, IMPORT_MAX = { glb: 315e6, gltf: 315e6, shotref: PROJECT_MAX, json: PROJECT_MAX }, PHOTO_MAX = 300e6;
+const overMax = async (file, max) => { const n = (await fs.promises.stat(file)).size; return n > max ? n : 0; };
 async function readProject(file) {
+  const big = await overMax(file, PROJECT_MAX); if (big) throw new Error('This file is too big for ShotRef (' + Math.round(big / 1048576) + ' MB).');
   const mtime = await mtimeOf(file); /* before reading: a change while it is read counts as one ShotRef has not seen */
   const text = await fs.promises.readFile(file, 'utf8');
   if (!allowedPaths.has(file)) allowedPaths.set(file, null);
@@ -173,14 +177,14 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     /* write straight to a path only if we handed it out ourselves; anything else gets the Save dialog */
     let file = null, changed = false;
     if (!opts.saveAs && typeof opts.path === 'string') {
-      /* and only while nobody changed it since: its last-modified time is the one the page's project was read or saved at, or the one of
-         ShotRef's own last write (looked at again just before the file is replaced). Otherwise the Save dialog, which says why. A project
-         restored after a restart is still linked to its file through the recent list. A file that is gone is written again if it was
-         handed out this session. */
+      /* and only while nobody changed it since: its last-modified time is the one the page's project was read or saved at (if the page has none,
+         the one of ShotRef's own last write; a page that has an older one holds an older version), looked at again just before the file is
+         replaced. Otherwise the Save dialog, which says why. A project restored after a restart is still linked to its file through the recent
+         list. A file that is gone is written again if it was handed out this session. */
       const ours = allowedPaths.has(opts.path), wrote = ours ? allowedPaths.get(opts.path) : null;
       const same = async () => {
         let now; try { now = (await fs.promises.stat(opts.path)).mtimeMs; } catch (err) { if (err && err.code === 'ENOENT') return ours; throw err; }
-        return now === opts.mtime || (wrote !== null && now === wrote);
+        return typeof opts.mtime === 'number' ? now === opts.mtime : wrote !== null && now === wrote;
       };
       if (ours || settings.recent.includes(opts.path)) {
         if (await same()) { try { await writeAtomic(opts.path, text, 'utf8', same); file = opts.path; } catch (err) { if (!err || err.code !== 'ECHANGED') throw err; } }
@@ -189,7 +193,7 @@ ipcMain.handle('shotref:save-project', async (e, text, opts) => {
     }
     if (!file) {
       const r = await dialog.showSaveDialog(win, {
-        ...(changed ? { title: 'Another program changed "' + path.basename(opts.path) + '". Save under a new name to keep both.' } : {}),
+        ...(changed ? { title: 'Something else changed "' + path.basename(opts.path) + '". Save under a new name to keep both.' } : {}),
         defaultPath: changed ? freeName(path.dirname(opts.path), path.basename(opts.path)) : path.join(folderFor('project'), cleanName(opts.name, 'shotref.shotref')),
         filters: [{ name: 'ShotRef project', extensions: ['shotref'] }],
       });
@@ -230,7 +234,7 @@ ipcMain.handle('shotref:rename-project', async (e, file, name, mtime) => {
 const knownProject = file => typeof file === 'string' && isProjectFile(file) && (settings.recent.includes(file) || allowedPaths.has(file));
 ipcMain.handle('shotref:project-file', async (e, file, withText) => {
   if (!knownProject(file)) return { ok: false };
-  try { const st = await fs.promises.stat(file); if (!st.isFile()) return { ok: false }; return { ok: true, mtime: st.mtimeMs, ...(withText === true ? { text: await fs.promises.readFile(file, 'utf8') } : {}) }; }
+  try { const st = await fs.promises.stat(file); if (!st.isFile() || (withText === true && st.size > PROJECT_MAX)) return { ok: false }; return { ok: true, mtime: st.mtimeMs, ...(withText === true ? { text: await fs.promises.readFile(file, 'utf8') } : {}) }; }
   catch (err) { return { ok: false, gone: !!err && err.code === 'ENOENT' }; }
 });
 /* delete a project from the recent list: its file goes to the Recycle Bin, never away for good (trashItem fails where there is no bin).
@@ -285,7 +289,8 @@ ipcMain.handle('shotref:pick-file', async (e, kind, filters) => {
   try {
     const r = await dialog.showOpenDialog(win, { defaultPath: folderFor('import'), properties: ['openFile'], filters: cleanFilters(filters) });
     if (r.canceled || !r.filePaths[0]) return null;
-    const file = r.filePaths[0];
+    const file = r.filePaths[0], big = await overMax(file, IMPORT_MAX[path.extname(file).slice(1).toLowerCase()] || PHOTO_MAX);
+    if (big) return { tooBig: true, name: path.basename(file), size: big };
     const data = await fs.promises.readFile(file);
     rememberFolder('import', file);
     return { name: path.basename(file), type: IMPORT_TYPES[path.extname(file).slice(1).toLowerCase()] || '', data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
