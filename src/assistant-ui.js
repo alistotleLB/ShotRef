@@ -5,8 +5,10 @@
  *   host: agent (src/ai/agent.js), ai (platform.ai: status, setKey, cancel, open), whereSaved() ("on this computer" or "in this browser"), undo(), historyAt() (a token of the newest undo step),
  *         contextLine() ("Car chase · Shot 1"), projectKey() (changes when another project opens), blocked() (tour, practice, export,
  *         recording: the popup steps aside), openSettings(), toast(msg, ms, kind), models ([{ id, name, note }]), getModel(), setModel(id),
- *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame), play(),
- *         preview(pose|null) (an angle shown in the camera picture), addAngle(angle) -> the new shot's name or null, nextShotName(),
+ *         reference(dataUrl|null) (the photo look_through_camera can lay over the frame),
+ *         place() (the shot this answer, or the last one, works on, as a token a card keeps), placeOf(token) -> { at: 'here' (it is on screen) | 'away'
+ *         (another shot is) | 'take' (another take is) | 'gone', name }, play(token), preview(pose|null, token) (an angle shown in the camera
+ *         picture, on its own shot only), addAngle(angle, token) -> { name, id } of the new shot or null, nextShotName(),
  *         link (optional, the connector: another AI app builds here on the person's own plan): available(), status(), install(), showFile(),
  *         open(name), watch(fn(status)), busy() (that app has a turn open), client() (its name)
  *
@@ -107,6 +109,7 @@ export function createAssistantUI(host) {
   let open = false, view = null /* 'setup' | 'chat' */, unseen = false, pending = [] /* the photos waiting in the box */, photos = [] /* every photo sent in this chat: photos[i] is Photo i + 1 */, project = host.projectKey();
   let run = null; /* the answer being built: { list, count } */
   let wasBlocked = false, busyTimer = null, resetAfter = false, photoSeq = 0, decoding = 0, ready = false; /* ready: the last answer built a shot (the launcher says so while hidden) */
+  let parked = null; /* the busy card's own look at its shot: stops its countdown once another shot, take or project is in front, and keeps its words true */
   let busyTries = 0; /* automatic retries of the current message while Anthropic is busy */
   let blindSaid = false; /* this chat already said it has stopped sending pictures */
 
@@ -382,7 +385,7 @@ export function createAssistantUI(host) {
   function newChat(note) {
     if (agent.busy) return;
     if (page !== 'chat') showPage('chat');
-    agent.reset(); run = null; ready = false; blindSaid = false; if (host.preview) host.preview(null); clearPending(); stopCountdown(); photos = []; if (host.reference) host.reference([]);
+    agent.reset(); run = null; ready = false; blindSaid = false; if (host.preview) host.preview(null); clearPending(); stopCountdown(); parked = null; photos = []; if (host.reference) host.reference([]);
     thread.replaceChildren(); emptyState();
     if (note) thread.prepend(el('p.aiNote.aiSys', { text: note }));
     paintCost();
@@ -453,7 +456,7 @@ export function createAssistantUI(host) {
     if (ok) L.done++; else L.bad++;
     L.sub.textContent = L.done + (L.done === 1 ? ' change' : ' changes');
   }
-  function closeList(L, res, moved) {
+  function closeList(L, res, moved, at) {
     L.now.remove();
     const stopped = !res.ok && (res.code === 'cancelled' || res.code === 'rounds' || res.built);
     L.head.textContent = stopped ? 'Stopped' : res.built ? 'Shot ready' : 'Not built';
@@ -461,7 +464,7 @@ export function createAssistantUI(host) {
     const step = res.built && !moved ? agent.lastStep : null, n = L.done + (L.done === 1 ? ' change' : ' changes');
     L.sub.textContent = !res.built ? 'nothing changed' : step != null ? n + ' · one undo step' : n;
     /* Play shot first and clear: watching it is what comes next */
-    if (res.built && !moved && host.play) L.ft.append(el('button.aiPlay', { type: 'button', title: 'Play the shot from the start', on: { click: () => host.play() } }, icon('play'), 'Play shot'));
+    if (res.built && !moved && host.play) { const b = el('button.aiPlay', { type: 'button', on: { click: () => { host.play(at); refreshPlay(); } } }, icon('play'), 'Play shot'); b._at = at; L.ft.append(b); }
     if (step != null) {
       const u = el('button.aiQuiet', { type: 'button', on: { click: () => { if (!agent.busy && host.historyAt() === step) { host.undo(); refreshUndo(); box.focus(); } } } }, icon('undo'), 'Undo this');
       u.dataset.undo = '1'; u._step = step;
@@ -474,32 +477,44 @@ export function createAssistantUI(host) {
       L.ft.append(more);
     }
     if (res.cost != null) L.ft.append(el('span.aiCost', { text: money(res.cost), title: 'About what this answer cost on your Anthropic account' }));
-    L.ft.hidden = !L.ft.childElementCount; refreshUndo();
+    L.ft.hidden = !L.ft.childElementCount; refreshUndo(); refreshPlay();
+  }
+  /* a result card's own shot: played wherever the person is now; off, saying why, while it is not in this take or is gone */
+  const offWhy = w => (w.at === 'take' ? 'This shot is in ' + w.name + '. Open that take first' : w.at === 'gone' ? 'This shot was deleted' : null);
+  function refreshPlay() {
+    for (const b of thread.querySelectorAll('.aiPlay')) { const w = host.placeOf(b._at), no = offWhy(w); b.disabled = !!no; b.title = no || (w.at === 'away' ? 'Open ' + w.name + ' and play it from the start' : 'Play the shot from the start'); }
   }
   /* suggest_angles: a row per angle (its picture, name and why). Pointing at a row (or focusing it) shows it in the camera picture; only its
      own button adds it, as a new shot */
   function angleBlock(into, angles) {
+    const at = host.place(); /* the shot they were made for */
     const rows = angles.map(a => {
       const add = el('button.aiLine', { type: 'button', on: { click: () => {
         if (agent.busy || isAdded(add)) return;
-        const got = host.addAngle(a); if (!got) return;
+        const got = host.addAngle(a, at); if (!got) return;
         add.dataset.shot = got.id || ''; add.dataset.name = got.name; refreshAngles();
       } } });
-      const pv = () => { if (!agent.busy) host.preview({ ...a.pose, name: a.name }); }, off = e => { if (!e.relatedTarget || !row.contains(e.relatedTarget)) host.preview(null); };
+      const pv = () => { if (!agent.busy) host.preview({ ...a.pose, name: a.name }, at); }, off = e => { if (!e.relatedTarget || !row.contains(e.relatedTarget)) host.preview(null); };
       const row = el('div.aiAngle', { tabindex: '0', 'aria-label': a.name + (a.why ? '. ' + a.why : '') + '. Preview in the camera picture', on: { mouseenter: pv, focusin: pv, mouseleave: off, focusout: off } },
         el('img', { src: a.img, alt: '' }), el('div', null, el('b', { text: a.name }), a.why ? el('span', { text: a.why }) : null, add));
       return row;
     });
-    into.append(el('div.aiAngles', null, el('p.aiNote', { text: angles.length + ' camera angles. Point at one to preview it in the camera picture.' }), ...rows));
+    const block = el('div.aiAngles', null, el('p.aiNote'), ...rows); block._at = at; into.append(block);
     refreshAngles();
   }
   /* added while its shot exists: an Undo makes the card addable again, a Redo brings "Added" back */
   const isAdded = b => !!b.dataset.name && (!host.hasShot || !b.dataset.shot || host.hasShot(b.dataset.shot));
   function refreshAngles() {
     const nm = host.nextShotName ? host.nextShotName() : 'a new shot';
+    for (const c of thread.querySelectorAll('.aiAngles')) {
+      const w = host.placeOf(c._at), no = offWhy(w), n = c.querySelectorAll('.aiAngle').length, note = c.firstChild;
+      const t = n + ' camera angles. ' + (no ? no + '.' : w.at === 'away' ? 'Open ' + w.name + ' to preview them.' : 'Point at one to preview it in the camera picture.');
+      if (note.textContent !== t) note.textContent = t;
+      for (const b of c.querySelectorAll('.aiAngle .aiLine')) { b._off = !!no; b.title = no || ''; }
+    }
     for (const b of thread.querySelectorAll('.aiAngle .aiLine')) {
       const on = isAdded(b), t = on ? 'Added as ' + b.dataset.name : 'Add as ' + nm;
-      b.disabled = on || agent.busy; b.classList.toggle("added", on);
+      b.disabled = on || agent.busy || b._off; b.classList.toggle("added", on);
       if (b.textContent !== t) b.replaceChildren(...(on ? [icon('tick')] : []), t);
     }
   }
@@ -545,9 +560,18 @@ export function createAssistantUI(host) {
       btns.append(tryBtn('Keep going', carry || again));
     } else if (res.code === 'busy' && busyTries < BUSY_TRIES) {
       let n = Math.round(Math.min(120, Math.max(20, typeof res.wait === 'number' ? res.wait : 20))); const t = el('span', { text: String(n) }); /* Anthropic's own "retry after" when it gives one */
-      const retry = () => { busyTries++; again(); };
-      p.replaceChildren('Trying again in ', t, ' s.', res.built ? changed : ''); btns.append(tryBtn('Try now', retry));
-      busyTimer = setInterval(() => { n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); if (agent.busy) { p.textContent = 'Not retried: a newer message went first.'; return; } card.remove(); retry(); } }, 1000);
+      const retry = () => { busyTries++; again(); }, btn = tryBtn('Try now', retry), at = host.place(); let still = true;
+      /* the countdown is for the shot the message was about: once that is not the one in front it stops for good (coming back doesn't start it
+         again), and the message waits for a click. True when it has stopped */
+      parked = () => {
+        const w = host.placeOf(at); if (still && w.at === 'here') return false;
+        if (still) { still = false; stopCountdown(); btn.textContent = 'Try again'; }
+        const s = 'I stopped trying when you opened another ' + (w.at === 'take' ? 'take' : 'shot') + '.' + (w.at === 'away' ? ' Try again still works on ' + w.name + '.' : w.at === 'here' ? '' : ' Try again works on the shot you have open now.') + (res.built ? changed : '');
+        if (p.textContent !== s) p.textContent = s;
+        return true;
+      };
+      p.replaceChildren('Trying again in ', t, ' s.', res.built ? changed : ''); btns.append(btn);
+      busyTimer = setInterval(() => { if (parked && parked()) return; n--; t.textContent = String(n); if (n <= 0) { stopCountdown(); if (agent.busy) { p.textContent = 'Not retried: a newer message went first.'; return; } card.remove(); retry(); } }, 1000);
     } else if (res.code === 'busy') { p.textContent = 'It\'s still busy after ' + BUSY_TRIES + ' tries. Wait a minute, then try again.' + changed; btns.append(tryBtn('Try again')); }
     else if (res.code === 'request') { if (res.retryable) btns.append(tryBtn('Try again')); }
     else if (res.code !== 'refusal') btns.append(tryBtn('Try again'));
@@ -557,7 +581,7 @@ export function createAssistantUI(host) {
   function stopCountdown() { if (busyTimer) { clearInterval(busyTimer); busyTimer = null; } }
   /* a newer message goes first: older error cards can't retry any more (they'd act on a newer conversation) */
   function retireErrors() {
-    stopCountdown();
+    stopCountdown(); parked = null;
     for (const c of thread.querySelectorAll('.aiErr')) { const b = c.querySelector('.aiBtns'); if (b && !b.hidden) { b.hidden = true; c.append(el('p.aiNote', { text: 'Not retried: a newer message went first.' })); } }
   }
 
@@ -620,7 +644,7 @@ export function createAssistantUI(host) {
     run = null;
     const pin = nearBottom();
     const moved = proj !== project || resetAfter; /* another project opened meanwhile: nothing here to undo */
-    if (L) closeList(L, res, moved);
+    if (L) closeList(L, res, moved, host.place());
     if (res.ok && drafts && drafts.length && String(res.text).trim() === draftText.trim()) { /* the answer stood the check: its words come back where they were said */
       cur.remove(); cur = drafts[drafts.length - 1];
       for (const b of drafts) b.hidden = !b.childElementCount;
@@ -640,7 +664,7 @@ export function createAssistantUI(host) {
         /* the key went before anything was said or built: the message waits in the box for a key. Once the answer had begun, the turn
            (its build list and Undo this) stays, with the key card under it */
         if (res.code === 'nokey' && !partial && !res.built && !(res.text && res.text.trim()) && !L) { setBusy(false); if (bubble) bubble.remove(); turn.remove(); if (!box.value.trim()) { box.value = text; autoGrow(); } if (imgs && !pending.length) restorePending(unnumber(imgs)); view = null; return setView(); }
-        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, imgs, true, false, extra), () => send('Carry on.', null, true, true)));
+        turn.append(errorCard(res, () => partial ? send('Please carry on from where you stopped.', null, true) : send(text, imgs, true, false, extra), () => partial ? send('Carry on.', null, true, true) : send(text, imgs, true, true, extra))); /* paused before anything was answered: Keep going sends the message itself */
       }
     }
     if (res.blind && !blindSaid && turn.isConnected) { /* the chat holds as many pictures as one request can carry: it goes on without looking */
@@ -801,7 +825,9 @@ export function createAssistantUI(host) {
       if (page === 'memory' && view === 'chat' && !memEditing) paintMemory(); /* this project's notes now */
     } else if (!ctx.hidden) paintCtx();
     if (host.getModel && document.activeElement !== modelSel && modelSel.value !== host.getModel()) modelSel.value = host.getModel(); /* a pick made in Settings */
+    if (parked) parked();
     if (thread.querySelector('.aiFt button[data-undo]')) refreshUndo();
+    if (thread.querySelector('.aiPlay')) refreshPlay();
     if (thread.querySelector('.aiAngle')) refreshAngles();
     paintLauncher();
   }

@@ -25994,6 +25994,101 @@ check('camera path faults: a number typed in the row goes to its own stop when a
 /* ======================= audit of 27 Dec 2026: scene ======================= */
 /* end of audit: scene */
 /* ======================= audit of 27 Dec 2026: ai ======================= */
+/* the assistant in the page with a scripted stand-in for the SDK's client. steps: one per request, { content, stop, out } (a reply; out: its
+   output tokens, 50,000 = $1) or { busy: seconds, out } (it fails with "overloaded" after using out); past the last one it answers "Done." */
+const AUDIT_AI = steps => {
+  const A = window.__ai = { streams: 0, params: [], hold: null };
+  window.__shotrefAiClient = { models: { retrieve: async id => ({ id }) }, beta: { messages: { stream: params => {
+    const s = steps[A.streams++] || {}; A.params.push(JSON.parse(JSON.stringify(params))); const text = [], evs = []; let rej; const never = new Promise((_, r) => { rej = r; }); never.catch(() => {});
+    const usage = { input_tokens: 0, output_tokens: s.out || 10 };
+    return { on: (ev, cb) => { (ev === 'text' ? text : evs).push(cb); }, abort: () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+      finalMessage: () => Promise.race([never, (async () => {
+        for (const f of evs) { f({ type: 'message_start', message: { model: 'claude-opus-5-6', usage: { input_tokens: 0, output_tokens: 0 } } }); f({ type: 'message_delta', usage: { output_tokens: usage.output_tokens } }); }
+        if (s.hold) await new Promise(r => { A.hold = r; });
+        await new Promise(r => setTimeout(r, 20));
+        if (s.busy) throw Object.assign(new Error('overloaded'), { status: 529, headers: { 'retry-after': String(s.busy) } });
+        const content = s.content || [{ type: 'text', text: 'Done.' }]; for (const b of content) if (b.type === 'text') for (const f of text) f(b.text);
+        return { id: 'm' + A.streams, model: 'claude-opus-5-6', stop_reason: s.stop || (s.content && s.content.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn'), content, usage };
+      })()]) };
+  } } } };
+};
+const auditUse = (id, name, input) => ({ type: 'tool_use', id, name, input });
+/* the page with a key and the chat open; its one-second clocks run 20 times as fast, so a countdown of 40 s takes 2 */
+const auditChat = async (open, ctx, steps) => {
+  await ctx.addInitScript(() => { const si = window.setInterval.bind(window); window.setInterval = (f, ms, ...x) => si(f, ms === 1000 ? 50 : ms, ...x); });
+  const p = await open(); await p.evaluate(k => localStorage.setItem('shotref.aiKey', k), WEB_KEY); await p.evaluate(AUDIT_AI, steps);
+  await p.click('#bAssist'); await p.waitForSelector('#assistant .aiText'); return p;
+};
+const auditSay = async (p, t) => { await p.fill('#assistant .aiText', t); await p.press('#assistant .aiText', 'Enter'); };
+const auditErr = p => p.evaluate(() => { const c = [...document.querySelectorAll('#assistant .aiErr')].pop(); return c ? { text: c.querySelector('p').textContent, btns: [...c.querySelectorAll('.aiBtns:not([hidden]) button')].map(b => b.textContent), sent: window.__ai.streams } : null; });
+const auditCounting = p => p.waitForFunction(() => /Trying again in/.test(([...document.querySelectorAll('#assistant .aiErr')].pop() || {}).textContent || ''));
+
+check('audit A33: a retry of a failed answer is not sent once the answer has used its cost limit; it pauses, and only Keep going renews it', async ({ open }) => {
+  const p = await open(); await settle(p, 200);
+  const r = await p.evaluate(async () => {
+    const fail = { ok: false, code: 'busy', error: 'busy', usage: { input_tokens: 0, output_tokens: 105000 } }; let n = 0, sent = []; /* $2.10 */
+    const ag = window.__shotref.ai.agentWith(async q => { n++; sent.push(JSON.stringify(q.messages)); return n < 3 ? fail : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Hi' }], usage: { input_tokens: 0, output_tokens: 10 } } }; }, { check: false });
+    const a = await ag.ask('build it'), b = await ag.ask('build it', { continue: true }), n1 = n, c = await ag.ask('build it', { continue: true }), n2 = n, left = ag.messages.length;
+    const d = await ag.ask('build it', { continue: true, renew: true }), n3 = n, e = await ag.ask('something new');
+    return { a: a.code, b: [b.code, b.spent, b.cost], n1, c: c.code, n2, left, d: d.code, n3, e: e.ok, n };
+  });
+  ok(r.a === 'busy' && r.b[0] === 'budget' && Math.abs(r.b[1] - 2.1) < 1e-9 && r.b[2] === null && r.n1 === 1, 'the retry was sent over the limit: ' + JSON.stringify(r));
+  ok(r.c === 'budget' && r.n2 === 1 && r.left === 0, 'a second retry too, and the message never sent does not stay in the chat: ' + JSON.stringify(r));
+  ok(r.d === 'busy' && r.n3 === 2 && r.e && r.n === 3, 'Keep going and a new message start the limit again: ' + JSON.stringify(r)); noErrors(p);
+});
+check('audit A33: in the chat the countdown\'s retry pauses over the limit, and Keep going sends the message itself again', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ busy: 20, out: 105000 }]); await auditSay(p, 'A red ball, \u0643\u0631\u0629 \ud83d\udd34');
+  await p.waitForFunction(() => /Paused to keep the cost down/.test(document.querySelector('#assistant .aiThread').textContent), null, { timeout: 15000 }); const e = await auditErr(p);
+  ok(e.sent === 1 && /has cost about \$2\.10 so far/.test(e.text) && e.btns.join() === 'Keep going', 'paused, nothing sent: ' + JSON.stringify(e));
+  await p.click('#assistant .aiErr .aiBtns button'); await p.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent));
+  ok(await p.evaluate(() => window.__ai.streams === 2 && JSON.stringify(window.__ai.params[1].messages).includes('A red ball, \u0643\u0631\u0629 \ud83d\udd34')), 'Keep going sends what the person asked: ' + await p.evaluate(() => JSON.stringify(window.__ai.params.map(q => q.messages.map(m => JSON.stringify(m.content).slice(-120))))));
+  noPageErrors(p);
+});
+check('audit A32: the retry countdown stops for good when another shot comes in front; nothing is sent without a click, and the click works on the first shot', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ busy: 40 }, { content: [auditUse('a', 'add_items', { items: [{ type: 'box', name: 'Crate', x: 1, z: 1 }] }), auditUse('b', 'set_camera', { position: [3, 1.6, 7], aim: [0, 1, 0] })] }]);
+  await auditSay(p, 'Frame it'); await auditCounting(p);
+  await p.evaluate(() => window.__shotref.newShot(false)); await p.waitForTimeout(3500); let e = await auditErr(p); /* the one shot becomes Shot 1, and Shot 2 is in front */
+  ok(e.sent === 1 && /stopped trying/.test(e.text) && /Shot 1/.test(e.text) && e.btns.join() === 'Try again', 'another shot: ' + JSON.stringify(e));
+  await p.evaluate(() => window.__shotref.undo()); await p.waitForTimeout(3000); e = await auditErr(p); ok(e.sent === 1 && /stopped trying/.test(e.text) && !/Trying again in/.test(e.text), 'Undo back must not start it again: ' + JSON.stringify(e));
+  await p.evaluate(() => window.__shotref.redo()); await p.waitForTimeout(700); await p.click('#assistant .aiErr .aiBtns button'); await p.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent), null, { timeout: 15000 });
+  const s = await p.evaluate(() => { const S = window.__shotref, one = S.state.shots[0]; return { on: S.state.shotId === S.state.shots[1].id, one: one.camera.base.p, two: S.state.camera.base.p }; });
+  ok(s.on && JSON.stringify(s.one) === '[3,1.6,7]' && JSON.stringify(s.two) !== '[3,1.6,7]', 'the click builds on the shot it was for: ' + JSON.stringify(s)); noPageErrors(p);
+});
+check('audit A32: the countdown also stops when its shot is deleted or another take opens; it goes on while its shot stays in front, a first Shot 1 or Take 1 made meanwhile', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ busy: 40 }, { busy: 40 }, { busy: 40 }]); const stay = async () => { await p.waitForTimeout(3500); return auditErr(p); };
+  await auditSay(p, 'One'); await auditCounting(p); await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.deleteShot(S.state.shots[0].id); }); let e = await stay();
+  ok(e.sent === 1 && /stopped trying/.test(e.text) && /the shot you have open now/.test(e.text), 'its shot deleted: ' + JSON.stringify(e));
+  await auditSay(p, 'Two'); await auditCounting(p); await p.evaluate(() => window.__shotref.newTake(true)); e = await stay();
+  ok(e.sent === 2 && /stopped trying/.test(e.text), 'another take: ' + JSON.stringify(e));
+  const q = await open(); await q.evaluate(AUDIT_AI, [{ busy: 40 }]); await q.click('#bAssist'); await q.waitForSelector('#assistant .aiText'); await auditSay(q, 'Three'); await auditCounting(q);
+  await q.evaluate(() => { const S = window.__shotref; S.newShot(false); S.undo(); S.newTake(false); }); await q.waitForFunction(() => window.__ai.streams === 2, null, { timeout: 10000 });
+  await q.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent)); noPageErrors(p); noPageErrors(q);
+});
+check('audit A34: Play shot on a result card plays the shot the answer built, also from another shot; it is off once that shot is gone', async ({ open, ctx }) => {
+  const p = await auditChat(open, ctx, [{ hold: true, content: [auditUse('a', 'add_items', { items: [{ type: 'box', name: 'Crate', x: 1, z: 1 }] })] }]);
+  await auditSay(p, 'Add a crate'); await p.waitForFunction(() => window.__ai.hold); await p.evaluate(() => { window.__shotref.newShot(false); window.__ai.hold(); });
+  await p.waitForSelector('#assistant .aiPlay'); await p.waitForFunction(() => !window.__shotref.ai.agent().busy);
+  const at = () => p.evaluate(() => { const S = window.__shotref, b = document.querySelector('#assistant .aiPlay'); return { shot: S.state.shots.findIndex(s => s.id === S.state.shotId), n: S.state.shots.length, playing: S.playing, off: b.disabled, tip: b.title }; });
+  ok((await at()).shot === 1, 'setup: the person is on Shot 2'); await p.click('#assistant .aiPlay'); let a = await at(); ok(a.shot === 0 && a.playing, 'it plays Shot 1: ' + JSON.stringify(a));
+  await p.evaluate(() => { const S = window.__shotref; document.querySelector('#bPlay').click(); S.deleteShot(S.state.shots[0].id); }); await p.waitForTimeout(700); a = await at(); ok(a.off && /deleted/.test(a.tip) && !a.playing, 'its shot is gone: ' + JSON.stringify(a));
+  await p.evaluate(() => window.__shotref.undo()); await p.waitForTimeout(700); a = await at(); ok(!a.off, 'and back with Undo: ' + JSON.stringify(a));
+  await p.evaluate(() => window.__shotref.newTake(true)); await p.waitForTimeout(700); a = await at(); ok(a.off && /Take 1/.test(a.tip), 'in another take it says where the shot is: ' + JSON.stringify(a)); noErrors(p);
+});
+check('audit A34: angle cards keep the shot they were made for: preview works again back on Shot 1, Add from another shot starts from it in one undo step, and both are off once it is gone', async ({ open, ctx }) => {
+  const A = (name, position, lens) => ({ name, why: 'It reads.', position, aim: [0, 1, 0], lens });
+  const p = await auditChat(open, ctx, [{ content: [auditUse('s', 'suggest_angles', { angles: [A('Low', [0, 0.4, 5], 24), A('Side', [9, 1.6, 1], 85), A('High', [0, 7, 2], 35)] })] }]);
+  await p.evaluate(() => { window.__shotref.addObject('person'); window.__shotref.state.settings.duration = 4; window.__shotref.changed(true, true); }); await auditSay(p, 'Three angles');
+  await p.waitForFunction(() => document.querySelectorAll('#assistant .aiAngle').length === 3 && !window.__shotref.ai.agent().busy);
+  const card = i => '#assistant .aiAngle:nth-of-type(' + i + ')', see = async i => { await p.hover('#assistant header'); await p.hover(card(i) + ' img'); await settle(p, 100); const v = await p.evaluate(() => window.__shotref.ai.previewing()); await p.hover('#assistant header'); return v; };
+  const at = () => p.evaluate(() => { const S = window.__shotref; return { names: (S.state.shots || []).map(s => s.name), len: S.state.settings.duration, on: S.state.shotId, h: S.history.at, btns: [...document.querySelectorAll('#assistant .aiAngle .aiLine')].map(b => b.textContent + (b.disabled ? ' (off)' : '')), tip: document.querySelector('#assistant .aiAngle:last-child .aiLine').title, note: document.querySelector('#assistant .aiAngles .aiNote').textContent }; });
+  await p.click(card(1) + ' .aiLine'); await settle(p, 200); let a = await at(); ok(a.names.join() === 'Shot 1,Shot 2', 'setup: the first is added: ' + JSON.stringify(a));
+  ok(await see(2) === null && /Open Shot 1/.test((await at()).note), 'on Shot 2 there is no preview, and the card says why: ' + (await at()).note);
+  await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 200); ok(await see(2) === 'Side', 'back on Shot 1 it previews');
+  await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[1].id); S.state.settings.duration = 9; S.changed(true, true); }); await settle(p, 500); const h = (await at()).h;
+  await p.click(card(2) + ' .aiLine'); await settle(p, 300); a = await at(); ok(a.names.join() === 'Shot 1,Shot 3,Shot 2' && a.len === 4 && a.h === h + 1, 'added after Shot 1, with its length, in one step: ' + JSON.stringify(a));
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 700); a = await at(); ok(a.names.join() === 'Shot 1,Shot 2' && a.len === 9 && a.btns[1] === 'Add as Shot 3', 'one Undo goes back to Shot 2: ' + JSON.stringify(a));
+  await p.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[0].id); }); await settle(p, 700); a = await at(); ok(/\(off\)/.test(a.btns[1]) && /\(off\)/.test(a.btns[2]) && /deleted/.test(a.tip) && await see(3) === null, 'its shot is gone: ' + JSON.stringify(a)); noErrors(p);
+});
 /* end of audit: ai */
 /* ======================= audit of 27 Dec 2026: tools ======================= */
 /* end of audit: tools */

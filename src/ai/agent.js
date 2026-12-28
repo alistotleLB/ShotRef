@@ -128,7 +128,7 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
   const CUT = ' (The answer was cut off.)';
 
   /* the cost limit's running total: a new message starts it again, and so does Keep going (opts.renew); a retry of a failed answer
-     (opts.continue: the automatic busy retries, Try again) carries it on, so retrying never hands out a fresh allowance */
+     (opts.continue: the automatic busy retries, Try again) carries it on, so retrying never hands out a fresh allowance (nor sends once it is used) */
   let allowance = { cost: 0 };
   async function ask(userText, opts = {}) {
     if (busy) return { ok: false, code: 'inflight', error: 'The assistant is still working on the last message.' };
@@ -211,8 +211,9 @@ export function createAgent({ engine, send, system: sys, tools, sceneText, model
         if (stopping || !live()) { unsend(); return out({ ok: false, code: 'cancelled', error: 'Stopped.', text: said, built }); }
         if (round) commit(); /* between rounds: a hand edit made while the next request is out gets a step of its own */
         if (msgs.length > MAX_MESSAGES) { unsend(); return out({ ok: false, code: 'long', error: 'This chat is too long now. Start a new chat to carry on.', text: said, built }); } /* never trimmed: that would drop the only whole scene and the earlier thinking */
-        /* over its cost limit: stop between rounds (what's built stays; the person can ask it to carry on) */
-        if (round && bill.priced && bill.all.cost >= budget) return out({ ok: false, code: 'budget', error: 'This answer passed its cost limit ($' + budget.toFixed(2) + '), so it stopped.', text: said, built, limit: budget });
+        /* over its cost limit: stop before every request, a retry's first one too, by what the answer has cost with the tries before it (what's
+           built stays; the person can ask it to carry on). A message not sent yet is taken back: Keep going sends it again */
+        if (bill.all.cost > 0 && bill.all.cost >= budget) { unsend(); return out({ ok: false, code: 'budget', error: 'This answer passed its cost limit ($' + budget.toFixed(2) + '), so it stopped.', text: said, built, limit: budget }); }
         status(round ? 'thinking' : 'sending');
         const hand = []; /* this round's hand edits ([before, after] scene texts): the model hears about them in this round's message */
         const watch = from => { const now = sceneText(); if (now !== from) { hand.push([from, now]); if (engine.handEdited) engine.handEdited(); } }; /* older checkpoints can't undo the person's change */

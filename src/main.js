@@ -907,6 +907,7 @@ function settleSpot(quiet = false) {
 let hist = [], hi = -1;
 let aiInterrupt = () => {}; /* set once the assistant exists: another project or the practice stage is taking over, so an answer under way ends now */
 let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
+const aiFirstTakes = new Set(); /* the ids given to a project's one take when it got a list: the same take as before it had one (aiPlaceOf) */
 let aiLastPin = null; /* the last answer's shot { agent, shot, t, doc, take }: a retry or Keep going of it stays there (aiPinned) */
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
 let spotSeen = ''; /* spotSig() of the state last accepted (pushed, restored or switched to): settleSpot looks only at a change from it */
@@ -11533,7 +11534,7 @@ const hasTakes = () => !!(state.takes && state.takes.length);
 const activeTake = () => hasTakes() ? state.takes.find(t => t.id === state.takeId) || state.takes[0] : null;
 const activeTakeName = () => (activeTake() || { name: 'Take 1' }).name;
 function ensureTakes() {
-  if (!hasTakes()) { const id = uid(); state.takes = [{ id, name: 'Take 1', snap: null }]; state.takeId = id; if (state.frames) state.frames = state.frames.map(f => f.take ? f : { ...f, take: id }); }
+  if (!hasTakes()) { const id = uid(); state.takes = [{ id, name: 'Take 1', snap: null }]; state.takeId = id; aiFirstTakes.add(id); if (state.frames) state.frames = state.frames.map(f => f.take ? f : { ...f, take: id }); }
   return state.takes;
 }
 /* a project from a file or autosave: a take that is not on screen and has no copy of its scene can't be used, so it is left out */
@@ -14766,11 +14767,8 @@ function aiAngleShots(list) {
   syncScene();
   const r = getExportRenderer(w, hh), out = [], c = document.createElement('canvas'); c.width = w; c.height = hh;
   aiAngleDraw = true;
-  const shot = aiCurShot();
-  if (aiAngleOwner.size > 400) aiAngleOwner.clear();
   try {
     for (const v of list) {
-      aiAngleOwner.set(aiAngleKey(v), shot);
       aiPreview = v;
       const people = aiShotFrame(r, T, w, hh);
       c.getContext('2d').drawImage(r.domElement, 0, 0, w, hh);
@@ -14780,29 +14778,31 @@ function aiAngleShots(list) {
   } finally { aiAngleDraw = false; aiPreview = null; applyAll(T); prepRenderCam(T); placeSun(); requestRender(); }
   return out;
 }
-/* the shot each proposed angle was drawn for (by its pose): a preview shows only while the person is on that shot */
-const aiAngleOwner = new Map(), aiAngleKey = v => JSON.stringify([v.p, v.tg, v.f, v.roll || 0]);
 /* any key, press or wheel outside the angle rows ends a preview first, so a shortcut (fly keys, P, Ctrl+C), a camera drag or a lens wheel acts on the real camera */
 addEventListener('keydown', e => { if (aiPreview && !aiAngleDraw && e.key !== 'Tab' && e.key !== 'Shift') aiPreviewSet(null); }, true); /* Tab moves to the next row, which previews that one */
 addEventListener('pointerdown', e => { if (aiPreview && !aiAngleDraw && !(e.target && e.target.closest && e.target.closest('.aiAngle'))) aiPreviewSet(null); }, true);
 addEventListener('wheel', e => { if (aiPreview && !aiAngleDraw && !(e.target && e.target.closest && e.target.closest('.aiAngle'))) aiPreviewSet(null); }, { capture: true, passive: true });
-/* pointing at an angle in the chat: the camera picture (and the camera in the views) shows it; null puts the shot camera back */
-function aiPreviewSet(v) {
+/* pointing at an angle in the chat: the camera picture (and the camera in the views) shows it; null puts the shot camera back. at: the
+   shot it was made for (aiPlace): it shows only while the person is on that shot */
+function aiPreviewSet(v, at) {
   let next = v && Array.isArray(v.p) && Array.isArray(v.tg) ? { p: v.p.slice(), tg: v.tg.slice(), f: v.f, roll: v.roll || 0, name: String(v.name || '') } : null;
-  if (next && aiAngleOwner.has(aiAngleKey(next)) && aiAngleOwner.get(aiAngleKey(next)) !== aiCurShot()) next = null; /* made for another shot */
+  if (next && at && aiPlaceOf(at).at !== 'here') next = null;
   if (!next && !aiPreview) return;
   aiPreview = next; $('#pipFrame span').textContent = next ? 'PREVIEW \u00b7 ' + next.name : 'CAMERA';
   prepRenderCam(T); requestRender();
 }
 /* the shot an angle would become ("Shot 3"), as add_shot names it */
 const aiNextShotName = () => { const used = new Set((state.shots || []).map(s => s.name)); let n = Math.max(2, (state.shots || []).length + 1); while (used.has('Shot ' + n)) n++; return 'Shot ' + n; };
-/* "Add as Shot N": a new shot with that still camera, made the current one, one undo step. Returns its name, or null */
-function aiAddAngle(a) {
-  if (aiAgent.busy || !a || !a.input) return null;
+/* "Add as Shot N": a new shot with that still camera, made the current one, one undo step. at: the shot the angle was made for
+   (aiPlace): the new one starts from it, also while another shot is on screen. Returns { name, id }, or null */
+function aiAddAngle(a, at) {
+  const w = at ? aiPlaceOf(at) : { at: 'here' };
+  if (aiAgent.busy || !a || !a.input || !(w.at === 'here' || (w.at === 'away' && !exporting && !rec))) return null;
   aiPreviewSet(null);
   if (snapshot() !== hist[hi]) changed(true); /* a hand edit still waiting for its step (a lens wheel settles after 350 ms) gets its own first */
+  const back = w.at === 'away' ? { s: activeShot(), T } : null; if (back) { syncShot(); loadShot(state.shots.find(s => s.id === w.id)); } /* no step of its own */
   const r1 = aiEngine.run('add_shot', {});
-  if (!r1.ok) { aiEngine.finish(); toast(r1.text, null, 'bad'); return null; }
+  if (!r1.ok) { if (back) { loadShot(back.s); setTime(back.T); } aiEngine.finish(); toast(r1.text, null, 'bad'); return null; }
   const r2 = aiEngine.run('set_camera', a.input);
   aiEngine.finish();
   const sh = activeShot() || {}, nm = sh.name || '';
@@ -14823,6 +14823,22 @@ function aiShotOf() {
   if (!aiAns) return null;
   if (aiAns.shot === '_' && hasShots()) aiAns.shot = aiAns.one = state.shots[0].id; /* a list that came without ensureShots (an undo or redo) */
   return aiPinOf(aiAns);
+}
+/* where an answer belongs, for what it leaves behind (its result card, angle cards, the busy countdown): the shot the assistant's answer works on
+   now, else the last answer's. { doc, take, shot, root }: root marks the shot a project has before it has a list, which gets a real id with
+   its second shot ('_' until then). aiPlaceOf finds it again: { at: 'here' | 'away' (another shot is on screen) | 'take' (another take is) | 'gone', id, name } */
+function aiPlace() {
+  const live = aiAns && aiAns.agent === aiAgent, a = live ? aiAns : aiLastPin, shot = live ? aiShotOf() : a ? aiPinOf(a) : aiCurShot();
+  return { ...(live || !a ? { doc: platform.getDoc(), take: state.takeId || null } : { doc: a.doc, take: a.take }), shot, root: aiIsRoot(shot) || !!(a && a.root) };
+}
+const aiIsRoot = id => id === '_' || (state.shots || []).some(s => s.id === id && s.root);
+function aiPlaceOf(r) {
+  if (!r || r.doc !== platform.getDoc()) return { at: 'gone' };
+  const first = id => id == null || aiFirstTakes.has(id), same = id => id === r.take || (first(id) && first(r.take));
+  if (!same(state.takeId || null)) { const t = (state.takes || []).find(x => same(x.id)); return t ? { at: 'take', name: t.name } : { at: 'gone' }; }
+  if (!hasShots()) return r.root ? { at: 'here', id: '_', name: 'Shot 1' } : { at: 'gone' };
+  const s = state.shots.find(x => x.id === r.shot) || (r.root && state.shots.find(x => x.root));
+  return s ? { at: s.id === activeShot().id ? 'here' : 'away', id: s.id, name: s.name } : { at: 'gone' };
 }
 const aiShotGone = () => { const id = aiShotOf(); return !!id && id !== '_' && !(state.shots || []).some(s => s.id === id); }; /* an undo back to no shots list takes it too */
 const aiAnswering = () => !!(aiAns && aiAns.agent.busy) || !!aiAgent.busy;
@@ -14866,12 +14882,11 @@ function aiPinned(agent) {
   return Object.assign(Object.create(agent), {
     ask(text, opts) {
       if (agent.busy || (aiAns && aiAns.agent.busy)) return agent.ask(text, opts); /* refused as busy (or another answer has the shot) */
-      const L = aiLastPin, doc = platform.getDoc(), take = state.takeId || null;
-      const ls = L && aiPinOf(L), back = opts && opts.continue && L && L.agent === agent && L.doc === doc && L.take === take && (ls === '_' ? !hasShots() : (state.shots || []).some(s => s.id === ls));
-      const me = back ? { agent, shot: ls, t: L.t } : { agent, shot: aiCurShot() };
+      const L = aiLastPin, doc = platform.getDoc(), w = opts && opts.continue && L && L.agent === agent ? aiPlaceOf(L) : null;
+      const me = w && (w.at === 'here' || w.at === 'away') ? { agent, shot: w.id, t: L.t } : { agent, shot: aiCurShot() };
       settleNow(); /* the person's last edit finishes settling before the answer reads the scene, not while the model thinks */
       aiAns = me;
-      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { agent, shot: me.shot, one: me.one, t: me.t, doc, take: state.takeId || null }; } });
+      return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { agent, shot: me.shot, one: me.one, root: !!me.one || aiIsRoot(aiPinOf(me)), t: me.t, doc, take: state.takeId || null }; } });
     },
   });
 }
@@ -16184,8 +16199,9 @@ const assistant = hasFeature('assistant') ? createAssistantUI({
   memory: aiMemory, whereSaved, confirm: (title, text, ok) => new Promise(res => confirmBox(title, text, () => res(true), ok)),
   models: AI_MODELS, getModel: () => pref('aiModel'), setModel: v => { if (AI_MODELS.some(m => m.id === v)) setPref('aiModel', v); },
   reference: list => { aiChatPhotos = aiPhotoList(list); },
-  play: () => { if (isStill() || exporting) return; setTime(0); if (!playing) $('#bPlay').click(); },
-  preview: v => aiPreviewSet(v), addAngle: a => aiAddAngle(a), nextShotName: aiNextShotName, hasShot: id => !!(state.shots || []).some(x => x.id === id),
+  place: aiPlace, placeOf: aiPlaceOf,
+  play: at => { const w = aiPlaceOf(at); if (isStill() || exporting || rec || (w.at !== 'here' && w.at !== 'away')) return; if (w.at === 'away') switchShot(w.id); setTime(0); if (!playing) $('#bPlay').click(); },
+  preview: aiPreviewSet, addAngle: aiAddAngle, nextShotName: aiNextShotName, hasShot: id => !!(state.shots || []).some(x => x.id === id),
   contextLine: () => (String(platform.currentName() || 'Untitled scene').replace(/\.shotref$/i, '')) + ' \u00b7 ' + ((activeShot() || {}).name || 'Shot 1'),
   projectKey: () => platform.getDoc(),
   blocked: () => !!(tourBusy() || practicing || exporting || rec),
