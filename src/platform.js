@@ -167,7 +167,7 @@ async function saveToFile(text, opts, name) {
   const file = handle.name || name;
   if (cur.doc === doc) { setFile(file, null, mtime, handle); if (cur.rev === rev) cur.dirty = false; }
   else { fileRev++; docs[doc] = { name: file, path: null, mtime, handle }; }
-  return { ok: true, name: file, handle, why, was };
+  return { ok: true, name: file, handle, mtime, why, was };
 }
 
 /* Save the project text. opts: { saveAs, name (suggested file name), onWhy(why, name) (web: the open file is being left alone, before the
