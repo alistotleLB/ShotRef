@@ -9755,7 +9755,7 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
     await settle(p, 500);
     const out = {};
     const [x, y] = await personPt(p); await p.mouse.click(x, y, { button: 'middle' }); await settle(p, 400);
-    out.focus = await p.evaluate(() => window.__toasts.filter(t => /^Focus on/.test(t)).pop() || null);
+    out.focus = await p.evaluate(() => window.__toasts.filter(t => /^(Follow )?Focus on/.test(t)).pop() || null); /* (since the 1.21 review a middle-click on a person follows them) */
     await camTab(p, 'Shot');
     await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300); if (!still) { await p.click('button:text-is("Use it")'); await settle(p, 300); } /* (since the 1.21 review: in Still for the picture only, in Video it asks where in the move it belongs) */
     out.shot = await p.evaluate(() => window.__toasts.filter(t => /^Medium (?:on|of|for)/.test(t)).pop() || null);
@@ -9768,7 +9768,7 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
   ok(s.focus && s.shot && s.pose, 'a message did not show in Still mode: ' + JSON.stringify(s));
   ok(/for this picture only/.test(s.shot), 'the framing is the picture\u2019s: ' + s.shot); ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
   const v = await run(false);
-  ok(/Keyed at 1\.50 s/.test(v.focus) && /^Medium of .* at the (start|end) of the move/.test(v.shot) && /switches to (walk \+ )?wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
+  ok(/later in the shot/.test(v.focus) /* (Follow Focus sets no key; only Video speaks of later) */ && /^Medium of .* at the (start|end) of the move/.test(v.shot) && /switches to (walk \+ )?wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
   noErrors(p);
 }, { timeout: 90000 });
 check('still: the editor grid is not part of a picture', async ({ open }) => {
