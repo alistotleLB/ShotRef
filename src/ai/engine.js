@@ -1181,7 +1181,7 @@ export function createEngine(host) {
       return 'Made "' + k.name + '" (model_id ' + k.id + '): ' + k.parts.length + ' parts' + (dropped > 0 ? ' (' + dropped + ' left out: bad shape or size)' : '') + ', ' + fmt(z.w) + ' m wide, ' + fmt(z.d) + ' m deep, ' + fmt(z.h) + ' m tall. Add it with add_items type "custom".';
     },
 
-    set_camera({ position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, with: withP, match, look_at, follow, lag }) {
+    set_camera({ position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, with: withP, match, look_at, follow, lag }) {
       const c = S().camera, R = host.rig;
       const subj = lookTarget(look_at), lagV = lagOf(lag);
       if (follow != null && typeof follow !== 'boolean') bad('follow is true or false.');
@@ -1198,7 +1198,7 @@ export function createEngine(host) {
         const words = rigWords(); say = 'Camera ' + words;
         return 'The camera stays where it is: ' + words + '.' + lagNote();
       }
-      const { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, with: withP, match }, subj);
+      const { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, with: withP, match }, subj);
       if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
       const notes = offNotes(subj);
       c.keys = []; c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
@@ -1646,7 +1646,7 @@ export function createEngine(host) {
      place, eyes_at, with: ShotRef places and aims it), or a photo match (marked heads, feet and horizon: ShotRef solves the camera and lens).
      { b: the pose, size, who, words (what a match found, for the answer), solved: 'goal' | 'match' | null } */
   function stillPose(k, subj, t = 0) { /* t: the moment a goal or match frames the people at (set_camera: 0 s, where a still camera stands) */
-    const { position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, match } = k, withP = k.with, R = host.rig;
+    const { position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, match } = k, withP = k.with, R = host.rig;
     const goal = [side, height, distance, place, eyes_at, withP].some(v => v != null);
     if (goal || match != null) { /* both solve the aim with the horizon level */
       if (subj) bad('A framing goal or a match sets the aim itself: leave look_at out.');
@@ -1703,7 +1703,9 @@ export function createEngine(host) {
         const r = R.frameGoal({ t, kind, pid: who.id, f: fl, side: sd, height: ht, dist: ds, place: place == null ? null : pctIn(place, 'place'), eyesAt: eyes_at == null ? null : pctIn(eyes_at, 'eyes_at'), with: others });
         if (r.err) bad(r.err + '.');
         pos = r.p; aimV = r.tg; solved = 'goal'; if (r.stepped) words = ' Stepped back to fit everyone in.';
-      } else { const r = R.planShot(kind, who.id, fl); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; }
+      } else {
+        const ov = over == null ? null : kind !== 'ots' ? bad('over goes with shot_size "ots".') : find(over, 'person whose shoulder it is'); if (ov && (ov.type !== 'person' || ov.id === who.id)) bad('over is another person than the one the shot shows.');
+        const r = R.planShot(kind, who.id, fl, ov && ov.id); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; }
       aimIt = null;
     } else if (person != null) bad('person goes with shot_size or a framing goal (side, height, distance, place, eyes_at, with).');
     if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');

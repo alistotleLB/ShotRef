@@ -7,6 +7,12 @@ Developer notes on each milestone, newest first. What users see after an update 
 The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the review's).
 
 - **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it.
+- **Lens on a move** (3): a new lens is for the whole move, and a zoom stays a zoom. "Only from here" keeps the old way.
+- **Shot sizes on a move** (4): ShotRef asks where the framing belongs: at the end, at the start, or the whole shot. The box asks the same and shows it first.
+- **Still pictures** (5): a framing or lens chosen in Still is for the picture; the video keeps its move. "Use it for the video too" copies it over.
+- **Static and Stay still** (6, 9): the camera stops as it is at the playhead and no longer turns after anyone, and the Words say when a camera turns with someone.
+- **Camera moves in the panel** (11) are shown first; Do it applies them, and the message has Undo.
+- **Over the shoulder** (14): you choose whose face and whose shoulder, and the camera steps aside until the face is clear.
 
 ## 1.21.0 (2026-12-29)
 
