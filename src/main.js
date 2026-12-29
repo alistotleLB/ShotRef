@@ -1074,9 +1074,10 @@ function tidyStillCams() {
   const keep = Object.entries(l).filter(([k]) => cams.has(k) && cams.get(k).keys.length); if (keep.length === Object.keys(l).length) return;
   if (keep.length) state.stillCams = Object.fromEntries(keep); else delete state.stillCams;
 }
-function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
+function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && seatGo.held.length) late.unshift(wentWith(went || [], seatGo.held)); else if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
 /* "Man 1 turned with Chair 1." */
-function wentWith(l) { const x = l[0].x, turned = l.every(e => dist3(e.p.p, e.q.p) < 0.01); return (l.length > 1 ? l.length + ' people' : l[0].o.name) + (turned ? ' turned with ' : ' moved with ') + (l.every(e => e.x === x) ? x.name : 'their seats') + '.'; }
+function wentWith(l, held = []) { /* held: the locked ones, who stay (their seat goes alone) */
+  if (held.length) return (l.length ? wentWith(l) + ' ' : '') + (held.length > 1 ? held.length + ' people are' : held[0].name + ' is') + ' locked, so they stayed where they were.'; const x = l[0].x, turned = l.every(e => dist3(e.p.p, e.q.p) < 0.01); return (l.length > 1 ? l.length + ' people' : l[0].o.name) + (turned ? ' turned with ' : ' moved with ') + (l.every(e => e.x === x) ? x.name : 'their seats') + '.'; }
 function sealSeats() { for (const o of o_seal) seatGo.set.set(o.id, seatSig(o)); o_seal.clear(); }
 const undoSpot = k => { const p = k.p.map(r4), tg = k.tg.map(r4); return [JSON.stringify(p), JSON.stringify([p, tg, k.f, k.roll])]; }; /* (rounded as a laid path is) */
 /* what stop n is known by, and its number after the path changed: the same one, or with more or fewer stops found by where it stands and looks (of several, the one nearest in number); -1: gone */
@@ -3655,13 +3656,17 @@ function boardMoved(o, l, t) { /* false: there is something else there, before t
   l.k.t = l.a.t = t; o.keys = o.keys.filter(k => k === l.k || (!l.by.includes(k) && Math.abs(k.t - t) > 0.5 / state.settings.fps)).sort((a, b) => a.t - b.t); setActs(o, o.acts.filter(a => a === l.a || Math.abs(a.t - t) > 0.5 / state.settings.fps)); walkRound(o, o.keys.indexOf(l.k)); return true;
 }
 /* the sitting down that key k's arrival leads to (UX review 7): within half a second of it, or on the very seat they walked to. Null: they do something else first, or go on walking.
-   to(t): it goes with the arrival, now at t, as long after it as before; false: what comes next is in the way */
+   to(t): it goes with the arrival, now at t, as long after it as before; false: what they do before or after it is in the way. fit(t): how far a drag to t can go
+   (up to the action on either side, so their order never changes; stopped: 1, it did stop there; 2, at the point of the path before it), with the corners on the way in proportion */
 function sitAfter(o, k) {
   if (!o || o.type !== 'person' || !o.acts || k.in || k.out) return null; const i = o.keys.indexOf(k), t0 = k.t, b = o.keys[i - 1], n = o.keys[i + 1], far = (p, q) => Math.hypot(p[0] - q[0], p[2] - q[2]);
   if (!b || far(b.p, k.p) < 0.05) return null; const j = o.acts.findIndex(a => a.t > t0 - 0.06), a = o.acts[j]; if (!a || a.start || !sitPose(a.pose) || (n && far(n.p, k.p) > 0.05 && a.t > t0 + 0.06 && n.t < a.t)) return null;
   if (j && sitPose(o.acts[j - 1].pose)) return null; if (a.t > t0 + 0.5 + 1e-6 && !(a.at && a.at.p && far(a.at.p, k.p) < 1.3)) return null;
-  const was = a.t, next = Math.min(Infinity, ...o.acts.slice(j + 1).map(x => x.t), ...o.keys.filter(q => q.t > Math.max(t0, was) + 0.02 && far(q.p, k.p) > 0.05).map(q => q.t));
-  return { a, to: t => { a.t = clamp(snapT(was + t - t0), 1 / state.settings.fps, lastT()); editRev++; return a.t < next - 0.1; } };
+  const was = a.t, next = Math.min(Infinity, ...o.acts.slice(j + 1).map(x => x.t), ...o.keys.filter(q => q.t > Math.max(t0, was) + 0.02 && far(q.p, k.p) > 0.05).map(q => q.t)), before = o.acts.slice(0, j), prev = () => Math.max(-Infinity, ...before.map(x => x.t)), f = 1 / state.settings.fps;
+  let s = i - 1; while (s > 0 && o.keys[s].by) s--; const t1 = o.keys[s].t, by = o.keys.slice(s + 1, i).map(q => ({ q, t: q.t })), least = Math.min(...by.map((c, n) => (n + 1 < by.length ? by[n + 1].t : t0) - c.t), t0 - t1, by.length ? by[0].t - t1 : Infinity);
+  const link = { a, stopped: 0, to: t => { a.t = clamp(snapT(was + t - t0), f, lastT()); editRev++; return Math.abs(a.t - was) < f / 2 || (a.t > prev() + 0.1 - 1e-6 && a.t < next - 0.1 + 1e-6); },
+    fit: t => { const lo = Math.min(t0, Math.ceil((prev() + 0.1 + t0 - was) / f - 1e-3) * f), hi = Math.max(t0, Math.floor((next - 0.1 + t0 - was) / f + 1e-3) * f); const at = Math.min(t0, t1 + Math.max(0.1, 1.1 * f * (t0 - t1) / Math.max(1e-6, least))); /* (a frame for every corner) */ link.stopped = t < lo - f / 2 || t > hi + f / 2 ? 1 : t < at - f / 2 ? 2 : 0; t = snapT(clamp(t, Math.max(lo, at), hi)); for (const c of by) c.q.t = r4(t1 + (c.t - t1) * (t - t1) / (t0 - t1)); return t; } };
+  return link;
 }
 const SAT_ALONG = 'Sitting down moved with the arrival.', noRoom = o => 'There is no room for it there: ' + o.name + ' has something else to do then.';
 /* the seats they were to take in vehicles that are gone (a test on the id): they walk there and stand */
@@ -3744,33 +3749,54 @@ function actSpot(o, a, t) {
 /* ---- a chair, a sofa or a bed (UX review 41, 42) ----
    Whoever sits on one goes with it when it is turned or moved, however that is done (dragged, the ring, a field, the box, the assistant): their place is
    worked out again from the last undo step, so a drag can go back and forth. Somebody who was changed themselves in the same step keeps that. */
-const seatGo = { id: null, was: null, set: new Map() }, seatSig = q => JSON.stringify([q.base, q.keys, q.acts || null, q.opts.goals || null, q.opts.seated || null, q.parent || null]);
+const seatGo = { id: null, was: null, set: new Map(), held: [] }, seatSig = q => JSON.stringify([q.base, q.keys, q.acts || null, q.opts.goals || null, q.opts.seated || null, q.parent || null]);
 const seatStill = x => !!SEATS[x.type] && x.keys.length < 2 && !onTheMove(x), seatPose = x => x.keys[0] || x.base;
+/* an item's place in the world, when neither it nor anything it is attached to moves, else null; get: finds an item by its id (now, or in the last undo step) */
+const fixedFrame = w => (w ? { p: new THREE.Vector3().fromArray(w.p), q: eulerQ(w.r) } : null);
+function fixedPose(o, get, n = 0) { if (!o || n > 20 || o.keys.length > 1) return null; if (!o.parent) return seatPose(o); const up = fixedPose(get(o.parent), get, n + 1); return up && toWorldPose(o, seatPose(o), 0, fixedFrame(up)); }
+const seatWas = id => seatGo.was.get(id), wrapDeg = v => r4((((v + 180) % 360) + 360) % 360 - 180);
+const movedNow = x => { const b = x && seatGo.was && seatGo.take === (state.takeId || null) && seatWas(x.id); return !!b && JSON.stringify([b.base, b.keys]) !== JSON.stringify([x.base, x.keys]); };
+/* how a seat's move from p to q (in the world, turned by dy) carries a sitter o, whose keys are in the frame of what they are attached to themselves:
+   { mv (their place), turn }; null when they go along without it (attached to the same thing), or when what they are attached to moves in the shot */
+function seatCarry(o, b, { p, q, dy }) {
+  const A = b.parent ? fixedPose(seatWas(b.parent), seatWas) : null, B = o.parent ? fixedPose(getObj(o.parent), getObj) : null; if ((b.parent && !A) || (o.parent && !B)) return null;
+  const F = fixedFrame(A), G = fixedFrame(B), c = Math.cos(dy * D2R), s = Math.sin(dy * D2R), at = v => ({ p: v, r: [0, 0, 0], s: [1, 1, 1] }), world = v => toWorldPose(o, at(v), 0, F).p;
+  const mv = v => { const w = world(v), a = w[0] - p.p[0], d = w[2] - p.p[2]; return toLocalPose(o, at([q.p[0] + a * c + d * s, w[1] + q.p[1] - p.p[1], q.p[2] - a * s + d * c]), 0, G).p.map(r4); }, turn = A && B ? wrapDeg(dy - B.r[1] + A.r[1]) : dy, v0 = toLocalPose(o, at(p.p), 0, F).p;
+  return o.parent && Math.abs(turn) < 0.01 && dist3(mv(v0), v0) < 1e-3 ? null : { mv, turn, world };
+}
 function followSeats() {
-  const sits = state.objects.filter(q => q.type === 'person' && (q.opts.seated || (q.acts || []).some(a => a.at))); if (!sits.length || hi < 0 || !hist[hi] || histDoc[hi] !== platform.getDoc()) return null;
+  seatGo.held = []; const sits = state.objects.filter(q => q.type === 'person' && (q.opts.seated || (q.acts || []).some(a => a.at))); if (!sits.length || hi < 0 || !hist[hi] || histDoc[hi] !== platform.getDoc()) return null;
   if (seatGo.id !== histId[hi]) { seatGo.id = histId[hi]; seatGo.set.clear(); const st = parseStep(hist[hi]); seatGo.take = st.takeId || null; seatGo.was = new Map(st.objects.map(o => [o.id, o])); }
-  if (seatGo.take !== (state.takeId || null)) return null; const done = [], turns = new Map();
-  for (const x of state.objects) { const b = SEATS[x.type] && seatStill(x) && seatGo.was.get(x.id); if (!b || b.type !== x.type || b.keys.length > 1 || (b.parent || null) !== (x.parent || null)) continue; const p = seatPose(b), q = seatPose(x), dy = r4(q.r[1] - p.r[1]); if (dy || dist3(p.p, q.p) > 1e-4) turns.set(x.id, { x, p, q, dy }); }
+  if (seatGo.take !== (state.takeId || null)) return null; const done = [], turns = [];
+  for (const x of state.objects) {
+    const b = SEATS[x.type] && seatStill(x) && seatWas(x.id); if (!b || b.type !== x.type) continue; const p = fixedPose(b, seatWas), q = p && fixedPose(x, getObj); if (!q) continue;
+    const hung = !!(x.parent || b.parent), dy = hung ? wrapDeg(q.r[1] - p.r[1]) : r4(q.r[1] - p.r[1]), eps = hung ? 1e-3 : 1e-4; if (Math.abs(dy) >= eps || dist3(p.p, q.p) > eps) turns.push({ x, p, q, dy }); /* (attaching it rounds its place: that is no move) */
+  }
   for (const o of sits) {
     const b = seatGo.was.get(o.id); if (!b) continue; const now = seatSig(o), was = seatSig(b), ours = seatGo.set.get(o.id) === now; if (now !== was && !ours) continue;
-    const mine = [...turns.values()].filter(({ x, p }) => (x.parent || null) === (o.parent || null) && (b.opts.seated === x.id || (b.acts || []).some(a => satOn(a, x, p)))); if (!mine.length && !ours) continue;
+    const mine = turns.filter(e => b.opts.seated === e.x.id || (b.acts || []).some(a => a.at && (!a.at.on || a.at.on === e.x.id))).map(e => ({ ...e, ...seatCarry(o, b, e) })).filter(({ x, p, mv, world }) => mv && (b.opts.seated === x.id || (b.acts || []).some(a => satOn(a, x, p, world)))); if (!mine.length && !ours) continue;
+    if (o.locked) { if (mine.length) seatGo.held.push(o); continue; } /* a locked person stays, whatever their seat does */
     o.base = clone(b.base); o.keys = clone(b.keys); if (b.acts) o.acts = clone(b.acts); if (b.opts.goals) o.opts.goals = clone(b.opts.goals);
-    for (const { x, p, q, dy } of mine) {
-      const c = Math.cos(dy * D2R), s = Math.sin(dy * D2R), mv = v => { const a = v[0] - p.p[0], d = v[2] - p.p[2]; return [r4(q.p[0] + a * c + d * s), r4(v[1] + q.p[1] - p.p[1]), r4(q.p[2] - a * s + d * c)]; }, go = k => { k.p = mv(k.p); k.r = [k.r[0], r4(k.r[1] + dy), k.r[2]]; };
+    const put = new Set(), ends = []; /* put: what has been moved, each thing once, however much they do in that seat; ends: the actions whose walk ends there */
+    for (const { x, p, mv, turn, world } of mine) {
+      const go = (k, y = null) => { if (put.has(k)) return; put.add(k); k.p = mv(k.p); if (y != null) k.p[1] = y; k.r = [k.r[0], r4(k.r[1] + turn), k.r[2]]; };
       if (b.opts.seated === x.id) { const at = b.base.p; for (const k of o.keys) { if (dist3(k.p, at) > 0.02) break; go(k); } go(o.base); }
-      for (const a of o.acts || []) if (satOn(a, x, p)) {
-        const seat = a.at.p.slice(), m = o.keys.findLastIndex(k => k.t < a.t + 0.06); a.at.p = mv(a.at.p); a.at.yaw = r4(a.at.yaw + dy);
-        if (m > 0 && Math.hypot(o.keys[m].p[0] - seat[0], o.keys[m].p[2] - seat[2]) < 1.8) { const at = o.keys[m].p.slice(), y = o.keys[m].p[1]; for (const g of o.opts.goals || []) if (askAtGoal(g, o.keys[m])) { const n = mv(at); g.p = [n[0], n[2]]; } for (let i = m; i < o.keys.length && dist3(o.keys[i].p, at) < 0.05; i++) { go(o.keys[i]); o.keys[i].p[1] = y; } for (let i = m - 1; i > 0 && dist3(o.keys[i].p, at) < 0.05; i--) { go(o.keys[i]); o.keys[i].p[1] = y; } walkFront(o, a, false); } /* (the walk ends in front of it, where it is now) */
+      for (const a of o.acts || []) if (!put.has(a) && satOn(a, x, p, world)) {
+        const seat = a.at.p.slice(), m = o.keys.findLastIndex(k => k.t < a.t + 0.06), k = o.keys[m]; put.add(a); a.at.p = mv(a.at.p); a.at.yaw = r4(a.at.yaw + turn);
+        if (m < 1 || put.has(k) || Math.hypot(k.p[0] - seat[0], k.p[2] - seat[2]) >= 1.8) continue; const at = k.p.slice(), y = at[1]; ends.push(a); /* (the walk ends in front of it, where it is now) */
+        for (const g of o.opts.goals || []) if (!put.has(g) && askAtGoal(g, k)) { put.add(g); const n = mv(at); g.p = [n[0], n[2]]; }
+        for (let i = m; i < o.keys.length && dist3(o.keys[i].p, at) < 0.05; i++) go(o.keys[i], y); for (let i = m - 1; i > 0 && dist3(o.keys[i].p, at) < 0.05; i--) go(o.keys[i], y);
       }
     }
+    for (const a of ends) walkFront(o, a, false);
     if (mine.length) done.push({ o, ...mine[0] }); seatGo.set.set(o.id, null); o_seal.add(o);
   }
   return done;
 }
 const o_seal = new Set(); /* (their place is noted once the rest of the edit has settled) */
-/* was this action's seat the one of x, when x stood at pose p? (at.on: older files don't say, so by its place) */
-function satOn(a, x, p) {
-  if (!a.at || !sitPose(a.pose)) return false; if (a.at.on) return a.at.on === x.id; const c = Math.cos(p.r[1] * D2R), s = Math.sin(p.r[1] * D2R), u = a.at.p[0] - p.p[0], v = a.at.p[2] - p.p[2];
+/* was this action's seat the one of x, when x stood at pose p in the world? (at.on: older files don't say, so by its place; world: that place in the world) */
+function satOn(a, x, p, world) {
+  if (!a.at || !sitPose(a.pose)) return false; if (a.at.on) return a.at.on === x.id; const c = Math.cos(p.r[1] * D2R), s = Math.sin(p.r[1] * D2R), w = world(a.at.p), u = w[0] - p.p[0], v = w[2] - p.p[2];
   return seatsOf(x).some(q => Math.hypot(u * c - v * s - q.x * p.s[0], u * s + v * c - q.z * p.s[2]) < 0.3);
 }
 const seatWallsOf = new WeakMap(); /* a still seat's obstacles, kept while it stays as it is (the box's search asks about every person and every chair) */
@@ -3787,8 +3813,10 @@ function seatWay(o, x, w, from, t) {
     for (const F of seatWalls(q, top - 0.05, t)) all.push({ q, F }); }
   const own = all.filter(e => e.q === x), rest = all.filter(e => e.q !== x), clear = (p, l, r) => !l.some(e => ROUTE.inside(p, ROUTE.grow(e.F, r))); let p = null; if (!own.length) return null;
   for (const da of [0, 40, -40, 80, -80]) { const y = (w.yaw + da) * D2R; for (let d = 0.35; d < 1.3 && !p; d += 0.05) { const c = [w.x + Math.sin(y) * d, w.z + Math.cos(y) * d]; if (clear(c, own, rad + 0.03)) { if (clear(c, rest, rad * 0.6)) p = c; break; } } if (p) break; }
-  if (!p) return null; const R = all.map(e => { const r = [rad + 0.15, rad, rad * 0.5, 0.01].find(r => !ROUTE.inside(from, ROUTE.grow(e.F, r)) && !ROUTE.inside(p, ROUTE.grow(e.F, r))); return ROUTE.grow(e.F, r == null ? 0.01 : r); });
-  const way = ROUTE.route(from, p, R), via = way.pts.slice(1, -1); return { p: p.map(r4), via, d: wayLong([from, ...via, p]), round: via.length > 0 && way.around.some(i => all[i].q === x) };
+  if (!p) return null; let way; /* (first with room to spare, then a gap they just fit through) */
+  for (const most of [rad + 0.15, rad]) { way = ROUTE.route(from, p, all.map(e => { const r = [rad + 0.15, rad, rad * 0.5, 0.01].find(r => r <= most && !ROUTE.inside(from, ROUTE.grow(e.F, r)) && !ROUTE.inside(p, ROUTE.grow(e.F, r))); return ROUTE.grow(e.F, r == null ? 0.01 : r); })); if (!way.blocked) break; }
+  if (way.blocked || own.some(e => !ROUTE.inside(from, e.F) && way.pts.some((q, n) => n && ROUTE.crosses(way.pts[n - 1], q, e.F)))) return null; /* no clear way round: whoever asks keeps the way they had */
+  const via = way.pts.slice(1, -1); return { p: p.map(r4), via, d: wayLong([from, ...via, p]), round: via.length > 0 && way.around.some(i => all[i].q === x) };
 }
 /* a walk that ends at a chair, and then Sit: they come round to the front of it, never through its back. say: tell the person */
 function walkFront(o, a, say = true) {
@@ -3811,15 +3839,16 @@ function followExits() {
   for (const o of state.objects) {
     if (o.type === 'person' && o.acts) keepGestures(o);
     keepSizes(o); if (!o.acts || !o.keys.some(k => k.out || k.in)) continue;
+    const stays = (s, k, x) => { if (Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) > 0.002 && movedNow(x) && !late.some(l => l.startsWith(o.name + ' is locked'))) late.push(o.name + ' is locked, so their walk stayed as it was.'); }; /* (a locked person's keys never change: only the vehicle moves) */
     for (const k of o.keys.slice()) { const m = o.keys.indexOf(k); if (m < 0) continue;
       if (k.in) {
-        const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) { if (s) { let i = m - 1; while (i >= 0 && o.keys[i].by) i--; if (i >= 0 && !o.keys[i].out && goesThrough(o, i, m, B.x, k.t)) walkRound(o, m); } continue; } /* (a corner deleted, or the start moved) */
+        const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (o.locked) { if (s) stays(s, k, B.x); continue; } if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) { if (s) { let i = m - 1; while (i >= 0 && o.keys[i].by) i--; if (i >= 0 && !o.keys[i].out && goesThrough(o, i, m, B.x, k.t)) walkRound(o, m); } continue; } /* (a corner deleted, or the start moved) */
         for (const g of o.opts.goals || []) if (Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05) g.p = [r4(s.p[0]), r4(s.p[2])]; /* (opts.goals: Words still says where they walk to) */ const at = k.p.slice(); k.p[0] = r4(s.p[0]); k.p[2] = r4(s.p[2]); for (let i = m + 1; i < o.keys.length && !o.keys[i].out && Math.hypot(o.keys[i].p[0] - at[0], o.keys[i].p[2] - at[2]) < 0.05; i++) { o.keys[i].p[0] = k.p[0]; o.keys[i].p[2] = k.p[2]; } /* (standing there until they get out) */
         walkRound(o, m); const n = o.keys.indexOf(k), b = n && o.keys[n - 1], v = b ? Math.hypot(k.p[0] - b.p[0], k.p[2] - b.p[2]) / Math.max(0.04, k.t - b.t) : 0; if (v > (gaitKind(poseAt(o, k.t - 0.05)) === 'run' ? 7 : 2.6)) late.push(o.name + ' can\u2019t get to ' + B.x.name + ' in time now.');
         continue;
       }
       if (!k.out) continue; let j = o.acts.length - 1; while (j >= 0 && !(o.acts[j].at && o.acts[j].t < k.t - 0.02)) j--;
-      const n = j >= 0 && o.acts[j + 1], s = n && n.t < k.t + 0.02 ? seatLeft(o, o.acts[j], leftAt(o, j)) : null; if (!s) continue;
+      const n = j >= 0 && o.acts[j + 1], s = n && n.t < k.t + 0.02 ? seatLeft(o, o.acts[j], leftAt(o, j)) : null; if (!s) continue; if (o.locked) { stays(s, k, getObj(o.acts[j].at.on)); continue; }
       if (Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) > 0.002) { const was = k.p.slice(); for (const q of o.keys.slice(m, m + 2)) if (q === k || Math.hypot(q.p[0] - was[0], q.p[2] - was[2]) < 0.002) { q.p[0] = r4(s.p[0]); q.p[2] = r4(s.p[2]); }
         const x = getObj(o.acts[j].at.on); let i = m; while (i + 1 < o.keys.length && Math.hypot(o.keys[i + 1].p[0] - k.p[0], o.keys[i + 1].p[2] - k.p[2]) < 0.002) i++; let e = i + 1; while (e < o.keys.length && o.keys[e].by) e++; if (x && e < o.keys.length && goesThrough(o, i, e, x, o.keys[i].t)) cornerKeys(o, i, e, x, o.keys[i].t); /* out on the other side: round it from there */
       } /* (the wait while they get out goes with it) */
@@ -8247,7 +8276,7 @@ function keyDrag(d, id, k, laneEl) {
       if (ev.pointerId !== e.pointerId || !live()) return; if (ev.isTrusted && !ev.buttons) { up({ type: 'pointerup', pointerId: e.pointerId }); return; } /* (let go where the page didn't hear it) */ if (moved === 'no') return; if (Math.abs(ev.clientX - sx) > 3) { if (!moved && own && own.locked) { toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; } /* (refused once is refused until it is let go) */
       if (!moved) return;
       if (cut) { if (cut.to(timeAt(ev.clientX))) { const L = lastT(); for (const x of $$('#tlRows .dia')) if (cut.keys.includes(x._k)) x.style.left = (x._k.t / L * 100) + '%'; setTime(k.t, false); } return; }
-      let nt = snapT(timeAt(ev.clientX)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */ if (nt === k.t && gone) return; gone = true;
+      let nt = snapT(timeAt(ev.clientX)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */ if (link && link.fit) nt = link.fit(nt); if (nt === k.t && gone) return; gone = true;
       k.t = nt; { const q = dia(); if (q) q.style.left = (nt / lastT() * 100) + '%'; } editRev++; if (link && link.to) { link.to(nt); const q = [...$$('#tlRows .act')].find(x => x._a === link.a); if (q) q.style.left = (link.a.t / lastT() * 100) + '%'; }
       const was = isCam ? keys.slice() : null; keys.sort((a, b) => a.t - b.t); if (was && was.some((q, i) => q !== keys[i])) turned = true;
       setTime(nt, false);
@@ -8263,7 +8292,7 @@ function keyDrag(d, id, k, laneEl) {
         if (q) { for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) side[i][f] = k[f]; keys.splice(keys.indexOf(k), 1);  } /* a mark let go on a stop, or while the camera waits there: the stop takes its lens */
         else for (const x of dup) keys.splice(keys.indexOf(x), 1);
         if (isCam) { editRev++; keepCuts(keys, firsts); if (turned) aimAhead(keys); heldWays.set(state.camera, held); keepTimes(state.camera); } /* the times are what was changed: the speeds follow them, whatever the order is now */
-        changed(true, true); if (link && link.to) toast(SAT_ALONG, null, 'info', [undoAct()]); if (isCam && lineTool && !key) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
+        if (own && own.type === 'animal') newPace(own, k); changed(true, true); if (link && link.to) toast(link.stopped === 1 ? 'It stops there: ' + own.name + ' has something else to do then.' : link.stopped ? 'It stops at the point before it on the path.' : SAT_ALONG, null, 'info', [undoAct()]); if (isCam && lineTool && !key) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
       } else if (isCam && k.on) { lineSel = -1; setTime(k.t); if (selected !== id) select(id); keySel = [{ id, t: k.t }]; paintKeySel(); requestRender(); } /* a lens mark: Delete takes it out */
       else if (isCam && lineTool && lineStopOf(keys.indexOf(k)) >= 0) pickStop(lineStopOf(keys.indexOf(k)), k.t); /* the marker, the number on the line and the picture are one stop: Delete takes out the one clicked last */
       else { clearKeySel(); setTime(k.t); if (selected !== id) select(id); }
@@ -9364,7 +9393,7 @@ const walkPace = o => o.opts.pathAuto ? defaultPace(o) : pathSpeedOf(o);
 /* Walk or Run picked for somebody who isn't on their way at the playhead: the box asks where to, as its own tile does (UX review 10), so nobody steps on
    the spot by accident. False: nothing to ask (already walking then, a Still picture, a locked person, the box is off) */
 function walkWhere(o, m) {
-  if (isStill() || o.locked || !askBoxOn() || (askMoves(o) && askLegs(o).some(g => T < g.t1 - 1e-6))) return false;
+  if (isStill() || o.locked || !askBoxOn() || (askMoves(o) && askLegs(o).some(g => T > g.t0 - 1e-6 && T < g.t1 - 1e-6))) return false; /* (waiting for a later walk is not on their way) */
   ask.ui.open(['#' + o.id, m]); return true;
 }
 /* a person's walk: their keys, when they move. { t0, t1 } (seconds) or null; t0 is when they set off (the last key still at the first
@@ -9761,6 +9790,7 @@ function setAnimalPose(o, pose, from = 0, whole = true) {
   if (rest && from > 0.5 * f) { setActs(o, [...(o.acts || []).filter(a => Math.abs(a.t - from) > 0.5 * f), { t: from, pose }]); return ''; }
   if (whole && (rest || !animalMoves(o))) delete o.acts;
   o.opts.pose = pose; const w = travelOf(o); if (!w || (pose !== 'walk' && pose !== 'run')) return '';
+  for (const g of o.opts.goals || []) g.go = pose; /* (Words says the gait that was picked last) */
   delete o.opts.pathSpeed; const eps = 1 / state.settings.fps, K = o.keys.filter(k => k.t >= w.t0 - 1e-6 && k.t <= w.t1 + 1e-6), pace = defaultPace(o), parts = K.slice(1).map((k, i) => { const go = Math.hypot(k.p[0] - K[i].p[0], k.p[2] - K[i].p[2]) > 1e-3; return { go, d: go ? Math.max(eps, animalWay(o, { t0: K[i].t, t1: k.t }) / pace) : k.t - K[i].t }; });
   const sum = go => parts.reduce((a, q) => a + (q.go === go ? q.d : 0), 0), moves = sum(true), stops = sum(false), room = Math.max(0.1, lastT() - w.t0), least = Math.min(moves, room * 0.5), stopK = stops > 0 ? Math.min(1, Math.max(0, room - least) / stops) : 1, goK = Math.min(1, (room - stops * stopK) / moves);
   const was = w.t1; let t = w.t0; const times = parts.map(q => (t += q.d * (q.go ? goK : stopK))); K.slice(1).forEach((k, i) => { k.t = r4(times[i]); }); for (const k of o.keys) if (k.t > was + 1e-6 && !K.includes(k)) k.t = r4(k.t + t - was);
@@ -16748,6 +16778,8 @@ function askWalk(o, s) { /* to an item or in a direction, from where they are at
 }
 /* where they were sent (opts.goals: the item, the direction or 'spot' for a place clicked on the floor, and the spot on the path), for the Words list: true only while a key of the path still stands there */
 const askAtGoal = (g, k) => Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05;
+/* an animal's key k was retimed: the legs it ends and starts have another pace, so Words says what its legs do now, not what was picked */
+function newPace(o, k) { for (let i = o.keys.indexOf(k), n = i; i >= 0 && n < o.keys.length; n++) { const l = (o.opts.goals || []).filter(g => askAtGoal(g, o.keys[n])); for (const g of l) delete g.go; if (n > i && l.length) return; } }
 /* a path as its legs: [{ t0, t1, on, dir }], cut where they stand still or reach something they were sent to; the last leg's on may be null */
 function askLegs(o) {
   const ks = o.keys, gs = (o.opts.goals || []).filter(g => g.dir || getObj(g.on)), legs = []; let from = ks[0].t;
@@ -17340,8 +17372,9 @@ function askRetime(l, t0, t1) {
   else {
     const legs = askLegs(o), P = legs.length > 1 ? legs[legs.length - 2].t1 : 0, L = l.at, G = o.keys[o.keys.length - 1].t, many = legs.length > 1, K = many && P < L - 0.01 ? P : o.keys[0].t; /* a wait before it takes up the change; without one, the legs before it do */
     const a = clamp(snapT(t0), many ? K + 0.2 : 0, end - 0.2), b = clamp(snapT(t1), a + 0.2, end);
-    const sit = sitAfter(o, o.keys[o.keys.length - 1]); if (sit && !sit.to(b)) { dragKept(o, sit, b, was, had); return; } sat = !!sit;
-    clearKeySel(); for (const x of o.acts || []) { if (x.start || (sit && x === sit.a)) continue; if (Math.abs(x.t - G) < 0.06) x.t = snapT(b); else if (L > 0.02 && Math.abs(x.t - L) < 0.06) x.t = snapT(a); } /* what sets them off and what they do on arriving move with it */
+    const sit = sitAfter(o, o.keys[o.keys.length - 1]); sat = !!sit;
+    for (const x of o.acts || []) { if (x.start || (sit && x === sit.a)) continue; if (Math.abs(x.t - G) < 0.06) x.t = snapT(b); else if (L > 0.02 && Math.abs(x.t - L) < 0.06) x.t = snapT(a); } /* what sets them off and what they do on arriving move with it */
+    if (sit && !sit.to(b)) { dragKept(o, sit, b, was, had); return; } clearKeySel();
     if (o.acts) setActs(o, o.acts.filter((x, i) => !o.acts.some((y, j) => j > i && Math.abs(y.t - x.t) < frame / 2)));
     resnapKeys(o.keys, t => (many && t <= K ? t : many && t <= L ? K + (t - K) * (a - K) / Math.max(0.01, L - K) : a + (t - L) * (b - a) / Math.max(0.01, G - L)));
   }
