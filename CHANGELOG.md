@@ -11,6 +11,7 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it, also when it is attached to something that you move. A locked person stays, and the message says so.
 - **Walk and Run ask where to** (10, 38): from the Pose list too. Walking on the spot is in Advanced and in the menu of the dotted word, and Check my shot points it out.
 - **Animals** (39, 43): Sit, Stand and Lie down can start at any moment, without a jump. An animal told to run "runs" everywhere it is named.
+- **The video prompt** says that a car drives, and a person walks, when they go away and come back to where they started.
 - **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
 - **Contact sheets** (23, 50). Make a sheet with just one shot or picture. Long titles and shot names wrap to two lines. Hover over a shortened shot name below the picture to read it in full.
 - **File names** (51). Clay, Depth and Normals exports include the style in their names.
