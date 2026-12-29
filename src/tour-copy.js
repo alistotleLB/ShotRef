@@ -170,8 +170,8 @@ export const TOUR_COPY = {
       text: 'Set start and Set end save the first and last framing, and the camera moves between them. Record lets you operate the camera live, and Location photo puts a real place behind the scene.',
     },
     'h-focus': {
-      title: 'Pull focus',
-      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel) to pull focus onto them. On a trackpad, right-click them and choose Pull focus here.',
+      title: 'Keep someone sharp',
+      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel): they stay sharp, also when they or the camera move. On a trackpad, right-click them and choose Pull focus here.',
       done: 'Focused',
     },
     'h-play': {

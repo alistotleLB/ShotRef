@@ -14,6 +14,7 @@ import { NATURAL_MAX } from './motion.js';
 import { normalizeKitList } from './kits.js';
 import { cleanReal, cleanOwn } from './look.js';
 import { goodWay } from './campath.js';
+import { cleanFocus } from './focus.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
@@ -111,6 +112,7 @@ function cleanCamera(c, defaults, ids) {
     lookAtId: has(ids, c.lookAtId) ? String(c.lookAtId) : null,
     follow: c.follow === true,
   };
+  cleanFocus(out, v => has(ids, v), inTime); /* who is sharp: focusOn, pulls, fds (focus.js) */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
   /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
   if ('mount' in c || 'mountSpot' in c) out.mountSpot = out.mount && MOUNT_SPOT_NAMES.includes(c.mountSpot) ? c.mountSpot : null;
@@ -418,6 +420,9 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (!same(a.groups, b.groups)) return 'rename group';
   if (!same(a.meta, b.meta)) return 'rename project';
   if (!same(a.camera, b.camera)) {
+    /* only who is sharp, or when, or the fixed distance: the camera itself stays */
+    const bare = c => { if (!c) return c; const { focusOn, pulls, fds, dof, ...x } = c, cut = k => { if (!k) return k; const { fd, ...y } = k; return y; }; return { ...x, base: cut(x.base), keys: (x.keys || []).map(cut) }; };
+    if (same(bare(a.camera), bare(b.camera))) return 'blur or focus change';
     if (!same(a.camera && a.camera.dof, b.camera && b.camera.dof)) return 'blur or focus change';
     if (same(a.camera && a.camera.base, b.camera && b.camera.base) && !same(a.camera && a.camera.keys, b.camera && b.camera.keys)) return 'camera move';
     return 'camera change';

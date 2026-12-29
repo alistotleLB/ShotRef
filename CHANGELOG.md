@@ -7,6 +7,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the review's).
 
 - **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it.
+- **Follow Focus** (12): pick a person, an animal or a thing under Lens, or middle-click a person: they stay sharp when they or the camera move, in the picture, the exports and the prompt. A fixed distance is in Advanced.
+- **Pull focus** (13): under Lens, move the sharpness from one person to another: from, to, when and how long, with Preview, and a bar on the timeline to drag. Middle-click somebody else later in the shot does the same.
+- **Focus and camera moves** (8): a new camera move keeps the focus changes you made, and the message says so.
 
 ## 1.21.0 (2026-12-29)
 
