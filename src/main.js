@@ -10,6 +10,7 @@ import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { normalizeProject, FORMAT_VERSION, describeChange, LAG_MAX, LENS_MIN, LENS_MAX, ROAD_MIN, ROAD_MAX, ROAD_LEN, cleanAsset } from './project.js';
 import * as K from './keys.js';
 import * as CP from './campath.js';
+import * as FO from './focus.js';
 import { platform } from './platform.js';
 import { CLOUDS_NEW, COVER, DRIFTS, LOOKS, cleanClouds, cloudLight, fogIntoSky, makeSkyDome, nearestCover, skyPhrase, skyWording } from './sky.js';
 import { cleanWeather, cleanWind, driftOfWind, cloudSpeed, fallParams, fromStrip, stripAt, treeLean, weatherLook, weatherOf, weatherPhrase, weatherWord, windOf, windOfDrift, windPhrase, windSet, windWord, cleanGround, groundOf, groundPhrase, groundSet, groundWord, greyOver } from './weather.js';
@@ -383,6 +384,7 @@ const IC = {
   mark: '<ellipse cx="12" cy="15" rx="9" ry="4.5"/><path d="M9 16.5l3-7 3 7M10.2 14h3.6"/>',
   editpath: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18c6 0 2-9 7-11 1.5-.6 3-.9 3-.9"/><circle cx="12" cy="12.4" r="2.6" fill="currentColor" stroke="none"/>',
   path: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18c6 0 2-9 7-11 1.5-.6 3-.9 3-.9" stroke-dasharray="2 2.5"/>',
+  focus: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="3"/>',
   camera: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3"/>',
   group: '<rect x="3" y="6" width="8" height="8" rx="1.5"/><rect x="13" y="10" width="8" height="8" rx="1.5"/><path d="M11 10h2"/>',
   axes: '<path d="M12 13V3M12 13l8 5M12 13l-8 5M9.5 5.5L12 3l2.5 2.5M17 15.5l3 2.5-3.7.9M7 15.5L4 18l3.7.9"/>',
@@ -683,7 +685,41 @@ function mendCuts(keys, sides) {
 function camSectionAt(t, secs = camSections()) { let s = secs[0]; for (const x of secs) if (t >= x.t0 - 1e-9) s = x; return s; }
 /* the times the picture cuts (the first key of each later side) */
 const cutTimes = () => camSections().slice(1).map(s => s.t0);
+/* ---- the live picture's own camera (Still mode; UX review 1.21, finding 5). While the shot's camera has keys, a framing, lens, Keep in frame or
+   Mount chosen in Still is the picture's only: it is kept in state.stillCams[shot id, or '_' before there is a shots list], as one pose in the
+   camera's stored space with what it rides on, looks at and keeps sharp (focusOn, auto), and state.camera is never written. evalCam gives that pose for as long as Still is on.
+   rig(): what the camera on screen rides on and looks at. videoCam(fn): the video's own camera inside fn */
+let noStillCam = 0, rigNow = null;
+const RIG = ['lookAtId', 'follow', 'mount', 'mountSpot'], camShot = () => state.shotId || '_';
+const forPicture = () => state.still === true && !noStillCam && state.camera.keys.length > 0;
+const picPose = () => (forPicture() && state.stillCams && state.stillCams[camShot()]) || null;
+const rig = () => rigNow || picPose() || state.camera;
+const focusAuto = () => { const g = rig(); return g !== state.camera && typeof g.auto === 'boolean' ? g.auto : ensureDof().auto; }; /* does the focus follow the aim point? */
+function videoCam(fn) { noStillCam++; try { return fn(); } finally { noStillCam--; } }
+/* fn edits state.camera; in Still, on a shot with keys, it edits a stand-in without keys and only the picture's camera keeps the result */
+function onPicture(fn) {
+  if (!forPicture()) return fn();
+  const c = state.camera, q = evalCamRaw(T), g = rig(), own = { ...c, base: { p: q.p.map(r4), tg: q.tg.map(r4), f: r4(q.f), roll: r4(q.roll || 0), fd: r4(q.fd) }, keys: [], dof: { ...ensureDof(), auto: focusAuto() } }; for (const k of RIG) own[k] = g[k] || (k === 'follow' ? false : null);
+  /* what is sharp in this picture: the one thing the video has sharp at this moment, without its focus changes */
+  delete own.pulls; delete own.fds; delete own.focusOn; const sharp = g === c ? FO.sharpAt(c, T) : g.focusOn, going = g === c && (c.pulls || []).some(x => T > x.t && T < x.t + x.d);
+  if (typeof sharp === 'string' && !going) own.focusOn = sharp; else if (typeof sharp === 'number' || going) { own.base.fd = r4(focusAt(T)); own.dof.auto = false; }
+  const pose = x => { const o = {}, b = x.base; for (const k of ['p', 'tg', 'f', 'roll', 'fd']) o[k] = clone(b[k]); for (const k of RIG) o[k] = x[k] || (k === 'follow' ? false : null); o.auto = x.dof.auto === true; if (x.focusOn) o.focusOn = x.focusOn; return o; }, was = JSON.stringify(pose(own));
+  state.camera = own;
+  try { return fn(); }
+  finally {
+    const e = state.camera, now = pose(e); state.camera = c; for (const k of Object.keys(e)) if (!['base', 'keys', 'dof', 'focusOn', 'pulls', 'fds'].includes(k) && !RIG.includes(k)) c[k] = e[k]; Object.assign(c.dof, e.dof, { auto: c.dof.auto }); /* (blur and the like are the shot's) */
+    if (JSON.stringify(now) !== was) state.stillCams = { ...state.stillCams, [camShot()]: now };
+  }
+}
+/* "its Dolly in": what the video keeps, for the messages */
+const videoHas = () => videoCam(() => { const n = state.camera.keys.length > 1 ? oldMoveName(state.camera) : ''; return MOVES.some(m => m[2] === n) ? 'its ' + n : state.camera.keys.length > 1 ? 'its move' : 'its own framing'; });
+const picOnlySaid = what => what + ' for this picture only. The video keeps ' + videoHas() + '.';
+const useForVideoAct = () => ({ label: 'Use it for the video too', fn: () => useForVideo() });
 function evalCamRaw(t) {
+  const own = picPose(); if (own) return { p: own.p, tg: own.tg, f: own.f, roll: own.roll, fd: own.fd };
+  const r = camRawOf(t), k = state.camera.fds; if (k && k.length) r.fd = FO.fdsAt(k, t); return r; /* (fds: a fixed distance that changes over the shot, kept from an older move) */
+}
+function camRawOf(t) {
   const c = state.camera;
   if (!c.keys.length) { const b = c.base; return { ...b, fd: typeof b.fd === 'number' ? b.fd : dist3(b.p, b.tg) }; }
   let keys = c.keys;
@@ -729,19 +765,70 @@ const dofStrength = () => { const v = ensureDof().strength; return typeof v === 
 /* the focus distance as the blur uses it. Auto: for the shot camera, the aim point's depth along renderCam's own axis (as lensNow;
    renderCam must be prepared for this moment, as every draw does), so the panel, the frustum and Auto-to-Manual agree with the
    picture under operator lag or Handheld; for any other camera state, the straight distance */
-function focusDist(cs) {
-  const d = ensureDof(); if (!d.auto) return cs.fd;
-  if (cs === camState && !aiPreview) { renderCam.getWorldDirection(_fwd); return Math.max(0.05, _tg.fromArray(cs.tg).sub(renderCam.position).dot(_fwd)); }
+function focusDist(cs, t = posedT) {
+  const d = ensureDof(), own = cs === camState; if (own) renderCam.getWorldDirection(_fwd);
+  const who = own ? focusOnWho(t, renderCam.position, _fwd) : focusOnWho(t, _tg.fromArray(cs.p).clone(), _fwd.fromArray(cs.tg).sub(_tg).normalize()); if (who != null) return who;
+  if (!focusAuto()) return cs.fd;
+  if (own && !aiPreview) { return Math.max(0.05, _tg.fromArray(cs.tg).sub(renderCam.position).dot(_fwd)); }
   return Math.max(0.05, dist3(cs.p, cs.tg));
 }
-const subject = () => state.camera.lookAtId ? getObj(state.camera.lookAtId) : null;
+/* ---- who is sharp (src/focus.js has the fields and the order in which they win): Follow Focus and Pull focus are worked out for each moment from where
+   the camera and the face are then, so moving either keeps it sharp. A pure function of shot time ---- */
+/* the item id as something to focus on; null when it is gone, or the camera sits on it */
+const focusObj = id => { const o = typeof id === 'string' && getObj(id), c = rig(); return o && o.type !== 'mark' && !(c.mount === o.id && c.mountSpot) ? o : null; };
+const faceRigs = new Map(), faceKept = new Map(); let faceRev = NaN;
+/* the middle of a person's head at t, and how far in front of it their face is: a mannequin outside the scene, posed as the drawn one (as headDelta's) */
+function faceAt(o, t) {
+  if (faceRev !== editRev || faceKept.size > 4096) { faceKept.clear(); faceRev = editRev; }
+  const tq = Math.round(t * 1e6) / 1e6, key = o.id + '|' + tq; let r = faceKept.get(key); if (r) return r;
+  const sig = JSON.stringify([o.opts.height, o.opts.body]); let rig = faceRigs.get(o.id);
+  if (!rig || rig.sig !== sig) { if (rig) disposeTree(rig.P.root); else if (faceRigs.size > 7) { for (const x of faceRigs.values()) disposeTree(x.P.root); faceRigs.clear(); } faceRigs.set(o.id, rig = { sig, P: buildPerson(o).person }); }
+  const P = rig.P, tr = shownObj(o, tq), H = clamp(o.opts.height || 1.75, 0.5, 2.6);
+  P.root.position.fromArray(tr.p); P.root.quaternion.copy(eulerQ(tr.r)); P.root.scale.fromArray(tr.s);
+  posePerson(P, o, tq, personMotion(o, tq), null); P.root.updateWorldMatrix(true, true);
+  r = { p: new THREE.Vector3().setFromMatrixPosition(P.head.matrixWorld), r: 0.07 * H * BODY_SHAPE[bodyOf(o)].head * Math.abs(tr.s[1]) }; faceKept.set(key, r); return r;
+}
+/* a thing's own bounds as built (its middle and half its size), for the side of it that faces the camera */
+const boundsKept = new WeakMap();
+function boundsOf(o) {
+  const v = views.get(o.id), root = v && v.group.children[0]; if (!root) return null; const kept = boundsKept.get(root); if (kept && !v.pending && kept.kids === root.children.length) return kept;
+  const g = v.group, was = [g.position.clone(), g.quaternion.clone(), g.scale.clone()]; g.position.set(0, 0, 0); g.quaternion.identity(); g.scale.set(1, 1, 1); g.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(root); g.position.copy(was[0]); g.quaternion.copy(was[1]); g.scale.copy(was[2]); g.updateMatrixWorld(true); if (b.isEmpty()) return null;
+  const r = { c: b.getCenter(new THREE.Vector3()), half: b.getSize(new THREE.Vector3()).multiplyScalar(0.5), kids: root.children.length }; boundsKept.set(root, r); return r;
+}
+/* how far src (an item's id, or metres) is along a camera at pos looking along fwd, at t. Beside or behind the camera there is no depth to measure: it
+   goes over to the plain distance, so somebody walking past never makes the focus jump or stop */
+function focusDepth(src, t, pos, fwd) {
+  if (typeof src === 'number') return src; const o = focusObj(src); if (!o) return null;
+  let p, near = 0; const b = o.type !== 'person' && !animalKind(o) ? boundsOf(o) : null;
+  if (o.type === 'person') { const f = faceAt(o, t); p = f.p.clone(); near = f.r; }
+  else if (b) { const tr = shownObj(o, t), q = eulerQ(tr.r), s = new THREE.Vector3().fromArray(tr.s), h = b.half.clone().multiply(s); p = b.c.clone().multiply(s).applyQuaternion(q).add(new THREE.Vector3().fromArray(tr.p));
+    const u = p.clone().sub(pos).normalize().applyQuaternion(q.clone().invert()); near = Math.min(...['x', 'y', 'z'].map(a => Math.abs(h[a]) / Math.max(1e-6, Math.abs(u[a])))); }
+  else p = new THREE.Vector3().fromArray(aimPoint(o, t));
+  p.sub(pos); const l = p.length(), a = p.dot(fwd), k = clamp((a / Math.max(1e-6, l) - 0.2) / 0.3, 0, 1), w = k * k * (3 - 2 * k);
+  return Math.max(0.05, w * a + (1 - w) * l - near);
+}
+/* the distance Follow Focus and the pulls ask for at t; null: neither is in use (the aim point or the fixed distance counts) */
+function focusOnWho(t, pos, fwd) {
+  const c = rig(), ps = c.pulls || []; if (!c.focusOn && !ps.length) return null;
+  if (!focusObj(c.focusOn) && !ps.some(p => typeof p.to === 'number' || focusObj(p.to) || typeof p.from === 'number')) return null;
+  return FO.focusMix(c, t, src => focusDepth(src, t, pos, fwd), () => focusRest(t, pos, fwd));
+}
+const focusRest = (t, pos, fwd) => { if (!focusAuto()) return evalCamRaw(t).fd; const cs = evalCam(t); return Math.max(0.05, new THREE.Vector3().fromArray(cs.tg).sub(pos).dot(fwd)); };
+/* the distance in focus at any moment, or (src) how far one thing is then, along the shot camera's own aim (without its shake) */
+function focusAt(t, src) {
+  const cs = evalCam(t); if (src === undefined) return focusDist(cs, t);
+  const pos = new THREE.Vector3().fromArray(cs.p); return focusDepth(src, t, pos, new THREE.Vector3().fromArray(cs.tg).sub(pos).normalize());
+}
+const focusBehind = (id, t) => { const o = focusObj(id); if (!o) return false; const cs = evalCam(t), p = aimPoint(o, t); return [0, 1, 2].reduce((n, i) => n + (p[i] - cs.p[i]) * (cs.tg[i] - cs.p[i]), 0) <= 0; };
+const subject = () => { const id = rig().lookAtId; return id ? getObj(id) : null; };
 function aimPoint(o, t) {
   const tr = shownObj(o, t), v = views.get(o.id);
   const ay = (animalKind(o) ? animalAim(o, t) : v && v.aimY != null ? v.aimY : 1) * tr.s[1];
   return [tr.p[0], tr.p[1] + ay, tr.p[2]];
 }
 function followOffset(t) {
-  const o = subject(); if (!o || !state.camera.follow) return [0, 0, 0];
+  const o = subject(); if (!o || !rig().follow) return [0, 0, 0];
   const t0 = o.keys.length ? o.keys[0].t : 0;
   const a = shownObj(o, t0).p, b = shownObj(o, t).p;
   return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -751,7 +838,7 @@ function followOffset(t) {
    camera.mountSpot says where on the item it sits: 'eyes' (a person's point of view), 'dash' (a vehicle's dashboard) or 'top'
    (anything else mountable), put there by mountCamera; null is the older free ride, set by setMount, which keeps the camera wherever
    it was. The mount frame is the item's frame as drawn (shownObj); on 'eyes' times how the head has moved (headDelta). ---- */
-const mountObj = () => state.camera.mount ? getObj(state.camera.mount) : null;
+const mountObj = () => { const id = rig().mount; return id ? getObj(id) : null; };
 /* the one spot of each mountable type, in the item's own space before its scale (metres, +Z forward): p the lens, aim a point it looks
    at, f the focal length (mm). A mountable type without an entry gets the camera on top (topSpot) */
 const MOUNT_SPOTS = {
@@ -788,7 +875,7 @@ function topSpot(o) {
 /* where the camera goes on o: its type's spot, the generic top for a mountable type without one, or null when o is not mountable */
 function mountSpotFor(o) { if (!isMountable(o)) return null; const f = MOUNT_SPOTS[o.type]; return f ? f(o) : topSpot(o); }
 /* is the camera this person's eyes? (then they never look at the camera: it is where they look from) */
-const isPovOf = o => state.camera.mount === o.id && state.camera.mountSpot === 'eyes';
+const isPovOf = o => rig().mount === o.id && rig().mountSpot === 'eyes';
 /* ---- the eyes: a hidden mannequin, never added to the scene, is posed for any time t exactly as the drawn one would be (posePerson),
    and the head's move from its standing rest (the stand pose, looking ahead) is the delta. evalCam asks for any t (the camera path,
    thumbnails, camHistory, motion blur), so each result is cached by time for the current edit (editRev) and person: a pure function of
@@ -835,19 +922,19 @@ function headDelta(o, t) {
 function mountFrame(t) {
   const m = mountObj(); if (!m) { if (headRig) dropHeadRig(); return null; }
   const s = shownObj(m, t), p = new THREE.Vector3().fromArray(s.p), q = eulerQ(s.r);
-  if (state.camera.mountSpot === 'eyes' && m.type === 'person') { const d = headDelta(m, t); p.add(_hv.copy(d.p).multiply(_hs.fromArray(s.s)).applyQuaternion(q)); q.multiply(d.q); }
+  if (rig().mountSpot === 'eyes' && m.type === 'person') { const d = headDelta(m, t); p.add(_hv.copy(d.p).multiply(_hs.fromArray(s.s)).applyQuaternion(q)); q.multiply(d.q); }
   else if (headRig) dropHeadRig();
   return { p, q };
 }
 function camToWorld(pt, t, f = mountFrame(t)) {
   if (f) return new THREE.Vector3().fromArray(pt).applyQuaternion(f.q).add(f.p).toArray();
-  if (state.camera.follow && subject()) { const off = followOffset(t); return pt.map((v, i) => v + off[i]); }
+  if (rig().follow && subject()) { const off = followOffset(t); return pt.map((v, i) => v + off[i]); }
   return pt.slice();
 }
 function camToLocal(pt, t) {
   const f = mountFrame(t);
   if (f) return new THREE.Vector3().fromArray(pt).sub(f.p).applyQuaternion(f.q.clone().invert()).toArray();
-  if (state.camera.follow && subject()) { const off = followOffset(t); return pt.map((v, i) => v - off[i]); }
+  if (rig().follow && subject()) { const off = followOffset(t); return pt.map((v, i) => v - off[i]); }
   return pt.slice();
 }
 const evalCam = t => camSeen(evalCamRaw(t), t);
@@ -895,8 +982,12 @@ function reseatSpot(o, fn) {
    a change to the camera or its spot (spotSeen): a shot or take switch, undo, redo, an open or the autosave restore never switch by
    themselves. The softened head, Handheld and the ride move the picture, not the stored position, so they never count. */
 const SPOT_FAR = 0.5;
-function spotSig() { const c = state.camera, o = c.mountSpot ? mountObj() : null, pt = o && spotPoint(o); return pt ? JSON.stringify([c.mount, c.mountSpot, c.keys.length ? c.keys.map(k => k.p) : c.base.p, pt]) : ''; }
+function spotSig() { if (picPose()) return ''; const c = state.camera, o = c.mountSpot ? mountObj() : null, pt = o && spotPoint(o); return pt ? JSON.stringify([c.mount, c.mountSpot, c.keys.length ? c.keys.map(k => k.p) : c.base.p, pt]) : ''; }
 function settleSpot(quiet = false) {
+  { /* the picture's own camera, moved off its spot: it rides along from there */
+    const q = picPose(), o = q && q.mountSpot && mountObj(), pt = o && spotPoint(o); if (q && !pt) return;
+    if (pt) { const lim = (q.mountSpot === 'eyes' ? HEAD_NEAR * clamp(o.opts.height || 1.75, 0.5, 2.6) : SPOT_FAR) * Math.max(...shownObj(o, T).s.map(Math.abs)); if (dist3(q.p, pt) > lim) onPicture(() => setMount(o.id)); return; }
+  }
   const sig = spotSig(); if (!sig || sig === spotSeen || exporting) return;
   const c = state.camera, o = mountObj(), pt = spotPoint(o), s = Math.max(...shownObj(o, T).s.map(Math.abs));
   const lim = (c.mountSpot === 'eyes' ? HEAD_NEAR * clamp(o.opts.height || 1.75, 0.5, 2.6) : SPOT_FAR) * s;
@@ -977,7 +1068,13 @@ function histUses(id) {
 /* the Undo button in a message (UX 1.13: "Woman 1 deleted [Undo]"): it undoes that step only while it is still the latest one */
 function undoAct() { const id = histId[hi]; return { label: 'Undo', fn: () => { if (hi >= 0 && histId[hi] === id) undo(); } }; }
 let lateNote = null, lateTimer = 0; /* somebody can no longer get to their door in time (followExits): said once the edit is over, unless the box says it in its own message (askRun) */
-function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { settleLine(); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
+/* a shot whose camera no longer has keys frames the picture and the video as one again; a shot that is gone takes its picture's camera along */
+function tidyStillCams() {
+  const l = state.stillCams; if (!l) return; const cams = new Map((state.shots || []).map(s => [s.id, s.camera])); cams.set(camShot(), state.camera);
+  const keep = Object.entries(l).filter(([k]) => cams.has(k) && cams.get(k).keys.length); if (keep.length === Object.keys(l).length) return;
+  if (keep.length) state.stillCams = Object.fromEntries(keep); else delete state.stillCams;
+}
+function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
 /* "Man 1 turned with Chair 1." */
 function wentWith(l) { const x = l[0].x, turned = l.every(e => dist3(e.p.p, e.q.p) < 0.01); return (l.length > 1 ? l.length + ' people' : l[0].o.name) + (turned ? ' turned with ' : ' moved with ') + (l.every(e => e.x === x) ? x.name : 'their seats') + '.'; }
 function sealSeats() { for (const o of o_seal) seatGo.set.set(o.id, seatSig(o)); o_seal.clear(); }
@@ -1593,8 +1690,9 @@ function dofActive() { const d = ensureDof(); return d.on && (state.settings.sty
 const _fwd = new THREE.Vector3(), _tg = new THREE.Vector3();
 function lensNow(pxW, pxH) {
   const d = ensureDof(), cs = aiPreview ? { ...camState, p: aiPreview.p, tg: aiPreview.tg, f: aiPreview.f, fd: dist3(aiPreview.p, aiPreview.tg) } : camState;
-  let S = cs.fd;
-  if (d.auto) { renderCam.getWorldDirection(_fwd); S = Math.max(0.05, _tg.fromArray(cs.tg).sub(renderCam.position).dot(_fwd)); }
+  renderCam.getWorldDirection(_fwd); let S = focusOnWho(posedT, renderCam.position, _fwd);
+  if (S == null) S = cs.fd; else return lensBlur({ f: cs.f, N: d.fstop, S, longPx: Math.max(pxW, pxH), strength: dofStrength() });
+  if (focusAuto()) { S = Math.max(0.05, _tg.fromArray(cs.tg).sub(renderCam.position).dot(_fwd)); }
   return lensBlur({ f: cs.f, N: d.fstop, S, longPx: Math.max(pxW, pxH), strength: dofStrength() });
 }
 const dofOval = () => (ensureDof().anamorphic === true ? ANAMORPHIC : null);
@@ -4082,7 +4180,7 @@ function subjectHistory(t, seen) { /* seen: a Map that keeps the points, for man
 }
 /* is the camera sitting on an item's spot (a point of view, a dashcam, on top)? Then Natural motion and operator lag are not applied
    (a bolted camera does not float, and nobody operates its aim); the saved values stay, so freeing the camera brings them back */
-const onSpot = () => !!(state.camera.mountSpot && mountObj());
+const onSpot = () => !!(rig().mountSpot && mountObj());
 /* how the vehicle the dashcam is on is moving at t, for the ride: { speed (m/s), fwdAcc (m/s²) }, from its own drawn path, looking back
    1.1 s every 0.1 s (14 shownObj per frame, cheap for a vehicle). speed: over the last 0.1 s. fwdAcc: the change of speed along the way
    it is going, as the body feels it: the recent values through a soft spring (1 Hz, damping 0.8, unit gain), so it nods a moment after
@@ -4109,7 +4207,7 @@ function rideMotion(m, t) {
 }
 function prepRenderCam(t) {
   renderCam.copy(shotCam);
-  const spot = onSpot() ? state.camera.mountSpot : null, k = state.camera.shake || 0, nat = spot ? 0 : state.camera.natural || 0;
+  const spot = onSpot() ? rig().mountSpot : null, k = state.camera.shake || 0, nat = spot ? 0 : state.camera.natural || 0;
   const sh = pilotActive || spot ? null : subjectHistory(t);
   if (sh) { /* operator lag, first: the picture aims at the point trailing the subject (the camera stays where it is) */
     const e = lagOffset(state.camera.lag, sh), g = camState.tg;
@@ -4511,7 +4609,7 @@ function lineTimeAt(hit) {
 /* pulled by hand: the selected camera's path, not a recorded one with a stop every few frames */
 /* the camera travels with something that may move: a stop's place then depends on when the camera is there (lineInfo's t), and in an older move,
    which eases over its whole length, that is not the key's own time. Placing the numbers by the key's time put them beside the line (Ali, 2026-12-25) */
-const camRides = () => !!mountObj() || !!(state.camera.follow && subject());
+const camRides = () => !!mountObj() || !!(rig().follow && subject());
 const canBend = () => camPathLoud() && !practicing && lineInfo().stops.length <= LINE_MANY;
 const lineStopPose = () => { if (!lineOn() || lineSel < 0) return null; const s = lineInfo().stops[lineSel]; return s ? evalCam(s.t) : null; };
 /* the colour of the line at these moments: how fast the camera goes, next to the path's normal speed (half: slow, twice: fast) */
@@ -4956,12 +5054,12 @@ function finishLine() {
   const list = pm.pts.map(q => { const p = [r4(q[0]), pm.y, r4(q[1])]; return { k: { p, tg: pm.look === 'ahead' ? [p[0], p[1], p[2] - 4] : was.tg.map(r4), f: raw.f, roll: raw.roll || 0, fd: raw.fd, ...(pm.look === 'ahead' ? { ah: true } : {}) }, wait: 0, sp: 1 }; });
   const feel = c.feel; if (n > 8 && c.keys[n - 1].t / (n - 1) < 0.3) c.feel = 'gentle'; /* a recorded move starts and stops by hand: its feel is not this path's */
   const ks = CP.retime(CP.lookAhead(list), 0, snapT(lastT()), lineOpts()); if (!ks) { c.feel = feel; toast('Too many stops for a shot this short', null, 'bad'); return; }
-  cancelPath(); clearKeySel();
+  cancelPath(); clearKeySel(); const kept = keepFocus();
   c.mount = null; c.mountSpot = null; c.follow = false; delete c.move; c.lookAtId = who ? who.id : null;
   for (const k of ks) { if (who) k.tg = aimPoint(who, k.t); k.p = k.p.map(r4); k.tg = k.tg.map(r4); if (ensureDof().auto) k.fd = r4(dist3(k.p, k.tg)); }
   c.keys = ks; const { t: _t, sp: _s, sec: _c, ah: _a, ...base } = clone(ks[0]); c.base = base;
   lineSel = -1; setTime(0); changed(true, true);
-  toast((had ? 'New path drawn. It replaced the old move' : 'Path drawn') + (ride ? ', and the camera got off ' + ride.name : '') + '. Drag the line to bend it, click a stop for its picture.', 6000, 'info', undoAct());
+  toast((had ? 'New path drawn. It replaced the old move' : 'Path drawn') + (ride ? ', and the camera got off ' + ride.name : '') + '. ' + (kept ? kept + ' ' : '') + 'Drag the line to bend it, click a stop for its picture.', 6000, 'info', undoAct());
 }
 
 /* ---- on the screen: the numbers, the speed words on the line, the selected stop's card and the bar ---- */
@@ -5229,7 +5327,7 @@ function stopFree(a, places, t) {
   applyAll(t); /* the items where they are then */
   try {
     const A = camToWorld(a, t), aim = evalCam(t).tg, near = Math.min(0.6, dist3(A, aim) * 0.9), pt = new THREE.Vector3(), boxes = [];
-    for (const o of state.objects) { const v = views.get(o.id); if (!v || !v.group.visible || v.isMark || ['road', 'plane'].includes(o.type) || o.id === state.camera.mount) continue; const b = new THREE.Box3().setFromObject(v.group); if (!b.isEmpty() && !b.containsPoint(pt.fromArray(A))) boxes.push(b); }
+    for (const o of state.objects) { const v = views.get(o.id); if (!v || !v.group.visible || v.isMark || ['road', 'plane'].includes(o.type) || o.id === rig().mount) continue; const b = new THREE.Box3().setFromObject(v.group); if (!b.isEmpty() && !b.containsPoint(pt.fromArray(A))) boxes.push(b); }
     return places.findIndex(q => { const B = camToWorld(q, t); for (let i = 1; i <= 8; i++) { const p = A.map((v, m) => lerp(v, B[m], i / 8)); if (dist3(p, aim) < near || boxes.some(b => b.containsPoint(pt.fromArray(p)))) return false; } return true; });
   } finally { applyAll(T); requestRender(); }
 }
@@ -5357,7 +5455,13 @@ function writeObj(o, tr, commit) {
   quietChange(commit, o.keys.length !== nk);
 }
 function writeCam(fields, commit) {
-  const c = state.camera, cur = clone(evalCamRaw(T)), was = clone(cur);
+  if (forPicture()) { /* Still, and the video's camera has keys: only the picture's framing changes */
+    const fresh = !picPose(); onPicture(() => writeCam(fields, false)); quietChange(commit, fresh);
+    if (fresh && picPose()) toast(picOnlySaid('This framing is'), 7000, 'info', useForVideoAct()); return;
+  }
+  const c = state.camera;
+  if (fields.fd != null && c.fds) { c.fds = FO.putFd(c.fds, snapT(T), r4(Math.max(0.05, fields.fd)), 0.5 / state.settings.fps); if (Object.keys(fields).length === 1) { quietChange(commit); return; } } /* (the distance has its own times there, so the move gets no key for it) */
+  const cur = clone(evalCamRaw(T)), was = clone(cur);
   if (fields.p) cur.p = camToLocal(fields.p, T).map(r4); /* a world position; stored relative to the mount (or minus the follow offset) */
   if (fields.tg && !subject()) cur.tg = (mountObj() ? camToLocal(fields.tg, T) : fields.tg).map(r4);
   if (fields.f != null) cur.f = r4(fields.f);
@@ -5541,7 +5645,7 @@ const inVanCab = q => Math.abs(q.x) < 1 && q.y > 0.65 && q.y < 2.35 && q.z > 0.6
 let shotLeftOut = []; /* tests: the meshes the last shot render left out */
 const _lens = new THREE.Vector3(), _headW = new THREE.Vector3();
 function mountHidden(cam) {
-  const c = state.camera, m = c.mountSpot ? mountObj() : null, v = m && views.get(m.id), out = [];
+  const c = rig(), m = c.mountSpot ? mountObj() : null, v = m && views.get(m.id), out = [];
   if (!v || !v.group.visible) return out;
   _lens.copy(cam.position);
   if (c.mountSpot === 'eyes' && v.person) {
@@ -6293,7 +6397,8 @@ function frame(now) {
   if (demoQueued && view !== 'camera') demoQueued = false;
   if (playing) {
     setTime(T + dt, false);
-    if (rec && rec.phase === 'rec' && T >= lastT()) { setTime(lastT(), false); recSample(); finishRecord(); }
+    if (playTo && T >= playTo.t) { const q = playTo; setPlaying(false); setTime(q.back); }
+    else if (rec && rec.phase === 'rec' && T >= lastT()) { setTime(lastT(), false); recSample(); finishRecord(); }
     else if (T > lastT() && demoWatching) endDemo(); /* plays once, even in a project that loops */
     else if (T > lastT()) { if (state.settings.loop) setTime(0, false); else { setTime(lastT(), false); setPlaying(false); } }
   }
@@ -6410,17 +6515,37 @@ function freeAim(kind) {
   const c = state.camera, s = subject(); if (!s || !AIM_MOVES.includes(kind)) return null;
   const was = clone(evalCam(T)), raw = clone(evalCamRaw(T)); c.lookAtId = null; c.follow = false; c.keys = []; c.base = { ...raw, p: camToLocal(was.p, T).map(r4), tg: camToLocal(was.tg, T).map(r4) }; editRev++; return s;
 }
+/* the camera stops where it is at the playhead, looking where it looks in the picture: no move, nobody kept in frame, no shake (UX review 1.21, findings 6
+   and 9; the panel's Static and the box's Stay still). It stays on what it rides on. No undo step; returns the message */
+function stayStill() {
+  const c = state.camera, w = evalCam(T), raw = clone(evalCamRaw(T)), o = subject(), m = mountObj(), went = o && c.follow && !m, shook = c.shake > 0;
+  if (o && c.lag > 0 && !onSpot()) { const past = subjectHistory(T, new Map()), e = past && lagOffset(c.lag, past); if (e) w.tg = w.tg.map((v, i) => v + e[i]); } /* (an operator who reacts late is still behind) */
+  keepFocus(); clearKeySel(); c.keys = []; c.lookAtId = null; c.follow = false; c.shake = 0; c.natural = 0; delete c.move; c.base = { ...raw, p: camToLocal(w.p, T).map(r4), tg: camToLocal(w.tg, T).map(r4) }; editRev++;
+  return 'Camera is now static.' + (went ? ' It no longer follows ' + o.name + '.' : o ? ' It no longer turns after ' + o.name + '.' : '') + (shook ? ' Handheld is off.' : '') + (m ? ' It still rides on ' + m.name + '.' : '');
+}
+/* what a new move did, in one place for the panel and the box. old: the name of the move it replaced; say: the box's own sentence */
+function moveSaid(name, old, say = '', kept = '') {
+  const other = old && old !== name; if (kept) return (say && !old ? say + '.' : name + (old ? ' replaced ' + (other ? old : 'the old move') + '.' : ' added.')) + ' ' + kept;
+  return say ? say + (other ? '. It replaced ' + old + '.' : '') : other ? name + ' replaced ' + old + '.' : name + ' added.';
+}
+/* a move clicked in the Move tab: the box shows it first and Do it applies it, as for a move picked in the box; without the box it is applied at once */
+const askUp = () => !!ask.ui && askBoxOn() && askRoomOn(); /* (the first-run guide hides the box: a move is then applied at once) */
+function pickMove(kind) {
+  if (!askUp()) { applyMove(kind); return; }
+  const speed = { 0.6: ['slow'], 1: [], 1.7: ['fast'] }[r4(moveAmt)] || ['x:' + r4(moveAmt)];
+  ask.ui.open(kind === 'static' ? ['camera', 'still'] : ['camera', 'move', kind, ...speed]);
+}
 function applyMove(kind) {
-  const c = state.camera, freed = freeAim(kind), plan = planMove(kind, moveAmt); clearKeySel(); /* the keys are replaced: a pick would land on whatever new key sits at that time */
-  if (!plan) { const was = evalCam(T).p, raw = clone(evalCamRaw(T)); c.keys = []; c.base = raw; if (c.follow) { c.follow = false; c.base.p = camToLocal(was, T).map(r4); } changed(true, true); toast('Camera is now static'); return; } /* the camera stops where it is at the playhead; Static also stops a Follow a person */
+  const c = state.camera; if (kind === 'static') { const had = c.keys.length > 1, said = stayStill() + (had && focusSaid() ? ' ' + focusSaid() : ''); changed(true, true); toast(said, null, 'info', undoAct()); return; }
+  const kept = keepFocus(), freed = freeAim(kind), plan = planMove(kind, moveAmt); clearKeySel(); /* the keys are replaced: a pick would land on whatever new key sits at that time */
   const old = c.keys.length > 1 ? oldMoveName(c) : ''; /* the move it replaces, by name ("Dolly in replaced Orbit left.") */
   c.keys = plan.keys; c.base = plan.base; c.move = plan.move; if (plan.look !== undefined) c.lookAtId = plan.look; moveRuns++;
   const name = (MOVES.find(m => m[0] === kind) || [, , kind])[2];
   lastMove = { keys: JSON.stringify(c.keys), name };
   setTime(0);
   changed(true, true);
-  const said = old && old !== name ? name + ' replaced ' + old + '.' : name + ' added.' + (freed ? ' The camera no longer keeps ' + freed.name + ' in frame.' : ''), round = ROUND_MOVES.includes(kind) && subject() ? ' The camera goes round ' + subject().name + ' and keeps them in frame.' : '', lost = askBoxOn() && leavesPicture(null, kind);
-  if (lost) toast(said + ' ' + leavesWords(lost), 12000, 'warn', [keepAct(lost.o), undoAct()]); else toast(said + round + ' Press Space to play.');
+  const said = moveSaid(name, old, '', kept) + (freed ? ' The camera no longer keeps ' + freed.name + ' in frame.' : ''), round = ROUND_MOVES.includes(kind) && subject() ? ' The camera goes round ' + subject().name + ' and keeps them in frame.' : '', lost = askBoxOn() && leavesPicture(null, kind);
+  if (lost) toast(said + ' ' + leavesWords(lost), 12000, 'warn', [keepAct(lost.o), undoAct()]); else toast(said + round + (kept ? '' : ' Press Space to play.'), kept ? 8000 : null, 'info', undoAct());
 }
 /* a camera move's name: the one picked from the list when its keys are still exactly that move's, else what detectMove reads ("Orbit left") */
 let lastMove = null;
@@ -6562,7 +6687,7 @@ const PEEK_SRC = {
      current framing with the reason as the note */
   shot: {
     setup(kind) {
-      const pid = shotPerson && getObj(shotPerson) ? shotPerson : defaultShotPerson(), r = planShot(kind, pid);
+      const pid = shotPerson && getObj(shotPerson) ? shotPerson : defaultShotPerson(), r = planShot(kind, pid, camState.f, camState.p, { over: otsOn() ? shoulder : null });
       const label = (SHOTS.find(x => x[0] === kind) || [, kind])[1], p0 = camState.p.slice(), t0 = camState.tg.slice();
       return { label, note: r.err ? r.err + '.' : null, demo: false, p0, t0, p1: r.err ? p0 : r.p, t1: r.err ? t0 : r.tg };
     },
@@ -6747,6 +6872,7 @@ function setLeftTab(t, save = true) {
 let leftFold = null, vpDown = false;
 function syncFold() {
   const app = $('#app');
+  app.classList.toggle('exportStep', selected === 'export'); /* restore the tracks before measuring the ruler and camera */
   if (leftFold === null) leftFold = view === 'camera';
   putStyle($('#bFold'), 'display', currentStep() === 'build' && !leftFold ? 'none' : '');
   if (app.classList.contains('lfold') === leftFold || vpDown || dragActive || gizmo.dragging) return;
@@ -7106,7 +7232,7 @@ function keySection(kind) {
     h('div', { class: 'btns' },
       h('button', { onclick: () => addKeySel(kind), title: 'K' }, '◆ Add key'),
       rm,
-      h('button', { class: 'quiet', onclick: () => { if (kind !== 'camera' && getObj(kind).locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; } clearKeySel(); if (kind === 'camera') { state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; delete o.opts.evenPace; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
+      h('button', { class: 'quiet', onclick: () => { if (kind !== 'camera' && getObj(kind).locked) { toast(LOCKED_KEYS, 4000, 'bad'); return; } clearKeySel(); if (kind === 'camera') { keepFocus(); state.camera.base = clone(evalCamRaw(T)); state.camera.keys = []; } else { const o = getObj(kind); o.base = clone(evalLocal(o, T)); o.keys = []; delete o.opts.evenPace; } changed(true, true); toast('Animation cleared'); }, disabled: !keys.length }, 'Clear')),
     h('p', { class: 'note' }, keys.length ? 'Move the playhead, then change anything. A key is added for you at that time.' : 'Press ◆ Add key to start animating. Then move the playhead and change position. A second key is added for you.'));
   if (keys.length) asec.dataset.inuse = '1';
   return asec;
@@ -7145,7 +7271,7 @@ function renderProps() {
   peekHide();
   renderPropsInner();
   decorateSections($('#props'));
-  if (checkFocus) { const el = $(checkFocus); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
+  if (checkFocus) { const el = $(checkFocus) || $('#props #xoCheck'); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
   if (revealSec) { /* open one section and bring it into view (the Location photo button above the picture) */
     const name = revealSec, sc = [...$$('#props .sec')].find(x => { const hd = x.querySelector(':scope > h3'); return hd && hd.firstChild && hd.firstChild.textContent.trim() === name; });
     if (sc) { revealSec = null; sc.classList.remove('closed'); sc.scrollIntoView({ block: 'start' }); }
@@ -7481,9 +7607,44 @@ const GUIDES = [['thirds', 'Rule of thirds'], ['center', 'Centre cross'], ['safe
 /* a tilted horizon anywhere in the shot, and the way back to level: every key, one undo step */
 const camPoses = () => state.camera.keys.length ? state.camera.keys : [state.camera.base];
 const camRolled = () => camPoses().some(k => Math.abs(k.roll || 0) > 0.05);
-function levelCamera() { for (const k of [state.camera.base, ...state.camera.keys]) k.roll = 0; }
+function levelCamera() { if (forPicture()) { onPicture(() => { state.camera.base.roll = 0; }); return; } for (const k of [state.camera.base, ...state.camera.keys]) k.roll = 0; }
+/* ---- the lens on a shot with a move (UX review 1.21, finding 3): "The whole move" multiplies every key's lens by the same ratio, so the moment at the
+   playhead gets the chosen one and a zoom made on purpose keeps its ratio; "Only from here" keys it at the playhead (writeCam). ---- */
+let lensHere = false, lensOf = '', lensHeld = null;
+const hasMove = () => !isStill() && state.camera.keys.length > 1;
+const lensOnlyHere = () => { const k = platform.getDoc() + '|' + state.shotId; if (k !== lensOf) { lensOf = k; lensHere = false; } return lensHere; }; /* (another shot or project starts with the whole move) */
+function setLens(f, commit) {
+  const mm = v => Math.round(v) + ' mm';
+  if (!hasMove() || lensOnlyHere()) {
+    const pic = forPicture(), move = hasMove(); writeCam({ f }, commit); if (!commit) return;
+    if (pic) toast(picOnlySaid(mm(f)), 7000, 'info', useForVideoAct());
+    else if (move) toast(mm(f) + ' at ' + snapT(T).toFixed(1) + ' s only. The camera zooms to get there.', 6000, 'info', undoAct());
+    return;
+  }
+  const c = state.camera; let H = lensHeld;
+  if (!H || H.keys !== c.keys || H.n !== c.keys.length || H.t !== T || H.step !== histId[hi]) { const p = pickedMove(c), l = lastMove && lastMove.keys === JSON.stringify(c.keys); H = lensHeld = { keys: c.keys, n: c.keys.length, t: T, step: histId[hi], f0: evalCamRaw(T).f, fs: c.keys.map(k => k.f), base: c.base.f, p, l }; } /* (a slider is dragged from where it was, never from its own last value) */
+  const by = v => r4(clamp(v * f / H.f0, LENS_MIN, LENS_MAX)); c.keys.forEach((k, i) => { k.f = by(H.fs[i]); }); c.base.f = by(H.base);
+  if (H.p) c.move.sig = moveSig(c.keys); if (H.l) lastMove.keys = JSON.stringify(c.keys); /* it is still that move */
+  quietChange(commit, false); if (!commit) return; lensHeld = null;
+  const zoom = Math.max(...H.fs) - Math.min(...H.fs) > 0.5, held = H.fs.some(v => Math.abs(v * f / H.f0 - by(v)) > 0.05), step = histId[hi], ls = c.keys.map(k => k.f);
+  toast(!zoom ? mm(f) + ' for the whole move.' : held ? mm(f) + ' here. The zoom now goes from ' + mm(ls[0]) + ' to ' + mm(ls[ls.length - 1]) + ', as far as the lens can.' : mm(f) + ' here. The zoom is kept.', 7000, 'info',
+    { label: 'Only from here', title: 'Keep the lens of the rest of the move', fn: () => { if (histId[hi] !== step || H.step === step) return; const t = H.t; undo(); setTime(t); lensHere = true; propsDirty = true; setLens(f, true); } });
+}
+/* under the lens buttons, only while the shot has a move */
+function lensWay() {
+  const on = lensOnlyHere(), b = (here, label, title) => h('button', { 'aria-pressed': String(on === here), class: on === here ? 'on' : '', title, onclick: () => { lensHere = here; propsDirty = true; requestRender(); } }, label);
+  return h('div', { class: 'seg lensway', role: 'group', 'aria-label': 'What a new lens changes', 'data-role': 'lens-way' }, b(false, 'The whole move', 'A new lens is for the whole move. A zoom stays a zoom'), b(true, 'Only from here', 'A new lens is for the moment at the playhead: the camera zooms to it'));
+}
+/* Still: says so while the picture has a framing of its own beside the video's move */
+function pictureCard() {
+  const say = h('p', { class: 'note' }), box = h('div', { class: 'sec piccard', 'data-role': 'picture-own', hidden: true }, say, h('div', { class: 'btns' },
+    h('button', { onclick: e => useForVideo(e.currentTarget) }, 'Use it for the video too'),
+    h('button', { class: 'quiet', onclick: () => { if (!picPose()) return; const { [camShot()]: _, ...l } = state.stillCams; if (Object.keys(l).length) state.stillCams = l; else delete state.stillCams; changed(true, true); toast('Back to the video\u2019s framing', null, 'info', undoAct()); } }, 'Back to the video\u2019s framing')));
+  let was = null; live.push(() => { const on = !!picPose(), k = on ? hi + '|' + camShot() : ''; if (k === was) return; was = k; box.hidden = !on; if (on) putText(say, 'This framing is for the picture only. The video keeps ' + videoHas() + '.'); });
+  return box;
+}
 function propsCamera(p) {
-  const c = state.camera, dof = ensureDof();
+  const c = state.camera, rg = rig(), dof = ensureDof();
   /* no "Back to editor" here: 1 Build does that (UX 1.13) */
   p.append(sec('Shot camera', view === 'camera' ? null :
     h('div', { class: 'btns' },
@@ -7493,26 +7654,27 @@ function propsCamera(p) {
   /* Still mode has no Move tab: a remembered Move reads as Shot here, and the remembered choice itself is left alone */
   const still = isStill(), tabList = still ? CAM_TABS.filter(t => t[0] !== 'move') : CAM_TABS;
   const saved = getPref('camTab'), tab = saved === 'photo' || saved === 'output' ? 'shot' : tabList.some(t => t[0] === saved) ? saved : still ? 'shot' : 'move';
-  const inUse = { shot: !!state.plate || (!!c.lookAtId && c.lag > 0), move: c.keys.length > 0, lens: !!dof.on || camRolled() || c.natural > 0 || c.shake > 0 };
+  const inUse = { shot: !!state.plate || (!!rg.lookAtId && c.lag > 0), move: c.keys.length > 0, lens: !!dof.on || camRolled() || c.natural > 0 || c.shake > 0 };
   p.append(h('div', { class: 'tabs', role: 'tablist' }, tabList.map(([k, l]) =>
     h('button', { role: 'tab', 'aria-selected': String(tab === k), class: tab === k ? 'on' : '', onclick: () => { setPref('camTab', k); propsDirty = true; } }, l, inUse[k] ? h('i', { class: 'tdot' }) : null))));
+  if (still) p.append(pictureCard());
   if (tab === 'shot') {
     const ps = persons();
     if (ps.length) {
       if (!shotPerson || !getObj(shotPerson)) shotPerson = defaultShotPerson();
       p.append(sec('Shot size',
-        ps.length > 1 ? selectRow('Person', ps.map(x => [x.id, x.name]), () => shotPerson, v => { shotPerson = v; }) : null,
+        ...shotPeople(ps),
         shotGrid(() => shotPerson),
         h('p', { class: 'note' }, still ? 'Uses the current lens.' : 'Uses the current lens. Try: Wide → Set start, Close-up → Set end.')));
     } else p.append(sec('Shot size', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
-      selectRow('Keep in frame', subjOpts, () => c.lookAtId || '', v => { if (v && !c.lookAtId) { c.base.tg = aimStored(); } c.lookAtId = v || null; if (!v) c.follow = false; updateGizmo(); changed(true, true); }),
-      c.lookAtId && !mountObj() && !still ? check('Move with them', () => c.follow, v => { const was = evalCam(T).p; c.follow = v; const off = evalCam(T).p.map((x, i) => was[i] - x); for (const k of [c.base, ...c.keys]) k.p = k.p.map((x, i) => r4(x + off[i])); editRev++; keepTimes(c); changed(true, true); }, 'The camera travels with the subject') : null,
-      !c.lookAtId || still ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
+      selectRow('Keep in frame', subjOpts, () => rig().lookAtId || '', v => { const pic = forPicture(); onPicture(() => { const k = state.camera; if (v && !k.lookAtId) k.base.tg = aimStored(); k.lookAtId = v || null; if (!v) k.follow = false; }); updateGizmo(); changed(true, true); if (pic) toast(picOnlySaid('Keep in frame is changed')); }),
+      rg.lookAtId && !mountObj() && !still ? check('Move with them', () => c.follow, v => { const was = evalCam(T).p; c.follow = v; const off = evalCam(T).p.map((x, i) => was[i] - x); for (const k of [c.base, ...c.keys]) k.p = k.p.map((x, i) => r4(x + off[i])); editRev++; keepTimes(c); changed(true, true); }, 'The camera travels with the subject') : null,
+      !rg.lookAtId || still ? null : onSpot() ? h('p', { class: 'note keep' }, 'Mounted: the aim does not lag.') /* in view: it says why there is no slider */
         : expert(() => c.lag > 0, () => slider('Operator lag', () => c.lag || 0, (v, cm) => { c.lag = v; changed(cm); }, { min: 0, max: LAG_MAX, step: 0.05, fmt: v => v ? v.toFixed(2) : 'off', wide: true }), () => { c.lag = 0; }),
-      h('p', { class: 'note' }, c.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
-      c.lookAtId && !onSpot() && !still && (!simple || c.lag > 0) ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
+      h('p', { class: 'note' }, rg.lookAtId ? (still ? 'The camera keeps aiming at the subject.' : 'The camera keeps aiming at the subject while it moves.') : 'Pick a person or object to keep it centred automatically.'),
+      rg.lookAtId && !onSpot() && !still && (!simple || c.lag > 0) ? h('p', { class: 'note' }, 'A real operator reacts a moment late when the subject speeds up, stops or turns, then catches up.') : null));
     const psec = plateSection(); /* folded until a photo is loaded */
     psec.dataset.fold = '1'; if (state.plate) psec.dataset.inuse = '1';
     p.append(psec);
@@ -7521,9 +7683,9 @@ function propsCamera(p) {
     let msec;
     if (!mountOpts.length) msec = sec('Mount', h('p', { class: 'note' }, 'Add a person or a car to mount the camera on.'));
     else {
-      const mountSel = selectRow('Mount on', [['', 'None'], ...mountOpts.map(o => [o.id, o.name + (o === rider && !isMountable(o) ? ' (rides along)' : '')])], () => c.mount || '', v => mountCamera(v || null));
+      const mountSel = selectRow('Mount on', [['', 'None'], ...mountOpts.map(o => [o.id, o.name + (o === rider && !isMountable(o) ? ' (rides along)' : '')])], () => rig().mount || '', v => mountCamera(v || null));
       mountSel.querySelector('select').dataset.role = 'mount';
-      const spot = rider && c.mountSpot, rs = rider && !spot && mountSpotFor(rider), nm = rider ? rider.name : '';
+      const spot = rider && rg.mountSpot, rs = rider && !spot && mountSpotFor(rider), nm = rider ? rider.name : '';
       const word = !rider ? 'Put the camera on a person for their point of view, or on a car for a dashcam view.'
         : spot === 'eyes' ? `The camera sits at ${nm}'s eyes and sees what they see. You can still turn it to look around.`
         : spot === 'dash' ? (isBike(rider) ? `The camera sits on ${nm}'s handlebars, looking ahead.` : `The camera sits on ${nm}'s dashboard, looking out through the windscreen.`) + ' You can still turn it to look around.'
@@ -7532,18 +7694,19 @@ function propsCamera(p) {
       const move = rs ? h('div', { class: 'btns' }, h('button', { onclick: () => mountCamera(rider.id) }, rs.spot === 'eyes' ? 'Put it at their eyes' : rs.spot === 'dash' ? 'Put it on the ' + dashName(rider) : 'Put it on top')) : null;
       msec = sec('Mount', mountSel, h('p', { class: rider && !spot ? 'note keep' : 'note' }, word), move); /* an old ride's line stays in view: it says what the camera is doing and goes with the button */
     }
-    if (c.mount) msec.dataset.inuse = '1';
+    if (rg.mount) msec.dataset.inuse = '1';
     p.append(msec);
   } else if (tab === 'move') {
     p.append(moveCard());
     const mg = h('div', { class: 'movegrid' }, MOVES.map(([k, ic, l]) => {
-      const b = h('button', { onclick: () => { peekHide(); applyMove(k); } }, h('b', null, ic), l);
+      const b = h('button', { onclick: () => { peekHide(); pickMove(k); } }, h('b', null, ic), l);
+      live.push(() => { const on = askUp() ? ask.ui.said() : [], is = on[0] === 'camera' && (k === 'static' ? on[1] === 'still' : on[1] === 'move' && on[2] === k); if (b.classList.contains('on') !== is) b.classList.toggle('on', is); }); /* the one being previewed */
       if (k !== 'static') peekHover(b, 'move', k); /* hover or keyboard focus loops a preview of the move (#movePeek) */
       return b;
     }));
     const fr = followRow(); if (fr) mg.insertBefore(fr, mg.children[1]); /* under Static */
     p.append(sec('Camera moves',
-      slider('Strength', () => moveAmt, v => { moveAmt = v; }, { min: 0.25, max: 2.5, step: 0.05, fmt: v => v.toFixed(2) + '×' }),
+      slider('Strength', () => moveAmt, (v, cm) => { moveAmt = v; if (cm) { const on = askUp() ? ask.ui.said() : []; if (on[0] === 'camera' && on[1] === 'move' && on[2]) pickMove(on[2]); } }, { min: 0.25, max: 2.5, step: 0.05, fmt: v => v.toFixed(2) + '×' }),
       mg, h('p', { class: 'note' }, 'Starts from the current framing and runs for the whole shot.')));
     p.append(sec('Record a move',
       h('div', { class: 'btns' }, h('button', { class: 'recbtn', onclick: () => rec ? stopRecord() : startRecord() }, '● Record')),
@@ -7551,9 +7714,10 @@ function propsCamera(p) {
     p.append(sec('Motion feel', feelSeg(), h('p', { class: 'note' }, 'How the camera starts and stops across the whole move.')));
     p.append(keySection('camera'));
   } else if (tab === 'lens') {
-    const fr = slider('Focal length', () => camState.f, (v, cm) => writeCam({ f: v }, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
+    const fr = slider('Focal length', () => camState.f, (v, cm) => setLens(v, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
     const lensSec = sec('Lens', fr,
-      h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => writeCam({ f }, true) }, f + 'mm'), 'lens', f))),
+      h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => setLens(f, true) }, f + 'mm'), 'lens', f))),
+      hasMove() ? lensWay() : null,
       expert(() => camRolled(), () => slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }), levelCamera, 'Level'));
     lensSec.dataset.role = 'lens'; p.append(lensSec);
     const rider = onSpot() ? mountObj() : null; /* on a spot the rig is the movement: one line in view in place of Natural motion */
@@ -7571,28 +7735,79 @@ function propsCamera(p) {
         expert(() => !BLURS.some(([n]) => Math.abs(dofStrength() - n) < 0.05), () => slider('Strength', dofStrength, (v, cm) => { dof.strength = v; changed(cm); }, { min: 1, max: 4.5, step: 0.1, fmt: v => v.toFixed(1) + '×' })), /* (the four looks under it are its way back) */
         h('div', { class: 'chips', 'data-role': 'blur-look' }, BLURS.map(([n, l]) => h('button', { class: Math.abs(dofStrength() - n) < 0.05 ? 'on' : '', title: 'Blur strength ' + n + '×', onclick: () => { dof.strength = n; changed(true, true); } }, l))),
         expert(() => dof.anamorphic === true, () => check('Anamorphic look (oval blur)', () => dof.anamorphic === true, v => { dof.anamorphic = v; changed(true, true); })),
-        simple ? null : selectRow('Focus', [['auto', 'Auto: on the subject / aim point'], ['manual', still ? 'Manual distance' : 'Manual distance (for focus pulls)']], () => dof.auto ? 'auto' : 'manual', v => {
-          prepRenderCam(T); const cur = focusDist(camState); dof.auto = v === 'auto';
-          if (!dof.auto) { writeCam({ fd: cur }, true); propsDirty = true; } else changed(true, true);
-        }),
-        /* the distance: a slider in Advanced while it is set by hand, else what it is now; Simple says it only once a point was picked, with the way back */
-        !simple && !dof.auto ? slider('Distance', () => camState.fd, (v, cm) => writeCam({ fd: v }, cm), { min: 0.2, max: 60, step: 0.05, fmt: v => v.toFixed(2) + ' m' })
-          : simple && dof.auto ? null : (() => { const sp = h('span', { class: 'note grow', style: 'margin:0' }); live.push(() => { putText(sp, focusDist(camState).toFixed(2) + (dof.auto ? ' m (auto)' : ' m away')); }); return h('div', { class: 'row', 'data-role': 'focus-now' }, h('label', null, simple ? 'Focus' : 'Distance'), sp, simple ? h('button', { class: 'quiet putback', 'data-role': 'put-back', title: 'Keep the subject or aim point sharp', onclick: () => { dof.auto = true; changed(true, true); } }, 'Auto') : null); })(),
-        h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: startFocusPick, title: 'Then click on anything in the camera view' }, 'Pick focus point')),
-        still && !dof.auto ? null : h('p', { class: 'note' }, dof.auto
-          ? (still ? 'Focus stays on the aim point or subject.' : 'Focus stays on the aim point or subject, even while it moves.')
-          : simple ? 'Pick another point later in the shot to pull focus.' : 'Set keys on the distance to rack focus between subjects.'),
+        ...focusRows(still),
         h('p', { class: 'note' }, (simple ? 'Longer lenses' : 'Lower f-numbers and longer lenses') + ' give more blur. Not used in the Depth and Normals styles.')) : h('p', { class: 'note' }, 'Blurs what is in front of and behind the subject, like a real lens.')));
+    const ps = still ? null : pullSection(); if (ps) p.append(ps);
   }
   /* Advanced: the camera's numbers come last, on every tab, so the tabs stay where Simple has them */
   if (!simple) p.append(sec('Placement',
     vecRow('Position', () => camState.p, (v, cm) => writeCam({ p: v }, cm), { step: 0.02 }),
-    c.lookAtId ? null : vecRow('Aims at', () => camState.tg, (v, cm) => writeCam({ tg: v }, cm), { step: 0.02 })));
+    rg.lookAtId ? null : vecRow('Aims at', () => camState.tg, (v, cm) => writeCam({ tg: v }, cm), { step: 0.02 })));
+}
+/* Follow Focus: who or what stays sharp. A fixed distance is Advanced; in Simple it shows while it is in use, with the way back (expert) */
+function focusRows(still) {
+  const c = rig(), first = FO.firstSharp(c), fixed = typeof first === 'number' || (!first && !focusAuto()), o = typeof first === 'string' ? getObj(first) : null;
+  const items = focusItems(); if (o && !items.includes(o)) items.push(o);
+  const pick = selectRow('Follow Focus', [['', 'What the camera looks at'], ...items.map(x => ['#' + x.id, x.name]), ...(!simple || fixed ? [['fixed', 'A fixed distance']] : [])], () => (fixed ? 'fixed' : first ? '#' + first : ''), v => {
+    if (v === 'fixed') { if (first == null && !(c.pulls && c.pulls.length)) { prepRenderCam(T); fixFocus(focusDist(camState)); } else setFocusStart(r4(focusAt(0))); }
+    else setFocusStart(v ? v.slice(1) : 'aim');
+    propsDirty = true; focusPicks++; changed(true, true);
+  });
+  pick.classList.add('rowWide'); pick.querySelector('select').dataset.role = 'follow-focus';
+  const dist = expert(() => fixed, () => (fixed ? slider('Distance', () => (typeof first === 'number' ? first : camState.fd), (v, cm) => { if (typeof first === 'number') { c.pulls[0].from = r4(v); changed(cm); } else writeCam({ fd: v }, cm); }, { min: 0.2, max: 60, step: 0.05, fmt: v => v.toFixed(2) + ' m' })
+    : (() => { const sp = h('span', { class: 'note grow', style: 'margin:0' }); live.push(() => putText(sp, focusDist(camState).toFixed(2) + ' m')); return h('div', { class: 'row' }, h('label', null, 'Distance'), sp); })()), () => setFocusStart('aim'), 'Auto');
+  if (dist) dist.dataset.role = 'focus-now';
+  const note = h('p', { class: 'note keep' }), until = c.pulls && c.pulls.length && !still ? ', until the focus change at ' + secs(c.pulls[0].t) + ' s.' : '.';
+  const say = () => putText(note, fixed ? (still ? 'A fixed distance: what moves away from it goes soft' : 'A fixed distance: when somebody or the camera moves, they go soft') + until
+    : o ? (focusBehind(o.id, T) && FO.sharpAt(c, T) === o.id ? o.name + ' is behind the camera here.' : 'Stays on ' + o.name + ' when they or the camera move' + until) : 'Stays on the point the camera aims at' + until);
+  say(); live.push(say);
+  return [pick, dist, note, h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { onclick: startFocusPick, title: 'Then click on somebody or anything else in the camera view' }, 'Pick focus point'))];
+}
+/* Pull focus: the sharpness goes from one to the other during the shot (camera.pulls), one block each; a change kept from an older move has its own line */
+function pullSection() {
+  const c = state.camera, ps = c.pulls || [], items = focusItems(), f1 = 1 / state.settings.fps, kept = !ps.length && ensureDof().on ? FO.changeTimes(c) : []; if (!ps.length && !kept.length && items.length < 2) return null;
+  const redo = () => { FO.linkPulls(c); changed(true, true); }, box = [];
+  const list = (label, cur, off, set) => { const l = items.filter(x => !off.includes(x.id)), o = typeof cur === 'string' && getObj(cur); if (o && !l.includes(o)) l.push(o);
+    const odd = typeof cur === 'number' ? [['now', cur.toFixed(2) + ' m away']] : cur == null ? [['now', ensureDof().auto ? 'What the camera looks at' : 'A fixed distance']] : [];
+    return selectRow(label, [...odd, ...l.map(x => ['#' + x.id, x.name])], () => (o ? '#' + cur : 'now'), v => { if (v !== 'now') set(v.slice(1)); }); };
+  const time = (label, get, set) => { const i = h('input', { type: 'text', inputmode: 'decimal', class: 'secsIn', 'aria-label': label }), show = () => { if (document.activeElement !== i) i.value = secs(get()); };
+    i.addEventListener('change', () => { const v = parseFloat(i.value.replace(',', '.')); if (Number.isFinite(v)) { set(v); redo(); } i.value = secs(get()); }); i.addEventListener('keydown', e => { if (e.key !== 'Tab') e.stopPropagation(); if (e.key === 'Enter') i.blur(); }); show(); live.push(show); return i; };
+  ps.forEach((p, i) => {
+    const first = !i, two = first && ps.length === 1; /* (with one change, picking the other one's name swaps the two) */
+    box.push(ps.length > 1 ? h('div', { class: 'posehead' }, 'Change ' + (i + 1)) : null,
+      list('From', p.from, two ? [] : [p.to, ...(i ? [ps[i - 1].from] : [])], v => { const was = p.from; if (v === p.to && was != null) p.to = was; if (first) { p.from = v; c.focusOn = v; ensureDof().auto = false; } else ps[i - 1].to = v; redo(); }),
+      list('To', p.to, two && typeof p.from === 'string' ? [] : [p.from, ...(ps[i + 1] ? [ps[i + 1].to] : [])], v => { if (v === p.from) { p.from = c.focusOn = p.to; if (typeof p.to === 'number') delete c.focusOn; } p.to = v; redo(); }),
+      h('div', { class: 'row pullWhen' }, h('label', null, 'Starts at'), time('Starts at', () => p.t, v => { [p.t, p.d] = pullRoom(i, v, p.d); }), h('span', null, 's, over'), time('Over', () => p.d, v => { [p.t, p.d] = pullRoom(i, p.t, v); }), h('span', null, 's')),
+      h('div', { class: 'btns' }, h('button', { class: 'primary', 'data-role': 'pull-preview', onclick: () => previewPull(p) }, 'Preview'), h('button', { class: 'quiet', 'data-role': 'pull-remove', onclick: () => removePull(ps.indexOf(p)) }, 'Remove')));
+  });
+  if (kept.length) box.push(h('p', { class: 'note keep' }, 'The distance changes at ' + kept.map(t => secs(t) + ' s').join(', ') + ', kept from an earlier move.'), h('div', { class: 'btns' }, h('button', { class: 'quiet', 'data-role': 'pull-remove', onclick: removeFds }, 'Remove')));
+  if (!ps.length && !kept.length) box.push(h('p', { class: 'note keep' }, 'Moves the sharpness from one person to another during the shot.'));
+  if (items.length > 1) box.push(h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { class: ps.length ? 'quiet' : '', 'data-role': 'pull-add', onclick: newPull }, ps.length ? 'Add another' : 'Add a focus change')));
+  const s = sec('Pull focus', ...box); s.dataset.role = 'pull-focus'; if (ps.length || kept.length) s.dataset.inuse = '1'; return s;
+}
+/* where pull i can start and how long it can last: after the one before it starts, before the next one does, inside the shot */
+function pullRoom(i, t, d) {
+  const ps = state.camera.pulls, f1 = 1 / state.settings.fps, lo = i ? ps[i - 1].t + f1 : 0, hi = Math.max(lo, (ps[i + 1] ? ps[i + 1].t : lastT()) - f1);
+  t = snapT(clamp(t, lo, hi)); return [t, clamp(snapT(d), f1, Math.max(f1, lastT() - t))];
+}
+/* a new one: from whoever is sharp then to the next person, at the playhead (at the start or the end of the shot: 2 s in, or a third of a short shot) */
+function newPull() {
+  const c = state.camera, dof = ensureDof(), items = focusItems(), ps = c.pulls || [], last = ps[ps.length - 1], f1 = 1 / state.settings.fps; dof.on = true;
+  let t = T > 0.1 && T < lastT() - 0.3 ? T : (lastT() > 3 ? 2 : snapT(lastT() / 3)); if (last && t < last.t + last.d) t = last.t + last.d + Math.min(1, (lastT() - last.t - last.d) / 3); if (last && t > lastT() - f1) { toast('There is no room for another focus change. Make the shot longer, or move the last one.', 5000, 'bad'); return; }
+  const now = FO.sharpAt(c, t), from = typeof now === 'string' ? getObj(now) : last ? null : dof.auto ? items.find(o => o === subject()) || items[0] : null;
+  if (from && !last && now !== from.id) setFocusStart(from.id);
+  addPull(t, items[(items.indexOf(from) + 1) % items.length].id); changed(true, true);
+}
+/* plays the shot from just before the focus change to just after it, then puts the playhead back */
+let playTo = null;
+function previewPull(p) {
+  if (rec || exporting) return; const back = playTo ? playTo.back : T; if (view !== 'camera' && !splitOn()) setView('camera');
+  setTime(Math.max(0, snapT(p.t - 0.7))); setPlaying(true); playTo = { t: Math.min(lastT(), p.t + p.d + 0.7), back };
 }
 /* "Follow a person [Man 1 ▾]" under Static in Camera moves: the Shot tab's Keep in frame + Move with them in one click. Not while the
    camera is mounted (the mount wins) or with no person on the stage. followPick: the person the list shows while nobody is followed. */
 let followPick = null;
-const following = () => { const o = subject(); return state.camera.follow && o && o.type === 'person' && !mountObj() ? o : null; };
+const following = () => { const o = subject(); return rig().follow && o && o.type === 'person' && !mountObj() ? o : null; };
 function followRow() {
   const ps = persons(); if (!ps.length || mountObj()) return null;
   const cur = following();
@@ -7600,7 +7815,7 @@ function followRow() {
   const sel = h('select', { 'aria-label': 'Person to follow', 'data-role': 'follow-who' }, ps.map(x => h('option', { value: x.id }, x.name)));
   sel.value = cur ? cur.id : followPick;
   sel.onchange = () => { followPick = sel.value; if (following()) followPerson(sel.value); };
-  const b = h('button', { class: cur ? 'on' : '', 'aria-pressed': String(!!cur), onclick: () => { peekHide(); followPerson(sel.value); } }, h('b', null, '⌖'), 'Follow a person');
+  const b = h('button', { class: cur ? 'on' : '', 'aria-pressed': String(!!cur), onclick: () => { peekHide(); if (askUp() && !(following() && following().id === sel.value)) ask.ui.open(['camera', 'follow', '#' + sel.value]); else followPerson(sel.value); } }, h('b', null, '⌖'), 'Follow a person');
   return h('div', { class: 'followrow', 'data-role': 'follow-row' }, b, sel);
 }
 /* the camera keeps the person in frame and travels with them; a move already on the camera stays and plays on top */
@@ -7613,7 +7828,7 @@ function followPerson(id) {
   c.lookAtId = id; c.follow = true;
   /* no move: the camera stays where it is (its base); with a move, its keys are left as they are (no key is added) and ride along */
   if (!c.keys.length) c.base.p = camToLocal(cur, T).map(r4);
-  updateGizmo(); changed(true, true);
+  updateGizmo(); changed(true, true); toast('The camera follows ' + o.name + '.', null, 'info', undoAct());
 }
 /* the camera view's aspect chip and guides button (#camTools): each opens a menu, the current choice ticked */
 const setAspect = v => { state.settings.aspect = v; changed(true, true); syncTopUI(); };
@@ -7626,7 +7841,16 @@ function showPhotoSettings() {
   if (selected !== 'camera') select('camera');
   propsDirty = true; requestRender();
 }
-function shotGrid(pid) { return h('div', { class: 'posegrid' }, SHOTS.map(([k, l]) => peekHover(h('button', { onclick: () => frameShot(k, pid()) }, l), 'shot', k))); }
+function shotGrid(pid) { return h('div', { class: 'posegrid' }, SHOTS.map(([k, l]) => { const b = peekHover(h('button', { onclick: () => frameShot(k, pid(), b) }, l), 'shot', k); if (k === 'ots') live.push(() => { const on = otsOn() && otsAt === JSON.stringify([camState.p, camState.tg]); if (b.classList.contains('on') !== on) b.classList.toggle('on', on); }); return b; })); }
+/* who the shot sizes frame: Person, or with Over shoulder picked both people by what they are to it. Another one picked there frames it again */
+function shotPeople(ps) {
+  if (ps.length < 2) return [];
+  const list = ps.map(x => [x.id, x.name]), again = e => frameShot('ots', shotPerson, e);
+  if (!otsOn()) return [selectRow('Person', list, () => shotPerson, v => { shotPerson = v; })];
+  if (!shoulder || shoulder === shotPerson || !ps.some(x => x.id === shoulder)) shoulder = (nearestOther(getObj(shotPerson)) || {}).id;
+  const face = selectRow('Face', list, () => shotPerson, v => { if (v === shoulder) shoulder = shotPerson; shotPerson = v; propsDirty = true; again(face); }), over = selectRow('Over the shoulder of', list.filter(x => x[0] !== shotPerson), () => shoulder, v => { shoulder = v; again(over); });
+  return [face, over];
+}
 function feelSeg() {
   const c = state.camera;
   return h('div', { class: 'seg feel' }, FEELS.map(([k, l]) =>
@@ -7894,9 +8118,9 @@ function renderTimeline() {
     scrubOn(laneEl);
     return h('div', { class: 'tlr' + (selected === id || (isCam && selected === 'target') ? ' sel' : '') }, h('div', { class: 'lab', tabindex: 0, 'data-id': id, title: name, onclick: () => select(id), onkeydown: rowKeys(id) }, h('span', { html: isCam ? svgI('camera') : iconFor(getObj(id)), style: 'display:flex;width:14px;flex:none' }), h('span', { class: 'nm' }, name)), laneEl);
   };
-  rows.append(mk('camera', 'Shot camera', state.camera.keys, true));
+  rows.append(mk('camera', 'Shot camera', state.camera.keys, true)); const foc = focusTrack(L); if (foc) rows.append(foc);
   for (const o of state.objects) if (o.keys.length || o.acts || selected === o.id) rows.append(mk(o.id, o.name, o.keys, false));
-  { const n = state.objects.filter(o => o.keys.length || o.acts).length; putStyle(rows, 'minHeight', (1 + n + (n < state.objects.length ? 1 : 0)) * 24 + 'px'); } /* room for the row a selection adds: selecting never moves the play buttons */
+  { const n = state.objects.filter(o => o.keys.length || o.acts).length; putStyle(rows, 'minHeight', (1 + (foc ? 1 : 0) + n + (n < state.objects.length ? 1 : 0)) * 24 + 'px'); } /* room for the row a selection adds: selecting never moves the play buttons */
   $$('#tlRows .lab svg').forEach(s => { s.style.width = '14px'; s.style.stroke = 'currentColor'; s.style.fill = 'none'; s.style.strokeWidth = '1.6'; });
   refocusRow(rows, fid);
   syncTlFade();
@@ -7915,6 +8139,32 @@ function scrubOn(laneEl, ruler = false) {
     const up = () => { laneEl.removeEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.removeEventListener(ev, up); propsDirty = true; };
     laneEl.addEventListener('pointermove', mv); for (const ev of ['pointerup', 'pointercancel']) laneEl.addEventListener(ev, up);
   });
+}
+/* the Focus row under the camera's: a bar for each pull (drag it, or an end of it), a marker for each change of a kept distance. Only while there are any */
+const openFocus = () => { setPref('camTab', 'lens'); if (selected !== 'camera') select('camera'); propsDirty = true; };
+function focusTrack(L) {
+  const c = state.camera, ps = c.pulls || [], own = ps.length || c.focusOn || ensureDof().auto ? [] : (c.fds || []).filter(k => !k.mid); if (isStill() || !ensureDof().on || !(ps.length || own.length)) return null;
+  const lane = h('div', { class: 'lane' }); ps.forEach((p, i) => { if (p.t <= L + 1e-6) lane.append(pullBar(p, i, lane, L)); });
+  for (const k of own) if (k.t <= L + 1e-6) { const d = h('div', { class: 'fmark', style: `left:${k.t / L * 100}%`, title: `Focus at ${k.fd.toFixed(2)} m, ${fmtTime(k.t)} · middle-click to remove the focus change` }); trackMouse(d, () => [{ head: 'Focus at ' + k.fd.toFixed(2) + ' m' }, { id: 'delfocus', label: 'Remove focus change', danger: true, key: 'middle-click', fn: removeFds }], removeFds);
+    d.addEventListener('pointerdown', e => { if (e.button !== 0 || rec) return; e.stopPropagation(); if (playing) setPlaying(false); clearKeySel(); setTime(k.t); openFocus(); }); lane.append(d); }
+  scrubOn(lane);
+  return h('div', { class: 'tlr', 'data-role': 'focus-track' }, h('div', { class: 'lab', tabindex: 0, 'data-id': 'focus', title: 'Focus: open it under Lens', onclick: openFocus, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openFocus(); } } }, h('span', { html: svgI('focus'), style: 'display:flex;width:14px;flex:none' }), h('span', { class: 'nm' }, 'Focus')), lane);
+}
+function pullBar(p, i, lane, L) {
+  const pct = v => v / L * 100 + '%', el = h('div', { class: 'fbar', title: `Focus goes from ${focusName(p.from)} to ${focusName(p.to)} at ${secs(p.t)} s, over ${secs(p.d)} s · drag to move it, or drag an end · middle-click to remove` }, h('i'), h('i'));
+  const lay = x => { x.style.left = pct(p.t); x.style.width = pct(Math.min(L, p.t + p.d) - p.t); }; lay(el); el._p = p; const drop = () => removePull((state.camera.pulls || []).indexOf(p));
+  trackMouse(el, () => [{ head: 'Focus change at ' + secs(p.t) + ' s' }, { id: 'delfocus', label: 'Remove focus change', danger: true, key: 'middle-click', fn: drop }], drop);
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return; e.stopPropagation(); if (rec) return; if (playing) setPlaying(false); const end = [...el.children].indexOf(e.target), t0 = p.t, d0 = p.d, x0 = e.clientX, wide = lane.getBoundingClientRect().width || 1, f1 = 1 / state.settings.fps; let moved = false;
+    const live = () => (state.camera.pulls || [])[i] === p, mv = ev => {
+      if (ev.pointerId !== e.pointerId || !live()) return; if (Math.abs(ev.clientX - x0) > 3) { if (!moved) clearKeySel(); moved = true; } if (!moved) return; const by = (ev.clientX - x0) / wide * L;
+      if (end === 0) { const t = pullRoom(i, Math.min(t0 + by, t0 + d0 - f1), d0)[0]; p.t = t; p.d = Math.max(f1, snapT(t0 + d0 - t)); } else if (end === 1) p.d = pullRoom(i, t0, Math.max(f1, d0 + by))[1]; else p.t = pullRoom(i, clamp(t0 + by, 0, Math.max(0, lastT() - d0)), d0)[0];
+      editRev++; const x = el.isConnected ? el : [...$$('#tlRows .fbar')].find(q => q._p === p); if (x) lay(x); setTime(end === 1 ? Math.min(lastT(), p.t + p.d) : p.t, false); };
+    const up = ev => { if (ev.type === 'keydown' ? !moved || /^(Shift|Control|Alt|Meta)$/.test(ev.key) : ev.pointerId !== e.pointerId) return; removeEventListener('pointermove', mv); removeEventListener('keydown', up, true); for (const x of ['pointerup', 'pointercancel']) removeEventListener(x, up);
+      if (!live()) return; if (!moved) { clearKeySel(); setTime(p.t); openFocus(); } else if (p.t !== t0 || p.d !== d0) changed(true, true); };
+    addEventListener('pointermove', mv); addEventListener('keydown', up, true); for (const x of ['pointerup', 'pointercancel']) addEventListener(x, up); /* (on the window, as a wait bar's) */
+  });
+  return el;
 }
 /* a wait is one bar between its two markers: a click picks the stop, a drag moves the whole wait, its ends make it longer or shorter. A wait at an end of the
    path or beside a cut stays: moved away from there the camera would only stand longer, or the cut would come apart */
@@ -8168,7 +8418,7 @@ function jumpKey(dir) {
 }
 const PLAY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="fl" d="M7 4.5l12 7.5-12 7.5z"/></svg>';
 const PAUSE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5v14M15.5 5v14"/></svg>';
-function setPlaying(v) { playing = v; $('#bPlay').innerHTML = v ? PAUSE_SVG : PLAY_SVG; $('#bPlay').classList.toggle('on', v); if (!v) propsDirty = true; }
+function setPlaying(v) { playing = v; playTo = null; $('#bPlay').innerHTML = v ? PAUSE_SVG : PLAY_SVG; $('#bPlay').classList.toggle('on', v); if (!v) propsDirty = true; }
 
 const labelEls = new Map();
 /* the labels never take the pointer, so the full name of a cut one shows as the view's own tooltip while the pointer is over it */
@@ -8318,14 +8568,16 @@ function tickUI() {
 }
 /* the step bar: 1 Build, 2 Frame, 3 Export. The active pill follows what you are doing. */
 const currentStep = () => selected === 'export' || openModals().some(m => m.id === 'mExport') ? 'export' : view === 'camera' || selected === 'camera' || selected === 'target' ? 'frame' : 'build';
+let exportFromSplit = false; /* use the whole camera picture for Export without changing the preferred layout */
 function goStep(s) {
   if (exporting || rec) return;
   if (s !== 'export') stopLooking(); /* the Export step acts on the picture being looked at */
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
+  if (s === 'frame' && selected === 'export' && exportFromSplit && layout === 'split' && view === 'camera') setView(lastWorkView);
   if (s === 'build') { if (view === 'camera') setView(lastWorkView); if (selected === 'camera' || selected === 'target' || selected === 'export') select(null); setLeftTab('add'); }
   else if (s === 'frame') { if (!splitOn()) setView('camera'); if (!isStill()) setPref('camTab', 'move'); select('camera'); } /* Frame always opens on its Move tab */
-  else if (s === 'export') { if (view !== 'camera' && !splitOn()) setView('camera'); select('export'); }
+  else if (s === 'export') { if (selected !== 'export') exportFromSplit = splitOn(); if (view !== 'camera') setView('camera'); select('export'); }
   foldForStep(); /* the left panel folds in Frame and Export, opens in Build */
   requestRender();
 }
@@ -8577,27 +8829,97 @@ function addCamPoint(t) {
   changed(true, true); toast('Stop added at ' + (n === null ? t : lineInfo().stops[n].t).toFixed(1) + ' s. Drag it to reshape the path.', 3500);
 }
 function makeCameraStatic() {
-  const c = state.camera; clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared', null, 'info', undoAct());
+  const kept = keepFocus(), c = state.camera, o = subject(); clearKeySel(); c.base = clone(evalCamRaw(T)); c.keys = []; changed(true, true); toast('Camera move cleared' + (o ? '. It still ' + (c.follow ? 'follows ' : 'turns after ') + o.name + '.' : '') + (kept ? (o ? ' ' : '. ') + kept : ''), null, 'info', undoAct());
 }
-/* focus the lens on a world point (middle-click, or the menu): depth of field on, auto off, keyed if the camera already has keys */
-function focusLensAt(pt, name) {
+const focusForAi = () => { const c = rig(), n = src => (typeof src === 'number' ? src.toFixed(2) + ' m' : src && getObj(src) ? JSON.stringify(getObj(src).name) : focusAuto() ? 'the aim point' : 'a fixed distance'); return (c.pulls && c.pulls.length ? 'pull focus: starts on ' + n(FO.firstSharp(c)) + c.pulls.map(p => ', to ' + n(p.to) + ' at ' + secs(p.t) + ' s over ' + secs(p.d) + ' s').join('') : 'Follow Focus stays on ' + n(c.focusOn)); };
+/* ---- Follow Focus and Pull focus: what the panel, the picker, a middle-click and the timeline do (the maths: src/focus.js) ---- */
+const FOCUS_BIG = ['road', 'wall', 'house', 'building', 'plane', 'image'];
+/* who can be kept sharp, people first; a scene full of props lists only what lives or drives */
+function focusItems() {
+  const rank = o => (o.type === 'person' ? 0 : animalKind(o) ? 1 : isVehicle(o) ? 2 : 3), all = state.objects.filter(o => !FOCUS_BIG.includes(o.type) && focusObj(o.id));
+  return (all.length > 60 ? all.filter(o => rank(o) < 3) : all).slice().sort((a, b) => rank(a) - rank(b));
+}
+const focusName = src => (typeof src === 'number' ? src.toFixed(2) + ' m' : src && getObj(src) ? getObj(src).name : ensureDof().auto ? 'what the camera looks at' : 'the fixed distance');
+/* a camera key's place and aim in the world, with everything where it is at t */
+const rigKeyAt = (k, t) => { const s = subject(), ks = state.camera.keys; if (k.on && CP.wayFrom(ks, ks.indexOf(k)) >= 0) k = evalCamRaw(k.t); /* (a mark's own place is the plain line's) */ return { p: camToWorld(k.p, t), tg: s ? aimPoint(s, t) : camToWorld(k.tg, t) }; };
+const focusOf = (id, t, p, tg) => { const a = new THREE.Vector3().fromArray(p); return focusDepth(id, t, a, new THREE.Vector3().fromArray(tg).sub(a).normalize()); };
+/* what is sharp from the start: an item's id (Follow Focus), metres, or 'aim'. No undo step of its own */
+function setFocusStart(src) {
+  if (forPicture()) { onPicture(() => setFocusStart(src)); editRev++; return; } /* Still, and the video's camera has a move: only this picture's focus */
+  const c = state.camera, dof = ensureDof(), id = typeof src === 'string' && src !== 'aim' ? src : null; dof.auto = src === 'aim'; delete c.fds;
+  /* (the distance is written too, where they are at each key: an older ShotRef shows that) */
+  const put = (k, t) => { const w = id && rigKeyAt(k, t), d = id ? focusOf(id, t, w.p, w.tg) : src; if (d != null) k.fd = r4(d); };
+  if (src !== 'aim') { put(c.base, c.keys.length ? 0 : T); for (const k of c.keys) put(k, k.t); }
+  if (id) c.focusOn = id; else delete c.focusOn; if (c.pulls && c.pulls.length) c.pulls[0].from = id; FO.linkPulls(c); editRev++;
+}
+/* a fixed distance at the playhead, one undo step */
+function fixFocus(d) { onPicture(() => { ensureDof().auto = false; delete state.camera.focusOn; }); writeCam({ fd: d }, true); }
+/* what is sharp at the playhead: the same, or where the last focus change went */
+function setFocusNow(src) { const c = state.camera, i = isStill() ? -1 : FO.pullAt(c, T); if (i < 0) setFocusStart(src); else { c.pulls[i].to = src; FO.linkPulls(c); editRev++; } }
+/* the focus goes to src (an item's id or metres) at t, over d seconds */
+function addPull(t, src, d = FO.PULL_D) {
+  const c = state.camera, f1 = 1 / state.settings.fps, list = c.pulls || (c.pulls = []), from = list.length ? list[0].from : c.focusOn || null; t = clamp(snapT(t), 0, Math.max(0, lastT() - f1)); d = clamp(snapT(d), f1, Math.max(f1, lastT() - t));
+  const at = list.find(p => Math.abs(p.t - t) < f1 / 2); if (at) at.to = src; else { list.push({ from: null, to: src, t, d }); list.sort((a, b) => a.t - b.t); } list[0].from = from; FO.linkPulls(c); editRev++;
+}
+function removePull(i) { const c = state.camera; if (!c.pulls || !c.pulls[i]) return; const from = c.pulls[0].from; c.pulls.splice(i, 1); if (c.pulls.length) c.pulls[0].from = from; else if (typeof from === 'number') setFocusStart(from); FO.linkPulls(c); changed(true, true); toast('Focus change removed', null, 'info', undoAct()); }
+function removeFds() { const c = state.camera; if (!c.fds) return; setFocusStart(evalCamRaw(0).fd); changed(true, true); toast('Focus change removed', null, 'info', undoAct()); }
+const focusSaid = () => { const l = ensureDof().on ? FO.changeTimes(state.camera).filter(t => t <= lastT()) : []; return !l.length ? '' : l.length === 1 ? 'Your focus change at ' + secs(l[0]) + ' s is kept.' : 'Your ' + l.length + ' focus changes are kept.'; };
+/* before a camera move is replaced or cleared: a fixed distance that changes with its keys goes on by itself (camera.fds), the same at every moment.
+   Follow Focus and the pulls are no part of the move and simply stay. Returns the words for the message ('': nothing to say) */
+function keepFocus() {
+  const c = state.camera, ks = c.keys;
+  if (!c.fds && !c.focusOn && !(c.pulls && c.pulls.length) && !ensureDof().auto && ks.length > 1 && ks.every(k => typeof k.fd === 'number') && ks.some(k => Math.abs(k.fd - ks[0].fd) > 0.01)) {
+    const parts = camSections(ks).map(s => ks.slice(s.i0, s.i1 + 1)), when = k => { const p = parts.find(l => l.includes(k)); return snapT(CP.isPaced(p) ? k.t : keyWhen(p, k.t)); };
+    const own = ks.filter((k, i) => [ks[i - 1], ks[i + 1]].some(q => q && Math.abs(q.fd - k.fd) > 0.01)).map(when), rows = []; for (let i = 0; i < frames(); i++) rows.push({ t: i / state.settings.fps, fd: evalCamRaw(i / state.settings.fps).fd });
+    c.fds = FO.thinFds(rows, own);
+  }
+  return focusSaid();
+}
+/* a new shot from the framing at t: who is sharp then stays sharp, without the focus changes of the shot it came from */
+function focusStays(cam, t) { const now = FO.sharpAt(cam, t); delete cam.pulls; delete cam.fds; if (typeof now === 'string') cam.focusOn = now; else delete cam.focusOn; if (typeof now === 'number') { cam.base.fd = now; if (cam.dof) cam.dof.auto = false; } }
+/* somebody the focus followed is deleted: the distance they had stays (read while they are still there) */
+function freeFocus(gone) {
+  const c = state.camera, is = x => typeof x === 'string' && gone.has(x), ps = c.pulls || []; if (!is(c.focusOn) && !ps.some(p => is(p.from) || is(p.to))) return;
+  const at = (id, t) => r4(focusAt(clamp(t, 0, lastT()), id) || focusAt(clamp(t, 0, lastT())));
+  if (ps.length) {
+    const first = FO.firstSharp(c), to = ps.map(p => (is(p.to) ? at(p.to, p.t + p.d) : p.to)); if (is(first)) { const d = at(first, ps[0].t); setFocusStart(d); if (c.pulls) c.pulls[0].from = d; }
+    ps.forEach((p, i) => { p.to = to[i]; }); c.pulls = ps; FO.linkPulls(c);
+  } else {
+    const rows = []; for (let i = 0; i < frames(); i++) rows.push({ t: i / state.settings.fps, fd: focusAt(i / state.settings.fps) });
+    const still = rows.every(r => Math.abs(r.fd - rows[0].fd) < 0.01); setFocusStart(r4(rows[0].fd)); if (!still) c.fds = FO.thinFds(rows, []);
+  }
+  editRev++;
+}
+/* middle-click, or the menu (o: that item, wherever on it was clicked): depth of field on. A person or an animal stays sharp from then on (Follow Focus);
+   later in the shot, with something sharp already, the focus goes over to them there (Pull focus). Anything else is the distance of the spot itself */
+function focusLensAt(pt, name, o = null, menu = false) {
   prepRenderCam(T);
   const fwd = new THREE.Vector3(); renderCam.getWorldDirection(fwd);
   const d = pt.clone().sub(renderCam.position).dot(fwd);
   if (d < 0.1) { toast(name + ' is behind the camera', null, 'bad'); return; }
-  const dof = ensureDof(), wasOff = !dof.on, keyed = state.camera.keys.length > 0;
-  dof.on = true; dof.auto = false;
-  writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
-  toast(`Focus on ${name} (${d.toFixed(2)} m)` + (wasOff ? '. Depth of field is now on' : '') + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: middle-click something else later in the shot to pull focus` : ''), 4200);
+  const c = rig(), dof = ensureDof(), wasOff = !dof.on, on = wasOff ? '. Depth of field is now on' : '', late = !isStill() && T > 0.5 / state.settings.fps;
+  const id = o && focusObj(o.id) && (menu ? !FOCUS_BIG.includes(o.type) : o.type === 'person' || !!animalKind(o)) ? o.id : null;
+  dof.on = true; focusPicks++; propsDirty = true;
+  if (!id && !c.focusOn && !(c.pulls && c.pulls.length)) {
+    const keyed = c === state.camera && c.keys.length > 0 && !c.fds; fixFocus(d);
+    toast(`Focus on ${name} (${d.toFixed(2)} m)` + on + (keyed && !isStill() ? `. Keyed at ${snapT(T).toFixed(2)} s: middle-click something else later in the shot to pull focus` : ''), 4200, 'info', undoAct()); return;
+  }
+  const src = id || r4(d), was = FO.sharpAt(c, T);
+  if (id && was === id) { if (wasOff) changed(true, true); toast(name + ' is sharp already' + on); return; }
+  if (late && !wasOff) { const from = focusName(was); addPull(T, src); changed(true, true); toast(`The focus goes from ${from} to ${name} at ${secs(snapT(T))} s`, 5000, 'info', undoAct()); return; }
+  setFocusNow(src); changed(true, true);
+  toast(id ? `Follow Focus on ${name}` + on + (isStill() ? '' : '. To pull focus, middle-click someone else later in the shot') : `Focus on ${name} (${d.toFixed(2)} m)` + on, 5000, 'info', undoAct());
 }
 /* the user's way to mount (the panel and the right-click menu), one undo step: the camera goes onto the item's spot (mountSpotFor,
    scaled with the item at the playhead), level and looking straight ahead, on that spot's lens; its own move, subject and follow are
    cleared. An item that is not mountable is refused (false, nothing changes). null frees it where it is */
 function mountCamera(id) {
-  if (!id) { setMount(null); changed(true, true); toast('The camera is free again'); return true; }
-  const o = getObj(id), m = mountOnSpot(o); if (!m) return false;
+  const pic = forPicture();
+  if (!id) { onPicture(() => setMount(null)); changed(true, true); if (pic && picPose()) toast(picOnlySaid('The camera is free')); else toast('The camera is free again'); return true; }
+  const o = getObj(id), m = onPicture(() => mountOnSpot(o)); if (!m) return false;
   const { sp, had } = m;
   changed(true, true);
+  if (pic) { toast(picOnlySaid(sp.spot === 'eyes' ? `${o.name}'s eyes` : `The camera on ${o.name}`)); return true; }
   toast((sp.spot === 'eyes' ? `The camera is now ${o.name}'s eyes` : sp.spot === 'dash' ? `The camera is now on ${o.name}'s ${dashName(o)}` : `The camera is now on top of ${o.name}`) + (had ? '. Its own move was cleared; undo brings it back.' : ''));
   return true;
 }
@@ -8607,11 +8929,11 @@ function mountOnSpot(o) {
   const sp = o && mountSpotFor(o); if (!sp) return null;
   const c = state.camera, s = shownObj(o, T).s, at = v => v.map((x, i) => r4(x * s[i])), p = at(sp.p), tg = at(sp.aim);
   const had = c.keys.length > 0 || !!c.lookAtId; /* what mounting wipes is said, not done silently */
-  c.keys = []; c.lookAtId = null; c.follow = false; c.mount = o.id; c.mountSpot = sp.spot;
+  c.keys = []; delete c.fds; c.lookAtId = null; c.follow = false; c.mount = o.id; c.mountSpot = sp.spot;
   c.base = { p, tg, f: sp.f, roll: 0, fd: r4(dist3(p, tg)) };
   return { sp, had };
 }
-function keepCameraOn(o) { o = getObj(o.id); if (!o) return; state.camera.lookAtId = o.id; state.camera.base.tg = aimStored(); changed(true, true); toast('Camera now keeps ' + o.name + ' in frame'); }
+function keepCameraOn(o) { o = getObj(o.id); if (!o) return; const pic = forPicture(); onPicture(() => { state.camera.lookAtId = o.id; state.camera.base.tg = aimStored(); }); changed(true, true); toast(pic ? picOnlySaid(o.name + ' is kept in frame') : 'Camera now keeps ' + o.name + ' in frame'); }
 function ctxItems(hit, floor) {
   if (hit && hit.id.startsWith('op:')) hit = { id: selected, point: hit.point }; /* a walk point: the person's own menu */
   const items = [], sel = selected && getObj(selected), selP = sel && sel.type === 'person' ? sel : null;
@@ -8682,13 +9004,13 @@ function ctxItems(hit, floor) {
         else if (who && (!carriesRiders(o) || freeSeat(o, who))) items.push({ label: `Sit ${who.name} here`, fn: () => sitPerson(who, freeSeat(o, who)) });
       }
       items.push({ label: 'Point the camera here', fn: () => keepCameraOn(o) });
-      if (state.camera.mount === o.id) items.push({ label: 'Unmount camera', fn: () => mountCamera(null) });
+      if (rig().mount === o.id) items.push({ label: 'Unmount camera', fn: () => mountCamera(null) });
       else if (isMountable(o)) items.push({ label: 'Mount camera on this', fn: () => mountCamera(o.id) });
       const par = parentOf(o), under = !par && underneath(o);
       if (par) items.push({ label: 'Detach from ' + par.name, fn: () => attachObj(o, null) });
       else if (under) items.push({ label: 'Attach to ' + under.name + ' (rides with it)', fn: () => attachObj(o, under.id) });
     }
-    items.push({ label: 'Pull focus here', key: 'middle-click', fn: () => focusLensAt(new THREE.Vector3().fromArray(aimPoint(o, T)), o.name) }, '-');
+    items.push({ label: 'Pull focus here', key: 'middle-click', fn: () => focusLensAt(new THREE.Vector3().fromArray(aimPoint(o, T)), o.name, o, true) }, '-');
     const kit = kitOf(o);
     if (kit && !kitInLibrary(kit)) items.push({ label: 'Add this to the main objects library', fn: () => addKitToLibrary(kit) }, '-');
     if (o.grp) items.push({ label: 'Ungroup', fn: ungroupSel, key: 'Ctrl Shift G' });
@@ -9647,9 +9969,24 @@ function defaultShotPerson() {
   const p = persons()[0]; return p ? p.id : null;
 }
 let shotPerson = null;
+/* over the shoulder: how far to the side (metres, + the usual side) the camera steps until the face is clear of the head and shoulders it looks past: the
+   smallest step on either side, measured with their boxes in the picture. Nothing clear: the step that covers least */
+function clearSide(face, near, at, tg, vfov, hfov) {
+  const box = o => { const v = views.get(o.id); if (!v || !v.person) return null; const b = new THREE.Box3().setFromObject(v.person.head); return b.isEmpty() ? null : b; }, a = box(face), b = box(near); if (!a || !b) return 0.36;
+  const m = b.getCenter(new THREE.Vector3()), low = b.min.y, sh = new THREE.Box3(new THREE.Vector3(m.x - 0.2, low - 0.4, m.z - 0.2), new THREE.Vector3(m.x + 0.2, low - 0.12, m.z + 0.2));
+  const rect = (bx, p) => { /* its outline in half-pictures; the part behind the lens counts as right in front of it */
+    const f = tg.clone().sub(p).normalize(), r = new THREE.Vector3(-f.z, 0, f.x).normalize(), u = r.clone().cross(f), R = [Infinity, -Infinity, Infinity, -Infinity];
+    for (let i = 0; i < 8; i++) { const d = new THREE.Vector3(i & 1 ? bx.max.x : bx.min.x, i & 2 ? bx.max.y : bx.min.y, i & 4 ? bx.max.z : bx.min.z).sub(p), z = Math.max(0.05, d.dot(f)), x = d.dot(r) / z / Math.tan(hfov / 2), y = d.dot(u) / z / Math.tan(vfov / 2); R[0] = Math.min(R[0], x); R[1] = Math.max(R[1], x); R[2] = Math.min(R[2], y); R[3] = Math.max(R[3], y); }
+    return R;
+  };
+  const covers = side => { const p = at(side), F = rect(a, p), gap = 0.03; return [b, sh].reduce((n, x) => { const q = rect(x, p); return n + Math.max(0, Math.min(F[1], q[1]) - Math.max(F[0], q[0]) + gap) * Math.max(0, Math.min(F[3], q[3]) - Math.max(F[2], q[2]) + gap); }, 0); };
+  let best = 0.36, least = covers(0.36);
+  for (let d = 0.36; d <= 1.6 + 1e-6 && least > 0; d += 0.04) for (const side of [d, -d]) { const n = covers(side); if (n < least) { least = n; best = side; } if (n === 0) break; }
+  return r4(best);
+}
 /* Pure: where the camera would go for this shot size on that person (world p and tg at the playhead), or {err} with the reason */
 function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* f: the lens it frames for (the assistant may set one in the same call); camP: the camera a two-shot keeps its side from;
-  opts (the assistant's framing by goal, sizes wide to ecu): side (degrees round the person from their front, 90 their left), dist (metres), height (world y) */
+  opts: over (over the shoulder: whose; else the nearest one); the assistant's framing by goal, sizes wide to ecu: side (degrees round the person from their front, 90 their left), dist (metres), height (world y) */
   const o = pid && getObj(pid); if (!o) return { err: 'Add a person first' };
   const g = personGeom(o), He = g.top - g.P.y;
   const ar = arOf(state.settings.aspect), sv = ar >= 1 ? 36 / ar : 36;
@@ -9676,12 +10013,13 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
   if (S[kind]) { const [vh, aim, cy] = S[kind]; tg = at(aim); p = g.P.clone().addScaledVector(dir, opts.dist != null ? opts.dist : dist(vh * He)); p.y = opts.height != null ? opts.height : g.P.y + cy * He; }
   else if (kind === 'top') { tg = at(0.3); p = tg.clone(); p.y += dist(1.5 * He); p.addScaledVector(new THREE.Vector3(Math.sin(g.yaw), 0, Math.cos(g.yaw)), 0.03); }
   else {
-    const other = nearestOther(o); if (!other) return { err: 'Add a second person for this shot' };
+    const given = kind === 'ots' && opts.over && opts.over !== o.id ? getObj(opts.over) : null, other = given && given.type === 'person' ? given : nearestOther(o); if (!other) return { err: 'Add a second person for this shot' };
     const g2 = personGeom(other);
     if (kind === 'ots') {
       const fwd = new THREE.Vector3(g.P.x - g2.P.x, 0, g.P.z - g2.P.z).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x);
-      p = g2.P.clone().addScaledVector(fwd, -0.75).addScaledVector(right, 0.36); p.y = g2.headY + 0.05;
       tg = new THREE.Vector3(g.P.x, g.headY - 0.06, g.P.z);
+      const at = side => { const q = g2.P.clone().addScaledVector(fwd, -0.75).addScaledVector(right, side); q.y = g2.headY + 0.05; return q; };
+      p = at(clearSide(o, other, at, tg, vfov, hfov)); return { o, over: other.id, p: p.toArray(), tg: tg.toArray() };
     } else {
       const mid = g.P.clone().add(g2.P).multiplyScalar(0.5), ab = new THREE.Vector3(g2.P.x - g.P.x, 0, g2.P.z - g.P.z);
       const span = ab.length() + 1.0, perp = new THREE.Vector3(-ab.z, 0, ab.x).normalize();
@@ -9693,12 +10031,69 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
   }
   return { o, p: p.toArray(), tg: tg.toArray() };
 }
-function frameShot(kind, pid) {
-  const r = planShot(kind, pid); if (r.err) { toast(r.err, null, 'bad'); return; }
-  const o = r.o;
-  writeCam({ p: r.p, tg: r.tg }, true);
-  propsDirty = true;
-  toast((SHOTS.find(x => x[0] === kind) || [, kind])[1] + ' on ' + o.name + (state.camera.keys.length && !isStill() ? ' (keyed at ' + snapT(T).toFixed(2) + ' s)' : ''));
+/* ---- a framing on a shot with a move (UX review 1.21, finding 4): it goes at the end or the start of the move, or it is the whole shot. ---- */
+let shotKind = '', shotFor = '', shoulder = null, otsAt = ''; /* the last size picked, in which shot; the one whose shoulder it is over; the camera it gave */
+const otsOn = () => shotKind === 'ots' && shotFor === platform.getDoc() + '|' + camShot();
+const frameTime = where => { const k = state.camera.keys; return where === 'start' ? k[0].t : where === 'end' ? Math.min(lastT(), k[k.length - 1].t) : T; };
+/* the framing as it is at that moment: the people where they are then, with the lens the camera then has */
+function planShotAt(kind, pid, where, over) {
+  const keep = T, t = frameTime(where); if (t !== keep) { T = t; applyAll(t); }
+  try { const e = evalCam(t); return planShot(kind, pid, e.f, e.p, { over }); } finally { if (t !== keep) { T = keep; applyAll(keep); } }
+}
+/* puts a camera (in the world; a lens and roll only if given) there. In a move picked by name the points between go along in proportion, so it still arrives
+   in one curve; on a path of the person's own only that stop moves. No undo step */
+function frameIn(where, q) {
+  const c = state.camera, keys = c.keys, extra = x => { if (q.f != null) x.f = r4(q.f); if (q.roll != null) x.roll = r4(q.roll); };
+  if (where === 'whole') { const b = clone(evalCamRaw(T)); c.keys = []; c.base = b; b.p = camToLocal(q.p, T).map(r4); if (!subject()) b.tg = camToLocal(q.tg, T).map(r4); extra(b); editRev++; return; }
+  const t = frameTime(where), p = camToLocal(q.p, t), tg = subject() ? null : camToLocal(q.tg, t);
+  if (where === 'end' && runsOn(keys)) { const k = clone(evalCamRaw(t)); k.p = p.map(r4); if (tg) k.tg = tg.map(r4); extra(k); putCamKey(t, k); editRev++; return; } /* (the move goes on past the shot's end) */
+  const st = CP.stopsOf(keys), s = where === 'start' ? st[0] : st[st.length - 1], k0 = clone(keys[s.i0]), a = keys[0].t, z = keys[keys.length - 1].t, all = !!pickedMove(c), by = (v, w, o, u) => v.map((x, i) => r4(x + (w[i] - o[i]) * u));
+  keys.forEach((k, i) => {
+    const own = i >= s.i0 && i <= s.i1, u = own ? 1 : !all ? 0 : where === 'end' ? (k.t - a) / (z - a || 1) : (z - k.t) / (z - a || 1); if (!u) return;
+    k.p = by(k.p, p, k0.p, u); if (tg) { k.tg = by(k.tg, tg, k0.tg, u); if (own) delete k.ah; } if (own) extra(k);
+  });
+  if (where === 'start') { const { t: _t, sp: _s, sec: _c, ah: _a, way: _w, wayIn: _i, on: _o, cut: _k, ...b } = clone(keys[0]); c.base = b; }
+  editRev++;
+}
+const FRAME_AT = { end: ' at the end of the move', start: ' at the start of the move', whole: ' for the whole shot' };
+const frameWays = () => { const n = oldMoveName(state.camera), one = MOVES.some(m => m[2] === n); return [{ key: 'end', label: 'At the end of the move', note: 'The camera arrives there' }, { key: 'start', label: 'At the start', note: 'The camera sets off from there' }, { key: 'whole', label: 'The whole shot', note: 'Replaces ' + (one ? n : 'the move') }]; };
+const frameHalf = () => (T >= lastT() / 2 - 1e-6 ? 'end' : 'start');
+/* what the message adds: somebody else is kept in frame, so the camera can't look at them */
+const frameKept = pid => { const o = subject(); return o && o.id !== pid ? ' It still looks at ' + o.name + ': Keep in frame is on.' : ''; };
+/* asks where a framing belongs; go(where) once chosen, only if nothing changed meanwhile */
+function askWhere(at, title, go, note) {
+  const rev = editRev, shot = state.shotId, doc = platform.getDoc(), opts = frameWays(); if (note) opts.forEach(o => { if (o.key !== 'whole') o.note = note; });
+  const spot = at && at.isConnected ? at : { getBoundingClientRect: () => { const b = vpEl.getBoundingClientRect(); return { left: b.left, width: b.width, top: b.top, bottom: b.top + b.height / 3 }; } };
+  askHow(spot, { title, ok: 'Use it', on: frameHalf(), opts }, where => { if (editRev === rev && state.shotId === shot && platform.getDoc() === doc && !exporting && !rec) go(where); });
+}
+let endWanted = null; /* Set start (or end) was pressed and the other end is being framed: { shot, doc, t }; a size picked there goes there, without a question */
+const framingEnd = () => !!endWanted && endWanted.shot === state.shotId && endWanted.doc === platform.getDoc() && Math.abs(endWanted.t - T) < 1e-6;
+/* at: the button, for the question beside it */
+function frameShot(kind, pid, at = null) {
+  const over = kind === 'ots' && pid && shoulder !== pid && getObj(shoulder) && otsOn() ? shoulder : null, label = (SHOTS.find(x => x[0] === kind) || [, kind])[1], pic = forPicture();
+  const r = planShot(kind, pid, camState.f, camState.p, { over }); if (r.err) { toast(r.err, null, 'bad'); return; }
+  const o = r.o, done = () => { shotKind = kind; shotFor = platform.getDoc() + '|' + camShot(); if (kind === 'ots') { shotPerson = o.id; shoulder = r.over; applyAll(T); prepRenderCam(T); otsAt = JSON.stringify([camState.p, camState.tg]); } propsDirty = true; };
+  if (hasMove() && !framingEnd()) {
+    askWhere(at, 'Where does ' + label + ' belong?', where => {
+      const q = planShotAt(kind, pid, where, over), old = oldMoveName(state.camera), t = frameTime(where); if (q.err) { toast(q.err, null, 'bad'); return; }
+      clearKeySel(); frameIn(where, q); if (T !== t) setTime(t); changed(true, true); done();
+      toast(label + ' of ' + o.name + FRAME_AT[where] + '.' + (where === 'whole' && old ? ' It replaced ' + (MOVES.some(m => m[2] === old) ? old : 'the move') + '.' : '') + frameKept(o.id), 7000, 'info', undoAct());
+    });
+    return;
+  }
+  writeCam({ p: r.p, tg: r.tg }, true); done();
+  if (pic) toast(picOnlySaid(label), 7000, 'info', useForVideoAct());
+  else toast(label + ' on ' + o.name + (state.camera.keys.length && !isStill() ? ' (keyed at ' + snapT(T).toFixed(2) + ' s)' : '') + (isStill() ? '' : frameKept(o.id)));
+}
+/* Still: the picture's own framing for the video too. Only another lens: the whole move gets it; else the person says where it belongs */
+function useForVideo(at = null) {
+  const own = picPose(); if (!own || exporting) return;
+  const w = clone(evalCam(T)), v = videoCam(() => clone(evalCam(T))), t0 = T, fv = state.camera, foc = !(fv.pulls && fv.pulls.length) && ((own.focusOn || null) !== (fv.focusOn || null) || (!own.focusOn && (own.auto === true) !== ensureDof().auto) || (!own.focusOn && !focusAuto() && Math.abs(own.fd - videoCam(() => evalCamRaw(T).fd)) > 0.01)), same = dist3(w.p, v.p) < 0.002 && dist3(w.tg, v.tg) < 0.002 && Math.abs((w.roll || 0) - (v.roll || 0)) < 0.01;
+  const put = (where, said) => { videoCam(() => { const c = state.camera; clearKeySel(); if (where === 'lens') { const k = w.f / evalCamRaw(t0).f, p = pickedMove(c); for (const x of [c.base, ...c.keys]) x.f = r4(clamp(x.f * k, LENS_MIN, LENS_MAX)); if (p) c.move.sig = moveSig(c.keys); editRev++; } else { if (where === 'whole') for (const k of RIG) c[k] = own[k]; frameIn(where, w); } if (foc) setFocusStart(own.focusOn || (own.auto ? 'aim' : own.fd)); changed(true, true); }); toast(said, 7000, 'info', undoAct()); };
+  if (same && foc && Math.abs(w.f - v.f) < 0.05) { put('lens', 'The video now has this focus too.'); return; }
+  if (same) { put('lens', Math.round(w.f) + ' mm for the whole video too.'); return; }
+  if (state.camera.keys.length < 2) { put('whole', 'The video now has this framing too.'); return; }
+  askWhere(at, 'Where in the video does it belong?', where => put(where, 'The video now has this framing' + FRAME_AT[where] + '.'), Math.abs(w.f - v.f) > 0.5 ? 'The camera zooms to ' + Math.round(w.f) + ' mm there' : null);
 }
 
 /* ---- start / end frames ---- */
@@ -9707,7 +10102,9 @@ function setShotEnd(which) {
   const c = state.camera, pose = clone(evalCamRaw(T)), t = which === 'start' ? 0 : snapT(lastT());
   putCamKey(t, pose);
   const st = camEnds();
+  endWanted = null;
   if (!(st.s && st.e)) {
+    endWanted = { shot: state.shotId, doc: platform.getDoc(), t: snapT(which === 'start' ? lastT() : 0) };
     setTime(which === 'start' ? lastT() : 0);
     toast(which === 'start' ? 'Start saved. Now frame the END of the shot, then press Set end.' : 'End saved. Now frame the START of the shot, then press Set start.', MODE_TIP_MS);
   } else { setTime(0); setPlaying(true); toast('Start and end set. Playing the move.'); }
@@ -9753,12 +10150,12 @@ function finishRecord() {
   let next = 0;
   for (const x of sm) if (x.t >= next - 1e-6) { keys.push({ t: snapT(x.t), p: x.p, tg: x.tg, f: x.f, roll, fd }); next = x.t + step; }
   const last = sm[sm.length - 1]; if (keys[keys.length - 1].t < snapT(last.t)) keys.push({ t: snapT(last.t), p: last.p, tg: last.tg, f: last.f, roll, fd });
-  const c = state.camera;
+  const c = state.camera, kept = keepFocus();
   if (mountObj()) for (const k of keys) { k.p = camToLocal(k.p, k.t).map(r4); k.tg = camToLocal(k.tg, k.t).map(r4); } /* a mounted camera stores its move relative to the mount */
   c.keys = []; for (const k of keys) setKey(c.keys, k.t, k); lineSel = -1; /* (the picked stop was one of the old move) */
   c.lookAtId = null; c.follow = false; c.feel = 'constant'; c.base = clone(keys[0]);
   setTime(0); changed(true, true); syncTopUI();
-  toast('Camera move recorded (' + stopsSaid(c.keys) + '). Press Space to watch it.', MODE_TIP_MS);
+  toast('Camera move recorded (' + stopsSaid(c.keys) + '). ' + (kept ? kept + ' ' : '') + 'Press Space to watch it.', MODE_TIP_MS);
 }
 
 /* Re-times one track with map(t) and snaps it to frames so no two keys share a frame (A6).
@@ -9811,6 +10208,7 @@ function refps(n) {
   const cuts = new Map((state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => [s.id, camFirsts(s.camera.keys)])), own = camFirsts(), old = state.settings.fps, on = runsOn(state.camera.keys), long = new Set((state.shots || []).filter(s => s.camera && runsOn(s.camera.keys, shotEnd(s, old)[0])).map(s => s.id));
   for (const s of state.shots || []) if (s.id !== state.shotId && s.camera) noteWays(s.camera); if (!wayWas.has(state.camera)) noteWays(state.camera);
   state.settings.fps = n; const mine = shotEnd(null, old), same = t => t; resnapKeys(state.camera.keys, same, undefined, own, [mine]); resnapItems(same, [mine, ...(state.shots || []).map(s => shotEnd(s, old))]); resnapOtherShots(cuts, old, long); if (on) holdTimes(state.camera);
+  for (const c of [state.camera, ...(state.shots || []).filter(s => s.id !== state.shotId && s.camera).map(s => s.camera)]) for (const p of c.pulls || []) { p.d = Math.max(1 / n, snapT(p.d)); p.t = snapT(p.t); }
 }
 
 /* ---- shot length presets (stretch animation to fit) ---- */
@@ -9825,6 +10223,7 @@ function retimeShot(v) {
   if (Math.abs(k - 1) > 1e-6) {
     const map = t => Math.min(t, old) * k; if (!on(state.camera.keys)) resnapKeys(state.camera.keys, map, undefined, camFirsts()); else holdTimes(state.camera);
     if (!(state.shots && state.shots.length > 1) && !state.objects.some(o => on(o.keys) || on(o.acts))) resnapItems(map);
+    if (!on(state.camera.pulls) && !on(state.camera.fds)) FO.retimeFocus(state.camera, t => (t > old ? lastT() + (t - old) * k : t * k), 1 / state.settings.fps); for (const p of state.camera.pulls || []) p.t = snapT(p.t);
   }
   return k;
 }
@@ -9836,7 +10235,7 @@ function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); refps(n);
 let cutCam = null;
 function setLengthOnly(v) { const c = state.camera; state.settings.duration = v; holdTimes(c); if (runsOn(c.keys)) cutCam = c; }
 /* is there anything a new length could stretch: keys or poses with a time in this shot */
-const hasTimes = () => [state.camera, ...state.objects].some(x => [...(x.keys || []), ...(x.acts || [])].some(k => k.t > 0));
+const hasTimes = () => [state.camera, ...state.objects].some(x => [...(x.keys || []), ...(x.acts || []), ...(x.pulls || []), ...(x.fds || [])].some(k => k.t > 0));
 /* the Length buttons and field: with something moving in the shot the person says what happens to it (UX review 1.21, finding 2) */
 function askDuration(v, at) {
   if (exporting) return; v = clamp(v, 1, 120); const old = state.settings.duration;
@@ -9879,9 +10278,10 @@ function finishFocusPick(rc) {
   if (!hit) { toast('Nothing there to focus on', null, 'bad'); return; }
   const fwd = new THREE.Vector3(); renderCam.getWorldDirection(fwd);
   const d = hit.point.clone().sub(renderCam.position).dot(fwd);
-  ensureDof().auto = false;
-  writeCam({ fd: d }, true); propsDirty = true; focusPicks++;
-  toast('Focus set to ' + d.toFixed(2) + ' m');
+  propsDirty = true; focusPicks++; const c = rig(), on = pickAt(rc, true), o = on && getObj(on.id);
+  if (o && focusObj(o.id) && (o.type === 'person' || animalKind(o))) { setFocusNow(o.id); changed(true, true); toast('Follow Focus on ' + o.name, null, 'info', undoAct()); return; }
+  if (c.focusOn || (c.pulls && c.pulls.length)) { setFocusNow(r4(d)); changed(true, true); } else fixFocus(d);
+  toast('Focus set to ' + d.toFixed(2) + ' m', null, 'info', undoAct());
 }
 let lastWorkView = 'editor';
 function setView(v) {
@@ -9922,6 +10322,15 @@ function camToEditorView() {
 const targetObjs = () => selIds.length ? selObjs() : (selected && getObj(selected) ? [getObj(selected)] : []);
 /* the live camera (state.camera) frees itself from deleted items without moving: read everything in world space while they still exist */
 function freeCamera(gone) {
+  if (!noStillCam) { /* the pictures' own cameras first, each let go where it stands */
+    for (const [k, was] of Object.entries(state.stillCams || {})) {
+      const m = was.mount && gone.has(was.mount), l = was.lookAtId && gone.has(was.lookAtId), f = was.focusOn && gone.has(was.focusOn); if (!m && !l && !f) continue; const q = clone(was);
+      try { rigNow = was; const w = camSeen(was, T); if (f) { q.fd = r4(focusOf(was.focusOn, T, w.p, w.tg) || was.fd); q.auto = false; delete q.focusOn; } if (m) q.mount = q.mountSpot = null; if (l) { q.lookAtId = null; q.follow = false; } rigNow = q; q.p = camToLocal(w.p, T).map(r4); q.tg = camToLocal(w.tg, T).map(r4); } finally { rigNow = null; }
+      state.stillCams = { ...state.stillCams, [k]: q };
+    }
+    videoCam(() => freeCamera(gone)); return;
+  }
+  freeFocus(gone);
   const c = state.camera, mGone = !!c.mount && gone.has(c.mount), sGone = !!c.lookAtId && gone.has(c.lookAtId);
   if (!mGone && !sGone) return;
   letGo(() => { if (mGone) { c.mount = null; c.mountSpot = null; } if (sGone) { c.lookAtId = null; c.follow = false; } });
@@ -9932,7 +10341,7 @@ function keepCamerasPut(gone) {
   try {
     for (const s of state.shots || []) {
       if (s.id === state.shotId || !s.camera) continue;
-      state.camera = s.camera; state.settings.duration = s.duration || long; editRev++; try { freeCamera(gone); } finally { s.camera = state.camera; } /* (in its own length: getting into a car is hurried by the shot's end) */
+      state.camera = s.camera; state.settings.duration = s.duration || long; editRev++; try { videoCam(() => freeCamera(gone)); } finally { s.camera = state.camera; } /* (in its own length: getting into a car is hurried by the shot's end) */
     }
   } finally { state.camera = live; state.settings.duration = long; editRev++; }
   freeCamera(gone);
@@ -11158,6 +11567,7 @@ function ensureShots() {
     const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration, plate: plateCopy(state.plate) }]; state.shotId = id;
     state.shots[0].root = true; /* the shot the project had before it had a list (keepWords) */
     for (const k of ['ownPrompt', 'fine']) if (k in state) { state.shots[0][k] = state[k]; delete state[k]; }
+    if (state.stillCams && state.stillCams._) { const { _: one, ...l } = state.stillCams; state.stillCams = { ...l, [id]: one }; }
     for (const a of [aiAns, aiLastPin]) if (a && a.shot === '_') a.shot = a.one = id; /* an answer pinned to the one shot: it is this one now (one: an undo back to no list makes it '_' again) */
   } else if (!state.shots.some(s => s.id === state.shotId)) state.shotId = state.shots[0].id;
   return state.shots;
@@ -11200,7 +11610,7 @@ function newShot(dup) {
   if (exporting || rec) return;
   ensureShots(); syncShot();
   const cam = clone(state.camera), cur = activeShot();
-  if (!dup) { cam.base = clone(evalCamRaw(T)); cam.keys = []; }
+  if (!dup) { cam.base = clone(evalCamRaw(T)); cam.keys = []; focusStays(cam, T); }
   const s = { id: uid(), name: dup ? cur.name + ' copy' : newShotName(), camera: cam, duration: state.settings.duration, plate: plateCopy(state.plate) }; /* a new shot starts at the same location */
   state.shots.splice(state.shots.indexOf(cur) + 1, 0, s);
   loadShot(s); changed(true, true); syncTopUI();
@@ -11233,23 +11643,24 @@ function renderShotBar() {
   if (key === shotBarKey) return;
   shotBarKey = key;
   const bar = $('#shotBar'); bar.innerHTML = '';
-  bar.append(h('span', { class: 'lbl' }, 'Shots'));
+  const chips = h('div', { class: 'shotList' });
+  bar.append(h('span', { class: 'lbl' }, 'Shots'), chips);
   for (const s of list) {
     const on = s.id === act, len = fmtLen(on ? state.settings.duration : s.duration);
     if (s.id === shotEditId) {
-      const inp = h('input', { type: 'text', value: s.name, maxlength: '40', 'aria-label': 'Shot name' }); let fin = false;
+      const inp = h('input', { type: 'text', value: s.name, maxlength: Math.max(40, s.name.length), 'aria-label': 'Shot name' }); let fin = false;
       const done = commit => {
         if (fin) return; fin = true; shotEditId = null; shotBarKey = ''; uiDirty = true;
-        const v = inp.value.trim().slice(0, 40);
+        const v = inp.value.trim(); /* opening and leaving a long imported name must not shorten it */
         if (commit && v && v !== s.name) { const t = realShotId(s.id), sh = ensureShots().find(x => x.id === t); if (sh) { sh.name = v; changed(true, true); } }
         requestRender();
       };
       inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') done(true); else if (e.key === 'Escape') done(false); });
       inp.addEventListener('blur', () => done(true));
-      bar.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 0);
+      chips.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 0);
       continue;
     }
-    const chip = h('button', { class: 'shotchip' + (on ? ' on' : ''), title: on ? 'This shot. Double-click to rename, right-click for more.' : 'Switch to ' + s.name, 'aria-pressed': String(on), onclick: () => switchShot(s.id), ondblclick: () => renameShot(s.id) }, s.name, h('small', null, len));
+    const chip = h('button', { class: 'shotchip' + (on ? ' on' : ''), title: on ? s.name + ' · Double-click to rename, right-click for more.' : 'Switch to ' + s.name, 'aria-pressed': String(on), onclick: () => switchShot(s.id), ondblclick: () => renameShot(s.id) }, h('bdi', null, s.name), h('small', null, len));
     chip.addEventListener('contextmenu', e => {
       e.preventDefault();
       showMenu(e.clientX, e.clientY, [{ head: s.name }, { id: 'rename', label: 'Rename…', fn: () => renameShot(s.id) },
@@ -11257,11 +11668,13 @@ function renderShotBar() {
         { id: 'left', label: 'Move left', fn: () => moveShot(s.id, -1), disabled: list[0] === s }, { id: 'right', label: 'Move right', fn: () => moveShot(s.id, 1), disabled: list[list.length - 1] === s },
         '-', { id: 'del', label: 'Delete shot', danger: true, fn: () => deleteShot(s.id), disabled: list.length < 2 }]);
     });
-    bar.append(chip);
+    chips.append(chip);
   }
   bar.append(h('button', { class: 'shotchip add', onclick: () => newShot(false), title: 'A new camera setup on the same scene and action, starting from the current framing' }, '+ New shot'));
   const side = $('#shotSide'); side.innerHTML = '';
-  side.append(...[list.length > 1 ? h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet') : null].filter(Boolean));
+  side.append(h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet'));
+  const active = $('.on', chips);
+  if (active) chips.scrollLeft = Math.max(0, active.getBoundingClientRect().right - chips.getBoundingClientRect().right + 2);
 }
 
 /* ============================== the prompt for the AI model ============================== */
@@ -11509,6 +11922,14 @@ function frameCrossings(o, end, t0 = 0, t1 = end) { /* t0..t1: while they move; 
 const aboutT = t => String(Math.round(t * 2) / 2); /* "at about 1.5 s" */
 /* a short name for a second mention: "the man", or a person's own name; two of a kind keep their tops ("the man in a blue top") */
 const shortOf = (o, twin) => /^(Man|Woman|Child|Person) \d+$/.test(o.name) ? (twin ? theOf(describeObj(o)) : 'the ' + kindLabel(o)) : o.name;
+/* "Shallow depth of field. The focus stays on the woman." at: a picture's moment; left out, the whole shot with its focus changes */
+function blurLine(at = null) {
+  const dof = ensureDof(), c = rig(), end = lastT(), of = src => { const o = focusObj(src); if (!o || o.visible === false) return null; const n = kindLabel(o); return o.type === 'person' ? shortOf(o, state.objects.some(x => x !== o && x.type === 'person' && x.visible !== false && kindLabel(x) === n)) : theOf(describeObj(o)); };
+  const base = 'Shallow depth of field' + (dof.fstop <= 2 ? ', strong background blur' : '') + (dof.anamorphic === true ? ', anamorphic oval bokeh.' : '.'), first = at == null ? FO.firstSharp(c) : FO.sharpAt(c, at), a = of(first);
+  if (at != null) return base + (a ? ` The focus is on ${a}.` : '');
+  const goes = (c.pulls || []).filter(p => p.t < end && of(p.to)).map(p => `at ${secs(p.t)} s it shifts to ${of(p.to)}`);
+  return base + (goes.length ? (a ? ` The focus is on ${a}` : ' The focus starts on what the camera looks at') + '; ' + goes.join(', then ') + '.' : a ? ` The focus stays on ${a}.` : '');
+}
 /* the shot description at time t (the camera and people are posed there for a moment) */
 function atTime(t, fn) { applyAll(t); try { return fn(); } finally { applyAll(T); } }
 const pluralWord = (label, n) => {
@@ -11635,7 +12056,7 @@ function writePrompt() {
     const what = ld.text.replace(/\.$/, '').replace(/^Shot(?= of|,)/, 'a new angle').replace(/^[A-Z]/, m => (/^[AEIOU]/.test(m) ? 'an ' : 'a ') + m.toLowerCase());
     out.push(`At ${sc.t0.toFixed(1)} s it cuts to ${what}` + (mw.still ? ', held still.' : `; the camera ${mw.w}.`));
   });
-  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur' : '') + (ensureDof().anamorphic === true ? ', anamorphic oval bokeh.' : '.'));
+  if (ensureDof().on) out.push(blurLine());
   /* two people standing in the same third are one sentence that says who is on the left (UX 1.13):
      "A man in a blue top and a woman in a red top stand near the centre of frame, the man on the left." */
   const saw = doesSeen(false), dwOf = o => (saw.has(o.id) ? doesOf(o) : ''); /* a movement in words takes the place of what the stand-in does */
@@ -11715,7 +12136,7 @@ function writePrompt() {
 function writeStillPrompt(t) {
   const st = state.settings, out = [], lead = shotLead(t);
   out.push(lead.text, ...looksAt([t], true).lines);
-  if (ensureDof().on) out.push('Shallow depth of field' + (ensureDof().fstop <= 2 ? ', strong background blur' : '') + (ensureDof().anamorphic === true ? ', anamorphic oval bokeh.' : '.'));
+  if (ensureDof().on) out.push(blurLine(t));
   const saw = doesSeen(true, t);
   for (const o of state.objects) {
     if (o.visible === false || (o.type !== 'person' && o.type !== 'animal' && !isVehicle(o))) continue;
@@ -11763,6 +12184,7 @@ async function copyPromptText(text, box) {
   const done = () => toast('Prompt copied. Paste it next to the reference clip.', null, 'ok');
   try { await navigator.clipboard.writeText(text); done(); return; } catch (e) { }
   if (box) {
+    const folded = box.closest('.sec.closed'); if (folded) $('h3', folded).click();
     if (box.value !== text) box.value = text; box.hidden = false; /* the finished window keeps its box hidden until it is needed */
     box.focus(); box.select();
     try { if (document.execCommand('copy')) { done(); return; } } catch (e) { }
@@ -11790,7 +12212,9 @@ function exportChange(aspect = null) {
     aspect ? null : check('Motion blur', () => s.motionBlur, v => { s.motionBlur = v; changed(true, true); }),
     aspect ? null : h('p', { class: 'note keep', style: 'margin:2px 0 0' }, 'Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
-  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}` + (!aspect && s.motionBlur ? ' · Motion blur' : '')), tog), fmt };
+  const details = isStill() ? [asp, sty] : [s.fps + ' fps', s.duration.toFixed(1) + ' s', styleWord()];
+  const summary = [w + '×' + hh, ...details, !aspect && s.motionBlur && 'Motion blur'].filter(Boolean).join(' · ');
+  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', title: asp + ' · ' + sty }, summary), tog), fmt };
 }
 /* Depth style: Auto depth range, or Near and Far by hand (moved here from the old Video options… window, UX 1.13) */
 function depthRows(s) {
@@ -11802,22 +12226,23 @@ function depthRows(s) {
 }
 function propsExport(p) {
   if (isStill()) return propsExportStill(p);
-  const s = state.settings, sn = shotName(), ch = exportChange();
-  p.append(sec('Export', ch.row,
-    h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
-    ch.fmt));
-  p.append(checkSection());
-  p.append(sec('Export video', h('div', { class: 'expgrid' },
-    h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)')))); /* opens the small "Exporting video…" window by itself */
-  p.append(sec('Frame pack', h('div', { class: 'expgrid' },
-    h('button', { id: 'xoPack', onclick: exportFramePack, title: 'Start, middle and end frames plus the prompt, in one zip' }, 'Frame pack (zip)'),
-    h('button', { id: 'xoPng', onclick: () => exportPNG(T) }, 'Current frame (PNG)'),
-    h('button', { id: 'xoCopy', onclick: copyFrame }, 'Copy frame')),
-  h('p', { class: 'note' }, 'Frame pack: the first, middle and last frames as PNG plus the prompt as a text file, in one zip. Made for image-to-video and keyframe models.')));
-  const n = hasShots() ? state.shots.length : 1;
-  if (n > 1) p.append(sec('All shots', h('div', { class: 'expgrid' }, h('button', { id: 'xoAll', onclick: exportAllShots }, `Every shot (${n} videos)`), h('button', { id: 'xoSheet', onclick: makeContactSheet }, 'Contact sheet'))));
+  const sn = shotName(), ch = exportChange();
+  p.append(sec('Export', sn && h('p', { class: 'note keep xoShot' }, 'Current shot · ', h('bdi', null, sn)), ch.row, ch.fmt, checkSection()));
+  p.append(sec('For your AI video tool',
+    h('button', { id: 'xoAI', class: 'primary', onclick: () => exportVideo({ pack: true, frames: true }) }, 'Export for AI'),
+    h('p', { class: 'note keep' }, 'Video, prompt, first and last frame, in one zip')));
   const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = currentPrompt();
+  const edit = () => { const sc = box.closest('.sec'); if (sc.classList.contains('closed')) $('h3', sc).click(); box.classList.add('editing'); box.focus(); box.scrollIntoView({ block: 'nearest' }); };
+  const part = (label, ...buttons) => h('div', { class: 'xoPart' }, h('span', null, label), ...buttons);
+  const action = (id, label, title, onclick) => h('button', { id, title, onclick, 'aria-label': title }, label);
+  p.append(sec('Or only one part',
+    part('Video', action('xoVideo', 'Save', 'Save video (MP4, or WebM if MP4 is unavailable)', () => exportVideo())),
+    part('Prompt', action('xoCopyPrompt', 'Copy', 'Copy prompt', () => copyPromptText(box.value, box)), action('xoEdit', 'Edit', 'Edit prompt', edit)),
+    part('This frame', action('xoPng', 'Save', 'Save this frame as a PNG', () => exportPNG(T)), action('xoCopy', 'Copy', 'Copy frame', copyFrame)),
+    part('Frame pack', action('xoPack', 'Save', 'Save frame pack (start, middle and end PNGs plus the prompt in one zip)', exportFramePack)),
+    part('Contact sheet', action('xoSheet', 'Save', 'Preview and save the first and last frame of every shot on one page', makeContactSheet)),
+    sn && h('button', { id: 'xoAll', onclick: exportAllShots }, 'Every shot (' + state.shots.length + ' videos)')));
   /* an edit is saved with the shot; typed back to the written words (or pressed Rewrite), the shot has no prompt of its own */
   const mine = checkOwner(), setOwn = commit => { /* (the shot is looked up each time: opening a file or an undo makes new objects) */
     if (mine !== checkOwner()) return;
@@ -11840,12 +12265,11 @@ function propsExport(p) {
   old.show(true); live.push(() => old.show());
   box.addEventListener('keydown', e => e.stopPropagation());
   p.append(sec('Prompt for the AI model', box, old.el,
-    h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
-      h('button', { id: 'xoRewrite', onclick: () => { const own = shotOwn(), had = !!own.ownPrompt; delete own.ownPrompt; box.value = promptText(); if (had) changed(true); old.show(true); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
+    h('button', { id: 'xoRewrite', class: 'quiet', onclick: () => { const own = shotOwn(), had = !!own.ownPrompt; delete own.ownPrompt; box.value = promptText(); if (had) changed(true); old.show(true); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene'),
     h('p', { class: 'note' }, 'Written from the scene: framing, lens, camera move, who does what, and the light. Edit it freely; your edits are saved with this shot until you press Rewrite.')));
   const im = uploadImages(); listed = JSON.stringify(im);
   if (im.length) p.append(uploadSection([{ label: 'Video 1', name: 'This shot', src: camThumbs().s, clip: true }, ...im.map(x => ({ label: 'Image ' + x.n, name: x.name, src: assetURL(x.id) }))],
-    'The clip, the photos and the prompt in one zip. Making the clip takes as long as Export video.', () => exportVideo({ pack: true })));
+    'Export for AI includes these photos. Save these files gives you just the clip, photos and prompt in one zip.', () => exportVideo({ pack: true })));
 }
 /* ---- Check my shot: the shot's scan (aiScanShot, no AI) as a list for a person (src/shot-check.js has the words) ----
    shotCheck: the last check { owner (project, take and shot), key (what it looked at), list, every, step, samples, pics, open, all, fine } or null */
@@ -11860,6 +12284,12 @@ function checkKey() {
   return checkKeyMemo.key;
 }
 const nameOf = id => (getObj(id) || { name: 'Something' }).name;
+function scanForPanel(owner, folded) {
+  try {
+    const r = aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
+    shotCheck = { owner, key: checkKey(), list, every: r.every, step: r.step, samples: r.samples, pics: new Map(), open: null, all: false, fine: false, folded };
+  } catch (e) { console.error(e); shotCheck = null; toast('The check stopped because of an error. Try again.', 4000, 'bad'); }
+}
 function runShotCheck() {
   if (checkBusy || exporting || rec) return;
   setPlaying(false); checkBusy = true; checkFocus = null; propsDirty = true; requestRender();
@@ -11867,10 +12297,7 @@ function runShotCheck() {
   setTimeout(() => { /* "Checking…" is on screen first: a long, busy shot takes a second or so */
     checkBusy = false; propsDirty = true; requestRender();
     if (owner !== checkOwner() || exporting) return;
-    try {
-      const r = aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
-      shotCheck = { owner, key: checkKey(), list, every: r.every, step: r.step, samples: r.samples, pics: new Map(), open: null, all: false, fine: false }; checkFocus = '#props .ckgo, #props #xoCheck';
-    } catch (e) { console.error(e); shotCheck = null; toast('The check stopped because of an error. Try again.', 4000, 'bad'); }
+    scanForPanel(owner, false); checkFocus = '#props .ckgo';
   }, 40);
 }
 /* the picture at a finding's worst moment, small */
@@ -11884,15 +12311,25 @@ function checkPic(c, f) {
   }
   return url;
 }
-function checkSection() {
-  const c = shotCheck && shotCheck.owner === checkOwner() ? shotCheck : null, again = () => { propsDirty = true; requestRender(); };
-  if (checkBusy) return sec('Check my shot', h('button', { id: 'xoCheck', style: 'width:100%', disabled: '' }, 'Checking\u2026'));
-  const btn = h('button', { id: 'xoCheck', style: 'width:100%', onclick: runShotCheck }, c ? 'Check again' : 'Check for problems');
-  if (!c) return sec('Check my shot', btn, h('p', { class: 'note' }, 'Goes through the whole shot and lists what looks like a mistake: people or the camera going through things, heads cut off, jumps, feet that slide, moves that are too fast.'));
+function checkSection(auto = true) {
+  const owner = checkOwner(), c = shotCheck && shotCheck.owner === owner ? shotCheck : null, again = () => { propsDirty = true; requestRender(); };
+  const section = (...kids) => h('div', { id: 'xoScan', role: 'group', 'aria-label': 'Check my shot' }, ...kids);
+  /* First visit to this shot: let the panel paint, then replace only this row. Keep focus and any prompt edit. */
+  if (checkBusy || (!c && auto && !exporting && !rec)) {
+    const waiting = section(h('button', { id: 'xoCheck', class: 'quiet', disabled: '' }, 'Checking…'));
+    if (!checkBusy) setTimeout(() => {
+      if (!waiting.isConnected || owner !== checkOwner()) return;
+      if (!exporting && !rec) scanForPanel(owner, true);
+      waiting.replaceWith(checkSection(false));
+    }, 40);
+    return waiting;
+  }
+  const btn = h('button', { id: 'xoCheck', class: 'quiet', onclick: runShotCheck }, c ? 'Check again' : 'Check for problems');
+  if (!c) return section(btn);
   const fine = shotOwn().fine || [], live0 = c.list.filter(f => !isFine(fine, f.key, f.t)), hid = c.list.filter(f => isFine(fine, f.key, f.t)), rows = c.all ? live0 : live0.slice(0, CHECK_FIRST), isOld = () => c.key !== checkKey();
   const old = h('p', { id: 'xoCheckOld', class: 'ckold', role: 'status', hidden: '' }, 'The shot has changed. Check again.');
   const showOld = () => { const v = !isOld(); if (old.hidden !== v) old.hidden = v; }; showOld(); live.push(showOld); /* (the rows after a showing line are dimmed by CSS) */
-  const mark = (f, on) => { const x = shotOwn(), l = (x.fine || []).filter(y => !(y.k === f.key && isFine([y], f.key, f.t))); if (on) l.push({ k: f.key, t: r4(f.t) }); if (l.length) x.fine = l.slice(-FINE_MAX); else delete x.fine; if (!l.length) c.fine = false; c.open = null; checkFocus = '#props .ckgo, #props #xoCheck'; changed(true, true); };
+  const mark = (f, on) => { const x = shotOwn(), l = (x.fine || []).filter(y => !(y.k === f.key && isFine([y], f.key, f.t))); if (on) l.push({ k: f.key, t: r4(f.t) }); if (l.length) x.fine = l.slice(-FINE_MAX); else delete x.fine; if (!l.length) c.fine = false; c.open = null; checkFocus = '#props .ckgo'; changed(true, true); };
   const row = (f, ok) => {
     const on = c.open === f, url = checkPic(c, f), who = f.w.cam ? null : f.w.ids.find(id => getObj(id));
     return h('li', { class: 'ckrow' + (on ? ' on' : '') },
@@ -11902,12 +12339,16 @@ function checkSection() {
       on ? h('div', { class: 'ckfix' }, h('span', null, f.w.fix), h('button', { onclick: () => { if (who) { setView('editor'); select(who); } else select('camera'); } }, who ? 'Go to ' + nameOf(who) : 'Go to the camera')) : null);
   };
   const how = c.every ? '' : ` It looked at ${c.samples} moments, ${c.step.toFixed(2)} s apart, so something very short can slip by.`;
-  return sec('Check my shot', old,
-    rows.length ? h('ul', { class: 'cklist' }, rows.map(f => row(f, false))) : h('p', { id: 'xoCheckNone', class: 'note keep', style: 'margin:0 0 8px' }, (hid.length ? 'No other problems found.' : 'No problems found.') + ' It looked for people, vehicles and the camera going through things, heads cut off, jumps, sliding feet and moves that are too fast.' + how),
-    live0.length > CHECK_FIRST ? h('button', { id: 'xoCheckMore', class: 'cklink', onclick: () => { c.all = !c.all; again(); } }, c.all ? 'Show fewer' : `Show ${live0.length - CHECK_FIRST} more`) : null,
+  const details = 'It looked for people, vehicles and the camera going through things, heads cut off, jumps, sliding feet and moves that are too fast.' + how;
+  const result = live0.length ? h('button', { class: 'quiet grow', 'aria-expanded': String(!c.folded), onclick: () => { c.folded = !c.folded; checkFocus = c.folded ? '#xoScan .grow' : '#props .ckgo'; again(); } },
+    (c.folded ? '▸ ' : '▾ ') + live0.length + (live0.length === 1 ? ' thing to check' : ' things to check'))
+    : h('span', { id: 'xoCheckNone', class: 'grow', title: details }, hid.length ? 'No other problems found' : 'No problems found');
+  return section(old, h('div', { class: 'row' }, result, btn),
+    !c.folded && rows.length ? h('ul', { class: 'cklist' }, rows.map(f => row(f, false))) : null,
+    !c.folded && live0.length > CHECK_FIRST ? h('button', { id: 'xoCheckMore', class: 'cklink', onclick: () => { c.all = !c.all; again(); } }, c.all ? 'Show fewer' : `Show ${live0.length - CHECK_FIRST} more`) : null,
     hid.length ? h('button', { id: 'xoCheckFine', class: 'cklink', 'aria-expanded': String(!!c.fine), onclick: () => { c.fine = !c.fine; again(); } }, c.fine ? 'Hide what you marked as fine' : `Show ${hid.length} you marked as fine`) : null,
     c.fine && hid.length ? h('ul', { class: 'cklist ckdone' }, hid.map(f => row(f, true))) : null,
-    btn, rows.length && how ? h('p', { class: 'note' }, how.trim()) : null);
+    !c.folded && rows.length && how ? h('p', { class: 'note keep' }, how.trim()) : null);
 }
 /* Upload with this prompt: what goes to the AI model beside the prompt, numbered as the prompt names it */
 const uploadSection = (rows, tip, save) => sec('Upload with this prompt',
@@ -12038,72 +12479,135 @@ async function visitShots(fn) {
     setTime(at); applyAll(T); requestRender(); syncTopUI(); autosave(); /* (one that came due meanwhile was not written) */
   }
 }
-/* the first, middle and last frame as PNG plus the prompt, in one zip */
-async function exportFramePack() {
+/* These saves run under the same lock through the file chooser. Show in folder becomes usable once it lifts. */
+async function savePart(build, again, files = {}) {
+  if (practicing) return endPracticeFirst(again);
   if (!exportFree()) return false;
-  const r = await whileLocked(buildFramePack, { again: exportFramePack });
+  const r = await whileLocked(async () => {
+    try {
+      const part = await build(); if (!part) return null;
+      return { name: part.name, note: part.note, warn: part.warn, ...await saveFile(part.name, part.blob, true) };
+    } catch (e) { console.error(e); toast(isStill() ? PIC_FAIL : 'Could not make that frame. Try a smaller export size.', 4000, 'bad'); return null; }
+    finally { if (files && !isStill()) { applyAll(T); requestRender(); } }
+  }, files && { ...files, again });
   if (!r) return false;
-  await saveFile(r.name, r.blob);
-  return true;
+  if (r.ok) {
+    const saved = savedWords(r, r.name) + (r.note != null && r.sent ? '.' : '');
+    toast([saved, r.note].filter(Boolean).join(' '), null, r.warn ? 'bad' : 'ok', showFolderAct(r));
+  }
+  else if (!r.canceled) toast(r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again.", 4000, 'bad');
+  return r.ok;
 }
+/* A sheet or clipboard preview is already drawn. Only its save needs the lock. */
+const savePreview = (name, blob) => savePart(() => ({ name, blob }), () => savePreview(name, blob), null);
+/* A frame pack and Export for AI draw the same clean endpoints (including the exact lens). */
+async function packFrames(base, middle) {
+  const { w, h: hh } = exportSize(), last = lastT(), files = [], r = getExportRenderer(w, hh);
+  for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
+    if (!middle && label === '2-middle') continue;
+    renderExportFrame(r, t, w, hh, { lens: 'still' });
+    if (exLost(r)) throw new Error('graphics reset');
+    const blob = await exWait(canvasBlob(r.domElement)); if (exCancel) return null;
+    if (!blob || !blob.size) throw new Error('no frame');
+    const bytes = await exWait(blob.arrayBuffer()); if (exCancel) return null;
+    if (exLost(r)) throw new Error('graphics reset');
+    files.push({ name: base + ' - ' + label + '.png', data: new Uint8Array(bytes) });
+  }
+  return files;
+}
+function exportFramePack() { return savePart(buildFramePack, exportFramePack); }
 async function buildFramePack() {
   setPlaying(false); toast('Rendering the frame pack…', 8000);
-  const { w, h: hh } = exportSize(), last = lastT(), base = outName(), files = [];
-  try {
-    const r = getExportRenderer(w, hh);
-    for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
-      renderExportFrame(r, t, w, hh, { lens: 'still' });
-      if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
-      const blob = await canvasBlob(r.domElement);
-      if (!blob) throw new Error('no frame');
-      files.push({ name: `${base} - ${label}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
-    }
-    files.push(...lookFiles(uploadImages()));
-  } catch (e) { console.error(e); applyAll(T); requestRender(); toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
-  applyAll(T); requestRender();
+  const base = outName(), files = await packFrames(base, true); if (!files) return null;
+  files.push(...lookFiles(uploadImages()));
   files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt().replace(VIDEO_LINE + ' ', '') + '\n') }); /* (no clip in this zip) */
   const blob = await zipOr(files); return blob && { name: base + ' - frames.zip', blob };
 }
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
 let sheetBlob = null;
+/* Measure in the font that will draw it. Prefer a word break, but never split an emoji or a letter from its marks. */
+function sheetLines(g, text, width) {
+  const s = text.replace(/\s+/g, ' ').trim(), fits = t => g.measureText(t).width <= width;
+  if (fits(s)) return [s];
+  const segments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
+  const pieces = t => segments ? segments.segment(t) : t;
+  let line = '', space = 0;
+  for (const part of pieces(s)) {
+    const ch = part.segment || part;
+    if (ch === ' ') space = line.length;
+    if (!fits(line + ch)) break;
+    line += ch;
+  }
+  /* A number by itself ("3. ") isn't a word to wrap after. */
+  if (space && !/^\d+\.$/.test(line.slice(0, space))) line = line.slice(0, space);
+  const rest = s.slice(line.length).trimStart();
+  if (fits(rest)) return [line, rest];
+  let last = '';
+  for (const part of pieces(rest)) {
+    const ch = part.segment || part;
+    if (!fits(last + ch + '…')) break;
+    last += ch;
+  }
+  return [line, last.trimEnd() + '…'];
+}
+/* Keep the old sheet dimensions for a short heading. Only a second line needs more room. */
+function sheetPage(W, body, title) {
+  const c = document.createElement('canvas'), g = c.getContext('2d'), font = '600 18px Segoe UI, Arial, sans-serif';
+  g.font = font;
+  const lines = sheetLines(g, title, W - 32), top = 34 + (lines.length - 1) * 24;
+  c.width = W; c.height = top + body;
+  g.fillStyle = '#141518'; g.fillRect(0, 0, W, c.height); g.fillStyle = '#ffb870'; g.font = font;
+  lines.forEach((t, i) => g.fillText(t, 16, 24 + 24 * i));
+  return { c, g, top };
+}
 async function makeContactSheet() {
+  if (practicing) return endPracticeFirst(makeContactSheet);
   if (!exportFree()) return;
-  const shots = ensureShots().slice(); syncShot();
-  const url = await whileLocked(() => buildContactSheet(shots), { shots, again: makeContactSheet });
-  if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
+  const shots = state.shots;
+  if (shots && shots.length > 1) syncShot(); /* visitShots restores from this list */
+  try {
+    const url = await whileLocked(() => buildContactSheet(shots), { shots, again: makeContactSheet });
+    if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
+  } catch (e) { console.error(e); toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); }
 }
 async function buildContactSheet(list) {
   setPlaying(false);
-  const ar = arOf(state.settings.aspect), cw = 360, ch = Math.round(cw / ar), pad = 16, top = 34, cap = 28, rows = [];
+  const ar = arOf(state.settings.aspect), cw = 360, ch = Math.round(cw / ar), pad = 16, cap = 28, rows = [];
   toast('Building the contact sheet…', 8000);
   await new Promise(r => setTimeout(r, 30));
   try {
     const r = getExportRenderer(cw, ch);
-    const grab = t => { renderExportFrame(r, t, cw, ch); return r.domElement.toDataURL('image/png'); };
-    await visitShots(async () => { for (const s of list) {
-      loadShot(s); await filesReady({}); applyAll(0);
+    const grab = t => { renderExportFrame(r, t, cw, ch); if (exLost(r)) throw new Error('graphics reset'); return r.domElement.toDataURL('image/png'); };
+    const add = name => {
+      applyAll(0);
       const size = describeShot().split(' · ').slice(0, 2).join(' · '), move = detectMove().title;
-      rows.push({ name: s.name, dur: s.duration, move, size, a: grab(0), b: grab(lastT()) });
+      rows.push({ name, dur: state.settings.duration, move, size, a: grab(0), b: grab(lastT()) });
+    };
+    if (!list || list.length < 2) add(picShotName(null)); /* a first sheet must not create a shots list or move an edited prompt */
+    else await visitShots(async () => { for (const s of list) {
+      loadShot(s); await filesReady({}); add(s.name);
       await new Promise(res => setTimeout(res, 0));
     } });
-  } catch (e) { console.error(e); toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); rows.length = 0; }
-  if (!rows.length) return null;
-  const W = pad * 3 + cw * 2 + 260, H = top + pad + rows.length * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
-  g.fillText(((state.meta && state.meta.name) || 'Scene') + (state.takes && state.takes.length > 1 ? ' · ' + activeTakeName() : '') + ' · contact sheet', pad, 24);
+  } finally { applyAll(T); requestRender(); }
+  const W = pad * 3 + cw * 2 + 260, { c, g, top } = sheetPage(W, pad + rows.length * (ch + cap + pad),
+    ((state.meta && state.meta.name) || 'Scene') + (state.takes && state.takes.length > 1 ? ' · ' + activeTakeName() : '') + ' · contact sheet');
   const load = src => new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
   let y = top + pad;
   for (const [n, s] of rows.entries()) {
     const A = await load(s.a), B = await load(s.b);
-    if (A) g.drawImage(A, pad, y, cw, ch); if (B) g.drawImage(B, pad * 2 + cw, y, cw, ch);
+    if (!A || !B) throw new Error('missing frame');
+    g.drawImage(A, pad, y, cw, ch); g.drawImage(B, pad * 2 + cw, y, cw, ch);
     g.fillStyle = '#8f959e'; g.font = '12px Segoe UI, Arial, sans-serif'; g.fillText('START', pad, y + ch + 17); g.fillText('END', pad * 2 + cw, y + ch + 17);
     const x = pad * 3 + cw * 2;
-    g.fillStyle = '#e7e9ec'; g.font = '600 16px Segoe UI, Arial, sans-serif'; g.fillText((n + 1) + '. ' + s.name, x, y + 20);
-    g.fillStyle = '#c9cdd3'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText(s.dur.toFixed(1) + ' s', x, y + 44); g.fillText(s.size, x, y + 64); g.fillText(s.move, x, y + 84);
+    g.fillStyle = '#e7e9ec'; g.font = '600 16px Segoe UI, Arial, sans-serif';
+    const lines = sheetLines(g, (n + 1) + '. ' + s.name, W - x - pad);
+    lines.forEach((t, i) => g.fillText(t, x, y + 20 + 21 * i));
+    const dy = y + 21 * (lines.length - 1);
+    g.fillStyle = '#c9cdd3'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText(s.dur.toFixed(1) + ' s', x, dy + 44); g.fillText(s.size, x, dy + 64); g.fillText(s.move, x, dy + 84);
     y += ch + cap + pad;
   }
   sheetBlob = await canvasBlob(c);
+  if (!sheetBlob) throw new Error('no sheet');
   return c.toDataURL('image/png');
 }
 /* a video for every shot in turn, in one go, under one lock from the first wait to the person's own shot being back */
@@ -12473,6 +12977,7 @@ function picState(f) {
   try { ns = takeState(f.snap); } catch (e) { return null; }
   const own = ns.kits;
   for (const k of PIC_NOT_OWN) delete ns[k];
+  if (ns.stillCams) ns.still = true; /* drawn with the framing it was taken with */
   withProjectKits(ns, own);
   for (const k of PIC_OUTPUT) { if (k in state.settings) ns.settings[k] = state.settings[k]; else delete ns.settings[k]; }
   return ns;
@@ -12955,25 +13460,25 @@ function picFileName(id) {
   if (!f) {
     /* the live set in Still mode follows the tiles' rule: the picture it is in, else the number the next picture would get (one that
        moves keeps its moment); Video mode's current frame keeps the moment */
-    if (!isStill()) return nameFrom([sceneWord(), picShotName(null), momentWord(T)]) + '.png';
+    if (!isStill()) return nameFrom([sceneWord(), picShotName(null)], momentWord(T)) + '.png';
     const k = liveInPicture(); if (k >= 0) return picFileName(pics()[k].id);
     const m = momentWord(T), num = 'Picture ' + (pics().length + 1), shot = picShotName(null);
-    if (!movesInTime()) return nameFrom([sceneWord(), shot, num]) + '.png';
+    if (!movesInTime()) return nameFrom([sceneWord(), shot], num) + '.png';
     const shared = pics().some(g => momentWord(g.t) === m && picShotName(picState(g)) === shot);
-    return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
+    return nameFrom([sceneWord(), shot], m, shared ? num : '') + '.png';
   }
   const ns = picState(f), shot = picShotName(ns), num = 'Picture ' + (picIndex(id) + 1), m = momentWord(f.t);
-  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot, num]) + '.png'; /* a set that never moves: the number on the tile */
+  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot], num) + '.png'; /* a set that never moves: the number on the tile */
   /* the number too when another picture would get the same name (same moment, a shot of the same name) */
   const shared = pics().some(g => g !== f && momentWord(g.t) === m && picShotName(picState(g)) === shot);
-  return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
+  return nameFrom([sceneWord(), shot], m, shared ? num : '') + '.png';
 }
 /* does this saved state change over time (keys or actions)? the same test as movesInTime(), on a picture's own state */
 const stateMoves = s => !!weatherOf(s.settings || {}) || !!((s.camera && Array.isArray(s.camera.keys) && s.camera.keys.length) || (s.objects || []).some(o => (Array.isArray(o.keys) && o.keys.length) || actList(o)));
 /* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
 const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
 let exStillKey = null;
-const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + (pics().length > 1 ? 'a' : '-') + (looking || '') : null;
+const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + Math.min(2, pics().length) + (looking || '') : null;
 
 /* the written prompt of a picture (its id) or of the live set (null); null when that picture can't be drawn right now (its files are still loading) */
 const stillPromptCache = new Map(), stillPicImages = new Map(), stillPrepped = new Set();
@@ -13012,7 +13517,7 @@ function propsExportStill(p) {
     many ? h('button', { id: 'xsAll', class: 'primary wide', onclick: saveAllPictures, title: 'Every picture as a PNG, plus the prompts, in one zip' }, 'Save all pictures (zip)') : null,
     h('button', { id: 'xsSave', class: many ? '' : 'primary', onclick: () => savePicture(picOnScreen()) }, 'Save picture'),
     h('button', { id: 'xsCopy', onclick: copyPicture }, 'Copy picture'),
-    many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
+    pics().length ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
   const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = stillBoxText();
   box.addEventListener('input', () => { stillEdit = { text: box.value, images: stillEdit ? stillEdit.images : stillPrompt(id) == null ? [] : stillImages }; });
@@ -13035,19 +13540,13 @@ function liveThumb() {
 }
 /* the picture, the photos its prompt names and the prompt, in one zip */
 async function saveStillPack(id) {
-  if (practicing) return endPracticeFirst(() => saveStillPack(id));
-  if (!exportFree()) return false;
   const base = picFileName(id).replace(/\.png$/, ''), pic = id == null ? null : pics()[picIndex(id)];
-  const zip = await whileLocked(async () => { /* (nothing can change the scene or the project meanwhile) */
-    try {
-      const f = id == null ? null : pics()[picIndex(id)], images = stillUpload(id), prompt = stillBoxText(), blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
-      return blob ? (await zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }])) || undefined : null;
-    } catch (e) { console.error(e); return null; }
-  }, { ...(pic ? { pics: [pic] } : {}), again: () => saveStillPack(id) });
-  if (zip === undefined) return false;
-  if (!zip) { toast(PIC_FAIL, 4000, 'bad'); return false; }
-  await saveFile(base + ' - for the AI model.zip', zip);
-  return true;
+  return savePart(async () => {
+    const images = stillUpload(id), prompt = stillBoxText(), blob = pic ? ((await picRender(pic)) || {}).blob : await renderFrameBlob(T);
+    if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return null; }
+    const zip = await zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]);
+    return zip && { name: base + ' - for the AI model.zip', blob: zip };
+  }, () => saveStillPack(id), pic ? { pics: [pic] } : {});
 }
 /* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
 async function picRender(f) {
@@ -13059,19 +13558,14 @@ async function picRender(f) {
 }
 /* Save picture: the live set (id null) or that picture, as a PNG */
 async function savePicture(id = null) {
-  if (practicing) return endPracticeFirst(() => savePicture(id));
-  if (!exportFree()) return false;
-  let blob = null; const again = () => savePicture(id);
-  if (id == null) { if (!(await filesFirst(again))) return false; try { blob = await renderFrameBlob(T); } catch (e) { console.error(e); } }
-  else {
-    const f = pics()[picIndex(id)]; if (!f) return false;
-    if (!picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
-    if (!(await filesFirst(again, { pics: [f] }))) return false;
-    const r = await picRender(f); blob = r && r.blob;
-  }
-  if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return false; }
-  await saveFile(picFileName(id), blob);
-  return true;
+  const f = id == null ? null : pics()[picIndex(id)];
+  if (id != null && !f) return false;
+  if (f && !picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
+  return savePart(async () => {
+    const blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
+    if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return null; }
+    return { name: picFileName(id), blob };
+  }, () => savePicture(id), f ? { pics: [f] } : {});
 }
 /* Copy picture: the picture on screen (Ctrl+C and the Copy button of the picture) */
 function copyPicture() {
@@ -13086,15 +13580,13 @@ function copyPicture() {
 }
 /* Save all pictures (zip): the strip in order as picture-01.png, picture-02.png… plus prompts.txt (the written prompts, never an edit) */
 async function saveAllPictures() {
-  if (!exportFree()) return false;
   if (!pics().length) return false;
   const liveOut = liveInPicture() < 0; /* asked at the press: the newest setup is not in the zip */
-  const r = await whileLocked(buildPictureZip, { pics: pics(), again: saveAllPictures });
-  if (!r) return false;
-  const res = await saveFile(nameFrom([sceneWord(), 'pictures']) + '.zip', r.blob, true);
-  if (res.ok) toast([savedWords(res, res.name || nameFrom([sceneWord(), 'pictures']) + '.zip') + (res.sent ? '.' : ''), r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok', showFolderAct(res));
-  else if (!res.canceled) toast("Couldn't save the file. Try again.", 4000, 'bad');
-  return true;
+  return savePart(async () => {
+    const r = await buildPictureZip(); if (!r) return null;
+    const note = [r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' ');
+    return { name: nameFrom([sceneWord()], 'pictures') + '.zip', blob: r.blob, note, warn: !!r.skipped.length };
+  }, saveAllPictures, { pics: pics() });
 }
 const skippedWords = (s, where) => s.length === 1 ? `Picture ${s[0]} could not be made, so it is not in the ${where}.` : `Pictures ${s.slice(0, -1).join(', ')} and ${s[s.length - 1]} could not be made, so they are not in the ${where}.`;
 async function buildPictureZip() {
@@ -13105,11 +13597,12 @@ async function buildPictureZip() {
     let data = null;
     try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; if (r && prompt != null) data = new Uint8Array(await r.blob.arrayBuffer()); } catch (e) { console.error(e); }
     if (!data) { skipped.push(i + 1); continue; } /* named in the red message at the end */
-    files.push({ name: 'picture-' + picNo(i) + '.png', data });
+    const name = ['picture-' + picNo(i), styleWord()].filter(Boolean).join(' - ') + '.png';
+    files.push({ name, data });
     if (!zipFits(files)) return zipOr(files); /* now, not once every picture is in memory */
     /* the photos its prompt names: once each in the zip, and which number each is in this picture's prompt */
     const im = stillImages, names = im.map(x => { let e = photos.get(x.id); if (!e) { let nm = fileSafe(x.name).slice(0, 60).trim() || 'photo'; for (let k = 2, nm0 = nm; [...photos.values()].some(y => y.toLowerCase() === (nm + '.jpg').toLowerCase()); k++) nm = nm0 + ' ' + k; /* (Windows: Man.jpg and man.jpg are one file) */ e = nm + '.jpg'; photos.set(x.id, e); files.push({ name: e, data: lookFiles([x])[0].data }); } return `Image ${x.n}: ${e}`; });
-    texts.push(`Picture ${i + 1}\n${prompt}\n` + (names.length ? `Upload: Image 1: picture-${picNo(i)}.png, ${names.join(', ')}\n` : ''));
+    texts.push(`Picture ${i + 1}\n${prompt}\n` + (names.length ? `Upload: Image 1: ${name}, ${names.join(', ')}\n` : ''));
   }
   if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
   files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
@@ -13125,13 +13618,11 @@ async function makeStillSheet() {
   if (r.skipped.length) toast(skippedWords(r.skipped, 'sheet'), null, 'bad');
 }
 async function buildStillSheet() {
-  const list = pics().slice(), cw = 360, ch = 203, pad = 16, top = 34, cap = 28, cols = Math.min(list.length, 3), rows = Math.ceil(list.length / cols), skipped = [];
+  const list = pics().slice(), cw = 360, ch = 203, pad = 16, cap = 28, cols = Math.min(list.length, 3), rows = Math.ceil(list.length / cols), skipped = [];
   toast('Building the contact sheet…', 8000);
   await new Promise(r => setTimeout(r, 30));
-  const W = pad * (cols + 1) + cols * cw, H = top + pad + rows * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
-  g.fillText(((state.meta && state.meta.name) || 'Scene') + ' · contact sheet', pad, 24); /* no take name: takes are hidden in Still mode and the pictures may come from several */
+  const { c, g, top } = sheetPage(pad * (cols + 1) + cols * cw, pad + rows * (ch + cap + pad),
+    ((state.meta && state.meta.name) || 'Scene') + ' · contact sheet'); /* no take name: pictures can come from several */
   for (const [i, f] of list.entries()) {
     const x = pad + (i % cols) * (cw + pad), y = top + pad + Math.floor(i / cols) * (ch + cap + pad);
     let info = null;
@@ -13297,26 +13788,18 @@ function canvasBlob(c, type = 'image/png') { return new Promise(res => c.toBlob(
 /* file names (UX 1.13): "Park meeting - Shot 1" (+ " - Take 2" when there is more than one take), then what the file holds ("2.74s",
    "frames"). Settings' prefix and date only when the person set them ("shotref", the old default prefix, counts as none). */
 const fileSafe = s => String(s == null ? '' : s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim();
-const nameFrom = parts => [...parts.map(x => fileSafe(x).slice(0, 60).trim()), pref('dateStamp') ? stamp() : ''].filter(Boolean).join(' - ');
+const styleWord = () => STYLES.find(([k]) => k !== 'shaded' && k === state.settings.style)?.[1] || '';
+const nameFrom = (parts, ...labels) => [...parts, styleWord(), ...labels, pref('dateStamp') ? stamp() : '']
+  .map(x => fileSafe(x).slice(0, 60).replace(/[\ud800-\udbff]$/, '').trim()).filter(Boolean).join(' - ');
 const sceneWord = () => sceneName() || 'Untitled scene';
-const outName = (...parts) => nameFrom([sceneWord(), (activeShot() || {}).name || 'Shot 1', hasTakes() && state.takes.length > 1 ? activeTakeName() : null, ...parts]);
+const outName = (...parts) => nameFrom([sceneWord(), (activeShot() || {}).name || 'Shot 1', hasTakes() && state.takes.length > 1 ? activeTakeName() : null], ...parts);
 const momentWord = t => (Math.round(Math.max(0, t) * 100) / 100).toFixed(2) + 's'; /* "2.74s" in a picture's file name */
 const stamp = () => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
-async function exportPNG(t, label) {
-  if (practicing) return endPracticeFirst(() => exportPNG(t, label));
-  if (!exportFree() || !(await filesFirst(() => exportPNG(t, label)))) return false;
-  const { w, h: hh } = exportSize();
-  let blob = null;
-  try {
-    const r = getExportRenderer(w, hh);
-    renderExportFrame(r, t, w, hh, { lens: 'still' });
-    if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
-    blob = await canvasBlob(r.domElement);
-  } catch (e) { console.error(e); }
-  applyAll(T);
-  if (!blob) { toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
-  await saveFile(outName(label || momentWord(t)) + '.png', blob);
-  return true;
+function exportPNG(t, label) {
+  return savePart(async () => {
+    const blob = await renderFrameBlob(t); if (!blob) throw new Error('no frame');
+    return { name: outName(label || momentWord(t)) + '.png', blob };
+  }, () => exportPNG(t, label));
 }
 /* ---- copy the current camera frame to the clipboard ---- */
 function renderFrameBlob(t) {
@@ -13420,18 +13903,20 @@ function exEnd(outcome, msg) {
     return;
   }
   showExDone();
+  if (exSaved.some(f => f.webm)) $('#exWhere').append(' MP4 was unavailable, so the video is in WebM format.');
 }
-const EX_FAILED = 'The export stopped because of an error. Try again, or try a smaller size.', EX_NO_MP4 = "Your PC couldn't make an MP4 at this size. Try 1280 px, or use Frame pack (zip).";
+const EX_FAILED = 'The export stopped because of an error. Try again, or try a smaller size.', EX_NO_MP4 = "Your PC couldn't make an MP4 at this size. Try 1280 px, or save a frame pack.";
 async function exportVideo(opts = {}) {
   if (practicing) return endPracticeFirst(() => exportVideo(opts));
   if (exporting || !exportFree()) return false;
-  return videoLock(() => makeVideo(opts), { again: () => exportVideo(opts) });
+  return videoLock(() => makeVideo(opts), { again: () => exportVideo(opts) }, opts.pack);
 }
 /* a video export from its first wait to its end, under one lock: the files it shows (as whileLocked takes them), then work(), which makes the
    video or every shot's and resolves how it ended: { outcome: 'done' | 'savecancel' | 'cancel' | 'fail', msg } */
-async function videoLock(work, files) {
+async function videoLock(work, files, pack = false) {
   if ($('#mExport').classList.contains('hidden')) openModal('mExport'); /* the small window only: progress, then Video saved */
-  exSaved = []; exBody('run'); exSay('Exporting video');
+  putText($('#exRunT'), pack ? 'Making the zip…' : EX_TITLE); putText($('#exFailT'), pack ? 'Zip not saved' : 'Video not saved');
+  exSaved = []; exBody('run'); exSay(pack ? 'Making the zip' : 'Exporting video');
   exporting = true; exCancel = false;
   const saveT = T; let bad = null, end = { outcome: 'fail', msg: EX_FAILED };
   try {
@@ -13472,14 +13957,23 @@ async function exWait(p, moved) {
 async function makeVideo(opts) {
   const pre = opts.label ? opts.label + ' · ' : '', cancelled = { outcome: 'cancel' };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
-  /* what is saved: the clip, or (opts.pack) a zip with the clip, the photos the prompt names and the prompt */
-  const packed = async (base, ext, blob) => !opts.pack ? { name: base + ext, file: blob } : { name: base + ' - for the AI model.zip', file: await zipStore([
-    { name: 'Video 1 - ' + base + ext, data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(uploadImages()), { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }], () => exCancel) };
   /* handed over: saved, the Save dialog cancelled, or the file could not be written. The last moment Cancel counts */
   const handOver = async (ext, blob) => {
-    const { name, file } = await packed(outName(), ext, blob); if (opts.pack) await breathe(); /* (a click made while the last of it was put together) */ if (exCancel) return cancelled;
+    const base = outName();
+    let name = base + ext, file = blob;
+    if (opts.pack) {
+      if (opts.frames) exProgress(1, 'Making the first and last frames…');
+      const ends = opts.frames ? await packFrames(base, false) : []; if (exCancel) return cancelled;
+      exProgress(1, 'Putting the files in one zip…');
+      const bytes = await exWait(blob.arrayBuffer()); if (exCancel) return cancelled;
+      file = await zipStore([{ name: 'Video 1 - ' + name, data: new Uint8Array(bytes) }, ...lookFiles(uploadImages()), ...ends,
+        { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }], () => exCancel);
+      name = base + (opts.frames ? ' - for AI.zip' : ' - for the AI model.zip');
+      await breathe(); /* a Cancel click while the last of it was put together */
+    }
+    if (exCancel) return cancelled;
     const r = await saveFile(name, file, true);
-    if (r.ok) { exSaved.push({ name: r.name || name, size: file.size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return { outcome: 'done' }; }
+    if (r.ok) { exSaved.push({ name: r.name || name, size: file.size, folder: r.folder || '', path: r.path || '', webm: ext === '.webm' }); videoRuns++; return { outcome: 'done' }; }
     return r.canceled ? { outcome: 'savecancel' } : { outcome: 'fail', msg: r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again." };
   };
   let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
@@ -13522,7 +14016,7 @@ async function makeVideo(opts) {
     }
     // fallback: WebM in real time
     const c = r.domElement;
-    if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Please use Chrome or Edge.'); e.plain = true; throw e; }
+    if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Save a frame pack instead, or try Chrome or Edge.'); e.plain = true; throw e; }
     const stream = c.captureStream(0), track = wtrack = stream.getVideoTracks()[0];
     const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
     const rec = wrec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: { standard: 12e6, high: 16e6, max: 24e6 }[pref('videoQuality')] }); const parts = [];
@@ -13537,7 +14031,7 @@ async function makeVideo(opts) {
       if (exCancel) break;
       lostCheck(r); recCheck();
       renderExportFrame(r, i / fps, w, hh); lostCheck(r); track.requestFrame && track.requestFrame();
-      exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (real time)…`);
+      exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (WebM, real time)…`);
       const due = t0 + (i + 1) * 1000 / fps; await new Promise(res => setTimeout(res, Math.max(0, due - performance.now())));
     }
     if (exCancel) return cancelled;
@@ -13701,7 +14195,7 @@ function handsStops() {
     { ...copy('h-camera'), target: '#viewSeg [data-v=camera]', before: () => { if (view === 'camera') setView('editor'); }, snap: () => view, waitFor: s => view === 'camera' && s !== 'camera' },
     { ...copy('h-cambar'), target: '#camBar', before: camView, keep: () => view === 'camera' },
     { ...copy('h-focus'), target: '#vp', keep: () => view === 'camera', snap: () => focusPicks, waitFor: n => focusPicks > n,
-      before: () => { const id = needPerson(); camView(); select(id); if (!framed) { framed = true; frameShot('medium', id); } } },
+      before: () => { const id = needPerson(); camView(); select(id); if (!framed) { framed = true; if (!hasMove()) frameShot('medium', id); } } },
     { ...copy('h-play'), target: '#bPlay', before: () => { if (playing) setPlaying(false); }, snap: () => playing, waitFor: s => playing && !s },
     { ...copy('h-key'), target: '#bKey', before: () => { if (playing) setPlaying(false); } },
     { ...copy('h-shots'), target: '#shotBar' },
@@ -13754,7 +14248,8 @@ function guideStops(ready) {
   const onStep = k => currentStep() === k;
   let gridShown = false;
   const moveGrid = () => { const g = $('#right .movegrid'); if (g && !gridShown) { gridShown = true; g.scrollIntoView({ block: 'nearest' }); } return g; };
-  const out = { id: 'g-export', text: G['g-export'], target: () => onStep('export') ? $('#xoVideo') : $('#bExport'), snap: () => videoRuns, waitFor: n => videoRuns > n };
+  const aiButton = revealing(() => $('#xoAI'));
+  const out = { id: 'g-export', text: G['g-export'], target: () => onStep('export') ? aiButton() : $('#bExport'), snap: () => videoRuns, waitFor: n => videoRuns > n };
   /* a template is a finished shot: watch it, see where to change it, export it. Nothing here asks for a change */
   if (ready) return [
     { id: 'g-play', text: G['g-play'], target: '#bPlay', waitFor: () => playing },
@@ -13809,7 +14304,7 @@ const SHOW_ME = {
   lens: () => { goStep('frame'); setPref('camTab', 'lens'); propsDirty = true; return revealing(() => $('#right [data-role=lens]')); },
   weather: () => { goStep('build'); select(null); return revealing(() => $('#right .wxstrip')); },
   picture: () => isStill() ? ['#cbTake', '#stripTake'] : '#modeSeg [data-mode=still]',
-  export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoVideo')); },
+  export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoAI')); },
   /* the web File button; the Windows app opens its own File menu instead (no pointer) */
   save: () => platform.kind === 'desktop' ? (platform.fileMenu(), false) : '#bFile',
 };
@@ -14647,7 +15142,8 @@ function aiSceneText() {
     subj ? 'keeps aiming at ' + JSON.stringify(subj.name) + (c.follow && !m ? ' and follows them' : '') : 'no subject', 'handheld ' + nv(c.shake),
     'natural motion ' + nv(c.natural) + (sp && c.natural ? ' (not used while mounted on a spot)' : ''), 'operator lag ' + nv(c.lag) + (c.lag && (!subj || sp) ? ' (works only with a subject and no mount spot)' : '')].join(', ') + '.');
   const dof = c.dof || {}, dofS = typeof dof.strength === 'number' && dof.strength > 0 ? clamp(dof.strength, 0.5, 4.5) : 3;
-  L.push('Focus: ' + (!dof.on ? 'depth of field off' : 'depth of field on, f/' + fx(dof.fstop) + ', blur strength ' + fx(dofS) + ', ' + (dof.auto ? 'focus follows the aim point'
+  L.push('Focus: ' + (!dof.on ? 'depth of field off' : 'depth of field on, f/' + fx(dof.fstop) + ', blur strength ' + fx(dofS) + ', ' + (rig().focusOn || (c.pulls && c.pulls.length) ? focusForAi() : focusAuto() ? 'focus follows the aim point'
+    : c.fds ? 'focus distance ' + FO.changeTimes({ fds: c.fds }).reduce((s, t) => s + ', then ' + fx(Math.round(FO.fdsAt(c.fds, t) * 100) / 100) + ' m by ' + fx(t) + ' s', fx(Math.round(c.fds[0].fd * 100) / 100) + ' m')
     : c.keys.length && c.keys.every(k => typeof k.fd === 'number') ? 'focus distance by key ' + c.keys.map(k => fx(k.t) + ' s ' + fx(Math.round(k.fd * 100) / 100) + ' m').join(' / ') : 'focus distance ' + fx(Math.round(evalCamRaw(0).fd * 100) / 100) + ' m')
     + (se.style === 'shaded' || se.style === 'clay' ? '' : ' (not shown in the ' + se.style + ' style)')) + '.');
   L.push('Look: render style ' + se.style + ', motion between keys ' + se.interp + ', shadows ' + (se.shadows === false ? 'off' : 'on') + '.');
@@ -14890,7 +15386,7 @@ function aiBodyLine(cam, o, g, b, t, rig) {
    down, or a quarter of its distance in a wider shot (a close-up aims at the face, with the chest below the picture). Where the aim point lies along that line makes no difference. A walk-on at the side of the frame is not a subject, and is
    framed however the shot needs */
 function aiIsSubject(o, v, e, free = false) { /* free: a still camera tried without a subject of its own (try_cameras) */
-  const id = free ? null : state.camera.lookAtId;
+  const id = free ? null : rig().lookAtId;
   if (id && getObj(id)) return id === o.id;
   const on = q => !!q && q.z < 0 && Math.hypot(q.x, q.y) <= Math.max(0.8, -0.25 * q.z);
   return on(v) || on(e);
@@ -14929,7 +15425,7 @@ function aiLookNotes(ar, t, from = renderCam, roll = null) { /* from, roll: a st
   });
   const out = aiFramingNotes(list).map(f => f.text), r = Math.abs(roll != null ? roll : camState.roll || 0), ks = roll != null ? [] : state.camera.keys;
   if (r >= 0.5 && r < 4 && ks.every(k => Math.abs((k.roll || 0) - (ks[0].roll || 0)) < 0.3)) out.push('The horizon is tilted ' + r.toFixed(1) + '°: level it (roll 0), or tilt it 10° or more if a Dutch angle is meant');
-  if (cam.position.y < 0) out.push('The camera is under the floor: ' + (state.camera.mount && roll == null ? 'raise what it rides on, or pick a higher place on it' : 'lift it above y 0'));
+  if (cam.position.y < 0) out.push('The camera is under the floor: ' + (rig().mount && roll == null ? 'raise what it rides on, or pick a higher place on it' : 'lift it above y 0'));
   return out;
 }
 /* which way a person faces as the picture shows it: towards the camera, away, or across the screen (for eyelines and screen direction) */
@@ -14966,7 +15462,7 @@ function aiScanShotNow(most) {
   const ppl = fr.filter(o => !(o.opts && o.opts.seated)); /* movement: people on their feet */
   const cars = state.objects.filter(o => shown(o) && isVehicle(o) && !o.parent && o.keys.length > 1);
   const solid = state.objects.filter(o => shown(o) && !views.get(o.id).isMark && o.type !== 'person');
-  const mount = state.camera.mount || null, camSubj = state.camera.lookAtId && getObj(state.camera.lookAtId) ? state.camera.lookAtId : null;
+  const mount = rig().mount || null, camSubj = subject() ? rig().lookAtId : null;
   const B = new THREE.Box3(), C = new THREE.Vector3(), out = [], open = new Map(), prev = new Map();
   /* a finding runs on while the same key is flagged sample after sample; need: seconds it must last to be reported; v: how bad it is now (the
      finding keeps its worst moment tp, with d, the numbers its words need); force: a v that is reported however short it lasts */
@@ -15864,9 +16360,9 @@ function aiMatch(m) {
     return { p: r.cam.p.map(r4), tg: r.cam.p.map((v, i) => r4(v + B.f[i] * dd)), f: r4(r.cam.f), miss: r.miss.map((x, i) => ({ what: labels[i], pct: x })), hz: r.hzMiss, worst: r.worst };
   } finally { T = keep; applyAll(T); }
 }
-function aiPlanShot(kind, pid, f) {
+function aiPlanShot(kind, pid, f, over) {
   const keep = T; T = 0; syncScene(); applyAll(0);
-  try { return planShot(kind, pid, f, evalCam(0).p); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
+  try { return planShot(kind, pid, f, evalCam(0).p, { over }); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
 }
 function aiAttach(o, pid) { const keep = T; T = 0; try { return attachTo(o, pid); } finally { T = keep; } }
 /* ---- memory between chats (step 4; spec docs/superpowers/specs/2026-12-08-ai-memory-design.md) ----
@@ -15972,9 +16468,9 @@ const aiEngineCore = createEngine({
   /* the camera rig (engine.js checks every input before calling these; none commits or shows a message) */
   rig: {
     isMountable, spotOf: o => { const sp = mountSpotFor(o); return sp ? sp.spot : null; }, mountOn: mountOnSpot, ride: id => setMount(id),
-    mounted: () => mountObj(), subject: () => subject(), keep: rigKeep, toLocal: (pt, t) => camToLocal(pt, t).map(r4),
+    mounted: () => mountObj(), subject: () => subject(), keep: rigKeep, focus: { keep: keepFocus, start: setFocusStart, at: focusAt, behind: focusBehind, of: focusOf, link: () => FO.linkPulls(state.camera), stays: focusStays }, toLocal: (pt, t) => camToLocal(pt, t).map(r4),
     /* a key (or the still base at t) in the world, as the scene text gives it: the aim is the subject's while it has one */
-    keyAt: (k, t) => { const s = subject(), ks = state.camera.keys; if (k.on && CP.wayFrom(ks, ks.indexOf(k)) >= 0) k = evalCamRaw(k.t); /* (a mark's own place is the plain line's) */ return { p: camToWorld(k.p, t), tg: s ? aimPoint(s, t) : camToWorld(k.tg, t) }; },
+    keyAt: rigKeyAt,
     MOVES: MOVES.filter(x => x[0] !== 'static').map(x => [x[0], x[2]]), planMove: (kind, amt, free) => planMove(kind, amt, null, free),
     SHOTS: SHOTS.map(x => [x[0], x[1]]), planShot: aiPlanShot, frameGoal: aiFrameGoal, match: aiMatch,
   },
@@ -16079,6 +16575,13 @@ const aiEngineCore = createEngine({
   },
 });
 /* the engine every caller uses: each call on the answer's shot; once that shot is gone the answer ends instead */
+{ /* in Still, on a shot with a move, the assistant's camera is the picture's too (onPicture). A new move is the video's: the picture then shows it */
+  const run = aiEngineCore.run;
+  aiEngineCore.run = (name, input) => {
+    if (forPicture() && (name === 'set_camera' || name === 'mount_camera' || name === 'set_focus')) return onPicture(() => run.call(aiEngineCore, name, input));
+    const r = run.call(aiEngineCore, name, input); if (name === 'set_camera_move' && r && r.ok && picPose()) { const { [camShot()]: _, ...l } = state.stillCams; state.stillCams = l; } return r;
+  };
+}
 const aiEngine = Object.assign(Object.create(aiEngineCore), {
   run(name, input) {
     if (aiAns && aiAns.agent.busy && (aiTakeGone() || aiShotGone())) { const take = aiTakeGone(); aiInterrupt(); return { ok: false, text: (take ? 'The take this answer was working in is no longer open' : 'The shot this answer was working on was deleted') + ', so nothing more was changed.', changed: false }; }
@@ -16186,7 +16689,7 @@ function askCtx() {
       return 0.6 + Math.hypot(Math.max(0, z[0] + q[0] - p[0], p[0] - z[1] - q[0]), Math.max(0, z[2] + q[2] - p[2], p[2] - z[3] - q[2])); }; /* (near: for the search, which asks about everybody and every seat before one is picked) */
   const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o) || animalKind(o), animal: animalKind(o) ? { walk: beastPace(o, 'walk'), run: beastPace(o, 'run'), gallops: animalKind(o) === 'horse', sits: animalPoseAt(o, lastT()) === 'sit' } : null, seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0, inside: o.type === 'person' ? askInside(o) : null,
     seated: o.type === 'person' && !!o.opts.seated, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
-  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), times: hasTimes(), shots: state.shots ? state.shots.length : 1, sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
+  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), half: frameHalf(), was: (oldMoveName(state.camera) || 'the move'), times: hasTimes(), shots: state.shots ? state.shots.length : 1, sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
     dist: once(dist()), near: once(dist(true)), /* to its outline, plus the 0.6 m they stop short of it */
     gets: once((id, seat, t, which) => { const o = getObj(id), x = getObj(seat), s = o && x && carriesRiders(x) && seatOn(x, o, t, which); return s && s.by ? s.by[2] : 0; }), /* seconds it takes to get into that vehicle */ rises: once((id, t) => { const o = getObj(id); return o && o.type === 'person' ? askRise(o, t) : 0; }),
     reach: once((id, x, z, t) => { const o = getObj(id); if (!o) return 99; const p = shownObj(o, t).p; return Math.hypot(p[0] - x, p[2] - z); }), /* metres to a spot on the floor */
@@ -16342,9 +16845,13 @@ function askStep(s) {
     case 'place': return askCall('change_items', { items: [{ id: o.id, next_to: s.next, side: s.side }] });
     case 'body': setBody(o, s.body); return askCall('change_items', { items: [{ id: o.id, name: o.name }] }); /* (the engine's own change marks the step) */
     case 'color': return askCall('change_items', { items: [{ id: o.id, [o.type === 'person' ? 'shirt' : 'color']: s.color }] });
-    case 'cam': freeAim(s.preset); return askCall('set_camera_move', { preset: s.preset, strength: s.strength });
-    case 'still': { const c = evalCam(0); if (state.camera.shake || state.camera.natural) askCall('camera_feel', { handheld: 0, natural: 0 }); /* still is still: no shake, no drift */ return askCall('set_camera', { position: c.p.map(r4), aim: c.tg.map(r4), lens: c.f }); }
-    case 'size': return askCall('set_camera', { shot_size: s.size, person: o.id });
+    case 'cam': keepFocus(); freeAim(s.preset); return askCall('set_camera_move', { preset: s.preset, strength: s.strength });
+    case 'still': aiEngineCore.touch(); ask.said = stayStill(); return; /* the picture at the playhead, held; still is still: no shake, no drift */
+    case 'size': {
+      if (!s.where) return askCall('set_camera', { shot_size: s.size, person: o.id, ...(s.over ? { over: s.over } : {}) });
+      const old = oldMoveName(state.camera), q = planShotAt(s.size, o.id, s.where, s.over); if (q.err) throw askShort(q.err + '.');
+      aiEngineCore.touch(); frameIn(s.where, q); ask.said = (s.where === 'whole' && old ? 'It replaced ' + (MOVES.some(m => m[2] === old) ? old : 'the move') + '.' : '') + frameKept(o.id); return;
+    }
     case 'follow': case 'keep': if (state.camera.mount) askCall('mount_camera', { on: 'none' }); return askCall('set_camera', { look_at: o.id, follow: s.op === 'follow' });
     case 'pov': return askCall('mount_camera', { on: o.id, spot: 'eyes' });
     case 'blur': return askCall('set_focus', { on: true, fstop: 2, ...(o ? { focus_on: o.id } : {}) });
@@ -16531,7 +17038,7 @@ function askPreview(m, opt = {}) {
     if (set && (state.camera.keys.length || state.objects.some(o => o.keys.length))) span = { t0: 0, t1: lastT() };
     if (!playing && !cam && (!env || set) && groundOn()) solveGround(op(['remove', 'place', 'add', 'set']) ? null : new Set(changed().map(o => o.id))); /* at rest on what is under it, as after Do it */
     settleSpot(true);
-    if (cam && !['size', 'blur'].includes(cam.op)) span = { t0: 0, t1: lastT() };
+    if (cam && (!['size', 'blur'].includes(cam.op) || cam.where === 'end' || cam.where === 'start')) span = { t0: 0, t1: lastT() };
     const list = cam || env ? [] : changed(), ids = new Set(list.map(o => o.id)), o = act && getObj(act.id);
     for (const q of state.objects) if (list.length && !ids.has(q.id) && (list.some(x => ridesWith(x, q.id)) || (q.acts || []).some(a => a.at && a.at.on && ids.has(a.at.on)))) ids.add(q.id); /* who rides along */
     if (o && was.has(o.id)) span = askSpan(act, o, JSON.parse(was.get(o.id)));
@@ -16668,17 +17175,19 @@ function askRun(m) {
     if (exporting || rec || aiAnswering()) { toast(askBusy() || 'Wait for the export or the recording to finish.', null, 'bad'); return false; } const had = state.objects.length > 0 || !!state.plate; if (practicing) startFrom(first.kind); else { loadStarter(first.kind); if (had) toast(setName(first.kind) + ' replaced the scene', 8000, 'ok', undoAct()); } return true; }
   const busy = askBusy() || (exporting || rec ? 'Wait for the export or the recording to finish.' : null); if (busy) { toast(busy, null, 'bad'); return false; }
   if (m.full) { toast('The shot is full. Make it longer, or pick a time.', null, 'bad'); return false; }
-  ask.made = null;
+  ask.made = null; ask.said = ''; const moved = m.steps.some(s => s.op === 'cam' || s.op === 'still') && state.camera.keys.length > 1, old = first.op === 'cam' && state.camera.keys.length > 1 ? oldMoveName(state.camera) : '';
   const now = T, step = histId[hi]; let r; ask.scaled = 1; try { T = at; r = aiEngineCore.attempt(() => { for (const s of m.steps) askStep(s); }); } finally { T = now; } /* worked out at the same moment as the preview, also when the shot has played on since */
   if (r !== true) { uiDirty = propsDirty = true; requestRender(); toast(askWhy(r), null, 'bad'); return false; }
-  const end = askEnds(m); lateNote = null; aiEngine.finish(true); const late = lateNote; lateNote = null;
+  const end = askEnds(m); lateNote = null; aiEngine.finish(true); const late = lateNote, kept = moved ? focusSaid() : ''; lateNote = null;
   if (ask.made && ask.made.length) select(ask.made[0], 'single');
   if (end != null && !playing) setTime(snapT(end)); /* to where the new action ends: the result is on the screen, and the next thing starts from there */
   else if (ask.scaled !== 1 && !playing) setTime(clamp(snapT(now * ask.scaled), 0, lastT())); /* a new length: the playhead stays on the same moment of the action */
+  if (first.op === 'cam' || first.op === 'follow') moveRuns++; if (first.where && histId[hi] !== step && !playing) setTime(frameTime(first.where)); /* to the end that was framed */
+  const said = first.op === 'cam' ? moveSaid((MOVES.find(x => x[0] === first.preset) || [])[2], old, m.say, kept) : first.op === 'still' ? ask.said + (kept ? ' ' + kept : '') : m.say + (ask.said ? '. ' + ask.said.trim() : '');
   const lost = histId[hi] !== step && askLoses(m);
   if (histId[hi] === step) toast(askAlready(m), 4000);
-  else if (lost) toast(m.say + '. ' + leavesWords(lost) + (late ? ' ' + late : ''), 12000, 'warn', [keepAct(lost.o), undoAct()]);
-  else toast(m.say + (late ? '. ' + late : ''), late ? 7000 : 4000, late ? 'info' : 'ok', undoAct());
+  else if (lost) toast(said.replace(/\.$/, '') + '. ' + leavesWords(lost) + (late ? ' ' + late : ''), 12000, 'warn', [keepAct(lost.o), undoAct()]);
+  else toast(said + (late ? (said.endsWith('.') ? ' ' : '. ') + late : ''), late || said !== m.say ? 7000 : 4000, late ? 'info' : 'ok', undoAct());
   requestRender();
   return true;
 }
@@ -16763,15 +17272,16 @@ function askLines() {
   const cam = state.camera, m = mountObj(), on = subject() && !cam.follow ? ', on ' + subject().name : '';
   const line = (t0, t1, text, menu, i, del, more = '') => out.push({ key: 'camera:' + i, id: 'camera', kind: 'cam', at: t0, t0, t1, parts: [{ text: 'Camera' }, ': ', { text, menu }, more].filter(Boolean), times: null, del });
   if (m) line(0, end, cam.mountSpot === 'eyes' ? 'through ' + m.name + "'s eyes" : 'rides on ' + m.name, 'cam', 0, false);
-  else if (cam.keys.length < 2) { const z = /^[^,·]*(?:shot|close-up|wide)\b/i.exec(atTime(0, () => describeShot(true))); line(0, end, cam.follow && subject() ? 'follows ' + subject().name : 'stays still', 'cam', 0, false, on || (z ? ', ' + z[0].toLowerCase() : '')); }
+  else if (cam.keys.length < 2) { const z = /^[^,·]*(?:shot|close-up|wide)\b/i.exec(atTime(0, () => describeShot(true))); line(0, end, cam.follow && subject() ? 'follows ' + subject().name : subject() ? 'stays in place and turns with ' + subject().name : 'stays still', 'cam', 0, false, subject() ? '' : (z ? ', ' + z[0].toLowerCase() : '')); }
   else {
     const sec = camSections();
     sec.forEach((s, i) => {
       const t = atTime(s.t0, () => detectMove(s)), beats = beatOf(s), waits = beats.filter(e => e.k === 'wait').length, sp = (t.moves && t.moves.some(x => /Orbit|Custom/.test(x)) ? wayLength(s.t0, s.t1) : dist3(evalCam(s.t0).p, evalCam(s.t1).p)) / Math.max(0.5, s.t1 - s.t0), still = t.title === 'Static camera', turn = /^(?:Pan|Tilt|Zoom)/.test(t.title);
-      const w = still ? 'stays still' : t.title.split(' + ').filter((x, k, l) => !(x.startsWith('Crane') && l.some(y => y.startsWith('Dolly')) && askAlong(s))).map(x => (x.startsWith('Following ') ? 'follows ' + x.slice(10) : CAM_SAYS[x.toLowerCase()] || x.toLowerCase())).join(' and ');
+      const w = still ? (subject() && !cam.follow ? 'stays in place and turns with ' + subject().name : 'stays still') : t.title.split(' + ').filter((x, k, l) => !(x.startsWith('Crane') && l.some(y => y.startsWith('Dolly')) && askAlong(s))).map(x => (x.startsWith('Following ') ? 'follows ' + x.slice(10) : CAM_SAYS[x.toLowerCase()] || x.toLowerCase())).join(' and ');
       line(s.t0, i + 1 < sec.length ? sec[i + 1].t0 : end, w + (still ? '' : beats.length ? (beats.some(e => e.k !== 'wait') ? ', changing speed' : '') + (waits ? ', with ' + (waits > 1 ? waits + ' waits' : 'a wait') : '') : t.amt != null ? (t.amt < 0.8 ? ' slowly' : t.amt > 1.4 ? ' fast' : '') : turn || t.follow ? '' : sp < 0.45 ? ' slowly' : sp > 2 ? ' fast' : ''), sec.length > 1 ? null : 'cam', i, sec.length === 1, on && /^Orbit \w+$/.test(t.title) ? ' round ' + subject().name : on);
     });
   }
+  if (ensureDof().on) for (const p of cam.pulls || []) if (p.t < last) out.push({ key: 'camera:focus' + p.t, id: 'camera', kind: 'focus', at: p.t, t0: p.t, t1: upTo(Math.min(last, p.t + p.d)), parts: [{ text: 'Focus' }, ': goes from ' + focusName(p.from) + ' to ' + focusName(p.to)], times: null, del: false });
   return out;
 }
 /* the choices behind a dotted word; each runs through askRun, so it is one undo step like a typed sentence */
@@ -17503,7 +18013,7 @@ function wire() {
   $('#stHelp').onclick = () => { closeModal($('#stHelp')); openHelp('tour'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
   $('#cbCopy').onclick = copyOnScreen;
-  $('#copySave').onclick = () => { if (copyBlob) saveFile(copyName || outName(momentWord(T)) + '.png', copyBlob); closeModal($('#copySave')); };
+  $('#copySave').onclick = () => { closeModal($('#copySave')); if (copyBlob) savePreview(copyName || outName(momentWord(T)) + '.png', copyBlob); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
   $('#bFocus').onclick = focusSel; $('#bHome').onclick = resetView;
@@ -17594,7 +18104,7 @@ function wire() {
   $('#exDoneBtn').onclick = () => closeModal($('#exDoneBtn')); $('#exClose').onclick = () => closeModal($('#exClose'));
   $('#exCopyPrompt').onclick = () => copyPromptText(currentPrompt(), $('#exPromptBox'));
   $('#exShow').onclick = () => { let fs = []; try { fs = JSON.parse($('#exShow').dataset.path || '[]'); } catch (e) { } for (const f of fs) if (typeof f === 'string' && f) showInFolder(f); };
-  $('#sheetSave').onclick = () => { if (sheetBlob) saveFile(nameFrom([sceneWord(), 'contact sheet']) + '.png', sheetBlob); };
+  $('#sheetSave').onclick = () => { if (sheetBlob) savePreview(nameFrom([sceneWord()], 'contact sheet') + '.png', sheetBlob); };
   $('#exCancel').onclick = () => { exCancel = true; };
 
   wireMenu();
@@ -17940,7 +18450,7 @@ function wire() {
     if (moved || placing || pathMode || rec || focusPick) return;
     const rc = rayFromEvent(e); if (!rc) return;
     const hit = pickAt(rc), o = hit && getObj(hit.id);
-    if (o && o.type !== 'mark') focusLensAt(hit.point.clone(), o.name);
+    if (o && o.type !== 'mark') focusLensAt(hit.point.clone(), o.name, o);
   });
   /* right-click opens the page's own menu (never the native one); a right-drag is a pan and opens nothing */
   canvas.addEventListener('contextmenu', e => {
@@ -17962,7 +18472,7 @@ function wire() {
       e.preventDefault(); e.stopImmediatePropagation();
       const f = clamp(camState.f * Math.pow(1.0015, -e.deltaY), 8, 300);
       if (rec) { rec.f = f; return; }
-      writeCam({ f }, false); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => changed(true), 350);
+      setLens(f, false); clearTimeout(wheelTimer); wheelTimer = setTimeout(() => setLens(f, true), 350);
     }
     wheelAim = !steersCam() && !dragActive && (view === 'editor' || view === 'top') ? zoomAim(e) : null;
   }, { capture: true, passive: false });
@@ -17986,7 +18496,7 @@ function wire() {
   });
   camControls.addEventListener('end', () => {
     if (rec) return; pilotActive = false; changed(true); const g = camGrab; camGrab = null;
-    if (g && histId[hi] !== g.step) toast((state.camera.keys.length ? 'Camera move changed. ' : 'Camera moved. ') + 'To move ' + g.name + ' instead, hold Shift and drag.', 8000, 'info', undoAct());
+    if (g && histId[hi] !== g.step) toast((state.camera.keys.length && !isStill() ? 'Camera move changed. ' : 'Camera moved. ') + 'To move ' + g.name + ' instead, hold Shift and drag.', 8000, 'info', undoAct());
   });
 
   // keyboard
@@ -18229,8 +18739,8 @@ async function boot() {
   window.addEventListener('beforeunload', e => { if (!reloadAnyway && (leaveUnsafe() || leaveAfterDownload())) { e.preventDefault(); e.returnValue = ''; } }); /* "Leave site?" */
   window.addEventListener('pagehide', () => { closing = true; sayWriting(null); flushAutosave(true); recentFlush(); }); window.addEventListener('pageshow', () => { closing = false; });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAutosave(); recentFlush(); } });
-  window.__shotref = { filesToKeep, weather: { caps: (id, off) => { const v = views.get(id), turns = new Set(v.wheels ? v.wheels.list.flatMap(w => [w.piv, w.spin]) : []), L = []; if (off != null) v.noCaps = off; const walk = (n, t) => { t = t || turns.has(n); if (n.isMesh) { L.push({ mat: n.material, wheel: t, screen: !!n.userData.windscreen, indoors: arr(n.material).some(q => q.userData.noSnow), snow: !!n.geometry.getAttribute('aCap') }); } n.children.forEach(c => walk(c, t)); }; walk(v.group, false); return L; }, /* an item's parts and which of them snow settles on; off: true takes it off, false gives it back */
-    set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, grey: setGreySky, shelter: () => wx.shelter, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
+  window.__shotref = { cam2: { frameShot, planShot, planShotAt, frameIn, stillPose: picPose, videoCam: t => videoCam(() => clone(evalCam(t))), setLens, stayStill, pickMove, useForVideo }, filesToKeep, weather: { caps: (id, off) => { const v = views.get(id), turns = new Set(v.wheels ? v.wheels.list.flatMap(w => [w.piv, w.spin]) : []), L = []; if (off != null) v.noCaps = off; const walk = (n, t) => { t = t || turns.has(n); if (n.isMesh) { L.push({ mat: n.material, wheel: t, screen: !!n.userData.windscreen, indoors: arr(n.material).some(q => q.userData.noSnow), snow: !!n.geometry.getAttribute('aCap') }); } n.children.forEach(c => walk(c, t)); }; walk(v.group, false); return L; }, /* an item's parts and which of them snow settles on; off: true takes it off, false gives it back */
+    set: setWeather, wind: setWind, count: () => wx.count, look: () => weatherLook(state.settings), lean: (id, t) => { applyAll(t); const e = () => views.get(id).group.children[0].matrix.elements.slice(); leanTrees(true); const on = e(); leanTrees(false); const off = e(); applyAll(T); return [on, off]; }, hide: v => { wxHide = !!v; requestRender(); }, ground: setWetGround, grey: setGreySky, shelter: () => wx.shelter, inBuild: () => wxWas, trails: () => wxTrails(), mirrors: () => wx.mirrors, stamps: () => wx.stamps, held: () => (exRenderer ? wx.held(exRenderer) : 0), release: () => releaseExportMemory(), drawn: () => wx.drawn, vel: () => (fallParams(state.settings) || {}).vel }, /* tests */ focus: { at: (t, src) => focusAt(t, src), items: () => focusItems().map(o => o.id), drawn: t => { applyAll(t); prepRenderCam(t); const d = focusDist(camState); applyAll(T); prepRenderCam(T); return d; }, start: v => { setFocusStart(v); changed(true, true); }, pull: (t, v, d) => { addPull(t, v, d); changed(true, true); }, blurLine }, dofLens: { photo: () => { ensurePlate(); return plateActive('shaded'); }, force: v => { lensForce = !!v; }, last: () => lensLast, now: (w = 1920, hh = 1080) => { applyAll(T); prepRenderCam(T); return lensNow(w, hh); },       frame: (t = T, w = 1920, lens = 'still') => { const hh = Math.max(2, Math.round(w / arOf(state.settings.aspect))), r = getExportRenderer(w, hh); const t0 = performance.now(); renderExportFrame(r, t, w, hh, { lens }); r.getContext().readPixels(0, 0, 1, 1, r.getContext().RGBA, r.getContext().UNSIGNED_BYTE, new Uint8Array(4)); const ms = performance.now() - t0; applyAll(T); requestRender(); return { canvas: r.domElement, ms, views: lensLast }; } }, /* tests: the exact lens */ newProject: () => newProject(true), modelParsed: id => modelReady.has(id), /* tests: a model file parsed and kept */ paint: { /* tests: part colours */
     parts: id => { const o = getObj(id), src = paintSrc(o); return src ? paintInfo(src).parts.map(p => ({ key: p.key, kind: p.kind, name: p.name, hex: p.hex, share: Math.round(p.share * 1e4) / 1e4 })) : null; },
     info: id => { const src = paintSrc(getObj(id)), i = src && paintInfo(src); return i && { n: i.parts.length, detailed: i.detailed, shape: i.shape }; },
     /* what the view draws: per mesh slot, its colour, whether it is the model's own material and whether its image is a repainted copy;

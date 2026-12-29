@@ -27,7 +27,7 @@ export const TOUR_COPY = {
     skip: 'Skip',
     'g-add': 'Add people and props: click one on the left, then click the floor.',
     'g-move': 'Click 2 Frame, then pick a camera move.',
-    'g-export': 'Click 3 Export, then Export video.',
+    'g-export': 'Click 3 Export, then Export for AI to get the video, prompt and first and last frames in one zip.',
     // after a template: the shot is finished, so nothing here asks for a change
     'g-play': 'This shot is ready. Press Play to watch it.',
     'g-box': 'Want to change something? Say what here. You see it play before you click Do it.',
@@ -53,7 +53,7 @@ export const TOUR_COPY = {
       ['lens', 'Change the lens'],
       ['weather', 'Make it rain or snow'],
       ['picture', 'Take a picture of one moment'],
-      ['export', 'Export a video for the AI model'],
+      ['export', 'Export a video and prompt for AI'],
       ['save', 'Save and reopen my work'],
     ],
   },
@@ -101,7 +101,7 @@ export const TOUR_COPY = {
     },
     'b-timeline': {
       title: 'The timeline',
-      text: 'Play the shot here and drag the playhead to any moment. Keyframes show as diamonds along it, and your shots are in the row above.',
+      text: 'Play the shot here. Your shots are in the row above. In Build and Frame, open Tracks to drag the playhead and see keyframes as diamonds.',
     },
     'b-file': {
       title: 'The File menu',
@@ -170,8 +170,8 @@ export const TOUR_COPY = {
       text: 'Set start and Set end save the first and last framing, and the camera moves between them. Record lets you operate the camera live, and Location photo puts a real place behind the scene.',
     },
     'h-focus': {
-      title: 'Pull focus',
-      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel) to pull focus onto them. On a trackpad, right-click them and choose Pull focus here.',
+      title: 'Keep someone sharp',
+      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel): they stay sharp, also when they or the camera move. On a trackpad, right-click them and choose Pull focus here.',
       done: 'Focused',
     },
     'h-play': {
@@ -197,7 +197,7 @@ export const TOUR_COPY = {
     },
     'h-export': {
       title: 'Export',
-      text: 'Click Export to find the video, still frame and frame pack. You know your way round, and Help has the rest.',
+      text: 'Click Export. Export for AI makes one zip with the video, prompt and first and last frames. You can also save just one part.',
       done: 'Opened',
     },
   },

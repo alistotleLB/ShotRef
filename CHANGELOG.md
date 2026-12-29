@@ -11,6 +11,18 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it.
 - **Walk and Run ask where to** (10, 38): from the Pose list too. Walking on the spot is in Advanced and in the menu of the dotted word, and Check my shot points it out.
 - **Animals** (39, 43): Sit, Stand and Lie down can start at any moment, without a jump. An animal told to run "runs" everywhere it is named.
+- **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
+- **Contact sheets** (23, 50). Make a sheet with just one shot or picture. Long titles and shot names wrap to two lines. Hover over a shortened shot name below the picture to read it in full.
+- **File names** (51). Clay, Depth and Normals exports include the style in their names.
+- **Follow Focus** (12): pick a person, an animal or a thing under Lens, or middle-click a person: they stay sharp when they or the camera move, in the picture, the exports and the prompt. A fixed distance is in Advanced.
+- **Pull focus** (13): under Lens, move the sharpness from one person to another: from, to, when and how long, with Preview, and a bar on the timeline to drag. Middle-click somebody else later in the shot does the same.
+- **Focus and camera moves** (8): a new camera move keeps the focus changes you made, and the message says so.
+- **Lens on a move** (3): a new lens is for the whole move, and a zoom stays a zoom. "Only from here" keeps the old way.
+- **Shot sizes on a move** (4): ShotRef asks where the framing belongs: at the end, at the start, or the whole shot. The box asks the same and shows it first.
+- **Still pictures** (5): a framing or lens chosen in Still is for the picture; the video keeps its move. "Use it for the video too" copies it over.
+- **Static and Stay still** (6, 9): the camera stops as it is at the playhead and no longer turns after anyone, and the Words say when a camera turns with someone.
+- **Camera moves in the panel** (11) are shown first; Do it applies them, and the message has Undo.
+- **Over the shoulder** (14): you choose whose face and whose shoulder, and the camera steps aside until the face is clear.
 
 ## 1.21.0 (2026-12-29)
 

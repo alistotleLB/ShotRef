@@ -232,6 +232,7 @@ export const AI_TOOLS = [
         position: V3('x, y, z in metres'), aim: V3('the point it looks at'), aim_item: { type: 'string', description: 'id or name: aim at this item instead of a point' }, lens: { type: 'number' }, roll: { type: 'number', description: 'Dutch angle in degrees' },
         shot_size: { type: 'string', enum: ['wide', 'full', 'medium', 'mcu', 'cu', 'ecu', 'low', 'high', 'top', 'ots', 'two'], description: 'wide, full (whole body), medium (waist up), mcu (chest up), cu (close-up), ecu (extreme close-up), low or high angle, top (straight down), ots (over the shoulder of the nearest other person), two (two-shot with the nearest other person)' },
         person: { type: 'string', description: 'id or name of the person a shot_size frames (may be left out when there is only one)' },
+        over: { type: 'string', description: 'with shot_size "ots": id or name of the person whose shoulder it looks over (left out: the nearest one)' },
         side: { type: ['string', 'number'], description: 'framing by goal: where the camera stands round the person, by the way they face: front, front-left, left, back-left, back, back-right, right, front-right (their own left and right), or degrees from their front (90: their left)' },
         height: { type: ['string', 'number'], description: 'framing by goal: the camera height in metres (y), or "eye" (their eye line), "low" (about knee height, looking up) or "high" (well above the head, looking down)' },
         distance: { type: 'number', description: 'framing by goal: metres from the person, instead of the shot size distance' },
@@ -272,8 +273,8 @@ export const AI_TOOLS = [
   },
   {
     name: 'set_focus',
-    description: 'Depth of field: what is nearer or farther than the focus blurs. fstop 1 to 22 (lower blurs more; 1.4 to 2.8 for a soft background), strength 1 (a real lens) to 4.5 (dreamy), 3 cinematic. focus_on: an item (id or name), focused where it is at 0 s (or at each camera key; between keys the distance blends), or "aim" (best for something that moves: look_at it and focus on the aim) to focus on whatever the camera aims at (the default). Giving any of these turns it on unless on is false. Set it after placing the camera (placing it resets a focus distance); for a rack focus give focus_on per key in set_camera_move. Shown in the shaded and clay render styles only.',
-    input_schema: { type: 'object', properties: { on: { type: 'boolean' }, fstop: { type: 'number' }, strength: { type: 'number' }, focus_on: { type: 'string' } } },
+    description: 'Depth of field: what is nearer or farther than the focus blurs. fstop 1 to 22 (lower blurs more; 1.4 to 2.8 for a soft background), strength 1 (a real lens) to 4.5 (dreamy), 3 cinematic. focus_on: an item (id or name) that stays sharp the whole shot, also when it or the camera moves (Follow Focus), or "aim" for whatever the camera aims at (the default). pulls: focus changes during the shot, each to an item, starting at t and taking over seconds (0.5 if left out); the first goes from focus_on, the next from the one before; they replace the ones there, [] removes them. A new camera move keeps the focus. Giving any of these turns it on unless on is false. Shown in the shaded and clay render styles only.',
+    input_schema: { type: 'object', properties: { on: { type: 'boolean' }, fstop: { type: 'number' }, strength: { type: 'number' }, focus_on: { type: 'string' }, pulls: { type: 'array', items: { type: 'object', properties: { to: { type: 'string' }, t: { type: 'number' }, over: { type: 'number' } }, required: ['to', 't'] } } } },
   },
   {
     name: 'set_scene',
