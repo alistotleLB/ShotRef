@@ -215,6 +215,8 @@ export function createEngine(host) {
   /* a prompt the person edited is what they export, and ShotRef never writes in it */
   const OWN_WORDS = 'The person has edited this shot\'s prompt by hand, so these words are not in it: tell them, and that Rewrite from scene in Export puts them in.', ownWords = () => !!(host.ownPrompt && host.ownPrompt());
   /* ---- the camera rig (mount, subject, follow, lag, focus): every input checked here, the app's own functions do the rest ---- */
+  /* the moment a still camera is about: 0 s, and in Still mode the picture's, at the playhead */
+  const moment = () => (host.pictures && host.pictures.still() && host.time ? host.time() : 0);
   const prevCam = () => (host.evalCam || host.evalCamRaw)(); /* the camera at the playhead in the world */
   const L0 = () => (host.LENS || [8, 300]);
   const lensOf = v => fin(v) ? r4(clamp(v, L0()[0], L0()[1])) : bad('lens is in mm (' + L0()[0] + ' to ' + L0()[1] + ').');
@@ -1212,16 +1214,16 @@ export function createEngine(host) {
         const words = rigWords(); say = 'Camera ' + words;
         return 'The camera stays where it is: ' + words + '.' + lagNote();
       }
-      const { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, with: withP, match }, subj);
+      const t0 = moment(), { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, with: withP, match }, subj, t0);
       if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
       const notes = offNotes(subj);
       if (R.focus) R.focus.keep();
       c.keys = []; c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
-      c.base = { ...b, p: R.toLocal(b.p, 0), tg: R.toLocal(b.tg, 0) }; /* where it is at 0 s (a following camera travels on from there) */
+      c.base = { ...b, p: R.toLocal(b.p, t0), tg: R.toLocal(b.tg, t0) }; /* where it is at 0 s, or at the picture's moment (a following camera travels on from there) */
       if (lagV != null) c.lag = lagV;
       dirty = true;
       say = (solved === 'match' ? 'Camera matched to the photo' : size ? size[1] + ' on ' + who.name : 'Camera ' + camWords(b)) + ', ' + fmt(Math.round(b.f)) + ' mm' + (subj ? ', on ' + subj.name + (c.follow ? ', following' : '') : '');
-      return (size ? size[1] + ' shot of ' + who.name + ': camera' : 'Camera') + ' at ' + where(b.p) + ', ' + (subj ? 'keeps aiming at ' + subj.name + (c.follow ? ' and follows them (that place is at 0 s)' : '') : 'aiming at ' + where(b.tg)) + ', ' + fmt(b.f) + ' mm.' + words + notes + lagNote() + (solved ? measured(b) : '');
+      return (size ? size[1] + ' shot of ' + who.name + ': camera' : 'Camera') + ' at ' + where(b.p) + ', ' + (subj ? 'keeps aiming at ' + subj.name + (c.follow ? ' and follows them (that place is at ' + fmt(t0) + ' s)' : '') : 'aiming at ' + where(b.tg)) + ', ' + fmt(b.f) + ' mm.' + words + notes + lagNote() + (solved ? measured(b, t0) : '');
     },
 
     set_camera_move({ keys, feel, preset, strength, look_at, follow, lag }) {
@@ -1334,13 +1336,13 @@ export function createEngine(host) {
         list = pulls.map(p => { if (!isObj(p) || !fin(p.t) || p.t < 0 || p.t >= end) bad('Each focus change needs to (an item) and t between 0 and ' + fmt(end) + ' s.'); if (p.over != null && !(fin(p.over) && p.over > 0)) bad('over is how many seconds the change takes.');
           return { from: null, to: sits(find(p.to, 'item to focus on')).id, t: Math.round(p.t * fps) / fps, d: r4(clamp(p.over == null ? 0.5 : p.over, 1 / fps, Math.max(1 / fps, end - p.t))) }; });
       }
-      if (item) { const ts = c.keys.length ? c.keys.map(k => k.t) : [0]; if (ts.every(t => R.focus.behind(item.id, t))) bad(item.name + ' is behind the camera at ' + fmt(ts[0]) + ' s, so it cannot be in focus there.'); }
+      if (item) { const ts = c.keys.length ? c.keys.map(k => k.t) : [moment()]; if (ts.every(t => R.focus.behind(item.id, t))) bad(item.name + ' is behind the camera at ' + fmt(ts[0]) + ' s, so it cannot be in focus there.'); }
       const d = dofOf();
       if (fs != null) d.fstop = fs;
       if (st != null) d.strength = st;
       let at = '';
       if (auto === true) { R.focus.start('aim'); at = 'focus on whatever the camera aims at'; }
-      if (item) { R.focus.start(item.id); at = 'focus stays on ' + item.name + ' when they or the camera move (' + fmt(Math.round(R.focus.at(0) * 100) / 100) + ' m at 0 s)'; }
+      if (item) { R.focus.start(item.id); at = 'focus stays on ' + item.name + ' when they or the camera move (' + fmt(Math.round(R.focus.at(moment()) * 100) / 100) + ' m at ' + fmt(moment()) + ' s)'; }
       if (list) { /* the changes start from what is sharp first */
         delete c.pulls; delete c.fds; if (list.length) { c.pulls = list; linkPulls(c); }
         const ps = c.pulls || []; at += (at ? '; ' : '') + (ps.length ? ps.map(p => 'at ' + fmt(p.t) + ' s it goes to ' + S().objects.find(o => o.id === p.to).name + ' over ' + fmt(p.d) + ' s').join(', ') : 'no focus changes');
@@ -1671,7 +1673,7 @@ export function createEngine(host) {
   /* a still camera from set_camera's fields (also each of try_cameras'): a position and aim, a shot size, a framing goal (side, height, distance,
      place, eyes_at, with: ShotRef places and aims it), or a photo match (marked heads, feet and horizon: ShotRef solves the camera and lens).
      { b: the pose, size, who, words (what a match found, for the answer), solved: 'goal' | 'match' | null } */
-  function stillPose(k, subj, t = 0) { /* t: the moment a goal or match frames the people at (set_camera: 0 s, where a still camera stands) */
+  function stillPose(k, subj, t = 0) { /* t: the moment a goal or match frames the people at (set_camera: 0 s, where a still camera stands, or the playhead in Still) */
     const { position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, match } = k, withP = k.with, R = host.rig;
     const goal = [side, height, distance, place, eyes_at, withP].some(v => v != null);
     if (goal || match != null) { /* both solve the aim with the horizon level */
@@ -1731,11 +1733,11 @@ export function createEngine(host) {
         pos = r.p; aimV = r.tg; solved = 'goal'; if (r.stepped) words = ' Stepped back to fit everyone in.';
       } else {
         const ov = over == null ? null : kind !== 'ots' ? bad('over goes with shot_size "ots".') : find(over, 'person whose shoulder it is'); if (ov && (ov.type !== 'person' || ov.id === who.id)) bad('over is another person than the one the shot shows.');
-        const r = R.planShot(kind, who.id, fl, ov && ov.id); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; }
+        const r = R.planShot(kind, who.id, fl, ov && ov.id, t); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; }
       aimIt = null;
     } else if (person != null) bad('person goes with shot_size or a framing goal (side, height, distance, place, eyes_at, with).');
     if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
-    const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens: f, roll }, prevCam());
+    const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens: f, roll }, prevCam(), t);
     return { b, size, who, words, solved };
   }
   /* where each person lands and the framing problems for a still camera, measured without a picture (the numbers a look gives) */

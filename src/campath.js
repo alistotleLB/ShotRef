@@ -18,6 +18,7 @@
  * are what the speeds give, to a frame, the exact times are used, so rounding to frames never shows as a change of speed; when somebody
  * moved a key on the timeline, the speeds are read back from the times.
  */
+import { LENS_MIN, LENS_MAX } from './project.js'; /* (used only inside functions: project.js imports this file too) */
 import { arcTable, arcAt, paceDist, sampleField, sampleLens, turnRound } from './keys.js';
 
 export const SPEEDS = { crawl: 0.2, slow: 0.5, normal: 1, fast: 2 };
@@ -209,7 +210,7 @@ export function alongWay(keys, r, t, u = t, real = x => x) {
     let lo = 0, hi = 1, A = null, B = null; for (let n = i + 1; n < j; n++) { const x = (real(keys[n].t) - a) / (z - a); if (x <= w) { lo = x; A = x; } else { hi = B = x; break; } }
     if (A !== null || B !== null) { const p = A === null ? null : off(A), q = B === null ? null : off(B), c = hi > lo ? (w - lo) / (hi - lo) : 0; for (let m = 6; m < 9; m++) v[m] -= (p ? p[m] * (1 - c) : 0) + (q ? q[m] * c : 0); }
   }
-  const q = { ...r, p: r.p.map((x, n) => x + v[n]), tg: r.tg.map((x, n) => x + v[3 + n]) }; if (v.length > 6) { q.f = Math.max(1, r.f + v[6]); q.roll = r.roll + v[7]; q.fd = Math.max(0.05, r.fd + v[8]); } else if (!keys.every(k => typeof k.fd === 'number')) q.fd = len(sub(q.p, q.tg));
+  const q = { ...r, p: r.p.map((x, n) => x + v[n]), tg: r.tg.map((x, n) => x + v[3 + n]) }; if (v.length > 6) { q.f = Math.min(LENS_MAX, Math.max(LENS_MIN, r.f + v[6])); q.roll = r.roll + v[7]; q.fd = Math.max(0.05, r.fd + v[8]); } else if (!keys.every(k => typeof k.fd === 'number')) q.fd = len(sub(q.p, q.tg));
   return q;
 }
 /* what way d is off the plain line at u: 9 numbers */

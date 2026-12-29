@@ -29045,3 +29045,66 @@ check('UX2 review framing: a preview in the box leaves the keys picked on the ti
   await askPick(p, 'Stay still'); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.ask.ghost().look), 'the preview shows'); ok(await sel() === 2, 'still picked while it shows: ' + await sel()); await p.click('[data-role=ask-cancel]'); await settle(p, 250); ok(await sel() === 2, 'and after Cancel: ' + await sel()); noErrors(p);
 });
 /* end of UX review round 1: Still and framing */
+/* ---- UX review round 2: Still (Still against the video, lens limits, steering, the assistant's edits when the mode changes) ---- */
+const r2Walk = { keys: [0, 5].map(t => ({ t, p: [t ? 4 : -4, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })) };
+const r2Open = async (open, camera, tab, man = {}) => { const d = cam2Scene(camera); d.state.objects[0] = { ...d.state.objects[0], ...man }; const p = await cam2Open(open, camera, tab, { objects: d.state.objects }); return p; };
+/* an answer that calls one tool; `between` runs on the page after the request and before the call arrives */
+const r2Ask = (p, name, input, between) => p.evaluate(async ([name, input, between]) => {
+  const S = window.__shotref; let n = 0, back = null;
+  const ag = S.ai.agentWith(async req => { if (++n === 1) { await new Function('S', 'return (async () => {' + between + '})()')(S); return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name, input }] } }; } if (n === 2) back = JSON.stringify(req.messages[req.messages.length - 1]); return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done' }] } }; }, { check: false });
+  const r = await ag.ask('Reframe'); return { ok: r.ok, back };
+}, [name, input, between]);
+check('UX2 round 2 still: somebody framed out of the picture in Still keeps their Real look in the video\u2019s prompt', async ({ open }) => {
+  const p = await r2Open(open, { keys: cam2Keys() }, 'shot', { real: { text: 'a tired detective in a grey coat' } }); const vid = await p.evaluate(() => window.__shotref.promptText()); ok(/tired detective/.test(vid), 'set-up: ' + vid);
+  await cam2Mode(p, true); await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_camera', { position: [30, 1.6, 0], aim: [40, 1.6, 0] }); S.ai.finish(); S.select('m'); }); await settle(p, 400);
+  const pic = (await cam2Now(p)).e; ok(pic.p[0] === 30, 'the picture looks away'); ok(/detective/.test(await p.evaluate(() => window.__shotref.promptText())), 'in Still the video prompt has them');
+  const drawn = await p.evaluate(() => window.__shotref.ai.renderCamPos()); ok(cam2Dist(drawn, pic.p) < 0.05, 'the picture on screen stays: ' + drawn);
+  await cam2Mode(p, false); ok(await p.evaluate(() => window.__shotref.promptText()) === vid, 'and back in Video: ' + await p.evaluate(() => window.__shotref.promptText())); noErrors(p);
+});
+check('UX2 round 2 still: a tilted picture has Level in Simple, and a level one has none beside a tilted video', async ({ open }) => {
+  const row = 'Dutch roll', shown = p => p.evaluate(() => [...document.querySelectorAll('#props .row label')].some(l => l.textContent.trim() === 'Dutch roll'));
+  let p = await cam2Open(open, { keys: cam2Keys() }, 'lens'); const was = await r1Video(p); await cam2Mode(p, true); await goAdvanced(p); await settle(p, 200); await r1Slide(p, row, 12); ok((await cam2Now(p)).e.roll === 12, 'tilted'); await p.click('#bAdv'); await settle(p, 300);
+  ok(await shown(p), 'Simple shows it'); await p.click('#props [data-role=put-back]:text-is("Level")'); await settle(p, 300); ok(!(await cam2Now(p)).e.roll && !(await shown(p)), 'level again, and the row goes'); ok(await r1Video(p) === was, 'the video is as it was'); noErrors(p);
+  p = await cam2Open(open, { keys: cam2Keys().map(k => ({ ...k, roll: 10 })) }, 'lens'); await cam2Mode(p, true); ok(await shown(p), 'the picture shows the video\u2019s tilt'); await p.click('#props [data-role=put-back]:text-is("Level")'); await settle(p, 300); ok(!(await cam2Now(p)).e.roll && !(await shown(p)), 'the picture is level: no row'); await cam2Mode(p, false); ok(await shown(p) && (await cam2Now(p)).e.roll === 10, 'the video is still tilted'); noErrors(p);
+});
+check('UX2 round 2 still: V, or the other mode, while W steers the camera ends the steering as one step; an export then starts', async ({ open, downloads }) => {
+  for (const how of ['v', 'still']) {
+    const p = await cam2Open(open, {}); await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); document.activeElement && document.activeElement.blur(); }); await settle(p, 300); const a = await cam2Now(p);
+    await p.keyboard.down('w'); await settle(p, 300); if (how === 'v') await p.keyboard.press('v'); else await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 200); const mid = await cam2Now(p); ok(mid.e.p[2] < a.e.p[2] - 0.05, how + ': it moved'); ok(mid.n === a.n + 1, how + ': one step, at once: ' + (mid.n - a.n));
+    await p.keyboard.up('w'); await settle(p, 200); if (how === 'v') { await p.keyboard.press('Escape'); await settle(p, 200); const b = await cam2Now(p); ok(b.n === a.n + 1, 'no second step: ' + (b.n - a.n)); }
+    await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.exportVideo(); }); await downloads(p).wait('.mp4', 40000); ok(!/Let go of the mouse/.test(await toastText(p)), await toastText(p)); noErrors(p);
+  }
+});
+check('UX2 round 2 still: an answer asked for in Still changes the picture also when the person goes to Video meanwhile, and the other way round', async ({ open }) => {
+  const med = { shot_size: 'medium', person: 'Man 1' };
+  let p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); let was = await r1Video(p), r = await r2Ask(p, 'set_camera', med, 'S.still.set(false); S.setT(1);'); await settle(p, 300);
+  ok(r.ok && await r1Video(p) === was, 'the video keeps its move: ' + await r1Video(p)); const s = await r1Still(p); ok(s && Math.abs(s.tg[0] - 3.17) < 0.3, 'the picture is framed where they are at its own moment: ' + JSON.stringify(s)); let c = await cam2Now(p); ok(c.T === 1 && !(await p.evaluate(() => window.__shotref.state.still)), 'the person stays in Video at 1 s'); ok(/picture/.test(r.back), 'the answer is told: ' + r.back);
+  const drawn = await p.evaluate(() => window.__shotref.ai.renderCamPos()); ok(cam2Dist(drawn, c.e.p) < 0.05, 'the video is on screen: ' + drawn); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(!(await r1Still(p)) && await r1Video(p) === was, 'one step back'); noErrors(p);
+  /* focus changes at set times can't come from that answer */
+  await cam2Mode(p, true); was = await r1Video(p); r = await r2Ask(p, 'set_focus', { pulls: [{ to: 'Woman 1', t: 2 }] }, 'S.still.set(false);'); ok(await r1Video(p) === was && !/switch to Video first/.test(r.back), 'pulls: ' + r.back);
+  /* and to another shot as well */
+  await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); r = await r2Ask(p, 'set_camera', med, 'S.still.set(false); S.setT(1); S.newShot(true);'); await settle(p, 300); let l = await p.evaluate(() => { const S = window.__shotref; return { on: S.state.shotId, ids: S.state.shots.map(x => x.id), keys: S.state.shots.map(x => x.camera.keys.length), pics: S.state.stillCams, still: !!S.state.still }; }); ok(l.keys.every(n => n === 2) && !l.still && l.on === l.ids[1], 'both moves stay: ' + JSON.stringify(l)); ok(Object.keys(l.pics).length === 1 && Math.abs((l.pics[l.ids[0]] || l.pics._).tg[0] - 3.17) < 0.3, 'the first shot\u2019s picture: ' + JSON.stringify(l.pics)); noErrors(p);
+  /* asked in Video, then Still */
+  p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); r = await r2Ask(p, 'set_camera_move', { keys: [{ t: 0, position: [1, 2, 7], aim: [0, 1, 0] }, { t: 5, position: [2, 2, 7], aim: [0, 1, 0] }] }, 'S.still.set(true); S.setT(3); S.cam2.setLens(85, true);'); await settle(p, 300);
+  c = await cam2Now(p); ok(c.keys.length === 2 && c.keys[0].p[0] === 1 && Math.abs(c.keys[0].f - 35) < 0.01, 'the video has the move it asked for: ' + JSON.stringify(c.keys)); ok((await r1Still(p)).f === 85 && c.T === 3, 'the picture stays the person\u2019s own'); noErrors(p);
+  /* an error on the way leaves the mode alone */
+  r = await r2Ask(p, 'set_camera', { shot_size: 'nothing' }, 'S.still.set(false);'); ok(!(await p.evaluate(() => window.__shotref.state.still)) && await p.evaluate(() => window.__shotref.T) === 3, 'still in Video'); noErrors(p);
+});
+check('UX2 round 2 still: the assistant frames and focuses a picture on where people are at the playhead', async ({ open }) => {
+  const at = async (camera, input, tool = 'set_camera') => { const p = await r2Open(open, camera, 'shot', r2Walk); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4.5)); await settle(p, 200); const r = await p.evaluate(([t, i]) => { const S = window.__shotref, r = S.ai.run(t, i); S.ai.finish(); return r; }, [tool, input]); await settle(p, 250); noErrors(p); return { r, p, e: (await cam2Now(p)).e, x: await p.evaluate(() => window.__shotref.evalObj(window.__shotref.state.objects[0], window.__shotref.T).p[0]) }; };
+  for (const camera of [{ keys: cam2Keys() }, {}]) for (const input of [{ shot_size: 'medium', person: 'Man 1' }, { shot_size: 'medium', person: 'Man 1', side: 'front' }, { position: [3, 1.6, 6], aim_item: 'Man 1' }, { position: [3, 1.6, 6], look_at: 'Man 1', follow: true }]) {
+    const q = await at(camera, input), what = (camera.keys ? 'a move' : 'no move') + ' ' + JSON.stringify(input); ok(q.r.ok && q.x > 3, what + ': ' + q.r.text); ok(Math.abs(q.e.tg[0] - q.x) < 0.5, what + ' aims at ' + q.e.tg[0] + ', they are at ' + q.x); if (input.position) ok(cam2Dist(q.e.p, input.position) < 0.02, what + ' stands at ' + q.e.p); ok(!/at 0 s/.test(q.r.text), what + ': ' + q.r.text);
+  }
+  /* behind the camera at 0 s, in front of it at the playhead, and the other way round */
+  const turned = { base: { p: [0, 1.6, 0.5], tg: [5, 1.2, 0], f: 35, roll: 0, fd: 5 } }; let q = await at(turned, { on: true, focus_on: 'Man 1' }, 'set_focus'); ok(q.r.ok && Math.abs(await q.p.evaluate(() => window.__shotref.focus.at(4.5)) - 3.2) < 0.5, 'in focus: ' + q.r.text); ok(/m at 4\.5 s/.test(q.r.text), q.r.text);
+  q = await at({ base: { ...turned.base, tg: [-5, 1.2, 0] } }, { on: true, focus_on: 'Man 1' }, 'set_focus'); ok(!q.r.ok && /behind the camera at 4\.5 s/.test(q.r.text), 'refused: ' + q.r.text);
+});
+check('UX2 round 2 lens: a lens for the whole move never passes the lens limit between two stops, and the message gives the lens that is there', async ({ open }) => {
+  const z = [0, 0, 0, 0, 0, 0], way = add => { const k = cam2Keys(40, 40).map(x => ({ ...x, sp: 1 })); k[0].way = { id: 1, d: [[0, ...z, 0, 0, 0], [0.5, ...z, add, 0, 0], [1, ...z, 0, 0, 0]] }; k[1].wayIn = 1; return k; };
+  const lenses = p => p.evaluate(() => { const S = window.__shotref; return Array.from({ length: 120 }, (_, i) => S.evalCam(i / 24).f); }), far = l => l.reduce((b, f, i) => (Math.abs(f - 40) > Math.abs(l[b] - 40) ? i : b), 0);
+  let p = await cam2Open(open, { keys: way(10) }, 'lens'); const set = f => p.evaluate(f => window.__shotref.cam2.setLens(f, true), f).then(() => settle(p, 200)); ok(Math.max(...await lenses(p)) > 49, 'set-up');
+  await set(100); let t = await toastText(p); ok(/^100 mm here\. The zoom is kept\./.test(t), 'a zoom between the stops counts: ' + t); await set(300); let l = await lenses(p); t = await toastText(p); ok(Math.max(...l) <= 300.001 && Math.min(...l) >= 299, 'at most 300 mm: ' + Math.max(...l)); ok(/^300 mm for the whole move, as far as the lens can\./.test(t), t); noErrors(p);
+  p = await cam2Open(open, { keys: way(-10) }, 'lens'); const i = far(await lenses(p)); await p.evaluate(t => window.__shotref.setT(t), i / 24); await settle(p, 200); await set(300); const now = (await cam2Now(p)).e.f; t = await toastText(p); ok(t.startsWith(Math.round(now) + ' mm here'), Math.round(now) + ' mm at the playhead: ' + t); ok(Math.abs(now - 300) < 0.5 || /as far as the lens can/.test(t), t); noErrors(p);
+  p = await cam2Open(open, { keys: way(-10) }, 'lens'); await set(10); l = await lenses(p); ok(Math.min(...l) >= 7.999, 'and never under 8 mm: ' + Math.min(...l)); noErrors(p);
+});
+/* end of UX review round 2: Still */
