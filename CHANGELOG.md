@@ -2,7 +2,7 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased
+## 1.21.0 (2026-12-29)
 
 ### Technical audit of 1.19.0: every confirmed problem corrected (2026-12-28)
 The list with all numbers is in `docs/audits/2026-12-27-technical-audit.md`. Four review rounds followed.

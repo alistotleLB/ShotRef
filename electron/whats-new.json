@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.21.0",
+    "items": [
+      "Your work is safer: ShotRef asks before anything replaces changes you haven't saved.",
+      "Recent projects you can rely on: every file keeps its own card, and the list opens faster.",
+      "Better exports: videos wait for your photos and models, and Cancel works at any moment.",
+      "Faster big scenes: shots with many vehicles or detailed models respond much quicker.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.20.0",
     "items": [
       "The whole shot at a glance: Stops shows every stop, its seconds and its waits together.",
