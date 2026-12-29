@@ -245,19 +245,20 @@ const RAW = /^(?:script|style|title|textarea|noscript|iframe|xmp|noembed|noframe
 const small = s => s.replace(/[A-Z]/g, c => c.toLowerCase());
 const plain = s => s.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (m, x, d) => { const n = x ? parseInt(x, 16) : +d; return n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd'; });
 function pageTags(html) {
-  const tags = [], cut = () => ({ tags, whole: false }); let deep = 0; /* templates open around this place (one can hold another) */
+  const tags = [], cut = () => ({ tags, whole: false }); let deep = 0, art = 0; /* templates open around this place (one can hold another); drawings and formulas (svg, math) */
   const name = /<(\/?[a-z][^ \t\n\f\r\/>]*)/iy, attr = /[ \t\n\f\r\/]*(?:(>)|([^ \t\n\f\r\/>][^ \t\n\f\r\/>=]*)(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|(["'])|([^ \t\n\f\r>]*)))?)/y; /* 5: a quote that never ends */
   for (let i = 0; (i = html.indexOf('<', i)) >= 0;) {
     if (html.startsWith('<!--', i)) { const e = /--!?>/g; e.lastIndex = i + 2; const m = e.exec(html); if (!m || (m[0] === '--!>' && m.index < i + 4)) return cut(); i = e.lastIndex; continue; }
     name.lastIndex = i; const m = name.exec(html);
     if (!m) { if (/^<(?:[!?]|\/[^>])/.test(html.slice(i, i + 3))) { if (html.startsWith('<![CDATA[', i) || (i = html.indexOf('>', i)) < 0) return cut(); } i++; continue; } /* <!doctype>, or a comment up to its > */
-    const n = small(m[1]), at = {}; let a; attr.lastIndex = name.lastIndex;
-    while ((a = attr.exec(html)) && !a[1]) { if (a[5]) return cut(); const k = small(a[2]); if (!(k in at)) at[k] = plain(a[3] ?? a[4] ?? a[6] ?? ''); }
+    const n = small(m[1]), at = {}; let a, bare = ''; attr.lastIndex = name.lastIndex;
+    while ((a = attr.exec(html)) && !a[1]) { if (a[5]) return cut(); bare = a[6] || ''; const k = small(a[2]); if (!(k in at)) at[k] = plain(a[3] ?? a[4] ?? a[6] ?? ''); }
     if (!a || n === 'plaintext') return cut();
-    i = attr.lastIndex;
+    i = attr.lastIndex; const shut = html[i - 2] === '/';
+    if (/^(?:svg|math)$/.test(n)) { if (!shut || bare.endsWith('/')) art++; } else if (/^\/(?:svg|math)$/.test(n)) art = Math.max(0, art - 1);
     if (n === 'template') deep++; else if (n === '/template') deep = Math.max(0, deep - 1); else if (!deep) tags.push([n, at]);
     if (!RAW.test(n)) continue;
-    const e = new RegExp('</' + n + '[ \\t\\n\\f\\r/>]', 'gi'); e.lastIndex = i; const end = e.exec(html); if (!end) return cut();
+    const e = new RegExp('</' + n + '[ \\t\\n\\f\\r/>]', 'gi'); e.lastIndex = i; const end = e.exec(html); if (!end || (art && (shut || html.slice(i, end.index).includes('<')))) return cut(); /* (in a drawing these can end at once, and hold tags) */
     if (n === 'script') { const t = html.slice(i, end.index), c = t.indexOf('<!--'); if (c >= 0 && /<script[ \t\n\f\r\/>]/i.test(t.slice(c))) return cut(); } /* (a browser may read on past this </script>) */
     i = end.index;
   }
@@ -268,10 +269,10 @@ function pageTags(html) {
    anything odd, as then the person is asked) */
 const NO_AI = /(?:^|[^a-z0-9])no-?(?:image-?)?ai(?![a-z0-9])/i;
 function pageSays(html, id) {
-  const { tags: all, whole } = pageTags(html), words = v => String(v || '').trim().split(/\s+/), rows = all.map(([, a]) => words(a.class)).filter(c => c.includes('model-meta-row')), names = all.filter(([n]) => n === 'meta').map(([, a]) => String(a.name || '').trim().toLowerCase());
+  const { tags: all, whole } = pageTags(html), words = v => String(v || '').trim().split(/\s+/), rows = all.filter(([n]) => n[0] !== '/').map(([, a]) => words(a.class)).filter(c => c.includes('model-meta-row')), names = all.filter(([n]) => n === 'meta').map(([, a]) => String(a.name || '').trim().toLowerCase());
   if (all.some(([n, a]) => n === 'meta' && String(a.name).trim().toLowerCase() === 'robots' && NO_AI.test(a.content)) || rows.some(c => c.some(w => NO_AI.test(w)))) return 'no';
   const own = all.filter(([n, a]) => n === 'link' && words(a.rel).some(w => w.toLowerCase() === 'canonical')).map(([, a]) => a.href), at = new RegExp('^https://sketchfab\\.com/3d-models/(?:[\\w%.~-]+-)?' + id + '$');
-  const odd = names.some(n => n === 'robots' || n.includes('&')) || rows.some(c => c.some(w => w.includes('&'))); /* (&: a letter written by its name, which isn't looked up here) */
+  const odd = names.some(n => n === 'robots' || n.includes('&')) || all.some(([n, a]) => n === 'link' && String(a.rel || '').includes('&')) || rows.some(c => c.some(w => w.includes('&'))); /* (&: a letter written by its name, which isn't looked up here) */
   return whole && !odd && all.some(([n]) => n === '/html') && own.length && own.every(u => at.test(u)) && rows.length && !NO_AI.test(plain(html)) ? 'yes' : null;
 }
 /* the page is read at most once a press, sent no sign-in, and its answer kept for this session. Sketchfab may answer with a check that it
