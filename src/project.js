@@ -371,6 +371,8 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (lockedNow.length) return many(lockedNow, lockedNow.every(o => o.locked) ? 'lock' : 'unlock');
   const grouped = B.filter(o => (o.grp || null) !== (inA.get(o.id).grp || null));
   if (grouped.length) return grouped.every(o => !o.grp) ? 'ungroup ' + (grouped.length === 1 ? (grouped[0].name || 'item') : grouped.length + ' items') : many(grouped, 'group');
+  /* the shot's length: what is in the shot may have been stretched along, and is not what was done (UX review 1.21, finding 40) */
+  if (a.settings && b.settings && a.settings.duration !== b.settings.duration && a.shotId === b.shotId && (a.shots || []).length === (b.shots || []).length && B.every(o => { const q = inA.get(o.id); return o.name === q.name && same(o.base, q.base) && same(o.opts, q.opts); })) return 'shot length';
   /* sitting down or standing up also moves them: name it as what it is */
   const seatOf = o => (o.opts && o.opts.seated) || null;
   const seatChanged = B.filter(o => seatOf(o) !== seatOf(inA.get(o.id)));

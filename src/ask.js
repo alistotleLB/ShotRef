@@ -234,7 +234,11 @@ const setsNode = ctx => node('sets', 'Templates…', { tok: ctx.items.length ? '
   const n = short || name; return node('set:' + k, n, { icon: 'sets', pic: k, tok: n, words: name, done: () => ({ say: (ctx.items.length ? 'Replace this scene with ' : 'Start with ') + name, steps: [{ op: 'set', kind: k }] }) });
 }) });
 function sceneNode(ctx) {
-  const len = s => node('s:' + s, 'seconds', { big: secs(s), tok: secs(s) + ' seconds', done: () => ({ say: 'The shot is ' + secs(s) + ' seconds long', steps: [{ op: 'length', s }] }) });
+  /* with something moving in the shot: does it keep its time (what happens when nothing more is picked) or does it stretch along? */
+  const lenDone = (s, fit) => () => ({ say: 'The shot is ' + secs(s) + ' seconds long', steps: [{ op: 'length', s, ...(fit ? { fit } : {}) }] }), more = s => s > ctx.end;
+  const len = s => node('s:' + s, 'seconds', { big: secs(s), tok: secs(s) + ' seconds', done: lenDone(s), ...(ctx.times ? { lead: 'And what is in it?', kids: () => [
+    node('keep', more(s) ? 'Add time at the end' : 'Cut the end off', { icon: 'length', tok: more(s) ? 'with time added at the end' : 'with the end cut off', words: 'keep timing', done: lenDone(s) }),
+    node('fit', (more(s) ? 'Stretch ' : 'Squeeze ') + (ctx.shots > 1 ? 'the camera move' : 'everything'), { icon: 'length', tok: (more(s) ? 'stretching ' : 'squeezing ') + (ctx.shots > 1 ? 'the camera move' : 'everything'), words: 'fit slower faster', done: lenDone(s, true) })] } : {}) });
   const app = (cmd, label, words, typed) => node(cmd, label, { words, typed, now: true, done: () => ({ say: label, steps: [{ op: 'app', cmd }] }) });
   return node('scene', 'Shot settings…', { tok: 'The shot', words: 'scene video project light length more', lead: 'What do you want to change?', kids: () => [
     node('light', 'Light…', { tok: 'is lit like', words: 'sky sun weather time look mood', quiet: true, lead: 'Like what?', kids: () => LIGHT.map(([k, label, words]) => node(k, label, { icon: k === 'day' ? 'light' : null, tok: label.toLowerCase(), short: k === 'day' ? label : label + ' light', words, done: () => ({ say: 'Light: ' + label.toLowerCase(), steps: [{ op: 'env', env: k }] }) })) }),

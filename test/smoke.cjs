@@ -706,7 +706,8 @@ const trackInfo = (p, which) => p.evaluate(w => {
   const keys = w === 'camera' ? S.state.camera.keys : S.state.objects.find(o => o.name === 'Keyed').keys;
   return { n: keys.length, frames: new Set(keys.map(k => Math.round(k.t * fps))).size, last: Math.max(...keys.map(k => Math.round(k.t * fps))), end: Math.round(S.state.settings.duration * fps) - 1 };
 }, which);
-const setDur = async (p, v) => { await p.fill('#inDur', String(v)); await p.press('#inDur', 'Enter'); await p.waitForTimeout(200); };
+/* the shot's length; way: the answer to "what happens to what is in it" where something moves ('fit' stretches it along, 'keep' leaves its times) */
+const setDur = async (p, v, way = 'fit') => { await p.fill('#inDur', String(v)); await p.press('#inDur', 'Enter'); if (await p.isVisible('#way')) { await p.check('#way input[value=' + way + ']'); await p.click('#way [data-way=ok]'); } await p.waitForTimeout(200); };
 
 check('shrinking the shot keeps keys apart', async ({ open }) => {
   const p = await open();
@@ -4242,13 +4243,12 @@ check('every shot renders one video per shot, named after the shot, with each sh
 
 /* ---- batch G fix round 1 ---- */
 const keyedBox = p => p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); S.setKey(o.keys, 0, { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 4, { p: [4, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); return o.id; });
-check('shot length: with one shot the whole animation still stretches', async ({ open }) => {
+check('shot length: with one shot Stretch everything stretches the whole animation', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const id = await keyedBox(p);
-  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter'); await settle(p, 200);
+  await setDur(p, 10); await settle(p, 200);
   const o = await objOf(p, id);
   ok(Math.abs(o.keys[1].t - 8) < 0.1, 'object key at ' + o.keys[1].t + ', expected about 8');
-  ok(await p.evaluate(() => !document.querySelector('#lenNote')), 'the note shows with one shot');
 });
 check('shot length: with two shots only this shot camera is re-timed; the action stays the same', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -4256,14 +4256,35 @@ check('shot length: with two shots only this shot camera is re-timed; the action
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
   await p.click('#shotBar .shotchip.add'); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.changed(true, true); });
-  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter'); await settle(p, 200);
+  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter');
+  ok(/Stretch the camera move\s*The action is shared with your other shots, so it keeps its timing\./.test(await p.textContent('#way')), 'the question: ' + await p.textContent('#way'));
+  await p.check('#way input[value=fit]'); await p.click('#way [data-way=ok]'); await settle(p, 200);
   let s = await stateOf(p);
   ok(s.settings.duration === 10 && Math.max(...s.camera.keys.map(k => k.t)) > 8, 'shot 2 camera should stretch to about 10 s: ' + JSON.stringify(s.camera.keys.map(k => k.t)));
   const o = await objOf(p, id);
   ok(o.keys[1].t === 4, 'the shared action was re-timed: ' + o.keys[1].t);
   ok(s.shots[0].duration === 5 && Math.max(...s.shots[0].camera.keys.map(k => k.t)) <= 5, 'shot 1 changed: ' + s.shots[0].duration);
-  ok(/Changes this shot's camera move only. The action stays the same in every shot./.test(await p.evaluate(() => (document.querySelector('#lenNote') || {}).textContent || '')), 'no note under the length control');
   noErrors(p);
+});
+const lenAt = p => p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.acts); return { d: S.state.settings.duration, t: JSON.stringify([w.acts.map(a => a.t), w.keys.map(k => k.t), S.state.camera.keys.map(k => k.t)]), undo: document.querySelector('#bUndo').dataset.tip }; });
+check('UX2 shot length: Add time at the end comes first and keeps every time, Cancel and Escape change nothing, a shorter shot can lose its end and get it back, and Undo names it', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('t-sit')); await settle(p, 500); const a = await lenAt(p); ok(a.d === 8, 'the template: ' + a.d);
+  await p.click('#lenSet [data-len="10"]'); ok(await p.isChecked('#way input[value=keep]') && /Make this shot 10 s.*Add time at the end.*Stretch everything/s.test(await p.textContent('#way')), 'the question: ' + await p.textContent('#way'));
+  ok((await lenAt(p)).d === 8, 'changed before the answer'); await p.keyboard.press('Escape'); ok(!(await p.isVisible('#way')) && (await lenAt(p)).d === 8, 'Escape'); await p.click('#lenSet [data-len="10"]'); await p.click('#way [data-way=cancel]'); ok((await lenAt(p)).d === 8 && await p.inputValue('#inDur') === '8', 'Cancel');
+  await p.click('#lenSet [data-len="10"]'); await p.click('#way [data-way=ok]'); await settle(p, 200); const b = await lenAt(p); ok(b.d === 10 && b.t === a.t, 'times moved: ' + a.t + ' ' + b.t); ok(/^Undo: shot length, back to 8 s/.test(b.undo), 'undo says ' + b.undo);
+  await setDur(p, 3, 'keep'); const c = await lenAt(p); ok(c.d === 3 && c.t === a.t, 'cut: ' + c.t); await setDur(p, 10, 'keep'); ok((await lenAt(p)).t === a.t, 'the end is back');
+  await setDur(p, 5, 'fit'); const e = await lenAt(p); ok(e.t !== a.t && /^Undo: shot length/.test(e.undo), 'squeezed, and Undo says ' + e.undo); await p.evaluate(() => window.__shotref.undo()); ok((await lenAt(p)).t === a.t, 'one undo step'); noErrors(p);
+});
+check('UX2 shot length: a camera path with speeds keeps its times too, longer and shorter, saved and opened; the same question with several shots; an empty stage is not asked', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.click('#lenSet [data-len="8"]'); ok(!(await p.isVisible('#way')) && await p.evaluate(() => window.__shotref.state.settings.duration) === 8, 'asked on an empty stage');
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.applyMove('dollyIn'); S.state.camera.keys.forEach(k => { k.sp = 1; }); S.changed(true, true); }); await settle(p, 300);
+  const times = () => p.evaluate(() => window.__shotref.state.camera.keys.map(k => k.t).join()), a = await times(), d = await p.evaluate(() => window.__shotref.state.settings.duration);
+  await setDur(p, d + 4, 'keep'); ok(await times() === a, 'longer: ' + a + ' / ' + await times()); await setDur(p, 2, 'keep'); ok(await times() === a, 'shorter: ' + await times()); await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunAz = (S.state.settings.sunAz || 0) + 5; S.changed(true, true); }); ok(await times() === a, 'the next edit squeezed it: ' + await times());
+  await setDur(p, d, 'keep'); await p.click('#shotBar .shotchip.add'); await settle(p, 150); await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); }); await p.click('#lenSet [data-len="10"]'); ok(await p.isChecked('#way input[value=keep]') && /Add time at the end/.test(await p.textContent('#way')), 'with two shots: ' + await p.textContent('#way')); noErrors(p);
+});
+check('UX2 ask box: a new length keeps every time unless Stretch everything is picked', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-sit'); S.setView('editor'); }); await settle(p, 500); const a = await lenAt(p);
+  await askSearch(p, '15 seconds'); await settle(p, 300); const l = await askLabels(p); ok(l.join() === 'Add time at the end,Stretch everything', 'the choices: ' + l); await askDoIt(p); const b = await lenAt(p); ok(b.d === 15 && b.t === a.t, 'times moved: ' + b.t); noErrors(p);
 });
 check('contact sheet and frame pack lock the page while they build, and unlock afterwards (also on failure)', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -22678,12 +22699,12 @@ check('times: after somebody sits down in a car the next thing waits until they 
   await askPick(p, 'Walk\u2026', 'Towards the camera'); await p.click('[data-role=ask-longer]'); await settle(p, 700); await askDoIt(p); const two = await askOf(p, 'm'); ok(two.length === 2 && two[0][1] <= two[1][0] + 0.05 && /left/.test(two[0][2]) && /camera/.test(two[1][2]) && Math.abs(two[0][1] - 5) < 0.1, 'a longer shot: the second walk comes after the first, which keeps its time: ' + JSON.stringify(two)); noErrors(p);
 });
 
-check('ask box: a new length fits what is in the shot into it, as the timeline\'s Length field does, and the preview reads with the new times', async ({ open }) => {
+check('ask box: Squeeze everything fits what is in the shot into the new length, as the timeline\'s Length field does, and the preview reads with the new times', async ({ open }) => {
   const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-sit'); S.setPref('rightTab', 'words'); S.setView('editor'); }); await settle(p, 600);
   const at = () => p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.acts); return [S.state.settings.duration, w.acts[0].t, w.keys[w.keys.length - 1].t, ...S.state.camera.keys.map(k => k.t)]; }), a = await at();
-  await askSearch(p, '3 seconds'); await settle(p, 600); const pre = await askWords(p); ok(pre.some(l => /1\.6 to 3 s Woman 1 sits on Sofa 1$/.test(l)) && !pre.some(l => /^gone/.test(l)) && JSON.stringify(await at()) === JSON.stringify(a), 'the preview has the new times and changes nothing: ' + JSON.stringify(pre));
+  await askSearch(p, '3 seconds'); await askPick(p, 'Squeeze everything'); await settle(p, 600); const pre = await askWords(p); ok(pre.some(l => /1\.6 to 3 s Woman 1 sits on Sofa 1$/.test(l)) && !pre.some(l => /^gone/.test(l)) && JSON.stringify(await at()) === JSON.stringify(a), 'the preview has the new times and changes nothing: ' + JSON.stringify(pre));
   await askDoIt(p); const b = await at(), w = await askWords(p); ok(b[0] === 3 && Math.abs(b[1] - 1.5833) < 0.01 && b[1] < 2.96, 'she sits inside the shot: ' + b); ok(w.every(l => { const m = /^([\d.]+) to ([\d.]+) s/.exec(l); return m && +m[1] < +m[2]; }), 'no line runs backwards: ' + JSON.stringify(w));
-  await p.evaluate(() => window.__shotref.undo()); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(a), 'one undo step'); await p.fill('#inDur', '3'); await p.press('#inDur', 'Enter'); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(b), 'the same as the timeline\'s Length: ' + JSON.stringify([b, await at()])); noErrors(p);
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(a), 'one undo step'); await setDur(p, 3); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(b), 'the same as the timeline\'s Length: ' + JSON.stringify([b, await at()])); noErrors(p);
 });
 check('talk to: each conversation keeps who they look at: a second one leaves the first alone, removing it gives the first eyeline back, an older file plays as before', async ({ open }) => {
   const p = await open(); await settle(p, 300); const per = (id, name, x) => ({ id, type: 'person', name, color: '#3d6fd8', base: { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true });

@@ -452,6 +452,13 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #toast .tact.main:hover{background:var(--acc2);color:#17181b}
 #ctxMenu{position:fixed;display:none;z-index:70;min-width:220px;background:#1f2125;border:1px solid var(--line2);border-radius:9px;padding:5px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
 #ctxMenu:focus{outline:none}
+/* a small question beside a button (askHow): two or three ways, one of them picked */
+#way{position:fixed;z-index:70;width:290px;background:#1f2125;border:1px solid var(--line2);border-radius:9px;padding:12px 14px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
+#way b{display:block;font-weight:600;margin-bottom:8px}
+#way label{display:flex;gap:9px;align-items:flex-start;padding:5px 0;cursor:pointer}
+#way input{accent-color:var(--acc);margin:2px 0 0;flex:none}
+#way small{display:block;font-size:12px;color:var(--mute);line-height:1.35}
+#way .wayfoot{display:flex;justify-content:flex-end;gap:6px;margin-top:10px}
 /* tour: dimmed screen, viewfinder corners and a bubble (src/tour.js). Layers: #movePeek 45, .modal 50, #tour 55, #toast 60, #ctxMenu 70 */
 #tour{position:fixed;inset:0;z-index:55;pointer-events:none}
 .tour-hit{position:fixed;pointer-events:auto}
@@ -1348,7 +1355,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       </div>
       <div class="spacer"></div>
       <div class="tlc">
-      <div id="lenSet" class="lenset" title="Shot length. Common AI video lengths; the animation stretches to fit.">
+      <div id="lenSet" class="lenset" title="Shot length. These are common lengths for AI video.">
         <span>Length</span><button data-len="5">5 s</button><button data-len="8">8 s</button><button data-len="10">10 s</button>
         <input id="inDur" type="number" min="1" max="120" step="0.5" title="Custom length (seconds)">
       </div>

@@ -4489,6 +4489,7 @@ const keepTimes = c => { lineSeen.set(c, lineSigOf(c)); };
    that stood a frame over while the end stays where it is: only an edit that moves the end squeezes it, puts it past the end, or gives an older move its speeds */
 const holdTimes = c => { if (CP.isPaced(c.keys)) keepTimes(c); }, runsOn = (keys, end = lastT(), fps = state.settings.fps) => !!(keys && keys.length) && keys[keys.length - 1].t > end + 1 / fps + 1e-6;
 function ranOn(c, end) {
+  if (c === cutCam) return true;
   if (hi < 0 || !hist[hi]) return false; const st = JSON.parse(hist[hi]), { fps, duration } = st.settings, z = c.keys[c.keys.length - 1].t, l = (st.shots || []).filter(s => s.id !== st.shotId && s.camera); l.push({ id: st.shots ? st.shotId : state.shotId, camera: st.camera, duration });
   const on = s => { const e = (shotFrames(s.duration || duration, fps) - 1) / fps, k = s.camera.keys; return runsOn(k, e, fps) || (Math.abs(e - end) < 1e-6 && !!(k && k.length) && CP.isPaced(k) && k[k.length - 1].t > e + 1e-6); }, own = l.find(s => s.id === state.shotId); return own ? on(own) : l.some(s => on(s) && Math.abs(s.camera.keys[s.camera.keys.length - 1].t - z) < 1e-6);
 }
@@ -8201,7 +8202,7 @@ function undoTitles() {
   const a = hist[hi - 1], b = hist[hi], c = hist[hi + 1];
   if (ttKey && ttKey[0] === a && ttKey[1] === b && ttKey[2] === c) return;
   ttKey = [a, b, c];
-  const lab = (w, x, y) => { const d = describeChange(x, y); return w + (d ? ': ' + d : ''); };
+  const lab = (w, x, y) => { const d = describeChange(x, y); return w + (d ? ': ' + d : '') + (d === 'shot length' ? (w === 'Undo' ? ', back to ' + secs(JSON.parse(x).settings.duration) : ', to ' + secs(JSON.parse(y).settings.duration)) + ' s' : ''); };
   $('#bUndo').title = hi > 0 ? lab('Undo', a, b) + ' (Ctrl+Z)' : 'Nothing to undo';
   $('#bRedo').title = hi < hist.length - 1 ? lab('Redo', b, c) + ' (Ctrl+Y)' : 'Nothing to redo';
 }
@@ -8211,8 +8212,9 @@ function undoTitles() {
 /* One menu element (#ctxMenu) serves dropdown buttons and the right-click menu.
    items: { head } | { label, fn, id?, key?, check?, danger?, disabled? } | '-' */
 let menuBtn = null, menuClosedAt = 0;
-const menuOpen = () => $('#ctxMenu').style.display === 'block';
+const menuOpen = () => $('#ctxMenu').style.display === 'block' || !!wayAsk;
 function hideMenu(refocus) {
+  if (wayAsk) { wayClose(refocus); return; }
   const m = $('#ctxMenu'); if (m.style.display !== 'block') return;
   menuClosedAt = performance.now(); m.style.display = 'none'; m.innerHTML = '';
   if (refocus) { try { (menuBtn || $('#c')).focus(); } catch (e) { } menuBtn = null; }
@@ -8233,6 +8235,26 @@ function showMenu(x, y, items, opener = null) {
   m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 6)) + 'px'; m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 6)) + 'px';
   m.focus();
   return true;
+}
+/* ---- a small question beside the button that was pressed (#way): one title, two or three ways to do it, the first (or `on`) picked, Cancel and one button
+   that does it. Nothing changes before that button. It counts as a menu (menuOpen, hideMenu): Escape, a click elsewhere, another window or a resize ends it.
+   opts: [{ key, label, note? }]; cb(key). at: the button, or anything with a rectangle ---- */
+let wayAsk = null;
+function wayClose(refocus) {
+  const a = wayAsk; if (!a) return; wayAsk = null; a.el.remove(); if (a.off) a.off();
+  if (refocus) { try { (a.at && a.at.isConnected && a.at.focus ? a.at : $('#c')).focus(); } catch (e) { } }
+}
+function askHow(at, { title, opts, ok = 'OK', on = opts[0].key, off = null }, cb) {
+  hideMenu(); tipHide();
+  const el = h('form', { id: 'way', role: 'dialog', 'aria-label': title }, h('b', null, title),
+    h('div', { role: 'radiogroup', 'aria-label': title }, ...opts.map(o => h('label', null, h('input', { type: 'radio', name: 'way', value: o.key, checked: o.key === on }), h('span', null, o.label, o.note ? h('small', null, o.note) : null)))),
+    h('div', { class: 'wayfoot' }, h('button', { type: 'button', class: 'quiet', 'data-way': 'cancel', onclick: () => wayClose(true) }, 'Cancel'), h('button', { type: 'submit', class: 'primary', 'data-way': 'ok' }, ok)));
+  el.addEventListener('submit', e => { e.preventDefault(); const x = el.querySelector('input:checked'); if (wayAsk) wayAsk.off = null; wayClose(true); if (x) cb(x.value); });
+  el.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); wayClose(true); } else if (e.key === 'Enter' && e.target.type === 'radio') { e.preventDefault(); el.requestSubmit(); } });
+  document.body.append(el); wayAsk = { el, at, off };
+  const r = at.getBoundingClientRect(), w = el.offsetWidth, hh = el.offsetHeight, below = r.bottom + 8 + hh <= innerHeight - 6;
+  el.style.left = clamp(r.left + r.width / 2 - w / 2, 6, Math.max(6, innerWidth - w - 6)) + 'px'; el.style.top = (below ? r.bottom + 8 : Math.max(6, r.top - 8 - hh)) + 'px';
+  el.querySelector('input:checked').focus();
 }
 /* a button that opens a dropdown below itself; clicking it again closes the menu */
 function menuButton(btn, itemsFn, up = false) { /* up: near the bottom of the window, so it opens above the button */
@@ -8398,7 +8420,7 @@ function wireMenu() {
     i = k === 'Home' ? 0 : k === 'End' ? bs.length - 1 : k === 'ArrowDown' ? (i + 1) % bs.length : (i <= 0 ? bs.length - 1 : i - 1);
     bs[i].focus();
   });
-  document.addEventListener('pointerdown', e => { if (menuOpen() && !(e.target.closest && e.target.closest('#ctxMenu'))) hideMenu(); }, true);
+  document.addEventListener('pointerdown', e => { if (menuOpen() && !(e.target.closest && e.target.closest('#ctxMenu, #way'))) hideMenu(); }, true);
   window.addEventListener('blur', () => hideMenu());
   window.addEventListener('resize', () => hideMenu());
   window.addEventListener('wheel', () => hideMenu(), { passive: true, capture: true });
@@ -9654,9 +9676,29 @@ function retimeShot(v) {
 }
 /* the project's frame rate (Export, Change): every key in every shot moves to the nearest whole frame */
 function setFps(n) { if (exporting || !(n > 0)) return; clearKeySel(); refps(n); setTime(clamp(snapT(T), 0, lastT())); changed(true, true); }
-function setDuration(v) {
+/* the shot's new length with everything in it keeping its time (the Length question's first answer, the box's, askLonger). A shorter shot ends sooner:
+   what comes after stays in the project, unseen, and a longer shot shows it again (as in retimeShot). cutCam: the camera whose move is cut like that by
+   the change being made, so it is not squeezed into the shot (settleCam) */
+let cutCam = null;
+function setLengthOnly(v) { const c = state.camera; state.settings.duration = v; holdTimes(c); if (runsOn(c.keys)) cutCam = c; }
+/* is there anything a new length could stretch: keys or poses with a time in this shot */
+const hasTimes = () => [state.camera, ...state.objects].some(x => [...(x.keys || []), ...(x.acts || [])].some(k => k.t > 0));
+/* the Length buttons and field: with something moving in the shot the person says what happens to it (UX review 1.21, finding 2) */
+function askDuration(v, at) {
+  if (exporting) return; v = clamp(v, 1, 120); const old = state.settings.duration;
+  if (v === old) { syncTopUI(); return; }
+  if (!hasTimes()) { setDuration(v); return; }
+  const more = v > old, several = !!(state.shots && state.shots.length > 1), doc = state.meta && state.meta.id, shot = state.shotId, rev = editRev; syncTopUI();
+  askHow(at, { title: 'Make this shot ' + secs(v) + ' s', ok: 'Change length', opts: [
+    more ? { key: 'keep', label: 'Add time at the end', note: 'Everything keeps its timing.' } : { key: 'keep', label: 'Cut the end off', note: 'What comes before keeps its timing.' },
+    several ? { key: 'fit', label: (more ? 'Stretch' : 'Squeeze') + ' the camera move', note: 'The action is shared with your other shots, so it keeps its timing.' }
+      : { key: 'fit', label: (more ? 'Stretch' : 'Squeeze') + ' everything', note: 'The action and the camera get ' + (more ? 'slower.' : 'faster.') }] },
+  way => { if (editRev !== rev || state.shotId !== shot || (state.meta && state.meta.id) !== doc) return; setDuration(v, way === 'keep'); });
+}
+function setDuration(v, keep = false) {
   if (exporting) return;
   v = clamp(v, 1, 120);
+  if (keep) { clearKeySel(); setLengthOnly(v); try { if (T > lastT()) setTime(lastT()); changed(true, true); } finally { cutCam = null; } syncTopUI(); return; }
   clearKeySel(); const k = retimeShot(v);
   if (Math.abs(k - 1) > 1e-6) setTime(clamp(snapT(T * k), 0, lastT()));
   changed(true, true); syncTopUI();
@@ -11065,7 +11107,7 @@ function renderShotBar() {
   }
   bar.append(h('button', { class: 'shotchip add', onclick: () => newShot(false), title: 'A new camera setup on the same scene and action, starting from the current framing' }, '+ New shot'));
   const side = $('#shotSide'); side.innerHTML = '';
-  side.append(...[list.length > 1 ? h('span', { id: 'lenNote', class: 'note', style: 'margin:0;align-self:center' }, "Changes this shot's camera move only. The action stays the same in every shot.") : null, list.length > 1 ? h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet') : null].filter(Boolean));
+  side.append(...[list.length > 1 ? h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet') : null].filter(Boolean));
 }
 
 /* ============================== the prompt for the AI model ============================== */
@@ -15970,7 +16012,7 @@ function askCtx() {
   const size = once(id => { const v = views.get(id), o = getObj(id); if (!v) return null; if (AI_ON_A_POLE.has(o.type)) { const F = aiFootprint(o), p = shownObj(o, 0).p, c = Math.abs(Math.cos(F.yaw * D2R)), s = Math.abs(Math.sin(F.yaw * D2R)), x = F.hw * c + F.hd * s, z = F.hw * s + F.hd * c, X = F.c[0] - p[0], Z = F.c[1] - p[2]; return [X - x, X + x, Z - z, Z + z]; } /* (a tree by its foot, as the walk measures it) */ const b = new THREE.Box3().setFromObject(v.group), g = v.group.getWorldPosition(new THREE.Vector3()); return b.isEmpty() ? null : [b.min.x - g.x, b.max.x - g.x, b.min.z - g.z, b.max.z - g.z]; });
   const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o) || animalKind(o), animal: animalKind(o) ? { walk: beastPace(o, 'walk'), run: beastPace(o, 'run'), gallops: animalKind(o) === 'horse', sits: o.opts.pose === 'sit' } : null, seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0, inside: o.type === 'person' ? askInside(o) : null,
     seated: o.type === 'person' && !!o.opts.seated, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
-  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
+  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), times: hasTimes(), shots: state.shots ? state.shots.length : 1, sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
     dist: once((a, b, t, which) => { const A = getObj(a), B = getObj(b); if (!A || !B) return 99; const s = A.type === 'person' && seatsOf(B).length ? (which && seatOn(B, A, t, which)) || askSeats(A, t, B)[0] : null; if (s) return s.d; const p = shownObj(A, t).p, q = shownObj(B, t).p, z = B.type === 'person' ? null : size(B.id); if (!z) return Math.hypot(p[0] - q[0], p[2] - q[2]);
       return 0.6 + Math.hypot(Math.max(0, z[0] + q[0] - p[0], p[0] - z[1] - q[0]), Math.max(0, z[2] + q[2] - p[2], p[2] - z[3] - q[2])); }), /* to its outline, plus the 0.6 m they stop short of it */
     gets: once((id, seat, t, which) => { const o = getObj(id), x = getObj(seat), s = o && x && carriesRiders(x) && seatOn(x, o, t, which); return s && s.by ? s.by[2] : 0; }), /* seconds it takes to get into that vehicle */ rises: once((id, t) => { const o = getObj(id); return o && o.type === 'person' ? askRise(o, t) : 0; }),
@@ -16133,7 +16175,7 @@ function askStep(s) {
     case 'weather': return askCall('set_scene', { weather: s.fall, ...(s.fall === 'dry' ? {} : { weather_strength: s.amount }) });
     case 'wind': return askCall('set_scene', { wind: s.wind });
     case 'set': { const b = starterBuilt(s.kind); if (viewHold) { for (const v of views.values()) scene.remove(v.group); views.clear(); } /* figures of its own: a template of this very project has the same ids, and the real ones must not change (askTrial puts them back) */ for (const [id, a] of Object.entries(b.assets)) if (!assets[id]) { assets[id] = a; picAssetRev++; } for (const k of Object.keys(state)) delete state[k]; Object.assign(state, b.state); editRev++; return; } /* the preview only: askRun opens it as a new scene (startFrom) */
-    case 'length': { const v = r4(clamp(s.s, 1, 120)); if (isFinite(v)) ask.scaled = retimeShot(v); return askCall('set_scene', { duration: s.s }); } /* what is in the shot is fitted to the new length, as the timeline's Length field does (setDuration) */
+    case 'length': { const v = r4(clamp(s.s, 1, 120)); if (isFinite(v) && s.fit) ask.scaled = retimeShot(v); else if (isFinite(v)) setLengthOnly(v); return askCall('set_scene', { duration: s.s }); } /* fit: what is in the shot is stretched to the new length; else it keeps its time (the Length question's two answers) */
   }
   throw new Error('Not something the box can do.');
 }
@@ -16435,7 +16477,7 @@ function askBoarding(o) {
 function askLonger(n) {
   const busy = askBusy() || (exporting || rec ? 'Wait for the export or the recording to finish.' : null); if (busy) { toast(busy, null, 'bad'); return false; }
   n = clamp(Math.round(n), 1, 120); if (!(n > state.settings.duration)) return false;
-  askGhostClear(); clearKeySel(); const on = runsOn(state.camera.keys); state.settings.duration = n; if (on) holdTimes(state.camera); changed(true, true); syncTopUI(); toast('The shot is now ' + n + ' s long', 4000, 'ok', undoAct()); return true;
+  askGhostClear(); clearKeySel(); setDuration(n, true); toast('The shot is now ' + n + ' s long', 4000, 'ok', undoAct()); return true;
 }
 /* do it: true when done (one undo step, with Undo in the message) */
 function askRun(m) {
@@ -17254,7 +17296,7 @@ function wire() {
   /* a long name ends in "…" (CSS) and shows in full on hover; one that fits keeps the "Rename" tip */
   pn.addEventListener('mouseenter', () => { pn.title = document.activeElement !== pn && pn.scrollWidth > pn.clientWidth + 1 ? pn.value : 'Rename'; });
   pn.addEventListener('change', () => renameProject(pn.value.trim().slice(0, 80)));
-  $$('#lenSet [data-len]').forEach(b => b.onclick = () => setDuration(+b.dataset.len));
+  $$('#lenSet [data-len]').forEach(b => b.onclick = () => askDuration(+b.dataset.len, b));
   $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = () => rec ? stopRecord() : startRecord();
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
@@ -17311,9 +17353,9 @@ function wire() {
     if (!isFinite(v)) { syncTopUI(); toast('Type the shot length in seconds, for example 5.', null, 'bad'); return; }
     if (v < 1) toast('1 s is the minimum shot length, so it was set to 1 s.', 3500);
     else if (v > 120) toast('120 s is the maximum shot length, so it was set to 120 s.', 3500);
-    setDuration(v);
+    askDuration(v, e.target);
   };
-  for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') e.target.blur(); });
+  for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); /* (else the same press answers the question it opens) */ e.target.blur(); } });
   // files
   $('#recFile').onclick = () => { closeModal($('#mRecent')); openDialog(); };
   $('#recNew').onclick = () => { closeModal($('#mRecent')); openStarters(); };
