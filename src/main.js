@@ -1115,7 +1115,7 @@ function tidyStillCams() {
   const keep = Object.entries(l).filter(([k]) => cams.has(k) && cams.get(k).keys.length); if (keep.length === Object.keys(l).length) return;
   if (keep.length) state.stillCams = Object.fromEntries(keep); else delete state.stillCams;
 }
-function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && seatGo.held.length) late.unshift(wentWith(went || [], seatGo.held)); else if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
+function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && seatGo.held.length) late.unshift(wentWith(went || [], seatGo.held)); else if (commit && went && went.length) late.push(wentWith(went)); if (commit && seatGo.shut.length) late.unshift(seatGo.shut[0]); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
 /* "Man 1 turned with Chair 1." */
 function wentWith(l, held = []) { /* held: the locked ones, who stay (their seat goes alone) */
   if (held.length) return (l.length ? wentWith(l) + ' ' : '') + (held.length > 1 ? held.length + ' people are' : held[0].name + ' is') + ' locked, so they stayed where they were.'; const x = l[0].x, turned = l.every(e => dist3(e.p.p, e.q.p) < 0.01); return (l.length > 1 ? l.length + ' people' : l[0].o.name) + (turned ? ' turned with ' : ' moved with ') + (l.every(e => e.x === x) ? x.name : 'their seats') + '.'; }
@@ -3705,7 +3705,7 @@ function sitAfter(o, k) {
   if (j && sitPose(o.acts[j - 1].pose)) return null; if (a.t > t0 + 0.5 + 1e-6 && !(a.at && a.at.p && far(a.at.p, k.p) < 1.3)) return null;
   const was = a.t, next = Math.min(Infinity, ...o.acts.slice(j + 1).map(x => x.t), ...o.keys.filter(q => q.t > Math.max(t0, was) + 0.02 && far(q.p, k.p) > 0.05).map(q => q.t)), before = o.acts.slice(0, j), prev = () => Math.max(-Infinity, ...before.map(x => x.t)), f = 1 / state.settings.fps;
   let s = i - 1; while (s > 0 && o.keys[s].by) s--; const t1 = o.keys[s].t, by = o.keys.slice(s + 1, i).map(q => ({ q, t: q.t })), least = Math.min(...by.map((c, n) => (n + 1 < by.length ? by[n + 1].t : t0) - c.t), t0 - t1, by.length ? by[0].t - t1 : Infinity);
-  const link = { a, stopped: 0, to: t => { a.t = clamp(snapT(was + t - t0), f, lastT()); editRev++; return Math.abs(a.t - was) < f / 2 || (a.t > prev() + 0.1 - 1e-6 && a.t < next - 0.1 + 1e-6); },
+  const link = { a, stopped: 0, to: t => { a.t = clamp(snapT(was + t - t0), f, Math.max(lastT(), was)); /* (past the shot's end already: it stays with the arrival there) */ editRev++; return Math.abs(a.t - was) < f / 2 || (a.t > prev() + 0.1 - 1e-6 && a.t < next - 0.1 + 1e-6); },
     fit: t => { const lo = Math.min(t0, Math.ceil((prev() + 0.1 + t0 - was) / f - 1e-3) * f), hi = Math.max(t0, Math.floor((next - 0.1 + t0 - was) / f + 1e-3) * f); const at = Math.min(t0, t1 + Math.max(0.1, 1.1 * f * (t0 - t1) / Math.max(1e-6, least))); /* (a frame for every corner) */ link.stopped = t < lo - f / 2 || t > hi + f / 2 ? 1 : t < at - f / 2 ? 2 : 0; t = snapT(clamp(t, Math.max(lo, at), hi)); for (const c of by) c.q.t = r4(t1 + (c.t - t1) * (t - t1) / (t0 - t1)); return t; } };
   return link;
 }
@@ -3806,7 +3806,7 @@ function seatCarry(o, b, { p, q, dy }) {
   return o.parent && Math.abs(turn) < 0.01 && dist3(mv(v0), v0) < 1e-3 ? null : { mv, turn, world };
 }
 function followSeats() {
-  seatGo.held = []; const sits = state.objects.filter(q => q.type === 'person' && (q.opts.seated || (q.acts || []).some(a => a.at))); if (!sits.length || hi < 0 || !hist[hi] || histDoc[hi] !== platform.getDoc()) return null;
+  seatGo.held = []; seatGo.shut = []; const sits = state.objects.filter(q => q.type === 'person' && (q.opts.seated || (q.acts || []).some(a => a.at))); if (!sits.length || hi < 0 || !hist[hi] || histDoc[hi] !== platform.getDoc()) return null;
   if (seatGo.id !== histId[hi]) { seatGo.id = histId[hi]; seatGo.set.clear(); const st = parseStep(hist[hi]); seatGo.take = st.takeId || null; seatGo.was = new Map(st.objects.map(o => [o.id, o])); }
   if (seatGo.take !== (state.takeId || null)) return null; const done = [], turns = [];
   for (const x of state.objects) {
@@ -3829,7 +3829,7 @@ function followSeats() {
         for (let i = m; i < o.keys.length && dist3(o.keys[i].p, at) < 0.05; i++) go(o.keys[i], y); for (let i = m - 1; i > 0 && dist3(o.keys[i].p, at) < 0.05; i--) go(o.keys[i], y);
       }
     }
-    for (const a of ends) walkFront(o, a, false);
+    for (const a of ends) if (walkFront(o, a, false) === 'shut') seatGo.shut.push(o.name + '\u2019s way to ' + getObj(a.at.on).name + ' has something in the way now.');
     if (mine.length) done.push({ o, ...mine[0] }); seatGo.set.set(o.id, null); o_seal.add(o);
   }
   return done;
@@ -3847,9 +3847,9 @@ function seatWalls(q, below, t) {
 }
 /* how somebody at the world point from [x, z] gets to seat w of x without going through its back: { p: where they stand to sit down (in front of it, or beside it
    where a table is in the way), via: the corners on the way, d: metres }; null when it can't be told (no room, or a seat that moves) */
-function seatWay(o, x, w, from, t) {
+function seatWay(o, x, w, from, t, only = false) { /* only: round x itself, whatever else is in the way */
   if (!seatStill(x) || o.parent) return null; const rad = 0.12 * (o.opts.height || 1.75) * Math.abs(o.base.s[0] || 1), top = shownObj(o, t).p[1] + (o.opts.height || 1.75), all = [];
-  for (const q of state.objects) { if (q === o || q.visible === false || ['mark', 'plane', 'road', 'stairs', 'person', 'animal', 'image'].includes(q.type) || onTheMove(q) || !views.get(q.id)) continue; const c = shownObj(q, t).p; if (Math.hypot(c[0] - w.x, c[2] - w.z) > 40) continue;
+  for (const q of state.objects) { if (q === o || (only && q !== x) || q.visible === false || ['mark', 'plane', 'road', 'stairs', 'person', 'animal', 'image'].includes(q.type) || onTheMove(q) || !views.get(q.id)) continue; const c = shownObj(q, t).p; if (Math.hypot(c[0] - w.x, c[2] - w.z) > 40) continue;
     if (q !== x && SEATS[q.type] && !q.parent) { const dx = w.x - from[0], dz = w.z - from[1], u = clamp(((c[0] - from[0]) * dx + (c[2] - from[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1), s = Math.max(1, ...q.base.s.map(Math.abs)); if (Math.hypot(from[0] + dx * u - c[0], from[1] + dz * u - c[2]) > 1.5 + 1.5 * s) continue; } /* (a room full of chairs: only those near the way) */
     for (const F of seatWalls(q, top - 0.05, t)) all.push({ q, F }); }
   const own = all.filter(e => e.q === x), rest = all.filter(e => e.q !== x), clear = (p, l, r) => !l.some(e => ROUTE.inside(p, ROUTE.grow(e.F, r))); let p = null; if (!own.length) return null;
@@ -3859,19 +3859,20 @@ function seatWay(o, x, w, from, t) {
   if (way.blocked || own.some(e => !ROUTE.inside(from, e.F) && way.pts.some((q, n) => n && ROUTE.crosses(way.pts[n - 1], q, e.F)))) return null; /* no clear way round: whoever asks keeps the way they had */
   const via = way.pts.slice(1, -1); return { p: p.map(r4), via, d: wayLong([from, ...via, p]), round: via.length > 0 && way.around.some(i => all[i].q === x) };
 }
-/* a walk that ends at a chair, and then Sit: they come round to the front of it, never through its back. say: tell the person */
+/* a walk that ends at a chair, and then Sit: they come round to the front of it, never through its back. say: tell the person;
+   false: the seat was moved, so the way they had is gone: with no clear way left they still go round the seat itself ('shut'), never through it */
 function walkFront(o, a, say = true) {
   const x = a && a.at && getObj(a.at.on); if (!x || o.parent || !seatStill(x) || !SEATS[x.type]) return false;
   const m = o.keys.findLastIndex(k => k.t < a.t + 0.03); let j = m; const gap = (p, q) => Math.hypot(p.p[0] - q.p[0], p.p[2] - q.p[2]); while (j > 0 && gap(o.keys[j], o.keys[j - 1]) < 0.02) j--; if (j < 1) return false; /* (j: they arrive; m: still standing there) */
   const k = o.keys[j], w = { x: a.at.p[0], z: a.at.p[2], yaw: a.at.yaw }, f = [Math.sin(w.yaw * D2R), Math.cos(w.yaw * D2R)], dx = k.p[0] - w.x, dz = k.p[2] - w.z; if (Math.hypot(dx, dz) > 2) return false;
   let i = j - 1; while (i > 0 && o.keys[i].by) i--; const from = [o.keys[i].p[0], o.keys[i].p[2]], F = aiFootprint(x, a.t), pts = o.keys.slice(i, j + 1).map(q => [q.p[0], q.p[2]]), side = dx * f[0] + dz * f[1];
   if (side > 0.1 && !pts.some((q, n) => n && ROUTE.crosses(pts[n - 1], q, ROUTE.grow(F, 0.05)))) return false;
-  const way = seatWay(o, x, w, from, a.t); if (!way || o.keys[i].t > k.t - 0.1) return false;
+  const open = seatWay(o, x, w, from, a.t), way = open || (say ? null : seatWay(o, x, w, from, a.t, true)); if (!way || o.keys[i].t > k.t - 0.1) return say ? false : 'shut';
   const at = k.p.slice(), goals = (o.opts.goals || []).filter(g => askAtGoal(g, k)), b = o.keys[i], pace = gaitKind(poseAt(o, (b.t + k.t) / 2)) === 'run' ? 4 : 1.4, n0 = o.keys.length;
   if (way.d / Math.max(0.04, k.t - b.t) > pace * 1.4 && j === m && a.t > k.t + 0.04) k.t = Math.min(a.t, Math.max(k.t, snapT(b.t + way.d / pace))); /* (there was time left before they sit) */
   for (let n = j; n < o.keys.length && Math.hypot(o.keys[n].p[0] - at[0], o.keys[n].p[2] - at[2]) < 0.05; n++) { o.keys[n].p[0] = way.p[0]; o.keys[n].p[2] = way.p[1]; }
   for (const g of goals) g.p = way.p.slice(); layCorners(o, i, j, way.via);
-  if (say) lateMore.push(o.name + (pace > 2 ? ' runs' : ' walks') + ' round to the front of ' + x.name + '.'); return true;
+  if (say) lateMore.push(o.name + (pace > 2 ? ' runs' : ' walks') + ' round to the front of ' + x.name + '.'); return open ? true : 'shut';
 }
 /* a walk away from a seat that moved starts where they get out, also when the vehicle is sent another way later; and a walk to a vehicle (its last key
    has in: true) ends beside the door where the vehicle is when they get in. Returns what to tell the person: who can no longer get there in time */
@@ -5475,7 +5476,8 @@ gizmo.addEventListener('dragging-changed', e => {
   if (e.value) { gizmoUsed = true; if (playing) setPlaying(false); }
   else { changed(true, false); }
 });
-gizmo.addEventListener('mouseDown', () => { gizmoUsed = true; });
+let gizmoFrom = null; /* the scale the item had when the handle was taken */
+gizmo.addEventListener('mouseDown', () => { gizmoUsed = true; const o = getObj(selected); gizmoFrom = o && evalObj(o, T).s.slice(); });
 gizmo.addEventListener('objectChange', () => {
   if (selected === 'camera') writeCam({ p: camProxy.position.toArray() }, false);
   else if (selected === 'target') writeCam({ tg: tgtProxy.position.toArray() }, false);
@@ -5484,7 +5486,7 @@ gizmo.addEventListener('objectChange', () => {
     const g = v.group, cur = clone(evalObj(o, T));
     if (gizmo.mode === 'translate') cur.p = g.position.toArray();
     else if (gizmo.mode === 'rotate') cur.r = [g.rotation.x * R2D, g.rotation.y * R2D, g.rotation.z * R2D];
-    else cur.s = g.scale.toArray().map(s => Math.max(0.01, s));
+    else cur.s = shapeKept(o, gizmoFrom || cur.s, g.scale.toArray().map(s => Math.max(0.01, s)));
     writeObj(o, cur, false);
   }
 });
@@ -7212,6 +7214,20 @@ function expert(used, row, undo = null, word = 'Reset') {
   if (r.querySelector('.vec')) { b.classList.remove('quiet'); return h('div', null, r, h('div', { class: 'btns' }, b)); } /* three boxes fill the line */
   r.append(b); return r;
 }
+/* the box of a part's points once turned by m. Its own box turned with it is right only for quarter turns (a turned ball would grow), so
+   any other turn reads every point, once: the last few results are kept with the geometry */
+const turnedBoxes = new WeakMap(); let exactReads = 0; /* exactReads: how often the points were read, for the smoke test */
+function boxTurned(g, m, out) {
+  const e = m.elements, z = Math.max(...[0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => Math.abs(e[i]))) * 1e-6, pos = g.attributes && g.attributes.position;
+  if (!pos || [0, 4, 8].every(c => [0, 1, 2].filter(i => Math.abs(e[c + i]) > z).length < 2)) return out.copy(g.boundingBox).applyMatrix4(m);
+  const key = [0, 1, 2, 4, 5, 6, 8, 9, 10].map(i => e[i]).join(), had = turnedBoxes.get(g) || []; let q = had.find(x => x.key === key && x.pos === pos && x.v === pos.version);
+  if (!q) {
+    exactReads++; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let n = 0; n < pos.count; n++) { const x = pos.getX(n), y = pos.getY(n), w = pos.getZ(n); for (let i = 0; i < 3; i++) { const v = e[i] * x + e[4 + i] * y + e[8 + i] * w; if (v < lo[i]) lo[i] = v; if (v > hi[i]) hi[i] = v; } }
+    q = { key, pos, v: pos.version, lo, hi }; turnedBoxes.set(g, [q, ...had].slice(0, 6));
+  }
+  out.min.fromArray(q.lo); out.max.fromArray(q.hi); const by = new THREE.Vector3(e[12], e[13], e[14]); out.min.add(by); out.max.add(by); return out;
+}
 /* Measure the model once in the item's own axes, before its turn and scale. Child transforms (including
    a model's chosen front) count. No world-space bounding box or temporary changes to the live scene. */
 const BIGGEST = 250;
@@ -7225,7 +7241,7 @@ function modelMetres(o) {
     if (node.isMesh && node.geometry) {
       const g = node.geometry;
       if (!g.boundingBox) g.computeBoundingBox();
-      if (g.boundingBox) box.union(part.copy(g.boundingBox).applyMatrix4(m));
+      if (g.boundingBox && !g.boundingBox.isEmpty()) box.union(boxTurned(g, m, part));
     }
     for (const child of node.children) include(child, m);
   }
@@ -7234,11 +7250,20 @@ function modelMetres(o) {
   return size.every(Number.isFinite) && Math.max(...size) > 0 ? size : null;
 }
 const stretchSize = new Set(); /* ids of the items with Keep the proportions off (undo makes new objects): a panel choice for this project, never saved */
+/* an animal, and a model whose licence allows no changes, are only made bigger or smaller, never stretched */
+const oneShape = o => o.type === 'animal' || paintLocked(o);
+/* a scale typed or dragged on one axis, from the scale it had: those take it on all three */
+function shapeKept(o, from, to) {
+  if (!oneShape(o)) return to; let k = 1;
+  to.forEach((v, i) => { const q = Math.abs(v / (from[i] || 1)); if (Math.abs(Math.log(q)) > Math.abs(Math.log(k))) k = q; });
+  return from.map(v => v * k);
+}
 function metreRows(objects) {
   const items = objects.filter(canMeasure).map(o => ({ o, unit: modelMetres(o) })).filter(x => x.unit);
   if (!items.length) return [];
-  const active = items.filter(({ o }) => !o.locked), ref = active[0] || items[0];
-  const canStretch = active.length && active.every(({ o }) => o.type !== 'animal' && !paintLocked(o));
+  const active = items.filter(({ o }) => !o.locked), has = (x, i) => x.unit[i] >= 1e-8, ref = active.find(x => [0, 1, 2].every(i => has(x, i))) || active[0] || items[0]; /* (a flat prop has no height to show: one that has all three) */
+  const refOf = i => (has(ref, i) ? ref : active.find(x => has(x, i)) || ref), others = [0, 2, 1].filter(i => refOf(i) !== ref);
+  const canStretch = active.length && active.every(({ o }) => !oneShape(o));
   let keep = !canStretch || active.some(({ o }) => !stretchSize.has(o.id));
   const length = ({ o, unit }, i) => unit[i] * Math.abs(evalObj(o, T).s[i]);
   const resize = i => (v, commit) => {
@@ -7263,9 +7288,9 @@ function metreRows(objects) {
   };
   const fields = [0, 2, 1].map(i => {
     const label = ['Width', 'Height', 'Depth'][i];
-    const f = numField(label[0], () => length(ref, i), resize(i), { step: 0.01, min: 0, metres: true });
+    const f = numField(label[0], () => length(refOf(i), i), resize(i), { step: 0.01, min: 0, metres: true });
     const input = f.querySelector('input'); input.setAttribute('aria-label', label + ' in metres');
-    if (!active.length || active.some(x => x.unit[i] < 1e-8)) { input.disabled = true; f.querySelector('span').style.pointerEvents = 'none'; }
+    if (!active.some(x => has(x, i))) { input.disabled = true; f.querySelector('span').style.pointerEvents = 'none'; }
     return f;
   });
   const tick = check('Keep the proportions', () => keep, on => {
@@ -7273,7 +7298,7 @@ function metreRows(objects) {
   });
   tick.querySelector('input').disabled = !canStretch;
   return [h('div', { class: 'row', 'data-role': 'size' }, h('label', null, 'Size, m'), h('div', { class: 'vec' }, fields)), tick,
-    objects.length > 1 ? h('small', { class: 'note' }, 'Showing ' + ref.o.name + '. A size applies to each unlocked prop.') : null];
+    objects.length > 1 ? h('small', { class: 'note' }, 'Showing ' + ref.o.name + others.map(i => ', ' + ['width', 'height', 'depth'][i] + ' of ' + refOf(i).o.name).join('') + '. A size applies to each unlocked prop.') : null];
 }
 function colorRow(label, get, set) {
   const c = h('input', { type: 'color', value: get() });
@@ -8206,7 +8231,7 @@ function propsObject(p, o) {
     simple ? null : vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
     wall ? expert(() => posesOf(o).some(k => Math.abs(Math.abs(k.s[2]) - 1) > 0.01), () => side('Thickness', 2, 1, 0.02, 0.01), () => { for (const k of [o.base, ...o.keys]) k.s[2] = 1; }) : null,
     expert(() => isTilted(o), () => vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }), () => standUpright(o), 'Stand upright'),
-    wall ? null : expert(() => isStretched(o), () => vecRow('Scale', () => tr().s, (v, cm) => setPart('s')(v.map(x => Math.max(0.01, x)), cm), { step: 0.01, min: 0.01 }), () => evenShape(o), 'Undo the stretch'),
+    wall ? null : expert(() => isStretched(o), () => vecRow('Scale', () => tr().s, (v, cm) => setPart('s')(shapeKept(o, tr().s, v.map(x => Math.max(0.01, x))), cm), { step: 0.01, min: 0.01 }), () => evenShape(o), 'Undo the stretch'),
     floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools), head);
   if (staticProp) p.append(moveSec);
   // ---- attach: ride with another item (people in a car, a cup on a tray)
@@ -9586,14 +9611,15 @@ function retimeWalk(o, a, b) {
   if (!retimeKeys(o, w, a, b)) return;
   clearKeySel(); changed(true, true);
 }
-function retimeKeys(o, w, a, b) {
+function retimeKeys(o, w, a, b) { return keepGait(o, () => retimeTo(o, w, a, b)); }
+function retimeTo(o, w, a, b) {
   const d0 = w.t1 - w.t0; if (d0 <= 1e-6) return false;
   a = Math.max(0, a); b = Math.max(a + 0.1, b);
   const k = (b - a) / d0, eps = 0.5 / state.settings.fps, map = t => r4(t > w.t1 ? t + (a + d0 * k) - w.t1 : a + (t - w.t0) * k); /* (after the walk: moved with its end) */
   o.keys = o.keys.filter(key => key.t >= w.t0 - 1e-6 || key.t < a - eps);
   for (const key of o.keys) if (key.t >= w.t0 - 1e-6) key.t = map(key.t);
   if (o.keys.some((key, i) => i && key.t - o.keys[i - 1].t < 1.9 * eps)) resnapKeys(o.keys, t => t); /* squeezed: a frame each */
-  if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.min(lastT(), Math.max(r4(1 / state.settings.fps), map(x.t))) } : x)); /* (never at 0 s: that is the starting pose) */
+  if (o.acts) setActs(o, o.acts.map(x => x.t >= w.t0 - 1e-6 ? { ...x, t: Math.max(r4(1 / state.settings.fps), map(x.t)) } : x)); /* (never at 0 s: that is the starting pose; past the shot's end with the walk it belongs to, unseen like its keys) */
   if (o.type === 'person') { o.opts.pathSpeed = Math.max(0.01, Math.round(pathSpeedOf(o) / k * 1e4) / 1e4); o.opts.pathAuto = true; }
   return true;
 }
@@ -10439,7 +10465,7 @@ function retimeShot(v) {
     const tail = far * k > TIME_MAX - 1 ? (TIME_MAX - 1 - end) / (far - old) : k, map = t => (t <= over ? Math.min(t, old) * k : Math.max(end + 1 / fps, end + (t - old) * tail));
     const put = (keys, firsts) => (on(keys) ? resnapKeys(keys, map, Infinity, firsts, ends) : resnapKeys(keys, map, undefined, firsts)), long = on(c.keys); /* (ends: what is seen keeps inside the shot) */
     put(c.keys, camFirsts()); if (long) { for (const q of c.keys) if (q.sec) q.sec = r4(q.sec * k); holdTimes(c); }
-    for (const o of items) { put(o.keys, null); resnapActs(o, map, ends); }
+    for (const o of items) { keepGait(o, () => put(o.keys, null)); resnapActs(o, map, ends); }
     FO.retimeFocus(c, t => (t <= old ? t * k : end + (t - old) * tail), { fps, was: old, end, most: TIME_MAX });
   }
   return k;
@@ -10873,6 +10899,10 @@ function startPicked(k = startSel) {
   const first = startFirst; startFirst = false; closeModal($('#startGrid'));
   startFrom(k, first);
 }
+/* nothing on it that somebody made: no item, photo or picture, no second shot or take, no camera move, focus change or prompt of their own */
+function bareStage() {
+  const c = state.camera; return !state.objects.length && !state.plate && ![state.shots, state.takes].some(l => l && l.length > 1) && !(state.frames || []).length && !c.keys.length && !(c.pulls || []).length && !state.stillCams && !shotOwn().ownPrompt;
+}
 function startFrom(k, first = false) {
   const go = n => {
     const name = !unsavedWork() && platform.currentName(), prev = { id: histId[hi], still: isStill(), at: T };
@@ -10882,7 +10912,7 @@ function startFrom(k, first = false) {
   };
   if (!unsavedWork()) go();
   else if (platform.kind === 'desktop') guardUnsaved(go);
-  else if (!state.objects.length && !state.plate && ![state.shots, state.takes].some(l => l && l.length > 1) && !(state.frames || []).length) { stepNow(); go(); } /* an empty stage: nothing to ask about, and undo brings it back */
+  else if (bareStage()) { stepNow(); go(); } /* an empty stage: nothing to ask about, and undo brings it back */
   else confirmBox('Replace the current scene?', 'Start from "' + setName(k) + '". You can undo this with Ctrl+Z.', () => { stepNow(); go(); }, 'Replace scene');
 }
 /* The previous undo step holds the exact saved copy, assets and file link even without disk or storage permission. */
@@ -10926,6 +10956,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   floatQuiet = quiet; demoQueued = demoWatching = false;
   if (startFirst || !$('#mStart').classList.contains('hidden')) { startFirst = false; closeModal($('#mStart')); } /* File > Open, a recent project... over the first-run start screen: no guide, no picker left over it */
   if (!$('#mDelProj').classList.contains('hidden')) closeModal($('#mDelProj')); /* it may be about the project being left (not while it is deleting: that is what opens the new scene) */
+  cmp = null; if (!$('#mCompare').classList.contains('hidden')) closeModal($('#mCompare')); /* its pictures and buttons are the takes of the project being left */
   if (!$('#mTpl').classList.contains('hidden')) closeModal($('#mTpl')); /* it shows the picture and name of the project being left */
   if (!$('#mConfirm').classList.contains('hidden')) closeModal($('#mConfirm')); /* a question still up is about the project being left ("Open this file?" for one asked for earlier): as good as Cancel */
   stopLooking(); /* the picture being looked at belongs to the project being left */
@@ -12282,7 +12313,7 @@ function actStory(o, end) {
   const acts = inShot(o.acts), car = a => { const x = a && sitPose(a.pose) && a.at && a.at.on ? getObj(a.at.on) : null; return carriesRiders(x) ? x : null; }, legs = shotLegs(o), dir = g => { const a = shownObj(o, g.t0).p, b = shownObj(o, g.t1).p; return [b[0] - a[0], b[2] - a[2]]; };
   const back = i => { if (!i) return false; const u = dir(legs[i - 1]), v = dir(legs[i]); return (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(...u) * Math.hypot(...v) || 1) < -0.7; };
   if (parentOf(o) || (!acts.some(car) && !legs.some((g, i) => back(i)))) return null;
-  const the = x => theOf(describeObj(x)), carried = w => w.replace(/something$/, () => carriedWord(o)), ev = [], first = acts[0] && acts[0].start ? car(acts[0]) : null, goes = first && first.keys.length > 1 && dist3(evalLocal(first, 0).p, evalLocal(first, end).p) > 0.4;
+  const the = x => theOf(describeObj(x)), carried = w => w.replace(/something$/, () => carriedWord(o)), ev = [], first = acts[0] && acts[0].start ? car(acts[0]) : null, goes = first && shotLegs(first).length > 0;
   if (first) ev.push({ t: 0, w: isBike(first) ? (goes ? 'rides ' : 'sits on ') + the(first) : seatBase(acts[0].pose) === 'drive' ? (goes ? 'drives ' : 'sits at the wheel of ') + the(first) : (goes ? 'rides in ' : 'sits in ') + the(first) }), ev[0].w += gestOf(o, acts[0].pose, acts[0]);
   else if (!legs.length || legs[0].t0 > 0.3) { const f = frameOf(bodyPoint(o, 0), 0), k = sitPose(o.opts.pose) ? o.opts.pose : splitPose(o.opts.pose).pose; ev.push({ t: 0, w: atWho(carried(DOES[k] || 'stands'), k, o) + (f.inFrame ? ' in ' + placeWord(f.x) : ' just out of frame') }); }
   legs.forEach((g, i) => { const sp = splitPose(poseAt(o, g.t0 + 0.02)), on = sp.move && sp.pose !== 'stand' && WHILE_DOES[sp.pose]; ev.push({ t: g.t0, leg: true, w: (gaitKind(poseAt(o, (g.t0 + g.t1) / 2)) === 'run' ? 'runs ' : 'walks ') + (back(i) ? 'back ' : '') + travelWords(o, g.t0, g.t1) + (on ? ', ' + atWho(carried(on), sp.pose, o) : '') }); });
@@ -12296,6 +12327,8 @@ function actStory(o, end) {
   });
   ev.sort((a, b) => a.t - b.t); return ev.map((e, i) => (i ? `, then at ${e.t.toFixed(1)} s ` : '') + e.w).join('');
 }
+/* walks away and ends where they set off */
+const inRing = (o, end) => o.keys.length > 1 && o.keys.some(k => k.t < end && dist3(evalLocal(o, 0).p, evalLocal(o, k.t).p) > 0.4);
 /* always the video's camera: in Still the picture may have its own */
 function writePrompt() { try { return videoCam(writeVideoWords); } finally { if (picPose()) { applyAll(T); prepRenderCam(T); } } }
 function writeVideoWords() {
@@ -12342,7 +12375,7 @@ function writeVideoWords() {
   const standers = new Map(), paired = new Map();
   for (const o of state.objects) {
     if (saw.has(o.id) || o.type !== 'person' || o.visible === false || parentOf(o) || inShot(o.acts).length || (o.opts.pose || 'stand') !== 'stand') continue;
-    if (o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4) continue;
+    if (o.keys.length > 1 && (dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4 || inRing(o, end))) continue;
     const f = frameOf(bodyPoint(o, 0), 0); if (!f.inFrame) continue;
     const k = placeWord(f.x); standers.set(k, [...(standers.get(k) || []), { o, x: f.x }]);
   }
@@ -12361,11 +12394,11 @@ function writeVideoWords() {
     const dw = dwOf(o), spot = () => (a.inFrame ? 'in ' + placeWord(a.x) : 'in ' + placeWord(saw.get(o.id).x));
     if (!dw && !a.inFrame && !b.inFrame && !(o.keys.length > 1 && o.keys[0].t < end) && !inShot(o.acts).length) continue;
     if (o.type === 'animal') { out.push(...animalStory(o, end, dw, dw ? saw.get(o.id).x : null)); continue; }
-    const d = describeObj(o), par = parentOf(o), goes = x => !isVehicle(x) || shotLegs(x).length > 0;
+    const d = describeObj(o), par = parentOf(o), goes = x => !isVehicle(x) || shotLegs(x).length > 0, far = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
     let s = d[0].toUpperCase() + d.slice(1), leaves = '';
-    const moves = o.keys.length > 1 && dist3(evalLocal(o, 0).p, evalLocal(o, end).p) > 0.4;
-    if (isVehicle(o) && dw) s += ` ${dw}, ${moves ? travelWords(o, 0, end) : spot()}`;
-    else if (isVehicle(o)) s += moves ? ` ${isBike(o) ? 'travels' : 'drives'} ${travelWords(o, 0, end)}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
+    const moves = isVehicle(o) ? goes(o) : far || inRing(o, end), way = isVehicle(o) && moves ? wayWords(o, 0, end) || 'a short way' : ''; /* (there and back is a drive or a walk too) */
+    if (isVehicle(o) && dw) s += ` ${dw}, ${moves ? way : spot()}`;
+    else if (isVehicle(o)) s += moves ? ` ${isBike(o) ? 'travels' : 'drives'} ${way}` : ' is parked' + (a.inFrame ? ' in ' + placeWord(a.x) : '');
     else if (actStory(o, end)) s += ' ' + actStory(o, end) + (dw ? ', and ' + dw : '') + faceWords(o, 0, false);
     else {
       const pose = o.opts.pose || 'stand';
@@ -12379,7 +12412,7 @@ function writeVideoWords() {
         const verb = gaitKind(mid) === 'run' ? 'runs' : 'walks', x = frameCrossings(o, end, L, G); /* who enters or leaves the picture, and roughly when */
         if (x.enter) s += ` enters${x.enter.side ? ' from the ' + x.enter.side : ''} at about ${aboutT(x.enter.t)} s${dw ? ' and ' + dw : verb === 'runs' ? ', running' : ''}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
         else {
-          s += ` ${L > 0.3 && dw ? `waits, then at ${L.toFixed(1)} s ` : ''}${dw ? dw + ',' : verb} ${travelWords(o, L, G, !x.leave)}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
+          s += ` ${L > 0.3 && dw ? `waits, then at ${L.toFixed(1)} s ` : ''}${dw ? dw + ',' : verb} ${far ? travelWords(o, L, G, !x.leave) : wayWords(o, L, end) || 'a short way'}${on ? ', ' + on.replace(/something$/, () => carriedWord(o)) : ''}`;
           if (L > 0.3 && !dw) s = s.replace(/ (walks|runs) /, ` waits, then at ${L.toFixed(1)} s $1 `);
         }
         if (x.leave) leaves = ` ${dw ? 'goes' : verb} out of frame${x.leave.side ? ' on the ' + x.leave.side : ''} at about ${aboutT(x.leave.t)} s.`;
@@ -13198,7 +13231,7 @@ function comparePair(ids) {
   cmpRows = compareRows(scenes, of.map(t => t.name));
   sel.replaceChildren(...cmpRows.map((r, i) => h('option', { value: String(i) }, r.label)));
   sel.value = String(Math.max(0, cmpRows.findIndex(r => r.at.some(k => k !== null && was.includes(k)))));
-  return scenes.map((st, i) => {
+  return scenes.map(q => ({ ...q, still: false })).map((st, i) => { /* (both play the shot through the video's camera, opened from Still too) */
     const s = compareShots(st).find(s => compareKey(s) === cmpRow().at[i]);
     if (!s) return null;
     if (s.id === '_' || st.shotId === s.id) return st;
@@ -17175,6 +17208,12 @@ function askWalk(o, s) { /* to an item or in a direction, from where they are at
 const askAtGoal = (g, k) => Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05;
 /* an animal's key k was retimed: the legs it ends and starts have another pace, so Words says what its legs do now, not what was picked */
 function newPace(o, k) { for (let i = o.keys.indexOf(k), n = i; i >= 0 && n < o.keys.length; n++) { const l = (o.opts.goals || []).filter(g => askAtGoal(g, o.keys[n])); for (const g of l) delete g.go; if (n > i && l.length) return; } }
+/* fn retimes o's keys: the gait picked for an animal's leg stays only when the leg takes as long as before */
+function keepGait(o, fn) {
+  const all = (o.type === 'animal' && o.opts.goals) || [], gs = all.filter(g => g.go); if (!gs.length) return fn();
+  const takes = () => gs.map(g => { let i = o.keys.findIndex(k => askAtGoal(g, k)), d = 0; for (; i > 0; i--) { const k = o.keys[i], b = o.keys[i - 1]; if (Math.hypot(k.p[0] - b.p[0], k.p[2] - b.p[2]) > 0.02) d += k.t - b.t; if (all.some(x => x !== g && askAtGoal(x, b))) break; } return d; });
+  const was = takes(), r = fn(), now = takes(); gs.forEach((g, i) => { if (Math.abs(now[i] - was[i]) > 1.5 / state.settings.fps) delete g.go; }); return r;
+}
 /* a path as its legs: [{ t0, t1, on, dir }], cut where they stand still or reach something they were sent to; the last leg's on may be null */
 function askLegs(o) {
   const ks = o.keys, gs = (o.opts.goals || []).filter(g => g.dir || getObj(g.on)), legs = []; let from = ks[0].t;
@@ -17689,7 +17728,7 @@ function askLines() {
       for (const e of ev) if (e.lead) { e.at = e.t0; e.t0 += e.lead; }
     } else {
       if (animalKind(o) && (!moves || L > 0.25)) { const p = animalPoseOf(o), go = p === 'walk' || p === 'run'; ev.push({ kind: 'start', t0: 0, parts: [name, ' ' + (moves && go ? 'stands' : animalWord(o, p) + (go ? ' on the spot' : p === 'sit' && animalKind(o) === 'horse' ? ' down' : '')), par ? ' on ' + par.name : ''] }); }
-      if (animalKind(o)) { const tab = animalMoves(o) ? animalTable(o) : null; inShot(o.acts).forEach(a => { const was = animalPoseAt(o, a.t - 0.01), on = tab && a.t > tab.off && a.t < tab.on; if ((was === 'sit') === (a.pose === 'sit') && !(was !== 'sit' && was !== 'stand' && !tab)) return; /* (told on the way: once it has arrived) */
+      if (animalKind(o)) { const tab = animalMoves(o) ? animalTable(o) : null; inShot(o.acts).forEach(a => { const was = animalPoseAt(o, a.t - 0.01), on = tab && a.t > tab.off && a.t < tab.on; if ((on && tab.on > last + 1e-6) || (was === 'sit') === (a.pose === 'sit') && !(was !== 'sit' && was !== 'stand' && !tab)) return; /* (told on the way: once it has arrived) */
         ev.push({ kind: 'act', t0: on ? tab.on : a.t, at: a.t, parts: [name, ' ', { text: a.pose === 'sit' ? animalWord(o, 'sit', 2) : was === 'sit' ? 'stands up' : 'stops and stands', menu: 'pose' }] }); }); }
       path((end, g) => (isVehicle(o) ? 'drives' : animalKind(o) ? animalWord(o, g.go || animalGo(o, g.t0, g.t1)) /* (the word that was picked, as in the sentence and on the strip) */ : 'moves'));
     }
@@ -17764,7 +17803,7 @@ function askSeatKept(o, was, had) {
 function askRetime(l, t0, t1) {
   if (l.lead && l.kind === 'path') t0 -= l.lead; const o = getObj(l.id), end = lastT(), frame = 1 / state.settings.fps; /* (they get out of a seat first: the walk's own start is that much later) */ if (!o || !isFinite(t0) || (l.times.end && !isFinite(t1))) return;
   if (Math.abs(t0 - l.at) < 0.051 && (t1 == null || Math.abs(t1 - l.t1) < 0.051)) return;
-  if (askHeld(o)) return; const was = clone(o), had = !!askClash(o); let sat = false; if (o.type === 'animal' && l.kind === 'path') for (const g of o.opts.goals || []) if (askAtGoal(g, o.keys[o.keys.length - 1])) delete g.go; /* (another pace: Words says what its legs do now) */
+  if (askHeld(o)) return; const was = clone(o), had = !!askClash(o); let sat = false;
   if (l.kind === 'act') { const a = (o.acts || []).find(x => Math.abs(x.t - l.at) < frame / 2); if (!a) return; a.t = clamp(snapT(t0), frame, end); setActs(o, o.acts.filter(x => x === a || Math.abs(x.t - a.t) > frame / 2)); }
   else {
     const legs = askLegs(o), P = legs.length > 1 ? legs[legs.length - 2].t1 : 0, L = l.at, G = o.keys[o.keys.length - 1].t, many = legs.length > 1, K = many && P < L - 0.01 ? P : o.keys[0].t; /* a wait before it takes up the change; without one, the legs before it do */
@@ -17773,7 +17812,7 @@ function askRetime(l, t0, t1) {
     for (const x of o.acts || []) { if (x.start || (sit && x === sit.a)) continue; if (Math.abs(x.t - G) < 0.06) x.t = snapT(b); else if (L > 0.02 && Math.abs(x.t - L) < 0.06) x.t = snapT(a); } /* what sets them off and what they do on arriving move with it */
     if (sit && !sit.to(b)) { dragKept(o, sit, b, was, had); return; } clearKeySel();
     if (o.acts) setActs(o, o.acts.filter((x, i) => !o.acts.some((y, j) => j > i && Math.abs(y.t - x.t) < frame / 2)));
-    resnapKeys(o.keys, t => (many && t <= K ? t : many && t <= L ? K + (t - K) * (a - K) / Math.max(0.01, L - K) : a + (t - L) * (b - a) / Math.max(0.01, G - L)));
+    keepGait(o, () => resnapKeys(o.keys, t => (many && t <= K ? t : many && t <= L ? K + (t - K) * (a - K) / Math.max(0.01, L - K) : a + (t - L) * (b - a) / Math.max(0.01, G - L))));
   }
   if (!askSeatKept(o, was, had)) return;
   changed(true, true); toast(sat ? SAT_ALONG : 'Time changed', null, 'info', undoAct());
@@ -19012,6 +19051,7 @@ function wire() {
     /* Still mode has no time: play, key, start, end and the frame steps do nothing */
     if (isStill() && (k === ' ' || (k === 'r' && !axesKeys()) || k === 'k' || k === 'end' || k === 'arrowright' || k === 'arrowleft' || k === '.' || k === ',')) { if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); return; }
     if (k === ' ') { e.preventDefault(); if (rec) return; $('#bPlay').click(); } /* always, whatever button was clicked last (Ali, 2026-12-28: nobody works by keyboard alone); only text boxes, open menus and dialogs keep it */
+    else if (k === 'enter' && document.activeElement && document.activeElement.type === 'checkbox') { e.preventDefault(); if (!e.repeat) document.activeElement.click(); } /* a tick box in a panel: Space is Play, so Enter ticks it */
     else if (k === 'c') navView(view === 'camera' ? lastWorkView : 'camera');
     else if (k === 't') navView(view === 'top' ? 'editor' : 'top');
     else if (k === 'w' && axesKeys()) setGizmoMode('translate'); /* W / E / R only while Precise move is on */
@@ -19238,7 +19278,7 @@ async function boot() {
       return best;
     },
     setGlass: (id, opacity) => { const v = views.get(id); for (const m of (v && v.glass) || []) { const see = opacity == null; m.material.transparent = see; m.material.opacity = see ? GLASS_OPACITY : opacity; m.material.depthWrite = !see; m.material.needsUpdate = true; } requestRender(); }, /* tests: null = as built (see-through), 1 = opaque */ ringKnob: () => ringGrp.visible ? ringKnob.getWorldPosition(new THREE.Vector3()).toArray() : null, goStep, currentStep, getPref, setPref, pref, showMenu, menuButton, hideMenu, project: (x, y, z) => { const r = canvas.getBoundingClientRect(), R = viewRects(r.width, r.height); let cam = view === 'top' ? topCam : edCam, rr = R.work || { x: 0, y: 0, w: r.width, h: r.height }; if (camPane() && R.frame) { cam = renderCam; rr = R.frame; } const v = new THREE.Vector3(x, y, z).project(cam); return [r.left + rr.x + (v.x * 0.5 + 0.5) * rr.w, r.top + rr.y + (-v.y * 0.5 + 0.5) * rr.h]; }, get view() { return view; }, get placing() { return placing; }, get playing() { return playing; }, get step() { return currentStep(); }, get selected() { return selected; }, get state() { return state; }, get assets() { return assets; }, setT: t => setTime(t, false), applyMove, planMove, peek: () => ({ open: peek.open, src: peek.src, arg: peek.arg, kind: peek.src === 'move' ? peek.arg : null, demo: !!(peek.s && peek.s.demo), frames: peek.frames, endPose: (peek.s && peek.s.endPose) || null, poseRoot: peek.s && peek.s.P ? peek.s.P.pelvis.getWorldPosition(new THREE.Vector3()).toArray() : null }), addObject, select, setView, evalCam, exportVideo, exportPatience: ms => { exPatience = ms; }, zipFits, zipLimit: n => { zipMax = n; }, exportPNG, pickCodec, _exportCanvas: () => exRenderer ? exRenderer.domElement : null, changed, writeObj, evalObj, setKey, get T() { return T; },
-    get rebuilds() { return rebuilds; }, urlCacheIds: () => [...urlCache.keys()],
+    get rebuilds() { return rebuilds; }, exactReads: () => exactReads, gizmoAxis: () => gizmo.axis, setDuration, urlCacheIds: () => [...urlCache.keys()],
     /* batch H (takes) hooks for the smoke test */
     switchTake, newTake, snapPoolSize: () => snapLive, snapPruned: () => snapPruned,
     /* still mode and the film strip */
