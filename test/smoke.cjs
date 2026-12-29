@@ -14956,7 +14956,7 @@ check('gait: posing a walker costs about what it did', async ({ open }) => {
   console.log('    2000 poses of one walker: ' + ms.toFixed(1) + ' ms');
   ok(ms < 3 * 55, '2000 poses of one walker took ' + ms.toFixed(1) + ' ms (under ' + 3 * 55 + ')');
   noErrors(p);
-});
+}, { serial: true });
 
 /* face travel, people: the heading follows a chord of the path that grows until it is 0.25 m long, so a few centimetres of drift past a
    mark (a smooth path through two keys at one place) never turns a person round; a corner turns about as before. Cars keep the old rule */
@@ -23794,7 +23794,7 @@ check('web files: a card in the recent list opens linked to its file, unsaved ch
   let i = await fsInfo(p); ok(i.name === 'Listed.shotref' && i.n === n && i.dirty, 'the card: ' + JSON.stringify(i)); const s = i.saves; await fsSave(p); i = await fsInfo(p); ok(i.saves === s && !i.dirty && await fsCount(p, 'Listed.shotref') === n, 'Save writes to its file: ' + JSON.stringify(i));
   const links = () => p.evaluate(() => new Promise(r => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('assets').objectStore('assets').getAllKeys(); g.onsuccess = () => r(g.result.filter(k => String(k).startsWith('#file.')).length); }; }));
   await settle(p, 500); ok(await links() >= 1, 'no file kept'); await p.evaluate(() => window.__shotref.clearRecents()); await settle(p, 400); ok(await links() === 0, 'a cleared list still holds a file'); noErrors(p);
-});
+}, { serial: true });
 
 check('web files: without the browser\'s file boxes nothing changes: Save downloads, Open is the file input', async ({ open, downloads }) => {
   const p = await open(); await dirtyEdit(p); await fsSave(p); await downloads(p).wait('.shotref'); await dirtyEdit(p); await fsSave(p); await p.waitForFunction(() => window.__dl.length === 2);
@@ -27285,7 +27285,7 @@ check('audit A32: the retry countdown stops for good when another shot comes in 
   await p.evaluate(() => window.__shotref.redo()); await p.waitForTimeout(700); await p.click('#assistant .aiErr .aiBtns button'); await p.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent), null, { timeout: 15000 });
   const s = await p.evaluate(() => { const S = window.__shotref, one = S.state.shots[0]; return { on: S.state.shotId === S.state.shots[1].id, one: one.camera.base.p, two: S.state.camera.base.p }; });
   ok(s.on && JSON.stringify(s.one) === '[3,1.6,7]' && JSON.stringify(s.two) !== '[3,1.6,7]', 'the click builds on the shot it was for: ' + JSON.stringify(s)); noPageErrors(p);
-});
+}, { serial: true });
 check('audit A32: the countdown also stops when its shot is deleted or another take opens; it goes on while its shot stays in front, a first Shot 1 or Take 1 made meanwhile', async ({ open, ctx }) => {
   const p = await auditChat(open, ctx, [{ busy: 40 }, { busy: 40 }, { busy: 40 }]); const stay = async () => { await p.waitForTimeout(3500); return auditErr(p); };
   await auditSay(p, 'One'); await auditCounting(p); await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.deleteShot(S.state.shots[0].id); }); let e = await stay();
@@ -27295,7 +27295,7 @@ check('audit A32: the countdown also stops when its shot is deleted or another t
   const q = await open(); await q.evaluate(AUDIT_AI, [{ busy: 40 }]); await q.click('#bAssist'); await q.waitForSelector('#assistant .aiText'); await auditSay(q, 'Three'); await auditCounting(q);
   await q.evaluate(() => { const S = window.__shotref; S.newShot(false); S.undo(); S.newTake(false); }); await q.waitForFunction(() => window.__ai.streams === 2, null, { timeout: 10000 });
   await q.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent)); noPageErrors(p); noPageErrors(q);
-});
+}, { serial: true });
 check('audit A34: Play shot on a result card plays the shot the answer built, also from another shot; it is off once that shot is gone', async ({ open, ctx }) => {
   const p = await auditChat(open, ctx, [{ hold: true, content: [auditUse('a', 'add_items', { items: [{ type: 'box', name: 'Crate', x: 1, z: 1 }] })] }]);
   await auditSay(p, 'Add a crate'); await p.waitForFunction(() => window.__ai.hold); await p.evaluate(() => { window.__shotref.newShot(false); window.__ai.hold(); });
@@ -27345,7 +27345,7 @@ check('audit A34: a shot the assistant added itself is its own: once deleted, Pl
   await p.evaluate(() => { window.__shotref.undo(); }); await p.waitForTimeout(700); a = await at(); ok(!a.names && a.off, 'the answer undone, no list left: ' + JSON.stringify(a)); noErrors(p);
   const q = await open(); await q.evaluate(AUDIT_AI, [{ content: [auditUse('a', 'add_shot', {})] }, { busy: 40 }]); await q.click('#bAssist'); await q.waitForSelector('#assistant .aiText'); await auditSay(q, 'Another shot'); await auditCounting(q);
   await q.evaluate(() => { const S = window.__shotref; S.deleteShot(S.state.shots[1].id); }); await q.waitForTimeout(3500); const e = await auditErr(q); ok(e.sent === 2 && /stopped trying/.test(e.text) && e.btns.join() === 'Try again', 'the countdown: ' + JSON.stringify(e)); noPageErrors(q);
-});
+}, { serial: true });
 check('audit A34: an answer belongs to the take it worked in, not the one in front when its stopped request ends; a take it makes itself is its own', async ({ open, ctx }) => {
   const box = n => auditUse(n, 'add_items', { items: [{ type: 'box', name: n, x: 1, z: 1 }] });
   const p = await auditChat(open, ctx, [{ content: [box('One')] }, { hold: true }, { content: [auditUse('t', 'manage_take', { action: 'new', name: 'Mine \u0643' }), box('Two')] }, { hold: true }]);
@@ -27368,7 +27368,7 @@ check('audit A32: the countdown rests while an export runs, also when it shows o
   await p.waitForSelector('#exDone:not([hidden])', { timeout: 20000 }); await p.click('#exDoneBtn'); await p.waitForFunction(() => window.__ai.streams === 2, null, { timeout: 10000 }); await auditCounting(p);
   await p.evaluate(() => { window.__shotref.exportVideo(); }); await p.waitForFunction(() => window.__held === 3, null, { timeout: 20000 }); await p.waitForTimeout(3000); const e = await auditErr(p); ok(e && e.sent === 2 && /Trying again in/.test(e.text), 'its own shot in an export: ' + JSON.stringify(e));
   await p.click('#exCancel'); await p.waitForFunction(() => /Done\./.test(document.querySelector('#assistant .aiThread').textContent), null, { timeout: 10000 }); ok(await p.evaluate(() => window.__ai.streams) === 3, 'and it goes on after Cancel'); noPageErrors(p);
-}, { timeout: 90000 });
+}, { timeout: 90000, serial: true });
 check('audit A32: the countdown waits for another app that is building in the scene, and retries once it is done', async ({ freshContext }) => {
   const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_DESKTOP + `;(() => { const si = window.setInterval.bind(window); window.setInterval = (f, ms, ...x) => si(f, ms === 1000 ? 50 : ms, ...x); window.__sent = 0; const off = { on: true, listening: true, error: null, connected: true, client: 'Claude' };
     window.shotrefDesktop.ai = { status: async () => ({ hasKey: true, canStore: true }), onEvent() {}, cancel() {}, send: async () => ++window.__sent === 1 ? { ok: false, code: 'busy', error: 'busy', retryable: true, wait: 40 } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 0, output_tokens: 5 } } } };
@@ -27378,7 +27378,7 @@ check('audit A32: the countdown waits for another app that is building in the sc
   await p.waitForTimeout(3500); const e = await p.evaluate(() => { const c = document.querySelector('#assistant .aiErr'); return { sent: window.__sent, text: c && c.querySelector('p').textContent, btns: c && [...c.querySelectorAll('button')].map(b => b.textContent).join() }; });
   ok(e.sent === 1 && /Trying again in 1 s/.test(e.text) && e.btns === 'Try now', 'it waits, with its button: ' + JSON.stringify(e));
   await p.evaluate(() => window.__shotref.ai.link.stop()); await p.waitForFunction(() => window.__sent === 2, null, { timeout: 8000 }); noPageErrors(p);
-});
+}, { serial: true });
 /* N1: the take an answer works in is taken away by Undo or Redo. The shots of a duplicated take keep their ids, so only the take tells them apart */
 const auditCrates = p => p.evaluate(() => { const S = window.__shotref, n = l => (l || []).filter(o => /^Late/.test(o.name)).length; return { here: n(S.state.objects), takes: (S.state.takes || []).map(t => (t.snap ? n(JSON.parse(t.snap).objects) : -1)), on: (S.state.takes || []).findIndex(t => t.id === S.state.takeId), busy: S.ai.agent().busy, sent: window.__ai && window.__ai.streams }; });
 check('audit A34: Undo or Redo into another take ends an answer first: a reply or a look still on its way changes nothing in that take', async ({ open, ctx, freshContext }) => {
