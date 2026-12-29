@@ -142,6 +142,7 @@ export function createEngine(host) {
       }
       if (it.pose != null) {
         it.pose = poseKey(it.pose); const p = own(host.POSES, it.pose); if (!p) bad('Unknown pose "' + it.pose + '". Poses: ' + Object.keys(host.POSES).join(', ') + '.');
+        const kept = o.opts.seated && host.inSeat(o, it.pose, 0); if (kept) it.pose = kept; /* (a gesture is done in the seat) */
         const seated = host.sitPose(it.pose);
         if (seated && !o.opts.seated) bad('"' + it.pose + '" needs a seat: use seat_person.');
         if (!seated) standUp(o); /* a standing pose gets them up out of the seat, as Stand up does */
@@ -538,8 +539,8 @@ export function createEngine(host) {
   }
   /* one action (add_action): a pose at t, or remove: the action at t taken away (no t: all of them; the starting pose stays) */
   function oneAction({ id, t, pose, remove, on }) { /* on: the seat a seated action takes (the "What do you want to do?" box only; not in the assistant's tool) */
-    const o = find(id, 'person');
-    if (o.type !== 'person') bad(o.name + ' is not a person.');
+    const o = find(id, 'person'), beast = !!host.animalKind(o);
+    if (o.type !== 'person' && !beast) bad(o.name + ' is not a person or a built-in animal.');
     if (o.locked) bad(o.name + ' is locked by the user.');
     const eps = 0.5 / host.fps();
     if (remove != null && typeof remove !== 'boolean') bad('remove is true or false.');
@@ -560,8 +561,11 @@ export function createEngine(host) {
       dirty = true;
       return { name: o.name, say: o.name + ': action at ' + fmt(ts) + ' s removed', text: 'Removed ' + o.name + "'s " + hit.pose + ' at ' + fmt(ts) + ' s.' };
     }
-    pose = poseKey(pose); if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".');
+    if (beast) { if (pose !== 'stand' && pose !== 'sit') bad('An animal\'s action is stand or sit; give it a path to walk or run.'); }
+    else { pose = poseKey(pose); if (!own(host.POSES, pose)) bad('Unknown pose "' + pose + '".'); }
     if (!fin(t) || t < 0 || t > host.duration()) bad('t must be between 0 and the shot length.');
+    if (beast) { host.setAnimalPose(o, pose, t, false); dirty = true; return { name: o.name, say: o.name + ': ' + pose + (t ? ' at ' + fmt(t) + ' s' : ''), text: o.name + (t < eps ? ' starts in pose ' : ' changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.' }; }
+    const kept = on ? null : host.inSeat(o, pose, t); if (kept) pose = kept;
     if (Math.round(t * host.fps()) / host.fps() < eps && !host.sitPose(pose)) standUp(o); /* a standing starting pose gets them up */
     host.poseAt(o, pose, t, on ? find(on, 'seat') : null); dirty = true;
     return { name: o.name, say: o.name + ': ' + (own(host.POSES, pose).label || pose).toLowerCase() + (t ? ' at ' + fmt(t) + ' s' : ''), text: o.name + ' ' + (t < eps ? 'starts in pose ' : 'changes to ') + pose + (t ? ' at ' + fmt(t) + ' s' : '') + '.' };

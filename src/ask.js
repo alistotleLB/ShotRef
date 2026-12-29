@@ -19,7 +19,7 @@
  *          boards: [{ name, t, on }] (a vehicle: who gets into it part way, and when they are in; on: a bike) }], kinds: [{ k, label, type }] (of vehicle), fps,
  *          pic (the camera view is up: sides are the picture's), sel (id, 'camera' or null),
  *          end, T, types: [type], dist(id, otherId, t, seat), reach(id, x, z, t) (metres to a spot on the floor), gets(id, seatId, t) and rises(id, t) (seconds to get into, or out of, a vehicle), free(id, seatId, t), can(id, pose, t) (a pose the gait can carry, when
- *          they are on the move then) }
+ *          they are on the move then), sits(id, t) (null, or { base, still, does, now }: sitting then, and the poses that can be done without getting up) }
  */
 export const secs = t => String(Math.round(t * 10) / 10);
 const snap = (ctx, t) => (ctx.fps ? Math.round(t * ctx.fps) / ctx.fps : t); /* every time is a whole frame before it is said, so the same one reads the same everywhere */
@@ -106,12 +106,12 @@ function afterOf(ctx, o) { const last = lastOf(o); return last < ctx.end - 0.3 ?
 const fullOf = (ctx, o) => lastOf(o) >= ctx.end - 0.3, fullFor = (ctx, o, need) => ({ full: { last: lastOf(o), need, walk: !!o.path && o.path.t1 >= ctx.end - 0.3 } });
 
 /* what they do first when they are sitting at time t */
-const upAt = (ctx, o) => { const x = o.inside && ctx.items.find(y => y.id === o.inside.id); return t => (x && t >= o.inside.t - 0.05 ? (isBike(x) ? ' gets off and' : ' gets out and') : o.seated ? ' gets up and' : ''); };
+const upAt = (ctx, o) => { const x = o.inside && ctx.items.find(y => y.id === o.inside.id); return t => (x && t >= o.inside.t - 0.05 ? (isBike(x) ? ' gets off and' : ' gets out and') : (ctx.sits ? ctx.sits(o.id, t) : o.seated) ? ' gets up and' : ''); };
 /* the seats of a vehicle with a steering wheel: [its tile, how the sentence says it, other words, its drawing] */
 const IN_SEAT = { driver: ['Driver\u2019s seat', 'at the wheel', 'drive drives driving driver steer behind steering wheel', 'drive'], passenger: ['Passenger seat', 'as a passenger', 'passenger beside', 'sit'] };
 function personNode(ctx, o) {
   const car = o.inside && ctx.items.find(x => x.id === o.inside.id), up = upAt(ctx, o), others = t => ctx.items.filter(x => x !== o).map(x => [x, ctx.dist(o.id, x.id, t)]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
-  const pose = (key, what, extra) => (t => { const says = theirs(what, o.body), s = snap(ctx, t == null ? (o.path || o.acts.length ? afterOf(ctx, o) : 0) : t); return { say: o.name + up(s) + ' ' + says + ' ' + at(s), when: at(s), steps: [{ op: 'pose', id: o.id, pose: key, t: s }, ...(extra || []).map(x => ({ ...x, t: s }))] }; /* (who they talk to or point at belongs to that moment: t) */ });
+  const pose = (key, what, extra) => (t => { const says = theirs(what, o.body), s = snap(ctx, t == null ? (o.path || o.acts.length ? afterOf(ctx, o) : 0) : t); const st = ctx.sits && ctx.sits(o.id, s), on = st && (st.does.includes(key) || st.base === key); return { say: o.name + (on ? '' : up(s)) + ' ' + says + (on && st.base !== key ? ', still ' + st.still + ',' : '') + ' ' + at(s), when: at(s), steps: [{ op: 'pose', id: o.id, pose: key, t: s }, ...(extra || []).map(x => ({ ...x, t: s }))] }; /* (who they talk to or point at belongs to that moment: t) */ });
   /* t: when they sit (null: after the last thing they do; 'all': the whole shot), or with b: t is when they set off and b when they sit */
   const sit = (x, seat) => { /* seat: 'driver' or 'passenger', in a vehicle with a steering wheel */
     const prep = (x.vehicle && !isBike(x) ? 'in ' : 'on ') + x.name, does = x.vehicle ? 'gets ' : 'sits ', role = seat ? ' ' + IN_SEAT[seat][1] : '', on = { op: 'sit', id: o.id, on: x.id, ...(seat ? { seat } : {}) }, dist = s => ctx.dist(o.id, x.id, s, seat), gets = s => (ctx.gets ? ctx.gets(o.id, x.id, s, seat) : 0), rise = s => (ctx.rises ? ctx.rises(o.id, s) : 0), /* out of what they sit in first, then over, then in */ late = s => Math.min(ctx.end - 0.5 - gets(s), s + rise(s) + dist(s) / 1.3);
@@ -142,10 +142,11 @@ function personNode(ctx, o) {
     const from = Math.max(0.3, o.inside.t), t1 = Math.min(Math.max(from + 0.3, o.inside.t ? 0 : Math.min(1, ctx.end / 2)), ctx.end - 0.3), says = isBike(car) ? ' gets off ' : ' gets out of ';
     return node('out', isBike(car) ? 'Get off' : 'Get out', { icon: 'getout', tok: says.trim() + ' ' + car.name, words: 'getout exit leave dismount ' + itemWords(car), ...timed(ctx, o, t => { const s = snap(ctx, Math.max(t == null ? t1 : t, Math.min(from, ctx.end - 0.3))); return { say: o.name + says + car.name + ' ' + at(s), when: at(s), steps: [{ op: 'pose', id: o.id, pose: 'stand', t: s }], ...(from > ctx.end - 0.3 ? { full: { last: from, need: 0.3 + (ctx.rises ? ctx.rises(o.id, ctx.end) : 0), walk: false } } : {}) }; /* (they are not in before the shot ends: no time to get out again) */ }, false, t => t >= from - 0.02, { t: t1, label: o.inside.t ? 'Once seated' : 'Soon after the start' }) });
   };
+  const doing = ctx.sits && ctx.sits(o.id, afterOf(ctx, o)), rest = doing && doing.now ? doing : null; /* (talking in a seat: they can stop and just sit there) */
   const face = (x, name) => ({ say: o.name + ' looks at ' + name, steps: [{ op: 'face', id: o.id, at: x }] });
   return item(o, {
     lead: 'What should ' + (o.body === 'woman' ? 'she' : o.body === 'man' ? 'he' : 'they') + ' do?', kids: () => [
-      car ? outNode() : o.seated ? standNode(ctx, o) : null, goNode(ctx, o, false, others),
+      car ? outNode() : o.seated ? standNode(ctx, o) : null, rest && node('rest', 'Just ' + { sit: 'sit', drive: 'drive', ride: 'ride' }[rest.base], { icon: rest.base === 'sit' ? 'sit' : 'drive', tok: 'just ' + SAYS[rest.base], words: 'stop quiet still end talking waving', ...timed(ctx, o, pose(rest.base, 'just ' + SAYS[rest.base]), false) }), goNode(ctx, o, false, others),
       seatNode('getin', 'Get in…', 'gets in', 'getin ride board enter', 'In which one?', x => x.vehicle && !isBike(x)), seatNode('geton', 'Get on…', 'gets on', 'getin ride mount', 'On which one?', x => x.vehicle && isBike(x)),
       seatNode('sit', 'Sit…', 'sits', 'seat down in getin', 'On what?', x => !x.vehicle),
       mates.length ? node('talk', 'Talk to…', { tok: 'talks to', words: 'speak chat say argue', lead: 'To who?', kids: () => [...others(0).filter(x => x.person).map(x => item(x, timed(ctx, o, pose('talk', 'talks to ' + x.name, [{ op: 'face', id: o.id, at: x.id, eyes: true }]), false, t => ctx.can(o.id, 'talk', t)))), node('nobody', 'Nobody in the scene', { tok: 'someone we can\'t see', words: 'alone self', ...timed(ctx, o, pose('talk', 'talks'), false, t => ctx.can(o.id, 'talk', t)) })] })
@@ -188,11 +189,12 @@ const beside = (ctx, not, make, noTop) => ctx.items.filter(x => x.id !== not && 
 function thingNode(ctx, o) {
   const people = ctx.items.filter(x => x.person && !x.locked), others = t => ctx.items.filter(x => x !== o).map(x => [x, ctx.dist(o.id, x.id, t)]).sort((a, b) => a[1] - b[1]).map(x => x[0]), t = o.vk && ctx.kinds ? things(ctx).find(x => x[6] === o.vk) : rowOf(o);
   const far = p => kidsOf(goNode(ctx, p, false, () => [o])).find(x => x.k === '#' + o.id);
+  const rest = (pose, says) => (t => { const s = snap(ctx, t == null ? (o.path || o.acts.length ? afterOf(ctx, o) : 0) : t); return { say: o.name + ' ' + says + ' ' + at(s), when: at(s), steps: [{ op: 'pose', id: o.id, pose, t: s }] }; }); /* an animal sits or stands from a moment on, as a person does (UX review 43) */
   return item(o, {
     lead: 'What about it?', kids: () => { const helpers = flat(o) ? [] : people.map(p => [p, far(p)]).filter(x => x[1]); /* (not who is beside it already) */ return [
       (o.vehicle || o.animal) && goNode(ctx, o, false, others), o.animal && goNode(ctx, o, true, others),
-      o.animal && (o.animal.sits ? node('stand', 'Stand', { icon: 'i:' + (o.tk || 'dog'), tok: 'stands', words: 'up get', done: () => ({ say: o.name + ' stands' + (o.path ? ' before and after it moves' : ''), steps: [{ op: 'animal', id: o.id, pose: 'stand' }] }) })
-        : node('sit', o.animal.gallops ? 'Lie down' : 'Sit', { icon: o.animal.gallops ? 'alie' : 'asit', tok: o.animal.gallops ? 'lies down' : 'sits', words: 'sit lie down rest', done: () => ({ say: o.name + (o.animal.gallops ? ' lies down' : ' sits') + (o.path ? ' before and after it moves' : ''), steps: [{ op: 'animal', id: o.id, pose: 'sit' }] }) })),
+      o.animal && (o.animal.sits ? node('stand', 'Stand', { icon: 'i:' + (o.tk || 'dog'), tok: 'stands', words: 'up get', ...timed(ctx, o, rest('stand', 'stands'), false) })
+        : node('sit', o.animal.gallops ? 'Lie down' : 'Sit', { icon: o.animal.gallops ? 'alie' : 'asit', tok: o.animal.gallops ? 'lies down' : 'sits', words: 'sit lie down rest', ...timed(ctx, o, rest('sit', o.animal.gallops ? 'lies down' : 'sits'), false) })),
       helpers.length ? node('send', 'Someone walks here…', { tok: '', shallow: true, words: 'send walk go person', lead: 'Who walks here?', kids: () => helpers.map(([p, x]) => ({ ...x, k: '#' + p.id, label: p.name, tok: p.name + ' walks to', words: itemWords(p) })) }) : null,
       (o.vehicle || o.animal) && node('follow', 'Camera follows it', { tok: 'is followed by the camera', words: 'track chase', done: () => ({ say: 'Camera: follows ' + o.name, steps: [{ op: 'follow', id: o.id }] }) }),
       ctx.items.length > 1 && node('place', 'Move it…', { tok: 'goes', words: 'put place beside behind', lead: 'Next to what?', kids: () => beside(ctx, o.id, (x, s) => ({ say: o.name + ' goes ' + s[2](x.name), steps: [{ op: 'place', id: o.id, next: x.id, side: sideOf(s) }] })) }),
@@ -309,6 +311,7 @@ function takeTime(q) {
 }
 /* "walks to the table and waves": the first thing now, the rest is kept for after it. Only when no one choice has every word, and never a word dropped */
 export function askFind(ctx, picks, q) {
+  if (ctx.near) ctx = { ...ctx, dist: ctx.near }; /* (only finds the choices; the one picked is worked out exactly by askAt) */
   const r = findOne(ctx, picks, q), m = /^(.*?\S),?\s+(?:and then|then|and)\s+(\S.*)$/i.exec(q.trim()); if (!m || r.whole) return r;
   const a = findOne(ctx, picks, m[1]), options = a.exact ? a.options.filter(o => !o.now && !o.more && o.picks.length > 1) : [];
   return options.length ? { ...a, options, rest: m[2] } : r;

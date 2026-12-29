@@ -32,6 +32,7 @@ export function sayFinding(f, n) {
   switch (w) {
     case 'pace': return r(' moves too fast', / runs at /.test(f.text || '') ? 'Give the path more time.' : 'Give the path more time, or pick Run.');
     case 'slow': return r(' moves too slowly for the steps', 'Give the path less time.');
+    case 'spot': return r(/ runs /.test(f.text || '') ? ' runs on the spot' : ' walks on the spot', 'Pick Walk in the box and say where to, unless you mean it (a treadmill).');
     case 'slide': return r(' slides without taking steps', 'Pick Walk or Run for the path.');
     case 'jump': return r(' jumps to another place', 'Give the move between the two keys more time.');
     case 'spin': return r(' spins round too fast', 'Give the turn more time.');

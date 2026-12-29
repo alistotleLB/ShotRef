@@ -177,7 +177,7 @@ export const AI_TOOLS = [
   },
   {
     name: 'add_action',
-    description: 'A person changes pose at a moment in the shot (e.g. stands, then starts talking at 2 s). At t 0 it sets their starting pose. remove true takes their action at t away instead (with no t, all their actions; the starting pose stays). For a crowd, give actions: a list of { id, t, pose, remove }, all in one call.',
+    description: 'A person changes pose at a moment in the shot (e.g. stands, then starts talking at 2 s). At t 0 it sets their starting pose. Somebody who sits stays in the seat for talk, wave, point and phone (two people talking at a table); any other pose gets them up. A built-in animal takes stand or sit (a horse lies down) from t on; on a path it sits once it has arrived. remove true takes their action at t away instead (with no t, all their actions; the starting pose stays). For a crowd, give actions: a list of { id, t, pose, remove }, all in one call.',
     input_schema: {
       type: 'object',
       properties: {

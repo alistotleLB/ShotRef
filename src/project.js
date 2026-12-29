@@ -184,12 +184,13 @@ export function normalizeProject(raw, defaults = {}) {
         if ('look' in out && !(out.look === 'camera' || (has(ids, out.look) && String(out.look) !== o.id))) delete out.look; /* look: who they look at during this action (else opts.lookAt) */
         return out;
       }).sort((a, b) => a.t - b.t);
+      if (o.type === 'animal') acts.splice(0, acts.length, ...acts.filter(a => a.pose === 'stand' || a.pose === 'sit').map(a => ({ t: a.t, pose: a.pose })));
       if (acts.length) o.acts = acts; else delete o.acts; /* deleted when empty */
     }
     const op = o.opts;
     if ('body' in op && !BODIES.includes(op.body)) delete op.body;
     if ('height' in op) { if (typeof op.height === 'number' && Number.isFinite(op.height) && op.height > 0) op.height = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, op.height)); else delete op.height; } /* text here hung the app */
-    if ('goals' in op) { const g = (Array.isArray(op.goals) ? op.goals : []).filter(x => isObj(x) && (has(ids, x.on) || ['left', 'right', 'camera', 'away', 'ahead', 'spot'].includes(x.dir)) && Array.isArray(x.p) && x.p.length === 2 && x.p.every(Number.isFinite)).map(x => ({ ...(has(ids, x.on) ? { on: String(x.on) } : { dir: x.dir }), p: x.p.slice() })); if (g.length) op.goals = g; else delete op.goals; } /* where a walk was sent (the Words list) */
+    if ('goals' in op) { const g = (Array.isArray(op.goals) ? op.goals : []).filter(x => isObj(x) && (has(ids, x.on) || ['left', 'right', 'camera', 'away', 'ahead', 'spot'].includes(x.dir)) && Array.isArray(x.p) && x.p.length === 2 && x.p.every(Number.isFinite)).map(x => ({ ...(has(ids, x.on) ? { on: String(x.on) } : { dir: x.dir }), ...(x.go === 'walk' || x.go === 'run' ? { go: x.go } : {}), p: x.p.slice() })); if (g.length) op.goals = g; else delete op.goals; } /* where a walk was sent (the Words list) */
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
     if ('length' in op) { if (o.type === 'road' && typeof op.length === 'number' && Number.isFinite(op.length)) op.length = Math.min(ROAD_MAX, Math.max(ROAD_MIN, op.length)); else delete op.length; }

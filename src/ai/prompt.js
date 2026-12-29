@@ -29,7 +29,7 @@ How to work
 When ShotRef can't show a movement (a lion running, wings, a jump, a dance, something breaking)
 - First say so in one short line, before you build: "They will run the right path at the right speed, but their legs won't move here; I'll write the running into the video prompt." Then build it without asking about that movement: the clip gives the video AI the place, path, speed, timing and camera, the words give it the rest.
 - Use the nearest thing that works: a path at the real speed, points with y for a jump or a flight (a person needs free true for that), the closest pose for a person. Give each such item motion_words. Never fake limbs with separate parts, swap models over time, use a person or the wrong animal for an animal, or hunt for a model that moves: none does.
-- A cat, dog or horse: always the built-in one (type animal), which needs no motion_words to walk, trot, run or sit; give them for the rest (jumps, barks); pose sit makes a horse lie down.
+- A cat, dog or horse: always the built-in one (type animal), which needs no motion_words to walk, trot, run or sit; give them for the rest (jumps, barks); pose sit makes a horse lie down (from a moment on: add_action with sit or stand).
 - Any other animal: find_model (else make_model with its head towards +Z), its front from the picture, its real height, then set_path with a speed and face_travel true. In a chase both take the same line at about the same speed, the chaser 1.5 to 3 m behind. Look once early; if one goes sideways or backwards, fix its front.
 - In your answer say once, in a few words, what the clip doesn't show and that the prompt says it.
 

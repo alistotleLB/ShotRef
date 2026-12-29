@@ -196,10 +196,12 @@ export function createAskUI(host) {
     return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
       w.b != null ? el('span', { class: 'span' }, numField(w.a, w.sit ? w.sit + ' at' : 'to', v => setWhen(v, w.sit && (!own || v > w.b - 0.5) ? v + w.b - w.a : Math.max(v + 0.2, w.b)), w.sit ? 'Leaves at, seconds' : 'Starts at, seconds', w.sit ? 'Leaves at' : ''), numField(w.b, 's', v => setWhen(w.sit && !own ? v : Math.min(w.a, v - 0.2), w.sit && !own ? null : v), w.sit ? cap(w.sit) + ' at, seconds' : 'Ends at, seconds')) : numField(w.a, 's', v => setWhen(v, null), 'Starts at, seconds')];
   }
+  /* a line's words; in a seat without who they look at, so taking up a talk there never reads as if they got up and sat down again */
+  const wordsOf = l => { const s = l.parts.map(p => p.text || p).join(''); return l.hold ? s.replace(/, looking at .*$/, '') : s; };
   function paintStrip() {
     if (strip.hidden || !now || !now.when || !now.done) return;
-    const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.t0 + '|' + l.t1 + '|' + l.parts.map(p => p.text || p).join('');
-    const lines = shown && shown.lines, txt = l => l.parts.map(p => p.text || p).join(''), old = host.lines(), was = new Set(old.map(key)), had = new Set(old.filter(l => l.id === w.id).map(txt)), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(txt(l))), /* something she did already, only cut short, is not new */ mine = lines ? lines.filter(l => l.id === w.id) : [];
+    const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.t0 + '|' + l.t1 + '|' + wordsOf(l);
+    const lines = shown && shown.lines, txt = wordsOf, old = host.lines(), was = new Set(old.map(key)), had = new Set(old.filter(l => l.id === w.id).map(txt)), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(txt(l))), /* something she did already, only cut short, is not new */ mine = lines ? lines.filter(l => l.id === w.id) : [];
     /* getting into or out of a vehicle takes its own time: its own block, cut out of the start of the line it belongs to */
     const steps = ((shown && shown.boards) || []).filter(b => b.id === w.id && b.t1 - b.t0 > 0.05), stepOf = l => steps.find(b => Math.abs(b.t0 - l.t0) < 0.07 && b.t1 < l.t1 - 0.05), blk = (t0, t1, s, on) => el('span', { class: 'blk' + (on ? ' new' : ''), style: `left:${pct(t0)};width:calc(${pct(t1)} - ${pct(t0)} - 1px)`, title: s }, el('span', {}, s[0] ? cap(fits(s, t0, t1)) : ''));
     const fits = (s, t0, t1) => ((t1 - t0) / end * strip.clientWidth < s.length * 7 + 16 ? (/^(?:sits at the wheel of|drives) /.test(s) ? 'driver' : now.seats && /^(?:sits|rides) in /.test(s) ? 'passenger' : s) : s); /* a short stretch says only which seat; pointing at it says it all */
@@ -264,16 +266,16 @@ export function createAskUI(host) {
   function paintWords(force = false) {
     if (editing && !force) return;
     if (!tabs.isConnected || !host.tabsOn() || host.tab() !== 'words') { wordsKey = ''; return; }
-    const now = host.lines(), next = shown && shown !== 'hover' && shown.lines, sel = host.selected(), said = l => l.id + '|' + l.t0 + '|' + l.t1 + '|' + l.parts.map(p => p.text || p).join('');
+    const now = host.lines(), next = shown && shown !== 'hover' && shown.lines, sel = host.selected(), said = l => l.id + '|' + l.t0 + '|' + l.t1 + '|' + wordsOf(l);
     let rows = now.map(l => ({ l, cls: '' }));
     if (next) { /* what would change: new lines in a dashed outline, lines that would go crossed out */
       const was = new Set(now.map(said)), will = new Set(next.map(said));
-      const same = l => l.id + '|' + l.t0 + '|' + l.parts.map(p => p.text || p).join(''), cut = new Set(next.map(same)); /* only its end moved: one line, with the new time */
+      const same = l => l.id + '|' + l.t0 + '|' + wordsOf(l), cut = new Set(next.map(same)); /* only its end moved: one line, with the new time */
       rows = [...now.filter(l => will.has(said(l)) || !cut.has(same(l))).map(l => ({ l, cls: will.has(said(l)) ? '' : 'gone' })), ...next.filter(l => !was.has(said(l))).map(l => ({ l, cls: 'new' }))];
       const order = r => (r.l.id === 'camera' ? 1e6 : 0) + r.l.t0 * 1000; rows = rows.map((r, i) => [r, i]).sort((a, b) => order(a[0]) - order(b[0]) || a[1] - b[1]).map(x => x[0]);
     }
     if (next && shown.retimed) rows = next.map(l => ({ l, cls: now.some(x => said(x) === said(l)) ? '' : 'new' })); /* a new length moves every time: the list as it will read, nothing crossed out */
-    const key = JSON.stringify([rows.map(r => [said(r.l), r.cls]), sel]); if (key === wordsKey && !force) return; wordsKey = key; editing = null;
+    const key = JSON.stringify([rows.map(r => [said(r.l), r.l.parts.map(p => p.text || p).join(''), r.cls]), sel]); if (key === wordsKey && !force) return; wordsKey = key; editing = null;
     words.replaceChildren(
       rows.length ? el('div', { class: 'wlist', role: 'list', 'aria-label': 'The shot in words' }, ...rows.map(r => line(r.l, r.cls, sel.includes(r.l.id)))) : el('p', { class: 'hint' }, 'Nobody is on the stage yet. Pick what you want in the box under the picture, like "add a man".'),
       rows.length ? el('p', { class: 'note' }, 'Click a dotted word to change it.') : '');
